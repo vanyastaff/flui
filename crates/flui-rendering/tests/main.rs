@@ -32,6 +32,7 @@ mod custom_paint_text;
 mod dispose_eviction;
 #[path = "dpr_pipeline.rs"]
 mod dpr_pipeline;
+mod drafts;
 #[path = "effect_descriptor_poison.rs"]
 mod effect_descriptor_poison;
 mod filter_reach;
@@ -44,6 +45,8 @@ mod intrinsics_cache;
 mod layout_cycle_guard;
 #[path = "layout_dirty_root.rs"]
 mod layout_dirty_root;
+mod own_moves;
+mod shown_box;
 #[path = "snapshot_paints.rs"]
 mod snapshot_paints;
 #[path = "subscriber_panics.rs"]
@@ -56,6 +59,7 @@ mod cell_update;
 #[path = "frame_unwind.rs"]
 mod frame_unwind;
 
+mod follower_places;
 #[path = "leader_watch.rs"]
 mod leader_watch;
 
@@ -108,6 +112,7 @@ mod pipeline_scenarios;
 mod presented_placement;
 mod presents_to_semantics;
 mod random_edits;
+mod reading_rank;
 #[path = "regions_among_children.rs"]
 mod regions_among_children;
 #[path = "render_viewport.rs"]

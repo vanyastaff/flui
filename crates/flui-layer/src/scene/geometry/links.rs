@@ -312,7 +312,7 @@ mod tests {
         FragmentProgram, Path, Shader, TileMode, UnitAmount,
     };
     use flui_painting::scene3d::MeshSurfaceId;
-    use flui_painting::styling::Color;
+    use flui_painting::styling::{Color, MeshGradient};
 
     use super::super::reach::outset;
     use super::super::scope::Scope;
@@ -320,9 +320,9 @@ mod tests {
     use crate::{
         AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
         ClipSuperellipseLayer, ColorFilterLayer, EffectReach, FollowerLayer, GroupComposite,
-        ImageFilterLayer, LayerLink, LeaderLayer, MeshSurfaceLayer, OffsetLayer, OpacityLayer,
-        PictureLayer, PopupLayer, ShaderMaskLayer, Spring, SpringTrack, TrackSample, TrackTime,
-        TransformTrack,
+        ImageFilterLayer, LayerLink, LeaderLayer, MeshMotionLayer, MeshSurfaceLayer, MeshTrack,
+        OffsetLayer, OpacityLayer, OverPopupsLayer, PictureLayer, PopupLayer, ShaderMaskLayer,
+        Spring, SpringTrack, TrackSample, TrackTime, TransformTrack,
     };
 
     const BOX: Rect<f64> = Rect {
@@ -350,6 +350,8 @@ mod tests {
             Layer::AnnotatedRegion(_) => 14,
             Layer::MeshSurface(_) => 15,
             Layer::Popup(_) => 16,
+            Layer::OverPopups(_) => 17,
+            Layer::MeshMotion(_) => 18,
         }
     }
 
@@ -492,6 +494,10 @@ mod tests {
             Layer::from(AnnotatedRegionLayer::new(BOX, Arc::new(1_u8))),
             Layer::from(MeshSurfaceLayer::new(MeshSurfaceId::mint(), BOX, BOX)),
             Layer::from(PopupLayer::new(IdMint::new().next().expect("an id"), BOX)),
+            Layer::from(OverPopupsLayer),
+            Layer::from(MeshMotionLayer::new(MeshTrack::still(
+                MeshGradient::try_even(2, [Color::RED; 4]).expect("two rows of two"),
+            ))),
         ];
         layers.extend(
             filters()
@@ -506,7 +512,7 @@ mod tests {
     /// kind of layer, stage of a filter and tile mode.
     #[test]
     fn effect_reach_is_the_coarse_form_of_each_layers_links() {
-        let mut kinds = [false; 17];
+        let mut kinds = [false; 19];
         for layer in layers() {
             kinds[kind(&layer)] = true;
             let answers: &[_] = match layer {
@@ -531,9 +537,14 @@ mod tests {
                                 widest
                             }
                         });
+                // The links are of the window, and it shows its ink on a popup too.
+                let widest = match layer {
+                    Layer::OverPopups(_) => EffectReach::Moved,
+                    _ => widest,
+                };
                 assert_eq!(layer.effect_reach(), widest, "{layer:?}");
             }
         }
-        assert_eq!(kinds, [true; 17], "a kind of layer has no row");
+        assert_eq!(kinds, [true; 19], "a kind of layer has no row");
     }
 }

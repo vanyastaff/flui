@@ -33,6 +33,8 @@ use smallvec::SmallVec;
 pub(crate) struct RenderGraph {
     textures: Vec<TextureNode>,
     passes: Vec<PassNode>,
+    /// What the passes read, one after another: [`PassNode::reads`] names the part of each.
+    reads: Vec<TextureHandle>,
     scratch: compile::CompileScratch,
     schedule: Schedule,
 }
@@ -49,6 +51,7 @@ impl RenderGraph {
     pub(crate) fn reset(&mut self) {
         self.textures.clear();
         self.passes.clear();
+        self.reads.clear();
         self.schedule.clear();
     }
 
@@ -87,10 +90,13 @@ impl RenderGraph {
         let mut node = PassNode {
             label,
             kind,
-            reads: SmallVec::new(),
+            reads: self.reads.len()..self.reads.len(),
             color_writes: SmallVec::new(),
         };
-        let mut builder = PassBuilder { node: &mut node };
+        let mut builder = PassBuilder {
+            node: &mut node,
+            reads: &mut self.reads,
+        };
         build(&mut builder);
         self.passes.push(node);
         id
@@ -101,6 +107,7 @@ impl RenderGraph {
         compile::compile_graph(
             &self.textures,
             &self.passes,
+            &self.reads,
             &mut self.scratch,
             &mut self.schedule,
         )?;
@@ -112,11 +119,16 @@ impl RenderGraph {
         self.passes.len()
     }
 
-    /// The declared pass `id`, for tests that compare its reads against the
-    /// compiled schedule.
+    /// The declared pass `id`, for tests that compare it against the compiled schedule.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn pass(&self, id: PassId) -> &PassNode {
         &self.passes[id.0 as usize]
+    }
+
+    /// What `pass` reads.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn reads_of(&self, pass: &PassNode) -> &[TextureHandle] {
+        &self.reads[pass.reads.clone()]
     }
 
     /// Borrow the virtual texture table and compiled schedule simultaneously.
@@ -128,13 +140,15 @@ impl RenderGraph {
 /// Scoped pass declaration builder passed to [`RenderGraph::add_pass`].
 pub(crate) struct PassBuilder<'a> {
     node: &'a mut PassNode,
+    reads: &'a mut Vec<TextureHandle>,
 }
 
 impl PassBuilder<'_> {
     /// Declare that this pass samples or copies from `texture`.
     pub(crate) fn read(&mut self, texture: TextureHandle) -> &mut Self {
-        if !self.node.reads.contains(&texture) {
-            self.node.reads.push(texture);
+        if !self.reads[self.node.reads.clone()].contains(&texture) {
+            self.reads.push(texture);
+            self.node.reads.end = self.reads.len();
         }
         self
     }
@@ -172,7 +186,7 @@ mod tests {
         let unused = graph.create_transient("dead_offscreen", TRANSIENT_256);
         let dead_chain_src = graph.create_transient("dead_chain_src", TRANSIENT_256);
         let dead_chain_dst = graph.create_transient("dead_chain_dst", TRANSIENT_256);
-        let dead_snapshot = graph.create_transient("dead_snapshot", TRANSIENT_256);
+        let dead_copied = graph.create_transient("dead_copied", TRANSIENT_256);
         let live_stage = graph.create_transient("live_stage", TRANSIENT_256);
 
         let bg = graph.add_pass("background", PassKind::Render2d, |b| {
@@ -188,10 +202,10 @@ mod tests {
             b.read(dead_chain_src).write_color(dead_chain_dst, None);
         });
         // Reading a live attachment into an unread transient (like an unused
-        // backdrop group snapshot) must still be culled even when a later pass
+        // copy of a backdrop) must still be culled even when a later pass
         // writes the attachment.
-        let _dead_copy = graph.add_pass("dead_backdrop_snapshot", PassKind::Copy, |b| {
-            b.read(surface).write_color(dead_snapshot, None);
+        let _dead_copy = graph.add_pass("dead_backdrop_copy", PassKind::Copy, |b| {
+            b.read(surface).write_color(dead_copied, None);
         });
         let live_produce = graph.add_pass("live_produce", PassKind::Render2d, |b| {
             b.write_color(live_stage, Some(wgpu::Color::TRANSPARENT));
@@ -233,7 +247,7 @@ mod tests {
             assert!(bindings.get(unused).is_none());
             assert!(bindings.get(dead_chain_src).is_none());
             assert!(bindings.get(dead_chain_dst).is_none());
-            assert!(bindings.get(dead_snapshot).is_none());
+            assert!(bindings.get(dead_copied).is_none());
             assert!(bindings.get(live_stage).is_some());
             bindings.release();
         }

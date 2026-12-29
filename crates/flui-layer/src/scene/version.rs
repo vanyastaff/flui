@@ -477,6 +477,15 @@ impl SceneVersion {
         }
     }
 
+    /// The layers whose subtrees the surface of `popup` shows over its page, cut to it, in the
+    /// order the window paints them: each with the map from the space it holds to the device pixels of
+    /// the page, from the corner of the page ([`OverPopupsLayer`](crate::OverPopupsLayer)). One
+    /// that meets no part of the page is left out.
+    pub fn over_popup(&self, popup: PopupId) -> impl Iterator<Item = (EntryAddress, Matrix4)> + '_ {
+        let over = self.0.popups.over(popup, Geometry::new(&self.0));
+        over.map(|(at, to_page)| (self.address(at), to_page))
+    }
+
     /// The version that last changed what the surface of `popup` shows, `None` where the root
     /// reaches no layer of it. The damage a patch answers is of the window's surface alone: a
     /// popup's is drawn again where this is another version than the one it was drawn from, as
@@ -609,6 +618,19 @@ impl SceneVersion {
             .holders
             .of(Feature::Track)
             .filter_map(|key| self.0.record(key)?.content().tracks_settle_at())
+            .max()
+    }
+
+    /// When the last track that comes to rest does (ADR-0439 §6), whatever moves without end beside
+    /// it; `None` for a scene with no other track than such. Reads each layer that states a track and
+    /// allocates nothing.
+    #[must_use]
+    pub fn tracks_rest_at(&self) -> Option<TrackTime> {
+        (self.0.holders.of(Feature::Track))
+            .filter_map(|key| Some(self.0.record(key)?.content()))
+            .flat_map(|content| content.tracked_layers())
+            .filter_map(|(_, layer)| layer.track_settles_at())
+            .filter(|settles| *settles < TrackTime::REST)
             .max()
     }
 

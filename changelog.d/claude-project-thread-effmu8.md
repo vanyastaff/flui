@@ -12,7 +12,7 @@
 - `flui create` templates strip symbols from release builds (`strip = "symbols"`): a panic still
   prints its message and `file:line`, only backtrace frame names are lost. A `profiling` profile
   inherits release and keeps symbols and line tables for profilers and symbolized backtraces.
-- `flui-hot-reload` is an official package under `packages/` on `flui-sdk` alone. An application
+- `flui-hot-reload` is an official package on `flui-sdk` alone. An application
   adds it as its own dependency (`flui-hot-reload = { …, features = ["app-plugin", "host-hook"] }`)
   and imports `flui_hot_reload::…` instead of `flui::hot_reload::…`. The plugin ABI it mounts
   plugins on, `PluginPipeline` with `PluginFrameError`, `Scene`, `LayerTree` and `TextContextHandle`, is in `flui_sdk::hooks`

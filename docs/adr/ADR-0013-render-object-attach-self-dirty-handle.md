@@ -6,7 +6,7 @@
 
 ## Context
 
-Some render objects must mark **themselves** dirty outside a rebuild: `RenderAnimatedSize`
+Some render objects must mark **themselves** dirty outside a rebuild: an animated size
 drives its own animation and relays out on every tick; `RenderFlow` and `RenderCustomPaint`
 repaint when their delegate's `Listenable` notifies. In Flutter each node holds its
 `PipelineOwner` (`attach(owner)`), receives a `vsync:` at construction, and calls
@@ -51,7 +51,7 @@ surfaces as `SendError::ChannelFull`. Requests sent before detach, while detache
 handle from a previous attachment are inert.
 
 **D4 — One mechanism for owned and external notifiers.** An owned animation
-(`RenderAnimatedSize`: subscribe to its controller, mark layout) and an external notifier
+(an animated size: subscribe to its controller, mark layout) and an external notifier
 (`RenderFlow`/`RenderCustomPaint`: subscribe to the delegate's `Listenable`, mark paint) are the
 same shape — `listen` in `attach`, the owned `Subscription` held for `detach`, self-mark on
 notify, the subscription's drop withdrawing the registration at `detach`.

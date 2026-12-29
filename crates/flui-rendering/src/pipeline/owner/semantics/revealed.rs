@@ -23,6 +23,8 @@ enum Edge {
         shows: Rect<f64>,
         clip: Option<Rect<f64>>,
         along: Axis,
+        /// The share of its length, from 0, that stays covered by what is pinned before the target.
+        covered: f64,
     },
 }
 
@@ -37,14 +39,17 @@ impl PipelineOwner {
     /// viewport's own extent is followed, since a target shows at most as much as its viewport does.
     /// The clip a sliver puts on its children hides along that axis what the scroll position hides.
     ///
-    /// A viewport is taken to bring any part of what it holds into all of its length. The height of a
-    /// pinned header, and content no scroll position reaches, are not taken off: there the answer is
-    /// more than a pointer reaches. A box that moves its children without declaring a
+    /// A viewport is taken to bring any part of what it holds into its length, less what the headers
+    /// pinned before it keep covered. Content no scroll position reaches is not taken off: there the
+    /// answer is more than a pointer reaches. A box that moves its children without declaring a
     /// [`SemanticsClip::ScrollCache`], as a text field does, cuts like any other clip.
     ///
-    /// `None` where `id` is not presented or has no finite place.
+    /// `None` where `id` is not presented in this tree, or `rect` or an edge above has no finite place.
     #[must_use]
     pub fn revealed_size(&self, id: RenderId, rect: Rect<f64>) -> Option<Size> {
+        if !rect.is_finite() {
+            return None;
+        }
         let edges = self.edges_above(id)?;
         let mut across = Extent::new(rect.left(), rect.right());
         let mut down = Extent::new(rect.top(), rect.bottom());
@@ -56,8 +61,13 @@ impl PipelineOwner {
                         extent.cut(span(clip, axis));
                     }
                     Edge::Scrolled { .. } => {}
-                    Edge::Viewport { shows, along, .. } if along == axis => {
-                        extent.reveal(span(shows, axis));
+                    Edge::Viewport {
+                        shows,
+                        along,
+                        covered,
+                        ..
+                    } if along == axis => {
+                        extent.reveal(span(shows, axis), 1.0 - covered.min(1.0));
                     }
                     Edge::Viewport { clip, .. } => {
                         if let Some(clip) = clip {
@@ -76,6 +86,10 @@ impl PipelineOwner {
         let mut path: Vec<RenderId> =
             std::iter::successors(Some(id), |&id| tree.parent(id)).collect();
         path.reverse();
+        // A detached subtree is on no surface.
+        if path.first().copied() != self.root_id {
+            return None;
+        }
         let mut transform = Matrix4::IDENTITY;
         let window = node_semantics_rect(tree.get(*path.first()?)?, transform)?;
         let mut edges = vec![Edge::Fixed(window)];
@@ -109,6 +123,7 @@ impl PipelineOwner {
                     shows: node_semantics_rect(parent, transform)?,
                     clip: child.slot_paint,
                     along,
+                    covered: 0.0,
                 });
             } else if let Some(clip) = child.slot_paint {
                 edges.push(match (parent, scrolls) {
@@ -116,9 +131,31 @@ impl PipelineOwner {
                     _ => Edge::Fixed(clip),
                 });
             }
+            if let Some(Edge::Viewport { covered, .. }) = edges
+                .iter_mut()
+                .rfind(|edge| matches!(edge, Edge::Viewport { .. }))
+            {
+                *covered += self.pinned_share(parent_id, child_id);
+            }
             transform = child.transform;
         }
         Some(edges)
+    }
+
+    /// The share of the viewport's length that `parent_id` keeps covered before `child_id`
+    /// ([`PipelineOwner::pinned_before`]): a share, since the walk measures the viewport in the
+    /// window's coordinates and the slivers in their own.
+    fn pinned_share(&self, parent_id: RenderId, child_id: RenderId) -> f64 {
+        let pinned = self.pinned_before(child_id);
+        if pinned <= 0.0 {
+            return 0.0;
+        }
+        // The child is a sliver, or a box in one.
+        self.sliver_layout(child_id)
+            .or_else(|| self.sliver_layout(parent_id))
+            .map(|(constraints, _)| pinned / constraints.viewport_main_axis_extent)
+            .filter(|share| share.is_finite())
+            .unwrap_or(0.0)
     }
 }
 
@@ -153,9 +190,10 @@ impl Extent {
         (self.start, self.end) = (self.start.max(start), self.end.min(end));
     }
 
-    /// Passes a viewport, which can bring any part of what was followed into its own span.
-    fn reveal(&mut self, (start, end): (f64, f64)) {
-        self.most = self.shown();
+    /// Passes a viewport, which can bring any part of what was followed into the `free` share of its
+    /// own span.
+    fn reveal(&mut self, (start, end): (f64, f64), free: f64) {
+        self.most = self.shown().min((end - start).max(0.0) * free);
         (self.start, self.end) = (start, end);
     }
 

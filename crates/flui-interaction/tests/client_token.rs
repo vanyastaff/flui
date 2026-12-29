@@ -78,6 +78,13 @@ fn a_token_detaches_only_on_the_owner_that_minted_it() {
 /// the old field's text.
 ///
 /// Red-check: commit the outgoing field alone, and the platform is never asked.
+/// ```diff
+/// src/text_input/mod.rs
+/// -            self.complete_in_place(store, &mut calls);
+/// +            self.end_composition(&store, &mut calls);
+/// +            self.retire_store(store, &mut calls);
+///              // The outgoing store's commit may have closed the owner.
+/// ```
 #[test]
 fn a_replaced_field_takes_its_preedit_along() {
     let (owner, platform) = owner();

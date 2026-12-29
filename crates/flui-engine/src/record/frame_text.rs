@@ -157,7 +157,13 @@ fn reach_of_mixed_channels(item: &DrawItem, later: &[PixelBox]) -> Option<PixelB
                 | ImageFilterPass::Program(_) => false,
             };
             let written = op.written()?;
-            let mixes = mixes_channels(op.blend) || !op.chain.iter().all(keeps_apart);
+            // A lens shows a pixel elsewhere, each channel in a place of its own, and reads what the
+            // clips of its pane hide.
+            let (written, bends) = match op.lens {
+                Some(_) => (op.output_bounds, true),
+                None => (written, false),
+            };
+            let mixes = bends || mixes_channels(op.blend) || !op.chain.iter().all(keeps_apart);
             if !mixes && !later.iter().any(|read| read.meets(whole_pixels(written))) {
                 return Some(PixelBox::EMPTY);
             }

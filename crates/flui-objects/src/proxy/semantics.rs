@@ -163,6 +163,53 @@ impl CustomActions {
     }
 }
 
+/// Where a scroll view whose offset counts items stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrolledItem {
+    /// The item it stands on.
+    item: usize,
+    /// How many items it has, at least one.
+    count: usize,
+    /// Whether the first item follows the last one, so that the offset is no position in the
+    /// content.
+    loops: bool,
+}
+
+impl ScrolledItem {
+    /// Item `item` of `count`; `None` past the last one.
+    #[must_use]
+    pub fn try_new(item: usize, count: usize, loops: bool) -> Option<Self> {
+        (item < count).then_some(Self { item, count, loops })
+    }
+
+    /// How many items there are, at least one.
+    #[must_use]
+    pub fn count(self) -> usize {
+        self.count
+    }
+
+    /// The items as a range with a step of one.
+    fn range(self) -> Option<NumericRange> {
+        NumericRange::try_new(self.item as f64, 0.0, (self.count - 1) as f64, 1.0).ok()
+    }
+}
+
+/// Names the item an offset stands on, for a scroll view whose offset counts items.
+pub trait ScrollItems: std::fmt::Debug {
+    /// The item at the scroll offset `offset`, in logical pixels; `None` without items.
+    fn item_at(&self, offset: f64) -> Option<ScrolledItem>;
+}
+
+/// The items a described position counts. Another value is another description.
+#[derive(Debug, Clone)]
+struct DescribedItems(Rc<dyn ScrollItems>);
+
+impl PartialEq for DescribedItems {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// The scroll position a node describes, and the direction its offset grows in.
 #[derive(Debug, Clone)]
 struct DescribedScroll {
@@ -205,10 +252,14 @@ pub struct RenderSemanticsAnnotations {
     exclude_semantics: bool,
     #[affects(semantics)]
     block_user_actions: bool,
+    #[affects(semantics)]
+    reading_rank: i32,
     #[affects(by = marks_nothing)]
     action_route: Option<SemanticsActionRoute>,
     #[affects(semantics)]
     scroll: Option<Watched<DescribedScroll>>,
+    #[affects(semantics)]
+    scroll_items: Option<DescribedItems>,
     #[affects(by = CustomActions::change)]
     custom_actions: CustomActions,
     #[affects(semantics)]
@@ -226,8 +277,10 @@ impl RenderSemanticsAnnotations {
             explicit_child_nodes: false,
             exclude_semantics: false,
             block_user_actions: false,
+            reading_rank: 0,
             action_route: None,
             scroll: None,
+            scroll_items: None,
             custom_actions: CustomActions::default(),
             refresh_sources: Vec::new(),
         }
@@ -263,6 +316,14 @@ impl RenderSemanticsAnnotations {
                 direction,
             })
         });
+        self
+    }
+
+    /// Describes the position of the scroll source by the item it stands on: a numeric value is
+    /// that item among the others, and where the items loop no offset, extent or end is published.
+    #[must_use]
+    pub fn with_scroll_items(mut self, items: Option<Rc<dyn ScrollItems>>) -> Self {
+        self.scroll_items = items.map(DescribedItems);
         self
     }
 
@@ -315,6 +376,13 @@ impl RenderSemanticsAnnotations {
         self
     }
 
+    /// Where the subtree is read among its siblings: a lower rank first.
+    #[must_use]
+    pub const fn with_reading_rank(mut self, rank: i32) -> Self {
+        self.reading_rank = rank;
+        self
+    }
+
     /// Whether descendant semantics are ignored.
     pub(crate) const fn excludes_semantics(&self) -> bool {
         self.exclude_semantics
@@ -339,20 +407,40 @@ impl RenderSemanticsAnnotations {
             let min = position.min_scroll_extent();
             let max = position.max_scroll_extent();
             let pixels = position.pixels();
-            semantics.set_scroll_position(pixels);
+            let counted = self
+                .scroll_items
+                .as_ref()
+                .map(|items| items.0.item_at(pixels));
+            let item = counted.flatten();
             semantics.set_scroll_axis_direction(*direction);
-            semantics.set_scroll_extent_min(min);
-            semantics.set_scroll_extent_max(max);
-            if semantics.has_action(SemanticsAction::SetNumericValue)
-                && let Ok(range) = NumericRange::try_new(
+            let range = match counted {
+                Some(item) => item.and_then(ScrolledItem::range),
+                None => NumericRange::try_new(
                     pixels.clamp(min, max),
                     min,
                     max,
                     (position.viewport_dimension() * 0.8).max(f64::MIN_POSITIVE),
                 )
+                .ok(),
+            };
+            if counted == Some(None) {
+                // No item to name, and none to go to.
+                semantics.remove_action(SemanticsAction::SetNumericValue);
+            }
+            if semantics.has_action(SemanticsAction::SetNumericValue)
+                && let Some(range) = range
             {
                 semantics.set_numeric_range(range);
             }
+            if item.is_some_and(|item| item.loops) {
+                // The offset is a place on the run of turns: it has no end a user could reach and
+                // names nothing a platform could go to.
+                semantics.remove_action(SemanticsAction::SetScrollOffset);
+                return;
+            }
+            semantics.set_scroll_position(pixels);
+            semantics.set_scroll_extent_min(min);
+            semantics.set_scroll_extent_max(max);
             let (decrease, increase) = match direction.axis() {
                 Axis::Vertical => (SemanticsAction::ScrollUp, SemanticsAction::ScrollDown),
                 Axis::Horizontal => (SemanticsAction::ScrollLeft, SemanticsAction::ScrollRight),
@@ -396,6 +484,7 @@ impl flui_foundation::inspect::Inspect for RenderSemanticsAnnotations {
             .default(&false);
         out.field("block_user_actions", &self.block_user_actions)
             .default(&false);
+        out.field("reading_rank", &self.reading_rank).default(&0);
         out.field("has_semantics", &self.configuration.has_been_annotated())
             .default(&false);
         // The shape of a `GestureDetector`'s action-advertising helper node,
@@ -428,7 +517,8 @@ impl Render for RenderSemanticsAnnotations {
     type Children = Through;
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .semantics(Self::describe)
-        .excludes_semantics(Self::excludes_semantics);
+        .excludes_semantics(Self::excludes_semantics)
+        .reading_rank(|node| node.reading_rank);
 }
 
 /// A render object that annotates its child's semantics node with an index

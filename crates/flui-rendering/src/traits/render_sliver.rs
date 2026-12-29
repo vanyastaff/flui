@@ -196,12 +196,13 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
         Targets::NONE
     }
 
-    /// Whether this render object should suppress all child painting. Whatever
+    /// Whether this render object, laid out at `size`, should suppress all child painting. Whatever
     /// changes the answer marks the node for paint.
     ///
     /// Default: `false`. See
     /// [`RenderObject::skip_paint`].
-    fn skip_paint(&self) -> bool {
+    fn skip_paint(&self, size: flui_foundation::geometry::Size) -> bool {
+        let _ = size;
         false
     }
 
@@ -293,6 +294,13 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
         false
     }
 
+    /// Where this child is read among its siblings.
+    ///
+    /// Default: `0`. See [`RenderObject::reading_rank`].
+    fn reading_rank(&self) -> i32 {
+        0
+    }
+
     /// Whether the child in `child_slot` reaches the semantics tree at all.
     ///
     /// The per-CHILD counterpart of [`Self::excludes_semantics_subtree`]: that
@@ -330,6 +338,18 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
         _size: flui_foundation::geometry::Size,
     ) -> Option<crate::traits::SemanticsClip> {
         None
+    }
+
+    /// What stays painted over the leading edge once the child in `child_slot` is scrolled to it.
+    ///
+    /// Default: [`PinnedBefore::Nothing`](crate::traits::PinnedBefore::Nothing). See
+    /// [`RenderObject::pinned_before_child`].
+    fn pinned_before_child(
+        &self,
+        _child_slot: usize,
+        _parent_data: Option<&Self::ParentData>,
+    ) -> crate::traits::PinnedBefore {
+        crate::traits::PinnedBefore::Nothing
     }
 
     /// Writes what this render object's last layout computed and keeps beyond its geometry.
@@ -443,8 +463,8 @@ where
         <T as RenderSliver>::targets(self)
     }
 
-    fn skip_paint(&self) -> bool {
-        <T as RenderSliver>::skip_paint(self)
+    fn skip_paint(&self, size: flui_foundation::geometry::Size) -> bool {
+        <T as RenderSliver>::skip_paint(self, size)
     }
 
     fn paint_effects(&self, size: flui_foundation::geometry::Size) -> PaintEffects {
@@ -493,6 +513,10 @@ where
         <T as RenderSliver>::excludes_semantics_subtree(self)
     }
 
+    fn reading_rank(&self) -> i32 {
+        <T as RenderSliver>::reading_rank(self)
+    }
+
     fn describe_approximate_paint_clip(
         &self,
         child_slot: usize,
@@ -507,6 +531,15 @@ where
         size: flui_foundation::geometry::Size,
     ) -> Option<crate::traits::SemanticsClip> {
         <T as RenderSliver>::describe_semantics_clip(self, child_slot, size)
+    }
+
+    fn pinned_before_child(
+        &self,
+        child_slot: usize,
+        parent_data: Option<&dyn crate::parent_data::ParentData>,
+    ) -> crate::traits::PinnedBefore {
+        let parent_data = parent_data.and_then(|data| data.downcast_ref::<T::ParentData>());
+        <T as RenderSliver>::pinned_before_child(self, child_slot, parent_data)
     }
 
     fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {

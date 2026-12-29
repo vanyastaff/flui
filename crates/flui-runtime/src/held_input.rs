@@ -5,9 +5,13 @@ use std::collections::VecDeque;
 
 use flui_foundation::PresentationId;
 use flui_interaction::{
+    binding::SignalSource,
     events::{PointerEvent, PointerEventExt},
     ids::{InputSurface, PointerId},
 };
+
+use flui_platform::input::pointer::{ScrollEvent, ScrollPhase};
+use smallvec::SmallVec;
 
 use crate::input_tap::HeldInputRow;
 
@@ -117,6 +121,22 @@ struct QueueCounters {
     dropped_sequences: usize,
 }
 
+/// Whether `scroll` begins a sequence, so that nothing before it says who takes it.
+pub(crate) fn begins_scroll(scroll: &ScrollEvent) -> bool {
+    matches!(
+        scroll.phase,
+        Some(ScrollPhase::Began | ScrollPhase::MomentumBegan)
+    )
+}
+
+/// Whether `scroll` ends its sequence: what follows it is taken where it is.
+fn ends_scroll(scroll: &ScrollEvent) -> bool {
+    matches!(
+        scroll.phase,
+        Some(ScrollPhase::Ended | ScrollPhase::Cancelled | ScrollPhase::MomentumEnded)
+    )
+}
+
 /// Presentation-local pointer events waiting for a committed render tree.
 ///
 /// Appends are amortized O(1). Coalescing, supersession, and safe eviction
@@ -204,6 +224,33 @@ impl HeldPointerQueue {
         has_active_contact_sequence: bool,
     ) {
         self.append_recorded(surface, event, has_active_contact_sequence, None, 0);
+    }
+
+    /// The scrolls from `source` over the window itself that wait and are still under way: from the
+    /// last one that began a sequence on, and none before one that ended it or a cancel of the
+    /// source. The next packet goes on with them once they are dispatched.
+    pub(crate) fn waiting_scrolls(&self, source: SignalSource) -> SmallVec<[PointerEvent; 4]> {
+        let mut waiting = SmallVec::new();
+        for held in &self.events {
+            match &held.event {
+                PointerEvent::Cancel(cancel) if SignalSource::from(cancel.pointer) == source => {
+                    waiting.clear();
+                }
+                PointerEvent::Scroll(scroll)
+                    if held.surface == InputSurface::Window
+                        && SignalSource::from(scroll.pointer) == source =>
+                {
+                    if begins_scroll(scroll) || ends_scroll(scroll) {
+                        waiting.clear();
+                    }
+                    if !ends_scroll(scroll) {
+                        waiting.push(held.event.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        waiting
     }
 
     /// How far the window's input journal had come before the first event that
@@ -1966,6 +2013,12 @@ mod tests {
     /// leave of its own.
     ///
     /// Red-check: drop the hover of every surface, and none is held.
+    /// ```diff
+    /// src/held_input.rs
+    /// -            Self::motion_class(held) != Some(MotionClass::Hover)
+    /// -                || !held.surface.is_left_with_window()
+    /// +            Self::motion_class(held) != Some(MotionClass::Hover)
+    /// ```
     fn a_leave_of_the_window_keeps_a_popups_held_hover() {
         let popup = InputSurface::Popup(flui_foundation::PopupId::from_wire(
             std::num::NonZeroU64::MIN,

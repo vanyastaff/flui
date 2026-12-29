@@ -2,9 +2,12 @@
 
 use flui_foundation::geometry::Axis;
 use flui_foundation::{CreationSite, TextDirection};
+use flui_painting::typography::TextLanguage;
 use flui_rendering::constraints::AxisDirection;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, InheritedView, impl_inherited_view};
+use flui_view::{BoxedView, FieldMask, InheritedView, impl_inherited_view};
+
+use super::localizations::Localizations;
 
 /// Provides a [`TextDirection`] to its subtree via FLUI's inherited-data
 /// mechanism.
@@ -13,16 +16,26 @@ use flui_view::{BoxedView, InheritedView, impl_inherited_view};
 /// delta into a logical one (e.g. `Navigator`'s edge-swipe back gesture) read
 /// the ambient direction with [`Directionality::of`]/[`Directionality::maybe_of`]
 /// instead of hard-coding [`TextDirection::Ltr`].
+///
+/// The one a [`Localizations`] puts under itself carries the language of its locale too, for the texts
+/// below to read both of one ancestor; a node an application makes names no language.
 #[derive(Clone)]
 pub struct Directionality {
     /// The direction this node provides to descendants.
     direction: TextDirection,
+    /// The language of the `Localizations` this node stands right under; any other names none.
+    language: Option<TextLanguage>,
     /// The single child subtree this node wraps.
     child: BoxedView,
     site: CreationSite,
 }
 
 impl Directionality {
+    // What a dependent reads of this node: one that reads the direction is not rebuilt by the
+    // language.
+    const DIRECTION: FieldMask<TextDirection> = FieldMask::bit(0);
+    const LANGUAGE: FieldMask<TextDirection> = FieldMask::bit(1);
+
     /// Wrap `child` in a `Directionality` that provides `direction` to all
     /// descendants.
     #[must_use]
@@ -30,9 +43,16 @@ impl Directionality {
     pub fn new(direction: TextDirection, child: impl IntoView) -> Self {
         Self {
             direction,
+            language: None,
             child: child.into_view().boxed(),
             site: CreationSite::here(),
         }
+    }
+
+    /// This node, right under the `Localizations` of a locale whose texts are in `language`.
+    pub(super) fn with_language(mut self, language: Option<TextLanguage>) -> Self {
+        self.language = language;
+        self
     }
 
     /// Access the [`TextDirection`] from the nearest ancestor
@@ -57,7 +77,7 @@ impl Directionality {
     /// `Directionality` ancestor.
     #[must_use]
     pub fn maybe_of(ctx: &dyn BuildContext) -> Option<TextDirection> {
-        ctx.depend_on::<Self, _>(|d| d.direction)
+        ctx.depend_on_field::<Self, _>(Self::DIRECTION, |d| d.direction)
     }
 
     /// The ambient direction for a render view's configuration, read from
@@ -73,8 +93,22 @@ impl Directionality {
     /// element with no dependency on it.
     #[must_use]
     pub(crate) fn of_render_object(ctx: &flui_view::RenderObjectContext<'_>) -> TextDirection {
-        ctx.depend_on::<Self, _>(|d| d.direction)
+        ctx.depend_on_field::<Self, _>(Self::DIRECTION, |d| d.direction)
             .unwrap_or(TextDirection::Ltr)
+    }
+
+    /// The ambient language of a text, for a render view's configuration, by the rules of
+    /// [`of_render_object`](Self::of_render_object): that of the nearest [`Localizations`].
+    ///
+    /// A text reads its direction here too, so the two are one dependency. Only under a
+    /// `Directionality` an application placed does it depend on the `Localizations` as well.
+    #[must_use]
+    pub(crate) fn language_of_render_object(
+        ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Option<TextLanguage> {
+        ctx.depend_on_field::<Self, _>(Self::LANGUAGE, |d| d.language)
+            .flatten()
+            .or_else(|| Localizations::language_of_render_object(ctx))
     }
 
     /// `alignment` resolved to a physical one for a render view's configuration:
@@ -110,7 +144,13 @@ impl InheritedView for Directionality {
     }
 
     fn update_should_notify(&self, old: &Self) -> bool {
-        self.direction != old.direction
+        !self.changed_fields(old).is_empty()
+    }
+
+    fn changed_fields(&self, old: &Self) -> FieldMask<TextDirection> {
+        let of = |changed, field| if changed { field } else { FieldMask::NONE };
+        of(self.direction != old.direction, Self::DIRECTION)
+            .union(of(self.language != old.language, Self::LANGUAGE))
     }
 }
 

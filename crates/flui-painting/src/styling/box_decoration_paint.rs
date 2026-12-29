@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
     paint::{Clip, ClipOp, Paint, Path, Shader},
-    styling::{BorderRadius, BoxDecoration, Color, Gradient, ResolvedBorder},
+    styling::{
+        Border, BorderRadius, BoxDecoration, Color, FillAndBorder, Gradient, ResolvedBorder,
+    },
 };
 use flui_foundation::geometry::{Circle, DevicePixelRatio, Offset, Point, RRect, Rect};
 
@@ -165,11 +167,31 @@ impl BoxDecoration {
     /// the box too.
     #[must_use]
     pub fn ink_bounds(&self, rect: Rect<f64>, ratio: DevicePixelRatio) -> Option<Rect<f64>> {
+        self.ink_bounds_under(self.border.as_ref(), rect, ratio)
+    }
+
+    /// As [`Self::ink_bounds`], for [`Self::paint_with`] of `parts`.
+    #[must_use]
+    pub fn ink_bounds_with(
+        &self,
+        parts: &FillAndBorder,
+        rect: Rect<f64>,
+        ratio: DevicePixelRatio,
+    ) -> Option<Rect<f64>> {
+        self.ink_bounds_under(parts.border.as_ref(), rect, ratio)
+    }
+
+    fn ink_bounds_under(
+        &self,
+        border: Option<&Border>,
+        rect: Rect<f64>,
+        ratio: DevicePixelRatio,
+    ) -> Option<Rect<f64>> {
         let mut shadows = self.box_shadow.iter().flatten();
         if shadows.any(|shadow| !shadow.inset) || !self.image_layers().is_empty() {
             return None;
         }
-        if let Some(border) = &self.border {
+        if let Some(border) = border {
             let border = border.resolve(ratio);
             let [left, top, right, bottom] = border.sides();
             let across = left.inside() <= rect.width() && right.inside() <= rect.width();
@@ -193,11 +215,51 @@ impl BoxDecoration {
         ratio: DevicePixelRatio,
         options: DecorationPaintOptions,
     ) {
+        self.paint_parts(
+            self.color,
+            self.border.as_ref(),
+            canvas,
+            rect,
+            ratio,
+            options,
+        );
+    }
+
+    /// Paints this decoration with `parts` in place of its own colour and border, and allocates
+    /// nothing for the exchange: a box whose fill and border change apart from the rest of its
+    /// decoration.
+    pub fn paint_with(
+        &self,
+        parts: &FillAndBorder,
+        canvas: &mut Canvas,
+        rect: Rect<f64>,
+        ratio: DevicePixelRatio,
+        options: DecorationPaintOptions,
+    ) {
+        self.paint_parts(
+            Some(parts.fill),
+            parts.border.as_ref(),
+            canvas,
+            rect,
+            ratio,
+            options,
+        );
+    }
+
+    fn paint_parts(
+        &self,
+        color: Option<Color>,
+        border: Option<&Border>,
+        canvas: &mut Canvas,
+        rect: Rect<f64>,
+        ratio: DevicePixelRatio,
+        options: DecorationPaintOptions,
+    ) {
         let decoration = self;
         let silhouette = resolve_silhouette(rect, decoration);
         // The border at the presentation's ratio (ADR-0425 §5): the inset shadow's padding
         // edge and the band the border paints are one width.
-        let border = decoration.border.map(|border| border.resolve(ratio));
+        let border = border.map(|border| border.resolve(ratio));
 
         // 1. Outer shadows (behind everything). Inset shadows paint after the
         //    background and decoration image, below the border (CSS Backgrounds 3).
@@ -274,7 +336,7 @@ impl BoxDecoration {
                 Silhouette::RRect(rrect) => canvas.draw_rrect(*rrect, &paint),
                 Silhouette::Rect => canvas.draw_rect(rect, &paint),
             }
-        } else if let Some(color) = decoration.color {
+        } else if let Some(color) = color {
             // `options.anti_alias` reaches THIS arm — the solid colour fill — and
             // nothing else.
             //

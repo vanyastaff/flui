@@ -430,8 +430,10 @@ pub fn harness_flex_hit_reaches_a_child_moved_out_of_its_slot() {
             .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("target"))
         }),
         ("container transform", || {
-            box_node(RenderContainer::new().with_transform(Matrix4::translation(-40.0, 0.0, 0.0)))
-                .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("target"))
+            box_node(Mounted::new(
+                RenderContainer::new().with_transform(Matrix4::translation(-40.0, 0.0, 0.0)),
+            ))
+            .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("target"))
         }),
     ];
     for (name, mover) in movers {

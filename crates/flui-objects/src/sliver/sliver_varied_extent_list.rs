@@ -68,13 +68,14 @@ use flui_rendering::{
     parent_data::SliverMultiBoxAdaptorParentData,
     pipeline::LocalRenderInvalidationHandle,
     protocol::ChildLayout,
-    traits::RenderSliver,
+    traits::{PinnedBefore, RenderSliver},
     virtualization::Virtualizer,
 };
 
 use super::announced_set::AnnouncedSet;
 use super::answer_settlement::{AnswerSettlement, Settled};
 use super::band_parts::{BandParts, add_correction};
+use super::item_effect::{ItemEffect, ItemEffects, ItemsLaidOut};
 use super::item_extent::{ItemAnswers, ItemExtentDelegate, ItemExtentDimensions};
 use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
@@ -159,6 +160,8 @@ pub struct RenderSliverVariedExtentList {
     demand: LazyDemand<usize>,
     /// The headers of the list's sections, when its rows stick (`set_sticky_rows`).
     sticky: Option<Rc<StickyRows>>,
+    /// How an item is shown by its place in the viewport (`set_item_effect`).
+    effects: ItemEffects,
 }
 
 impl RenderSliverVariedExtentList {
@@ -181,6 +184,7 @@ impl RenderSliverVariedExtentList {
             pinned: PinnedChildren::default(),
             demand: LazyDemand::new(),
             sticky: None,
+            effects: ItemEffects::default(),
         }
     }
 
@@ -233,6 +237,15 @@ impl RenderSliverVariedExtentList {
         sticky: Option<&Rc<StickyRows>>,
     ) -> flui_rendering::RenderUpdateImpact {
         replace_sticky_rows(&mut self.sticky, sticky)
+    }
+
+    /// Shows each item through `effect`, or as it is laid out with `None` ([`ItemEffect`]). The
+    /// stuck header and the pinned residents outside the band are shown without it.
+    pub fn set_item_effect(
+        &mut self,
+        effect: Option<&Rc<dyn ItemEffect>>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        self.effects.set(effect)
     }
 
     /// Replaces the delegate. Every answer is forgotten and asked again when the new delegate
@@ -437,8 +450,13 @@ impl RenderSliverVariedExtentList {
         ));
         let mut sticky_moves = 0.0;
         let stuck = BandParts {
-            constraints: &constraints,
-            geometry: &geometry,
+            items: ItemsLaidOut {
+                constraints: &constraints,
+                geometry: &geometry,
+                item_cross_extent: constraints.cross_axis_extent,
+                placement: Some(&self.placement),
+            },
+            effects: &self.effects,
             band: band.clone(),
             placed: &self.placed,
             sticky,
@@ -481,7 +499,10 @@ impl RenderSliverVariedExtentList {
         // Nothing fails past this point: what the walk moved the point leaves on the geometry.
         self.settlement.close();
         Ok((
-            geometry.with_max_scroll_obstruction(stuck.obstruction),
+            geometry
+                .with_max_scroll_obstruction(stuck.obstruction)
+                // The stuck header leaves with its section.
+                .with_pinned_extent(0.0),
             pass,
         ))
     }
@@ -510,6 +531,16 @@ impl Inspect for RenderSliverVariedExtentList {
 impl RenderSliver for RenderSliverVariedExtentList {
     type Arity = Variable;
     type ParentData = SliverMultiBoxAdaptorParentData;
+
+    fn pinned_before_child(
+        &self,
+        _child_slot: usize,
+        parent_data: Option<&SliverMultiBoxAdaptorParentData>,
+    ) -> PinnedBefore {
+        parent_data.map_or(PinnedBefore::Nothing, |data| {
+            PinnedBefore::Extent(self.obstruction_before_item(data.index))
+        })
+    }
 
     /// What the last layout shows, the number of children it shows, whether its scroll extent
     /// is exact (every item answered), and the correction a layout that did not return left
@@ -541,7 +572,9 @@ impl RenderSliver for RenderSliverVariedExtentList {
         let constraints = *ctx.constraints();
         let pass = self.shown.begin(&constraints);
         let laid_out = self.lay_out(ctx, pass);
-        self.shown.commit(laid_out)
+        self.shown
+            .commit(laid_out)
+            .map(|geometry| self.effects.over(geometry))
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {

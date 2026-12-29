@@ -353,9 +353,10 @@ fn a_pass_dropped_without_retain_leaves_the_last_demand() {
         assert_eq!(host.pending(), [], "{then:?} names no host");
         assert_eq!(host.take(), Some((region, vec![0, 1])), "{then:?}");
 
-        // What the dropped pass named is not in the next one.
-        host.pass([3], region);
-        assert_eq!(host.take(), Some((region, vec![3])), "{then:?}");
+        // What the dropped pass named is not in the next one, whose region would hold it.
+        let wider = IndexBand::new(0..9);
+        host.pass([3], wider);
+        assert_eq!(host.take(), Some((wider, vec![3])), "{then:?}");
     }
 }
 
@@ -640,6 +641,26 @@ fn a_declined_key_its_next_region_does_not_hold_is_forgotten() {
         host.pass([1, 4], IndexBand::new(0..9)),
         [Scheduled, NoChild],
         "1 scrolled out and is asked again; 4 stayed"
+    );
+}
+
+#[test]
+fn keys_declined_out_of_order_are_all_held() {
+    use ChildLayout::{NoChild, Scheduled};
+
+    let mut host = Host::<usize>::new();
+    let region = IndexBand::new(0..50);
+    host.pass(0..50, region);
+    for keys in [[40, 41], [2, 40], [7, 20]] {
+        assert!(
+            host.demand(|demand| demand.decline(&keys)),
+            "{keys:?} has a key it does not hold"
+        );
+    }
+    assert!(!host.demand(|demand| demand.decline(&[2, 7, 20, 40, 41])));
+    assert_eq!(
+        host.pass([41, 2, 3, 20, 7, 40], region),
+        [NoChild, NoChild, Scheduled, NoChild, NoChild, NoChild]
     );
 }
 

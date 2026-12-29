@@ -60,6 +60,7 @@ impl DrawCommand<'_> {
             | DrawOp::ImageFiltered { .. }
             | DrawOp::Texture { .. }
             | DrawOp::Vertices { .. }
+            | DrawOp::MeshGradient { .. }
             | DrawOp::Atlas { .. }
             | DrawOp::Spatial { .. }
             | DrawOp::ClipRect { .. }

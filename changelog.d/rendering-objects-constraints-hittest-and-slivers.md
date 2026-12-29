@@ -1,6 +1,6 @@
 ### Fixed
 
-- Fixed `RenderContainer::set_decoration` to return `RenderUpdateImpact::LAYOUT` when `decoration.border` changes instead of `PAINT` only.
+- Fixed a changed `decoration.border` of a `RenderContainer`, which marked `RenderUpdateImpact::PAINT` alone, to mark `LAYOUT`.
 - Added `BoxConstraints::normalize()` and normalized `additional_constraints` in `RenderConstrainedBox` and `RenderContainer`, preventing release `f64::clamp` panics on inverted or `NaN` bounds.
 - Fixed `RenderConstrainedOverflowBox::inner_constraints` so single-bound overrides never produce inverted (`min > max`) or negative/`NaN` constraints.
 - Sanitized `min_extent` and `max_extent` across persistent header render objects in `PersistentHeaderCore` and guarded `f64::clamp` bounds in `RenderSliverFloatingPinnedPersistentHeader`.

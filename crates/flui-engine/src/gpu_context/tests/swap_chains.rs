@@ -64,9 +64,9 @@ fn a_window_its_adapter_cannot_present_to_is_refused_at_attach() {
 /// names a shown present by its place in its chain (X11's Present extension)
 /// is matched by that count. DX12 reads DXGI's own in its place.
 ///
-/// Red-check: keep the count in `Acquire::reconfigure` and the second present
-/// of the first frame counts one; keep it in `WindowSlot::commit` and so
-/// does the frame after the resize; count no present and every frame says 0.
+/// Red-check: keep the count in `HeldChain::replaced_by` and the second present
+/// of the first frame counts one, and so does the frame after the resize; count
+/// no present and every frame says 0.
 #[cfg(not(windows))]
 #[test]
 fn each_swap_chain_counts_its_presents_from_none() {
@@ -263,7 +263,7 @@ fn a_resize_whose_configure_panics_leaves_the_old_size() {
         .expect("the no-op backend makes a surface for any window");
     let mut window =
         WindowSlot::configured_without_capabilities(surface, (32, 16), ScriptedAcquire::Timeout);
-    window.panic_in_next_configure = true;
+    window.doubles.panic_in_next_configure = true;
     let gpu = context.gpu();
     let mut caught = FirstPanic::new();
     assert!(
@@ -328,7 +328,7 @@ fn a_slot_moved_to_an_sdr_display_reconfigures_for_its_range() {
 
     use crate::{
         SurfaceColor,
-        surface::slot::{SurfaceOffer, WindowSlot},
+        surface::{configuration::SurfaceOffer, slot::WindowSlot},
         testing::ScriptedAcquire,
     };
 
@@ -369,7 +369,7 @@ fn a_slot_moved_to_an_sdr_display_reconfigures_for_its_range() {
         (32, 16),
         ScriptedAcquire::Timeout,
     );
-    window.offered = Some(Arc::new(SurfaceOffer {
+    window.doubles.offered = Some(Arc::new(SurfaceOffer {
         capabilities: offered,
         hdr: wgpu::DisplayHdrInfo::default(),
         working_renderable: true,
@@ -445,7 +445,7 @@ fn a_change_of_headroom_drops_the_slots_copies() {
     use crate::{
         SurfaceColor,
         executor::{PresentOutcome, RasterBackend},
-        surface::slot::{SurfaceOffer, WindowSlot},
+        surface::{configuration::SurfaceOffer, slot::WindowSlot},
         testing::ScriptedAcquire,
     };
 
@@ -477,7 +477,7 @@ fn a_change_of_headroom_drops_the_slots_copies() {
             (32, 32),
             ScriptedAcquire::Success,
         );
-        window.offered = Some(Arc::new(SurfaceOffer {
+        window.doubles.offered = Some(Arc::new(SurfaceOffer {
             capabilities: offered,
             hdr: wgpu::DisplayHdrInfo::default(),
             working_renderable: true,

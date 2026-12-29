@@ -13,7 +13,7 @@
 
 use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
 use flui_layer::BackdropGroupKey;
-use flui_painting::paint::{BlendMode, ImageFilter};
+use flui_painting::paint::{BlendMode, GlassLens, ImageFilter};
 use flui_rendering::context::PaintContext;
 use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
 
@@ -34,6 +34,8 @@ pub struct RenderBackdropFilter {
     enabled: bool,
     #[affects(paint)]
     group: Option<BackdropGroupKey>,
+    #[affects(paint)]
+    lens: Option<GlassLens>,
 }
 
 impl RenderBackdropFilter {
@@ -45,7 +47,16 @@ impl RenderBackdropFilter {
             blend_mode: BlendMode::SrcOver,
             enabled: true,
             group: None,
+            lens: None,
         }
+    }
+
+    /// The pane of glass the filtered backdrop is seen through, as large as the box: it shows inside
+    /// the corners of the lens alone. `None`, the default, shows it flat all over the box.
+    #[must_use]
+    pub fn with_lens(mut self, lens: impl Into<Option<GlassLens>>) -> Self {
+        self.lens = lens.into();
+        self
     }
 
     /// The backdrop the filter samples: the one shared by `group`, or its own with `None`, the
@@ -90,6 +101,10 @@ impl Inspect for RenderBackdropFilter {
         out.value("filter", Value::Debug(Untyped::new(&self.filter)));
         out.field("blend_mode", &self.blend_mode);
         out.field("enabled", &self.enabled).default(&true);
+        if let Some(lens) = &self.lens {
+            #[expect(deprecated, reason = "a lens is a composite with no typed value")]
+            out.value("lens", Value::Debug(Untyped::new(lens)));
+        }
     }
 }
 
@@ -105,6 +120,7 @@ impl Render for RenderBackdropFilter {
                 node.filter.clone(),
                 node.blend_mode,
                 node.group.clone(),
+                node.lens,
                 PaintContext::paint_children_in_order,
             );
         }

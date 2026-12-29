@@ -514,6 +514,26 @@ fn scene_patch_damage() {
                 d::a_follower_whose_leader_leaves_damages_both_places,
             ),
             (
+                "an_effect_replaced_beside_followers_moves_none",
+                d::an_effect_replaced_beside_followers_moves_none,
+            ),
+            (
+                "an_effect_replaced_over_a_nested_leader_moves_its_follower",
+                d::an_effect_replaced_over_a_nested_leader_moves_its_follower,
+            ),
+            (
+                "a_boundary_slotted_or_left_out_moves_its_followers",
+                d::a_boundary_slotted_or_left_out_moves_its_followers,
+            ),
+            (
+                "a_follower_that_starts_to_hide_moves_the_followers_of_what_it_holds",
+                d::a_follower_that_starts_to_hide_moves_the_followers_of_what_it_holds,
+            ),
+            (
+                "a_hidden_follower_moves_the_bound_that_holds_it",
+                d::a_hidden_follower_moves_the_bound_that_holds_it,
+            ),
+            (
                 "a_patch_off_every_chain_resolves_no_follower",
                 d::a_patch_off_every_chain_resolves_no_follower,
             ),
@@ -584,6 +604,22 @@ fn scene_patch_damage() {
             (
                 "a_page_changes_as_a_recording_leaves_its_effect",
                 popup_changes::a_page_changes_as_a_recording_leaves_its_effect,
+            ),
+            (
+                "what_is_over_the_popups_is_on_the_pages_it_meets",
+                popup_changes::what_is_over_the_popups_is_on_the_pages_it_meets,
+            ),
+            (
+                "what_is_over_a_popup_is_in_the_order_of_the_window",
+                popup_changes::what_is_over_a_popup_is_in_the_order_of_the_window,
+            ),
+            (
+                "a_page_under_a_scale_is_whole_for_what_is_over_it",
+                popup_changes::a_page_under_a_scale_is_whole_for_what_is_over_it,
+            ),
+            (
+                "what_moves_over_a_popup_moves_its_page",
+                popup_changes::what_moves_over_a_popup_moves_its_page,
             ),
             (
                 "a_texture_draws_the_page_it_is_on",
@@ -1029,6 +1065,22 @@ fn motion_tracks() {
                 "a_scene_reports_when_its_last_track_settles",
                 t::a_scene_reports_when_its_last_track_settles,
             ),
+            (
+                "a_repeating_track_is_even_however_long_it_runs",
+                t::a_repeating_track_is_even_however_long_it_runs,
+            ),
+            (
+                "a_stepped_track_changes_on_the_nanosecond",
+                t::a_stepped_track_changes_on_the_nanosecond,
+            ),
+            (
+                "a_repeating_track_is_refused_scaled_and_ended",
+                t::a_repeating_track_is_refused_scaled_and_ended,
+            ),
+            (
+                "a_scene_tells_when_all_but_the_endless_rest",
+                t::a_scene_tells_when_all_but_the_endless_rest,
+            ),
         ],
     );
 }
@@ -1254,4 +1306,16 @@ fn watched_leaders() {
             ),
         ],
     );
+}
+
+/// A content of many effects updated a few at a time equals it built anew with the same layers
+/// ([`scene_effect_update::updates_of_a_crowded_content_equal_it_built_anew`]).
+#[test]
+fn updates_of_a_crowded_content_equal_it_built_anew() {
+    for mut run in [
+        scene_effect_update::Run::shared(),
+        scene_effect_update::Run::unshared(),
+    ] {
+        scene_effect_update::updates_of_a_crowded_content_equal_it_built_anew(&mut run);
+    }
 }

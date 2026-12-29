@@ -1,7 +1,6 @@
 ---
 paths:
   - "crates/*/src/**/*.rs"
-  - "packages/*/src/**/*.rs"
   - "src/**/*.rs"
 ---
 

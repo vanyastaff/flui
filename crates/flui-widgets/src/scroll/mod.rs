@@ -164,8 +164,8 @@ pub use sliver_table::{
 };
 pub use sliver_to_box_adapter::SliverToBoxAdapter;
 pub use sliver_varied_extent_list::{
-    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, SliverVariedExtentList,
-    StickyRows, StickyRowsError,
+    EAGER_EXTENT_LIMIT, ItemAppearance, ItemEffect, ItemExtentDelegate, ItemExtentDimensions,
+    ItemProgress, SliverVariedExtentList, StickyRows, StickyRowsError,
 };
 pub use sliver_visibility::SliverVisibility;
 pub use tree_sliver::{

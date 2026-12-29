@@ -459,7 +459,7 @@ impl GpuReplay {
         );
         let filter_binding = filter
             .map(|filter| {
-                filter.prepare_bind_group(
+                filter.upload(
                     ctx.device,
                     &ctx.pipelines.image_filter_layout,
                     ctx.resources,
@@ -489,7 +489,7 @@ impl GpuReplay {
                 pass.set_bind_group(1, &texture_binding, &[]);
                 pass.set_bind_group(2, &mapping, &[]);
                 if let Some(binding) = &filter_binding {
-                    pass.set_bind_group(3, binding, &[]);
+                    binding.bind(3, pass);
                 }
                 self.quads.bind(pass);
                 pass.set_vertex_buffer(1, buffer.slice(..));

@@ -14,6 +14,7 @@
 //! into the frame's post-frame lane. A steady layout queues nothing and requests
 //! no frame.
 
+use flui_foundation::ShortSort as _;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::fmt;
@@ -265,7 +266,7 @@ impl LeaderWatches {
             }
             std::mem::take(reading)
         };
-        reading.sort_unstable_by_key(|entry| entry.place);
+        reading.sort_short_by_key(|entry| entry.place);
         reading.retain(|entry| {
             #[cfg(feature = "testing")]
             self.probes.leader_read();

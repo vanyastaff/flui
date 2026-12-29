@@ -1,5 +1,7 @@
 //! Node, resource, and pass descriptors for the declarative `RenderGraph`.
 
+use std::ops::Range;
+
 use smallvec::SmallVec;
 
 /// Virtual texture handle inside a [`super::RenderGraph`].
@@ -17,8 +19,8 @@ pub(crate) enum PassKind {
     Render2d,
     /// Fullscreen or region image/color filter pass (blur, morphology, matrix).
     Filter,
-    /// A texture-to-texture copy: a backdrop read's group snapshot or the
-    /// rect it samples; a render pass clears its target first only where the
+    /// A texture-to-texture copy: the rect that the backdrop reads of a run
+    /// sample; a render pass clears its target first only where the
     /// copy leaves texels unwritten.
     Copy,
     /// Layer, coverage, or presentation composite pass.
@@ -79,6 +81,7 @@ pub(crate) struct ColorWriteDecl {
 pub(crate) struct PassNode {
     pub(crate) label: &'static str,
     pub(crate) kind: PassKind,
-    pub(crate) reads: SmallVec<[TextureHandle; 4]>,
+    /// Its part of what the passes of the graph read.
+    pub(crate) reads: Range<usize>,
     pub(crate) color_writes: SmallVec<[ColorWriteDecl; 2]>,
 }

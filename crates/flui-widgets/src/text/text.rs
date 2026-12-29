@@ -5,7 +5,7 @@ use std::rc::Rc;
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::{AnchoredText, RenderParagraph, SubtreeAnchor, TextLeader, TextLinkFocus};
 use flui_painting::typography::{
-    InlineSpan, TextAlign, TextLink, TextOverflow, TextSpan, TextStyle,
+    Hyphens, InlineSpan, SharedText, TextAlign, TextLink, TextOverflow, TextSpan, TextStyle,
 };
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
@@ -87,6 +87,7 @@ pub struct Text {
     max_lines: Option<u32>,
     wrap: bool,
     overflow: Option<TextOverflow>,
+    hyphens: Hyphens,
     links: Option<Rc<ReachedLinks>>,
     anchors: AnchoredPlaces,
     site: CreationSite,
@@ -106,7 +107,7 @@ pub(super) struct ReachedLinks {
 #[derive(Clone, Debug, PartialEq)]
 enum Content {
     /// A string, in the run's style.
-    Plain(String),
+    Plain(SharedText),
     /// A span tree and the widgets among its words, beneath the run's style.
     Rich(InlineContent),
 }
@@ -121,6 +122,7 @@ impl std::fmt::Debug for Text {
             .field("max_lines", &self.max_lines)
             .field("wrap", &self.wrap)
             .field("overflow", &self.overflow)
+            .field("hyphens", &self.hyphens)
             .field("links", &self.links.is_some())
             .field("anchors", &self.anchors)
             .finish_non_exhaustive()
@@ -131,7 +133,7 @@ impl Text {
     /// Display `data` in the ambient style, with its alignment, in the
     /// ambient [`Directionality`](crate::Directionality)'s reading direction.
     #[track_caller]
-    pub fn new(data: impl Into<String>) -> Self {
+    pub fn new(data: impl Into<SharedText>) -> Self {
         Self::with_content(Content::Plain(data.into()))
     }
 
@@ -154,6 +156,7 @@ impl Text {
             max_lines: None,
             wrap: true,
             overflow: None,
+            hyphens: Hyphens::Manual,
             links: None,
             anchors: AnchoredPlaces::default(),
             site: CreationSite::here(),
@@ -220,6 +223,14 @@ impl Text {
     #[must_use]
     pub fn overflow(mut self, overflow: TextOverflow) -> Self {
         self.overflow = Some(overflow);
+        self
+    }
+
+    /// Whether a line that ends at a soft hyphen (U+00AD) shows one. Unset, it does
+    /// ([`Hyphens::Manual`]).
+    #[must_use]
+    pub fn hyphens(mut self, hyphens: Hyphens) -> Self {
+        self.hyphens = hyphens;
         self
     }
 
@@ -309,6 +320,7 @@ impl PartialEq for Text {
             && self.max_lines == other.max_lines
             && self.wrap == other.wrap
             && self.overflow == other.overflow
+            && self.hyphens == other.hyphens
             && self.anchors == other.anchors
             && match (&self.links, &other.links) {
                 (Some(links), Some(others)) => Rc::ptr_eq(links, others),
@@ -341,8 +353,12 @@ impl Text {
             Some(own) => ambient.style.merge(own),
             None => ambient.style,
         };
+        // Left out where the merged style names a fill: the paragraph draws in that, and would listen
+        // to the colour for nothing.
+        let live_color = ambient.live_color.filter(|_| style.fill().is_none());
         RichText {
             content: self.span(style).into(),
+            live_color,
             align: self
                 .align
                 .or(ambient.text_align)
@@ -351,6 +367,7 @@ impl Text {
             max_lines: self.max_lines.or(ambient.max_lines),
             wrap: self.wrap,
             overflow: self.overflow.or(ambient.overflow).unwrap_or_default(),
+            hyphens: self.hyphens,
             text_sizing: sizing,
             font_weight_adjustment: weight,
             site: self.site,

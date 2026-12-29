@@ -6,8 +6,9 @@ use flui_painting::glyphs::{FontRasterizer, GlyphRasterizer};
 use flui_painting::paint::PathCommand;
 use flui_painting::styling::Color;
 use flui_painting::typography::{
-    DecorationThickness, FontStyle, FontWeight, TextAlign, TextDecoration, TextDecorationLines,
-    TextDecorationSkipInk, TextDecorationStyle, TextOverflow, TextSpan, TextStyle,
+    BaselineShift, DecorationThickness, FontStyle, FontWeight, TextAlign, TextDecoration,
+    TextDecorationLines, TextDecorationSkipInk, TextDecorationStyle, TextOverflow, TextSpan,
+    TextStyle,
 };
 use flui_painting::{
     Canvas, DisplayList, DrawOp, FontCollection, LongTextPainter, TextContext, TextMeasurement,
@@ -124,8 +125,19 @@ fn runs_between(
 /// room on each side: as the glyphs' own bitmaps say, upright, slanted by the raster, thickened,
 /// on a second line that is centred, and past an ellipsis.
 ///
-/// Red-check: leave the skew out of `OutlineSpans` and the slanted row moves; leave `across` out
-/// of `runs_of_line` and the centred and the cut rows do.
+/// Red-check: leave the skew out of `OutlineSpans` and the slanted row moves.
+/// ```diff
+/// src/glyphs/outline_span.rs
+/// -            let x = from[0] + (to[0] - from[0]) * along + y * self.shear;
+/// +            let x = from[0] + (to[0] - from[0]) * along;
+/// ```
+///
+/// Red-check: leave a glyph's `across` out of `runs_of_line` and the row cut at its start moves.
+/// ```diff
+/// src/parley_text/shape/line_ink.rs
+/// -                    Some((placed.shown(glyph), placed.across))
+/// +                    Some((placed.shown(glyph), 0.0))
+/// ```
 pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {
     let thick = TextDecoration::UNDERLINE
         .with_thickness(DecorationThickness::try_new(2.0).expect("a valid scale"));
@@ -135,6 +147,7 @@ pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {
     let bold = style()
         .with_font_weight(FontWeight::BOLD)
         .with_decoration(TextDecoration::UNDERLINE);
+    let shifted = |shift: BaselineShift| TextStyle::new().with_baseline_shift(shift);
     let bold_slanted = bold.clone().with_font_style(FontStyle::Italic);
     let rows = [
         ("tails", underlined("agpjx Quay"), 4000.0, 1.0, 3),
@@ -160,6 +173,18 @@ pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {
             3,
         ),
         ("thick", decorated("agpjx Quay", thick), 4000.0, 2.0, 3),
+        (
+            "a raised tail and lowered digits",
+            painter(
+                TextSpan::styled("ax", style().with_decoration(TextDecoration::UNDERLINE))
+                    .with_child(TextSpan::styled("y", shifted(BaselineShift::Superscript)))
+                    .with_child(TextSpan::styled("23", shifted(BaselineShift::Subscript)))
+                    .with_child(TextSpan::new(" xm")),
+            ),
+            4000.0,
+            1.0,
+            2,
+        ),
         (
             "a second line, centred",
             underlined("a quay beyond\nmy").with_text_align(TextAlign::Center),
@@ -244,6 +269,11 @@ pub(crate) fn a_line_is_whole_where_it_is_asked_to_be() {
 /// left between their tails: a dot, a dash or a wave that would fall in a gap is drawn whole.
 ///
 /// Red-check: let a run of one thickness show dots and `gg` has none.
+/// ```diff
+/// src/text_painter/decoration.rs
+/// -        TextDecorationStyle::Dotted => DOTTED + 1.0,
+/// +        TextDecorationStyle::Dotted => 1.0,
+/// ```
 pub(crate) fn letters_that_are_all_tails_keep_a_line() {
     for style in [
         TextDecorationStyle::Solid,
@@ -275,6 +305,11 @@ pub(crate) fn letters_that_are_all_tails_keep_a_line() {
 /// on the baseline.
 ///
 /// Red-check: begin the band of a wave over its top and the round letters break it.
+/// ```diff
+/// src/text_painter/decoration.rs
+/// -            (TextDecorationStyle::Wavy, _) => (top, top + 2.0 * thickness),
+/// +            (TextDecorationStyle::Wavy, _) => (top - thickness, top + 2.0 * thickness),
+/// ```
 pub(crate) fn a_thick_line_runs_on_under_letters_without_a_tail() {
     let drawn = |style, scale, skip_ink| {
         let decoration = TextDecoration::UNDERLINE

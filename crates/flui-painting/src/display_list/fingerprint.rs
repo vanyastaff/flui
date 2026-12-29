@@ -28,7 +28,7 @@ use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
 use super::{DisplayList, GlyphFill, ShapedParagraph};
 use crate::paint::ColorFilter;
 use crate::paint::{DashPattern, Image, ImageContent, ImageRange, ImageShader, Paint, Shader};
-use crate::styling::{Color, ColorRamp};
+use crate::styling::{Color, ColorRamp, MeshHandles, MeshPoint};
 
 impl DisplayList {
     /// A hash of what the list's commands draw, so two lists of one length
@@ -716,6 +716,29 @@ impl<S: Sink> Fingerprint<S> {
                     self.0.write_u32(index);
                 }
             }
+            StoredPayload::MeshGradient(mesh) => {
+                self.len(mesh.columns());
+                self.tag(&mesh.color_space());
+                self.len(mesh.points().len());
+                for MeshPoint { at, color, handles } in mesh.points() {
+                    self.f64(at.x);
+                    self.f64(at.y);
+                    self.color(*color);
+                    self.tag(handles);
+                    if let Some(MeshHandles {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    }) = handles
+                    {
+                        for handle in [left, top, right, bottom] {
+                            self.f64(handle.dx);
+                            self.f64(handle.dy);
+                        }
+                    }
+                }
+            }
             StoredPayload::Atlas(atlas) => {
                 self.len(atlas.sprites.len());
                 for sprite in &atlas.sprites {
@@ -784,6 +807,14 @@ impl<S: Sink> Fingerprint<S> {
         for v in env.radiance.coefficients().iter().flatten() {
             self.f32(*v);
         }
+        self.tag(&env.reflection);
+        if let Some(map) = &env.reflection {
+            if S::COMPARES {
+                self.0.write_usize(map.texels().as_ptr().addr());
+            } else {
+                self.0.write_u64(map.content_hash());
+            }
+        }
         self.f32(env.intensity);
         self.len(scene.punctual_lights().len());
         for light in scene.punctual_lights() {
@@ -795,6 +826,7 @@ impl<S: Sink> Fingerprint<S> {
                     }
                     self.f32(point.intensity);
                     self.f32(point.range);
+                    self.bool(point.casts_shadows);
                 }
                 crate::scene3d::PunctualLight3d::Spot(spot) => {
                     for v in spot
@@ -809,6 +841,7 @@ impl<S: Sink> Fingerprint<S> {
                     self.f32(spot.range);
                     self.f32(spot.inner_cone_angle);
                     self.f32(spot.outer_cone_angle);
+                    self.bool(spot.casts_shadows);
                 }
             }
         }
@@ -834,21 +867,37 @@ impl<S: Sink> Fingerprint<S> {
                 self.0.write_u64(inst.mesh.content_hash());
             }
             self.matrix(&inst.transform);
-            let mat = &inst.material;
-            for v in mat.base_color {
+            // Every field by its name, so that a new one does not compile until it is written.
+            let crate::scene3d::PbrMaterial {
+                base_color,
+                metallic,
+                roughness,
+                emissive,
+                base_color_texture,
+                surface_size,
+                metallic_roughness_texture,
+                normal_texture,
+                normal_scale,
+                emissive_texture,
+                occlusion_texture,
+                occlusion_strength,
+                alpha_blend,
+                double_sided,
+            } = &inst.material;
+            for &v in base_color {
                 self.f32(v);
             }
-            self.f32(mat.metallic);
-            self.f32(mat.roughness);
-            for v in mat.emissive {
+            self.f32(*metallic);
+            self.f32(*roughness);
+            for &v in emissive {
                 self.f32(v);
             }
-            self.bool(mat.alpha_blend);
-            self.bool(mat.double_sided);
-            self.0.write_u32(mat.surface_size.0);
-            self.0.write_u32(mat.surface_size.1);
-            self.tag(&mat.base_color_texture);
-            match &mat.base_color_texture {
+            self.bool(*alpha_blend);
+            self.bool(*double_sided);
+            self.0.write_u32(surface_size.0);
+            self.0.write_u32(surface_size.1);
+            self.tag(base_color_texture);
+            match base_color_texture {
                 Some(crate::scene3d::SurfaceContent::Image(img)) => self.image(img),
                 Some(crate::scene3d::SurfaceContent::Picture { list, background }) => {
                     self.picture(list);
@@ -857,14 +906,24 @@ impl<S: Sink> Fingerprint<S> {
                 Some(crate::scene3d::SurfaceContent::Layer(surface)) => self.layer_surface(surface),
                 None => {}
             }
-            self.tag(&mat.metallic_roughness_texture);
-            if let Some(img) = &mat.metallic_roughness_texture {
+            self.tag(metallic_roughness_texture);
+            if let Some(img) = metallic_roughness_texture {
                 self.image(img);
             }
-            self.tag(&mat.normal_texture);
-            if let Some(img) = &mat.normal_texture {
+            self.tag(normal_texture);
+            if let Some(img) = normal_texture {
                 self.image(img);
             }
+            self.f32(*normal_scale);
+            self.tag(emissive_texture);
+            if let Some(img) = emissive_texture {
+                self.image(img);
+            }
+            self.tag(occlusion_texture);
+            if let Some(img) = occlusion_texture {
+                self.image(img);
+            }
+            self.f32(*occlusion_strength);
         }
     }
 
@@ -1106,6 +1165,14 @@ impl<S: Sink> Fingerprint<S> {
                 paint,
             } => {
                 self.tag(blend_mode);
+                self.paint(paint);
+            }
+            DrawOp::MeshGradient {
+                rect,
+                mesh: _,
+                paint,
+            } => {
+                self.rect(rect);
                 self.paint(paint);
             }
             DrawOp::Color { color, blend_mode } => {

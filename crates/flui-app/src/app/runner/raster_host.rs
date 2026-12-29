@@ -192,10 +192,11 @@ struct Placed {
     owner_turn_owed: bool,
 }
 
-/// The executor as the owner holds it in each placement (ADR-0305 §10).
+/// The executor as the owner holds it in each placement (ADR-0305 §10). Both are over one backend
+/// type, so that the executor is compiled once.
 enum Executor {
     /// Turned by the owner, within the call that sent it work.
-    Inline(RasterExecutor<Box<dyn RasterBackend>>),
+    Inline(RasterExecutor<Box<dyn RasterBackend + Send>>),
     /// Turned by its own raster thread, which the handle stops. Shared so
     /// a window's detach waits for the thread with no borrow of the host
     /// held.
@@ -222,7 +223,7 @@ impl Executor {
             reason = "the web turns inline only; every other target may hold a raster thread"
         )
     )]
-    fn inline(&self) -> Option<&RasterExecutor<Box<dyn RasterBackend>>> {
+    fn inline(&self) -> Option<&RasterExecutor<Box<dyn RasterBackend + Send>>> {
         match self {
             Self::Inline(executor) => Some(executor),
             #[cfg(not(target_arch = "wasm32"))]
@@ -237,7 +238,7 @@ impl Executor {
             reason = "the web turns inline only; every other target may hold a raster thread"
         )
     )]
-    fn inline_mut(&mut self) -> Option<&mut RasterExecutor<Box<dyn RasterBackend>>> {
+    fn inline_mut(&mut self) -> Option<&mut RasterExecutor<Box<dyn RasterBackend + Send>>> {
         match self {
             Self::Inline(executor) => Some(executor),
             #[cfg(not(target_arch = "wasm32"))]
@@ -748,7 +749,7 @@ fn damage_mode() -> DamageMode {
 /// Win32's start a frame once its swap chain does not hold it back (ADR-0495), so what a
 /// thread takes off the owner there is the encoding and the submission, not a
 /// wait. The headless host stays inline, as ADR-0305 §10 places it, and so does
-/// every host whose development hook draws scenes (`draws_scenes`, ADR-0391 §2):
+/// every host of an application with a scene hook (`scene_hook`, ADR-0391 §2):
 /// a scene lent for one call is drawn within it.
 #[cfg_attr(
     all(
@@ -759,10 +760,10 @@ fn damage_mode() -> DamageMode {
 )]
 pub(crate) fn desktop_placement(
     host: flui_native::CurrentHost,
-    draws_scenes: bool,
+    scene_hook: bool,
 ) -> RasterPlacement {
     match host {
-        _ if draws_scenes => RasterPlacement::Inline,
+        _ if scene_hook => RasterPlacement::Inline,
         #[cfg(target_os = "linux")]
         flui_native::CurrentHost::Wayland | flui_native::CurrentHost::X11 => {
             RasterPlacement::Threaded

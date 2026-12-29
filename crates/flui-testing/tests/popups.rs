@@ -46,8 +46,23 @@ impl ViewState<Root> for RootState {
     }
 }
 
-/// Red-check: leave the area out of `HeadlessWindow::state`, the popups on a
-/// minimized window, or the report undelivered.
+/// Red-check: leave the area out of `HeadlessWindow::state`.
+/// ```diff
+/// src/host/window.rs
+/// -            .with_capabilities(self.capabilities())
+/// -            .with_popup_area(self.popup_area.borrow().clone());
+/// +            .with_capabilities(self.capabilities());
+/// ```
+/// Red-check: leave the popups on a minimized window.
+/// ```diff
+/// src/host/window.rs
+/// -                    self.popups.borrow_mut().leave();
+/// ```
+/// Red-check: leave the report undelivered.
+/// ```diff
+/// src/host/window_lifecycle.rs
+/// -            self.ui_runtime().handle_popup(window.0, id, event);
+/// ```
 #[test]
 fn a_window_with_a_screen_shows_popups_and_reports_of_them() {
     let area = PopupArea::Screen(
@@ -101,6 +116,11 @@ fn a_window_with_a_screen_shows_popups_and_reports_of_them() {
 /// took away or did not show, though the first to hear fails.
 ///
 /// Red-check: report a popup outside the containment.
+/// ```diff
+/// src/host.rs
+/// -                unheard.contain(|| self.ui_runtime().handle_popup(presentation, popup, gone));
+/// +                self.ui_runtime().handle_popup(presentation, popup, gone);
+/// ```
 #[test]
 fn every_popup_a_window_left_behind_is_told_of() {
     let area = PopupArea::Screen(
@@ -146,6 +166,11 @@ fn every_popup_a_window_left_behind_is_told_of() {
 /// window before it is the one raised.
 ///
 /// Red-check: deliver the state outside the containment.
+/// ```diff
+/// src/host.rs
+/// -                unheard.contain(|| self.observe(presentation, state));
+/// +                self.observe(presentation, state);
+/// ```
 #[test]
 fn a_failed_state_observer_costs_no_popup_its_report() {
     let area = PopupArea::Screen(
@@ -193,8 +218,27 @@ fn a_failed_state_observer_costs_no_popup_its_report() {
 /// A press in one window tells every popup of another, the last opened first, though one fails to
 /// hear, and still reaches what it was made on. A popup opened as another goes stays.
 ///
-/// Red-check: stop at the first failure, walk the popups as they opened, or let the failure end the
-/// press.
+/// Red-check: stop at the first failure.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/popups.rs
+///          for (presentation, popup) in popups {
+/// +            if first.is_held() {
+/// +                break;
+/// +            }
+///              let window = self.presentations.get(presentation);
+/// ```
+/// Red-check: walk the popups as they opened.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/popups.rs
+/// -                let popups = window.open_popups().into_iter();
+/// +                let popups = window.open_popups().into_iter().rev();
+/// ```
+/// Red-check: let the failure end the press.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/input.rs
+/// -            committed.absorb(self.dismiss_popups_for_a_press(popups));
+/// +            self.dismiss_popups_for_a_press(popups).resume();
+/// ```
 #[test]
 fn a_press_elsewhere_survives_a_popup_that_fails_to_hear() {
     let area = PopupArea::Screen(
@@ -246,9 +290,9 @@ fn a_press_elsewhere_survives_a_popup_that_fails_to_hear() {
 
 /// The page of a popup, over `child`.
 #[derive(Clone)]
-struct Page {
-    popup: PopupId,
-    child: Child,
+pub(crate) struct Page {
+    pub(crate) popup: PopupId,
+    pub(crate) child: Child,
 }
 
 impl ConfiguredView for Page {
@@ -338,7 +382,20 @@ fn press(host: &HeadlessHost, popup: PopupId, down: bool) {
 /// lies past its window, until the frame that commits a tree without it. That frame cancels the
 /// press in flight, and the popup takes input again once a page of it is back.
 ///
-/// Red-check: keep the surface of a page that left the tree, or end none of its input.
+/// Red-check: keep the surface of a page that left the tree.
+/// ```diff
+/// /crates/flui-runtime/src/presentation/popup_surfaces.rs
+/// -            let stays = now.is_some_and(|root| root.node == *page);
+/// +            let stays = now.is_none_or(|root| root.node == *page);
+/// ```
+/// Red-check: end none of the input of a page that left.
+/// ```diff
+/// /crates/flui-runtime/src/presentation/popup_surfaces.rs
+/// -                self.held_pointer_input()
+/// -                    .borrow_mut()
+/// -                    .drop_surface(InputSurface::Popup(popup));
+/// -                self.gestures.withdraw_popup(popup);
+/// ```
 #[test]
 fn a_released_popup_surface_takes_no_input() {
     let ids = IdMint::<PopupId>::new();
@@ -384,6 +441,15 @@ fn a_released_popup_surface_takes_no_input() {
 /// tap that closed the popup was refused, and is again.
 ///
 /// Red-check: look a recorded popup up among the surfaces a host embedded.
+/// ```diff
+/// src/host/window_lifecycle.rs
+/// -            flui_runtime::RecordedSurface::Popup(popup) => {
+/// -                flui_interaction::ids::InputSurface::Popup(popup)
+/// -            }
+/// +            flui_runtime::RecordedSurface::Popup(popup) => {
+/// +                self.surface_of(presentation, flui_runtime::RecordedSurface::Embedded(std::num::NonZeroU64::new(popup.get()).expect("a popup id")))
+/// +            }
+/// ```
 #[test]
 fn a_press_on_a_popup_replays_to_its_page() {
     let popup = IdMint::<PopupId>::new().next().expect("an id");
@@ -424,7 +490,16 @@ fn a_press_on_a_popup_replays_to_its_page() {
 /// A page mounted for a popup that has one takes the popup over: the press held on the last page
 /// ends there, and the next reaches the new page.
 ///
-/// Red-check: keep the page a popup shows for as long as the tree holds any page of it.
+/// Red-check: keep the page a popup shows for as long as the tree holds any
+/// page of it.
+/// ```diff
+/// /crates/flui-runtime/src/presentation/popup_surfaces.rs
+/// -            let stays = now.is_some_and(|root| root.node == *page);
+/// +            let stays = roots.iter().any(|root| root.popup == popup && root.node == *page);
+/// @@
+/// -            shown.insert(InputSurface::Popup(root.popup), root.node);
+/// +            shown.entry(InputSurface::Popup(root.popup)).or_insert(root.node);
+/// ```
 #[test]
 fn a_page_that_takes_a_popup_over_ends_the_press_on_the_last() {
     let popup = IdMint::<PopupId>::new().next().expect("an id");

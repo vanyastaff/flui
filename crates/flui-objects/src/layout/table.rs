@@ -110,17 +110,12 @@ pub struct RenderTable {
     text_direction: TextDirection,
     /// Total table width (sum of resolved column widths).
     table_width: f64,
-    /// The first row's baseline distance, if any cell in it resolved to
-    /// `TableCellVerticalAlignment::Baseline` with a real baseline value.
+    /// The first row's baseline distance, if the table has a `text_baseline` and the row a
+    /// `TableCellVerticalAlignment::Baseline` cell.
     baseline_distance: Option<f64>,
     /// Latches the irregular-grid warning, cleared by a child count that
     /// divides evenly again.
     irregular_grid_warned: bool,
-    /// Whether every cell placed by the last layout stayed inside its row's
-    /// `[row_tops[y], row_tops[y + 1])` interval. Cleared when a `Baseline`
-    /// cell without a baseline shifts past `row_tops[y + 1]`, so `hit_test`
-    /// falls back to scanning.
-    rows_disjoint: bool,
 }
 
 impl RenderTable {
@@ -152,7 +147,6 @@ impl RenderTable {
             table_width: 0.0,
             baseline_distance: None,
             irregular_grid_warned: false,
-            rows_disjoint: true,
         }
     }
 
@@ -505,6 +499,16 @@ impl RenderTable {
     }
 }
 
+/// How far down a [`TableCellVerticalAlignment::Baseline`] cell of `size` its baseline is: the one it
+/// `reported`, or its bottom edge, where a cell with no line of text (a swatch, an image) stands on
+/// the line of its row as an inline box does (CSS 2.2 §17.5.3). Flutter's `RenderTable` counts such a
+/// cell from the row's top and then draws it below that line, past the end of its row.
+fn baseline_of_cell(reported: Option<f64>, size: Size) -> f64 {
+    reported
+        .filter(|distance| distance.is_finite())
+        .unwrap_or(size.height)
+}
+
 /// The largest intrinsic width of `kind` among the `row_count` cells of column `x`, each asked
 /// through `cell_width(index, height, kind)` at an unbounded height.
 fn widest_cell(
@@ -592,7 +596,6 @@ impl RenderBox for RenderTable {
             self.interior_column_lefts.clear();
             self.table_width = 0.0;
             self.baseline_distance = None;
-            self.rows_disjoint = true;
             return Ok(constraints.constrain(Size::ZERO));
         }
 
@@ -665,7 +668,6 @@ impl RenderBox for RenderTable {
         self.spare_row_tops.clear();
         self.spare_row_tops.reserve(row_count + 1);
         let mut next_baseline_distance = None;
-        let mut next_rows_disjoint = true;
         let mut row_top = 0.0_f64;
         let mut alignments: SmallVec<[TableCellVerticalAlignment; 16]> =
             SmallVec::with_capacity(column_count);
@@ -713,26 +715,18 @@ impl RenderBox for RenderTable {
                         let cc = BoxConstraints::tight_for(Some(widths[x]), None);
                         let size = ctx.layout_child(idx, cc)?;
                         cell_sizes[x] = size;
-                        // A cell missing an actual baseline (or the table
-                        // missing an explicit `text_baseline`) degrades to a
-                        // top-anchored contribution — this also covers an
-                        // unset `text_baseline` instead of asserting
-                        // (library code must not panic on a config gap).
-                        let baseline = self
-                            .text_baseline
-                            .map(|kind| ctx.child_distance_to_actual_baseline(idx, kind))
-                            .transpose()?
-                            .flatten();
-                        match baseline {
-                            Some(distance) => {
-                                before_baseline = before_baseline.max(distance);
-                                after_baseline = after_baseline.max(size.height - distance);
-                                baselines[x] = distance;
-                                have_baseline = true;
-                            }
-                            None => {
-                                row_height = row_height.max(size.height);
-                            }
+                        // Without an explicit `text_baseline` there is no line to
+                        // stand on, and the cell is a top-anchored one instead of
+                        // an assertion (library code must not panic on a config gap).
+                        if let Some(kind) = self.text_baseline {
+                            let reported = ctx.child_distance_to_actual_baseline(idx, kind)?;
+                            let distance = baseline_of_cell(reported, size);
+                            before_baseline = before_baseline.max(distance);
+                            after_baseline = after_baseline.max(size.height - distance);
+                            baselines[x] = distance;
+                            have_baseline = true;
+                        } else {
+                            row_height = row_height.max(size.height);
                         }
                     }
                     // `IntrinsicHeight` is measured here, unlike `Fill`:
@@ -770,9 +764,6 @@ impl RenderBox for RenderTable {
                     TableCellVerticalAlignment::Baseline => {
                         let delta = before_baseline - baselines[x];
                         let dy = if delta.is_finite() { delta } else { 0.0 };
-                        if dy + cell_sizes[x].height > row_height {
-                            next_rows_disjoint = false;
-                        }
                         Offset::new(left, row_top + dy)
                     }
                     TableCellVerticalAlignment::Top => Offset::new(left, row_top),
@@ -808,7 +799,6 @@ impl RenderBox for RenderTable {
         self.interior_column_lefts.extend_from_slice(next_interior);
         self.table_width = table_width;
         self.baseline_distance = next_baseline_distance;
-        self.rows_disjoint = next_rows_disjoint;
 
         Ok(constraints.constrain(Size::new(table_width, row_top)))
     }
@@ -859,17 +849,14 @@ impl RenderBox for RenderTable {
                     TableCellVerticalAlignment::Baseline => {
                         let cc = BoxConstraints::tight_for(Some(width), None);
                         let size = ctx.child_dry_layout(idx, cc)?;
-                        let baseline = match self.text_baseline {
-                            Some(kind) => ctx.child_dry_baseline(idx, cc, kind)?,
-                            None => None,
-                        };
-                        match baseline {
-                            Some(distance) => {
-                                before_baseline = before_baseline.max(distance);
-                                after_baseline = after_baseline.max(size.height - distance);
-                                have_baseline = true;
-                            }
-                            None => row_height = row_height.max(size.height),
+                        if let Some(kind) = self.text_baseline {
+                            let reported = ctx.child_dry_baseline(idx, cc, kind)?;
+                            let distance = baseline_of_cell(reported, size);
+                            before_baseline = before_baseline.max(distance);
+                            after_baseline = after_baseline.max(size.height - distance);
+                            have_baseline = true;
+                        } else {
+                            row_height = row_height.max(size.height);
                         }
                     }
                     TableCellVerticalAlignment::Top
@@ -1031,7 +1018,7 @@ impl RenderBox for RenderTable {
 
         // First row (indices `0..column_count`): the table baseline is the max
         // dry-baseline over its `Baseline`-aligned cells (the live path's
-        // `before_baseline`), or `None` if none report a baseline.
+        // `before_baseline`), or `None` if it has none.
         // Row 0's cells are the flat children `0..column_count`, so the
         // column index doubles as the row-0 child index.
         let mut before_baseline: Option<f64> = None;
@@ -1046,12 +1033,10 @@ impl RenderBox for RenderTable {
             match alignment {
                 TableCellVerticalAlignment::Baseline => {
                     let cell_constraints = BoxConstraints::tight_for(Some(width), None);
-                    if let Some(distance) =
-                        ctx.child_dry_baseline(cell, cell_constraints, text_baseline)?
-                    {
-                        before_baseline =
-                            Some(before_baseline.map_or(distance, |b| b.max(distance)));
-                    }
+                    let reported = ctx.child_dry_baseline(cell, cell_constraints, text_baseline)?;
+                    let size = ctx.child_dry_layout(cell, cell_constraints)?;
+                    let distance = baseline_of_cell(reported, size);
+                    before_baseline = Some(before_baseline.map_or(distance, |b| b.max(distance)));
                 }
                 TableCellVerticalAlignment::Top
                 | TableCellVerticalAlignment::Middle
@@ -1075,7 +1060,13 @@ impl RenderBox for RenderTable {
                     self.table_width,
                     self.row_tops[y + 1],
                 );
-                paint_decoration(ctx, decoration, rect, DecorationPaintOptions::default());
+                paint_decoration(
+                    ctx,
+                    decoration,
+                    None,
+                    rect,
+                    DecorationPaintOptions::default(),
+                );
             }
         }
 
@@ -1116,9 +1107,7 @@ impl RenderBox for RenderTable {
         if child_count == 0 {
             return false;
         }
-        if self.rows_disjoint
-            && let Some(hit) = self.hit_test_rows_in_sequence(ctx, row_count)
-        {
+        if let Some(hit) = self.hit_test_rows_in_sequence(ctx, row_count) {
             return hit;
         }
         for i in (0..child_count).rev() {

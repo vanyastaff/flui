@@ -342,5 +342,5 @@ impl<T> IndexMut<usize> for PagedSlab<T> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

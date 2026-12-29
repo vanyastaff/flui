@@ -497,14 +497,23 @@ impl FocusManager {
             self.primary_moved_in_tree();
             return;
         }
+        let transitions = self.transitions();
+        let can_settle = || {
+            !self.closed.get()
+                && self.transitions() == transitions
+                && self
+                    .primary_focus()
+                    .is_some_and(|primary| Rc::ptr_eq(&primary, &orphan))
+        };
         let mut failure = FocusClosePanic::for_rejection(self.notification_failure_mode());
         let guard = self.notification_failure_scope(failure.preserving());
         let settled = if let Some(unit) = marker.unit().filter(|unit| self.is_eligible(unit)) {
             let target = unit.entry_target(&mut failure);
             guard.preserve(failure.preserving());
-            let settled = failure
-                .invoke(|| self.request_focus(&target, FocusCause::Programmatic))
-                .unwrap_or(false);
+            let settled = can_settle()
+                && failure
+                    .invoke(|| self.request_focus(&target, FocusCause::Programmatic))
+                    .unwrap_or(false);
             guard.preserve(failure.preserving());
             failure.retire(target);
             guard.preserve(failure.preserving());
@@ -517,24 +526,47 @@ impl FocusManager {
             // parks the focus on a scope with no candidate.
             let successor = match marker.surviving_scope() {
                 Some((scope, true)) => {
+                    let scope_id = scope.as_focus_node().id();
                     let candidate = marker.successor_in(&scope).or_else(|| {
                         let order = failure.invoke(|| scope.sorted_traversal_order(None));
                         guard.preserve(failure.preserving());
-                        let mut iter = order.into_iter().flatten();
-                        let first = iter.next();
-                        for rest in iter {
-                            failure.retire(rest);
-                            guard.preserve(failure.preserving());
+                        let mut chosen = None;
+                        for node in order.into_iter().flatten() {
+                            if chosen.is_none()
+                                && self.is_eligible(&node)
+                                && !node.is_scope()
+                                && !node.skip_traversal()
+                                && node.ancestors().any(|parent| parent.id() == scope_id)
+                            {
+                                chosen = Some(node);
+                            } else {
+                                failure.retire(node);
+                                guard.preserve(failure.preserving());
+                            }
                         }
-                        first
+                        chosen
                     });
                     failure.retire(scope);
                     guard.preserve(failure.preserving());
                     candidate
                 }
                 Some((scope, false)) => {
-                    let candidate = failure.invoke(|| scope.preferred_first_focus()).flatten();
+                    let scope_id = scope.as_focus_node().id();
+                    let raw = failure.invoke(|| scope.preferred_first_focus()).flatten();
                     guard.preserve(failure.preserving());
+                    let candidate = match raw {
+                        Some(node)
+                            if self.is_eligible(&node)
+                                && node.ancestors().any(|parent| parent.id() == scope_id) =>
+                        {
+                            Some(node)
+                        }
+                        other => {
+                            failure.retire(other);
+                            guard.preserve(failure.preserving());
+                            None
+                        }
+                    };
                     failure.retire(scope);
                     guard.preserve(failure.preserving());
                     candidate
@@ -542,11 +574,18 @@ impl FocusManager {
                 None => None,
             };
             successor.is_some_and(|successor| {
-                let target = successor.entry_target(&mut failure);
+                let target = if can_settle() {
+                    Some(successor.entry_target(&mut failure))
+                } else {
+                    None
+                };
                 guard.preserve(failure.preserving());
-                let settled = failure
-                    .invoke(|| self.request_focus(&target, FocusCause::Programmatic))
-                    .unwrap_or(false);
+                let settled = target.as_ref().is_some_and(|target| {
+                    can_settle()
+                        && failure
+                            .invoke(|| self.request_focus(target, FocusCause::Programmatic))
+                            .unwrap_or(false)
+                });
                 guard.preserve(failure.preserving());
                 failure.retire(target);
                 guard.preserve(failure.preserving());
@@ -555,12 +594,7 @@ impl FocusManager {
                 settled
             })
         };
-        if !settled
-            && !self.closed.get()
-            && self
-                .primary_focus()
-                .is_some_and(|primary| Rc::ptr_eq(&primary, &orphan))
-        {
+        if !settled && can_settle() {
             let _ = failure.invoke(|| self.set_primary_focus(None, FocusCause::Programmatic));
             guard.preserve(failure.preserving());
         }
@@ -1025,6 +1059,25 @@ impl FocusManager {
         self.traverse(TraversalDirection::Backward)
     }
 
+    /// The nodes Tab visits from where the focus is, in the order it visits them: those of the
+    /// primary node's enclosing traversal scope, of the root scope while nothing is focused. Links
+    /// a node overrides its neighbours with are not followed. Empty once the owner is closed.
+    pub fn traversal_order(&self) -> Vec<Rc<FocusNode>> {
+        if self.closed.get() {
+            return Vec::new();
+        }
+        let current = self.primary_focus().map(|node| node.traversal_unit());
+        self.traversal_scope(current.as_ref())
+            .sorted_traversal_order(None)
+    }
+
+    /// The scope Tab moves in from `current`, the traversal unit the focus is in.
+    fn traversal_scope(&self, current: Option<&Rc<FocusNode>>) -> Rc<FocusScopeNode> {
+        current
+            .and_then(|unit| unit.as_scope().or_else(|| unit.enclosing_scope()))
+            .unwrap_or_else(|| Rc::clone(&self.root_scope))
+    }
+
     fn traverse(&self, direction: TraversalDirection) -> bool {
         if self.closed.get() {
             return false;
@@ -1035,10 +1088,7 @@ impl FocusManager {
         }
         // Traversal moves between units: from inside one it continues after it.
         let current = self.primary_focus().map(|node| node.traversal_unit());
-        let scope = current
-            .as_ref()
-            .and_then(|node| node.as_scope().or_else(|| node.enclosing_scope()))
-            .unwrap_or_else(|| Rc::clone(&self.root_scope));
+        let scope = self.traversal_scope(current.as_ref());
         // A scope may temporarily hold primary focus while an explicit
         // first-focus intent waits for its first eligible descendant. Treat
         // that parked scope like "no cursor" so Tab enters its descendants.
@@ -1684,7 +1734,7 @@ mod tests {
     use flui_foundation::geometry::Rect;
 
     use super::*;
-    use crate::focus::focus_scope::{FocusDetachOutcome, TraversalEdgeBehavior};
+    use crate::focus::focus_scope::{FocusDetachOutcome, RectOnly, TraversalEdgeBehavior};
 
     fn manager_with_nodes(count: usize) -> (Rc<FocusManager>, Vec<Rc<FocusNode>>) {
         let manager = FocusManager::new();
@@ -1974,7 +2024,7 @@ mod tests {
     }
 
     impl crate::focus::FocusTraversalPolicy for ClosingPolicy {
-        fn order(&self, _: &mut [Rc<FocusNode>], _: flui_foundation::TextDirection) {
+        fn order(&self, _: &mut [Rc<FocusNode>]) {
             let _ = &self.0;
         }
     }
@@ -1992,7 +2042,7 @@ mod tests {
             (&["manager listener"], None, "manager listener"),
             (&["global handler"], None, "global handler"),
             (&["key handler"], None, "key handler"),
-            (&["rect provider"], None, "rect provider"),
+            (&["position"], None, "position"),
             (&["context"], None, "context"),
             (&["policy"], None, "policy"),
             (
@@ -2000,7 +2050,7 @@ mod tests {
                 Some("node callback"),
                 "node callback",
             ),
-            (&["key handler", "rect provider"], None, "key handler"),
+            (&["key handler", "position"], None, "key handler"),
             (
                 &["manager listener", "global handler"],
                 None,
@@ -2042,11 +2092,11 @@ mod tests {
                 let _ = &owner;
                 KeyEventResult::Handled
             }));
-            let owner = capture("rect provider");
-            let rect_registration = nodes[1].register_rect_provider(Rc::new(move || {
+            let owner = capture("position");
+            let rect_registration = nodes[1].register_position(Rc::new(RectOnly(move || {
                 let _ = &owner;
                 None
-            }));
+            })));
             let context_registration = nodes[1].register_context(Rc::new(capture("context")));
             manager
                 .root_scope()
@@ -2074,7 +2124,7 @@ mod tests {
             }));
             let _ = catch_unwind(AssertUnwindSafe(|| manager.clear_global_key_handlers()));
             let _ = catch_unwind(AssertUnwindSafe(|| nodes[1].clear_on_key_event()));
-            let _ = catch_unwind(AssertUnwindSafe(|| nodes[1].clear_rect_provider()));
+            let _ = catch_unwind(AssertUnwindSafe(|| nodes[1].clear_position()));
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 nodes[1].register_context(Rc::new(())).relinquish();
             }));
@@ -2106,7 +2156,7 @@ mod tests {
                 "manager listener",
                 "global handler",
                 "key handler",
-                "rect provider",
+                "position",
                 "context",
                 "policy",
             ];
@@ -2222,7 +2272,7 @@ mod tests {
     }
 
     impl<T> crate::focus::FocusTraversalPolicy for RejectedPolicy<T> {
-        fn order(&self, _: &mut [Rc<FocusNode>], _: flui_foundation::TextDirection) {
+        fn order(&self, _: &mut [Rc<FocusNode>]) {
             panic!("closed scope accepted policy")
         }
     }
@@ -2250,10 +2300,10 @@ mod tests {
                     panic!("closed node accepted listener");
                 });
             }
-            3 => node.set_rect_provider(Rc::new(move || {
+            3 => node.set_position(Rc::new(RectOnly(move || {
                 let _ = &capture;
                 panic!("closed node accepted rectangle provider");
-            })),
+            }))),
             4 => {
                 assert!(!node.register_context(Rc::new(capture)).is_current());
             }

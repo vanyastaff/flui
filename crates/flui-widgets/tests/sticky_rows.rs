@@ -7,11 +7,19 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_foundation::geometry::Size;
+use flui_objects::RenderViewport;
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::constraints::AxisDirection;
+use flui_rendering::protocol::BoxProtocol;
+use flui_rendering::view::FixedViewportOffset;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find, matcher};
-use flui_view::ViewExt;
+use flui_view::element::ElementKind;
+use flui_view::{RenderObjectContext, RenderView, View, ViewExt};
 use flui_widgets::prelude::*;
-use flui_widgets::{ItemExtentDelegate, ItemExtentDimensions, StickyRows};
+use flui_widgets::{
+    ItemExtentDelegate, ItemExtentDimensions, PinnedHeaderSliver, SliverToBoxAdapter, StickyRows,
+};
 
 /// The main-axis extent of every row but the tall last one of the reveal test.
 const ROW: f64 = 20.0;
@@ -1028,4 +1036,82 @@ fn a_nested_lists_sticky_header_does_not_hold_back_the_outer_list() {
         );
         t.finish();
     }
+}
+
+/// A viewport of slivers that is not one of the framework's scroll views: no scroll position moves
+/// it.
+#[derive(Clone)]
+struct StillViewport(Vec<BoxedView>);
+
+impl RenderView for StillViewport {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderViewport<FixedViewportOffset>;
+
+    fn create_render_object(&self, _: &RenderObjectContext<'_>) -> Self::RenderObject {
+        RenderViewport::with_offset(
+            AxisDirection::TopToBottom,
+            AxisDirection::LeftToRight,
+            FixedViewportOffset::zero(),
+        )
+    }
+
+    fn update_render_object(
+        &self,
+        _: &RenderObjectContext<'_>,
+        _: &mut Self::RenderObject,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+
+    fn has_children(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+        self.0.iter().for_each(visitor);
+    }
+}
+
+impl View for StillViewport {
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::render_variable(self)
+    }
+}
+
+/// What a viewport pins it pins at its own edge, whatever the type of that viewport: focus on a row
+/// that stands in full at the outer list's edge scrolls nothing.
+#[test]
+fn a_header_pinned_in_any_inner_viewport_does_not_hold_back_the_outer_list() {
+    let controller = ScrollController::new();
+    let pressed = Pressed::default();
+    let outer = ListView::builder(2, 400.0, move |index| {
+        Some(match index {
+            0 => {
+                let row = |index| {
+                    let row = button(format!("Row {index}"), &pressed);
+                    SliverToBoxAdapter::new().child(row).boxed()
+                };
+                let header = PinnedHeaderSliver::new(SizedBox::new(200.0, ROW)).boxed();
+                let slivers = std::iter::once(header).chain((1..20).map(row)).collect();
+                SizedBox::height(20.0 * ROW)
+                    .child(StillViewport(slivers))
+                    .boxed()
+            }
+            _ => SizedBox::new(200.0, 400.0).boxed(),
+        })
+    })
+    .controller(controller.clone());
+    let mut t = show(outer);
+    controller.jump_to(5.0 * ROW).expect("no build is running");
+    t.pump();
+    assert_eq!(t.rect(&find::button("Row 5")).y, 0.0, "premise");
+    t.semantics_action(
+        &find::button("Row 6"),
+        flui_protocol::wire::ActionName::Focus,
+    );
+    t.press_keys(&["Shift+Tab"]);
+    t.expect(&find::button("Row 5"), matcher::focused());
+    t.settle();
+    assert_eq!(controller.pixels(), 5.0 * ROW);
+    t.finish();
 }

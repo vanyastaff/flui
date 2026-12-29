@@ -77,8 +77,8 @@ fn a_font_registered_later_is_drawn_by_the_next_turn() {
     assert!(app.turn().frame.is_some());
 }
 
-/// A key the focused widget handles is used by the interface. A key it does not handle, and a
-/// pointer, are not. An application that takes the keyboard away ends the keys and the press that
+/// A key the focused widget handles is used by the interface, and one it does not handle is not. An
+/// application that takes the keyboard away ends the keys and the press that
 /// are held, and the widget has the focus again when the keyboard comes back.
 #[test]
 fn losing_the_keyboard_ends_what_is_held_and_keeps_the_focused_widget() {
@@ -103,7 +103,7 @@ fn losing_the_keyboard_ends_what_is_held_and_keeps_the_focused_widget() {
     assert_eq!(app.ui.input(key(Code::Enter)), InputHandled::Yes);
     assert_eq!(app.ui.input(key(Code::KeyQ)), InputHandled::No);
     let press = pointer(true, app.ui.event_time(app.now));
-    assert_eq!(app.ui.input(press), InputHandled::No);
+    assert_eq!(app.ui.input(press), InputHandled::Yes);
     app.ui.set_focused(false);
     assert_eq!(cancelled.get(), 2, "both held keys ended");
     app.turn_after(Duration::from_secs(1))

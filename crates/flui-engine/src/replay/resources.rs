@@ -23,7 +23,7 @@ pub(crate) struct ReplayResources {
     frame_graph: FrameGraph,
     /// Bounded LRU cache of 1D and 3D GPU color lookup textures keyed by `ColorLut::id()`.
     luts: LutCache,
-    /// Persistent 3D mesh buffers, shadow map, and MSAA / Depth / WBOIT attachments.
+    /// Persistent 3D mesh buffers, shadow atlases, and MSAA / Depth / WBOIT attachments.
     scene3d: Scene3dResources,
     /// The still scenes' images each window keeps, lent by the GPU context
     /// for a draw or a memory pass (ADR-0473).
@@ -45,6 +45,10 @@ impl ReplayResources {
     /// The frame's render graph, for replay to find a lowered op's stages.
     pub(crate) fn frame_graph(&self) -> &FrameGraph {
         &self.frame_graph
+    }
+
+    pub(crate) fn frame_graph_mut(&mut self) -> &mut FrameGraph {
+        &mut self.frame_graph
     }
 
     /// Lowers `items` onto the frame graph and binds its transients from

@@ -106,7 +106,7 @@ and alpha are added to it one at a time.
 
 ```rust
 pub struct TrackTime(u64);              // nanoseconds since MonotonicClock::epoch()
-pub enum MotionTrack { Spring(SpringTrack), CubicBezier(CubicBezierTrack) }  // #[non_exhaustive]
+pub enum MotionTrack { Spring(SpringTrack), CubicBezier(CubicBezierTrack), Repeat(RepeatTrack) }  // #[non_exhaustive]
 pub struct TrackSample { pub value: f64, pub velocity: f64 }
 
 impl MotionTrack {
@@ -127,6 +127,12 @@ whose control points leave the unit interval in time).
 `flui_platform::EventTime` (ADR-0207 §2), so an event's time names a track time by identity and a
 manual clock drives both. `TrackTime::REST` is the end of the timeline: every track evaluated
 there is at its target, which is what a reader that names no time gets.
+
+A `RepeatTrack` goes evenly from one value to another in a period and begins again, for a motion that
+has no target: a spinner's turn, the sweep of a loading placeholder. `stepped` holds it at places
+evenly apart instead. It settles at `TrackTime::REST`, which is never, and a reader that names no time
+gets the value it starts from. The place in the period is a remainder of whole nanoseconds, so it is
+as even after a year as at the start. Retargeted, it ends in a straight curve of one period.
 
 ### §2. A track lives in the layer it moves
 
@@ -158,7 +164,15 @@ colour is animated in: `ColorFilterLayer::tint(track)` gives all it draws the co
 (`BlendMode::SrcIn`), so ink recorded once in opaque white, a fill, letters or an icon, changes its colour with no paint. The
 engine puts the colour into the instances of boxes and letters it draws, with no target of its own where their ink does not touch
 or the colour is opaque (`try_elide_opacity_segment`), so a tick is then the ordinary draw in another colour, to the pixel. Other ink
-takes a target and the filter's pass, its letters weighed by the contrast of the colour they are to get. There is no
+takes a target and the filter's pass, its letters weighed by the contrast of the colour they are to get. A `MeshMotionLayer` shows a
+mesh gradient of its subtree with the points and colours of a `MeshTrack`: the mesh it rests at and a sum of runs, each of
+which moves every point its own way by one weight, a `MotionTrack` that fades from one to zero or a sway without end. A
+mesh sent to a third one midway goes on with the speed each point had: the runs before go on beside the new one. Those
+that would end after it fold into two that end with it, and so do all once they are eight, so the runs stay few however often
+it is sent, and a tick costs a sum over the points. One progress
+between two meshes would lose that speed, and a track for each number of each point would cost a hundred evaluations a
+tick on a mesh of 3 by 3. The command below the layer draws a mesh that fills its box, which bounds what any other shows
+there, and the engine keeps no recording of it. There is no
 side table of animations keyed by node: the track is content of the scene version, published and
 retired with it, and a patch that replaces the layer replaces the track.
 
@@ -170,8 +184,9 @@ the motion of an alpha in the same way (`PaintEffects::fade`). `RenderAnimatedBl
 the one of a blur (`PaintFilter::image`),
 and `RenderAnimatedBackdropBlur::with_track` the one of the glass it paints (`PaintContext::with_backdrop_filter`), a fragment scope, so
 it is stated and settled by a paint of the boundary. `RenderAnimatedClip::with_track` states the one of the sides
-and corners of its clip (`PaintClip`), and `RenderContainer::set_color_track` the one of its background, a fragment scope too
-(`PaintContext::with_tint`). A painter states the one of a colour it draws in
+and corners of its clip (`PaintClip`), and `RenderContainer::with_color_track` the one of its background, a fragment scope too
+(`PaintContext::with_tint`). `RenderAnimatedMeshGradient::with_track` states the one of its mesh
+(`PaintContext::draw_moving_mesh`). A painter states the one of a colour it draws in
 (`CustomPaintContext::draw_in_moving_color`), and those of a drawing's transform and alpha, recorded once as it
 stands at rest inside a clip that stands (`CustomPaintContext::draw_in_motion`, an `InkMotion`): it is told when its tracks rest (`CustomPainter::motion_settled`) and called to
 paint again, so it runs at the start and at the end of the motion. A hit meets the shape at rest, whatever its time: the event's time moves what a track carries, and a
@@ -181,6 +196,12 @@ A widget states a run as a track only where the track is that run: its motion ha
 `MotionTrack`, and runs move with the frame clock now (`Vsync::runs_in_real_time`: no registry above
 is muted, the motion clock is at its own rate, motion is not reduced and the host scales no
 duration). Any other run is an animation of the UI thread, by the same formula.
+
+A run that ends may keep the form it began in. One that never ends would keep it for good, so a widget
+states a motion that repeats through a `RepeatingMotion` (`flui-widgets`): it is a track while runs move
+with the frame clock and an `AnimationController` otherwise, and `Vsync::listen_pace`, which tells of
+each change that may alter that answer, has it go from one to the other at the phase shown. While it
+is a track the tree makes no frame of it, however long it runs, and a busy UI thread does not stop it.
 
 ### §3. The raster side draws a moving scene again at each tick of its cadence
 
@@ -294,13 +315,17 @@ its start plus its duration. From `settles_at` on `evaluate` answers the target 
 velocity, exactly. Both sides read the same number, so the UI side does not wait for a message to
 know that a track rests.
 
-`TrackSettled { frame, at }` is the raster side's report that the screen shows the scene at
-rest: the stamp of the frame whose scene it is, and the tick it was drawn at. The stamp matches
+`TrackSettled { frame, at }` is the raster side's report that the screen shows the scene's tracks at
+rest, all but those that repeat without end: the stamp of the frame whose scene it is, and the tick
+it was drawn at. The stamp matches
 the report to what the owner sent, so an owner that has sent a later frame since can tell a
 report of a scene it replaced. The
-executor writes it into the slot's record when a tick or a frame draws every track settled, whatever
-the slot showed before, once for each settle time, since a render object may keep a settled track in
-its scenes. It wakes the owner, and `RasterSender::take_track_settled` takes the report once.
+executor writes it into the slot's record when a tick or a frame draws the scene past the last settle
+time of its tracks (`SceneVersion::tracks_rest_at`), whatever the slot showed before, once for each settle
+time, since a render object may keep a settled track in its scenes. A track without end is left out of
+that time: beside one a report would never come. A report for each track as it settles was built and
+taken back: every one is a frame of the tree, and a wave of an `InkWell`, which nothing but the
+raster side moved, took one midway as its fade-in ended. It wakes the owner, and `RasterSender::take_track_settled` takes the report once.
 It travels the path a settlement does and adds no lock.
 
 `try_retarget(at, to)` starts the new track from the old one's value and velocity at `at`. A
@@ -349,7 +374,10 @@ end times the span, takes that slope away, so the value arrives with no velocity
   `a_slide_in_a_window_that_hid_goes_on_once_it_is_seen` and
   `a_tick_cut_on_a_raster_thread_asks_its_window_for_a_frame`: the frame owed after a cut.
 - `flui-engine` `tracks::a_frame_that_shows_its_tracks_at_rest_says_so`: the report of a scene that no
-  tick saw settle (§6).
+  tick saw settle (§6), and `tracks::a_track_that_rests_beside_an_endless_one_is_told_once`.
+- `flui-layer` `a_repeating_track_is_even_however_long_it_runs`, and `flui-widgets`
+  `motion::a_shimmer_sweeps_with_no_frame_of_the_tree` and
+  `motion::a_shimmer_keeps_its_place_as_the_clock_changes_pace`: the motion without end (§1, §2).
 - `flui-runtime` `a_press_finds_the_tracks_where_the_last_frame_drew_them` and
   `a_hover_ends_in_the_frame_that_moves_the_box_away`: the time a hit test reads (§4).
 - `flui-engine` `tracks::a_tracked_scene_is_drawn_at_each_tick_with_no_frame_from_the_owner`

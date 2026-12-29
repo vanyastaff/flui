@@ -4,7 +4,7 @@
 //!
 //! [`OverflowClip`] is the answer of a box that clips its children to its own size only while
 //! one of them lies outside it (`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`,
-//! `RenderAnimatedSize`, `RenderSingleChildViewport`). A box written as its
+//! `RenderSingleChildViewport`). A box written as its
 //! configuration (ADR-0521) keeps none: its node keeps where the child lies (`Kept`), and its hook
 //! `clip` answers from that through [`clip_to_box`]. [`SliverParts`] is the answer of a sliver
 //! that shows some of the children it lays out, whole or each under a clip of its own
@@ -131,6 +131,7 @@
 //!   there means nothing, and the transform to it answers it all the same: whoever reads one asks
 //!   first whether the child is shown.
 
+use flui_foundation::ShortSort as _;
 use std::ops::Range;
 
 use flui_foundation::geometry::{Axis, Offset, PRECISION_ERROR_TOLERANCE, Point, Rect, Size};
@@ -433,23 +434,21 @@ impl Parts {
 
     /// Adds `part` after the others, joined to the last one when it continues it.
     fn push(&mut self, part: Part) {
-        if self.spilled().is_empty() {
-            if part.is_plain()
-                && let (Ok(start), Ok(end)) = (
-                    u32::try_from(part.slots.start),
-                    u32::try_from(part.slots.end),
-                )
-            {
-                if self.first.is_empty() {
-                    self.first = start..end;
-                    return;
-                }
-                if self.first.end == start {
-                    self.first.end = end;
-                    return;
-                }
+        if self.spilled().is_empty()
+            && part.is_plain()
+            && let (Ok(start), Ok(end)) = (
+                u32::try_from(part.slots.start),
+                u32::try_from(part.slots.end),
+            )
+        {
+            if self.first.is_empty() {
+                self.first = start..end;
+                return;
             }
-            self.spill_first();
+            if self.first.end == start {
+                self.first.end = end;
+                return;
+            }
         }
         let parts = &mut self.spill().parts;
         if !parts.last_mut().is_some_and(|last| last.absorb(&part)) {
@@ -519,7 +518,7 @@ impl PartsBuilder {
         }
         self.parts.spill_first();
         let parts = &mut self.parts.spill().parts;
-        parts.sort_unstable_by_key(|part| part.slots.start);
+        parts.sort_short_by_key(|part| part.slots.start);
         parts.dedup_by(|next, last| last.absorb(next));
     }
 }

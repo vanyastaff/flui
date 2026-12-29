@@ -780,6 +780,19 @@ impl HeadlessHost {
         }
     }
 
+    /// Tell the host the window system put `window` in `mode`, as a user does with
+    /// a title bar's button or Escape; what the window's widgets ask is applied by
+    /// itself. The window's state says so at a new revision and the host delivers
+    /// it. A window that closed hears nothing.
+    pub fn set_window_mode(&self, window: HeadlessWindowId, mode: flui_platform::WindowMode) {
+        let Some(open) = self.open.iter().find(|open| open.id == window.0) else {
+            return;
+        };
+        if open.window.stand_in(mode) {
+            self.observe(window.0, flui_runtime::owner::WindowObservation::State);
+        }
+    }
+
     /// Deliver `notice` to every subscriber of the application, as a host
     /// delivers the system's notices: the machine about to sleep or waking,
     /// the session locked or unlocked, or the system asking for memory back.

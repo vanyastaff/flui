@@ -58,7 +58,7 @@ const CELLS: [&str; 25] = [
 /// The modules those types are reached through: `table::Cell` is another type.
 const CELL_MODULES: [&str; 4] = ["atomic", "cell", "parking_lot", "sync"];
 
-/// What a change of a `Tracked` field marks.
+/// What a change of a `Tracked` or `Stated` field marks.
 enum Change {
     /// The `RenderUpdateImpact` constant of this name.
     Marks(&'static str),
@@ -72,8 +72,8 @@ enum Affects {
     Constant(&'static str),
     /// The same, at each change that a `Watched` source of the field tells of too.
     Watched(&'static str),
-    /// What each change of a `Tracked` value and of its track marks.
-    Tracked(Change),
+    /// What each change of a value and of its track marks, and the type that judges it.
+    Tracked(Change, &'static str),
     /// What this function answers for the shown and the next value.
     By(Path),
     /// What the field, a configuration, says of its own change.
@@ -85,21 +85,22 @@ enum Affects {
 
 /// Expand `#[derive(RenderConfig)]`.
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
-    let fields = Refusals::collect(|refusals| {
+    let (fields, memory) = Refusals::collect(|refusals| {
         for attr in named(&input.attrs, "affects") {
             refusals.push(syn::Error::new_spanned(
                 attr,
                 "`#[affects(..)]` states what a change of one field marks; put it on the field",
             ));
         }
-        refuse_unread(input, &["affects"], refusals);
+        refuse_unread(input, &["affects", "remembers"], refusals);
+        let memory = remembered(input, refusals);
         let Data::Struct(data) = &input.data else {
             return Err(syn::Error::new(
                 input.ident.span(),
                 "#[derive(RenderConfig)] requires a struct: a configuration is replaced field by field",
             ));
         };
-        Ok(data
+        let fields = data
             .fields
             .iter()
             .zip(data.fields.members())
@@ -107,7 +108,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 refuse_cell(field, &member, refusals);
                 Some((&field.ty, field_effect(field, &member, refusals)?, member))
             })
-            .collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        Ok((fields, memory))
     })?;
 
     // Shape errors above are reported before the runtime path is needed, so
@@ -154,7 +156,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     }
                 }
             }
-            Affects::Tracked(change) => {
+            Affects::Tracked(change, judge) => {
                 let change = match change {
                     Change::Marks(constant) => {
                         let constant = Ident::new(constant, proc_macro2::Span::call_site());
@@ -166,9 +168,10 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     }
                     Change::By(path) => path.into_token_stream(),
                 };
+                let judge = Ident::new(judge, proc_macro2::Span::call_site());
                 // Spanned at the field's type: a value or a track that is none is reported there.
                 let judged = quote_spanned! {ty.span()=>
-                    #rendering::layout::Judged::new(&mut #this.#member, #change)
+                    #rendering::layout::#judge::new(&mut #this.#member, #change)
                 };
                 visits.push(quote! { #visit(&mut #judged); });
                 quote! { #impact |= #judged.update(&mut #next.#member); }
@@ -261,9 +264,16 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    let recall = memory.map_or_else(
+        || quote! { () },
+        |memory| quote_spanned! {memory.span()=> #rendering::layout::Remembered<#memory> },
+    );
+
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics #rendering::layout::RenderConfig for #name #ty_generics #where_clause {
+            type Recall = #recall;
+
             fn update(&mut self, #next: &mut Self) -> #rendering::RenderUpdateImpact {
                 #body
             }
@@ -271,6 +281,34 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             #visit_watched
         }
     })
+}
+
+/// The type `#[remembers(..)]` names, or `None`, with the refusal recorded where it names none or
+/// stands on a field.
+fn remembered(input: &DeriveInput, refusals: &mut Refusals) -> Option<Type> {
+    if let Data::Struct(data) = &input.data {
+        for attr in (data.fields.iter()).flat_map(|field| named(&field.attrs, "remembers")) {
+            refusals.push(syn::Error::new_spanned(
+                attr,
+                "`#[remembers(..)]` names what the node remembers between frames; put it on the struct",
+            ));
+        }
+    }
+    let mut given = None;
+    for attr in named(&input.attrs, "remembers") {
+        if given.is_some() {
+            refusals.push(syn::Error::new_spanned(
+                attr,
+                "a node has one memory: name one struct in `#[remembers(..)]`",
+            ));
+            continue;
+        }
+        match attr.parse_args::<Type>() {
+            Ok(memory) => given = Some(memory),
+            Err(error) => refusals.push(error),
+        }
+    }
+    given
 }
 
 /// The name of a field in a refusal, its position in a tuple struct.
@@ -369,17 +407,23 @@ fn field_effect(field: &Field, member: &Member, refusals: &mut Refusals) -> Opti
         Affects::Part | Affects::OptionalPart(_) => return Some(affects),
         _ => {}
     }
-    if names(&field.ty, "Tracked") {
+    for (written, judge, is) in [
+        ("Tracked", "Judged", "is tracked"),
+        ("Stated", "JudgedStated", "states a track"),
+    ] {
+        if !names(&field.ty, written) {
+            continue;
+        }
         return match affects {
-            Affects::By(path) => Some(Affects::Tracked(Change::By(path))),
+            Affects::By(path) => Some(Affects::Tracked(Change::By(path), judge)),
             Affects::Constant(constant) if constant != "NONE" => {
-                Some(Affects::Tracked(Change::Marks(constant)))
+                Some(Affects::Tracked(Change::Marks(constant), judge))
             }
             _ => {
                 refusals.push(syn::Error::new_spanned(
                     attr,
                     format!(
-                        "field `{name}` is tracked: each change of its value marks `layout`, \
+                        "field `{name}` {is}: each change of its value marks `layout`, \
                          `paint`, `layer`, `semantics` or what a function answers, `by = path`"
                     ),
                 ));
@@ -410,7 +454,7 @@ fn is_option(ty: &Type) -> bool {
     matches!(ty, Type::Path(ty) if ty.path.segments.last().is_some_and(|last| last.ident == "Option"))
 }
 
-/// Whether a written type is a `Watched`, a `Tracked` or whatever `name` says, or an `Option`, a
+/// Whether a written type is a `Watched`, a `Tracked`, a `Stated` or whatever `name` says, or an `Option`, a
 /// `Vec` or another type of them.
 fn names(ty: &Type, name: &str) -> bool {
     struct Names<'a>(&'a str, bool);
@@ -522,6 +566,28 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_is_one_type_named_on_the_struct() {
+        let input: DeriveInput = parse_quote! {
+            #[remembers(Phase)]
+            #[remembers(Other)]
+            struct S {
+                #[affects(none)]
+                #[remembers(Phase)]
+                field: f64,
+            }
+        };
+        assert_refused(
+            expand(&input),
+            &["put it on the struct", "a node has one memory"],
+        );
+        let unnamed: DeriveInput = parse_quote! {
+            #[remembers(8)]
+            struct S {}
+        };
+        assert_refused(expand(&unnamed), &["expected"]);
+    }
+
+    #[test]
     fn a_field_whose_type_names_a_cell_is_refused() {
         for (written, cell) in [
             (parse_quote!(Cell<f64>), "`Cell`"),
@@ -590,9 +656,14 @@ mod tests {
                 silent: Tracked<f64>,
                 #[affects(layout)]
                 placed: layout::Tracked<f64, Fade>,
+                #[affects(none)]
+                told: Stated<Color, ColorTrack>,
             }
         };
-        assert_refused(expand(&input), &["field `silent` is tracked"]);
+        assert_refused(
+            expand(&input),
+            &["field `silent` is tracked", "field `told` states a track"],
+        );
     }
 
     #[test]

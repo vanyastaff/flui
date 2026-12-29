@@ -93,9 +93,19 @@ fn pump(runtime: &mut UiRuntime, sink: &mut Refuses, frame: u32) {
 /// failed frame and a lost device count it themselves; a presented frame
 /// counts nothing.
 ///
-/// Red-check: pass `false` for `uncounted` in `settle_pending_frame` and the
-/// retried frames report 0; count every fault's frame and the lost device's
-/// two reports disagree.
+/// Red-check: pass `false` for `uncounted` in `settle_pending_frame` and the retried frames
+/// report 0.
+/// ```diff
+/// src/ui_runtime/settlement.rs
+/// -            let uncounted = !shown_on_screen && producer.frame_failure_streak() == streak_before;
+/// +            let uncounted = false;
+/// ```
+/// Red-check: count every fault's frame and the lost device's two reports disagree.
+/// ```diff
+/// src/ui_runtime/settlement.rs
+/// -            let uncounted = !shown_on_screen && producer.frame_failure_streak() == streak_before;
+/// +            let uncounted = true;
+/// ```
 #[test]
 fn each_verdict_with_a_gpu_fault_reports_it_with_the_frames_count() {
     use GpuFault::{Internal, OutOfMemory, Validation};
@@ -283,9 +293,21 @@ fn a_late_gpu_fault_corrects_a_settled_frame_and_escalates_its_streak() {
 /// not a newer shown frame settled between the faulted epoch and the live
 /// failures (ADR-0460 §1, §2).
 ///
-/// Red-check: overwrite `frame_failure_streak` with `context.prior_streak` or
-/// reset it to `0` on `later_clean_shown`, and the synchronous `Failed` frame
-/// after the late fault restarts from 1 or 2 instead of continuing the streak.
+/// Red-check: overwrite `frame_failure_streak` with `context.prior_streak`, and the synchronous
+/// `Failed` frame after the late fault does not continue the streak.
+/// ```diff
+/// src/ui_runtime/late_fault.rs
+/// -            live_streak.max(context.prior_streak)
+/// +            context.prior_streak
+/// ```
+/// Red-check: leave the streak at `0` after the report on `later_clean_shown`, and the next
+/// failure restarts it.
+/// ```diff
+/// src/presentation/frame_failure.rs
+/// -            self.frame_failure_streak.set(live_streak);
+/// +            self.frame_failure_streak
+/// +                .set(if later_clean_shown { 0 } else { live_streak });
+/// ```
 #[test]
 fn a_late_gpu_fault_preserves_a_live_synchronous_failure_streak() {
     // Case 1: no later clean shown frame (`later_clean_shown == false`).

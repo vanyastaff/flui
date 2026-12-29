@@ -23,9 +23,11 @@ mod filter;
 mod follower;
 mod image_filter;
 mod leader;
+mod mesh_motion;
 mod mesh_surface;
 mod offset;
 mod opacity;
+mod over_popups;
 mod picture;
 mod popup;
 mod shader_mask;
@@ -48,9 +50,11 @@ use flui_painting::paint::Clip;
 pub use follower::{FollowerLayer, LeaderClip};
 pub use image_filter::ImageFilterLayer;
 pub use leader::{LeaderLayer, LeaderPart, LeaderParts};
+pub use mesh_motion::MeshMotionLayer;
 pub use mesh_surface::MeshSurfaceLayer;
 pub use offset::OffsetLayer;
 pub use opacity::{GroupComposite, OpacityLayer};
+pub use over_popups::OverPopupsLayer;
 pub use picture::PictureLayer;
 pub use popup::PopupLayer;
 pub use shader_mask::ShaderMaskLayer;
@@ -111,6 +115,8 @@ pub enum Layer {
     Opacity(OpacityLayer),
     /// Recolours the subtree.
     ColorFilter(ColorFilterLayer),
+    /// Moves the points and colours of the subtree's mesh gradients.
+    MeshMotion(MeshMotionLayer),
     /// Filters the subtree's pixels (blur, dilate, erode).
     ImageFilter(ImageFilterLayer),
     /// Masks the subtree with a shader.
@@ -127,6 +133,8 @@ pub enum Layer {
     MeshSurface(Arc<MeshSurfaceLayer>),
     /// Diverts the subtree onto a popup's own surface (ADR-0536).
     Popup(Arc<PopupLayer>),
+    /// Draws the subtree in the window and over the popups it crosses (ADR-0536).
+    OverPopups(OverPopupsLayer),
 }
 
 const _: () = assert!(std::mem::size_of::<Layer>() <= 64);
@@ -135,7 +143,7 @@ impl Layer {
     /// The rectangle this layer defines, for the variants that define one.
     ///
     /// Transform-like and effect-only containers (`Offset`, `Transform`,
-    /// `Opacity`, `ColorFilter`, `ImageFilter`) have no bounds of their own,
+    /// `Opacity`, `ColorFilter`, `MeshMotion`, `ImageFilter`) have no bounds of their own,
     /// and a `Follower`'s depend on composite-time resolution.
     #[must_use]
     pub fn bounds(&self) -> Option<Rect<f64>> {
@@ -155,8 +163,10 @@ impl Layer {
             | Layer::Transform(_)
             | Layer::Opacity(_)
             | Layer::ColorFilter(_)
+            | Layer::MeshMotion(_)
             | Layer::ImageFilter(_)
-            | Layer::Follower(_) => None,
+            | Layer::Follower(_)
+            | Layer::OverPopups(_) => None,
         }
     }
 
@@ -170,6 +180,7 @@ impl Layer {
             Layer::Transform(layer) => layer.track().map(TransformTrack::settles_at),
             Layer::Opacity(layer) => layer.track().map(MotionTrack::settles_at),
             Layer::ColorFilter(layer) => layer.track().map(ColorTrack::settles_at),
+            Layer::MeshMotion(layer) => Some(layer.track().settles_at()),
             Layer::ImageFilter(layer) => layer.track().map(BlurTrack::settles_at),
             Layer::BackdropFilter(layer) => layer.track().map(BlurTrack::settles_at),
             Layer::ClipRRect(layer) if layer.is_clipping() => {
@@ -189,7 +200,8 @@ impl Layer {
             | Layer::Follower(_)
             | Layer::AnnotatedRegion(_)
             | Layer::MeshSurface(_)
-            | Layer::Popup(_) => None,
+            | Layer::Popup(_)
+            | Layer::OverPopups(_) => None,
         }
     }
 
@@ -221,12 +233,14 @@ impl Layer {
             | Layer::ClipPath(_)
             | Layer::ClipSuperellipse(_)
             | Layer::ColorFilter(_)
+            | Layer::MeshMotion(_)
             | Layer::ShaderMask(_)
             | Layer::BackdropFilter(_)
             | Layer::Follower(_)
             | Layer::AnnotatedRegion(_)
             | Layer::MeshSurface(_)
-            | Layer::Popup(_) => Offset::ZERO,
+            | Layer::Popup(_)
+            | Layer::OverPopups(_) => Offset::ZERO,
         }
     }
 
@@ -274,6 +288,7 @@ impl Layer {
             Layer::Transform(_) => "Transform",
             Layer::Opacity(_) => "Opacity",
             Layer::ColorFilter(_) => "ColorFilter",
+            Layer::MeshMotion(_) => "MeshMotion",
             Layer::ImageFilter(_) => "ImageFilter",
             Layer::ShaderMask(_) => "ShaderMask",
             Layer::BackdropFilter(_) => "BackdropFilter",
@@ -282,6 +297,7 @@ impl Layer {
             Layer::AnnotatedRegion(_) => "AnnotatedRegion",
             Layer::MeshSurface(_) => "MeshSurface",
             Layer::Popup(_) => "Popup",
+            Layer::OverPopups(_) => "OverPopups",
         }
     }
 
@@ -293,7 +309,7 @@ impl Layer {
     /// the boundary's content lands on changed even though the content did
     /// not. A `Picture` applies no effect to a
     /// subtree and answer `false`;
-    /// an `AnnotatedRegion` changes no pixel and answers `true` for any two.
+    /// an `AnnotatedRegion` changes no pixel, an `OverPopups` none of the window, and each answers `true` for any two.
     #[must_use]
     pub(crate) fn same_effect(&self, other: &Layer) -> bool {
         match (self, other) {
@@ -305,12 +321,14 @@ impl Layer {
             (Layer::Transform(a), Layer::Transform(b)) => a == b,
             (Layer::Opacity(a), Layer::Opacity(b)) => a == b,
             (Layer::ColorFilter(a), Layer::ColorFilter(b)) => a == b,
+            (Layer::MeshMotion(a), Layer::MeshMotion(b)) => a == b,
             (Layer::ImageFilter(a), Layer::ImageFilter(b)) => a == b,
             (Layer::ShaderMask(a), Layer::ShaderMask(b)) => a == b,
             (Layer::BackdropFilter(a), Layer::BackdropFilter(b)) => a == b,
             (Layer::Leader(a), Layer::Leader(b)) => a == b,
             (Layer::Follower(a), Layer::Follower(b)) => a == b,
-            (Layer::AnnotatedRegion(_), Layer::AnnotatedRegion(_)) => true,
+            (Layer::AnnotatedRegion(_), Layer::AnnotatedRegion(_))
+            | (Layer::OverPopups(_), Layer::OverPopups(_)) => true,
             (Layer::MeshSurface(a), Layer::MeshSurface(b)) => a == b,
             (Layer::Popup(a), Layer::Popup(b)) => a == b,
             _ => false,
@@ -368,8 +386,10 @@ layer_from_impls! {
         Transform => TransformLayer;
         Opacity => OpacityLayer;
         ColorFilter => ColorFilterLayer;
+        MeshMotion => MeshMotionLayer;
         ImageFilter => ImageFilterLayer;
         Leader => LeaderLayer;
+        OverPopups => OverPopupsLayer;
     }
     shared {
         ClipRRect => ClipRRectLayer;

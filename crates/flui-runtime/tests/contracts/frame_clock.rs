@@ -1511,7 +1511,24 @@ fn a_frame_request_whose_content_was_lost_draws_the_whole_window_again() {
 /// tells a repeat of its request by that version (ADR-0511 §2).
 ///
 /// Red-check: mark the tree for repaint in `UiRuntime::redraw_primary_scene`, and the frame
-/// publishes another version; owe the frame there without a wake, and a parked loop draws none.
+/// publishes another version.
+/// ```diff
+/// src/ui_runtime/frame_clock.rs
+///          let presentation = self.presentations.primary();
+/// -        presentation.lose_content();
+/// +        presentation.lose_content();
+/// +        self.mark_needs_full_repaint_for(presentation);
+/// ```
+/// Red-check: owe the frame there without a wake, and a parked loop draws none.
+/// ```diff
+/// src/ui_runtime/frame_clock.rs
+///          let presentation = self.presentations.primary();
+/// -        presentation.lose_content();
+/// -        // The debt is held before the platform wake, which is user code and can unwind.
+/// -        self.request_redraw_for(presentation);
+/// +        presentation.lose_content();
+/// +        presentation.mark_redraw_pending();
+/// ```
 #[test]
 fn a_redraw_of_the_held_scene_publishes_the_same_version_over_the_whole_window() {
     use flui_layer::{DamageRegion, FullReason, ResyncReason};

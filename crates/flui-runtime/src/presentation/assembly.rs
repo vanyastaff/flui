@@ -115,7 +115,7 @@ impl PresentationState {
         id: PresentationId,
         pipeline_owner: PipelineOwner,
         device_pixel_ratio: Option<flui_foundation::geometry::DevicePixelRatio>,
-        window: impl Into<PresentationWindow>,
+        window: PresentationWindow,
         capabilities: RuntimeCapabilities<'_>,
     ) -> Self {
         let PresentationWindow {
@@ -127,7 +127,7 @@ impl PresentationState {
             platform,
             occluded_surface,
             background: opening_background,
-        } = window.into();
+        } = window;
         let pipeline = PipelineCell::new(pipeline_owner);
         pipeline.withdraw_layout();
         let device_pixel_ratio =
@@ -444,7 +444,7 @@ impl PresentationState {
         // pipeline's ratio store, which takes the window's ratio, or ONE when it
         // reports none.
         state.share_device_pixel_ratio();
-        state.tell_real_time();
+        let _asked = state.tell_real_time();
         state.set_device_pixel_ratio(device_pixel_ratio);
         state.attach_surface();
         state.clock.set_hidden(!state.window_visible.get());
@@ -626,7 +626,7 @@ impl PresentationState {
         };
         // The registry reads the ratio store of the given pipeline.
         state.share_device_pixel_ratio();
-        state.tell_real_time();
+        let _asked = state.tell_real_time();
         state.attach_surface();
         state.clock.set_hidden(!state.window_visible.get());
         state

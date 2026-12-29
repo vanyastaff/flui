@@ -25,16 +25,28 @@ use flui_objects::{
     RenderLeaderLayer, RenderListener, RenderMergeSemantics, RenderMetadata, RenderMouseRegion,
     RenderPaintAnchor, RenderPopup, RenderPressPassThrough, RenderRepaintBoundary,
     RenderSemanticsAnnotations, RenderShaderMask, RenderSliverSemanticsAnnotations,
-    RenderSubtreeAnchor, RenderTapRegion, RenderTapRegionScope, RenderVisibility, SubtreeAnchor,
+    RenderSubtreeAnchor, RenderTapRegion, RenderTapRegionScope, RenderVisibility, ScrollItems,
+    ScrolledItem, SubtreeAnchor,
 };
 use flui_painting::Alignment;
-use flui_painting::paint::{BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Path, Shader};
+use flui_painting::paint::{
+    BlendMode, Clip, ColorFilter, FilterLength, GlassLens, ImageFilter, Path, Shader,
+};
 use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::input_regions::InputRegionKind;
 use flui_rendering::layout::{Mounted, Render, Targets};
 use flui_rendering::view::ScrollPosition;
 use flui_semantics::SemanticsActionHandler;
+
+#[derive(Debug)]
+struct NoItems;
+
+impl ScrollItems for NoItems {
+    fn item_at(&self, _offset: f64) -> Option<ScrolledItem> {
+        None
+    }
+}
 
 /// What going from `shown` to `next` asks for.
 fn change<T: Render>(shown: T, mut next: T) -> Impact {
@@ -70,6 +82,8 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let down = (position.clone(), AxisDirection::TopToBottom);
     let up = (position, AxisDirection::BottomToTop);
     let elsewhere = (ScrollPosition::fixed(0.0), AxisDirection::TopToBottom);
+    let items: Rc<dyn ScrollItems> = Rc::new(NoItems);
+    let other_items: Rc<dyn ScrollItems> = Rc::new(NoItems);
     let handler = SemanticsActionHandler::new(|_| {});
     let offering = |offered: bool| {
         let gate: Rc<dyn Fn() -> bool> = Rc::new(move || offered);
@@ -150,7 +164,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let tapped_named_in =
         |anchor: &SubtreeAnchor| RenderTapRegion::new(tapped.id(), anchor.clone());
 
-    let table: [(&str, [Impact; 4], Impact); 66] = [
+    let table: [(&str, [Impact; 4], Impact); 68] = [
         (
             "RenderAbsorbPointer",
             marks!(RenderAbsorbPointer::new, false, true),
@@ -249,6 +263,15 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
         (
             "RenderSemanticsAnnotations.scroll direction",
             marks!(scrolled, &down, &up),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.scroll_items",
+            marks!(
+                |items: &Rc<dyn ScrollItems>| about().with_scroll_items(Some(Rc::clone(items))),
+                &items,
+                &other_items
+            ),
             SEM,
         ),
         (
@@ -361,6 +384,15 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
                 |clip| follower().with_leader_clip(clip),
                 LeaderClip::Escape,
                 LeaderClip::Hide
+            ),
+            PAINT,
+        ),
+        (
+            "RenderBackdropFilter lens",
+            marks!(
+                |radius| backdrop().with_lens(Some(GlassLens::new(radius))),
+                4.0,
+                6.0
             ),
             PAINT,
         ),

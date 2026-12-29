@@ -61,6 +61,7 @@
 //! - **Exact generations**: stale entry handles cannot resolve a reused pointer
 //! - **Owner affinity**: executable callbacks never acquire a cross-thread API
 
+use flui_foundation::ShortSort as _;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
@@ -2468,7 +2469,7 @@ impl GestureArena {
             .filter(|(_, slot)| slot.pointer == pointer)
             .map(|(generation, _)| *generation)
             .collect();
-        retained_generations.sort_unstable_by_key(|generation| generation.0);
+        retained_generations.sort_short_by_key(|generation| generation.0);
         for generation in retained_generations {
             let retained = self.shared.retained.borrow_mut().remove(&generation);
             if let Some(slot) = retained {
@@ -2601,7 +2602,7 @@ impl GestureArena {
                 .iter()
                 .map(|carried| carried.contest.pointer()),
         );
-        pointers.sort_unstable();
+        pointers.sort_short();
         pointers.dedup();
         let batches: Vec<_> = pointers
             .into_iter()
@@ -2674,7 +2675,7 @@ impl GestureArena {
                 .iter()
                 .map(|carried| carried.contest.pointer()),
         );
-        pointers.sort_unstable();
+        pointers.sort_short();
         pointers.dedup();
         let batches: Vec<_> = pointers
             .into_iter()

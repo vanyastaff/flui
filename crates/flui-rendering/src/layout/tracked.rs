@@ -7,12 +7,13 @@ use std::sync::Arc;
 
 use flui_animation::Animation;
 use flui_foundation::Subscription;
-use flui_foundation::geometry::RelativeRect;
+use flui_foundation::geometry::{RelativeRect, Size};
 use flui_foundation::panic::FirstPanic;
-use flui_layer::{BlurTrack, MotionTrack, TrackTime};
+use flui_layer::{BlurTrack, MeshTrack, MotionTrack, TrackTime};
 use flui_painting::Alignment;
-use flui_painting::styling::BoxDecoration;
+use flui_painting::styling::{BoxDecoration, MeshGradient};
 
+use super::stated::Drawn;
 use super::{Sampling, Watches};
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
@@ -30,6 +31,12 @@ impl Sampled for f64 {
     }
 }
 
+impl Sampled for Size {
+    fn is_usable(&self) -> bool {
+        self.width.is_finite() && self.height.is_finite()
+    }
+}
+
 impl Sampled for Alignment {
     fn is_usable(&self) -> bool {
         self.x.is_finite() && self.y.is_finite()
@@ -40,6 +47,12 @@ impl Sampled for Alignment {
 impl Sampled for RelativeRect {
     fn is_usable(&self) -> bool {
         (self.left + self.right).is_finite() && (self.top + self.bottom).is_finite()
+    }
+}
+
+impl Sampled for MeshGradient {
+    fn is_usable(&self) -> bool {
+        true
     }
 }
 
@@ -71,6 +84,13 @@ impl Track<f64> for Arc<MotionTrack> {
 impl Track<f64> for BlurTrack {
     fn settled(&self, at: TrackTime) -> Option<f64> {
         self.sigma().is_settled(at).then(|| self.sigma().rest())
+    }
+}
+
+impl Track<MeshGradient> for MeshTrack {
+    fn settled(&self, at: TrackTime) -> Option<MeshGradient> {
+        (self.settles_at() <= at && self.settles_at() != TrackTime::REST)
+            .then(|| self.rest().clone())
     }
 }
 
@@ -130,9 +150,7 @@ impl<V> Track<V> for Infallible {
 pub struct Tracked<V: Sampled, T = Infallible> {
     source: Rc<dyn Animation<V>>,
     value: V,
-    track: Option<T>,
-    /// Whether `track` has been drawn to its end, and `value` is shown again.
-    settled: bool,
+    drawn: Drawn<T>,
     subscription: Option<Subscription>,
 }
 
@@ -145,27 +163,35 @@ impl<V: Sampled, T: Track<V>> Tracked<V, T> {
     where
         V: Default,
     {
+        Self::showing(source, V::default())
+    }
+
+    /// As [`Self::new`], for a value with no default: `value` is shown until the mount of the
+    /// configuration, and where the animation gives no usable one.
+    #[must_use]
+    pub fn showing(source: Rc<dyn Animation<V>>, value: V) -> Self {
         Self {
             source,
-            value: V::default(),
-            track: None,
-            settled: false,
+            value,
+            drawn: Drawn::new(None),
             subscription: None,
         }
     }
 
     /// Shows `value` until the animation gives a usable one, in place of the [`Default`].
+    /// A `value` that is not usable itself leaves the default.
     #[must_use]
     pub fn with_fallback(mut self, value: V) -> Self {
-        self.value = value;
+        if value.is_usable() {
+            self.value = value;
+        }
         self
     }
 
     /// Lets `track` draw the motion. Its owner holds the animation at the value `track` rests at.
     #[must_use]
     pub fn with_track(mut self, track: Option<T>) -> Self {
-        self.track = track;
-        self.settled = false;
+        self.drawn = Drawn::new(track);
         self
     }
 
@@ -178,7 +204,7 @@ impl<V: Sampled, T: Track<V>> Tracked<V, T> {
     /// The track that is drawn in place of the value, until it settles.
     #[must_use]
     pub fn track(&self) -> Option<&T> {
-        self.track.as_ref().filter(|_| !self.settled)
+        self.drawn.track()
     }
 
     /// The value and the track drawn in its place.
@@ -260,7 +286,7 @@ where
     /// replaced is left in `next`.
     pub fn update(&mut self, next: &mut Tracked<V, T>) -> RenderUpdateImpact {
         // A track drawn to its end is not drawn again, under another animation either.
-        let another_track = self.field.track != next.track;
+        let another_track = !self.field.drawn.states_the_same(&next.drawn);
         // Asked before anything is taken over: the function is the render object's own.
         let impact = if another_track {
             self.judge(
@@ -278,8 +304,7 @@ where
             std::mem::swap(&mut self.field.subscription, &mut next.subscription);
         }
         if another_track {
-            std::mem::swap(&mut self.field.track, &mut next.track);
-            std::mem::swap(&mut self.field.settled, &mut next.settled);
+            std::mem::swap(&mut self.field.drawn, &mut next.drawn);
         }
         impact
     }
@@ -370,7 +395,7 @@ where
         let Some(Some(impact)) = judged else {
             return read;
         };
-        self.field.settled = true;
+        self.field.drawn.settle();
         read | impact
     }
 }

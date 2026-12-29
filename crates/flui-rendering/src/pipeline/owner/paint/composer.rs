@@ -19,7 +19,7 @@ use super::{
     kept_chunks::PreviousChunks,
     own_reach::OwnReach,
     reach::Reach,
-    records::{BoundaryRecord, FrameRecord, Placed, Refreshed, StagedScene},
+    records::{BoundaryRecord, FrameRecord, Placed, RecordedFollowers, Refreshed, StagedScene},
     scratch::{ComposerScratch, EffectSlotPool},
 };
 use crate::context::{AbandonedRecording, FragmentOp, FragmentScope};
@@ -92,7 +92,10 @@ impl BoundaryBuild {
             content: self.builder.finish_shared(),
             placed,
             effect_slots,
-            followers: self.followers,
+            followers: RecordedFollowers {
+                entries: self.followers,
+                placed: false,
+            },
             children: self.children,
             reach,
             reach_stale: false,
@@ -419,9 +422,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
                     for (_, node) in &record.children {
                         self.work.slotted.remove(node);
                     }
-                    if let Some(slots) = record.effect_slots.take() {
-                        self.work.effect_slot_vecs.give_back(slots);
-                    }
+                    self.work.reuse_lists(&mut record);
                 }
                 // A patched content slots what its committed record does.
                 Some(Some(Refreshed::Patched { .. })) => {
@@ -515,10 +516,18 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     /// innermost content stands.
     pub(super) fn slot(&mut self, id: RenderId, node: SceneNodeId) {
         self.seal_picture();
-        let build = self.build();
+        let ComposerScratch {
+            builds,
+            child_lists,
+            slotted,
+            ..
+        } = &mut *self.work;
+        let build = builds
+            .last_mut()
+            .expect("BUG: paint replays only inside a boundary's content");
         build.builder.slot(node);
-        build.children.push((id, node));
-        self.work.slotted.insert(node);
+        child_lists.push(&mut build.children, (id, node));
+        slotted.insert(node);
     }
 
     /// Seals the open run and answers where the innermost content stands, for
@@ -763,7 +772,10 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             node,
             root,
             root_is_boundary,
-            followers: build.followers,
+            followers: RecordedFollowers {
+                entries: build.followers,
+                placed: false,
+            },
             children: build.children,
             content,
         });

@@ -62,7 +62,16 @@ fn the_engine_does_not_shape() {
         ("layers/routing.rs", include_str!("../layers/routing.rs")),
         ("painter/draw.rs", include_str!("../painter/draw.rs")),
         ("painter.rs", include_str!("../painter.rs")),
+        ("surface/acquire.rs", include_str!("../surface/acquire.rs")),
+        (
+            "surface/configuration.rs",
+            include_str!("../surface/configuration.rs"),
+        ),
         ("surface/slot.rs", include_str!("../surface/slot.rs")),
+        (
+            "surface/slot/draw.rs",
+            include_str!("../surface/slot/draw.rs"),
+        ),
         ("frame/protocol.rs", include_str!("../frame/protocol.rs")),
         ("headless.rs", include_str!("../headless.rs")),
     ];
@@ -730,7 +739,7 @@ fn colliding_font_scene(text: &str, family: &str) -> flui_layer::Scene {
     let fonts = flui_painting::FontCollection::new();
     let mut context = flui_painting::TextContext::new(&fonts);
     let style = TextStyle::new().with_font_family(family);
-    let spans = [(text.to_owned(), None)];
+    let spans = [(text.into(), None)];
     let paragraph = context
         .shape(
             &flui_painting::parley_text::ParagraphSpec::new(&spans, 48.0, TextDirection::Ltr)
@@ -867,7 +876,7 @@ fn changing_frames_register_only_the_faces_they_name(renderer: &crate::headless:
     let mut shape = |label: &str, font_size: f32| {
         std::sync::Arc::new(
             text.shape(&flui_painting::parley_text::ParagraphSpec::new(
-                &[(label.to_owned(), None)],
+                &[(label.into(), None)],
                 font_size,
                 TextDirection::Ltr,
             ))
@@ -912,7 +921,7 @@ fn off_scissor_paragraph_skips_atlas_rasterization() {
     let mut text = flui_painting::TextContext::new(&FontCollection::new());
     let paragraph = std::sync::Arc::new(
         text.shape(&flui_painting::parley_text::ParagraphSpec::new(
-            &[("Off-screen paragraph".to_owned(), None)],
+            &[("Off-screen paragraph".into(), None)],
             16.0,
             TextDirection::Ltr,
         ))

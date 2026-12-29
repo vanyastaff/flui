@@ -55,7 +55,8 @@ where
                 paragraph
                     .painter()
                     .text()
-                    .map_or_default(flui_painting::typography::InlineSpan::to_plain_text),
+                    .map_or_default(flui_painting::typography::InlineSpan::to_plain_text)
+                    .to_string(),
                 paragraph.selection(),
                 paragraph.selection_color(),
                 paragraph.painter().text_direction(),

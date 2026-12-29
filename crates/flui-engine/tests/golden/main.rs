@@ -1383,22 +1383,24 @@ macro_rules! variant_names {
 variant_names!(DrawOp, DRAW_OPS, draw_op_tag:
     ClipRect, ClipRRect, ClipRSuperellipse, ClipPath, Line, Rect, RRect, RSuperellipse, Circle,
     Oval, Path, Paragraph, ParagraphShadow, Image, ImageRegion, ImageRepeat, ImageNineSlice,
-    ImageFiltered, Texture, Shadow, BoxShadow, Arc, DRRect, Border, Points, Vertices, Color, Paint,
+    ImageFiltered, Texture, Shadow, BoxShadow, Arc, DRRect, Border, Points, Vertices, MeshGradient,
+    Color, Paint,
     Atlas, Spatial, SaveLayer, RestoreLayer, Save, Restore,
 );
 
 variant_names!(Layer, LAYERS, layer_tag:
     Picture, ClipRect, ClipRRect, ClipPath, ClipSuperellipse, Offset, Transform, Opacity,
     ColorFilter, ImageFilter, ShaderMask, BackdropFilter, Leader, Follower, AnnotatedRegion,
-    MeshSurface, Popup,
+    MeshSurface, Popup, OverPopups, MeshMotion,
 );
 
 /// The variants no golden scene draws: a `Texture` needs a window slot's
 /// registered external texture, a `Border` is held pixel by pixel to the definition of its band by
-/// flui-engine's `each_side_of_a_border_is_drawn_in_its_colour`, and a `MeshSurface` diverts its subtree
-/// into a 3D mesh material and a `Popup` its own onto another surface.
-const UNCOVERED_DRAW_OPS: &[&str] = &["Texture", "Border"];
-const UNCOVERED_LAYERS: &[&str] = &["MeshSurface", "Popup"];
+/// flui-engine's `each_side_of_a_border_is_drawn_in_its_colour`, a `MeshGradient` to a model of its patches
+/// by `mesh_gradient_readback.rs`, and a `MeshSurface` diverts its subtree into a 3D mesh material and a `Popup` its own onto another surface, over which an `OverPopups` draws
+/// its own again. A `MeshMotion` is held tick by tick to a full frame by `track_damage_readback.rs`.
+const UNCOVERED_DRAW_OPS: &[&str] = &["Texture", "Border", "MeshGradient"];
+const UNCOVERED_LAYERS: &[&str] = &["MeshSurface", "Popup", "OverPopups", "MeshMotion"];
 
 /// The golden scenes together draw every variant of `DrawOp` and `Layer`
 /// that `variant_names!` lists, except the ones named as uncovered.

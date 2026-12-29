@@ -519,8 +519,23 @@ fn pending_metrics_do_not_cross_ordered_operations() {
 /// though the region that hears of it panics.
 /// A window that has begun closing hears nothing.
 ///
-/// Red-check: let the panic past the redraw request, and no wake follows; look at no close, and
-/// the closing window's region hears its leave.
+/// Red-check: let the panic past the redraw request, and no wake follows.
+/// ```diff
+/// src/ui_runtime/input.rs
+/// -        left.contain(|| presentation.gestures().handle_pointer_left_window());
+/// +        presentation.gestures().handle_pointer_left_window();
+/// ```
+/// Red-check: look at no close, and the closing window's region hears its leave.
+/// ```diff
+/// src/ui_runtime/input.rs
+/// -        if presentation.has_begun_closing() {
+/// -            return;
+/// -        }
+/// -        presentation
+/// -            .held_pointer_input()
+/// +        presentation
+/// +            .held_pointer_input()
+/// ```
 fn a_leave_of_the_window_asks_for_its_frame_past_a_panic() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{PointerKind, make_move_event};
@@ -1043,10 +1058,18 @@ type NestedLocks = Rc<RefCell<Vec<String>>>;
 /// (the press committing the field's composition) is served (ADR-0142
 /// item 6).
 ///
-/// Red-check: drop `set_text_commits_checked_out(true)` from the lease's
-/// checkout — the nested synchronous lock is granted inside the handler;
-/// drop `finish_checkout` from `return_to_owner` — the queued grant has not
-/// run when the dispatch returns.
+/// Red-check: drop `set_text_commits_checked_out(true)` from the lease's checkout, and the nested
+/// synchronous lock is granted inside the handler.
+/// ```diff
+/// src/owner/delivery.rs
+/// -        runtime.set_text_commits_checked_out(true);
+/// ```
+/// Red-check: drop `finish_checkout` from `return_to_owner`, and the queued grant has not run
+/// when the dispatch returns.
+/// ```diff
+/// src/owner/delivery.rs
+/// -        first.contain(|| runtime.finish_checkout());
+/// ```
 fn a_platform_entry_while_the_runtime_is_checked_out_runs_no_owner_code() {
     use flui_interaction::testing::InMemoryTextStore;
     use flui_platform::text::store::{

@@ -4,6 +4,7 @@
 //!
 //! [`Actions::of_page`]: super::Actions::of_page
 
+use flui_foundation::ShortSort as _;
 use std::any::TypeId;
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
@@ -77,7 +78,7 @@ impl PageMarks {
     pub(crate) fn shown(&self) -> ShownMarks {
         let mut marks = self.marks.borrow().clone();
         marks.retain(|mark| mark.is_shown());
-        marks.sort_by_key(|mark| Reverse((mark.depth(), mark.had_focus.get())));
+        marks.sort_short_by_key(|mark| Reverse((mark.depth(), mark.had_focus.get())));
         ShownMarks(marks)
     }
 

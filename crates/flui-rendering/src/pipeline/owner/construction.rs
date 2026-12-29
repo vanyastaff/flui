@@ -13,7 +13,7 @@ use crate::pipeline::{
     TextContextHandle, handle::DirtySender, notifier::SharedNotifier, scheduler::DirtyTracker,
 };
 
-use super::{DEFAULT_DIRTY_CHANNEL_CAPACITY, PipelineOwner};
+use super::{DEFAULT_DIRTY_CHANNEL_CAPACITY, PipelineOwner, drafts};
 
 impl PipelineOwner {
     /// Creates a new pipeline owner with the
@@ -151,7 +151,7 @@ impl PipelineOwner {
             unchecked_semantics_diagnostics: Vec::new(),
             semantics_update_callback: None,
             semantics_route_change_sink: None,
-            last_follower_transforms: FxHashMap::default(),
+            follower_places: super::follower_places::FollowerPlaces::default(),
             last_child_paint_orders: FxHashMap::default(),
             leader_watches: std::rc::Rc::default(),
             popups: Vec::new(),
@@ -168,7 +168,6 @@ impl PipelineOwner {
             abandoned_nodes: Vec::new(),
             retained_pixel_ratio: flui_foundation::geometry::DevicePixelRatio::ONE,
             unrecorded_paint: false,
-            last_hidden_follower_ids: FxHashSet::default(),
             hit_records_revision: 0,
             tracks_settle_at: None,
             device_pixel_ratio: std::rc::Rc::new(std::cell::Cell::new(
@@ -225,6 +224,16 @@ impl PipelineOwner {
         &mut self,
         writer: &mut SceneWriter<'_>,
     ) -> Result<bool, flui_foundation::TreeError<crate::error::RenderError>> {
+        self.lay_out_frame()?;
+        drafts::hand_over(self);
+        self.present_frame(writer)
+    }
+
+    /// The first part of [`run_frame`](Self::run_frame): the drain and the layout, after which the
+    /// drafts are handed over.
+    pub(super) fn lay_out_frame(
+        &mut self,
+    ) -> Result<(), flui_foundation::TreeError<crate::error::RenderError>> {
         // Observe node-bound cross-thread invalidation before any phase runs —
         // an async decode that finished while the app idled lands in this
         // frame, not never. The drain keeps every request it accepted.
@@ -234,9 +243,15 @@ impl PipelineOwner {
         let laid_out = layout.run_layout().map_err(|error| layout.in_tree(error));
         // The page this frame shows has taken its texts by now, and one it took away gave its back.
         layout.text.trim();
-        laid_out?;
+        laid_out
+    }
 
-        let mut paint = layout.into_paint();
+    /// The last part of [`run_frame`](Self::run_frame): paint and semantics.
+    pub(super) fn present_frame(
+        &mut self,
+        writer: &mut SceneWriter<'_>,
+    ) -> Result<bool, flui_foundation::TreeError<crate::error::RenderError>> {
+        let mut paint = self.layout_pass().into_paint();
         paint
             .run_paint(writer)
             .map_err(|error| paint.in_tree(error))?;

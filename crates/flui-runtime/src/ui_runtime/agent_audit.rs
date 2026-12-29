@@ -1,9 +1,12 @@
 //! The owner half of `audit.screen` (ADR-0238 §10, ADR-0400 §5): the rules of a screen run over
 //! the window's committed semantics tree and its last applied frame, at the owner's turn.
 //!
-//! The rules are not written here. `Unnamed`, `TargetSize` and `Unreachable` are
+//! The rules are not written here. `Unnamed`, `TargetSize`, `Unreachable`, `NoKeyboard` and
+//! `FocusOrder`, over the order Tab has in the scope it moves in, are
 //! `flui-semantics`' ([`SemanticsOwner::audit_unnamed`], [`SemanticsOwner::audit_target_size`],
-//! [`SemanticsOwner::audit_unreachable`]); `TextContrast`, `ContentOverflow` and `TextCut` are
+//! [`SemanticsOwner::audit_unreachable`], [`SemanticsOwner::audit_no_keyboard`],
+//! [`SemanticsOwner::audit_focus_order`]); `TextContrast`,
+//! `ContentOverflow` and `TextCut` are
 //! `flui-rendering`'s ([`PipelineOwner::audit_text_contrast`],
 //! [`PipelineOwner::audit_content_fit`]). This module
 //! picks the rules asked for (each once, in the order first asked), gives each the facts the
@@ -15,7 +18,7 @@
 //! An empty `rules` asks for every rule the protocol names. A rule that ran is in `checked`,
 //! with its findings. A rule asked for that did not run is in `not_checked` with why, and keeps
 //! the report from `pass` (`cannot_verify` when nothing was found): a rule this agent does not
-//! run (`focus_order`, `no_alternative`, `alternative_differs`), a semantics rule before the
+//! run (`no_alternative`, `alternative_differs`), a semantics rule before the
 //! window's first semantics tree is committed, and `text_contrast` before the window's first
 //! frame is applied, as `content_overflow` and `text_cut` before it paints one. A window whose tree is not committed yet is not an error: the audit
 //! answers which rules it could not run, as for any other rule it cannot run.
@@ -50,15 +53,18 @@
 //! [`PipelineOwner::audit_text_contrast`]: flui_rendering::PipelineOwner::audit_text_contrast
 //! [`PipelineOwner::audit_content_fit`]: flui_rendering::PipelineOwner::audit_content_fit
 //! [`SemanticsOwner::audit_unreachable`]: flui_semantics::SemanticsOwner::audit_unreachable
+//! [`SemanticsOwner::audit_no_keyboard`]: flui_semantics::SemanticsOwner::audit_no_keyboard
+//! [`SemanticsOwner::audit_focus_order`]: flui_semantics::SemanticsOwner::audit_focus_order
 
 mod fit;
 
+use flui_foundation::FocusNodeId;
 use flui_interaction::events::PointerKind;
 use flui_protocol::audit::{AuditFinding, AuditParams, AuditReport, AuditRule};
 use flui_protocol::method;
 use flui_protocol::tree::{ElementId, ElementRef, ReadQuery, WindowId};
 use flui_rendering::audit::{ContrastOutcome, ContrastReading, TextContrast};
-use flui_semantics::{MinimumTarget, Placement, SemanticsOwner, WireReadError};
+use flui_semantics::{MinimumTarget, SemanticsOwner, WireReadError};
 use rustc_hash::FxHashMap;
 
 use super::agent::{AgentError, IssuedHandles, placement_of, read_tree};
@@ -191,9 +197,27 @@ fn run(
             )),
         },
         AuditRule::TextContrast => text_contrast(state, window, inactive_read_nodes),
-        AuditRule::Unreachable => unreachable(state, placement),
+        AuditRule::FocusOrder => focus_order(state, window),
+        AuditRule::NoKeyboard => semantics_rule(state, |owner| owner.audit_no_keyboard(placement)),
+        AuditRule::Unreachable => semantics_rule(state, |owner| owner.audit_unreachable(placement)),
         _ => RuleOutcome::NotChecked("this app's agent does not run this rule".to_owned()),
     }
+}
+
+/// `focus_order` over the scope Tab moves in now, the one around the focused node: a dialog's
+/// while it is up.
+fn focus_order(state: &PresentationState, window: WindowId) -> RuleOutcome {
+    // Read before the tree is borrowed: an order is a policy, which is app code.
+    let traversal: Vec<FocusNodeId> = state
+        .focus_manager()
+        .traversal_order()
+        .iter()
+        .map(|node| node.id())
+        .collect();
+    let placement = placement_of(state, window);
+    semantics_rule(state, |owner| {
+        owner.audit_focus_order(placement, &traversal)
+    })
 }
 
 /// A rule of `flui-semantics`, `read` over `state`'s committed tree.
@@ -215,19 +239,6 @@ fn semantics_outcome(read: Option<Result<Vec<AuditFinding>, WireReadError>>) -> 
             RuleOutcome::NotChecked("the published semantics tree is malformed".to_owned())
         }
     }
-}
-
-/// `unreachable` over `state`'s committed tree; which elements stand on a popup the render tree says.
-fn unreachable(state: &PresentationState, placement: Placement) -> RuleOutcome {
-    state.pipeline().with(|pipeline| {
-        semantics_outcome(pipeline.semantics_owner().map(|owner| {
-            owner.audit_unreachable(placement, |element| {
-                owner
-                    .render_object_of(element)
-                    .is_some_and(|id| pipeline.is_on_popup(id))
-            })
-        }))
-    })
 }
 
 /// Why a semantics rule did not run before the first committed tree.

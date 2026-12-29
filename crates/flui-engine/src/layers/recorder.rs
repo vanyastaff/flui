@@ -2,12 +2,15 @@
 //! recorder of a window, a popup and a capture, and what a frame left out.
 
 use flui_foundation::{LayerFault, LeftOut, RasterCounters, geometry::Rect};
-use flui_layer::{Chunk, EntryAddress, Layer, PopupView, SceneVersion, TransformLayer};
+use flui_layer::{
+    Chunk, ClipRectLayer, EntryAddress, Layer, PopupView, SceneVersion, TransformLayer,
+};
+use flui_painting::paint::Clip;
 
 use super::{
     dispatcher::LayerDispatcher,
     routing::dispatch_commands,
-    walk::{Item, SceneVisitor, Site, Step, walk_scene_with_scratch},
+    walk::{Item, SceneVisitor, Site, Step, WalkScratch, walk_scene_with_scratch},
 };
 use crate::{
     Error, Result,
@@ -141,7 +144,7 @@ pub(crate) fn record_pass(
                     .sync_scene_node(under.node, node.content());
             }
             let placed = TransformLayer::at_rest(view.to_surface(layer.page().min));
-            Some((under, Layer::from(placed)))
+            Some((under, Layer::from(placed), layer.page()))
         }
     };
     let cull = match page {
@@ -157,14 +160,17 @@ pub(crate) fn record_pass(
         reads,
         left_out,
     };
-    if let Some((_, placed)) = &page {
+    if let Some((_, placed, _)) = &page {
         recorder.backend.enter_layer(placed);
     }
-    let under = page.as_ref().map(|(under, _)| *under);
+    let under = page.as_ref().map(|(under, ..)| *under);
     let cull_tests = walk_scene_with_scratch(scene, under, cull, &mut scratch, &mut recorder);
-    if let Some((_, placed)) = &page {
+    if let Some((_, placed, _)) = &page {
         recorder.backend.flush_active_transform();
         recorder.backend.exit_layer(placed);
+    }
+    if let (Some(view), Some((_, _, page))) = (popup, &page) {
+        recorder.record_over_page(scene, view, *page, &mut scratch);
     }
     let error = recorder.error;
     let mut counters = recorder.counters;
@@ -185,6 +191,44 @@ struct Recorder<'a, 'b> {
     left_out: &'a mut LeftOutTally,
 }
 impl Recorder<'_, '_> {
+    /// Records what is drawn over the popups on the page of `view`'s, which is laid out over
+    /// `page`, and cuts it to the page: the room its surface has around that is the window's to
+    /// show (ADR-0536 §5).
+    fn record_over_page(
+        &mut self,
+        scene: &SceneVersion,
+        view: &PopupView,
+        page: Rect<f64>,
+        scratch: &mut WalkScratch,
+    ) {
+        let to_surface = view.to_surface(page.min);
+        let (left, top) = to_surface.transform_point(page.left(), page.top());
+        let (right, bottom) = to_surface.transform_point(page.right(), page.bottom());
+        let shown = Rect::from_ltrb(left, top, right, bottom);
+        for (over, to_page) in scene.over_popup(view.popup()) {
+            if self.error.is_some() {
+                return;
+            }
+            // The walk starts inside the node here too.
+            if let Some(node) = scene.node(over.node) {
+                let painter = self.backend.painter_mut();
+                painter.sync_scene_node(over.node, node.content());
+            }
+            let around = [
+                Layer::from(ClipRectLayer::new(shown, Clip::HardEdge)),
+                Layer::from(TransformLayer::at_rest(view.page_to_surface() * to_page)),
+            ];
+            for layer in &around {
+                self.backend.enter_layer(layer);
+            }
+            walk_scene_with_scratch(scene, Some(over), None, scratch, self);
+            self.backend.flush_active_transform();
+            for layer in around.iter().rev() {
+                self.backend.exit_layer(layer);
+            }
+        }
+    }
+
     /// Notes the list or layer at `site` left out for `fault`, `local`
     /// its bounds where the painter stands now. When an unregistered
     /// external texture caused the fault, records its bounds on the
@@ -316,6 +360,7 @@ impl Recorder<'_, '_> {
                     &filter,
                     layer.blend_mode(),
                     layer.group(),
+                    layer.lens(),
                 ) {
                     Ok(drawn) => {
                         kernels = drawn;

@@ -225,9 +225,14 @@ jobs:
         run: cargo nextest run -p flui-cli --locked -E 'test(live_desktop_build_produces_an_artifact_on_disk)'
 
   red-checks:
-    name: the breaks that tests name
+    name: the breaks that tests name (${{ matrix.part }})
     runs-on: ubuntu-26.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # About a hundred breaks each: the disk holds the builds of a few packages.
+        part: ["1/7", "2/7", "3/7", "4/7", "5/7", "6/7", "7/7"]
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
     steps:
@@ -244,7 +249,7 @@ jobs:
           tool: cargo-nextest@0.9
 
       - name: cargo run -p red-checks
-        run: cargo run -p red-checks --locked
+        run: cargo run -p red-checks --locked -- --part ${{ matrix.part }}
 
   arena-proofs:
     name: proofs of the frame arena (Kani)
@@ -265,7 +270,13 @@ jobs:
           cargo kani setup
 
       - name: cargo kani (flui-foundation)
-        run: cargo kani -p flui-foundation --output-format terse
+        # Kani takes no `--locked`, so the lock file is checked first; and its
+        # compiler is a nightly, whose own warnings are not this job's.
+        env:
+          CARGO_BUILD_WARNINGS: warn
+        run: |
+          cargo fetch --locked
+          cargo kani -p flui-foundation --output-format terse
 
   random-trees:
     name: random widget trees

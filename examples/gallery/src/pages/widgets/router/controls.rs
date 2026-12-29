@@ -1,3 +1,4 @@
+use flui::painting::typography::SharedText;
 use flui::prelude::*;
 use flui::widgets::{ListDetailStrategy, RawButton, Restore};
 
@@ -14,7 +15,7 @@ enum DemoRoute {
     Detail { id: u32 },
 }
 
-fn chip(label: impl Into<String>, active: bool) -> BoxedView {
+fn chip(label: impl Into<SharedText>, active: bool) -> BoxedView {
     let bg = if active {
         swatch::SUBJECT
     } else {

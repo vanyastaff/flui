@@ -6,19 +6,19 @@
 //! painter has no other place to shape text from.
 
 use flui_foundation::Arity;
-use flui_foundation::geometry::{Matrix4, Rect, Size};
+use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Rect, Size};
 use flui_layer::{ColorTrack, TrackTime};
 use flui_painting::Canvas;
 use flui_painting::paint::{Clip, ClipOp};
 use flui_painting::styling::Color;
 
 use super::{CustomPainter, InkMotion};
-use crate::context::{FragmentRecorder, FragmentScope, PaintContext};
+use crate::context::{FragmentRecorder, PaintContext};
 use crate::error::{RenderError, RenderResult};
 use crate::pipeline::{TextContextMut, TextSource, lend_text};
-use crate::traits::PaintClip;
 
-/// What a [`CustomPainter::paint`] call draws with: the canvas, the size to fill and, on demand,
+/// What a [`CustomPainter::paint`] call draws with: the canvas, the size to fill, the device pixel
+/// ratio and, on demand,
 /// the text context.
 ///
 /// A render object that delegates its painting, as `RenderCustomPaint` does, hands its own
@@ -31,6 +31,7 @@ pub struct CustomPaintContext<'a> {
     /// ([`Self::without_text`]).
     text: Option<TextSource<'a>>,
     size: Size,
+    device_pixel_ratio: DevicePixelRatio,
     own_save: OwnSave,
     /// Tracks that rest by then have been drawn to their end.
     settled: Option<TrackTime>,
@@ -85,11 +86,13 @@ impl<'a> CustomPaintContext<'a> {
         settled: Option<TrackTime>,
     ) {
         let size = paint.size();
+        let device_pixel_ratio = paint.device_pixel_ratio();
         let (recorder, text) = paint.recorder_and_text();
         let mut ctx = CustomPaintContext {
             surface: Surface::Node(recorder),
             text: Some(text),
             size,
+            device_pixel_ratio,
             own_save: OwnSave::Due,
             settled,
         };
@@ -115,11 +118,16 @@ impl<'a> CustomPaintContext<'a> {
     /// A context over `canvas` alone, with no UI runtime behind it: a test or
     /// tool that records a painter into a canvas of its own. [`Self::text`]
     /// refuses with [`RenderError::TextContextUnavailable`].
-    pub fn without_text(canvas: &'a mut Canvas, size: Size) -> Self {
+    pub fn without_text(
+        canvas: &'a mut Canvas,
+        size: Size,
+        device_pixel_ratio: DevicePixelRatio,
+    ) -> Self {
         Self {
             surface: Surface::Canvas(canvas),
             text: None,
             size,
+            device_pixel_ratio,
             own_save: OwnSave::None,
             settled: None,
         }
@@ -181,11 +189,13 @@ impl<'a> CustomPaintContext<'a> {
         draw: impl FnOnce(&mut CustomPaintContext<'_>),
     ) {
         let (text, size, settled) = (self.text, self.size, self.settled);
+        let device_pixel_ratio = self.device_pixel_ratio;
         let draw = |canvas: &mut Canvas| {
             draw(&mut CustomPaintContext {
                 surface: Surface::Canvas(canvas),
                 text,
                 size,
+                device_pixel_ratio,
                 own_save: OwnSave::None,
                 settled,
             });
@@ -243,18 +253,8 @@ impl<'a> CustomPaintContext<'a> {
         let settled = self.settled.is_some_and(|at| motion.settles_at() <= at);
         if motion.is_tracked() && !settled && matches!(self.surface, Surface::Node(_)) {
             self.end_own_save();
-            // The clip is inside the fades: the engine puts an alpha into ink that a clip cuts,
-            // and takes a target for a group whose clip cuts it.
-            let fades = motion.fades.iter().cloned().map(FragmentScope::Fade);
-            let clip = motion.clip.map(|rrect| {
-                FragmentScope::Clip(PaintClip::RRect {
-                    rrect: rrect.into(),
-                    behavior: Clip::AntiAlias,
-                })
-            });
-            let moves = motion.transform.clone().map(FragmentScope::Move);
             if let Surface::Node(recorder) = &mut self.surface {
-                recorder.within(fades.chain(clip).chain(moves), |recorder| {
+                recorder.within(motion.scopes(), |recorder| {
                     draw(recorder.canvas());
                 });
             }
@@ -313,6 +313,14 @@ impl<'a> CustomPaintContext<'a> {
     #[must_use]
     pub fn size(&self) -> Size {
         self.size
+    }
+
+    /// How many device pixels one logical pixel is, where the painting is shown: what
+    /// [`BoxDecoration::paint`](flui_painting::styling::BoxDecoration::paint) resolves the widths of a
+    /// border at.
+    #[must_use]
+    pub fn device_pixel_ratio(&self) -> DevicePixelRatio {
+        self.device_pixel_ratio
     }
 
     /// The UI runtime's text context, lent for as long as the returned

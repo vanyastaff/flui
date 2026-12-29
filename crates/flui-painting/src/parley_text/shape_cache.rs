@@ -57,11 +57,16 @@ use super::glyph_fills::SpanFill;
 use super::inline_box::{self, InlineBoxSpec};
 use super::line_ends::LineEnds;
 use super::once_bool::OnceBool;
-use super::shape::{KeptLine, Label, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted};
+use super::shape::{
+    Hyphenated, KeptLine, Label, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted,
+    narrowest_with_hyphens,
+};
 use crate::display_list::{InkBox, PlacedGradient, ShapedParagraph};
 use crate::styling::Gradient;
 use crate::text_layout::TextLayoutError;
-use crate::typography::{TextAlign, TextFill, TextOverflow, TextStyle};
+use crate::typography::{
+    Hyphens, SharedText, TextAlign, TextFill, TextLanguage, TextOverflow, TextStyle,
+};
 
 use charge::{Charge, KeptTotals};
 use kept_paragraph::KeptParagraph;
@@ -162,6 +167,8 @@ pub(super) struct Shaping {
     /// The text the layout holds, shared with every paragraph painted from the
     /// shaping.
     pub(super) text: Arc<str>,
+    /// Whether its soft hyphens show where a line ends with one.
+    pub(super) hyphens: Hyphens,
     /// One is held inline, as most text has.
     pub(super) spans: SmallVec<[ShapedSpan; 1]>,
     /// The narrowest and widest width of the text: `(min, max)`, with every soft
@@ -192,6 +199,14 @@ pub(super) struct Shaping {
 }
 
 impl Shaping {
+    /// The text, with whether its soft hyphens show.
+    pub(super) fn hyphenated(&self) -> Hyphenated<'_> {
+        Hyphenated {
+            text: &self.text,
+            hyphens: self.hyphens,
+        }
+    }
+
     /// A shaping of no text, to be made in `layout`.
     pub(super) fn over(layout: Box<Layout<Unpainted>>) -> Self {
         Self {
@@ -200,6 +215,7 @@ impl Shaping {
             room: 0,
             parted: 0,
             text: Arc::default(),
+            hyphens: Hyphens::Manual,
             spans: SmallVec::new(),
             content_widths: (0.0, 0.0),
             set_closer: false,
@@ -280,6 +296,7 @@ impl Shaping {
             has_broken,
             parted,
             text,
+            hyphens,
             content_widths,
             set_closer,
             steps_back,
@@ -292,6 +309,7 @@ impl Shaping {
         } = self;
         (*has_broken, *parted) = (false, 0);
         *text = Arc::default();
+        *hyphens = Hyphens::Manual;
         *content_widths = (0.0, 0.0);
         (*set_closer, *one_line_box) = (false, false);
         (*steps_back, *hard_white_space) = (OnceBool::new(), OnceBool::new());
@@ -323,7 +341,13 @@ impl Shaping {
         if !widths.min.is_finite() || !widths.max.is_finite() {
             return Err(TextLayoutError::NonFiniteGeometry);
         }
-        self.content_widths = (widths.min, widths.max);
+        let (text, widths) = (Arc::clone(&self.text), (widths.min, widths.max));
+        let of = Hyphenated {
+            text: &text,
+            hyphens: self.hyphens,
+        };
+        let narrowest = narrowest_with_hyphens(self.layout_mut(), of, widths);
+        self.content_widths = (narrowest, widths.1);
         Ok(true)
     }
 
@@ -396,7 +420,7 @@ impl Shaping {
     /// The same text in another font or size, and one far longer or shorter, may well stand
     /// there from now on. A copy that fits costs it a few allocations beside its shaping, and
     /// the room of these buffers would stay held.
-    pub(super) fn serves(&self, spans: &[(String, Option<TextStyle>)]) -> bool {
+    pub(super) fn serves(&self, spans: &[(SharedText, Option<TextStyle>)]) -> bool {
         let near = |count: usize, room: usize| count / 2 <= room && room / 2 <= count;
         let length = spans.iter().map(|(text, _)| text.len()).sum::<usize>();
         near(length, self.room.max(self.filled()) as usize)
@@ -447,7 +471,9 @@ struct TextKey {
     font_size: f32,
     font_weight_adjustment: i32,
     line_height: Option<f32>,
+    hyphens: Hyphens,
     direction: TextDirection,
+    language: Option<TextLanguage>,
 }
 
 /// What ends the lines of a shaped text and places them, beside the box.
@@ -478,7 +504,9 @@ impl TextKey {
             font_size,
             font_weight_adjustment,
             line_height,
+            hyphens,
             direction,
+            language,
             // Where they stand is told by the kept shaping, as the text is ([`KeptParagraph::is_of`]),
             // and their sizes by its layout ([`KeptParagraph::is_by`]).
             inline_boxes: _,
@@ -501,7 +529,9 @@ impl TextKey {
             font_size,
             font_weight_adjustment,
             line_height,
+            hyphens,
             direction,
+            language,
         }
     }
 
@@ -514,12 +544,16 @@ impl TextKey {
             font_size,
             font_weight_adjustment,
             line_height,
+            hyphens,
             direction,
+            language,
         } = self;
         font_size.to_bits() == spec.font_size.to_bits()
             && *font_weight_adjustment == spec.font_weight_adjustment
             && line_height.map(f32::to_bits) == spec.line_height.map(f32::to_bits)
             && *direction == spec.direction
+            && *hyphens == spec.hyphens
+            && *language == spec.language
             && shapes_alike(default_style.as_ref(), spec.default_style)
             && spans.len() == spec.spans.len()
             && spans
@@ -561,7 +595,7 @@ impl BoxSides {
 }
 
 /// Whether `spans`' texts, one after another, are `text`.
-fn spans_text_is(spans: &[(String, Option<TextStyle>)], text: &str) -> bool {
+fn spans_text_is(spans: &[(SharedText, Option<TextStyle>)], text: &str) -> bool {
     spans
         .iter()
         .try_fold(text, |rest, (span, _)| rest.strip_prefix(span.as_str()))
@@ -652,6 +686,8 @@ impl SpecHashes {
         hasher.write_i32(spec.font_weight_adjustment);
         hasher.write_u32(spec.line_height.map_or(u32::MAX, f32::to_bits));
         hasher.write_u8(spec.direction as u8);
+        spec.hyphens.hash(&mut hasher);
+        spec.language.hash(&mut hasher);
         let text = hasher.finish();
         LineRules::of(spec).hash(&mut hasher);
         for placed in spec.inline_boxes {
@@ -1116,10 +1152,11 @@ mod tests {
     use crate::styling::{Color, ColorStop, Gradient, LinearGradient};
     use crate::text_layout::{FontCollection, TextContext};
     use crate::typography::{
-        FontWeight, PlaceholderAlignment, PlaceholderDimensions, TextAlign, TextOverflow, TextStyle,
+        FontWeight, Hyphens, PlaceholderAlignment, PlaceholderDimensions, SharedText, TextAlign,
+        TextOverflow, TextStyle,
     };
 
-    fn spec(spans: &[(String, Option<TextStyle>)]) -> ParagraphSpec<'_> {
+    fn spec(spans: &[(SharedText, Option<TextStyle>)]) -> ParagraphSpec<'_> {
         ParagraphSpec {
             spans,
             inline_boxes: &[],
@@ -1130,19 +1167,18 @@ mod tests {
             min_width: 0.0,
             text_align: TextAlign::Start,
             line_height: None,
+            language: None,
             direction: TextDirection::Ltr,
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         }
     }
 
-    fn spans(texts: &[&str]) -> Vec<(String, Option<TextStyle>)> {
-        texts
-            .iter()
-            .map(|text| ((*text).to_owned(), None))
-            .collect()
+    fn spans(texts: &[&str]) -> Vec<(SharedText, Option<TextStyle>)> {
+        texts.iter().map(|&text| (text.into(), None)).collect()
     }
 
     /// A key holds none of its text, and matches its spec over the shaping's text and
@@ -1174,7 +1210,7 @@ mod tests {
     fn a_key_counts_its_styles() {
         let family = |name: &str| TextStyle::new().with_font_family(name);
         let default_style = family("Inter");
-        let kept = vec![("Some words".to_owned(), Some(family("Mono")))];
+        let kept = vec![("Some words".into(), Some(family("Mono")))];
         let spec = ParagraphSpec {
             default_style: Some(&default_style),
             ..spec(&kept)
@@ -1184,7 +1220,7 @@ mod tests {
             size_of::<TextKey>() + "Inter".len() + "Mono".len()
         );
         let listed = TextStyle::new().with_font_family_fallback(["Noto Sans"]);
-        let listed = vec![("Some words".to_owned(), Some(listed))];
+        let listed = vec![("Some words".into(), Some(listed))];
         assert!(
             key_bytes(&self::spec(&listed)) >= size_of::<TextKey>() + 100 + "Noto Sans".len(),
             "what few styles set is counted with the block that holds it"
@@ -1193,7 +1229,7 @@ mod tests {
         let of_key = size_of::<Gradient>() + 3 * size_of::<ColorStop>();
         let placed = size_of::<PlacedGradient>();
         let style = TextStyle::new().with_gradient(gradient);
-        let filled = vec![("Some words".to_owned(), Some(style.clone()))];
+        let filled = vec![("Some words".into(), Some(style.clone()))];
         assert_eq!(
             key_bytes(&self::spec(&filled)),
             size_of::<TextKey>() + of_key,
@@ -1205,7 +1241,7 @@ mod tests {
             "and a painting in others than the key's holds as many, laid over the text"
         );
         let words = ["Some ", "more ", "words"];
-        let sharing = words.map(|word| (word.to_owned(), Some(style.clone())));
+        let sharing = words.map(|word| (word.into(), Some(style.clone())));
         let spec = ParagraphSpec {
             default_style: Some(&style),
             ..self::spec(&sharing)

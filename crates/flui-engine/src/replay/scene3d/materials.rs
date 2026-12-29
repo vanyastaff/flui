@@ -2,7 +2,10 @@
 //! samples, the group its batch binds and its per-instance vertex data.
 
 use flui_foundation::geometry::Matrix4;
-use flui_painting::scene3d::{MeshInstance3d, PbrMaterial, SurfaceContent};
+use flui_painting::{
+    paint::Image,
+    scene3d::{MeshInstance3d, SurfaceContent},
+};
 
 use crate::resources::{GpuResources, image_range::ImageRangeBinding, texture_pool::PooledTexture};
 
@@ -45,9 +48,17 @@ pub(super) struct MaterialViews {
     base_texels: BaseTexels,
     metallic_roughness: Option<wgpu::TextureView>,
     normal: Option<wgpu::TextureView>,
+    emissive: Option<wgpu::TextureView>,
+    occlusion: Option<wgpu::TextureView>,
 }
 
 impl MaterialViews {
+    /// Whether a texel of the material's base colour may cover a pixel in part, though the
+    /// material does not blend: every texture may, for none states its alpha.
+    pub(super) const fn may_be_translucent(&self) -> bool {
+        self.base.is_some()
+    }
+
     /// What the material binds: its own textures, and the stand-ins that leave
     /// its factors as they are for those it lacks.
     pub(super) fn binding(
@@ -63,6 +74,8 @@ impl MaterialViews {
             range: self.base_range.as_ref().unwrap_or(sdr_range).clone(),
             metallic_roughness: or(&self.metallic_roughness, &fallbacks.metallic_roughness),
             normal: or(&self.normal, &fallbacks.flat_normal),
+            emissive: or(&self.emissive, &fallbacks.white),
+            occlusion: or(&self.occlusion, &fallbacks.white),
         }
     }
 }
@@ -73,7 +86,7 @@ impl MaterialViews {
 pub(super) fn resolve_materials(
     instances: &[MeshInstance3d],
     instance_surfaces: &[Option<u16>],
-    live_textures: &[PooledTexture],
+    live_textures: &[Option<PooledTexture>],
     resources: &mut GpuResources,
     views: &mut Vec<MaterialViews>,
 ) -> bool {
@@ -98,40 +111,32 @@ pub(super) fn resolve_materials(
                 instance_surfaces
                     .get(idx)
                     .and_then(|&slot| slot)
-                    .and_then(|s_idx| live_textures.get(usize::from(s_idx)))
+                    .and_then(|s_idx| live_textures.get(usize::from(s_idx))?.as_ref())
                     .map(|t| t.view().clone()),
                 None,
                 BaseTexels::Surface,
             ),
             None | Some(_) => (None, None, BaseTexels::White),
         };
-        let mr_view = inst
-            .material
-            .metallic_roughness_texture
-            .as_ref()
-            .and_then(|img| load_data_texture(resources, img));
-        let nrm_view = inst
-            .material
-            .normal_texture
-            .as_ref()
-            .and_then(|img| load_data_texture(resources, img));
-        complete &= inst.material.metallic_roughness_texture.is_none() || mr_view.is_some();
-        complete &= inst.material.normal_texture.is_none() || nrm_view.is_some();
+        let mut data = |image: &Option<Image>| {
+            let view = image
+                .as_ref()
+                .and_then(|image| load_data_texture(resources, image));
+            complete &= image.is_none() || view.is_some();
+            view
+        };
+        let material = &inst.material;
         views.push(MaterialViews {
             base: base_view,
             base_range,
             base_texels,
-            metallic_roughness: mr_view,
-            normal: nrm_view,
+            metallic_roughness: data(&material.metallic_roughness_texture),
+            normal: data(&material.normal_texture),
+            emissive: data(&material.emissive_texture),
+            occlusion: data(&material.occlusion_texture),
         });
     }
     complete
-}
-
-/// Whether an instance of `material` composites through WBOIT: it blends,
-/// or its base colour is not opaque.
-pub(super) fn is_translucent(material: &PbrMaterial) -> bool {
-    material.alpha_blend || material.base_color[3] < 0.999
 }
 
 /// The per-instance vertex data of `inst`, whose material resolved to `views`.
@@ -140,7 +145,8 @@ pub(super) fn mesh_instance(
     views: &MaterialViews,
     surface_samples_linear: bool,
 ) -> MeshInstance {
-    let normal_cols = normal_matrix_cols(&inst.transform);
+    let mut normal_cols = normal_matrix_cols(&inst.transform);
+    normal_cols[0][3] = inst.material.occlusion_strength.clamp(0.0, 1.0);
     MeshInstance {
         model: inst.transform.to_cols_array_f32(),
         normal_col0: normal_cols[0],
@@ -150,7 +156,11 @@ pub(super) fn mesh_instance(
         pbr_params: [
             inst.material.metallic,
             inst.material.roughness,
-            if views.normal.is_some() { 1.0 } else { 0.0 },
+            if views.normal.is_some() {
+                inst.material.normal_scale
+            } else {
+                0.0
+            },
             views.base_texels.mode(surface_samples_linear),
         ],
         emissive: [

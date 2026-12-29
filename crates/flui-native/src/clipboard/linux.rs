@@ -10,6 +10,7 @@
 pub(crate) mod offered;
 #[cfg(wayland_host)]
 pub(crate) mod owners;
+pub(crate) mod rich;
 #[cfg(wayland_host)]
 pub(crate) mod wayland;
 #[cfg(x11_host)]

@@ -29,12 +29,14 @@ mod cutting;
 mod decoration;
 mod display;
 mod family;
+mod hyphen;
 mod kept_line;
 mod kept_lines;
 mod label;
 mod line_boxes;
 mod line_ink;
 mod shaper;
+mod shifted;
 mod shown;
 mod spec;
 mod style_properties;
@@ -46,6 +48,7 @@ use breaking::{allocated, break_above, break_width, trim_hard_breaks};
 use cutting::Cutting;
 use decoration::SpanEnds;
 pub(crate) use decoration::{ClusterSite, DecoratedStretch, DecorationMetrics, LinePlacement};
+pub(super) use hyphen::{Hyphen, Hyphenated, narrowest_with_hyphens};
 
 #[cfg(test)]
 pub(crate) use family::holds_exactly;
@@ -267,14 +270,6 @@ impl ParagraphLayout {
                 .shaping
                 .layout()
                 .is_none_or(|layout| inline_box::are_as(layout, boxes))
-    }
-
-    pub(super) fn visible_line_width(line: &parley::layout::Line<'_, Unpainted>) -> f32 {
-        let advance: f32 = line
-            .runs()
-            .map(|run| run.clusters().map(|cluster| cluster.advance()).sum::<f32>())
-            .sum();
-        advance - line.metrics().hanging_advance
     }
 
     /// The paragraph's narrowest and widest widths: `(min, max)`, where min

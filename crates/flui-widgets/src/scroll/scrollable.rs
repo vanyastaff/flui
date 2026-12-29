@@ -87,6 +87,7 @@ use crate::localization::{
     BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
     axis_direction_from_axis_reverse_and_directionality,
 };
+use crate::scroll::config::CountedItems;
 use crate::scroll::drag_autoscroll::{DragAutoscroll, DragAutoscrollAnchor};
 use crate::scroll::nested::{
     NestedScrollScope, ScrollCause, ScrollDevice, presentation_device_pixel_ratio,
@@ -106,6 +107,7 @@ use flui_interaction::{
     gesture::{GestureArena, GestureRecognizer, HoldEnd, HoldGestureRecognizer},
     pointer::{PointerDispatch, WheelPreferencesProvider},
 };
+use flui_objects::ScrollItems;
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::keyboard::{
     Code, ImeComposition, Key, KeyEvent, KeyPress, KeyState, NamedKey,
@@ -1589,20 +1591,13 @@ impl ScrollableState {
         let Some(move_to) = applied.move_to.clone() else {
             return listener;
         };
-        let wheel_distances = view.config.wheel_distances;
         let (viewport_semantics, position_semantics) = scroll_semantics(
             self.scroll_controller.clone(),
             self.pipeline.clone(),
             applied.axis_direction,
             move_to,
-            view.config.semantic_label.clone(),
+            &view.config,
             applied.position_label,
-            // AccessKit's item: a line when scrolling vertically, a
-            // character when scrolling horizontally.
-            match view.config.scroll_direction {
-                Axis::Vertical => wheel_distances.line,
-                Axis::Horizontal => wheel_distances.character,
-            },
         );
         let reveal: SharedRevealTarget = Rc::clone(&self.reveal) as SharedRevealTarget;
         FocusRevealScope::new(
@@ -1628,6 +1623,7 @@ impl ScrollableState {
             Axis::Horizontal => wheel_distances.character,
         };
         let key_snap = view.config.snap.clone();
+        let key_items = view.config.items.clone();
         let key_owner = Rc::clone(&applied.owner);
         let key_pipeline = self.pipeline.clone();
         move |_ctx: &mut EventContext<'_>, event: &KeyEvent| {
@@ -1656,6 +1652,7 @@ impl ScrollableState {
                     key_item_step,
                     &key_owner,
                     key_snap.as_deref(),
+                    key_items.as_deref(),
                 )
             };
             let Some(target) = target else {
@@ -1783,6 +1780,42 @@ struct RevealMove {
     reversed: bool,
 }
 
+impl RevealMove {
+    /// Scrolls by `distance` along the screen, and answers where `rect` is after it.
+    fn moved_by(&self, distance: f64, rect: Rect<f64>) -> Rect<f64> {
+        if distance == 0.0 || !distance.is_finite() {
+            return rect;
+        }
+        let before = self.controller.pixels();
+        let _ = (self.move_to)(
+            SemanticTarget::Reveal(if self.reversed { -distance } else { distance }),
+            ScrollCause::Programmatic,
+        );
+        // What actually moved, clamped to the extents: the content moved against the offset, or
+        // with it when reversed.
+        let moved = self.controller.pixels() - before;
+        let shift = if self.reversed { moved } else { -moved };
+        if !shift.is_finite() {
+            return rect;
+        }
+        rect.translate(match self.axis {
+            Axis::Vertical => Vec2::new(0.0, shift),
+            Axis::Horizontal => Vec2::new(shift, 0.0),
+        })
+    }
+}
+
+/// Where an item of a list wheel is. The wheel is alone in its viewport, as its sliver asks.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PlaceOnWheel {
+    /// The scroll offset at which the item is at the centre.
+    centred_at: f64,
+    /// Whether the item stands inside the viewport from edge to edge, or at its centre, where the
+    /// wheel comes to rest if it stops now. A rectangle a request brings may be older than the last
+    /// move, and a wheel that stops goes on to its nearest item.
+    shows: bool,
+}
+
 /// Where a render object is in the viewport of a scroll view.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PlaceInViewport {
@@ -1794,64 +1827,18 @@ pub(super) struct PlaceInViewport {
     pub(super) is_reverse_half: bool,
     /// Where in the viewport the offset zero is, as a share of its length.
     pub(super) anchor: f64,
+    /// Where a list wheel of this viewport centres the item that holds the object, and whether the
+    /// item stands on the cylinder now.
+    pub(super) on_wheel: Option<PlaceOnWheel>,
     /// Whether another viewport of slivers is between the object and this one.
     pub(super) is_in_inner_viewport: bool,
 }
 
-/// How much of a viewport, in logical pixels, `sliver` keeps covered once it has scrolled past the
-/// edge that it pins at.
-///
-/// What a group or a list pins leaves with it, so neither covers anything after its end, whatever
-/// obstruction its geometry reports for its own children.
-fn obstruction_past_its_end(owner: &PipelineOwner, sliver: RenderId) -> f64 {
-    use flui_objects::{
-        RenderSliverCrossAxisGroup, RenderSliverList, RenderSliverMainAxisGroup,
-        RenderSliverVariedExtentList,
-    };
-
-    let Some((_, geometry)) = owner.sliver_layout(sliver) else {
-        return 0.0;
-    };
-    let obstruction = geometry.max_scroll_obstruction_extent;
-    if obstruction <= 0.0
-        || owner
-            .render_object::<RenderSliverMainAxisGroup>(sliver)
-            .is_some()
-        || owner.render_object::<RenderSliverList>(sliver).is_some()
-        || owner
-            .render_object::<RenderSliverVariedExtentList>(sliver)
-            .is_some()
-    {
-        return 0.0;
-    }
-    // A sliver around others reports theirs: the largest across a cross-axis group, or its only
-    // child's.
-    let children = owner.render_tree().children(sliver);
-    let is_of_children = owner
-        .render_object::<RenderSliverCrossAxisGroup>(sliver)
-        .is_some()
-        || matches!(children, [child] if owner.sliver_layout(*child).is_some());
-    if is_of_children {
-        children
-            .iter()
-            .map(|&child| obstruction_past_its_end(owner, child))
-            .fold(0.0, f64::max)
-    } else {
-        obstruction
-    }
-}
-
 /// The place of `target` in the viewport scrolled by `position`, `None` when it is in none.
 ///
-/// Walks from `target` up the render tree to the viewport whose offset is `position`:
-/// - Resets across any inner viewport of slivers so a nested scrollable's
-///   obstructions do not leak into an outer scrollable.
-/// - Counts a lazy list's own sticky header obstruction in front of the
-///   revealed row (`obstruction_before_item`, which is `0.0` for the header
-///   itself or rows above the first header).
-/// - Counts the siblings laid out before it inside a `RenderSliverMainAxisGroup`, which are the later
-///   ones where the group grows in reverse.
-/// - Counts preceding slivers in the matching viewport.
+/// Walks from `target` up the render tree to the viewport whose offset is `position`, adding what
+/// each container keeps covered before the child on the way ([`PipelineOwner::pinned_before`]). A
+/// viewport inside that one starts the sum again: what it covers does not move with `position`.
 ///
 /// The viewport of a `SingleChildScrollView` holds one box, which nothing in it covers, so the walk
 /// ends without a match there.
@@ -1861,8 +1848,7 @@ pub(super) fn place_in_viewport(
     target: RenderId,
 ) -> Option<PlaceInViewport> {
     use flui_objects::{
-        RenderShrinkWrappingViewport, RenderSliverList, RenderSliverMainAxisGroup,
-        RenderSliverVariedExtentList, RenderViewport,
+        RenderShrinkWrappingViewport, RenderSliverWheel, RenderViewport, WheelGeometry,
     };
     use flui_rendering::constraints::GrowthDirection;
     use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
@@ -1870,101 +1856,98 @@ pub(super) fn place_in_viewport(
     let tree = owner.render_tree();
     let mut child = target;
     let mut obstruction = 0.0_f64;
+    let mut on_wheel = None;
     let mut is_in_inner_viewport = false;
     while let Some(parent) = tree.parent(child) {
-        let index_in_list = || {
-            tree.get(child)
-                .and_then(|node| node.parent_data())
-                .and_then(|data| data.downcast_ref::<SliverMultiBoxAdaptorParentData>())
-                .map(|data| data.index)
-        };
-        let covered_by = |before: &[RenderId]| -> f64 {
-            before
-                .iter()
-                .map(|&sliver| obstruction_past_its_end(owner, sliver))
-                .sum()
-        };
-        // As the layout ran it: a viewport asked for a center past its slivers lays out by its last.
-        let is_reversed = owner.sliver_layout(child).is_some_and(|(constraints, _)| {
-            constraints.growth_direction == GrowthDirection::Reverse
-        });
-        let before_child = || -> f64 {
-            let siblings = tree.children(parent);
-            let at = siblings.iter().position(|&id| id == child);
-            covered_by(match at {
-                Some(at) if is_reversed => &siblings[at + 1..],
-                Some(at) => &siblings[..at],
-                None => &[],
-            })
-        };
-        if let Some(viewport) = owner.render_object::<RenderViewport<ScrollPosition>>(parent) {
-            if viewport.offset().ptr_eq(position) {
-                let siblings = tree.children(parent);
-                let child_index = siblings.iter().position(|&id| id == child)?;
-                let before = viewport.laid_out_before(child_index);
-                return Some(PlaceInViewport {
-                    obstruction: obstruction
-                        + before
-                            .and_then(|range| siblings.get(range))
-                            .map_or(0.0, covered_by),
-                    is_reverse_half: is_reversed,
-                    anchor: viewport.anchor(),
-                    is_in_inner_viewport,
-                });
-            }
-            // Crossed an inner viewport that belongs to a nested
-            // scrollable: discard its obstructions before continuing
-            // up to this scrollable's viewport.
-            obstruction = 0.0;
-            is_in_inner_viewport = true;
-        } else if let Some(viewport) =
-            owner.render_object::<RenderShrinkWrappingViewport<ScrollPosition>>(parent)
+        obstruction += owner.pinned_before(child);
+        // Slivers in a box: a viewport, of whatever type.
+        let is_viewport = tree
+            .get(child)
+            .is_some_and(|node| node.as_sliver().is_some())
+            && tree.get(parent).is_some_and(|node| node.as_box().is_some());
+        // A shrink-wrapping viewport, as the scroll view of a list's item is, lays its slivers out
+        // forward from its leading edge.
+        let viewport = owner
+            .render_object::<RenderViewport<ScrollPosition>>(parent)
+            .map(|viewport| (viewport.offset(), viewport.anchor()))
+            .or_else(|| {
+                owner
+                    .render_object::<RenderShrinkWrappingViewport<ScrollPosition>>(parent)
+                    .map(|viewport| (viewport.offset(), 0.0))
+            });
+        if let Some((offset, anchor)) = viewport
+            && offset.ptr_eq(position)
         {
-            // A scroll view that takes its content's size, as an item of a list is.
-            if viewport.offset().ptr_eq(position) {
-                return Some(PlaceInViewport {
-                    obstruction: obstruction + before_child(),
-                    is_reverse_half: false,
-                    anchor: 0.0,
-                    is_in_inner_viewport,
-                });
-            }
+            return Some(PlaceInViewport {
+                obstruction,
+                // As the layout ran it: a viewport asked for a center past its slivers lays out
+                // by its last.
+                is_reverse_half: owner.sliver_layout(child).is_some_and(|(constraints, _)| {
+                    constraints.growth_direction == GrowthDirection::Reverse
+                }),
+                anchor,
+                is_in_inner_viewport,
+                on_wheel,
+            });
+        }
+        if is_viewport {
             obstruction = 0.0;
+            on_wheel = None;
             is_in_inner_viewport = true;
-        } else if let Some(list) = owner.render_object::<RenderSliverList>(parent) {
-            obstruction += index_in_list().map_or(0.0, |index| list.obstruction_before_item(index));
-        } else if let Some(list) = owner.render_object::<RenderSliverVariedExtentList>(parent) {
-            obstruction += index_in_list().map_or(0.0, |index| list.obstruction_before_item(index));
-        } else if owner
-            .render_object::<RenderSliverMainAxisGroup>(parent)
-            .is_some()
-        {
-            obstruction += before_child();
+        } else if let Some(wheel) = owner.render_object::<RenderSliverWheel>(parent) {
+            let data = tree.get(child).and_then(|node| node.parent_data());
+            let data = data.and_then(|data| data.downcast_ref::<SliverMultiBoxAdaptorParentData>());
+            on_wheel = data.map(|data| {
+                let index = data.index;
+                let config = wheel.config();
+                let geometry = owner.sliver_layout(parent).and_then(|(constraints, _)| {
+                    WheelGeometry::try_new(
+                        &config.shape,
+                        config.item_extent,
+                        constraints.viewport_main_axis_extent,
+                        constraints.cross_axis_extent,
+                    )
+                });
+                PlaceOnWheel {
+                    centred_at: index as f64 * config.item_extent.get(),
+                    shows: geometry.is_some_and(|geometry| {
+                        let extents = position.extents_snapshot();
+                        let rest = extents
+                            .pixels
+                            .min(extents.max_scroll_extent)
+                            .max(extents.min_scroll_extent);
+                        let rest = geometry.settled(rest, f64::INFINITY);
+                        rest == geometry.offset_of(index) || geometry.shows_whole(index, rest)
+                    }),
+                }
+            });
         }
         child = parent;
     }
     None
 }
 
-/// The scroll obstruction, in logical pixels, painted in front of `target`
-/// inside the viewport driven by `controller`, and whether that obstruction
-/// sits at the viewport's trailing edge ([`place_in_viewport`]); none for a
+/// Where `target` is in the viewport driven by `controller` ([`place_in_viewport`]); `None` for a
 /// target that is not in that viewport.
-fn obstruction_before_target(
+fn place_of_target(
     pipeline: Option<&WeakPipelineCell>,
     controller: &ScrollController,
     target: RenderId,
-) -> (f64, bool) {
+) -> Option<PlaceInViewport> {
+    let pipeline = pipeline.and_then(WeakPipelineCell::upgrade)?;
     pipeline
-        .and_then(WeakPipelineCell::upgrade)
-        .and_then(|pipeline| {
-            pipeline
-                .try_with_layout(|owner| place_in_viewport(owner, &controller.position(), target))
-        })
+        .try_with_layout(|owner| place_in_viewport(owner, &controller.position(), target))
         .flatten()
-        .map_or((0.0, false), |place| {
-            (place.obstruction, place.is_reverse_half)
-        })
+}
+
+impl PlaceOnWheel {
+    /// Where to turn the wheel to show the item: nowhere where it shows, else to its centre.
+    ///
+    /// The hidden part of a rectangle is no measure of the way: near the edge of the cylinder an
+    /// item turns further than it moves on the screen.
+    fn hidden(self) -> Option<f64> {
+        (!self.shows).then_some(self.centred_at)
+    }
 }
 
 /// The unobstructed viewport span along the scroll axis after removing
@@ -2065,36 +2048,31 @@ impl RevealTarget for ScrollReveal {
             && viewport.width() > 0.0
             && viewport.height() > 0.0
         {
-            let (obstruction, reverse_half) = target.map_or((0.0, false), |id| {
-                obstruction_before_target(motion.pipeline.as_ref(), &motion.controller, id)
-            });
+            let place = target
+                .and_then(|id| place_of_target(motion.pipeline.as_ref(), &motion.controller, id));
             let (start, end, viewport_start, viewport_end) = match motion.axis {
                 Axis::Vertical => (rect.top(), rect.bottom(), viewport.top(), viewport.bottom()),
                 Axis::Horizontal => (rect.left(), rect.right(), viewport.left(), viewport.right()),
             };
-            let (effective_start, effective_end) = unobstructed_span(
-                viewport_start,
-                viewport_end,
-                obstruction,
-                motion.reversed ^ reverse_half,
-            );
-            let distance = reveal_distance(start, end, effective_start, effective_end);
-            if distance != 0.0 && distance.is_finite() {
-                let before = motion.controller.pixels();
-                let _ = (motion.move_to)(
-                    SemanticTarget::Reveal(if motion.reversed { -distance } else { distance }),
-                    ScrollCause::Programmatic,
-                );
-                // What actually moved, clamped to the extents: the content
-                // moved against the offset, or with it when reversed.
-                let moved = motion.controller.pixels() - before;
-                let shift = if motion.reversed { moved } else { -moved };
-                if shift.is_finite() {
-                    shown = shown.translate(match motion.axis {
-                        Axis::Vertical => Vec2::new(0.0, shift),
-                        Axis::Horizontal => Vec2::new(shift, 0.0),
-                    });
+            if let Some(item) = place.and_then(|place| place.on_wheel) {
+                if let Some(offset) = item.hidden() {
+                    let _ =
+                        (motion.move_to)(SemanticTarget::Offset(offset), ScrollCause::Programmatic);
+                    // The item is in the middle of it now.
+                    shown = viewport;
                 }
+            } else {
+                let (obstruction, reverse_half) = place.map_or((0.0, false), |place| {
+                    (place.obstruction, place.is_reverse_half)
+                });
+                let (effective_start, effective_end) = unobstructed_span(
+                    viewport_start,
+                    viewport_end,
+                    obstruction,
+                    motion.reversed ^ reverse_half,
+                );
+                let distance = reveal_distance(start, end, effective_start, effective_end);
+                shown = motion.moved_by(distance, shown);
             }
             // The enclosing scope reveals what shows here, not the parts
             // this viewport clips.
@@ -2109,7 +2087,8 @@ impl RevealTarget for ScrollReveal {
 /// Where a scroll key takes a scrollable along `axis`, or `None` for a key
 /// it does not scroll by. Arrow keys follow the axis and the resolved
 /// orientation (`reversed` includes RTL); PageUp, PageDown and Space move a
-/// page of the viewport along a vertical axis; Home and End go to the extents.
+/// page of the viewport along a vertical axis; Home and End go to the extents, or
+/// to the first and the last of the `items` its offset counts.
 ///
 /// Under a policy that counts in targets an arrow goes to the next one, and a
 /// page key at least that far ([`ScrollOwner::step_by`]).
@@ -2127,6 +2106,7 @@ fn key_target(
     item_step: f64,
     owner: &ScrollOwner,
     snap: Option<&dyn SnapPolicy>,
+    items: Option<&dyn CountedItems>,
 ) -> Option<f64> {
     let commands = command_modifiers(event.modifiers);
     let shifted = commands == Modifiers::SHIFT;
@@ -2152,6 +2132,7 @@ fn key_target(
             None => pixels + if forward { distance } else { -distance },
         })
     };
+    let ends = || items?.ends(owner.step_base());
     let named = match &event.key {
         Key::Named(named) => Some(*named),
         _ => None,
@@ -2172,8 +2153,12 @@ fn key_target(
         (axis, _) if event.code == Code::Space && (axis == Axis::Vertical || snap.is_some()) => {
             step(shifted == page_reversed, StepUnit::Page)
         }
-        (_, Some(NamedKey::Home)) => Some(position.min_scroll_extent()),
-        (_, Some(NamedKey::End)) => Some(position.max_scroll_extent()),
+        (_, Some(NamedKey::Home)) => {
+            Some(ends().map_or_else(|| position.min_scroll_extent(), |[first, _]| first))
+        }
+        (_, Some(NamedKey::End)) => {
+            Some(ends().map_or_else(|| position.max_scroll_extent(), |[_, last]| last))
+        }
         _ => None,
     }
 }
@@ -2247,23 +2232,28 @@ fn service_pending_command(
 }
 
 /// Native range adjustment and directional actions share the gesture activity and physics path.
-/// A page step moves [`A11Y_SCROLL_STEP`] of the viewport, an item step `item_step` (the wheel's
+/// A page step moves [`A11Y_SCROLL_STEP`] of the viewport, an item step a unit of the wheel (its
 /// line distance vertically, its character distance horizontally), never more than a page.
 fn scroll_semantics(
     controller: ScrollController,
     pipeline: Option<WeakPipelineCell>,
     direction: AxisDirection,
     move_to: SemanticMove,
-    label: Option<String>,
+    config: &ScrollViewConfig,
     position_label: &'static str,
-    item_step: f64,
 ) -> (Semantics, Semantics) {
     let (axis, reversed) = (direction.axis(), direction.is_reversed());
+    // AccessKit's item: a line when scrolling vertically, a character when scrolling horizontally.
+    let item_step = match config.scroll_direction {
+        Axis::Vertical => config.wheel_distances.line,
+        Axis::Horizontal => config.wheel_distances.character,
+    };
+    let items = config.items.clone();
     let mut semantics = Semantics::new()
         .container(true)
         .role(flui_semantics::SemanticsRole::ScrollView)
         .scroll_source(controller.position(), direction);
-    if let Some(label) = label {
+    if let Some(label) = config.semantic_label.clone() {
         semantics = semantics.label(label);
     }
     // AccessKit only admits native value writes on adjustable control roles.
@@ -2277,6 +2267,14 @@ fn scroll_semantics(
         .role(flui_semantics::SemanticsRole::Slider)
         .label(position_label)
         .scroll_source(controller.position(), direction);
+    let (semantics, adjustment) = match &items {
+        Some(items) => (
+            semantics.scroll_items(Rc::clone(items) as Rc<dyn ScrollItems>),
+            adjustment.scroll_items(Rc::clone(items) as Rc<dyn ScrollItems>),
+        ),
+        None => (semantics, adjustment),
+    };
+    let numbered = controller.clone();
     let reveal_controller = controller.clone();
     let offset_controller = controller.clone();
     let step: Rc<dyn Fn(bool, SemanticsScrollUnit, StepUnit) -> ActionOutcome> = {
@@ -2301,17 +2299,12 @@ fn scroll_semantics(
         let Some(Reveal {
             target_rect,
             viewport_rect,
-            scroll_position: Some(sampled_pixels),
+            scroll_position,
             target_render_object,
         }) = request
         else {
             return ActionOutcome::NotPerformed;
         };
-        let current_pixels = reveal_controller.pixels();
-        let difference = current_pixels - sampled_pixels;
-        if !sampled_pixels.is_finite() || !current_pixels.is_finite() || !difference.is_finite() {
-            return ActionOutcome::NotPerformed;
-        }
         let (start, end, viewport_start, viewport_end) = match axis {
             Axis::Vertical => (
                 target_rect.top(),
@@ -2326,6 +2319,23 @@ fn scroll_semantics(
                 viewport_rect.right(),
             ),
         };
+        let place = target_render_object
+            .and_then(|id| place_of_target(pipeline.as_ref(), &reveal_controller, id));
+        if let Some(item) = place.and_then(|place| place.on_wheel) {
+            // One that shows stops a wheel in motion, as it does a list, and rests on an item.
+            let to = item
+                .hidden()
+                .map_or(SemanticTarget::Reveal(0.0), SemanticTarget::Offset);
+            return reveal(to, ScrollCause::Programmatic);
+        }
+        let Some(sampled_pixels) = scroll_position else {
+            return ActionOutcome::NotPerformed;
+        };
+        let current_pixels = reveal_controller.pixels();
+        let difference = current_pixels - sampled_pixels;
+        if !sampled_pixels.is_finite() || !current_pixels.is_finite() || !difference.is_finite() {
+            return ActionOutcome::NotPerformed;
+        }
         // The published geometry may precede an earlier reveal in this same
         // callback walk. Project that measured target into the current offset.
         let displacement = if reversed { -difference } else { difference };
@@ -2334,8 +2344,8 @@ fn scroll_semantics(
         if !start.is_finite() || !end.is_finite() {
             return ActionOutcome::NotPerformed;
         }
-        let (obstruction, reverse_half) = target_render_object.map_or((0.0, false), |id| {
-            obstruction_before_target(pipeline.as_ref(), &reveal_controller, id)
+        let (obstruction, reverse_half) = place.map_or((0.0, false), |place| {
+            (place.obstruction, place.is_reverse_half)
         });
         let (effective_start, effective_end) = unobstructed_span(
             viewport_start,
@@ -2376,7 +2386,28 @@ fn scroll_semantics(
     let decrease = Rc::clone(&step);
     let adjustment = adjustment
         .on_set_numeric_value(move |_ctx, value| {
-            set(SemanticTarget::Offset(value), ScrollCause::UserInput)
+            let offset = match &items {
+                Some(items) => {
+                    let from = numbered.pixels();
+                    let item = items.item_at(from).and_then(|now| {
+                        let last = now.count() - 1;
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            clippy::cast_sign_loss,
+                            reason = "rounded and at least 0; `as` saturates, and `min` bounds it"
+                        )]
+                        value
+                            .is_finite()
+                            .then(|| (value.round().max(0.0) as usize).min(last))
+                    });
+                    item.and_then(|item| items.offset_of(item, from))
+                }
+                None => Some(value),
+            };
+            match offset {
+                Some(offset) => set(SemanticTarget::Offset(offset), ScrollCause::UserInput),
+                None => ActionOutcome::NotPerformed,
+            }
         })
         .on_increment(move |_ctx| increase(true, SemanticsScrollUnit::Page, StepUnit::Item))
         .on_decrement(move |_ctx| decrease(false, SemanticsScrollUnit::Page, StepUnit::Item));

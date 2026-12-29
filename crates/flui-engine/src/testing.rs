@@ -77,7 +77,7 @@ pub fn draw_image_for_testing(
 /// `measure` with a step closure that lowers a frame's stages (an image
 /// filter's input, its blur, morphology and colour matrix, and a path
 /// shadow's tile, and a layer's content and its colour matrix and gamma
-/// filters), compiles them, materializes the aliased slots and releases
+/// filters, and the contents a segment shows together), compiles them, materializes the aliased slots and releases
 /// them (ADR-0429).
 ///
 /// # Panics
@@ -127,16 +127,19 @@ pub fn measure_warm_render_graph<R>(
         [0.0, 2.0],
         Rect::from_ltrb(0.0, 0.0, 256.0, 256.0),
         8192,
-    );
+    )
+    .expect("a visible shadow has a tile");
 
     let mut step = || {
         let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192);
         let target = builder.import_attachment("target");
         let input = builder.filter_input((128, 128));
-        let _ = builder.shadow_tile(tile, attachment, input.texture());
+        let _ = builder.lone_shadow(tile, attachment, input.texture());
         let _ = builder.filter_chain(input, &passes, &steps, target);
         let content = builder.filter_input((96, 96));
         let _ = builder.layer_chain(content, &layer_filters, (96, 96), target);
+        let shown = [(); 24].map(|()| builder.filter_input((32, 32)).texture());
+        builder.read_together(&shown, target);
         frame.finish(&mut pool).expect("valid frame graph");
         frame.release();
     };
@@ -210,7 +213,8 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         [0.0, 2.0],
         Rect::from_ltrb(0.0, 0.0, 256.0, 256.0),
         8192,
-    );
+    )
+    .expect("a visible shadow has a tile");
 
     let mut permuted_graph = RenderGraph::default();
     let mut permuted_bindings = TransientBindings::default();
@@ -232,7 +236,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         for idx in 0..30 {
             let input = builder.filter_input((128, 128));
             if idx < 6 {
-                let _ = builder.shadow_tile(tile, attachment, input.texture());
+                let _ = builder.lone_shadow(tile, attachment, input.texture());
             }
             let _ = builder.filter_chain(input, &passes, &steps, target);
         }

@@ -26,6 +26,7 @@ use crate::tests::retained_capture::RetainedCapture;
 mod backdrops;
 mod recordings;
 mod scrolled_lists;
+mod wheel_offscreens;
 mod work_counts;
 
 const SIDE: u32 = 128;

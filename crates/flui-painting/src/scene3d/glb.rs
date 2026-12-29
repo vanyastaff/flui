@@ -4,8 +4,8 @@
 //! Validates untrusted `.glb` headers, `JSON` (`0x4E4F534A`) and `BIN`
 //! (`0x004E4942`) chunks, `bufferViews`, `accessors`, node hierarchies (`matrix`
 //! and `translation`/`rotation`/`scale` TRS), `pbrMetallicRoughness` materials,
-//! and embedded `KTX2` textures without pulling `gltf` or `serde_json` into
-//! production dependencies.
+//! embedded `KTX2` textures and `KHR_lights_punctual` lights without pulling
+//! `gltf` or `serde_json` into production dependencies.
 
 use flui_foundation::geometry::Matrix4;
 use rustc_hash::FxHashMap;
@@ -19,6 +19,10 @@ use super::{
     scene::{MeshInstance3d, PbrMaterial, Scene3d},
 };
 
+mod lights;
+
+use lights::{Lights, PlacedLight, light_scene};
+
 const GLB_MAGIC: u32 = 0x4654_6C67; // "glTF"
 const GLB_VERSION_2: u32 = 2;
 const CHUNK_JSON: u32 = 0x4E4F_534A; // "JSON"
@@ -27,6 +31,8 @@ const MAX_GLB_BYTES: usize = 256 * 1024 * 1024;
 const MAX_JSON_DEPTH: usize = 32;
 const MAX_NODE_DEPTH: usize = 64;
 const MAX_SCENE_INSTANCES: usize = 16_384;
+/// Lights a file may place, far past what a scene draws: an application may choose among them.
+const MAX_SCENE_LIGHTS: usize = 1_024;
 /// Maximum triangle mesh primitives admitted across a single `.glb` asset (`1_024`).
 pub const MAX_GLB_PRIMITIVES: usize = 1_024;
 /// Maximum decoded vertices admitted across all primitives in a `.glb` asset (`1_048_576`).
@@ -72,6 +78,12 @@ impl Mesh3d {
 impl Scene3d {
     /// Parses a complete [`Scene3d`] (node hierarchy, meshes, and PBR metallic-roughness
     /// materials + embedded `KTX2` textures) from a Khronos glTF 2.0 `.glb` buffer.
+    ///
+    /// A file whose nodes place `KHR_lights_punctual` lights is lit by them, in the order the
+    /// nodes are walked, and not by [`DirectionalLight3d::default`](super::DirectionalLight3d).
+    /// An `intensity` is taken as the file states it, and none casts a shadow, about which
+    /// glTF says nothing. A file that places no light keeps the light of [`Scene3d::new`], and
+    /// every file keeps its [`EnvironmentLight3d`](super::EnvironmentLight3d).
     ///
     /// # Errors
     /// Returns [`GlbError`] if the `.glb` container, JSON schema, or binary accessors are invalid,
@@ -119,7 +131,7 @@ impl Scene3d {
         let accessors = parse_accessors(root_obj)?;
         let images = parse_embedded_images(root_obj, &views, bin_slice);
         let textures = parse_textures(root_obj);
-        let materials = parse_materials(root_obj, &textures, &images);
+        let materials = parse_materials(root_obj, &textures, &images)?;
         let parsed_meshes = parse_meshes(root_obj, &accessors, &views, bin_slice, &materials)?;
 
         let mut scene = Scene3d::new(Camera3d::default());
@@ -129,18 +141,27 @@ impl Scene3d {
             && !node_list.is_empty()
         {
             let roots = resolve_scene_roots(root_obj, node_list);
+            let file = NodeSource {
+                nodes: node_list,
+                meshes: &parsed_meshes,
+                lights: Lights::read(root_obj),
+            };
+            let mut found = Found {
+                scene,
+                lights: Vec::new(),
+            };
             let mut visited = vec![false; node_list.len()];
             for root_idx in roots {
-                collect_node_instances(
-                    node_list,
+                collect_node(
+                    &file,
                     root_idx,
                     Matrix4::identity(),
                     0,
                     &mut visited,
-                    &parsed_meshes,
-                    &mut scene,
+                    &mut found,
                 )?;
             }
+            scene = light_scene(found.scene, found.lights);
         } else {
             for prims in &parsed_meshes {
                 for (mesh, mat) in prims {
@@ -468,10 +489,7 @@ fn parse_textures(root: &JsonObject) -> Vec<Option<usize>> {
         .map(|item| {
             let obj = item.as_obj()?;
             obj.get("source").and_then(JsonValue::as_usize).or_else(|| {
-                obj.get("extensions")
-                    .and_then(JsonValue::as_obj)
-                    .and_then(|ext| ext.get("KHR_texture_basisu"))
-                    .and_then(JsonValue::as_obj)
+                extension(obj, "KHR_texture_basisu")
                     .and_then(|khr| khr.get("source"))
                     .and_then(JsonValue::as_usize)
             })
@@ -492,6 +510,19 @@ fn resolve_tex_image(
     images.get(img_idx)?.clone()
 }
 
+/// The factor `name` beside the texture of `info`, `1` where it states none.
+fn tex_factor(info: Option<&JsonValue>, name: &str) -> f32 {
+    info.and_then(JsonValue::as_obj)
+        .and_then(|info| info.get(name))
+        .and_then(JsonValue::as_f32)
+        .unwrap_or(1.0)
+}
+
+/// The extension `name` of `of`.
+fn extension<'a>(of: &'a JsonObject, name: &str) -> Option<&'a JsonObject> {
+    of.get("extensions")?.as_obj()?.get(name)?.as_obj()
+}
+
 /// What glTF 2.0 gives a material that states nothing, and a primitive without a material: both
 /// factors 1, where [`PbrMaterial`]'s own default is a half-glossy dielectric. An exporter leaves
 /// out a factor that equals this default.
@@ -499,13 +530,15 @@ fn gltf_default_material() -> PbrMaterial {
     PbrMaterial::default().metallic(1.0).roughness(1.0)
 }
 
+/// The materials a file lists. One whose factors no material can have, a number past what an `f32`
+/// holds or a glow below nothing, refuses the file, as a light with such values does.
 fn parse_materials(
     root: &JsonObject,
     textures: &[Option<usize>],
     images: &[Option<Image>],
-) -> Vec<PbrMaterial> {
+) -> Result<Vec<PbrMaterial>, GlbError> {
     let Some(arr) = root.get("materials").and_then(JsonValue::as_arr) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
@@ -538,8 +571,22 @@ fn parse_materials(
             if let Some(em) = obj.get("emissiveFactor").and_then(JsonValue::as_f32_n::<3>) {
                 mat.emissive = em;
             }
+            if let Some(strength) = extension(obj, "KHR_materials_emissive_strength")
+                .and_then(|glow| glow.get("emissiveStrength"))
+                .and_then(JsonValue::as_f32)
+            {
+                mat.emissive = mat.emissive.map(|v| v * strength);
+            }
+            if let Some(glow) = resolve_tex_image(obj.get("emissiveTexture"), textures, images) {
+                mat = mat.emissive_map(glow);
+            }
             if let Some(nrm) = resolve_tex_image(obj.get("normalTexture"), textures, images) {
-                mat = mat.normal_map(nrm);
+                let scale = tex_factor(obj.get("normalTexture"), "scale");
+                mat = mat.normal_map(nrm).normal_scale(scale);
+            }
+            if let Some(open) = resolve_tex_image(obj.get("occlusionTexture"), textures, images) {
+                let strength = tex_factor(obj.get("occlusionTexture"), "strength");
+                mat = mat.occlusion_map(open).occlusion_strength(strength);
             }
             if obj.get("alphaMode").and_then(JsonValue::as_str) == Some("BLEND") {
                 mat.alpha_blend = true;
@@ -548,9 +595,12 @@ fn parse_materials(
                 mat.double_sided = true;
             }
         }
+        if !mat.is_finite() || mat.emissive.iter().any(|&glow| glow < 0.0) {
+            return Err(GlbError::MalformedChunk);
+        }
         out.push(mat);
     }
-    out
+    Ok(out)
 }
 
 fn parse_meshes(
@@ -718,16 +768,28 @@ fn resolve_scene_roots(root: &JsonObject, nodes: &[JsonValue]) -> Vec<usize> {
         .collect::<Vec<usize>>()
 }
 
-fn collect_node_instances(
-    nodes: &[JsonValue],
+/// What a node names by index: the file's nodes, meshes and lights.
+struct NodeSource<'a> {
+    nodes: &'a [JsonValue],
+    meshes: &'a [Vec<(Mesh3d, PbrMaterial)>],
+    lights: Lights,
+}
+
+/// What the walk of the nodes has placed so far.
+struct Found {
+    scene: Scene3d,
+    lights: Vec<PlacedLight>,
+}
+
+fn collect_node(
+    file: &NodeSource<'_>,
     node_idx: usize,
     parent_transform: Matrix4,
     depth: usize,
     visited: &mut [bool],
-    parsed_meshes: &[Vec<(Mesh3d, PbrMaterial)>],
-    scene: &mut Scene3d,
+    found: &mut Found,
 ) -> Result<(), GlbError> {
-    if depth > MAX_NODE_DEPTH || node_idx >= nodes.len() {
+    if depth > MAX_NODE_DEPTH || node_idx >= file.nodes.len() {
         return Err(GlbError::NodeHierarchyCycle);
     }
     if visited[node_idx] {
@@ -735,7 +797,7 @@ fn collect_node_instances(
     }
     visited[node_idx] = true;
 
-    let Some(node_obj) = nodes.get(node_idx).and_then(JsonValue::as_obj) else {
+    let Some(node_obj) = file.nodes.get(node_idx).and_then(JsonValue::as_obj) else {
         return Err(GlbError::MalformedChunk);
     };
     let local = parse_node_transform(node_obj)?;
@@ -749,28 +811,29 @@ fn collect_node_instances(
     }
 
     if let Some(m_idx) = node_obj.get("mesh").and_then(JsonValue::as_usize)
-        && let Some(prims) = parsed_meshes.get(m_idx)
+        && let Some(prims) = file.meshes.get(m_idx)
     {
         for (mesh, mat) in prims {
-            if scene.instances().len() >= MAX_SCENE_INSTANCES {
+            if found.scene.instances().len() >= MAX_SCENE_INSTANCES {
                 return Err(GlbError::MalformedChunk);
             }
-            scene.push_instance(MeshInstance3d::new(mesh.clone(), mat.clone(), world));
+            found
+                .scene
+                .push_instance(MeshInstance3d::new(mesh.clone(), mat.clone(), world));
         }
+    }
+
+    if let Some(light) = file.lights.of_node(node_obj, &world)? {
+        if found.lights.len() >= MAX_SCENE_LIGHTS {
+            return Err(GlbError::MalformedChunk);
+        }
+        found.lights.push(light);
     }
 
     if let Some(children) = node_obj.get("children").and_then(JsonValue::as_arr) {
         for child in children {
             let c_idx = child.as_usize().ok_or(GlbError::MalformedChunk)?;
-            collect_node_instances(
-                nodes,
-                c_idx,
-                world,
-                depth + 1,
-                visited,
-                parsed_meshes,
-                scene,
-            )?;
+            collect_node(file, c_idx, world, depth + 1, visited, found)?;
         }
     }
     Ok(())

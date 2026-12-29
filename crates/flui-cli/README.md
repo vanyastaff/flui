@@ -311,7 +311,7 @@ lists the core ones, and `--caps` adds groups:
 | Group | Tools |
 |-------|-------|
 | core | `window_list`, `window_snapshot` (the accessibility tree), `window_screenshot` (an image), `window_log` (panics a view or a callback contained, dropped frames), `element_locate`, `element_tap`, `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `element_perform_action`, `audit_screen` (what is wrong with the screen: content with no room, cut text, a control nobody can reach, name or read), `wait_until`, `session_close` (let the app go) |
-| `control` | `app_reload`, `app_process`, `app_explore` (looks for what nobody tried), `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `window_dialog`, `dialog_set_answerer` and `dialog_answer` (a dialog of the system, answered in its place), `app_build`, `app_config` and the overlays |
+| `control` | `app_launch` (builds and starts the app, where you allow it), `app_reload`, `app_process`, `app_explore` (looks for what nobody tried), `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `window_dialog`, `dialog_set_answerer` and `dialog_answer` (a dialog of the system, answered in its place), `app_build`, `app_config` and the overlays |
 | `input` | the other gestures (a drag, a swipe, a pinch, a long press), raw input, `element_actionability` and the input journal |
 | `inspect` | the widget, render and layer trees |
 | `pixels` | `window_rendered_screenshot` |
@@ -322,12 +322,21 @@ A tool that reaches past the app is listed only where you allow it: with `--caps
 `dialog_answer_path` answers an open file dialog with paths of the machine the app runs on, any of
 them, for the app to read or write. Without it a model answers a dialog with files it writes in the call.
 
+With `--caps control --allow launch` a model needs no app that runs: `app_launch` starts `flui run --agent`
+in the directory the server was started in, on the device it names (`desktop`, or one `flui devices`
+lists), and answers once the app runs, with the windows it shows. A build that fails answers with the
+compiler's errors and leaves nothing running, so the model mends the source and launches again; an app
+that ends as it starts answers with its last lines. The model names no program and no arguments, and
+starts nothing while a `flui run --agent` of yours serves the project. The app it started ends with
+`session_close` and with the server. The project's build scripts and the app run with your rights, as
+under `flui run`.
+
 `--tools` and `--exclude-tools` choose tools by name, and `--read-only` leaves out
 all that change the app. Reads go over an observer's connection, so the driver's
 seat is taken by the first call that acts; a connection with no call for
 `--idle-timeout` (5 minutes) that left nothing in the app is closed, and the seat
-is free again. A model that is done frees it at once with `session_close`: the app runs on, and
-the next call connects again. `flui mcp --help` lists the flags.
+is free again. A model that is done frees it at once with `session_close`: the app runs on, unless
+`app_launch` started it, and the next call connects again. `flui mcp --help` lists the flags.
 
 Calls are made in the order they came, each once the one before it was answered, so a read finds
 what the act before it did. `wait_until`, `wait_settled` and `wait_frames` hold up none of the calls
@@ -1215,7 +1224,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `create.start`, `create.file`, `create.done` | `create` (also with `--dry-run`) |
 | `run.start`, `run.build.start`, `run.build.done`, `run.dylib {exports}` (on Windows, the symbols the development dylib of an image session exports), `run.image {cargo}` (an image an image session built, `false` when its recorded compile built it without cargo), `run.app.start`, `run.app.log`, `run.app.exit`, `run.explore.build.start`, `run.explore.build.done` (the build an agent's `app_explore` explores), `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms, reason}` (the report `app_reload` answers with: `{"applied": {"tier": …, "behind"?: {"named": […], "omitted": n}, "kept"?: [{"file", "body"}]}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
 | `run.web.serve {url, dir}`, `run.web.open {browser, url, agent?}` | `run --device browser:…` |
-| `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
+| `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}`, `run.agent.taken {session}` | `run --agent` (`taken` where `flui mcp` asked for a run and another serves the project; `forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |
 | `build.plan` | `build ios --dry-run` and `build macos --dry-run`: the signing plan, between `build.start` and a `build.done` with `"dry_run": true` |
 | `test.start {captures, every_step}`, `test.plan {tests, at_once}` (the programs are built; documentation examples are not among `tests`), `test.case {package?, target, executable?, name, outcome, reason?, duration_ms?, attempts?}` (a test that ended: `"passed"`, `"failed"`, `"timed_out"` or `"ignored"`, with the reason its attribute gives; `attempts` when it ran more than once; a documentation example and a test for another machine have no `package` and no `duration_ms`), `test.failure {package?, target, executable?, name, output, truncated}` (what a failed test printed, its last 64 KiB), `test.done {ok, exit_code?, overtaken?, duration_ms, targets, passed, failed, ignored, filtered_out, failed_before?}` (`targets` is 0 when the tests did not build, or a save reached none; in a watch there is no `exit_code`, `overtaken` says that a save or a key ended the run, and `failed_before` counts the tests that still fail out of a save's reach), `test.coverage {report, lines, ran, files}` (`--coverage`: how many lines hold code and how many of them ran, and as much of each of `files`, `{file, lines, ran, missed}`, where `missed` is the first and the last line of each stretch that did not), `test.watch {packages}` (a `--watch` waits for a save), `test.change {files}` (a save starts a run), `test.written {files}` (a change of these started none: they are taken for files the tests write) | `test` |
@@ -1267,6 +1276,7 @@ build = 12                 # optional: the store build number (versionCode, CFBu
 id = "com.example.my_app"
 icon = "assets/icon.png"   # optional: a 1024x1024 opaque PNG; iOS and Linux packages carry it
 languages = ["en-US", "ar"] # optional: the languages it speaks, the one to fall back to first
+orientation = "portrait"   # optional: or "landscape"; a phone's way up, an iPad turns all the same
 
 [build]
 target_platforms = ["macos", "ios", "web"]

@@ -55,15 +55,15 @@ fn warm() -> TextContext {
 }
 
 /// A text on one line keeps its letters, a glyph and an advance each, beside what a paragraph of
-/// any length does: a few blocks, and eight bytes a letter.
+/// any length does: a few blocks, and eight bytes a letter. The text itself is the one its span holds.
 pub(crate) fn a_label_holds_what_its_line_shows() {
     let mut context = warm();
     let [short, long] = ["Delivered", "Delivered, and signed for at the door"].map(|text| {
         let heap = laid_out(&mut context, text);
-        assert_eq!((heap.allocations, heap.reallocations), (5, 0), "{text:?}");
+        assert_eq!((heap.allocations, heap.reallocations), (4, 0), "{text:?}");
         heap.live_bytes
     });
-    assert!(short <= 456, "{short}");
+    assert!(short <= 416, "{short}");
     assert!(long - short <= 28 * 9, "{long} and {short}");
 }
 
@@ -138,7 +138,7 @@ pub(crate) fn a_changed_text_is_shaped_where_the_last_one_was() {
 }
 
 /// A label whose text changes is a label again, which the context's own buffers shape: it asks the
-/// heap for the new text and its letters and leaves no more there.
+/// heap for its letters, and the layout lets go of the text it showed before.
 pub(crate) fn a_changed_label_is_shaped_in_the_contexts_buffers() {
     let mut context = warm();
     let mut painter = painter("Total: 10");
@@ -153,7 +153,7 @@ pub(crate) fn a_changed_label_is_shaped_in_the_contexts_buffers() {
                 .expect("the fixture lays out");
         });
         assert!(
-            heap.allocations <= 4 && heap.reallocations == 0 && heap.live_bytes == 0,
+            heap.allocations <= 3 && heap.reallocations == 0 && heap.live_bytes.cast_signed() <= 0,
             "{total}: {heap:?}"
         );
     }

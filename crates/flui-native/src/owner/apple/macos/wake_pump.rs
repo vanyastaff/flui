@@ -16,7 +16,7 @@
 //! 1. **The hook re-enters `flui-app` and `APP_RUNTIME` is thread-local**, so
 //!    it may only be consulted on the owner (main) thread — which rules out a
 //!    background deadline thread and picks the main queue as the actuator.
-//!    [`owner_queue`] is that queue and `exec_after_on_owner` schedules onto it without
+//!    `exec_after_on_owner` schedules onto that queue without
 //!    an Objective-C target class, so `[NSApp run]` keeps draining it
 //!    unchanged.
 //! 2. **A redraw request is not an idle point.** `request_redraw` runs inside
@@ -61,7 +61,7 @@ use std::{
 use flui_platform::WindowHandler;
 use flui_platform::input::capabilities::InputCapabilities;
 
-use super::owner_lane::{exec_after_on_owner, owner_queue};
+use super::owner_lane::exec_after_on_owner;
 
 use crate::owner::app_delivery::AppDelivery;
 use crate::owner::apple::NativeOwner;
@@ -134,7 +134,7 @@ impl PumpTicks {
         }
         let delay = target.saturating_duration_since(web_time::Instant::now());
         let ticks = Arc::clone(self);
-        exec_after_on_owner(owner_queue(), delay, move || {
+        exec_after_on_owner(delay, move || {
             if let Some(main) = objc2::MainThreadMarker::new()
                 && let Some(pump) = ticks
                     .on_main

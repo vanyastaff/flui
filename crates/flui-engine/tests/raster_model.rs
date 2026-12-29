@@ -112,6 +112,7 @@ struct Case {
     renders: Vec<Answer>,
     resizes: Vec<Answer>,
     restores: Vec<Answer>,
+    releases: Vec<Answer>,
     /// Stop the executor right after the last act instead of waiting for what
     /// it owes.
     stops_at_once: bool,
@@ -252,9 +253,12 @@ impl State {
                 self.phase = SlotPhase::Attached;
             }
             Queued::Release => {
-                self.calls.push(Call::Release);
+                let answer = self.ask(Call::Release, &case.releases);
                 self.owes_full = true;
                 self.pending_releases -= 1;
+                if answer == Answer::Panics {
+                    self.fail(Failed::Panicked);
+                }
             }
             Queued::Restore(generation) => self.restore(generation, case),
             Queued::Detach => self.take_down(None),
@@ -541,6 +545,9 @@ impl<'a> Run<'a> {
         for answer in &case.restores {
             owner.backend.script_restore(answer.scripted());
         }
+        for answer in &case.releases {
+            owner.backend.script_release(answer.scripted());
+        }
         let window = owner.open(1);
         let model = Followed {
             case,
@@ -796,11 +803,12 @@ fn cases() -> impl Strategy<Value = Case> {
         vec(render, 0..6),
         vec(configure(), 0..3),
         vec(configure(), 0..3),
+        vec(prop_oneof![Just(Answer::Done), Just(Answer::Panics)], 0..3),
         proptest::option::weighted(0.25, 0..20_usize),
         any::<bool>(),
     )
         .prop_map(
-            |(mut acts, renders, resizes, restores, detach, stops_at_once)| {
+            |(mut acts, renders, resizes, restores, releases, detach, stops_at_once)| {
                 if let Some(at) = detach {
                     acts.insert(at.min(acts.len()), Act::Detach);
                 }
@@ -809,6 +817,7 @@ fn cases() -> impl Strategy<Value = Case> {
                     renders,
                     resizes,
                     restores,
+                    releases,
                     stops_at_once,
                 }
             },
@@ -822,7 +831,8 @@ fn cases() -> impl Strategy<Value = Case> {
 /// Red-check: each of these fails it with a case of two to eleven acts. In
 /// `Taken::from`, a frame taken while a restore is on its way; in
 /// `SizeAnswer::commit`, an answer written over a newer size; in
-/// `RasterExecutor::release`, no full repaint owed; in `RasterSender::drain`,
+/// `RasterExecutor::release`, no full repaint owed, or the release counted as
+/// answered before its failure is held; in `RasterSender::drain`,
 /// the mark of a panic kept past the owner's taking of it; in
 /// `surface_lost`, frames authorised past a size still pending.
 #[test]

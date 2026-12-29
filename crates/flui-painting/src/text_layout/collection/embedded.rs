@@ -106,13 +106,13 @@ pub(super) fn register_embedded_faces(collection: &mut parley::fontique::Collect
     register(crate::fonts::CUPERTINO_ICONS);
     #[cfg(feature = "bundled-fonts")]
     {
-        use parley::fontique::FallbackKey;
+        use crate::text_layout::fallback_chain::{fontique_scripts, set_script_fallbacks};
 
         for generic in GENERICS {
             collection.set_generic_families(generic, roboto.iter().copied());
         }
-        for script in crate::text_layout::fallback_chain::fontique_scripts() {
-            collection.set_fallbacks(FallbackKey::new(script, None), roboto.iter().copied());
+        for script in fontique_scripts() {
+            set_script_fallbacks(collection, script, &roboto);
         }
     }
 }

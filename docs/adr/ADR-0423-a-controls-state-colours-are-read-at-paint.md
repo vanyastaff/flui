@@ -3,7 +3,7 @@
 - **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-08
 - **Revised:** 2026-12-24: the colour a style paints its glyphs with is its `fill` (ADR-0509 §1);
-  2026-12-29: §5 says where a painter's control reads the theme
+  2026-12-29: §5 says where a painter's control reads the theme, §4 how a button's icon theme merges
 - **Related:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §3 (the
   states this record reads at paint, and its painter form, which this keeps),
   [ADR-0013](ADR-0013-render-object-attach-self-dirty-handle.md) (a render object's self-dirty
@@ -18,7 +18,7 @@
 ADR-0322 §3 makes a control's interaction states one `WidgetStatesController`, a `Listenable`
 whose value a render object can read at paint. Only `InkWell`'s state layer does, through its
 `Indication`, which resolves its colours when the states change and keeps them for its painter
-(`packages/flui-material/src/ripple.rs`, `Indication::sync`). Every other catalog control
+(`crates/flui-material/src/ripple.rs`, `Indication::sync`). Every other catalog control
 listens to its controller and rebuilds on each change, then resolves its style at build:
 
 | Control | Rebuilt on a state change | Resolved at build |
@@ -160,28 +160,30 @@ Option 3.
 4. **The label's foreground.** `TextStyle` keeps its `fill` as a value. `DefaultTextStyle`
    gains a live colour beside its style (`DefaultTextStyle::live_color(value)`, a
    `PaintValue<Color>` that reads the foreground from the control's source, which clears the
-   style's own fill, so one of the two is set): `Text` and `RichText` whose merged style names
-   no fill shape their paragraph with no root fill, so every span that names one keeps it,
+   style's own fill, so one of the two is set): a `Text` whose merged style names
+   no fill shapes its paragraph with no root fill, so every span that names one keeps it,
    and `RenderParagraph` paints the others with the value read at paint
    (`TextPainter::paint_with_root_color`). A `DefaultTextStyle` below that replaces the style
    replaces the live colour too, as it replaces the colour today; `AnimatedDefaultTextStyle`
    carries the live colour through its ticks unchanged and interpolates the rest.
-   `IconThemeData`'s colour becomes `Option<PaintValue<Color>>`, and `IconTheme::merge` mounts a
-   theme that keeps the ambient fields it does not set: the button merges its live foreground,
-   so an application's icon size above it survives, and `IconButton` merges its size and symbol
-   effect, so the live colour below it survives. `Icon` and `AnimatedIcon` read a live colour at
-   paint, `Icon` multiplying its opacity into it there; both read no icon colour in `build`.
-   `ButtonStyleButton` stops folding the foreground into the text style.
+   `IconThemeData`'s colour becomes `Option<PaintValue<Color>>`, and `IconThemeData::merge` keeps the
+   ambient fields the other theme does not set: the button mounts one icon theme, the ambient one
+   with its live foreground and what its family adds (`IconButton`'s size and symbol effect), so an
+   application's icon size above a button reaches the icon in it. The merge is of data and not a
+   widget, which would cost each button an element more. `Icon` and `AnimatedIcon` read a live
+   colour at paint, `Icon` multiplying the theme's opacity into it there; both read no icon colour
+   in `build`. `ButtonStyleButton` stops folding the foreground into the text style.
 5. **The `CustomPaint` families keep the painter form.** Checkbox, radio and switch painters read
    their family's record at paint and return the control's source from `repaint`: one
    listenable per control, made once, as ADR-0322 §3 lets a painter return the controller.
    A control that paints this way reads the theme in its own state's build and adds no element for
    it; the states its `did_update_view` writes resolve in the build that follows.
-   `IconButton` resolves its icon colour in the core's state, which owns the controller.
-   `InputDecorator` resolves its decoration colours into its record on hover.
+   `IconButton` leaves its icon colour to the core, whose foreground it is.
+   `InputDecorator` resolves its fill, its underline and the colour of its label into its record on
+   hover; the label reads its colour through a `DefaultTextStyle::merge` of its style over the
+   text style around the field.
 6. **What stays at build.** Padding, sizes, shape and the text style without its colour are read
-   at build; until §4 lands for a family, its label's text style carries the foreground, so a
-   foreground that varies by state rebuilds. `Disabled` is compared with them (semantics and the
+   at build. `Disabled` is compared with them (semantics and the
    node's switches read it, ADR-0322 §2). The listener compares their resolved values with the
    last build's and schedules a rebuild when one differs, besides the rebuilds §2 schedules (a
    resolver's panic, rounds that ran out, states a reader moved). M3's defaults vary none of
@@ -189,8 +191,8 @@ Option 3.
 7. **Order.** `ButtonStyleButton` first, then the FAB and `IconButton`, then checkbox, radio and
    switch, then the input decorator, each in its own change. `InkWell` still rebuilds once to
    attach its painter when an idle well shows a state and once to detach it at rest
-   ([gaps](../gaps.md), ADR-0322 bullet); the gap bullet names it and the families left until
-   the last one lands. A colour transition, when `ButtonStyle` gains its animation duration, eases
+   ([gaps](../gaps.md), ADR-0322 bullet).
+   A colour transition, when `ButtonStyle` gains its animation duration, eases
    the record in the owner, with no reader changed.
 
 ### Consequences

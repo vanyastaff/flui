@@ -644,11 +644,23 @@ nonrectangular paths, as with ordinary path clips.
 `harness_physical_shape_clips_accessible_bounds_and_updates_without_layout`
 checks initial clipping and transitions through the mounted pipeline.
 
+### A paragraph and an icon read a live colour at paint
+
+`RenderParagraph::set_live_color` and `RenderIcon::set_live_color` take a `PaintValue<Color>` for the
+glyphs whose style names no fill (ADR-0423 §4). `LiveColor` (`text/live_color.rs`) holds the
+object's node, from which it takes the handle of the present attachment when it subscribes
+(`LocalRenderNode`), and the value with its subscription in one box that exists only while
+the value is live, so text of a fixed colour carries a pointer more and asks the heap for nothing.
+The paragraph paints through `TextPainter::paint_with_root_color`: the colour is no part of what is
+shaped or laid out, so a new one marks `PAINT` alone. The icon multiplies its opacity into the value
+as it paints. `harness_paragraph_follows_its_live_color` and `harness_icon_follows_its_live_color`
+hold the marks, the change of source and the detach.
+
 ### A physical surface reads a live colour or elevation at paint
 
 `RenderPhysicalModel` and `RenderPhysicalShape` take a `PaintValue` for the fill, the shadow
-colour and the elevation: ADR-0423 §3; this object and the M3 buttons that
-write its source are the ADR's first step. A `Live` value reads one field of its owner's
+colour and the elevation (ADR-0423 §3).
+A `Live` value reads one field of its owner's
 `PaintSource` through flui-painting's own reader, so no application code runs at paint.
 The object's `PaintSubscriptions` (`paint_subscriptions.rs`) holds its self-dirty handle and,
 inline, one subscription per distinct source its live values read, compared by its `Rc` and held
@@ -676,10 +688,20 @@ live case of `harness_physical_model_unusable_elevation_casts_no_shadow` pin it,
 `a_slot_whose_listen_panicked_is_subscribed_by_the_next_follow` (`paint_subscriptions.rs`) the
 slot a panicking `listen` left empty.
 
+### A decorated box reads its fill and border at paint
+
+`RenderDecoratedBox::with_fill_and_border` takes a `PaintValue<FillAndBorder>`. A live one is a
+`Watched<LiveValue<_>>` field of the configuration, so `Mounted` subscribes it, hands the subscription
+over while the source and the field stay, and ends it at the removal; the relay is the subscription's
+one allocation. The box paints its decoration with the two parts replaced by what the source holds,
+and is hit by the decoration's shape, which neither part changes. The two are one value because they
+are one resolution of the control that writes them: two live values would be two subscriptions.
+`harness_decorated_box_live_fill_and_border_repaint_without_layout` and
+`harness_decorated_box_swapped_live_value_follows_the_new_source` hold it.
+
 ### An overflow clip is one answer, written when layout commits
 
-`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`,
-`RenderAnimatedSize` and
+`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid` and
 `RenderSingleChildViewport` keep whether they must clip to their size in one `OverflowClip`
 (`src/shown.rs`), and nothing else writes it. `perform_layout` begins with
 `begin`, runs the object's own `lay_out`, which returns its size with the
@@ -745,10 +767,9 @@ places its child by offset is the child's rectangle against the box
 child as they test a positioned one, since an alignment beyond -1..=1 carries it
 outside. The fitted box does not place its child by offset: it answers whether
 its fit crops the child, and its alignment, a paint property, can still carry
-the fitted child outside the box unclipped. `RenderAnimatedSize` answers from where its aligned
-child lies, not from the size it animates toward, which a refused resize leaves
-behind the child, and its tight fast path aligns the child too, so no offset
-kept from an earlier, larger child draws it outside the box.
+the fitted child outside the box unclipped. An overflow box written as its configuration
+(ADR-0521) cuts by `Shown::overflows`, which is where its child lies: `RenderAnimatedSize` does so,
+whatever size it is on its way to, and in a tight room it aligns the child it lays out there.
 
 At `Clip::None` an overflowing child is painted and published in full, but a
 box hit test rejects a point outside the box's own size, so the child is hit
@@ -779,11 +800,12 @@ crate's tests for a type that keeps a record without running the shared row.
 ### A transform states whether it is moving
 
 **Rule:** a transform states its motion with its matrix (ADR-0425 §2): `Moving`
-while a run or a gesture holds it, `AtRest` otherwise. `transform_owns_layer`
-(`layout/transform.rs`) is the one owner of the fork between a layer and a
-plain child offset, and `RenderTransform` and `RenderContainer`
-answer through it. A child shown by a `present` hook (ADR-0521 §6) is at rest and follows the
-same rule. A translation at rest is a child offset,
+while a run or a gesture holds it, `AtRest` otherwise. `PaintTransform::needs_layer`
+(`crates/flui-rendering/src/traits/paint_effects.rs`) is the one owner of the fork between a layer
+and a plain move, which `RenderObject::own_move` reports to the paint walk: `RenderTransform` and
+the hook `transform` of `RenderContainer` (ADR-0521 §6) answer through it, and
+`RenderAnimatedTransform` keeps a layer for a translation at rest too. A child shown by a `present`
+hook is at rest and follows the same rule. A translation at rest is a child offset,
 with no layer, so a static `Transform.translate` costs nothing. A moving
 translation keeps a layer, because without one each frame repaints the moved
 subtree. Neither a collapsed matrix nor the identity is ever a layer.
@@ -925,7 +947,10 @@ paint anchor (`RenderPaintAnchor`, also a repaint boundary) and translates it
 by its own offset from the anchor (`PaintContext::paint_anchor`), so placeholders
 cut windows out of one band without an offscreen group around them. The band
 starts one band-width before the anchor's leading edge and ends past its
-trailing edge, so a repeating phase has no seam. Without a band or without an
+trailing edge, so a repeating phase has no seam. Given a `RepeatTrack`
+(`set_sweep`) it paints once: the band as it begins, over all of its way, behind a
+clip of the placeholder's shape, moved by the raster side
+(`PaintContext::draw_in_motion`, ADR-0439 §2). Without a band or without an
 anchor the skeleton paints its flat base colour. `RenderShimmerMask` uses the
 same band across a single child, through a `SrcAtop` shader mask that tints
 only what the child painted; it pushes the mask only mid-sweep.
@@ -933,6 +958,7 @@ only what the child painted; it pushes the mask only mid-sweep.
 **Tests:** `harness_skeleton_band_spans_its_paint_anchor`,
 `harness_skeleton_paints_flat_without_anchor_or_band`,
 `harness_skeleton_tick_repaints_without_layout`,
+`harness_skeleton_sweep_shows_what_the_phase_paints`,
 `harness_shimmer_mask_masks_only_mid_sweep`.
 
 ### Non-finite scroll-window edges never reach `f32 as usize`
@@ -1153,10 +1179,9 @@ else about the walk differs between the sources.
   with `set_measured`. The resident is laid out tight on the main axis at the
   stored extent, read back with `Virtualizer::extent_of`, never recovered as the
   difference of two offsets and never replaced by the child's size, so a stand-in
-  changes no extent either. A refused answer is a contract violation: the layout
-  pipeline poisons the list and serves its last committed geometry, and the
-  index and the answer go to a `tracing` error event
-  ([gaps](../../docs/gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)).
+  changes no extent either. A refused answer is a `RenderError::RefusedExtent`, which
+  names the index and the answer: the layout pipeline poisons the list and serves
+  its last committed geometry.
 
 The delegate reads `ItemExtentDimensions`, the viewport's main-axis extent and
 the cross-axis extent. The scroll offset and the extent of the slivers before
@@ -1261,8 +1286,7 @@ else of the tree.
   whose default answers nowhere), and the settlement follows it there. Extents
   are asked as the varied-extent list asks them
   (`EAGER_EXTENT_LIMIT`, the same refusal of an answer that is not finite or is
-  negative, charged to `RenderTreeSliver`;
-  [gaps](../../docs/gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)).
+  negative, charged to `RenderTreeSliver`).
 - **A reveal moves rows without changing the index.** `set_reveals` takes up to
   `MAX_TREE_REVEALS` (32) blocks, each a range of rows and an animation of the
   fraction it shows; the rest are shown whole. A block's hidden extent is
@@ -1457,7 +1481,8 @@ items while it paints.
 `RenderSliverClip<S>` (`RenderSliverClipRect`, `RenderSliverClipRRect`) passes layout through
 to its child and then builds its shape over the sliver's maximum paint rectangle
 (`sliver/max_paint_rect.rs`, Flutter 3.50.1's `getMaxPaintRect`: the geometry's maximum paint
-extent from where the leading edge is now, `scroll_offset + cache_extent + cache_origin` where
+extent from where the leading edge is now, less what the sliver keeps pinned past its end
+(`SliverGeometry::pinned_extent`), `scroll_offset + cache_extent + cache_origin` where
 that extent is infinite, across the claimed cross-axis extent). Unless
 `ClipOverlapBehavior::None`, the leading edge moves to the end of a preceding pinned sliver's
 overlap by Flutter's `getClipOriginForOverlap`, and never past the opposite edge, so the shape
@@ -1669,15 +1694,19 @@ the sizing and the raycast the `Scene3dView` widget's tap callback uses, so a pi
 viewport the paint does (ADR-0436 §2). Pinned by
 `harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh`.
 
-It takes one optional child, the live surface of one instance's material (ADR-0438). With a
-`SurfaceBinding` the child is laid out tight at the binding's size, painted inside
-`PaintContext::with_mesh_surface` under the `MeshSurfaceId` the view minted at construction, and
-the painted scene binds that id as a `SurfaceContent::Layer` on the instance, so the child's
-subtree is recorded before the scene that samples it. A hit on the bound instance enters the child
-at the hit's `surface_2d_point` (`uv` times the binding's size) through a translation entry, then
-the view reports itself hit, so a widget in the child wins a gesture over the view's own `on_pick`.
-The child's paint transform and window geometry stay its flat layout at the view's origin.
-Pinned by `harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface`.
+Each child is the live surface of one instance's material (ADR-0438 §4). The child at an index is laid
+out tight at the size of the `SurfaceBinding` at that index, painted inside
+`PaintContext::with_mesh_surface` under the `MeshSurfaceId` the view minted for the binding, at the zoom the
+camera shows it (`Scene3d::surface_zoom`, ADR-0568), and the
+scene shown binds that id as a `SurfaceContent::Layer` on the instance, so the children's subtrees are
+recorded before the scene that samples them. A hit meets the meshes nearest first and enters the child of each, until one is hit, at the
+hit's `surface_2d_point` (`uv` times the binding's size) through the map of the plane hit
+(`Scene3d::surface_transform_at`), then the view reports itself hit, so a widget in the child wins a
+gesture over the view's own `on_pick`. A child's paint transform is `Scene3d::surface_transform`, so its
+window geometry and semantics stand where the mesh shows it, and a child on a mesh that
+`Scene3d::may_show` denies has no semantics.
+Pinned by `harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface` and
+`harness_scene3d_view_enters_the_child_of_the_nearest_mesh`.
 
 ### Assistive activation is a semantics action of the detector, not a handler object
 

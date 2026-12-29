@@ -3,7 +3,8 @@
 use super::UiRuntime;
 use super::presentation_lifecycle::HostLifecycle;
 use crate::epoch::FrameCommitState;
-use crate::presentation::PresentationState;
+use crate::held_input::begins_scroll;
+use crate::presentation::{PresentationLifecycle, PresentationState};
 use crate::renderer_binding::{EnclosingMarks, ViewHitTest};
 use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
 use flui_foundation::{InputSequenceId, PresentationId};
@@ -106,10 +107,9 @@ pub(super) enum InputOrigin {
 /// breaks this match at compile time instead of silently falling through a
 /// `_` arm.
 pub(super) fn input_dropped_by_lifecycle(
-    lifecycle: crate::presentation::PresentationLifecycle,
+    lifecycle: PresentationLifecycle,
     input: &PlatformInput,
 ) -> bool {
-    use crate::presentation::PresentationLifecycle;
     match lifecycle {
         PresentationLifecycle::Created
         | PresentationLifecycle::Closing
@@ -399,6 +399,85 @@ impl UiRuntime {
         self.handle_input_from(presentation_id, surface, input, InputOrigin::Platform)
     }
 
+    /// Whether something in `presentation_id`'s window takes a pointer where `event` is, as the
+    /// window was laid out last: `false` over what lets the pointer through to whatever the host
+    /// shows under the window, before the first frame, and for an event with no place. A scroll goes on
+    /// being taken where the pointer left what scrolls. It
+    /// delivers nothing, and reads each motion track where the event's own hit test will.
+    #[must_use]
+    pub fn takes_pointer_event(
+        &self,
+        presentation_id: PresentationId,
+        event: &PointerEvent,
+    ) -> bool {
+        let Some(presentation) = self.presentations.get(presentation_id) else {
+            return false;
+        };
+        // What will not be dispatched is not taken.
+        if self.refuses_input(presentation)
+            || presentation.lifecycle() != PresentationLifecycle::SurfaceAttached
+        {
+            return false;
+        }
+        if let PointerEvent::Scroll(scroll) = event {
+            let claimed = || {
+                let gestures = presentation.gestures();
+                gestures.is_scroll_claimed(InputSurface::Window, scroll)
+            };
+            // One held for the frame that is not drawn yet will claim what follows it.
+            let waiting = || {
+                let goes_on = !begins_scroll(scroll);
+                let held = goes_on.then(|| {
+                    let queue = presentation.held_pointer_input().borrow();
+                    queue.waiting_scrolls(scroll.pointer.into())
+                });
+                (held.into_iter().flatten())
+                    .any(|held| Self::could_claim_scroll(presentation, &held))
+            };
+            if claimed() || waiting() {
+                return true;
+            }
+        }
+        Self::is_taken_at(presentation, event)
+    }
+
+    /// Whether something of `presentation` could take the sequence of `event`, a scroll not dispatched
+    /// yet, where it is. A tree that panics or cannot answer now takes nothing: the event's own hit
+    /// test tells of it.
+    fn could_claim_scroll(presentation: &PresentationState, event: &PointerEvent) -> bool {
+        use flui_interaction::events::PointerEventExt as _;
+        let (PointerEvent::Scroll(scroll), Some(position)) = (event, event.position()) else {
+            return false;
+        };
+        let query = presentation.pointer_hit_query(scroll.pointer.kind, event.time());
+        let mut path = presentation.gestures().hit_paths().path();
+        let hit = presentation.renderer().hit_test(&mut path, position, query);
+        if let ViewHitTest::Answered {
+            panic: Some(caught),
+        } = hit
+        {
+            flui_foundation::panic::discard_payload(caught.into_payload());
+            return false;
+        }
+        flui_interaction::binding::GestureBinding::could_claim_scroll(scroll, &path)
+    }
+
+    /// Whether something in `presentation`'s tree takes a pointer at the place and time of `event`.
+    fn is_taken_at(presentation: &PresentationState, event: &PointerEvent) -> bool {
+        use flui_interaction::events::PointerEventExt as _;
+        let Some(position) = event.position() else {
+            return false;
+        };
+        let kind = event
+            .pointer_kind()
+            .unwrap_or(flui_interaction::events::PointerKind::Unknown);
+        let query = presentation.pointer_hit_query(kind, event.time());
+        presentation
+            .renderer()
+            .takes_pointer_at(position, query)
+            .unwrap_or(false)
+    }
+
     /// [`handle_input_on`](Self::handle_input_on) for input from `origin`.
     pub(super) fn handle_input_from(
         &self,
@@ -582,6 +661,12 @@ impl UiRuntime {
         }
     }
 
+    /// Whether `presentation` takes no input of any kind any more: it is closing, or the host detached.
+    fn refuses_input(&self, presentation: &PresentationState) -> bool {
+        presentation.closing_requested.get()
+            || self.host_lifecycle.get() == HostLifecycle::Observed(AppLifecycleState::Detached)
+    }
+
     /// Whether `input` for `presentation`, reported by `surface` of its window,
     /// is dropped: the presentation is closing, the host detached, its
     /// lifecycle refuses this kind, or it is pointer input on a popup or an embedded
@@ -593,8 +678,7 @@ impl UiRuntime {
         surface: InputSurface,
         input: &PlatformInput,
     ) -> bool {
-        let dropped = presentation.closing_requested.get()
-            || self.host_lifecycle.get() == HostLifecycle::Observed(AppLifecycleState::Detached)
+        let dropped = self.refuses_input(presentation)
             || input_dropped_by_lifecycle(presentation.lifecycle(), input);
         if dropped {
             tracing::debug!(
@@ -630,10 +714,21 @@ impl UiRuntime {
         recording: bool,
         origin: InputOrigin,
     ) -> Applied {
-        let journalled_before = self.agent_side.get().map_or(0, |agent| {
-            agent.journal_input(self, presentation, &input, origin == InputOrigin::Agent)
+        let journal = self.agent_side.get().map(|agent| {
+            agent.journal_input(
+                self,
+                presentation,
+                target.surface,
+                &input,
+                origin == InputOrigin::Agent,
+            )
         });
-        self.route_platform_input(target, presentation, input, recording, journalled_before)
+        let (journalled_before, mut first) = journal.unwrap_or_else(|| (0, FirstPanic::new()));
+        let applied = first.contain(|| {
+            self.route_platform_input(target, presentation, input, recording, journalled_before)
+        });
+        first.resume();
+        applied.expect("BUG: input whose routing panicked resumed the panic")
     }
 
     /// Route `input`, which `presentation` accepts, at `target`.

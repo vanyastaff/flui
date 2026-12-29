@@ -10,7 +10,8 @@ use flui_view::prelude::StatelessView;
 use flui_view::{BoxedView, BuildContext, IntoView};
 
 pub use flui_objects::{
-    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, StickyRows, StickyRowsError,
+    EAGER_EXTENT_LIMIT, ItemAppearance, ItemEffect, ItemExtentDelegate, ItemExtentDimensions,
+    ItemProgress, StickyRows, StickyRowsError,
 };
 
 /// A sliver that places its box children along the scroll axis, each laid out at exactly the
@@ -36,6 +37,8 @@ pub struct SliverVariedExtentList {
     semantics_label: Option<std::sync::Arc<str>>,
     /// The headers of the list's sections, when their rows stick.
     sticky_rows: Option<Rc<StickyRows>>,
+    /// How an item is shown by its place in the viewport.
+    item_effect: Option<Rc<dyn ItemEffect>>,
     #[view(site)]
     site: CreationSite,
 }
@@ -60,6 +63,7 @@ impl SliverVariedExtentList {
             builder: Rc::new(builder),
             semantics_label: None,
             sticky_rows: None,
+            item_effect: None,
             site: CreationSite::here(),
         }
     }
@@ -83,6 +87,15 @@ impl SliverVariedExtentList {
         self
     }
 
+    /// Show each child by its place in the viewport: a transform and an opacity from `effect`
+    /// ([`ItemEffect`]), which move nothing else. Scrolling builds nothing for it. A stuck
+    /// header is shown without it.
+    #[must_use]
+    pub fn item_effect(mut self, effect: impl ItemEffect) -> Self {
+        self.item_effect = Some(Rc::new(effect));
+        self
+    }
+
     /// The lazy adaptor this list mounts.
     pub(super) fn adaptor(&self) -> flui_view::element::SliverVariedExtentList {
         let adaptor = flui_view::element::SliverVariedExtentList::new(
@@ -92,6 +105,10 @@ impl SliverVariedExtentList {
         );
         let adaptor = match &self.sticky_rows {
             Some(rows) => adaptor.sticky_rows(Rc::clone(rows)),
+            None => adaptor,
+        };
+        let adaptor = match &self.item_effect {
+            Some(effect) => adaptor.shared_item_effect(Rc::clone(effect)),
             None => adaptor,
         };
         match &self.semantics_label {
@@ -108,6 +125,7 @@ impl fmt::Debug for SliverVariedExtentList {
             .field("delegate", &self.delegate)
             .field("semantics_label", &self.semantics_label)
             .field("sticky_rows", &self.sticky_rows)
+            .field("item_effect", &self.item_effect)
             .finish_non_exhaustive()
     }
 }

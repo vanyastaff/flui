@@ -3,6 +3,7 @@
 //! that stamp it, and the caches that let an unchanged chunk keep its IR.
 
 pub(crate) mod backdrop_plan;
+pub(crate) mod backdrop_share;
 pub(crate) mod batches;
 pub(crate) mod blur_plan;
 pub(crate) mod budget;
@@ -15,6 +16,7 @@ pub(crate) mod clip_slot;
 pub(crate) mod clip_table;
 pub(crate) mod command_ir;
 pub(crate) mod compositor;
+pub(crate) mod content_place;
 pub(crate) mod ctm;
 pub(crate) mod effects;
 pub(crate) mod fault;
@@ -26,6 +28,8 @@ pub(crate) mod homography;
 pub(crate) mod image_source;
 pub(crate) mod ink;
 pub(crate) mod instancing;
+pub(crate) mod layer_share;
+pub(crate) mod lens;
 pub(crate) mod morph_plan;
 pub(crate) mod opaque_place;
 pub(crate) mod path_cache;
@@ -36,10 +40,12 @@ pub(crate) mod plane_map;
 pub(crate) mod ramps;
 pub(crate) mod resample;
 pub(crate) mod run_order;
+pub(crate) mod shadow_sheet;
 pub(crate) mod spatial;
 pub(crate) mod stage_geometry;
 pub(crate) mod state_stack;
 mod tallied_map;
 mod tessellator;
+pub(crate) mod texel_map;
 pub(crate) mod texel_read;
 pub(crate) mod vertex;

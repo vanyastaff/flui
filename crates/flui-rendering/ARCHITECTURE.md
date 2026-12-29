@@ -81,7 +81,7 @@ including a phase transition. The `hit_test_matrix` retains coordinate behavior.
 
 A subtree returns semantic fragments together with a preceding-sibling barrier.
 Assembly clears earlier contributions in presentation order before applying
-reading-order keys. Transparent wrappers forward the barrier; a formed boundary
+the reading ranks. Transparent wrappers forward the barrier; a formed boundary
 consumes its descendant barriers and forwards only its own directive. Filtered
 callback captures remain in the assembly operation's existing custody until the
 phase ends. A subtree whose barrier is not what it was is assembled together with
@@ -89,17 +89,15 @@ its siblings. `a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary`
 checks published content, updates and stale platform action refusal through real
 widgets. See ADR-0226.
 
-### Reading-order keys are resolved before fragment folding
+### Siblings stand by their reading rank, then as declared
 
-Semantics assembly stably orders keyed sibling fragments by group name and
-finite numeric order before merging labels or forming explicit children.
-Unkeyed fragments follow keyed ones and retain their declarative order. Signed
-zeroes compare equally. A keyed subtree is always assembled with its siblings, in
-declarative order, so removing or equalizing keys cannot retain an
-obsolete sorted order. Non-finite keys reject the draft before identity
-reservation or publication. The widget consumer
-`semantics_sort_keys_reorder_published_siblings_after_local_updates` and rendering
-row `nonfinite_reading_order_is_refused_before_publication` pin these contracts.
+The walk puts what the children of a node contribute in the order of `RenderObject::reading_rank`,
+lowest first, and equal ranks by slot, after the barriers are resolved and before it merges labels or
+forms explicit children (ADR-0575). The rank compares the
+direct children of one parent, so a wrapper that forms no node cannot pass it on. A kept subtree
+stands only while its rank is the recorded one. `PipelineOwner::reading_place` walks up over the same
+ranks and slots, with semantics on or off, for Tab. The widget consumer
+`reading_ranks_reorder_published_siblings_after_local_updates` and `tests/reading_rank.rs` pin both.
 
 ### A wrapper of one passed-through child is its configuration
 
@@ -153,7 +151,7 @@ trees, `a_replaced_configuration_drops_after_the_update_is_applied` in `flui-vie
 ### A box of one child writes its layout once
 
 A box that gives its child another room than its own, or another place, has `Children =
-One<BoxProtocol>` and one body, `BoxLayout::layout(&self, Room, Option<Kid>)` (ADR-0521 §1, §2). The
+One<BoxProtocol>` and one body, `BoxLayout::layout(&self, Room, Option<Kid>, &mut Cx)` (ADR-0521 §1, §2). The
 walk runs it to lay the box out, and with another `Walk` behind the child to answer an intrinsic size,
 a dry layout and a dry baseline. A question is a `Room` whose upper limit along an axis is
 `Limit::Content`, which `Room::limit` answers apart from no limit at all, so a body cannot take a
@@ -164,8 +162,9 @@ question for an infinite width.
   placed, so one dropped at either step is not painted, hit, described or read for a baseline
   (`a_child_that_is_not_placed_is_hidden`). The generation of the layout that hid it is stamped on the
   child too, since a child no layout has placed is otherwise taken for a shown one.
-- **A question leaves nothing.** The body has `&self` and no context, so a run has nothing to undo
-  (`a_question_answers_what_the_layout_does_and_leaves_nothing`).
+- **A question leaves nothing.** The body has `&self` and a `Cx` whose draft a question throws away, so a run
+  has nothing to undo (`a_question_answers_what_the_layout_does_and_leaves_nothing`,
+  `a_question_leaves_no_draft`).
 - **A box's own limits stay with it.** `Room::within` records them on an axis that asks, `clamp` obeys
   them, and `Kid::layout` drops them before the child sees its room.
 - **Between the two forms** an old parent asks a configuration through the old queries. A
@@ -179,8 +178,35 @@ question for an infinite width.
 - **One matrix shows a child elsewhere.** The hook `present` answers it over the place of the child, for
   the picture, the hits and the coordinates at once (`tests/presented_child.rs`). A plain move is a child
   offset without a layer, anything else the transform of the node's effects, inside its `clip`.
+- **Several children come once each, in their order.** `Many<BoxProtocol>` lends a body the iterator
+  `Kids`. They are painted in that order and hit in the reverse of it, whatever order the body places
+  them in; one it drops is hidden, and one the hook `only_drawn` names is painted and nothing else.
+- **A clip that never leaves is recorded in the picture** (`Hooks::clip_in_paint`). A layer's clip may
+  change without a paint, so a measure out of view cannot rely on it and draws what is inside.
 - **A child that decides no size is not asked.** `Kid::overlay` lays it over the box: a question about the
   size does not reach it, one about its line does.
+
+### What a layout remembers or asks for is a draft, handed over once a frame
+
+A body may run twice in a frame, or be thrown away with a question, so it neither writes what the node
+remembers nor starts a motion. It leaves a draft: the memory it would have next (`Cx::remember`,
+`#[remembers(M)]` on the configuration) and at most one proposal to somebody outside (`Cx::propose`,
+`Decides`). The node keeps the last one (ADR-0521 §5, §7).
+
+- **`run_frame` hands the drafts over** after the last layout and before paint, `PipelineCell::run_frame`
+  with the owner back in its cell around each call, since the one who decides runs user code. A frame
+  started from there is refused by a panic. Phases driven by hand (`FramePass`) hand nothing over.
+- **`Verdict::Again` and a panic keep the memory** and lay the node out in the next frame; `Taken` adopts
+  the memory of the same run. A node asks for itself in at most eight frames in a row in which nothing
+  else in the tree asked for a layout: the bound is there to let the host sleep. A build between two
+  layout passes answers the first of them and is not something else (`PipelineCell::answering_layout`).
+- **`remember_settled` promises** that the body answers the room it has the same from the new memory, and
+  costs no second layout. A node whose answer to a question is in use is laid out again even so, since
+  that may have been about another room.
+- **The draft of a node that waits for a layout, or that an ancestor does not place, waits on it.** An
+  update of the configuration drops it and marks a layout, so none reaches a replaced listener.
+
+`tests/drafts.rs` holds each of these; `RenderAnimatedSize` is the first user.
 
 ### Single-child baseline forwarding uses committed layout edges
 
@@ -191,6 +217,7 @@ baselines. A layout's read that crosses a relayout boundary records, in the
 owner's `BaselineReads`, the box asked and the line it answered. After a
 relayout root's walk the pipeline reads the line again for each recorded box on
 the root's forwarding chain and marks the parent of each box whose line moved,
+or was read over a `LayoutBuilder` that had not run,
 so the boundary stops a mark only from readers whose line held
 (`baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader`).
 [ADR-0433](../../docs/adr/ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)
@@ -871,14 +898,18 @@ Two things this costs, both deliberate:
    `FragmentOp::PushTransform` inside `paint`**: only the field is patchable. A box whose
    clip lies outside its matrix has both fields, since the fixed nesting puts the transform
    innermost: `RenderFittedBox` states them by the hooks `clip` and `present`.
-2. **A translation at rest keeps the no-layer fast path** (`paint_effects`
-   reports no transform, `paint` applies a plain child offset), so the fork
+2. **A translation at rest keeps the no-layer fast path**: `paint_effects`
+   reports no transform and `RenderObject::own_move` says how far the whole node is shown from
+   where it lies, which the paint walk adds to the node's place. `drawn_transform` and
+   `apply_paint_transform` compose it by default, so no render object adds it to a draw call or a
+   child's offset. The move is the innermost of the node's own effects, as a transform is: a clip or
+   a group of the node stays where the node lies. So the fork
    between a layer and an offset is a layer-count change and the setters report
    `PAINT` across it, as they do across singular and non-singular. A transform
    states its motion with its matrix (`PaintTransform`, `Motion`, ADR-0425 §2),
    and a moving translation keeps its layer, because patching it on every frame
-   is cheaper than repainting the moved subtree; `flui-objects`'
-   `transform_owns_layer` owns the fork. This is what keeps a static
+   is cheaper than repainting the moved subtree; `PaintTransform::needs_layer`,
+   `move_without_layer` and `is_collapsed` own the fork. This is what keeps a static
    `Transform.translate` from paying for a layer.
 
 **Tests:** pixel equivalence against a forced repaint,
@@ -1588,9 +1619,15 @@ window's coordinates. A clip that stays put cuts, as the window's edge does. A v
 held to what it is so far, and the viewport's own extent is followed from there. The clip a sliver puts on
 its children is the edge of a pinned header or of the viewport, so it goes with the scroll position
 along that axis. A popup has a surface of its own, and nothing above it cuts.
-A viewport is taken to bring any part of its content into all of its length: a pinned header's height and
-content no scroll position reaches are not taken off, so the audit may pass a target there
-([#4939](https://github.com/vanyastaff/flui/issues/4939)).
+A viewport is taken to bring any part of its content into its length, less what the headers pinned
+before the target keep covered. Content no scroll position reaches is not taken off, so the audit may
+pass a target there.
+
+What is pinned before a node has one source, which a reveal reads too: `PipelineOwner::pinned_before`
+asks the parent (`RenderObject::pinned_before_child`), which names the children laid out before it or
+the extent of a sticky row, and each such child says in `SliverGeometry::pinned_extent` what it keeps
+covered once its end has passed. A sliver of another crate that pins itself or its children answers the
+same two questions, and no reader matches on its type.
 
 **Why.** The published rects are cut to what shows now, by every clip alike, so a row of which 4 px show
 reads as one 4 px high. Keeping a third rect a node, or marking which clip cut it, would be paid at each
@@ -1710,21 +1747,25 @@ today.
 
 ### A follower hit-tests at its last composited position
 
-**Rule.** `PipelineOwner` keeps `last_follower_transforms: FxHashMap<RenderId, Matrix4>` and
-`last_hidden_follower_ids`, per-frame byproducts of the scene the owner last applied.
+**Rule.** `PipelineOwner` keeps where each follower of the scene it last applied stands (`FollowerPlaces`,
+`src/pipeline/owner/follower_places.rs`): under a transform, or nowhere.
 Each boundary's `BoundaryRecord` (and the frame node's record) lists the `Layer::Follower`
 effects its content holds with their render ids and the origin they paint at. In
-`scene_applied`, each follower's transform is read from the applied `SceneVersion`
-(`follower_transform`), the same resolution the GPU path uses; a follower that resolves to `None`
+`scene_applied`, the transform of each follower the patch moved (`SceneOwner::moved_followers`), and of each in a
+boundary painted since, is read from the applied `SceneVersion` (`follower_transform`), the same
+resolution the GPU path uses, and the others keep theirs
+(`a_frame_places_the_followers_it_moved_and_no_other`); a version applied to another than the last
+one read places every follower (`a_version_the_pipeline_did_not_read_places_every_follower`), and a
+debug build resolves those kept as well and compares; a follower that resolves to `None`
 (unlinked with `show_when_unlinked == false`, its leader's anchor clipped out under
 `LeaderClip::Hide`, or a degenerate chain) is recorded as hidden. The hit-test walk, gated on the
-tables being non-empty, pushes the transform's inverse on the result's transform stack and maps
+table being non-empty, pushes the transform's inverse on the result's transform stack and maps
 the position through it for a follower's subtree, and skips a hidden follower's subtree.
 `RenderFollowerLayer`'s hit test stays a plain structural forward; `hit_test_transform`'s
 signature is unchanged (`harness_follower_layer_hit_tests_under_a_scaled_leader`,
 `harness_follower_layer_hides_with_a_clipped_leader`). The subtree under a follower is recorded
 with its accumulated paint origin `o` baked in and the engine applies the resolved transform `M`
-outside it, while the walk has already subtracted `o`; the side table therefore stores
+outside it, while the walk has already subtracted `o`; the table therefore stores
 `T(-o)·M·T(o)`, the mapping paint applies
 (`harness_follower_layer_hit_tests_where_its_offset_content_paints`).
 
@@ -1937,7 +1978,7 @@ change or a window move, which need not composite a frame. Pinned by the widgets
 `a_degenerate_transform_drops_the_region_with_a_diagnostic`,
 `a_region_crossing_the_perspective_horizon_is_dropped`) and `harness_input_regions`.
 
-**Followers.** A follower's composite-resolved transform (`last_follower_transforms`, the placement
+**Followers.** A follower's composite-resolved transform (`FollowerPlaces`, the placement
 paint and hit-testing apply) is composed at the follower, and a follower resolved to hidden
 contributes nothing (`harness_input_regions_follow_a_follower_to_its_resolved_position`).
 Slivers report in their paint coordinates at their absolute paint size
@@ -1987,7 +2028,7 @@ The paint walk mints each painted node's `TextSource` the same way and passes it
 `paint_raw` into its `PaintContext`, whose `text()` lends it only when the render object asks,
 so a render object can shape in paint what it draws. `CustomPainter::paint` receives a
 `CustomPaintContext` (`src/delegates/custom_paint_context.rs`) that `RenderCustomPaint` builds
-from its own `PaintContext`: the canvas, the size and the node's text loan. The painter's canvas is
+from its own `PaintContext`: the canvas, the size, the device pixel ratio and the node's text loan. The painter's canvas is
 taken from the recorder, in a save of its own, when it is first used, so one that bounds all it draws
 (`CustomPaintContext::draw_within`) costs a hidden row no canvas and no shaping. A painter that draws
 a chart label lays a `TextPainter` out through it, as Flutter's painter does in
@@ -2229,8 +2270,8 @@ restoration.
 At the node hook the walk inverts `hit_test_transform` once: the inverse goes
 onto the result (`HitTestResult::with_inverse_transform`) and maps the
 position, so the node's `hit_test` receives its position in the transformed
-space. `RenderTransform`, `RenderContainer` and
-`RenderAnimatedTransform` hit-test that position directly and invert nothing;
+space. `RenderTransform`, `RenderAnimatedTransform` and a configuration shown through a matrix (the
+hook `transform`, as `RenderContainer` has) hit-test that position directly and invert nothing;
 an animated transform reads its sample once per visit, in `hit_test_transform`.
 
 The default `RenderBox::hit_test` follows the arity: a leaf is hit inside its

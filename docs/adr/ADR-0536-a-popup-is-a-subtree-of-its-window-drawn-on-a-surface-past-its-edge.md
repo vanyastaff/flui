@@ -164,6 +164,15 @@ hands placement to the system.
    alone, and AppKit, which lets none through: elsewhere the room for the shadow takes it, as a press
    outside. This pipeline cannot show a popup without these rules, which is why this
    record touches it while ADR-0304, ADR-0305 and ADR-0306 have gap entries.
+
+   What follows a pointer from the window onto a menu, the feedback of a drag, is one subtree on several
+   surfaces. `RenderOverPopups` paints it under a `Layer::OverPopups`: the window draws it where it
+   stands, and the executor records it again on the surface of each popup whose page it crosses, over
+   the page and cut to it, at the place it has in the window. The clips, fades and filters above it
+   govern it in the window alone, a track above it places it on a page where it comes to rest, and the
+   page is drawn again when the subtree comes to it, moves on it, changes there or leaves it. Inside a
+   page or another such layer it is drawn with what holds it, and one that holds the popup itself lies
+   under its page. Several are drawn in the order the window paints them. It takes no request of a host and no surface.
 6. **A popup is an input surface of its window, named by its `PopupId`: `InputSurface::Popup` (ADR-0207
    §5).** It shows the page's subtree from the frame that commits the page to the one that commits a tree
    without it: the runtime follows each committed tree, and refuses pointer input on a popup it holds no
@@ -290,7 +299,9 @@ hands placement to the system.
   field a positioner drops.
 - `flui-widgets`, through scenarios over the headless host with a named screen:
   `a_menu_at_the_window_edge_opens_past_it` (the page on a surface, past the edge, in the opening
-  frame, where a press hits it), `a_menu_falls_back_into_the_overlay_where_no_surface_is_offered` (no screen named),
+  frame, where a press hits it), `a_scenario_taps_an_item_past_the_window_edge` and
+  `a_scenario_pointer_is_on_the_surface_under_it` (the pointer of an agent goes to the surface under it, as a
+  system's does), `a_menu_falls_back_into_the_overlay_where_no_surface_is_offered` (no screen named),
   `the_popup_page_reads_the_theme_and_focus_of_its_window`
   (on a surface, with a field focused in it), `two_dismissals_pop_the_route_once` (a dismissal then the
   parent hidden, one result, the page under the route kept), `a_press_in_another_window_dismisses_the_menu`,
@@ -309,7 +320,8 @@ hands placement to the system.
   `a_page_asks_for_no_more_than_its_output`,
   `a_placed_page_of_an_inset_navigator_stands_where_it_was_put` and
   `a_page_the_compositor_flipped_asks_to_stay_on_its_side`; `flui-objects`:
-  `a_popup_that_is_not_shown_is_laid_out_alone`.
+  `a_popup_that_is_not_shown_is_laid_out_alone`, `harness_over_popups_are_painted_past_the_window`;
+  `flui-widgets`, in its contracts: `the_feedback_shows_over_a_popup`.
 - `flui-view`: `a_placed_answer_of_an_older_generation_is_dropped`, `a_laid_out_popup_is_asked_for_as_it_changes`,
   `a_laid_out_popup_the_window_refuses_is_dismissed`, `a_popup_dropped_by_what_hears_of_another_stays_closed`,
   `a_failed_request_is_made_again_and_costs_no_other_popup`,
@@ -332,10 +344,13 @@ hands placement to the system.
 - `flui-layer`: `a_version_finds_the_page_of_a_popup`, `damage_under_a_popup_counts_toward_its_surface`,
   `a_popup_shown_by_another_node_has_another_page`, `a_page_follows_what_moves_it_from_the_window`,
   `a_popup_on_the_page_of_another_is_no_part_of_it`, `a_follower_on_a_page_is_found_past_one_that_arrives`,
-  `a_page_changes_as_a_recording_leaves_its_effect`, `a_texture_draws_the_page_it_is_on`.
+  `a_page_changes_as_a_recording_leaves_its_effect`, `a_texture_draws_the_page_it_is_on`,
+  `what_is_over_the_popups_is_on_the_pages_it_meets`, `what_moves_over_a_popup_moves_its_page`,
+  `what_is_over_a_popup_is_in_the_order_of_the_window`, `a_page_under_a_scale_is_whole_for_what_is_over_it`.
 - `flui-engine`: `a_popup_layer_is_left_out_of_the_window`, `the_surface_of_a_popup_shows_its_page_alone`,
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`,
-  `a_slot_draws_the_textures_of_another`.
+  `a_slot_draws_the_textures_of_another`, `what_is_over_a_popup_is_drawn_on_its_page`,
+  `what_is_over_a_popup_keeps_to_a_page_in_from_the_corner`.
 - `flui-native`: `a_popup_reports_its_input_while_it_is_shown`,
   `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `a_wayland_menu_a_key_opened_grabs_with_its_serial`, `popup_done_reaches_the_route`,
   `the_keys_of_a_menu_that_grabs_are_its_windows`, `one_menu_of_the_application_grabs`, `an_input_method_writes_on_a_popup`,

@@ -77,7 +77,7 @@ ADR-0098 §6 is accepted and not built. Paths and lines are at `8803f09`.
 | An animation answers whether a run or a gesture holds it, and that answer can change with no notification: a stopped controller notifies its status alone, and the anchored drag only its position's activity listeners | `Animation::is_animating`, `crates/flui-animation/src/animation.rs:94-100`; `crates/flui-animation/src/controller/commands.rs:243-261`; `anchored_drag.rs:934-964`; `crates/flui-rendering/src/view/scroll_position.rs:429-439`, `:935-948` |
 | Disposal ends the answer too, is silent by decision, and is reached from destructors, one of which delivers while the thread unwinds | ADR-0177 ("A removed listener or disposed owner is silent"); `crates/flui-animation/src/controller.rs:985-1003`, `:1391-1393`; `switch.rs:446-474`, `:498-505`; `animated_value.rs:855-875`; `driven.rs:193-197`; `vsync/retirement.rs:146-158` |
 | A status is a direction, not a run: a write by `set_value` ends the run and can leave a directional status, and equal adjacent statuses are silent | `controller.rs:974`, `:1220-1229`, `:1313-1331` |
-| A gesture that moves a panel by writing its controller therefore holds no run while the finger is down | `packages/flui-material/src/drawer.rs:679`; `crates/flui-widgets/src/navigator/back_gesture.rs:125` |
+| A gesture that moves a panel by writing its controller therefore holds no run while the finger is down | `crates/flui-material/src/drawer.rs:679`; `crates/flui-widgets/src/navigator/back_gesture.rs:125` |
 | Every combinator relays its parent's value notifications, and what rebuilds per tick listens to one `Listenable`; a view with two sources relays them into a notifier of its own | `link_parent`, `animation.rs:277-291`; `crates/flui-animation/src/proxy.rs:133-176`; `crates/flui-widgets/src/transitions/animated_builder.rs:30-46`; `crates/flui-widgets/src/navigator/modal_route.rs:253-260`; `crates/flui-widgets/src/animated/animated_container.rs:154-186` |
 | The viewer rebuilds on its controller's listenable alone; a release at zero speed and the end of a fling write no matrix | `crates/flui-widgets/src/scroll/interactive_viewer/state.rs:199-201`, `:309`; `interactive_viewer/fling.rs:102-114`, `:321-327`, `:337-344`, `:390-393` |
 | Scrolling is layout: a viewport lays its slivers out from `ViewportLayout::pixels()` | `crates/flui-objects/src/sliver/viewport/viewport.rs:525`, `:547`; `crates/flui-rendering/src/view/viewport_offset.rs:122-124` |
@@ -297,7 +297,7 @@ takes a bare matrix: `LayerDispatcher::push_transform`
 (`crates/flui-engine/src/layers/dispatcher/state_stack.rs`) and `LayerBuilder::push_transform`
 (`crates/flui-layer/src/compositor/builder.rs:109`) take a `&TransformLayer` and a
 `TransformLayer`, and the scene's link holds the motion (§3). Every site that builds a
-transform layer, tests, benches and `packages/flui-hot-reload/examples/scene_render/effects.rs`
+transform layer, tests, benches and `crates/flui-hot-reload/examples/scene_render/effects.rs`
 included, fails to compile until it states the motion; none can reach the engine through a
 wrapper that fills one in. `identity`, `translation`, `rotation` and `scale` stay and are at
 rest. `PartialEq` on the layer compares the motion with the matrix. `OffsetLayer` and a node's
@@ -308,13 +308,13 @@ rest. `PartialEq` on the layer compares the motion with the matrix. `OffsetLayer
 
 | Driver | Carrier | Statement |
 |---|---|---|
-| `SlideTransition`, `ScaleTransition`, `RotationTransition` and what is built from them: `AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `Animate`'s effects (`motion/animate.rs:520-528`), symbol effects (`icon/symbol_effect.rs:732-737`), the parallax page transition (`navigator/parallax_transition.rs:217-221`), Material's fade-forwards, zoom and fade-through pages and the settling run of its drawer (`packages/flui-material/src/page_transitions.rs:266-302`, `:379`; `drawer.rs:953`); the anchored drag (`scroll/anchored_drag.rs:1249`) | `RenderAnimatedTransform` | `moving` while its source's `is_animating()` is true, `at_rest` otherwise, read with the value |
+| `SlideTransition`, `ScaleTransition`, `RotationTransition` and what is built from them: `AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `Animate`'s effects (`motion/animate.rs:520-528`), symbol effects (`icon/symbol_effect.rs:732-737`), the parallax page transition (`navigator/parallax_transition.rs:217-221`), Material's fade-forwards, zoom and fade-through pages and the settling run of its drawer (`crates/flui-material/src/page_transitions.rs:266-302`, `:379`; `drawer.rs:953`); the anchored drag (`scroll/anchored_drag.rs:1249`) | `RenderAnimatedTransform` | `moving` while its source's `is_animating()` is true, `at_rest` otherwise, read with the value |
 | Material's shared-axis page (`page_transitions.rs:335-347`), the reorderable lift (`crates/flui-widgets/src/reorderable/session.rs:684-700`) | a `Transform` rebuilt per tick | `Transform::motion(Motion::when(…))` from the animations the builder listens to: the route's two, the lift's |
 | `AnimatedContainer` (`animated/animated_container.rs:285-289`) | a `Container` rebuilt per tick | `Container::transform_motion(Motion::when(progress.is_animating()))` |
 | `InteractiveViewer` (`scroll/interactive_viewer/state.rs:474`) | a `Transform` rebuilt per change | `Transform::motion`, from a held gesture or a live fling: state of the viewer's own, so it builds on a notifier of its own (below) |
 | A gesture that writes a controller with `set_value`: the drawer's drag (`drawer.rs:679`), the back swipe (`back_gesture.rs:125`) | `RenderAnimatedTransform` | `at_rest` on every frame of the drag, because the write ends the run (`controller.rs:974`); the run that settles the panel after the release is `moving`. The gesture's owner stating the hold is a later change |
 | any other `Transform`, a `Container`'s transform with no statement, `RotatedBox`, `FittedBox`, the caret's offset (`crates/flui-objects/src/text/paragraph.rs:268`, `editable.rs:429`), `RenderFlow` and any other caller of `PaintContext::with_transform` | `RenderTransform`, `RenderContainer` or a transform scope | `at_rest` |
-| the flexible space bar's title (`packages/flui-material/src/flexible_space_bar.rs:277`) | a `Transform` rebuilt as its bar collapses | `at_rest`: its scale follows a scroll offset, which is layout (§6) |
+| the flexible space bar's title (`crates/flui-material/src/flexible_space_bar.rs:277`) | a `Transform` rebuilt as its bar collapses | `at_rest`: its scale follows a scroll offset, which is layout (§6) |
 | a child a sliver places under a transform: an item of a list wheel, an item under an effect (ADR-0544 §1) | the sliver's layout, `place_child_under` | `at_rest`: it follows a scroll offset, which is layout (§6) |
 | the frame's ratio layer (`crates/flui-rendering/src/pipeline/owner/paint.rs:402-412`), a follower's resolved transform, a placement | a layer | `at_rest` |
 | a hero's flight (a `Positioned`, `navigator/hero_flight.rs:14`), `AnimatedPositioned`, `AnimatedAlign`, `RenderFractionalTranslation`, `paint_child_at`, a canvas transform inside a painter | layout or a child offset: no scope | none: part of the rest frame |
@@ -333,32 +333,40 @@ contained where a panic in `value()` is. A paused run is still a run, so its tra
 `moving`.
 
 **One owner of the layer-or-offset fork.** One function answers whether a matrix is carried as
-a layer, and every render object that splits on a translation asks it:
+a layer, and every render object that shows a translation at rest without one asks it:
 
 ```rust
-// flui-objects, layout/transform.rs, in place of `matrix_owns_transform_layer` (:541)
-/// Whether a matrix that paints is carried as a layer: while moving, every matrix but the
-/// identity, a pure translation included; at rest, every matrix that is not a pure translation.
-pub(crate) fn transform_owns_layer(matrix: &Matrix4, motion: Motion) -> bool;
-
+// flui-rendering, traits/paint_effects.rs
+impl PaintTransform {
+    pub const fn new(matrix: Matrix4, motion: Motion) -> Self;
+    /// Whether nothing painted through the matrix can occupy a pixel.
+    pub fn is_collapsed(&self) -> bool;
+    /// Whether a layer carries it: while moving, every matrix but the identity, a pure translation
+    /// included; at rest, every matrix that is not a pure translation; a collapsed one never.
+    pub fn needs_layer(&self) -> bool;
+    /// How far a matrix without a layer moves what is painted.
+    pub fn move_without_layer(&self) -> Option<Offset>;
+}
+// flui-objects
 impl RenderTransform {
     /// States whether a run or a gesture is changing the matrix; `AtRest` when never called.
     pub fn set_motion(&mut self, motion: Motion) -> RenderUpdateImpact;
 }
 impl RenderContainer {
     /// The same statement for the container's transform.
-    pub fn set_transform_motion(&mut self, motion: Motion) -> RenderUpdateImpact;
+    pub fn with_transform_motion(self, motion: Motion) -> Self;
 }
 // flui-widgets
 impl Transform { pub fn motion(self, motion: Motion) -> Self; }
 impl Container { pub fn transform_motion(self, motion: Motion) -> Self; }
 ```
 
-`RenderTransform`'s `paint`, `paint_effects` and `owns_effect_layer` (`transform.rs:441-443`,
-`:465-470`, `:186`), `RenderContainer`'s `owns_effect_layer`, `paint_translation` and
-`paint_effects` (`container.rs:287-289`, `:435-439`, `:706-712`) call it where each tests
-`as_translation` itself today; what `RenderFittedBox` shows is always at rest.
-Each setter of the matrix or the motion compares its answer before and after: a layer on both
+`RenderTransform` and the hook `transform` of a configuration, which `RenderContainer` has, ask it.
+`RenderAnimatedTransform` asks `is_collapsed` alone and keeps a layer for every other matrix but the
+identity, whatever the motion; what `RenderFittedBox` shows is always at rest. A move without a
+layer is the node's own place: `RenderObject::own_move` reports it and the paint walk adds it, so the
+picture and the coordinates read one answer.
+A change of the matrix or the motion compares the answer before and after: a layer on both
 sides is a composited-layer update, a crossing is a paint. A moving translation therefore
 reaches the engine as a `moving` layer, and a rebuilt `Transform` or `Container` that says it
 moves is patched per tick where today each tick repaints its subtree. This narrows to a
@@ -742,7 +750,7 @@ frame path. A viewport that gains a retained scroll translation moves the snap o
 
 ### §7 When motion starts and ends
 
-Each line follows `commit` (`animated_transform.rs:335-384`) and the setters of
+Each line follows `commit` (`animated_transform.rs:335-384`) and the updates of
 `RenderTransform` and `RenderContainer`.
 
 - **Start on the identity.** The sample leaves the identity, which adds the layer: the
@@ -860,7 +868,7 @@ below. Each change's tests are the rows of "Targets" with its name and its list 
   rewrites `crates/flui-animation/docs/ARCHITECTURE.md:140-146` and `:199-202` (when value
   listeners are notified).
 - **The statement change** builds the rest of §2: `Motion`, `TransformLayer`,
-  `PaintTransform` and their exports, the sample, `transform_owns_layer` and its callers,
+  `PaintTransform` and their exports, the sample, `PaintTransform::needs_layer` and its callers,
   every driver's statement, the viewer's notifier. The engine reads a layer's matrix and not
   yet its motion, so no pixel moves; a moving translation of `RenderTransform` and
   `RenderContainer` becomes a layer. It rewrites `crates/flui-objects/ARCHITECTURE.md:596-617`
@@ -966,10 +974,10 @@ The statement change:
   a flip of the motion alone marks a composited-layer update and no paint; an end on the
   identity marks paint. `harness_animated_transform_tick_dirty_marking` keeps passing.
 - `harness_a_moving_translation_owns_a_layer` (harness row, *new*): for `RenderTransform` and
-  `RenderContainer`, `paint`, `paint_effects` and the setters agree for a translation at rest
-  and moving, and the motion's setter alone marks a paint at the crossing.
+  `RenderContainer`, the picture, `paint_effects` and the updates agree for a translation at rest
+  and moving, and the motion alone marks a paint at the crossing.
 - `a_rebuilt_transform_comes_to_rest_with_its_run` reads each node's `paint_effects` through
-  `Tester::frame` (the shared-axis page in `packages/flui-material/tests/`), and
+  `Tester::frame` (the shared-axis page in `crates/flui-material/tests/`), and
   `a_source_disposed_mid_run_leaves_no_moving_layer` holds §2's three owners.
 
 The grid change:

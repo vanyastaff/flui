@@ -110,27 +110,29 @@ pub use layer::{
     AnnotatedRegionLayer, AnnotationValue, BackdropFilterLayer, BackdropGroupKey, ClipPathLayer,
     ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect, EffectReach,
     FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerClip, LayerFilter, LeaderClip,
-    LeaderLayer, LeaderPart, LeaderParts, MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer,
-    PictureLayer, PopupLayer, RoundedShape, SemanticLabel, ShaderMaskLayer, TransformLayer,
+    LeaderLayer, LeaderPart, LeaderParts, MeshMotionLayer, MeshSurfaceLayer, Motion, OffsetLayer,
+    OpacityLayer, OverPopupsLayer, PictureLayer, PopupLayer, RoundedShape, SemanticLabel,
+    ShaderMaskLayer, TransformLayer,
 };
 pub use link::LayerLink;
 #[cfg(feature = "testing")]
 pub use scene::SubtreeBounds;
 pub use scene::{
     AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark,
-    ContentVersion, Entry, EntryAddress, EntryIndex, LeaderPlacement, Lineage, Placement,
-    PopupView, Reclaimed, RedrawScratch, ReleasedContents, Scene, SceneBackground, SceneError,
-    SceneNode, SceneNodeId, SceneNodeMarker, SceneOp, SceneOwner, ScenePublication, SceneVersion,
-    SceneVersionId, SceneWriter, SubtreeCull, SubtreeCullScratch, SurfaceKey, WatchedLeaders,
+    ContentVersion, Entry, EntryAddress, EntryIndex, LeaderPlacement, Lineage, MovedFollowers,
+    Placement, PopupView, Reclaimed, RedrawScratch, ReleasedContents, Scene, SceneBackground,
+    SceneError, SceneNode, SceneNodeId, SceneNodeMarker, SceneOp, SceneOwner, ScenePublication,
+    SceneVersion, SceneVersionId, SceneWriter, SubtreeCull, SubtreeCullScratch, SurfaceKey,
+    WatchedLeaders,
 };
 pub use scene_snapshot::SceneSnapshot;
 pub use texture_registry::{
     TextureIdsExhaustedError, TextureRegistration, TextureRegistry, TextureUpdates,
 };
 pub use track::{
-    BlurTrack, ClipMotion, ClipTrack, ColorTrack, CubicBezier, CubicBezierTrack, MotionTrack,
-    Spring, SpringTrack, TrackCadence, TrackError, TrackSample, TrackSettled, TrackTicks,
-    TrackTime, TransformTrack, inset_shape,
+    BlurTrack, ClipMotion, ClipTrack, ColorTrack, CubicBezier, CubicBezierTrack, MeshTrack,
+    MotionTrack, RepeatTrack, Spring, SpringTrack, TrackCadence, TrackError, TrackSample,
+    TrackSettled, TrackTicks, TrackTime, TransformTrack, inset_shape,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use tree::{

@@ -723,7 +723,7 @@ pub(crate) fn fills_are_interpolated() {
     let filled = TextStyle::new().with_gradient(red_to_blue());
     assert_eq!(TextStyle::new().lerp_to(&filled, 0.5).fill(), filled.fill());
     assert_eq!(
-        Gradient::from(red_to_blue()).ramp(),
+        Gradient::<flui_painting::Alignment>::from(red_to_blue()).ramp(),
         &ColorRamp::from([red, blue])
     );
 }
@@ -861,4 +861,59 @@ pub(crate) fn a_long_text_is_filled_from_its_top_however_far_down() {
         }
         assert!(blocks > 0, "{shown:?} shows a block");
     }
+}
+
+/// Text painted with a colour given at paint takes it where neither the root nor a span names a
+/// fill, underline and all, over one layout; a span or a root that names one keeps it, though it
+/// be the black a text without a fill is painted in (ADR-0423 §4).
+///
+/// Red-check: a span of the default black is taken for one without a fill.
+/// ```diff
+/// src/parley_text/glyph_fills.rs
+/// -            None | Some(TextFill::Gradient(_)) => None,
+/// +            None => Some(Color::BLACK),
+/// +            Some(TextFill::Gradient(_)) => None,
+/// ```
+pub(crate) fn a_colour_given_at_paint_fills_what_names_none() {
+    let mut context = TextContext::new(&FontCollection::new());
+    let underlined = style().with_decoration(TextDecoration::new(TextDecorationLines::UNDERLINE));
+    let painted_in = |painter: &TextPainter, color: Color| {
+        let list = record(|canvas| painter.paint_with_root_color(canvas, Offset::ZERO, color));
+        let mut colors = Vec::new();
+        for command in &list {
+            match &command.op {
+                DrawOp::Paragraph {
+                    paragraph, fill, ..
+                } => colors.extend(paragraph.runs().map(|run| {
+                    let own = run.fill().and_then(GlyphFill::color);
+                    own.or(fill.color()).expect("one colour")
+                })),
+                DrawOp::Rect { paint, .. } | DrawOp::Path { paint, .. } => colors.push(paint.color),
+                _ => {}
+            }
+        }
+        colors
+    };
+
+    let text = TextSpan::styled("Aurora ", underlined).with_child(TextSpan::styled(
+        "borealis",
+        TextStyle::new()
+            .with_color(Color::BLACK)
+            .with_decoration(TextDecoration::NONE),
+    ));
+    let painter_of_two = laid_out(painter(text), &mut context, 400.0);
+    let shaped = text_context_shapings(&context);
+    for color in [Color::RED, Color::BLUE] {
+        let mut colors = painted_in(&painter_of_two, color);
+        colors.dedup();
+        assert_eq!(colors, [color, Color::BLACK], "{color:?}");
+    }
+    assert_eq!(text_context_shapings(&context), shaped, "nothing is shaped");
+
+    let green = laid_out(
+        painter(TextSpan::styled("Aurora", style().with_color(Color::GREEN))),
+        &mut context,
+        400.0,
+    );
+    assert_eq!(painted_in(&green, Color::RED), [Color::GREEN]);
 }

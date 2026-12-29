@@ -8,15 +8,17 @@
 //!
 //! # Not implemented
 //!
-//! * Soft wrap: `Text::wrap` is the run's own. Text width basis and text height behavior: `Text` has
+//! * Soft wrap and hyphens: `Text::wrap` and `Text::hyphens` are the run's own. Text width basis and text height behavior: `Text` has
 //!   no counterpart properties yet; they join when it grows them.
-//! * A `merge` wrapper that layers a partial style over the enclosing scope's —
-//!   a convenience over a plain `depend_on` read; add it when a caller exists.
 //! * An inheritance opt-out: the properties of a `TextStyle` are all optional and unset
 //!   ones always inherit via `merge`, so a run that wants no inheritance
 //!   sets every property it cares about.
 
+use std::rc::Rc;
+
 use flui_foundation::CreationSite;
+use flui_painting::PaintValue;
+use flui_painting::styling::Color;
 use flui_painting::typography::{TextAlign, TextOverflow, TextStyle};
 use flui_view::impl_inherited_view;
 use flui_view::prelude::*;
@@ -50,6 +52,8 @@ pub struct DefaultTextStyle {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct AmbientText {
     pub(crate) style: TextStyle,
+    /// The colour of a run whose style names no fill, read at paint.
+    pub(crate) live_color: Option<Rc<PaintValue<Color>>>,
     pub(crate) text_align: Option<TextAlign>,
     pub(crate) max_lines: Option<u32>,
     pub(crate) overflow: Option<TextOverflow>,
@@ -67,6 +71,38 @@ impl DefaultTextStyle {
             child: BoxedView::new(child.into_view()),
             site: CreationSite::here(),
         }
+    }
+
+    /// Provide the enclosing scope's style with `style` merged over it, and that scope's alignment, line
+    /// cap and overflow, to every descendant `Text` under `child`: what `style` leaves unset stays as it
+    /// is above, as Flutter's `DefaultTextStyle.merge` does
+    /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/widgets/text.dart:111`).
+    ///
+    /// It reads the scope in the build it is called in, which runs again when that scope changes.
+    #[track_caller]
+    pub fn merge(ctx: &dyn BuildContext, style: &TextStyle, child: impl IntoView) -> Self {
+        let mut ambient = ctx.depend_on::<Self, _>(Self::ambient).unwrap_or_default();
+        if style.fill().is_some() {
+            ambient.live_color = None;
+        }
+        ambient.style = ambient.style.merge(style);
+        Self {
+            ambient,
+            child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
+        }
+    }
+
+    /// Draw descendant runs in `color`, read at each paint, so a change of its source repaints them
+    /// and builds and shapes nothing (ADR-0423 §4).
+    ///
+    /// It takes the place of the fill of this style. A run or a span that names a fill keeps it, and
+    /// a `DefaultTextStyle` inside this one takes the place of the colour as it does of the style.
+    #[must_use]
+    pub fn live_color(mut self, color: PaintValue<Color>) -> Self {
+        self.ambient.style = self.ambient.style.with_fill(None);
+        self.ambient.live_color = Some(Rc::new(color));
+        self
     }
 
     /// The alignment for descendant runs that set none.

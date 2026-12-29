@@ -6,7 +6,7 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{AxisDirection, Rect, Size};
 use flui_protocol::audit::AuditRule;
 use flui_semantics::{
-    MinimumTarget, SemanticsAction, SemanticsConfiguration, SemanticsRole, Toggled,
+    HasPopup, MinimumTarget, SemanticsAction, SemanticsConfiguration, SemanticsRole, Toggled,
 };
 
 use crate::fixture::{Fixture, element, element_of, placement};
@@ -162,7 +162,7 @@ fn each_rule_finds_the_elements_that_break_it_and_spares_their_twins() {
 
     let unreachable = f
         .owner
-        .audit_unreachable(placement(), |_| false)
+        .audit_unreachable(placement())
         .expect("the published tree reads");
 
     type Row = (
@@ -214,7 +214,7 @@ fn each_rule_finds_the_elements_that_break_it_and_spares_their_twins() {
 
 /// A control with no size or wholly past the window is unreachable. Spared: a row a list scrolls
 /// into view, though the list does not say that it clips; a scrollable of no size; a control a clip
-/// hides; one on a popup, which shows past the window.
+/// hides; one on a popup, which shows past the window, unless it is past the page of the popup too.
 #[test]
 fn a_control_is_unreachable_only_where_nothing_shows_it() {
     let mut f = Fixture::new();
@@ -243,21 +243,29 @@ fn a_control_is_unreachable_only_where_nothing_shows_it() {
     f.add(Some(1), 8, (10.0, 320.0, 48.0, 48.0), |c| {
         button(c, Some("Menu item"));
     });
+    f.add(Some(8), 9, (10.0, 500.0, 48.0, 48.0), |c| {
+        button(c, Some("Past the menu"));
+    });
     f.flush();
 
-    let popup = element(8);
+    let popup = f.id_of(8);
+    let node = f
+        .owner
+        .get_mut(popup)
+        .expect("the fixture has the menu item");
+    node.set_popup_page(true);
+    f.flush();
     let findings = f
         .owner
-        .audit_unreachable(placement(), |element| {
-            flui_protocol::tree::ElementRef::new(popup.window, element) == popup
-        })
+        .audit_unreachable(placement())
         .expect("the published tree reads");
     let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
-    assert_eq!(nodes, [element(2), element(3)], "{findings:#?}");
-    for (finding, detail) in findings
-        .iter()
-        .zip(["48 × 48 logical px at (500, 10)", "laid out with no size"])
-    {
+    assert_eq!(nodes, [element(2), element(3), element(9)], "{findings:#?}");
+    for (finding, detail) in findings.iter().zip([
+        "at (500, 10), stands outside the window",
+        "laid out with no size",
+        "at (10, 500), stands outside the popup",
+    ]) {
         assert!(finding.detail.contains(detail), "{}", finding.detail);
     }
 
@@ -514,6 +522,95 @@ fn a_context_menu_region_is_no_target() {
     assert_eq!(nodes, [element(2)], "{findings:#?}");
 }
 
+/// The slider a scroll view stands for is no target: it neither shelters a small button in it nor
+/// is reported where the view itself is small. A slider that scrolls nothing is judged like any
+/// other control.
+#[test]
+fn the_slider_of_a_scroll_view_is_neither_judged_nor_a_larger_target() {
+    let slider = |c: &mut SemanticsConfiguration, scrolls: bool| {
+        c.set_role(SemanticsRole::Slider);
+        c.set_label("Position");
+        c.add_action(
+            SemanticsAction::SetValue,
+            flui_semantics::SemanticsActionHandler::new(|_| {}),
+        );
+        if scrolls {
+            c.set_scroll_position(0.0);
+        }
+    };
+    let mut f = Fixture::new();
+    f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| {
+        c.set_label("Settings");
+    });
+    f.add(Some(1), 2, (0.0, 0.0, 200.0, 200.0), |c| slider(c, true));
+    f.add(Some(2), 3, (10.0, 10.0, 20.0, 20.0), |c| {
+        button(c, Some("Small in a list"));
+    });
+    f.add(Some(1), 4, (300.0, 10.0, 20.0, 20.0), |c| slider(c, true));
+    f.add(Some(1), 5, (300.0, 100.0, 20.0, 20.0), |c| slider(c, false));
+    f.add(Some(1), 6, (0.0, 200.0, 100.0, 100.0), |c| slider(c, false));
+    f.add(Some(6), 7, (10.0, 210.0, 20.0, 20.0), |c| {
+        button(c, Some("Small in a slider"));
+    });
+    f.add(Some(1), 8, (200.0, 200.0, 100.0, 100.0), |c| {
+        c.set_role(SemanticsRole::ScrollView);
+        c.set_label("A wheel that loops");
+    });
+    f.add(Some(8), 9, (0.0, 0.0, 20.0, 20.0), |c| slider(c, false));
+    f.flush();
+    let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
+    let findings = f
+        .owner
+        .audit_target_size(minimum, placement(), whole)
+        .expect("the published tree reads");
+    let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
+    assert_eq!(nodes, [element(3), element(5)], "{findings:#?}");
+}
+
+/// A popup shows past the window, so a small control on one is judged there, and the same control
+/// under no popup is not, nor one that a list on the popup hides now. A popup opened from that list
+/// shows past it. One laid out with no size is what
+/// the rule of unreachable elements finds.
+#[test]
+fn a_small_control_past_the_window_is_judged_on_a_popup_alone() {
+    let mut f = Fixture::new();
+    f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| {
+        c.set_label("Settings");
+    });
+    f.add(Some(1), 2, (500.0, 10.0, 20.0, 20.0), |c| {
+        button(c, Some("On a popup"));
+    });
+    f.add(Some(1), 3, (500.0, 100.0, 20.0, 20.0), |c| {
+        button(c, Some("Lost"));
+    });
+    f.add(Some(1), 4, (500.0, 200.0, 0.0, 20.0), |c| {
+        button(c, Some("Without a size on a popup"));
+    });
+    f.add(Some(1), 5, (500.0, 220.0, 100.0, 50.0), |c| {
+        c.set_label("List on a popup");
+    });
+    clipping(&mut f, 5);
+    f.add(Some(5), 6, (500.0, 280.0, 20.0, 20.0), |c| {
+        button(c, Some("Scrolled out of the list"));
+    });
+    f.add(Some(5), 7, (700.0, 10.0, 20.0, 20.0), |c| {
+        button(c, Some("On a popup opened from the list"));
+    });
+    for popup in [2, 4, 5, 7] {
+        let page = f.id_of(popup);
+        let page = f.owner.get_mut(page).expect("the fixture has the page");
+        page.set_popup_page(true);
+    }
+    f.flush();
+    let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
+    let findings = f
+        .owner
+        .audit_target_size(minimum, placement(), whole)
+        .expect("the published tree reads");
+    let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
+    assert_eq!(nodes, [element(2), element(7)], "{findings:#?}");
+}
+
 /// A minimum that is not a finite positive extent is refused, one met to
 /// within half a hundredth of a pixel admits the region, and a region with a
 /// non-finite extent is not.
@@ -548,6 +645,86 @@ fn a_minimum_target_is_a_finite_positive_extent() {
         assert!(
             !minimum.admits(width, height),
             "a {width} × {height} region is not admitted"
+        );
+    }
+}
+
+/// The keyboard reaches a control that takes the focus, one that publishes the keys that do the same,
+/// and one in what names the key that opens its commands as a menu, but not one under any other key.
+/// Spared too: a disabled control, and a tab and a check box with no handler.
+#[test]
+fn a_control_with_no_focus_and_no_keys_is_out_of_the_keyboards_reach() {
+    let mut f = Fixture::new();
+    f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| c.set_label("Page"));
+    f.add(Some(1), 2, (0.0, 0.0, 48.0, 48.0), |c| {
+        button(c, Some("Pointer only"));
+    });
+    f.add(Some(1), 3, (50.0, 0.0, 48.0, 48.0), |c| {
+        button(c, Some("Focusable"));
+        c.add_action(
+            SemanticsAction::Focus,
+            flui_semantics::SemanticsActionHandler::new(|_| {}),
+        );
+    });
+    f.add(Some(1), 4, (100.0, 0.0, 48.0, 48.0), |c| {
+        button(c, Some("Disabled"));
+        c.set_enabled(Some(false));
+    });
+    f.add(Some(1), 5, (150.0, 0.0, 48.0, 48.0), |c| {
+        button(c, Some("Dismiss"));
+        c.set_keyboard_shortcut("Escape");
+    });
+    f.add(Some(1), 6, (0.0, 50.0, 200.0, 48.0), |c| {
+        c.set_keyboard_shortcut("Shift+F10");
+        c.set_has_popup(HasPopup::Menu);
+    });
+    f.add(Some(6), 7, (0.0, 0.0, 48.0, 48.0), |c| {
+        button(c, Some("Copy"));
+    });
+    f.add(Some(1), 8, (0.0, 100.0, 200.0, 48.0), |c| {
+        c.set_role(SemanticsRole::Toolbar);
+        c.set_keyboard_shortcut("Control+S");
+    });
+    f.add(Some(8), 9, (0.0, 0.0, 48.0, 48.0), |c| {
+        button(c, Some("Share"));
+    });
+    let tab = |c: &mut SemanticsConfiguration, name: &str| {
+        c.set_role(SemanticsRole::Tab);
+        c.set_label(name);
+        c.set_selected(false);
+    };
+    f.add(Some(1), 10, (0.0, 150.0, 48.0, 48.0), |c| {
+        tab(c, "Shown only");
+    });
+    f.add(Some(1), 12, (150.0, 150.0, 48.0, 48.0), |c| {
+        c.set_role(SemanticsRole::CheckBox);
+        c.set_label("Shown only");
+        c.set_toggled(Some(Toggled::On));
+    });
+    f.add(Some(1), 11, (50.0, 150.0, 48.0, 48.0), |c| {
+        tab(c, "Pointer only");
+        c.add_action(
+            SemanticsAction::Click,
+            flui_semantics::SemanticsActionHandler::new(|_| {}),
+        );
+    });
+    f.flush();
+    let findings = f
+        .owner
+        .audit_no_keyboard(placement())
+        .expect("the published tree reads");
+    let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
+    assert_eq!(
+        nodes,
+        [element(2), element(9), element(11)],
+        "{findings:#?}"
+    );
+    for finding in &findings {
+        assert_eq!(finding.rule, AuditRule::NoKeyboard);
+        assert!(
+            finding.detail.contains(" takes no focus, so no key"),
+            "{}",
+            finding.detail
         );
     }
 }

@@ -174,7 +174,7 @@ The rule is in `Image::decode_at`, which `Image::decode` calls, so every decode 
 - **One include.** Every shader that draws an `Image` passes what it read through
   `shaders/include/image_sample.wgsl`: the 2D texture draws, their image-filter and isolation
   variants and the image shader (`image_shown`), `scene3d/pbr.wgsl` (for `base_color_tex`, while
-  metallic-roughness and normal maps stay linear data) and `scene3d/projective_card.wgsl`
+  metallic-roughness, normal and occlusion maps stay linear data, and an emissive map 8-bit sRGB) and `scene3d/projective_card.wgsl`
   (`image_sample`). Each hands it the premultiplied colour it interpolated. A slot of a
   fragment program applies no range ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)). The
   shader's texture bind group carries the image's map at binding 3 and its range's parameters at

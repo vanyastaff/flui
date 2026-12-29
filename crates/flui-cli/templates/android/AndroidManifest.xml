@@ -38,6 +38,7 @@
             android:name="{{activity}}"
             android:exported="true"
             android:launchMode="singleTop"
+{{screen_orientation}}
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection|keyboard|keyboardHidden|navigation"
             android:label="{{app_name}}">
             <meta-data

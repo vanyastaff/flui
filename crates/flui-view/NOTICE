@@ -22,8 +22,7 @@ What is derived, and what is not:
     "Flutter reference" or "Ported from". Some render objects and other
     components modeled on a Flutter class cite the corresponding
     `packages/flutter/lib/src/` file the same way; not all do. A copy of this NOTICE
-    ships with the `flui` facade and with every crate under `crates/` and
-    package under `packages/`.
+    ships with the `flui` facade and with every crate under `crates/`.
   * Framework source is designed in Rust from that behavioral reference. It
     is not a translation of Dart source, and Flutter's documentation prose is
     not copied.

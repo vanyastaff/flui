@@ -125,6 +125,10 @@ pub(super) struct DirtyTracker {
     /// exhausted, which turns stamping off. See `commit_needs_layout`.
     layout_walk_epoch: u64,
 
+    /// Whether a layout was asked for since a frame last ended its layout, by anything but a node for
+    /// itself, a layout pass, and what is built to answer one (`PipelineCell::answering_layout`).
+    is_asked_from_outside: bool,
+
     /// Rejected layout retains its work until a live layout invalidation.
     blocked_layout: Option<RenderId>,
 
@@ -150,10 +154,22 @@ impl DirtyTracker {
             layout_mark_steps: 0,
             layout_stamp: LayoutStamp::Tracked(0),
             layout_walk_epoch: 1,
+            is_asked_from_outside: false,
             blocked_layout: None,
             layout_batch: Vec::new(),
             notifier,
         }
+    }
+
+    /// Whether anything but the nodes themselves asked for a layout of the frame whose layout ends here.
+    pub(super) const fn take_asked_from_outside(&mut self) -> bool {
+        std::mem::replace(&mut self.is_asked_from_outside, false)
+    }
+
+    /// Puts back what [`take_asked_from_outside`](Self::take_asked_from_outside) answered before
+    /// layouts were asked for that the nodes themselves caused.
+    pub(super) const fn restore_asked_from_outside(&mut self, is_asked: bool) {
+        self.is_asked_from_outside = is_asked;
     }
 
     /// Gives back the room the dirty queues grew beyond what they hold now.
@@ -262,6 +278,7 @@ impl DirtyTracker {
         id: RenderId,
         on_invalidated: &mut dyn FnMut(RenderId),
     ) -> bool {
+        self.is_asked_from_outside |= !self.is_laying_out;
         let epoch = if self.is_laying_out {
             0
         } else {
@@ -442,6 +459,7 @@ impl DirtyTracker {
     /// Commits `node_id` into the active layout dirty queue without firing
     /// `notify_visual_update`, returning `true` when new work was queued.
     pub(super) fn commit_node_needing_layout(&mut self, node_id: RenderId, depth: usize) -> bool {
+        self.is_asked_from_outside |= !self.is_laying_out;
         self.invalidate_layout_premise();
         let resumed = self.blocked_layout.take().is_some();
         let target = if self.is_laying_out {

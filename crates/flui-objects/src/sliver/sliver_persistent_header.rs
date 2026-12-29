@@ -65,8 +65,8 @@
 //!    exists for pointer and wheel scrolling.
 //! 5. `max_scroll_obstruction_extent` must be reported on the Pinned /
 //!    FloatingPinned variants even though nothing inside this render object
-//!    consumes it: a reveal of a child after it reads it, for each sliver that
-//!    `RenderViewport::laid_out_before` names. It does **not** feed the *next sibling's*
+//!    consumes it: it sets `pinned_extent`, which a reveal of a child after it reads for each sliver
+//!    that `RenderViewport::laid_out_before` names. It does **not** feed the *next sibling's*
 //!    `SliverConstraints.overlap`: the viewport computes `overlap` from an
 //!    accumulated paint offset built from `paint_extent`
 //!    (`layout_child_sequence` in `viewport/core.rs`), not from the obstruction extent.
@@ -855,7 +855,7 @@ impl FloatingHeaderMode for FloatingPinnedMode {
 ///
 /// # Snap-animation controller injection
 ///
-/// Like [`RenderAnimatedSize`](crate::RenderAnimatedSize), this render
+/// This render
 /// object never builds its own [`AnimationController`] — it receives one
 /// already-built (or `None`, meaning snapping is unavailable) at
 /// construction, and subscribes to it in [`attach`](RenderSliver::attach).
@@ -1073,8 +1073,8 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M>
         self.floating.attach(handle);
     }
 
-    /// Withdraws the snap subscription. The controller is the widget's, as
-    /// `RenderAnimatedSize::detach` leaves its own: `detach` also runs on a
+    /// Withdraws the snap subscription. The controller is the widget's, and is left running:
+    /// `detach` also runs on a
     /// remove and insert that attaches again.
     fn detach(&mut self) {
         self.floating.detach();

@@ -6,16 +6,22 @@ use std::sync::Arc;
 
 use flui_foundation::RenderId;
 use flui_foundation::SurfaceGeneration;
-use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::{IdMint, PopupId};
 use flui_layer::Effect;
 use flui_layer::{
-    BoundaryContent, Chunk, ClipRectLayer, ContentVersion, DamageRect, DamageRegion, Entry,
-    EntryIndex, ImageFilterLayer, OpacityLayer, Placement, SceneNodeId, SceneOp, SceneOwner,
-    SceneWriter, SurfaceKey, TransformLayer,
+    AnnotatedRegionLayer, BackdropFilterLayer, BoundaryContent, Chunk, ClipRectLayer,
+    ContentVersion, DamageRect, DamageRegion, Entry, EntryAddress, EntryIndex, FollowerLayer,
+    ImageFilterLayer, LayerLink, LeaderLayer, OpacityLayer, OverPopupsLayer, Placement, PopupLayer,
+    SceneNodeId, SceneOp, SceneOwner, SceneVersion, SceneWriter, SurfaceKey, TransformLayer,
 };
-use flui_painting::paint::{Clip, FilterLength, ImageFilter};
+use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
+
+use crate::scene_cull::rebuilt;
+use crate::scene_damage::{Oracle, Rng, covers};
+use crate::track_damage::slide;
 
 const SURFACE: SurfaceKey = SurfaceKey::new((800, 600), SurfaceGeneration::ZERO);
 
@@ -555,5 +561,202 @@ pub(crate) fn an_effect_update_over_a_moved_slot_folds_each_inside(run: &mut Run
     assert!(
         covered(&damage, covering(340.0, 50.0, 350.0, 60.0)),
         "the slot where the new version draws it: {damage:?}"
+    );
+}
+
+/// What the effects of a [`crowded`] content name, for others to point at and a version to be
+/// asked for.
+struct Named {
+    leaders: Vec<LayerLink>,
+    ids: IdMint<PopupId>,
+    popups: Vec<PopupId>,
+}
+
+/// An effect of [`crowded`]: most move, some are of the kinds a version looks up or that a
+/// content alone cannot tell the drawing of.
+fn any_effect(rng: &mut Rng, named: &mut Named) -> Effect {
+    match rng.below(20) {
+        0 | 1 => clip(rng.rect()),
+        2 => Effect::from(OpacityLayer::new(0.25 + rng.coord(3) / 4.0)),
+        3 => Effect::from(TransformLayer::at_rest(Matrix4::rotation_z(
+            rng.coord(6) / 2.0,
+        ))),
+        4 => Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+            1.0 + rng.coord(4),
+        )))),
+        // Each leader has a link of its own, as one link has one leader.
+        5 => {
+            let link = LayerLink::new();
+            named.leaders.push(link);
+            Effect::from(LeaderLayer::new(link, Size::new(10.0, 10.0)))
+        }
+        6 if !named.leaders.is_empty() => Effect::from(FollowerLayer::new(
+            named.leaders[rng.below(named.leaders.len())],
+        )),
+        7 => {
+            let popup = named.ids.next().expect("an id");
+            named.popups.push(popup);
+            Effect::from(PopupLayer::new(popup, rng.rect()))
+        }
+        8 => Effect::from(OverPopupsLayer),
+        9 => Effect::from(AnnotatedRegionLayer::new(
+            rng.rect(),
+            Arc::new(rng.below(1000)),
+        )),
+        10 => Effect::from(BackdropFilterLayer::new(
+            ImageFilter::blur(FilterLength::new(1.0 + rng.coord(4))),
+            BlendMode::SrcOver,
+            rng.rect(),
+        )),
+        11 => Effect::from(slide(rng, Matrix4::IDENTITY)),
+        _ => translate(rng.coord(60) - 30.0, rng.coord(60) - 30.0),
+    }
+}
+
+/// A content of up to a hundred and twenty effects, siblings and nested, over the chunks of
+/// `version`, with one of `slots` under some; and the entry of each effect.
+fn crowded(
+    rng: &mut Rng,
+    version: ContentVersion,
+    slots: &[SceneNodeId],
+    named: &mut Named,
+) -> (BoundaryContent, Vec<EntryIndex>) {
+    let mut content = BoundaryContent::builder();
+    let mut effects = Vec::new();
+    let mut slots = slots.iter();
+    let count = 1 + rng.below(120);
+    // Few open at once in some contents, so a parent has many children, and more in others.
+    let depth = 1 + rng.below(5);
+    let mut open = 0;
+    for ordinal in 0..u32::try_from(count).expect("a small count") {
+        while open == depth || (open > 0 && rng.below(2) == 0) {
+            content.pop_effect();
+            open -= 1;
+        }
+        effects.push(content.push_effect(any_effect(rng, named), RenderId::new(1), ordinal));
+        open += 1;
+        if rng.below(3) > 0 {
+            content.chunk(chunk(ordinal + 2, version, rng.rect()));
+        }
+        if rng.below(40) == 0
+            && let Some(&slot) = slots.next()
+        {
+            content.slot(slot);
+        }
+    }
+    for _ in 0..open {
+        content.pop_effect();
+    }
+    (content.finish(), effects)
+}
+
+/// What `version` answers from the lists of its contents.
+fn asked(version: &SceneVersion, named: &Named, points: &[Point<f64>]) -> String {
+    let popups: Vec<_> = (named.popups.iter())
+        .map(|&popup| {
+            let over: Vec<_> = version.over_popup(popup).collect();
+            (version.popup(popup), over)
+        })
+        .collect();
+    let regions: Vec<_> = (points.iter())
+        .map(|&point| version.find_annotation::<usize>(point))
+        .collect();
+    let settles = version.tracks_settle_at();
+    format!("{popups:?} {regions:?} {settles:?}")
+}
+
+/// A content of many effects keeps them in blocks, the lists of those a version looks up, and what
+/// each draws. Whatever a few updates replace, one after another and each written over a content the
+/// owner reclaimed, it bounds, holds and answers what one built anew with the same layers does, and
+/// damages as much: the same with each version read on its own; and where the two share what an effect
+/// holds, no less, or no less than a full diff finds, as a read of the whole may take in more than it
+/// draws.
+pub(crate) fn updates_of_a_crowded_content_equal_it_built_anew(run: &mut Run) {
+    let (mut updates, mut in_blocks, mut by_diff) = (0, 0, 0);
+    for case in 0..200_u64 {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0x2545_F491_4F6C_DD1D));
+        let mut owner = run.owner();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let version = writer.next_content_version().expect("a version");
+        let slots: Vec<SceneNodeId> = (0..2).map(|_| writer.mint_node()).collect();
+        let mut named = Named {
+            leaders: Vec::new(),
+            ids: IdMint::new(),
+            popups: Vec::new(),
+        };
+        let (first, effects) = crowded(&mut rng, version, &slots, &mut named);
+        for slot in first.slots() {
+            let mut leaf = BoundaryContent::builder();
+            leaf.chunk(chunk(500, version, rng.rect()));
+            writer.push(publish(slot, Arc::new(leaf.finish())));
+        }
+        let mut content = Arc::new(first);
+        writer.push(publish(root, Arc::clone(&content)));
+        owner.apply(SURFACE).expect("the content applies");
+        in_blocks += usize::from(effects.len() > 16);
+        for step in 0..4 {
+            let at = format!("case {case}, step {step}");
+            let mut replaced = Vec::new();
+            for _ in 0..=rng.below(3) {
+                let effect = effects[rng.below(effects.len())];
+                if replaced.iter().all(|(other, _)| *other != effect) {
+                    replaced.push((effect, any_effect(&mut rng, &mut named)));
+                }
+            }
+            updates += replaced.len();
+            let updated = owner
+                .writer()
+                .with_effects(&content, replaced)
+                .expect("effects of the content");
+            let anew = Arc::new(rebuilt(&updated));
+            let points = [(); 8].map(|()| Point::new(rng.coord(800), rng.coord(600)));
+            let (mut damages, mut held, mut as_diffed) = (Vec::new(), Vec::new(), Vec::new());
+            for next in [&updated, &anew] {
+                owner.writer().push(publish(root, Arc::clone(&content)));
+                owner.apply(SURFACE).expect("the content before applies");
+                let mut oracle = Oracle::new();
+                let _ = oracle.diff(owner.current());
+                owner.writer().push(publish(root, Arc::clone(next)));
+                let applied = owner.apply(SURFACE).expect("the update applies");
+                owner.restock(applied.released.reclaim());
+                let current = owner.current();
+                let damage = run.damage(&owner);
+                let (diff, closures) = oracle.diff(current);
+                as_diffed.push(covers(damage, diff, &closures));
+                damages.push(damage);
+                held.push((
+                    current.node(root).expect("the root").subtree_bounds(),
+                    format!("{:?}", next.effect_layers().collect::<Vec<_>>()),
+                    (effects.iter())
+                        .map(|&entry| {
+                            current.follower_transform(EntryAddress { node: root, entry })
+                        })
+                        .collect::<Vec<_>>(),
+                    asked(current, &named, &points),
+                ));
+            }
+            let anew = held.pop();
+            assert_eq!(held.pop(), anew, "{at}");
+            let enough = match (damages[0], damages[1]) {
+                _ if run.unshared => damages[0] == damages[1],
+                (DamageRegion::Region(one), DamageRegion::Region(other)) => {
+                    let covers = (other.rects().iter()).all(|&rect| covered(one.rects(), rect));
+                    by_diff += usize::from(!covers);
+                    covers || as_diffed[0]
+                }
+                (DamageRegion::Full(_), _) | (_, DamageRegion::Unchanged) => true,
+                _ => false,
+            };
+            assert!(enough, "{at}: {damages:?}");
+            content = updated;
+        }
+    }
+    assert!(updates > 1000 && in_blocks > 100, "{updates} {in_blocks}");
+    // A diff answers one rect, so a region with a hole in it would pass by it: it stands in for
+    // the content built anew now and then, not in its place.
+    assert!(
+        by_diff <= 4,
+        "{by_diff} updates of 800 damage less than one built anew"
     );
 }

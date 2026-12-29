@@ -789,7 +789,7 @@ impl UiRuntime {
             let publication = scene.republish();
             presentation
                 .overlay_style
-                .stage(&publication.scene, constraints.max_width);
+                .stage(&publication.scene, constraints.biggest());
             drop(scene);
             return Ok(FramePaintOutcome::Painted(publication));
         }
@@ -801,10 +801,10 @@ impl UiRuntime {
             crate::presentation_scene::Produced::Applied { version, released } => {
                 // The pipeline's probes, input regions, leader watches and
                 // follower hit-testing read the applied version.
-                presentation.pipeline().scene_applied(&version);
+                presentation.pipeline().scene_applied(scene.owner());
                 presentation
                     .overlay_style
-                    .stage(&version, constraints.max_width);
+                    .stage(&version, constraints.biggest());
                 presentation.stage_input_regions();
                 // What the patch replaced drops with no borrow held: an
                 // annotation's `Drop` is user code.
@@ -1105,7 +1105,7 @@ impl UiRuntime {
         // Only a scene the screen shows (or already showed: no damage) may
         // change the system bars; a withheld one takes its style with it, and the next
         // painted frame probes its own.
-        let mut overlay_style = None;
+        let mut overlay_styles = None;
         // The first panic of a layer read's reply, resumed with the rest of this tail's panics.
         let mut hover_panic = FirstPanic::new();
         use crate::sink::SubmitVerdict;
@@ -1235,7 +1235,7 @@ impl UiRuntime {
                 retry_needed |= tail.retry_needed;
                 retry_draw = tail.retry_draw;
                 replay_committed_input = tail.replay_committed_input;
-                overlay_style = tail.overlay_style;
+                overlay_styles = tail.overlay_styles;
                 hover_panic = tail.held;
             }
             // The GPU times of this presentation's earlier frames, read back since the last
@@ -1405,10 +1405,10 @@ impl UiRuntime {
         // obligations; this frame's mark_rendered must not erase accepted
         // sampling debt either, so the wakes still run before it resumes.
         let mut delivery_panic = FirstPanic::new();
-        if let Some(style) = overlay_style {
+        if let Some(styles) = overlay_styles {
             // A chrome callback's panic is held so the frame's obligations run.
             delivery_panic.contain(|| {
-                producer.with_window(|window| producer.overlay_style.deliver(window, style));
+                producer.with_window(|window| producer.overlay_style.deliver(window, styles));
             });
         }
         let wake_panic = self.wake_pending_pointer_samples();
@@ -1684,6 +1684,7 @@ impl UiRuntime {
             memory_glyphs_bytes = held(MemoryHolderKind::Glyphs),
             memory_color_luts_bytes = held(MemoryHolderKind::ColorLuts),
             memory_scene_meshes_bytes = held(MemoryHolderKind::SceneMeshes),
+            memory_scene_environments_bytes = held(MemoryHolderKind::SceneEnvironments),
             memory_offscreen_targets_bytes = held(MemoryHolderKind::OffscreenTargets),
             memory_scene_images_bytes = held(MemoryHolderKind::SceneImages),
             memory_pass_attachments_bytes = held(MemoryHolderKind::PassAttachments),

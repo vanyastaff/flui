@@ -18,7 +18,7 @@ use flui_foundation::geometry::traits::{CoordinateSpace, NumericUnit};
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
-pub struct DecorationImage {
+pub struct DecorationImage<A: Copy = Alignment> {
     /// The image to paint.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub image: Image,
@@ -27,7 +27,7 @@ pub struct DecorationImage {
     pub fit: Option<BoxFit>,
 
     /// How to align the image within its bounds.
-    pub alignment: Alignment,
+    pub alignment: A,
 
     /// How to repeat the image.
     pub repeat: ImageRepeat,
@@ -61,7 +61,9 @@ impl DecorationImage {
             filter_quality: FilterQuality::Low,
         }
     }
+}
 
+impl<A: Copy> DecorationImage<A> {
     /// Sets how to inscribe the image into the space allocated during layout.
     #[must_use]
     #[inline]
@@ -70,12 +72,21 @@ impl DecorationImage {
         self
     }
 
-    /// Sets how to align the image within its bounds.
+    /// Sets how to align the image within its bounds: by an [`Alignment`], or by an
+    /// [`AlignmentDirectional`](crate::AlignmentDirectional) that a text direction is still to
+    /// [`resolve`](Self::resolve).
     #[must_use]
     #[inline]
-    pub const fn with_alignment(mut self, alignment: Alignment) -> Self {
-        self.alignment = alignment;
-        self
+    pub fn with_alignment<B: Copy>(self, alignment: B) -> DecorationImage<B> {
+        DecorationImage {
+            image: self.image,
+            fit: self.fit,
+            alignment,
+            repeat: self.repeat,
+            opacity: self.opacity,
+            color_filter: self.color_filter,
+            filter_quality: self.filter_quality,
+        }
     }
 
     /// Sets how to repeat the image.
@@ -125,6 +136,23 @@ pub trait Decoration: std::fmt::Debug {
     fn lerp_decoration(a: &Self, b: &Self, t: f64) -> Option<Self>
     where
         Self: Sized;
+}
+
+/// The two parts of a [`BoxDecoration`] a control changes with its states: what
+/// fills the box and the border over it, as one `Copy` value.
+///
+/// A field of a [`PaintSource`](crate::PaintSource) whose value is this lets a
+/// decorated box read both at paint through one subscription.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a value written out by the control that resolved both of its parts"
+)]
+pub struct FillAndBorder {
+    /// The colour the box is filled with, beneath an image; a gradient takes its place.
+    pub fill: Color,
+    /// The border drawn above the background, or none.
+    pub border: Option<Border>,
 }
 
 /// Box decoration with borders, shadows, and gradients.

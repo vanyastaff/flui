@@ -266,7 +266,7 @@ impl PluginPipeline {
                 scene
                     .apply(surface)
                     .map_err(PluginFrameError::PatchRefused)?;
-                applied = guard.scene_applied(scene.current());
+                applied = guard.scene_applied(&scene);
                 Ok(guard.scene_frame_node().map(|_| scene.current().clone()))
             });
             if let Some(applied) = applied {
@@ -401,8 +401,13 @@ mod tests {
     /// The plugin's scene root slots the frame, so a leader the frame
     /// publishes is attached: the pipeline's leader watches see it.
     ///
-    /// Red-check: apply the patch without republishing the root (the watch
-    /// reads no leader).
+    /// Red-check: apply the patch without republishing the root (the watch reads
+    /// no leader).
+    /// ```diff
+    /// src/hooks/plugin_pipeline.rs
+    /// -                if let Some(frame) = guard.scene_frame_node() {
+    /// +                if let Some(frame) = guard.scene_frame_node().filter(|_| false) {
+    /// ```
     #[test]
     fn a_plugin_frame_publishes_its_leaders_attached() {
         use flui_foundation::Listenable as _;
@@ -508,6 +513,12 @@ mod tests {
     ///
     /// Red-check: drop the size check in `draw_frame` (the refused draws
     /// build the root and reach layout).
+    /// ```diff
+    /// src/hooks/plugin_pipeline.rs
+    /// -        if !size.is_finite() || size.width < 0.0 || size.height < 0.0 {
+    /// -            return Err(PluginFrameError::InvalidSize(size));
+    /// -        }
+    /// ```
     #[test]
     fn a_frame_at_an_invalid_size_is_refused_before_anything_is_built() {
         let mut pipeline = PluginPipeline::mount(

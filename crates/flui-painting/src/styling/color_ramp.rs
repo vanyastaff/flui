@@ -1,5 +1,6 @@
 //! The colours along a gradient.
 
+use flui_foundation::ShortSort as _;
 use std::sync::Arc;
 
 use super::color::{Color, Oklab, linear_to_srgb, srgb_to_linear};
@@ -20,6 +21,28 @@ pub enum GradientColorSpace {
     LinearSrgb,
     /// The encoded sRGB channels, as design tools blend them.
     Srgb,
+}
+
+impl GradientColorSpace {
+    /// `color` as a blend in this space takes it: its components, multiplied by its alpha where
+    /// `weighed` is premultiplied, and its alpha.
+    pub(super) fn encoded(self, weighed: GradientAlpha, color: Color) -> [f32; 4] {
+        let [red, green, blue, alpha] = color.to_rgba_f32_array();
+        let components = match self {
+            Self::Srgb => [red, green, blue],
+            Self::LinearSrgb => [red, green, blue].map(srgb_to_linear),
+            Self::Oklab => {
+                let Oklab { l, a, b } = color.to_oklab();
+                [l, a, b]
+            }
+        };
+        let weight = match weighed {
+            GradientAlpha::Premultiplied => alpha,
+            GradientAlpha::Straight => 1.0,
+        };
+        let [first, second, third] = components.map(|component| component * weight);
+        [first, second, third, alpha]
+    }
 }
 
 /// Whether a stop's colour weighs in a blend by its alpha.
@@ -212,21 +235,7 @@ impl ColorRamp {
     /// alpha where that is premultiplied, and its alpha. What a renderer interpolates.
     #[must_use]
     pub fn encoded(&self, color: Color) -> [f32; 4] {
-        let [red, green, blue, alpha] = color.to_rgba_f32_array();
-        let components = match self.color_space {
-            GradientColorSpace::Srgb => [red, green, blue],
-            GradientColorSpace::LinearSrgb => [red, green, blue].map(srgb_to_linear),
-            GradientColorSpace::Oklab => {
-                let Oklab { l, a, b } = color.to_oklab();
-                [l, a, b]
-            }
-        };
-        let weight = match self.alpha {
-            GradientAlpha::Premultiplied => alpha,
-            GradientAlpha::Straight => 1.0,
-        };
-        let [first, second, third] = components.map(|component| component * weight);
-        [first, second, third, alpha]
+        self.color_space.encoded(self.alpha, color)
     }
 
     /// The colour between `from` and `to` that is encoded as `mixed`, each channel clipped as
@@ -265,7 +274,7 @@ impl ColorRamp {
             .chain(&*b.stops)
             .map(|stop| stop.at)
             .collect();
-        places.sort_by(f64::total_cmp);
+        places.sort_short_by(f64::total_cmp);
         places.dedup();
         let has_edge = |ramp: &Self, at: f64| {
             let there = |stop: &&ColorStop| stop.at == at;

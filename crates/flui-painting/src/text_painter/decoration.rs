@@ -1,6 +1,7 @@
 //! Drawing a decoration's lines along the stretches a layout gives
 //! (ADR-0310 §4).
 
+use flui_foundation::ShortSort as _;
 use std::ops::Range;
 
 use flui_foundation::geometry::{Offset, Point, Rect};
@@ -30,12 +31,12 @@ pub(super) struct Drawn {
     scale: f64,
 }
 
-/// What a line is drawn with. A gradient is named here and found in [`Fills`]: it moves with
-/// the text it is laid over, and what is drawn along stands.
+/// What a line is drawn with. The fill of the text is named here and found in [`Fills`]: its colour
+/// may be another at each paint and its gradient moves with it, and what is drawn along stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum LineFill {
-    /// The gradient of the paragraph, or of the spans a line runs along where they have one.
-    Gradient(Option<OwnFill>),
+    /// The fill of the paragraph, or the gradient of the spans a line runs along where they have one.
+    Text(Option<OwnFill>),
     Color(Color),
 }
 
@@ -48,21 +49,26 @@ pub(super) struct Fills<'a> {
 }
 
 impl Drawn {
-    /// `decoration` drawn along the glyphs of span `span`, painted as `fills` says in a
-    /// paragraph drawn with `root`; `None` when it draws nothing (no line, or a transparent
-    /// colour).
+    /// `decoration` drawn along the glyphs of span `span`, painted as `fills` says; `None` when it
+    /// draws nothing whatever the paragraph is painted with (no line, or a transparent colour).
+    ///
+    /// Its line is one with that of the text beside it that names no fill where the paragraph is
+    /// painted in `root` and it is drawn in the same colour; with `None` it is never.
     pub(super) fn of(
         decoration: TextDecoration,
         span: usize,
         fills: &GlyphFills,
-        root: &GlyphFill,
+        root: Option<Color>,
     ) -> Option<Self> {
         let own = fills.own(span);
-        let color = decoration.color.or_else(|| match own {
-            Some(_) => fills.color(span),
-            None => root.color(),
-        });
-        let fill = color.map_or(LineFill::Gradient(own), LineFill::Color);
+        let color = decoration
+            .color
+            .or_else(|| own.and_then(|_| fills.color(span)));
+        let fill = match color {
+            Some(color) if Some(color) != root => LineFill::Color(color),
+            Some(_) => LineFill::Text(None),
+            None => LineFill::Text(own),
+        };
         let clear = matches!(fill, LineFill::Color(color) if color.is_transparent());
         (!decoration.is_none() && !clear).then_some(Self {
             lines: decoration.lines,
@@ -144,6 +150,11 @@ impl Ruled {
         ruled
     }
 
+    /// Whether it is drawn in `color` because the text it runs along or its decoration names it.
+    pub(super) fn is_drawn_in(&self, color: Color) -> bool {
+        self.stretch.value.fill == LineFill::Color(color)
+    }
+
     /// The stretches of `layout` along `ranges` of the text, ruled as their spans' decorations
     /// would be, its first byte being the text's `first`. The ranges are in their order and
     /// apart, so one walk of the layout serves them all.
@@ -152,7 +163,7 @@ impl Ruled {
         first: usize,
         ranges: &[(Range<usize>, TextDecoration)],
         fills: &GlyphFills,
-        root: &GlyphFill,
+        root: Option<Color>,
     ) -> Vec<Self> {
         debug_assert!(
             ranges.is_sorted_by(|(before, _), (after, _)| before.end <= after.start),
@@ -174,7 +185,7 @@ impl Ruled {
 
     /// Whether it is drawn with a gradient the spans it runs along set.
     pub(super) fn takes_a_spans_gradient(&self) -> bool {
-        matches!(self.stretch.value.fill, LineFill::Gradient(Some(_)))
+        matches!(self.stretch.value.fill, LineFill::Text(Some(_)))
     }
 }
 
@@ -226,7 +237,7 @@ impl Crossed {
     /// What of the line is drawn: all of it where the ink would leave nothing of the stretch, so
     /// that a linked letter is not shown as a plain one.
     fn runs(mut self) -> Runs {
-        self.ink.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+        self.ink.sort_short_by(|a, b| a[0].total_cmp(&b[0]));
         let (left, right) = (self.band.left, self.band.right);
         let mut runs = Runs::new();
         let mut from = left;
@@ -285,18 +296,18 @@ fn is_set_close_to_the_line(c: char) -> bool {
 }
 
 impl Fills<'_> {
-    /// What a line of `fill` is painted with.
-    fn paint(&self, fill: LineFill) -> Paint {
+    /// What a line of `fill` is painted with; `None` where that shows nothing.
+    fn paint(&self, fill: LineFill) -> Option<Paint> {
         let fill = match fill {
             LineFill::Color(color) => GlyphFill::Color(color),
-            LineFill::Gradient(None) => self.root.clone(),
-            LineFill::Gradient(Some(own)) => self.spans.get(own).unwrap_or(self.root).clone(),
+            LineFill::Text(None) => self.root.clone(),
+            LineFill::Text(Some(own)) => self.spans.get(own).unwrap_or(self.root).clone(),
         };
         match fill {
-            GlyphFill::Color(color) => Paint::fill(color),
+            GlyphFill::Color(color) => (!color.is_transparent()).then(|| Paint::fill(color)),
             // Opaque: the paint's own alpha scales the shader's colours.
             GlyphFill::Gradient(placed) => {
-                Paint::fill(Color::WHITE).with_shader(placed.shader_at(self.at))
+                Some(Paint::fill(Color::WHITE).with_shader(placed.shader_at(self.at)))
             }
         }
     }
@@ -421,7 +432,9 @@ fn draw_line(
         Kind::Through => &whole,
     };
     let runs = runs.iter().map(|run| run.map(|x| x + offset.dx));
-    let fill = fills.paint(drawn.fill);
+    let Some(fill) = fills.paint(drawn.fill) else {
+        return;
+    };
     let bars = |canvas: &mut Canvas, top: f64| {
         for [from, to] in runs.clone() {
             canvas.draw_rect(Rect::from_ltrb(from, top, to, top + thickness), &fill);

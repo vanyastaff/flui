@@ -35,6 +35,7 @@
 //! - **Intrinsics and dry layout** run the same placement and resolution over the children's
 //!   intrinsic sizes, so the dry size is the layout's size.
 
+use flui_foundation::ShortSort as _;
 use std::num::NonZeroUsize;
 
 use flui_foundation::TextDirection;
@@ -242,15 +243,11 @@ fn place(
             rows: spec.row_span.get(),
         })?;
         if let Some(&(other, _)) = named.iter().find(|(_, named)| named.overlaps(&area)) {
-            tracing::warn!(
-                first = other,
-                second = child,
-                "RenderGrid: children {other} and {child} name overlapping cells"
-            );
-            return Err(RenderError::contract_violation(
-                "RenderGrid",
-                "two children name overlapping cells; layering inside a cell is a Stack's job",
-            ));
+            return Err(RenderError::OverlappingChildren {
+                render_object: "RenderGrid",
+                first: other,
+                second: child,
+            });
         }
         columns = columns.max(area.column_end());
         named.push((child, area));
@@ -443,7 +440,7 @@ fn content_extents(
                     .any(|t| t.reads_content())
         })
         .collect();
-    spanning.sort_by_key(|&child| spans[child].1);
+    spanning.sort_short_by_key(|&child| spans[child].1);
     for child in spanning {
         let (start, span) = spans[child];
         let wanted = finite_extent_of(child)?;

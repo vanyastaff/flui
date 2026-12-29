@@ -2,10 +2,10 @@
 //!
 //! A backdrop filter runs any image filter chain a layer filter runs, over one
 //! copy of the backdrop (ADR-0468): the chain is lowered to device passes at
-//! record, and its reads and frames are planned in [`backdrop_plan`](crate::record::backdrop_plan) at lowering and
-//! replay against the attachment's live backing.
+//! record, and its reads and frames are planned in [`backdrop_plan`](crate::record::backdrop_plan) at lowering
+//! against the attachment's live backing.
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::{BlendMode, ImageFilter};
+use flui_painting::paint::{BlendMode, GlassLens, ImageFilter};
 use smallvec::SmallVec;
 
 use super::FramePainter;
@@ -15,6 +15,8 @@ use crate::{
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
     record::command_ir::{BackdropOp, DrawItem, ImageFilterPass, RecordError},
     record::filter_chain::{self, DrawnKernels},
+    record::ink::PixelBox,
+    record::lens::{self, PaneLens},
 };
 
 impl FramePainter {
@@ -27,9 +29,10 @@ impl FramePainter {
         filter: &ImageFilter,
         blend: BlendMode,
         group: Option<&flui_layer::BackdropGroupKey>,
+        glass: Option<&GlassLens>,
     ) -> Result<Option<DrawnKernels>> {
         self.current_segment.recording_result()?;
-        let result = self.record_backdrop_filter_impl(bounds, filter, blend, group);
+        let result = self.record_backdrop_filter_impl(bounds, filter, blend, group, glass);
         if let Err(error) = &result {
             // Recorded where it is raised, as every recording error is: the
             // frame's latch takes a limit, and inside the entry's scope a
@@ -62,11 +65,17 @@ impl FramePainter {
         filter: &ImageFilter,
         blend: BlendMode,
         group: Option<&flui_layer::BackdropGroupKey>,
+        glass: Option<&GlassLens>,
     ) -> Result<Option<DrawnKernels>> {
         let matrix = self.current_transform_matrix().m;
-        let affine = ValidatedAffine::try_new(glam::DMat4::from_cols_array(&matrix))?;
+        let transform = glam::DMat4::from_cols_array(&matrix);
+        let affine = ValidatedAffine::try_new(transform)?;
         let bounds = self.state.fit_rect_bounds(bounds);
-        let shape = ValidatedClip::rect(bounds)?;
+        let shape = match glass {
+            Some(glass) => lens::clip_of(glass, bounds)?,
+            None => ValidatedClip::rect(bounds)?,
+        };
+        let lens = glass.and_then(|glass| PaneLens::over(glass, bounds, &transform));
         let Some(output_bounds) = affine.map_bounds(bounds)? else {
             return Ok(None);
         };
@@ -86,7 +95,7 @@ impl FramePainter {
                 reason: "a backdrop filter requires RGBA8/BGRA8 Unorm or Rgba16Float",
             });
         }
-        // The rect each step reads is planned at lowering and replay, against
+        // The rect each step reads is planned at lowering, against
         // the backing.
         let mut steps: SmallVec<[ImageFilterPass; 1]> = SmallVec::new();
         let kernels = filter_chain::lower(filter, &matrix, &mut steps)
@@ -100,7 +109,7 @@ impl FramePainter {
             shape,
             affine,
             ClipOp::Intersect,
-            true,
+            glass.is_none(),
             &mut self.current_segment.budget,
             ClipLinks {
                 pool: self.state.clip_pool_mut(),
@@ -137,13 +146,42 @@ impl FramePainter {
             output_bounds,
             layer_clip_bounds,
             chain: steps,
-            blend,
+            blend: if glass.is_some() {
+                BlendMode::SrcOver
+            } else {
+                blend
+            },
+            lens,
             group: group.cloned(),
             region_pass: self.region_pass,
+            ends_a_rect: false,
             stage: None,
         };
-        self.finish_current_segment();
-        self.draw_order.push(DrawItem::Backdrop(op));
+        if self.may_stand_under_the_open_segment(&op, domain) {
+            self.draw_order.push(DrawItem::Backdrop(op));
+        } else {
+            self.recording().target.push_apart(DrawItem::Backdrop(op));
+        }
         Ok(Some(kernels))
+    }
+
+    /// Whether `op`, of which `domain` can show, may be drawn before the open segment, which then goes
+    /// on past it: `op` reads what stood under an earlier pane of its group and writes no pixel the
+    /// segment draws.
+    fn may_stand_under_the_open_segment(&mut self, op: &BackdropOp, domain: Rect<f64>) -> bool {
+        let captures =
+            |earlier: &BackdropOp| op.is_in_the_group_of(earlier) && earlier.captures_in(domain);
+        let is_led = self.replay_resources.frame_graph().joins_composites()
+            && op.group.is_some()
+            && (self.draw_order.iter().rev())
+                .any(|item| matches!(item, DrawItem::Backdrop(earlier) if captures(earlier)));
+        if !is_led {
+            return false;
+        }
+        self.current_segment.is_empty()
+            || op.written().is_none_or(|written| {
+                let pane = PixelBox::of(written).rounded_out();
+                self.current_segment.is_apart_from(pane)
+            })
     }
 }

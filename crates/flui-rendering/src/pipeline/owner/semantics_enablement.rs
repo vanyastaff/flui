@@ -4,9 +4,9 @@
 use super::PipelineOwner;
 
 impl PipelineOwner {
-    /// Turns off, or back on, the debug check that a pass which kept subtrees of the last
-    /// tree publishes what a walk of the whole tree would. A test that counts what a pass
-    /// costs turns it off; every other test keeps it.
+    /// Turns off, or back on, the comparison with a walk of the whole tree: the one a debug build
+    /// makes after a pass that kept subtrees of the last tree, and [`Self::stale_semantics`]. A test
+    /// that counts what a pass costs turns it off; every other test keeps it.
     #[cfg(any(test, feature = "testing"))]
     pub fn set_semantics_full_walk_check(&mut self, checks: bool) {
         self.semantics_regions.set_checks_full_walk(checks);

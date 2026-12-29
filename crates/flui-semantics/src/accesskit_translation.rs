@@ -21,6 +21,7 @@
 //! [`tree_to_update`] is the whole rooted tree, which a new adapter needs.
 
 use accesskit::{Affine, Node, NodeId, Rect, Role, TextDirection, TreeId, TreeInfo, TreeUpdate};
+use flui_foundation::ShortSort as _;
 
 use crate::action::{
     ActionCall, ActionDecodeError, CustomActionId, ScrollUnit, SemanticsAction, UnroutedAction,
@@ -746,8 +747,6 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         // Resolved against the anchor index by `to_published_node`.
         anchors: _,
         relations: _,
-        // Framework-side: traversal order, never published as a property.
-        sort_key: _,
         // Published with the `CustomAction` bit below.
         custom_actions,
         // Resolved against the runs beneath the node by `publish_view`.
@@ -1251,7 +1250,7 @@ fn apply_relations(node: &mut Node, data: &PublishView<'_>, anchors: &AnchorInde
             .filter_map(|(_, anchor)| anchors.get(anchor))
             .flatten()
             .collect();
-        targets.sort_unstable_by_key(|target| target.id);
+        targets.sort_short_by_key(|target| target.id);
         targets.dedup_by_key(|target| target.id);
         targets
     };

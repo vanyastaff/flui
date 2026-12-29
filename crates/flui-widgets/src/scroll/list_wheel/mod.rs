@@ -5,6 +5,7 @@
 //! scroll to rest on an item; `controller` is the application's handle.
 
 mod controller;
+mod copies;
 mod run;
 mod snap;
 mod view;

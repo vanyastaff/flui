@@ -17,6 +17,7 @@ use crate::{
         command_ir::{DrawItem, DrawSegment},
         frame_text::FramePart,
         ink::PixelBox,
+        layer_share::Part,
     },
     replay::scene3d::ScenesAhead,
     replay::{GpuReplay, ReplayContext},
@@ -32,6 +33,15 @@ pub(crate) struct PartialRectRun {
 }
 
 impl PartialRectRun {
+    /// The rect as a part of its frame whose layers share targets among themselves.
+    pub(crate) fn shared_part(&mut self) -> Part<'_> {
+        let pixels = self.part().pixels;
+        Part {
+            items: &mut self.items,
+            pixels,
+        }
+    }
+
     /// The rect as a part of its frame whose text is settled by itself: it is cleared and
     /// drawn anew.
     pub(crate) fn part(&self) -> FramePart {
@@ -118,8 +128,8 @@ impl GpuReplay {
         ctx: &mut ReplayContext<'_>,
         run: &mut ItemRun<'_, '_>,
     ) -> Result<()> {
-        for (index, item) in items.iter().enumerate().take(range.end).skip(range.start) {
-            self.replay_item(index, item, ctx, run)?;
+        for index in range {
+            self.replay_item(items, index, ctx, run)?;
         }
         Ok(())
     }
@@ -136,6 +146,7 @@ impl GpuReplay {
         mut run: ItemRun<'_, '_>,
     ) -> Result<()> {
         let tail = tail.filter(|segment| !segment.is_empty());
+
         if matches!(run.first_load, wgpu::LoadOp::Clear(_)) && !first_pass_is_a_segment(items, tail)
         {
             let _clear = run.target.begin_single_sample_pass(
@@ -155,28 +166,29 @@ impl GpuReplay {
         Ok(())
     }
 
-    /// Replays `item` inside the debug group of its kind ([`ItemGroup`]).
+    /// Replays `items[index]` inside the debug group of its kind ([`ItemGroup`]).
     fn replay_item(
         &mut self,
+        items: &[DrawItem],
         index: usize,
-        item: &DrawItem,
         ctx: &mut ReplayContext<'_>,
         run: &mut ItemRun<'_, '_>,
     ) -> Result<()> {
-        ctx.in_debug_group(ItemGroup::of(item), |ctx| {
-            self.replay_item_in_group(index, item, ctx, run)
+        ctx.in_debug_group(ItemGroup::of(&items[index]), |ctx| {
+            self.replay_item_in_group(items, index, ctx, run)
         })
     }
 
     fn replay_item_in_group(
         &mut self,
+        items: &[DrawItem],
         index: usize,
-        item: &DrawItem,
         ctx: &mut ReplayContext<'_>,
         run: &mut ItemRun<'_, '_>,
     ) -> Result<()> {
+        let item = &items[index];
         let target = run.target;
-        if !matches!(item, DrawItem::Segment(_)) {
+        if !matches!(item, DrawItem::Segment(_)) && !item.is_shown_by_a_segment() {
             ctx.clear_waiting_rect(target);
         }
         match item {
@@ -206,7 +218,7 @@ impl GpuReplay {
                     self.flush_segment(&op.segment, ctx, target, wgpu::LoadOp::Load)
                 }
             }
-            DrawItem::PathShadow(op) => self.render_path_shadow(op, ctx, target),
+            DrawItem::PathShadow(op) => self.replay_path_shadows(op, &items[index..], ctx, target),
             DrawItem::Spatial(op) => {
                 let prepared = run
                     .ahead
@@ -262,9 +274,9 @@ impl std::fmt::Display for ItemGroup {
 
 /// Whether the first pass of a run is a segment's, which then takes the run's
 /// clear instead of a clear pass of its own: the first item is a segment, or
-/// there is no item and the tail holds draws.
+/// there is no item and the tail holds draws. An item that waits for a segment is passed over.
 fn first_pass_is_a_segment(items: &[DrawItem], tail: Option<&DrawSegment>) -> bool {
-    match items.first() {
+    match items.iter().find(|item| !item.is_shown_by_a_segment()) {
         Some(DrawItem::Segment(_)) => true,
         Some(_) => false,
         None => tail.is_some_and(|segment| !segment.is_empty()),

@@ -181,6 +181,8 @@ pub(super) struct KitChrome {
     mode: flui_platform::WindowMode,
     pub(super) close_requests: usize,
     screen_kept_on: bool,
+    /// The orientation the window asked for last.
+    orientation: Option<flui_platform::ScreenOrientation>,
     /// Whether the state changed since the host last told the UI runtime.
     pub(super) unobserved: bool,
     /// The instant the window was asked for a frame at and the host has not
@@ -209,7 +211,10 @@ impl HeadlessWindow {
         capabilities.app_title_bar = Native;
         capabilities.minimizes = Native;
         capabilities.maximizes = Native;
+        capabilities.enters_fullscreen = Native;
         capabilities.keeps_screen_on = Native;
+        capabilities.turns_screen = Native;
+        capabilities.locks_orientation = Native;
         capabilities.cursor_image = flui_platform::Availability::Native;
         Self::publish(capabilities)
     }
@@ -247,6 +252,10 @@ impl HeadlessWindow {
                 chrome.screen_kept_on = on;
                 return Ok(());
             }
+            flui_platform::WindowCommand::HoldOrientation(orientation) => {
+                chrome.orientation = orientation;
+                return Ok(());
+            }
             // The kit's window is hidden never, and minimized by its mode.
             flui_platform::WindowCommand::Popup(command) => {
                 let on_screen = chrome.mode != flui_platform::WindowMode::Minimized;
@@ -267,6 +276,15 @@ impl HeadlessWindow {
         drop(chrome);
         self.advance_revision();
         Ok(())
+    }
+
+    /// The window system put the window in `mode`; whether that is another one.
+    pub(super) fn stand_in(&self, mode: flui_platform::WindowMode) -> bool {
+        let changed = std::mem::replace(&mut self.chrome.borrow_mut().mode, mode) != mode;
+        if changed {
+            self.advance_revision();
+        }
+        changed
     }
 
     /// The window's state changed: what [`PlatformWindow::state`] reports is
@@ -299,6 +317,13 @@ impl HeadlessWindow {
     #[must_use]
     pub fn keeps_screen_on(&self) -> bool {
         self.chrome.borrow().screen_kept_on
+    }
+
+    /// The orientation the window holds its screen in, as its widgets last
+    /// asked ([`WindowHandle::hold_orientation`](flui_view::WindowHandle::hold_orientation)).
+    #[must_use]
+    pub fn held_orientation(&self) -> Option<flui_platform::ScreenOrientation> {
+        self.chrome.borrow().orientation
     }
 
     /// Every timed frame request the window took

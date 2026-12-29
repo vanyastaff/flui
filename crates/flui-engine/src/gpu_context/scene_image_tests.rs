@@ -791,7 +791,7 @@ fn a_change_of_headroom_drops_kept_scene3d_images() {
 
     use crate::{
         SurfaceColor,
-        surface::slot::{SurfaceOffer, WindowSlot},
+        surface::{configuration::SurfaceOffer, slot::WindowSlot},
     };
 
     let pairs = [
@@ -823,7 +823,7 @@ fn a_change_of_headroom_drops_kept_scene3d_images() {
                 (32, 32),
                 ScriptedAcquire::Success,
             );
-            window.offered = Some(Arc::new(SurfaceOffer {
+            window.doubles.offered = Some(Arc::new(SurfaceOffer {
                 capabilities: offered,
                 hdr: wgpu::DisplayHdrInfo::default(),
                 working_renderable: true,
@@ -917,7 +917,7 @@ fn release_and_restore_with_new_headroom_drops_kept_scene3d_images() {
 
     use crate::{
         SurfaceColor,
-        surface::slot::{SurfaceOffer, WindowSlot},
+        surface::{configuration::SurfaceOffer, slot::WindowSlot},
         testing::FakeWindow,
     };
 
@@ -952,7 +952,7 @@ fn release_and_restore_with_new_headroom_drops_kept_scene3d_images() {
     let slot = SlotMint::default().mint().expect("a slot id");
     let mut window =
         WindowSlot::configured_without_capabilities(surface, (32, 32), ScriptedAcquire::Success);
-    window.offered = Some(Arc::new(SurfaceOffer {
+    window.doubles.offered = Some(Arc::new(SurfaceOffer {
         capabilities: offered,
         hdr: wgpu::DisplayHdrInfo::default(),
         working_renderable: true,

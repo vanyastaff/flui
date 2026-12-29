@@ -226,17 +226,6 @@ impl PipelineOwner {
         with_nodes
     }
 
-    /// Whether `id` is drawn on a popup, which shows past the window: it or a render object above it
-    /// is where one begins.
-    #[must_use]
-    pub fn is_on_popup(&self, id: RenderId) -> bool {
-        let tree = self.render_tree();
-        std::iter::successors(Some(id), |&id| tree.parent(id)).any(|id| {
-            tree.get(id)
-                .is_some_and(crate::storage::RenderNode::is_popup_boundary)
-        })
-    }
-
     /// The painter, or the nearest render object above it, that contributes a semantics node.
     fn element_of(&self, painter: RenderId, with_nodes: &SlotSet<RenderId>) -> Option<RenderId> {
         let tree = self.render_tree();

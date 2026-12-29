@@ -9,6 +9,7 @@ use accesskit::{
     Action, ActionData, AriaCurrent, HasPopup, Live, Node, NodeId, Orientation, Point, Rect, Role,
     Toggled,
 };
+use flui_foundation::ShortSort as _;
 
 /// The element a node is mirrored as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,7 +338,7 @@ pub(crate) fn describe(
     if tag != Tag::Node || node.supports_action(Action::Focus) {
         attributes.push(("tabindex", "-1".to_owned()));
     }
-    attributes.sort_by_key(|&(name, _)| name);
+    attributes.sort_short_by_key(|&(name, _)| name);
     let placement = placement(node, parent, root);
     ElementSpec {
         tag,

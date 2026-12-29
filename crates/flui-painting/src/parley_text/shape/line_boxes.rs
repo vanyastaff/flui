@@ -2,6 +2,7 @@
 //! its text (ADR-0503 §3, ADR-0452 §3). Parley's lines are as high as all they hold; one an
 //! ellipsis cuts is as high as what is shown of it.
 
+use flui_foundation::ShortSort as _;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use parley::layout::PositionedLayoutItem;
 use parley::{Layout, Line, SpanMetrics, VerticalAlign};
 use smallvec::SmallVec;
 
+use super::shifted::shift_of;
 use super::{ParagraphSpec, ShapedSpan, SpanEnds, Unpainted, set_one_line_box};
 use crate::parley_text::cut::Unit;
 use crate::typography::TextStyle;
@@ -43,6 +45,14 @@ impl LineBox {
         Self {
             over,
             under: height - over,
+        }
+    }
+
+    /// This box around a baseline `up` above the line's.
+    fn raised(self, up: f32) -> Self {
+        Self {
+            over: self.over + up,
+            under: self.under - up,
         }
     }
 
@@ -89,6 +99,12 @@ impl LineBoxes {
         // The root takes the box of the first text (`shape_spans`).
         let first = spans.iter().position(|span| span.len > 0);
         let root = LineBox::of(layout.root_span_metrics()?.into(), height(first));
+        // Text off the baseline is set in no height (`Shifted::properties`).
+        let is_off = |span: Option<usize>| {
+            let style = span.and_then(|span| paragraph.spans.get(span)?.1.as_ref());
+            shift_of(style, paragraph.default_style).is_some()
+        };
+        let own_height = |span| if is_off(span) { 0.0 } else { height(span) };
         let ends = SpanEnds::of(spans);
         let at_byte = |byte: usize| {
             let boxes = in_text.as_deref()?;
@@ -112,21 +128,27 @@ impl LineBoxes {
                 }
             }
         }
-        for item in layout.lines().flat_map(|line| line.items()) {
+        let items = layout.lines().flat_map(|line| {
+            let baseline = line.metrics().baseline;
+            line.items().map(move |item| (item, baseline))
+        });
+        for (item, baseline) in items {
             let PositionedLayoutItem::GlyphRun(run) = item else {
                 continue;
             };
             let style = usize::from(run.style_index());
             if let (Some(of_style), Some(span)) = (of_styles.get_mut(style), span_of.get(style)) {
-                *of_style = LineBox::of(run.span_metrics().into(), height(*span));
+                *of_style = LineBox::of(run.span_metrics().into(), own_height(*span))
+                    .raised(baseline - run.baseline());
             }
             // Its glyphs tell its font.
             around_boxes.retain(|&mut (_, known)| usize::from(known) != style);
         }
+        // Those are of the line's baseline.
         for (style, reach) in metrics_around(layout, &around_boxes) {
             let style = usize::from(style);
             if let (Some(of_style), Some(span)) = (of_styles.get_mut(style), span_of.get(style)) {
-                *of_style = LineBox::of(reach, height(*span));
+                *of_style = LineBox::of(reach, own_height(*span));
             }
         }
         let of_root = |of_style: &LineBox| *of_style == root;
@@ -200,7 +222,7 @@ fn in_text(layout: &Layout<Unpainted>) -> Option<Vec<(usize, LineBox)>> {
     let mut boxes: Vec<(usize, LineBox)> = placed_boxes(layout)
         .filter_map(|(index, reach)| Some((*offsets.get(index)?, reach)))
         .collect();
-    boxes.sort_unstable_by_key(|&(at, _)| at);
+    boxes.sort_short_by_key(|&(at, _)| at);
     Some(boxes)
 }
 

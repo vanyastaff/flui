@@ -290,7 +290,7 @@ fn a_row_is_not_kept_clear_of_a_header_that_left() {
         SliverVariedExtentList::builder(20, Uniform, |_| Some(SizedBox::new(10.0, 20.0).boxed()))
             .sticky_rows(StickyRows::try_new([0]).expect("one header"))
     };
-    let cases: [(&str, BoxedView, f64); 6] = [
+    let cases: [(&str, BoxedView, f64); 7] = [
         ("a table", section().boxed(), 0.0),
         (
             "a padded table",
@@ -305,9 +305,14 @@ fn a_row_is_not_kept_clear_of_a_header_that_left() {
         ),
         ("an app bar", bar().boxed(), 56.0),
         (
+            "a padded app bar",
+            SliverPadding::all(10.0).child(bar()).boxed(),
+            56.0,
+        ),
+        (
             "a bar beside a table",
             SliverCrossAxisGroup::new((section(), bar())).boxed(),
-            56.0,
+            0.0,
         ),
     ];
     for (name, before, covered) in cases {

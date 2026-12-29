@@ -26,6 +26,8 @@ mod grid_seam_readback;
 mod layer_blend;
 mod layer_effect;
 mod layer_walk_readback;
+mod lens_readback;
+mod mesh_gradient_readback;
 mod mesh_surface_readback;
 mod painter_reports;
 mod paragraph_readback;
@@ -124,7 +126,11 @@ mod scene3d_images_readback;
 #[cfg(feature = "testing")]
 mod scene3d_lights_readback;
 #[cfg(feature = "testing")]
+mod scene3d_materials_readback;
+#[cfg(feature = "testing")]
 mod scene3d_readback;
+#[cfg(feature = "testing")]
+mod scene3d_shadows_readback;
 #[cfg(feature = "testing")]
 mod sdf_line_readback;
 #[cfg(feature = "testing")]
@@ -137,6 +143,8 @@ mod shader_tiles_readback;
 mod shape_shadow_readback;
 #[cfg(feature = "testing")]
 mod single_coverage_stroke_readback;
+#[cfg(feature = "testing")]
+mod soft_surface_readback;
 #[cfg(feature = "testing")]
 mod stroke_tiles_readback;
 #[cfg(feature = "testing")]

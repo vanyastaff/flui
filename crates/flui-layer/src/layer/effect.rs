@@ -7,8 +7,8 @@ use flui_painting::paint::{ImageFilter, LocalReach};
 use super::{
     AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
     ClipSuperellipseLayer, ColorFilterLayer, FollowerLayer, ImageFilterLayer, Layer, LeaderLayer,
-    MeshSurfaceLayer, OffsetLayer, OpacityLayer, PictureLayer, PopupLayer, ShaderMaskLayer,
-    TransformLayer,
+    MeshMotionLayer, MeshSurfaceLayer, OffsetLayer, OpacityLayer, OverPopupsLayer, PictureLayer,
+    PopupLayer, ShaderMaskLayer, TransformLayer,
 };
 
 /// A container layer: the clip, transform, filter, link or annotation a
@@ -93,11 +93,15 @@ impl Layer {
             | Self::ClipRRect(_)
             | Self::ClipPath(_)
             | Self::ClipSuperellipse(_)
+            | Self::MeshMotion(_)
             | Self::Offset(_)
             | Self::Leader(_)
             | Self::AnnotatedRegion(_) => EffectReach::Ink,
-            // A popup shows its ink on another surface, outside every clip here.
-            Self::Transform(_) | Self::Follower(_) | Self::Popup(_) => EffectReach::Moved,
+            // A popup shows its ink on another surface, outside every clip here, and what goes over
+            // popups shows there too.
+            Self::Transform(_) | Self::Follower(_) | Self::Popup(_) | Self::OverPopups(_) => {
+                EffectReach::Moved
+            }
             Self::Opacity(opacity) => {
                 if opacity.composite().reaches_past_its_content() {
                     EffectReach::Everywhere
@@ -179,6 +183,7 @@ impl TryFrom<Layer> for Effect {
             | Layer::Transform(_)
             | Layer::Opacity(_)
             | Layer::ColorFilter(_)
+            | Layer::MeshMotion(_)
             | Layer::ImageFilter(_)
             | Layer::ShaderMask(_)
             | Layer::BackdropFilter(_)
@@ -186,7 +191,8 @@ impl TryFrom<Layer> for Effect {
             | Layer::Follower(_)
             | Layer::AnnotatedRegion(_)
             | Layer::MeshSurface(_)
-            | Layer::Popup(_) => Ok(Self(layer)),
+            | Layer::Popup(_)
+            | Layer::OverPopups(_) => Ok(Self(layer)),
         }
     }
 }
@@ -212,6 +218,7 @@ effect_from_impls!(
     TransformLayer,
     OpacityLayer,
     ColorFilterLayer,
+    MeshMotionLayer,
     ImageFilterLayer,
     ShaderMaskLayer,
     BackdropFilterLayer,
@@ -220,4 +227,5 @@ effect_from_impls!(
     AnnotatedRegionLayer,
     MeshSurfaceLayer,
     PopupLayer,
+    OverPopupsLayer,
 );

@@ -674,6 +674,32 @@ fn a_hit_under_a_transformed_sliver_child_carries_its_transform() {
     }
 }
 
+/// The upper of two slivers placed under a transform takes the press where it draws, and lets it
+/// through to the lower one where it does not.
+#[test]
+fn a_sliver_under_a_transform_hides_the_one_below_only_where_it_draws() {
+    // The lower tile is twice as wide, and the upper one covers its right half.
+    let wide = Place::Under(Offset::ZERO, Matrix4::scaling(2.0, 1.0, 1.0));
+    let right = Place::At(Offset::new(TILE.width, 0.0));
+    let slivers = [wide, right]
+        .into_iter()
+        .zip(tiles(2))
+        .map(|(place, tile)| sliver_node(Placer::new(placing([place], false))).child(tile));
+    let step = Matrix4::translation(10.0, 5.0, 0.0);
+    let both = Placer::new(placing([Place::Under(Offset::ZERO, step); 2], true));
+    let rig = Rig::mount(viewport(
+        AxisDirection::TopToBottom,
+        sliver_node(both).label("both").children(slivers),
+    ));
+
+    for (x, taken, missed) in [(20.0, "tile0", "tile1"), (60.0, "tile1", "tile0")] {
+        assert!(rig.hits(taken, x, 10.0), "{taken} is on top at {x}");
+        assert!(rig.hits("both", x, 10.0), "their parent is on the path");
+        assert!(!rig.hits(missed, x, 10.0), "{missed} is not reached at {x}");
+    }
+    assert!(!rig.hits("both", 150.0, 10.0), "past both tiles");
+}
+
 /// A matrix with no inverse on the plane draws nothing and is never hit, and the sliver's own
 /// extent is asked before any child, in the sliver's space.
 #[test]

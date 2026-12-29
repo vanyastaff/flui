@@ -898,8 +898,8 @@ impl HeadlessHost {
             self.answer_mounted(&mut answers);
             answers.resume();
         });
-        // As a raster host hands on its executor's report of a scene come to rest: the frame
-        // presented last shows every track settled once the clock's tick reaches it
+        // As a raster host hands on its executor's report of tracks come to rest: the frame
+        // presented last shows a track settled once the clock's tick reaches its settle time
         // (ADR-0439 §6). Its hooks' first panic follows the pump's own.
         first_panic.contain(|| self.settle_tracks());
         let first_failure = {
@@ -1017,6 +1017,14 @@ impl HeadlessHost {
     /// Once the host's last window closed, which retired its UI runtime.
     pub fn fail_frames_while(&self, window: HeadlessWindowId, fails: Rc<std::cell::Cell<bool>>) {
         self.ui_runtime().fail_scene_for_test(window.0, fails);
+    }
+
+    /// Has the next patch of `window`'s scene leave the nodes it publishes over stale: the
+    /// defect of the `Scene` seam a recomputation must name (ADR-0406 §3), which no render
+    /// object can plant, since the scene takes what the tree painted.
+    #[cfg(test)]
+    pub(crate) fn plant_stale_scene(&self, window: HeadlessWindowId) {
+        self.ui_runtime().plant_stale_scene_for_test(window.0);
     }
 
     /// The hosted UI runtime.

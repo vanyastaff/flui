@@ -1,4 +1,4 @@
-use crate::typography::{TextOverflow, TextStyle};
+use crate::typography::{BaselineShift, Hyphens, SharedText, TextOverflow, TextStyle};
 use flui_foundation::TextDirection;
 
 use super::{ParagraphLayout, ParagraphSpec};
@@ -7,7 +7,7 @@ use crate::text_layout::{FontCollection, TextContext};
 const WIDTH: f32 = 400.0;
 
 fn shaped(text: &str, direction: TextDirection) -> ParagraphLayout {
-    let spans: Vec<(String, Option<TextStyle>)> = vec![(text.to_owned(), None)];
+    let spans: Vec<(SharedText, Option<TextStyle>)> = vec![(text.into(), None)];
     TextContext::new(&FontCollection::new())
         .shape(&ParagraphSpec {
             font_weight_adjustment: 0,
@@ -19,10 +19,12 @@ fn shaped(text: &str, direction: TextDirection) -> ParagraphLayout {
             min_width: WIDTH,
             text_align: crate::typography::TextAlign::Start,
             line_height: None,
+            language: None,
             direction,
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         })
         .expect("valid fixture shapes")
@@ -91,7 +93,7 @@ fn a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection()
     assert!(fonts.holds("Material Icons"), "the icon family is held");
     let width = |family: &str| {
         let style = TextStyle::new().with_font_family(family);
-        let spans: Vec<(String, Option<TextStyle>)> = vec![("Привет".to_owned(), Some(style))];
+        let spans: Vec<(SharedText, Option<TextStyle>)> = vec![("Привет".into(), Some(style))];
         TextContext::new(&fonts)
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
@@ -103,10 +105,12 @@ fn a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection()
                 min_width: 0.0,
                 text_align: crate::typography::TextAlign::Start,
                 line_height: None,
+                language: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
                 wrap: true,
                 overflow: TextOverflow::Visible,
+                hyphens: Hyphens::Manual,
                 max_height: None,
             })
             .expect("valid fixture shapes")
@@ -122,8 +126,8 @@ fn a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection()
 }
 
 fn wrapped(max_lines: Option<usize>) -> ParagraphLayout {
-    let spans: Vec<(String, Option<TextStyle>)> = vec![(
-        "one two three four five six seven eight nine ten".to_owned(),
+    let spans: Vec<(SharedText, Option<TextStyle>)> = vec![(
+        "one two three four five six seven eight nine ten".into(),
         None,
     )];
     TextContext::new(&FontCollection::new())
@@ -137,10 +141,12 @@ fn wrapped(max_lines: Option<usize>) -> ParagraphLayout {
             min_width: 0.0,
             text_align: crate::typography::TextAlign::Start,
             line_height: Some(20.0),
+            language: None,
             direction: TextDirection::Ltr,
             max_lines,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         })
         .expect("valid fixture shapes")
@@ -180,7 +186,7 @@ fn max_lines_truncates_parley_metrics() {
 /// the first of two equal answers changes the paragraph.
 #[test]
 fn the_last_line_is_left_out_and_taken_back() {
-    let spans = [("one two three four five six\n".to_owned(), None)];
+    let spans = [("one two three four five six\n".into(), None)];
     let mut paragraph = TextContext::new(&FontCollection::new())
         .shape(&ParagraphSpec {
             font_weight_adjustment: 0,
@@ -192,10 +198,12 @@ fn the_last_line_is_left_out_and_taken_back() {
             min_width: 96.0,
             text_align: crate::typography::TextAlign::Justify,
             line_height: Some(20.0),
+            language: None,
             direction: TextDirection::Ltr,
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         })
         .expect("the fixture shapes");
@@ -224,7 +232,7 @@ fn content_widths_bound_every_break_width() {
     let paragraph = wrapped(None);
     let (min, max) = paragraph.content_widths();
     assert!(min > 0.0 && min < max, "min {min}, max {max}");
-    let spans: Vec<(String, Option<TextStyle>)> = vec![("seven".to_owned(), None)];
+    let spans: Vec<(SharedText, Option<TextStyle>)> = vec![("seven".into(), None)];
     let seven = TextContext::new(&FontCollection::new())
         .shape(&ParagraphSpec {
             font_weight_adjustment: 0,
@@ -236,10 +244,12 @@ fn content_widths_bound_every_break_width() {
             min_width: 0.0,
             text_align: crate::typography::TextAlign::Start,
             line_height: None,
+            language: None,
             direction: TextDirection::Ltr,
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         })
         .expect("valid fixture shapes")
@@ -331,6 +341,35 @@ fn decoration_metrics_trust_the_font_only_in_range() {
                 },
             },
             "{fixture} metrics fall back"
+        );
+    }
+}
+
+/// The box a text that may be cut says its glyphs ink within holds what its painting inks, for text
+/// far off its lines too (ADR-0580).
+#[test]
+fn a_shifted_text_inks_within_its_measured_box() {
+    for (shift, max_width) in [(0.8, 400.0), (-0.5, 400.0), (0.8, 60.0), (-0.5, 60.0)] {
+        let shifted = TextStyle::new().with_baseline_shift(BaselineShift::Em(shift));
+        let spans: [(SharedText, _); 2] =
+            [("on ".into(), None), ("Gg and Gg".into(), Some(shifted))];
+        let layout = TextContext::new(&FontCollection::new())
+            .shape(
+                &ParagraphSpec::new(&spans, 16.0, TextDirection::Ltr)
+                    .max_width(max_width)
+                    .max_lines(1)
+                    .overflow(TextOverflow::Ellipsis),
+            )
+            .expect("it shapes");
+        let measured = layout.ink().expect("the face has bounds");
+        let painted = layout
+            .to_shaped()
+            .ink_bounds()
+            .expect("the face has bounds");
+        assert_eq!(
+            measured.union(&painted),
+            measured,
+            "{shift} at {max_width}: {painted:?}"
         );
     }
 }

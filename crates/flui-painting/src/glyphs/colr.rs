@@ -7,6 +7,7 @@
 //! premultiplied `CompositeMode` layer blending into a straight-alpha RGBA8
 //! [`GlyphImage`].
 
+use flui_foundation::ShortSort as _;
 use skrifa::{
     FontRef, GlyphId, MetadataProvider,
     color::{
@@ -1018,7 +1019,7 @@ impl ColorPainter for ColorGlyphCanvas<'_, '_> {
                 })
                 .collect::<Vec<(f32, [f32; 4])>>(),
         };
-        resolved_stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        resolved_stops.sort_short_by(|a, b| a.0.total_cmp(&b.0));
         let solid_color = match brush {
             Brush::Solid {
                 palette_index,

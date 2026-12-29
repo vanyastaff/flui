@@ -24,7 +24,7 @@ use flui_objects::*;
 use flui_painting::paint::{
     BlendMode, Clip, ColorFilter, FilterLength, FilterQuality, ImageFilter, Shader, TextureId,
 };
-use flui_painting::styling::{BoxDecoration, Color};
+use flui_painting::styling::{BoxDecoration, Color, MeshGradient};
 use flui_painting::typography::{
     PlaceholderAlignment, PlaceholderSpan, TextPosition, TextSpan, TextStyle,
 };
@@ -101,15 +101,16 @@ fn inset_clip() -> InsetClip {
     }
 }
 
+/// A motion whose owner is gone.
 fn size_motion() -> SizeMotionHandle {
-    SizeMotion::new(
-        MotionSpec::Curve {
-            duration: Duration::from_millis(100),
-            curve: SharedCurve::new(curves::LINEAR),
-        },
-        None,
-    )
-    .handle()
+    SizeMotion::new(None).handle()
+}
+
+fn linear_run() -> MotionSpec {
+    MotionSpec::Curve {
+        duration: Duration::from_millis(100),
+        curve: SharedCurve::new(curves::LINEAR),
+    }
 }
 
 /// A stack holding a leader and a follower of one link.
@@ -224,11 +225,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderContainer", || {
-        box_node(
+        box_node(Mounted::new(
             RenderContainer::new()
                 .with_margin(EdgeInsets::all(2.0))
                 .with_padding(EdgeInsets::all(3.0)),
-        )
+        ))
         .child(leaf())
     }),
     ("RenderLayoutBuilder", || {
@@ -267,6 +268,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderAnimatedBlur", || {
         box_node(Mounted::new(RenderAnimatedBlur::new(Rc::new(held(2.0))))).child(leaf())
+    }),
+    ("RenderAnimatedMeshGradient", || {
+        let mesh = MeshGradient::try_even(2, [Color::WHITE; 4]).expect("a grid of 2 by 2");
+        let source = Rc::new(held(mesh.clone()));
+        box_node(Mounted::new(RenderAnimatedMeshGradient::new(source, mesh))).child(leaf())
     }),
     ("RenderAnimatedClipRRect", || {
         box_node(Mounted::new(RenderAnimatedClipRRect::new(
@@ -317,6 +323,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderPaintAnchor", || {
         box_node(Mounted::new(RenderPaintAnchor)).child(leaf())
+    }),
+    ("RenderOverPopups", || {
+        box_node(Mounted::new(RenderOverPopups)).child(leaf())
     }),
     ("RenderPopup", || {
         let id = flui_foundation::IdMint::new()
@@ -400,7 +409,13 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderBlendGroup::new(BlendMode::Multiply))).child(leaf())
     }),
     ("RenderMask", || {
-        box_node(RenderMask::new()).child(leaf()).child(leaf())
+        box_node(Mounted::new(RenderMask))
+            .child(leaf())
+            .child(leaf())
+    }),
+    ("RenderMeshGradient", || {
+        let mesh = MeshGradient::try_even(2, [Color::WHITE; 4]).expect("a grid of 2 by 2");
+        box_node(Mounted::new(RenderMeshGradient::new(mesh))).child(leaf())
     }),
     ("RenderColorFiltered", || {
         box_node(Mounted::new(RenderColorFiltered::new(ColorFilter::sepia()))).child(leaf())
@@ -779,11 +794,10 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderRotatedBox::new(1))).child(leaf())
     }),
     ("RenderAnimatedSize", || {
-        box_node(RenderAnimatedSize::new(
+        box_node(Mounted::new(RenderAnimatedSize::new(
             size_motion(),
-            Alignment::CENTER,
-            Clip::HardEdge,
-        ))
+            linear_run(),
+        )))
         .child(leaf())
     }),
     ("RenderSliverScrollingPersistentHeader", || {
@@ -926,7 +940,7 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderSingleChildViewport", "scroll_offset", "0"),
     ("RenderWrap", "has_visual_overflow", "false"),
     ("RenderWrap", "shown", "3"),
-    ("RenderAnimatedSize", "state", "Stable"),
+    ("RenderAnimatedSize", "state", "Start"),
     (
         "RenderSliverFloatingPersistentHeader",
         "effective_scroll_offset",

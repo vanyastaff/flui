@@ -75,7 +75,7 @@ mod clip {
         Html,
         /// Every item's URI (`FluiView.readDropUris`).
         UriList,
-        /// The bytes behind the first URI (`FluiView.readDropBytes`), from
+        /// The bytes behind a URI, of the type announced (`FluiView.readDropBytes`), from
         /// another app's content provider.
         UriBytes,
         /// FLUI's session identity: its media type says everything.
@@ -326,7 +326,7 @@ mod clip {
         parts
     }
 
-    fn mime_type(format: &TransferFormat) -> String {
+    pub(super) fn mime_type(format: &TransferFormat) -> String {
         match format {
             TransferFormat::Text => "text/plain".to_owned(),
             TransferFormat::Html => "text/html".to_owned(),
@@ -781,9 +781,13 @@ use flui_platform::{
 #[cfg(target_os = "android")]
 use jni::{
     Env, JValue, jni_sig, jni_str,
-    objects::{JByteArray, JLongArray, JObject, JObjectArray, JString},
+    objects::{JObject, JObjectArray, JString},
 };
 
+#[cfg(target_os = "android")]
+use crate::owner::android::java_clip::{
+    Counted, bytes_of, counted, nullable, string_array, strings_of,
+};
 #[cfg(target_os = "android")]
 use crate::{
     drag::reads::{self, After, ReadSource},
@@ -1017,7 +1021,7 @@ impl ReadSource for AndroidTransfer {
             .view
             .upgrade()
             .map_or(ViewRead::Stopped { read: 0 }, |view| {
-                read_bytes(&view, read.key, ticket, read.limits)
+                read_bytes(&view, ticket, &read)
             });
         delivered(ClipSource::UriBytes, &read.descriptor, bytes, read.limits)
     }
@@ -1053,120 +1057,101 @@ fn read_clip(view: &JavaView, key: i64, source: ClipSource, limits: TransferLimi
     match source {
         ClipSource::Text | ClipSource::Html => {
             let html = source == ClipSource::Html;
-            view_read(view, limits, |env, target, limit, count| {
-                let text = env
+            view_read(
+                view,
+                limits,
+                ViewRead::Bytes,
+                |env, target, limit, count| {
+                    let text = env
+                        .call_method(
+                            target,
+                            jni_str!("readDropText"),
+                            jni_sig!("(JZJ[J)[B"),
+                            &[JValue::Long(key), JValue::Bool(html), limit, count],
+                        )?
+                        .l()?;
+                    bytes_of(env, text)
+                },
+            )
+        }
+        ClipSource::UriList => {
+            view_read(view, limits, ViewRead::Uris, |env, target, limit, count| {
+                let uris = env
                     .call_method(
                         target,
-                        jni_str!("readDropText"),
-                        jni_sig!("(JZJ[J)[B"),
-                        &[
-                            JValue::Long(key),
-                            JValue::Bool(html),
-                            JValue::Long(limit),
-                            JValue::Object(count),
-                        ],
+                        jni_str!("readDropUris"),
+                        jni_sig!("(JJ[J)[Ljava/lang/String;"),
+                        &[JValue::Long(key), limit, count],
                     )?
                     .l()?;
-                byte_array(env, text)
+                strings_of(env, uris)
             })
         }
-        ClipSource::UriList => view_read(view, limits, |env, target, limit, count| {
-            let uris = env
-                .call_method(
-                    target,
-                    jni_str!("readDropUris"),
-                    jni_sig!("(JJ[J)[Ljava/lang/String;"),
-                    &[
-                        JValue::Long(key),
-                        JValue::Long(limit),
-                        JValue::Object(count),
-                    ],
-                )?
-                .l()?;
-            if uris.is_null() {
-                return Ok(None);
-            }
-            let uris = env.cast_local::<JObjectArray<'_>>(uris)?;
-            let len = uris.len(env)?;
-            let mut out = Vec::with_capacity(len);
-            for index in 0..len {
-                let uri = uris.get_element(env, index)?;
-                let uri = env.cast_local::<JString<'_>>(uri)?;
-                if !uri.is_null() {
-                    out.push(uri.try_to_string(env)?);
-                }
-                // One local reference at a time, however long the list.
-                env.delete_local_ref(uri);
-            }
-            Ok(Some(ViewRead::Uris(out)))
-        }),
         ClipSource::UriBytes | ClipSource::Identity => ViewRead::Stopped { read: 0 },
     }
 }
 
-/// The bytes behind the first URI of the drop the view holds under `key`,
-/// read through its content resolver on the calling thread as the read under
-/// `ticket`, which `cancelDropRead` unblocks.
+/// The bytes of the type `read` was announced as behind a URI of its drop,
+/// read through the view's content resolver on the calling thread as the read
+/// under `ticket`, which `cancelDropRead` unblocks.
 #[cfg(target_os = "android")]
-fn read_bytes(view: &JavaView, key: i64, ticket: NonZeroU64, limits: TransferLimits) -> ViewRead {
-    view_read(view, limits, |env, target, limit, count| {
-        let bytes = env
-            .call_method(
-                target,
-                jni_str!("readDropBytes"),
-                jni_sig!("(JJJ[J)[B"),
-                &[
-                    JValue::Long(key),
-                    JValue::Long(ticket.get().cast_signed()),
-                    JValue::Long(limit),
-                    JValue::Object(count),
-                ],
-            )?
-            .l()?;
-        byte_array(env, bytes)
-    })
+fn read_bytes(view: &JavaView, ticket: NonZeroU64, read: &UriRead) -> ViewRead {
+    let mime = clip::mime_type(&read.descriptor.format);
+    view_read(
+        view,
+        read.limits,
+        ViewRead::Bytes,
+        |env, target, limit, count| {
+            let mime = env.new_string(&mime)?;
+            let bytes = env
+                .call_method(
+                    target,
+                    jni_str!("readDropBytes"),
+                    jni_sig!("(JJLjava/lang/String;J[J)[B"),
+                    &[
+                        JValue::Long(read.key),
+                        JValue::Long(ticket.get().cast_signed()),
+                        JValue::Object(&mime),
+                        limit,
+                        count,
+                    ],
+                )?
+                .l()?;
+            bytes_of(env, bytes)
+        },
+    )
 }
 
 /// One of `FluiView`'s reads of a held drop: `read` calls it on the view with
-/// the limit and the array it counts into, and answers what it returned, or
-/// `None` when it stopped, which is answered with what it counted. A failed
-/// call has nothing to read.
+/// the limit and the array it counts into. One that returned null is answered
+/// with what it counted, and a failed call has nothing to read.
 #[cfg(target_os = "android")]
-fn view_read(
+fn view_read<T>(
     view: &JavaView,
     limits: TransferLimits,
+    whole: impl FnOnce(T) -> ViewRead,
     read: impl FnOnce(
         &mut Env<'_>,
         &JObject<'_>,
-        i64,
-        &JLongArray<'_>,
-    ) -> jni::errors::Result<Option<ViewRead>>,
+        JValue<'_>,
+        JValue<'_>,
+    ) -> jni::errors::Result<Option<T>>,
 ) -> ViewRead {
     let Some(target) = view.view() else {
         return ViewRead::Stopped { read: 0 };
     };
-    let limit = i64::try_from(limits.max_bytes).unwrap_or(i64::MAX);
     let answered = view.attached(|env| {
-        let count = env.new_long_array(1)?;
-        let value = read(env, target.as_ref(), limit, &count)?;
-        let mut counted = [0_i64];
-        count.get_region(env, 0, &mut counted)?;
-        Ok((value, u64::try_from(counted[0]).unwrap_or(0)))
+        counted(env, limits.max_bytes, |env, limit, count| {
+            read(env, target.as_ref(), limit, count)
+        })
     });
     match answered {
-        Ok((Some(value), _)) => value,
-        Ok((None, read)) => ViewRead::Stopped { read },
+        Ok(Counted::Whole(value)) => whole(value),
+        Ok(Counted::Stopped(read)) => ViewRead::Stopped {
+            read: read.unwrap_or(0),
+        },
         Err(_) => ViewRead::Stopped { read: 0 },
     }
-}
-
-#[cfg(target_os = "android")]
-fn byte_array(env: &mut Env<'_>, bytes: JObject<'_>) -> jni::errors::Result<Option<ViewRead>> {
-    if bytes.is_null() {
-        return Ok(None);
-    }
-    let bytes = env.cast_local::<JByteArray<'_>>(bytes)?;
-    Ok(Some(ViewRead::Bytes(env.convert_byte_array(&bytes)?)))
 }
 
 /// FLUI's drag running as a system drag.
@@ -1248,34 +1233,6 @@ fn serve(
         });
         None
     })
-}
-
-#[cfg(target_os = "android")]
-fn string_array<'local>(
-    env: &mut Env<'local>,
-    values: &[String],
-) -> jni::errors::Result<JObjectArray<'local>> {
-    let array = env.new_object_array(
-        i32::try_from(values.len()).unwrap_or(i32::MAX),
-        jni_str!("java/lang/String"),
-        JObject::null(),
-    )?;
-    for (index, value) in values.iter().enumerate() {
-        let value = env.new_string(value)?;
-        array.set_element(env, index, &value)?;
-    }
-    Ok(array)
-}
-
-#[cfg(target_os = "android")]
-fn nullable<'local>(
-    env: &mut Env<'local>,
-    value: Option<&str>,
-) -> jni::errors::Result<JString<'local>> {
-    match value {
-        Some(value) => env.new_string(value),
-        None => Ok(JString::null()),
-    }
 }
 
 #[cfg(target_os = "android")]

@@ -1,5 +1,8 @@
 use flui::geometry::Point;
-use flui::painting::paint::{ColorAdjustment, ColorMatrix, FilterLength, ImageFilter, UnitAmount};
+use flui::painting::paint::{
+    ColorAdjustment, ColorMatrix, CornerCurve, FilterLength, GlassLens, ImageFilter, RimLight,
+    UnitAmount,
+};
 use flui::painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration};
 use flui::prelude::*;
 
@@ -78,6 +81,41 @@ const FILTERS: [(&str, Filter); 8] = [
     }),
 ];
 
+/// A pane of glass as code writes it.
+type Glass = fn() -> BackdropFilter;
+
+/// What a lens adds to a filter: the bend of its rim alone, over a blur, with colours that part, with
+/// more light, with round corners.
+const LENSES: [(&str, Glass); 5] = [
+    ("blur of 0, .lens(rim())", || {
+        BackdropFilter::new(ImageFilter::blur(FilterLength::ZERO)).lens(rim())
+    }),
+    ("blur of 2, .lens(rim())", || {
+        BackdropFilter::new(ImageFilter::blur(FilterLength::new(2.0))).lens(rim())
+    }),
+    (".lens(rim().dispersion(UnitAmount::new(0.3)))", || {
+        BackdropFilter::new(ImageFilter::blur(FilterLength::ZERO))
+            .lens(rim().dispersion(UnitAmount::new(0.3)))
+    }),
+    (".lens(rim().light(RimLight::DEFAULT.strength(..)))", || {
+        let light = RimLight::DEFAULT
+            .strength(UnitAmount::ONE)
+            .width(FilterLength::new(3.0));
+        BackdropFilter::new(ImageFilter::blur(FilterLength::ZERO)).lens(rim().light(light))
+    }),
+    (".lens(rim().curve(CornerCurve::Circular))", || {
+        BackdropFilter::new(ImageFilter::blur(FilterLength::ZERO))
+            .lens(rim().curve(CornerCurve::Circular))
+    }),
+];
+
+/// A lens for a pane 48 high.
+fn rim() -> GlassLens {
+    GlassLens::new(20.0)
+        .bevel(FilterLength::new(14.0))
+        .depth(FilterLength::new(22.0))
+}
+
 pub(super) const PAGE: Page = Page {
     slug: "backdrop-filter",
     title: "BackdropFilter",
@@ -89,6 +127,18 @@ pub(super) const PAGE: Page = Page {
             build: || {
                 stage::cases(264.0, &FILTERS, |filter| {
                     over_stripes(BackdropFilter::new(filter()))
+                })
+            },
+        },
+        Story {
+            name: "A pane of glass: a lens bends what is behind its rim and lights its edge",
+            build: || {
+                stage::cases(264.0, &LENSES, |glass| {
+                    let pane = SizedBox::new(144.0, 48.0).child(glass());
+                    stage::left(Stack::new((
+                        stripes(),
+                        Padding::only(24.0, 8.0, 0.0, 0.0).child(pane),
+                    )))
                 })
             },
         },

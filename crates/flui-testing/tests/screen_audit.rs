@@ -2,21 +2,29 @@
 //! no room, a cut text and a control nobody can reach are found on the element that has them, and
 //! a screen that only looks like one of these is spared.
 
+use std::rc::Rc;
+
 use flui_foundation::geometry::Axis;
-use flui_objects::TrackSize;
+use flui_foundation::{IdMint, PopupId};
+use flui_interaction::focus::{FocusNode, FocusTraversalPolicy, ReadingOrderPolicy};
+use flui_objects::{TrackSize, VerticalDirection};
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
 use flui_painting::typography::TextOverflow;
 use flui_protocol::audit::AuditRule::{self, ContentOverflow, TargetSize, TextCut, Unreachable};
 use flui_protocol::client::{Connection as _, EndChecks};
 use flui_testing::scenario::{TestError, TestWindow, Tester, WindowSpec};
+use flui_view::Child;
 use flui_view::prelude::*;
 use flui_widgets::{
-    Align, ClipRect, Column, CustomScrollView, Expanded, Grid, Offstage, Opacity, OverflowBar,
-    OverflowBox, PinnedHeaderSliver, Positioned, RawButton, RotatedBox, Row, ScrollController,
-    ScrollView as _, SingleChildScrollView, SizedBox, SliverClipRect, SliverConstrainedCrossAxis,
-    SliverMainAxisGroup, SliverToBoxAdapter, Stack, Table, TableRow, Text, UnconstrainedBox, Wrap,
+    Align, ClipRect, Column, CustomScrollView, Expanded, FocusTraversalGroup, Grid, ListView,
+    Offstage, Opacity, OverflowBar, OverflowBox, PinnedHeaderSliver, Positioned, RawButton,
+    RotatedBox, Row, ScrollController, ScrollView as _, SelectionArea, SingleChildScrollView,
+    SizedBox, SliverClipRect, SliverConstrainedCrossAxis, SliverMainAxisGroup, SliverToBoxAdapter,
+    Stack, StickyRows, Table, TableRow, Text, UnconstrainedBox, Wrap,
 };
+
+use crate::popups::Page;
 
 /// A named button of `width` × `height`.
 fn button(name: &'static str, width: f64, height: f64) -> BoxedView {
@@ -438,6 +446,9 @@ fn a_target_is_judged_by_the_size_scrolling_gives_it() {
     let roomy = || button("Roomy", 100.0, 48.0);
     let small = || button("Small", 100.0, 20.0);
     let (down, across) = (Axis::Vertical, Axis::Horizontal);
+    let popup = IdMint::<PopupId>::new().next().expect("an id");
+    let past_the_window =
+        |child: BoxedView| Stack::new((Positioned::new(child).left(500.0).top(5.0),)).boxed();
     let cases: Vec<Case> = vec![
         (
             "a row of which a list shows 4 px",
@@ -476,6 +487,33 @@ fn a_target_is_judged_by_the_size_scrolling_gives_it() {
             "a small row of which a pinned header leaves 4 px",
             scrolled_slivers(16.0, vec![header(), sliver(small())]),
             Some("is 100 × 20 logical px, under"),
+        ),
+        (
+            "a row for which a tall pinned header leaves 30 px of the list",
+            scrolled_slivers(
+                0.0,
+                vec![
+                    PinnedHeaderSliver::new(SizedBox::new(100.0, 170.0)).boxed(),
+                    sliver(roomy()),
+                ],
+            ),
+            Some("is 100 × 30 logical px, clipped from its 100 × 48 bounds"),
+        ),
+        (
+            "a row for which the tall sticky row of its section leaves 30 px of the list",
+            SizedBox::new(100.0, 200.0)
+                .child(
+                    ListView::builder(20, 100.0, move |index| {
+                        Some(match index {
+                            0 => SizedBox::new(100.0, 170.0).boxed(),
+                            1 => button("Roomy", 100.0, 48.0),
+                            _ => SizedBox::new(100.0, 100.0).boxed(),
+                        })
+                    })
+                    .sticky_rows(StickyRows::try_new([0]).expect("one header")),
+                )
+                .boxed(),
+            Some("is 100 × 30 logical px, clipped from its 100 × 48 bounds"),
         ),
         (
             "a row of which the header of its group leaves 4 px",
@@ -564,6 +602,33 @@ fn a_target_is_judged_by_the_size_scrolling_gives_it() {
             Some("is 100 × 20 logical px, clipped from its 100 × 48 bounds"),
         ),
         (
+            "a small button on a popup wholly past the window",
+            past_the_window(
+                Page {
+                    popup,
+                    child: Child::some(small()),
+                }
+                .boxed(),
+            ),
+            Some("is 100 × 20 logical px, under"),
+        ),
+        (
+            "a roomy button on a popup wholly past the window",
+            past_the_window(
+                Page {
+                    popup,
+                    child: Child::some(roomy()),
+                }
+                .boxed(),
+            ),
+            None,
+        ),
+        (
+            "a small button wholly past the window, on no popup",
+            past_the_window(small()),
+            None,
+        ),
+        (
             "a button the window cuts",
             Stack::new((Positioned::new(roomy()).left(380.0).top(5.0),)).boxed(),
             Some("is 20 × 48 logical px, clipped from its 100 × 48 bounds"),
@@ -624,4 +689,63 @@ fn the_end_of_a_test_judges_the_room_its_screen_has() {
         stale.contains("the label was cut once") && stale.contains("breaks no such rule"),
         "{stale}"
     );
+}
+
+/// Visits the controls of its group last to first.
+#[derive(Debug)]
+struct LastToFirst;
+
+impl FocusTraversalPolicy for LastToFirst {
+    fn order(&self, nodes: &mut [Rc<FocusNode>]) {
+        ReadingOrderPolicy.order(nodes);
+        nodes.reverse();
+    }
+}
+
+/// A step of Tab back to what is read before it is found on the control it lands on. Spared are a
+/// step out to the control that holds the one it leaves, and a step inside a selectable text, which
+/// is read by where it is laid out.
+#[test]
+fn a_step_of_tab_back_in_the_reading_order_is_found() {
+    let backwards = |content: BoxedView| {
+        FocusTraversalGroup::new(content)
+            .policy(Rc::new(LastToFirst))
+            .boxed()
+    };
+    let two = || Column::new((button("One", 100.0, 48.0), button("Two", 100.0, 48.0))).boxed();
+    let upwards = || {
+        Column::new((button("One", 100.0, 48.0), button("Two", 100.0, 48.0)))
+            .vertical_direction(VerticalDirection::Up)
+            .boxed()
+    };
+    let nested = || {
+        RawButton::new(Column::new((
+            Text::new("Outer"),
+            button("Inner", 100.0, 48.0),
+        )))
+        .on_pressed(|_| {})
+        .boxed()
+    };
+    let cases = [
+        ("as declared", two(), None),
+        ("back to front", backwards(two()), Some("\"One\"")),
+        ("out to the holder", backwards(nested()), None),
+        ("a column laid out upwards", upwards(), None),
+        (
+            "a selectable one",
+            SelectionArea::new(upwards()).boxed(),
+            None,
+        ),
+    ];
+    for (name, screen, expected) in cases {
+        let found = findings(name, screen, &[AuditRule::FocusOrder]);
+        match (&found[..], expected) {
+            ([], None) => {}
+            ([(_, detail)], Some(part)) => assert!(
+                detail.contains(part) && detail.contains("Semantics::reading_rank"),
+                "{name}: {detail}"
+            ),
+            _ => panic!("{name}: expected {expected:?}, found {found:#?}"),
+        }
+    }
 }

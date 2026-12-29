@@ -299,6 +299,15 @@ where
     let window = Rc::clone(presentation_window.window());
     let uncovered_window = Rc::downgrade(&host);
 
+    // UIKit opened the window with its scene, so the mode it opens in is asked of it now, before
+    // its first frame.
+    if config.mode == flui_platform::WindowMode::Fullscreen
+        && let Err(error) =
+            flui_platform::WindowCommand::SetMode(config.mode).admit_and_apply(&*window)
+    {
+        tracing::warn!(%error, "the window does not open in fullscreen");
+    }
+
     // 0. Wire the wall-clock-wake hook to the runtime's deadlines, which
     // count the raster work of each scene whose frames run (a lost device's
     // next rebuild, a surface's next attempt). CADisplayLink drives visible
@@ -466,7 +475,7 @@ pub(super) struct IosFrameDriver {
     /// The colour the window was last told.
     uncovered: Option<flui_painting::styling::OpaqueColor>,
     code_reload: RuntimeReload,
-    /// The same hook's scene plugin, which may draw this scene's frame in
+    /// The loop's scene hook, which may draw this scene's frame in
     /// place of the widget tree (ADR-0391).
     scene_plugin: ScenePlugin,
 }

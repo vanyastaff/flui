@@ -288,8 +288,10 @@ impl PipelineOwner {
                         // Re-poison after a fresh invalidation lifted
                         // the poison: the caller was already signaled
                         // on the first transition, so skip the node
-                        // quietly and let the frame complete with the
-                        // healthy rest of the tree.
+                        // and let the frame complete with the
+                        // healthy rest of the tree. The error is reported
+                        // as a child's is, at each attempt: it may name
+                        // another defect than the first did.
                         Some(false) => {
                             if let Some(node) = self.render_tree.get(dirty_node.id) {
                                 node.clear_needs_layout();
@@ -300,9 +302,9 @@ impl PipelineOwner {
                             *paint_queued |= self
                                 .scheduler
                                 .commit_needs_paint(&self.render_tree, dirty_node.id);
-                            tracing::debug!(
+                            tracing::error!(
                                 id = %dirty_node.id,
-                                ?kind,
+                                error = ?e,
                                 "layout poison re-engaged after a fresh \
                                  invalidation; the node still fails layout \
                                  and stays skipped.",
@@ -860,7 +862,7 @@ impl PipelineOwner {
                 let lease = self.render_tree.lease();
                 let line_now = |baseline| {
                     flui_foundation::panic::catch(|| {
-                        ReadLine::of(&distance_to_actual_baseline(&lease, id, baseline).line)
+                        ReadLine::of(&distance_to_actual_baseline(&lease, id, baseline))
                     })
                     .unwrap_or(ReadLine::Refused)
                 };
