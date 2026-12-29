@@ -52,6 +52,7 @@ mod image;
 mod interaction;
 mod layout;
 mod paint_subscriptions;
+mod painter_part;
 mod proxy;
 mod scene3d;
 mod shimmer;
