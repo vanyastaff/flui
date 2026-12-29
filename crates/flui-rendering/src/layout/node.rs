@@ -394,6 +394,9 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         if self.is_offstage() || matches!(T::HOOKS.line, Line::None) || count == 0 {
             return Ok(None);
         }
+        if T::Children::PASSES_QUESTIONS_ON {
+            return ctx.child_dry_baseline(0, constraints, baseline);
+        }
         let question = Question::new(ctx.route());
         self.size_in(Room::from(constraints), &question, count)?;
         question.line_of_child(baseline)

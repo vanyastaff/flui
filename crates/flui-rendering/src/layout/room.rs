@@ -304,18 +304,18 @@ impl Span {
     }
 
     fn within(self, least: f64, most: f64) -> Self {
-        let Some(end) = self.asks() else {
-            let least = least.clamp(self.least, self.most);
-            return Self::between(least, most.clamp(self.least, self.most));
-        };
-        let least = if least.is_finite() { least } else { 0.0 };
-        let own = Self::between(least, most);
-        let least = own.least.clamp(self.lower(), self.upper());
-        let most = own.most.clamp(self.lower(), self.upper());
-        if least == most {
-            Self::between(least, most)
+        let end = self.asks();
+        let least = if end.is_some() && !least.is_finite() {
+            0.0
         } else {
-            Self::content(end, least, most)
+            least
+        };
+        let own = Self::between(least, most);
+        let least = self.clamp(own.least);
+        let most = self.clamp(own.most);
+        match end {
+            Some(end) if least != most => Self::content(end, least, most),
+            _ => Self::between(least, most),
         }
     }
 

@@ -720,12 +720,13 @@ impl Answering {
 /// The size of a child that refused `err` a dry layout under `constraints`, while its parent answers a
 /// question about its content in one body: the least, as of an empty child (ADR-0521 §3). The body
 /// asks for whole sizes where the question is about one axis, so a scroll view without a height does
-/// not take the width from a box that has one. An error that has to stop the frame is handed on.
+/// not take the width from a box that has one. Any other error is a defect or stops the frame, and is
+/// handed on.
 pub(super) fn refused(
     err: crate::error::RenderError,
     constraints: crate::constraints::BoxConstraints,
 ) -> crate::error::RenderResult<Size> {
-    if err.is_recoverable_layout_error() {
+    if !err.is_dry_layout_refusal() {
         return Err(err);
     }
     tracing::debug!(%err, "a child refused a dry layout within a question about a content");

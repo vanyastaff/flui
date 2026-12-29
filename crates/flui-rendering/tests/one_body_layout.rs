@@ -8,7 +8,7 @@ use std::rc::Rc;
 use flui_foundation::geometry::{Axis, EdgeInsets, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, Single};
-use flui_objects::{RenderColoredBox, RenderOffstage};
+use flui_objects::{RenderColoredBox, RenderOffstage, RenderOpacity};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{
     BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext,
@@ -361,10 +361,14 @@ fn the_child_is_asked_once_for_what_it_has_said() {
     assert_eq!(asked.questions.get(), runs + 1);
 }
 
+fn no_height() -> RenderError {
+    RenderError::contract_violation("NeedsBounds", "a side of the room is open")
+}
+
 /// A scroll view in small: all of the room it has, no size where a side of the room is open, and a
-/// content of nothing.
+/// content of nothing. Where it has no size it answers the error it was made with.
 #[derive(Debug)]
-struct NeedsBounds;
+struct NeedsBounds(fn() -> RenderError);
 
 impl Inspect for NeedsBounds {
     fn kind(&self) -> &'static str {
@@ -393,10 +397,7 @@ impl RenderBox for NeedsBounds {
         if constraints.has_bounded_width() && constraints.has_bounded_height() {
             Ok(constraints.biggest())
         } else {
-            Err(RenderError::contract_violation(
-                "NeedsBounds",
-                "a side of the room is open",
-            ))
+            Err((self.0)())
         }
     }
 }
@@ -452,7 +453,7 @@ fn a_child_that_refuses_a_height_does_not_take_the_width() {
             box_node(ReadsWidth(Rc::clone(&read))).child(
                 runs(body)
                     .label("runs")
-                    .child(box_node(NeedsBounds).label("needy")),
+                    .child(box_node(NeedsBounds(no_height)).label("needy")),
             ),
         )
         .with_constraints(tight(40.0, 40.0))
@@ -472,6 +473,56 @@ fn a_child_that_refuses_a_height_does_not_take_the_width() {
             "{name}: a size in an open room is refused as a layout there would be"
         );
     }
+}
+
+/// Only an object that has no size for its limits counts as empty: a defect of the tree reaches the
+/// one who asked.
+#[test]
+fn a_broken_child_is_not_taken_for_an_empty_one() {
+    let hundred_wide: Body = |room, child| {
+        let own = room.within(Axis::Horizontal, 100.0..=100.0);
+        let child = child.layout(own)?;
+        let size = child.size();
+        child.place(Offset::ZERO);
+        Ok(own.clamp(size))
+    };
+    let mismatch = || RenderError::ProtocolMismatch {
+        constraints_protocol: "sliver",
+        node_protocol: "box",
+    };
+    let mut run = RenderTester::mount(
+        runs(hundred_wide)
+            .label("runs")
+            .child(box_node(NeedsBounds(mismatch))),
+    )
+    .with_constraints(tight(40.0, 40.0))
+    .run_layout();
+    let id = run.id("runs");
+    let answer = run
+        .owner_mut()
+        .box_intrinsic_dimension(id, IntrinsicDimension::MaxWidth, INF);
+    assert!(
+        matches!(answer, Err(RenderError::ProtocolMismatch { .. })),
+        "{answer:?}"
+    );
+}
+
+/// A wrapper that takes its child's size passes a question about a line on, and asks for no size that
+/// the child may have none of.
+#[test]
+fn a_wrapper_asks_for_a_line_without_asking_for_a_size() {
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(RenderOpacity::new(0.5))).child(box_node(NeedsBounds(no_height))),
+    )
+    .with_constraints(tight(40.0, 40.0))
+    .run_layout();
+    let root = run.root();
+    let line = run.owner_mut().box_dry_baseline(
+        root,
+        BoxConstraints::UNCONSTRAINED,
+        TextBaseline::Alphabetic,
+    );
+    assert!(matches!(line, Ok(None)), "{line:?}");
 }
 
 /// The box that fails to answer is the one that is not asked again, whichever walk asked it.
@@ -677,4 +728,7 @@ fn a_room_of_disordered_bounds_is_ordered() {
         assert_eq!(width(room), expected, "{least}..={most}");
         assert!(!room.is_content(), "{least}..={most}");
     }
+    let room = Room::from(BoxConstraints::new(50.0, 100.0, 0.0, 0.0));
+    let own = room.within(Axis::Horizontal, f64::NAN..=80.0);
+    assert_eq!(width(own), (50.0, Limit::At(80.0)), "limits within a room");
 }

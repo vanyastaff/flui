@@ -101,7 +101,7 @@ impl BoxLayout for RenderIntrinsicWidth {
             let width = room.clamp(Size::new(width, 0.0)).width;
             given = given.give(Axis::Horizontal, width..=width);
         }
-        if self.step_height.is_some() {
+        if self.step_height.is_some() && !room.is_tight_along(Axis::Vertical) {
             let end = room.asks(Axis::Vertical).unwrap_or(End::Most);
             let content = child.ask(room.asking(Axis::Vertical, end))?;
             let height = apply_step(content.height, self.step_height);
