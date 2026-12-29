@@ -48,6 +48,7 @@ impl CargoTarget {
             name: self.package_name.clone(),
             version: self.version.clone(),
             links_dev_dependencies: self.kind == TargetKind::Example,
+            required_features: self.required_features.clone(),
         }
     }
 
@@ -72,6 +73,20 @@ impl CargoTarget {
     /// with them.
     pub(crate) fn required_features(&self) -> &[String] {
         &self.required_features
+    }
+
+    /// The `cargo` arguments that turn on [`Self::required_features`].
+    pub(crate) fn required_feature_args(&self) -> impl Iterator<Item = String> + '_ {
+        (self.required_features.iter())
+            .flat_map(|feature| ["--features".to_owned(), feature.clone()])
+    }
+
+    /// The arguments that select this target in a `cargo` command that builds it, with the features
+    /// it is not built without.
+    pub(crate) fn build_args(&self) -> Vec<String> {
+        let mut args = self.cargo_args();
+        args.extend(self.required_feature_args());
+        args
     }
 
     /// The arguments that select this target in a `cargo` command. The
