@@ -56,6 +56,7 @@
 //! - `testing` (with the `testing` feature): a scripted sink and a
 //!   presentation's scene totals, for driving a UI runtime headlessly.
 
+#![deny(unsafe_code)]
 #![cfg_attr(
     test,
     allow(

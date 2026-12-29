@@ -75,6 +75,7 @@
 //! let _themed = CupertinoTheme::new(data, Greeting);
 //! ```
 
+#![deny(unsafe_code)]
 #![deny(missing_docs)]
 
 mod activity_indicator;

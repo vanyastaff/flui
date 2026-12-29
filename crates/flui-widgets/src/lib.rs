@@ -47,6 +47,7 @@
 //! [`StatelessView`]: flui_view::prelude::StatelessView
 //! [`ParentDataView`]: flui_view::prelude::ParentDataView
 
+#![deny(unsafe_code)]
 #![cfg_attr(
     test,
     allow(
