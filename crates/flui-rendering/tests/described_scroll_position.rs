@@ -374,3 +374,53 @@ fn a_viewport_is_told_of_its_extents_only_while_it_owes_the_contents() {
         assert_eq!(heard.get(), expected, "{name}: (listeners, viewports)");
     }
 }
+
+/// The owner says the same content by another offset: the node and the viewport learn of it at
+/// once, and the listeners, which would take it for a scroll, only of the new extent.
+#[test]
+fn an_offset_said_anew_is_published_and_heard_only_as_an_extent() {
+    let (position, writer) = ScrollPosition::with_writer(40.0);
+    let mut run = scrolled(&position);
+    let scheduler = UpdateScheduler::new();
+    position.set_flush_handle(PostFrameHandle::new(&scheduler));
+    let heard = Rc::new(Cell::new(0));
+    let hears = Rc::clone(&heard);
+    let _listening = position
+        .listenable()
+        .listen(Rc::new(move || hears.set(hears.get() + 1)));
+    let marked = Rc::new(Cell::new(0));
+    let marks = Rc::clone(&marked);
+    position.add_listener(Rc::new(move || marks.set(marks.get() + 1)));
+    let turn = || {
+        OwnerFrame::try_new(&scheduler)
+            .expect("the scheduler has no live owner frame")
+            .drive_frame(flui_scheduler::Instant::now(), || {}, || {})
+            .expect("live owner frame");
+    };
+
+    writer.restate(50.0, 100.0);
+    assert_eq!(marked.get(), 1, "the viewport lays out");
+    turn();
+    assert_eq!(heard.get(), 0, "nothing scrolled");
+    run.pump();
+    assert_eq!(published(&run), (Some(50.0), Some(100.0)));
+
+    // An offset pulled past the end stays there until it is laid out.
+    writer.restate(130.0, 125.0);
+    assert_eq!(
+        (position.pixels(), position.max_scroll_extent()),
+        (130.0, 125.0)
+    );
+    assert_eq!(heard.get(), 0, "not before the frame is over");
+    turn();
+    assert_eq!(heard.get(), 1, "of the extent");
+
+    writer.restate(f64::NAN, 10.0);
+    writer.restate(1.0, -1.0);
+    writer.restate(1.0, f64::INFINITY);
+    assert_eq!(
+        (position.pixels(), position.max_scroll_extent()),
+        (130.0, 125.0)
+    );
+    assert_eq!(marked.get(), 2);
+}

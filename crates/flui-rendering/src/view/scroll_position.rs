@@ -1066,9 +1066,10 @@ impl ScrollOffsetWriter {
 
     /// Say the same content by another offset: it now ranges over `0..=max_scroll_extent`, and
     /// what is shown stands at `pixels` of it. The owner changed what an offset means (the
-    /// extent of each of its items), so nothing scrolled. As a correction of layout does, it
-    /// tells the nodes that describe the position, and the viewport to lay out, but no scroll
-    /// listener. Values that are not finite, or an extent below 0, change nothing.
+    /// extent of each of its items), so nothing scrolled. As a layout that corrects the offset
+    /// does, it tells the nodes that describe the position, and the viewport to lay out;
+    /// listeners hear after the frame, and only of a changed extent. Values that are not finite,
+    /// or an extent below 0, change nothing.
     ///
     /// # Panics
     ///
@@ -1077,13 +1078,18 @@ impl ScrollOffsetWriter {
         if !(pixels.is_finite() && max_scroll_extent.is_finite() && max_scroll_extent >= 0.0) {
             return;
         }
-        {
+        let extents_changed = {
             let mut state = self.inner.state.borrow_mut();
-            // Before the offset, which the extents may lie short of while it is pulled past one.
-            let _ = state.apply_content_dimensions(0.0, max_scroll_extent);
+            // Before the offset, which may stand past them, pulled there by a finger.
+            let (changed, _) = state.apply_content_dimensions(0.0, max_scroll_extent);
             state.pixels = pixels;
-        }
+            changed
+        };
         let mut recovery = flui_foundation::panic::PanicRecovery::new();
+        if extents_changed {
+            // No later layout proposes these extents as new ones.
+            recovery.run(|| self.inner.schedule_metrics_flush());
+        }
         self.inner
             .described
             .notify_listeners_with_recovery(&mut recovery.scope());
