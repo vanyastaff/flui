@@ -406,8 +406,12 @@ mod recording;
 mod rich_text_example;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
+#[path = "scene3d_cutout_rays.rs"]
+mod scene3d_cutout_rays;
 #[path = "scene3d_environment_map.rs"]
 mod scene3d_environment_map;
+#[path = "scene3d_glb_layout.rs"]
+mod scene3d_glb_layout;
 #[path = "scene3d_glb_lights.rs"]
 mod scene3d_glb_lights;
 #[path = "scene3d_glb_maps.rs"]
@@ -2044,6 +2048,14 @@ fn decoration_contract() {
                 "a_decorations_gradient_paints_over_an_opaque_paint",
                 decoration_unit::a_decorations_gradient_paints_over_an_opaque_paint,
             ),
+            (
+                "a_fill_becomes_a_gradient_without_going_out",
+                decoration_unit::a_fill_becomes_a_gradient_without_going_out,
+            ),
+            (
+                "decorations_of_the_same_parts_blend_evenly",
+                decoration_unit::decorations_of_the_same_parts_blend_evenly,
+            ),
         ],
     );
 }
@@ -3089,6 +3101,60 @@ fn text_wrap_contract() {
             (
                 "a_dragged_balanced_text_is_what_a_fresh_one_is",
                 tw::a_dragged_balanced_text_is_what_a_fresh_one_is,
+            ),
+        ],
+    );
+}
+#[path = "text_indent.rs"]
+mod text_indent;
+
+/// Lines that stand in from the side they start at (ADR-0584).
+#[test]
+fn text_indent_contract() {
+    use text_indent as ti;
+    run_cases(
+        "text_indent",
+        &[
+            (
+                "an_indent_moves_the_lines_it_names",
+                ti::an_indent_moves_the_lines_it_names,
+            ),
+            (
+                "an_indent_is_from_the_side_the_text_starts_at",
+                ti::an_indent_is_from_the_side_the_text_starts_at,
+            ),
+            (
+                "an_indented_text_fits_the_widths_it_says",
+                ti::an_indented_text_fits_the_widths_it_says,
+            ),
+            ("a_cut_line_stands_in", ti::a_cut_line_stands_in),
+            (
+                "the_caret_of_an_empty_text_stands_in",
+                ti::the_caret_of_an_empty_text_stands_in,
+            ),
+            (
+                "a_dragged_indented_paragraph_asks_nothing_of_parley",
+                ti::a_dragged_indented_paragraph_asks_nothing_of_parley,
+            ),
+            (
+                "an_indent_that_is_no_length_is_refused",
+                ti::an_indent_that_is_no_length_is_refused,
+            ),
+            (
+                "the_narrowest_box_has_room_for_what_stands_in",
+                ti::the_narrowest_box_has_room_for_what_stands_in,
+            ),
+            (
+                "an_empty_line_stands_in_past_a_narrow_box",
+                ti::an_empty_line_stands_in_past_a_narrow_box,
+            ),
+            (
+                "a_text_is_kept_apart_from_the_same_one_with_another_indent",
+                ti::a_text_is_kept_apart_from_the_same_one_with_another_indent,
+            ),
+            (
+                "balanced_and_hyphenated_lines_stand_in",
+                ti::balanced_and_hyphenated_lines_stand_in,
             ),
         ],
     );

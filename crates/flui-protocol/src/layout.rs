@@ -6,10 +6,18 @@
 //! drawn: a wrapper that draws nothing is a cause and never a box, a shadow is left out, and a
 //! text is as wide as its letters and as tall as its lines.
 
+mod lines;
+mod pin;
+
+pub use pin::{LayoutPin, LayoutShift, LayoutShifts, PinnedElement, ShiftedPlace};
+
 use crate::geometry::{LogicalInsets, LogicalRect};
 use crate::inspect::InspectHandle;
 use crate::overlay::SourceLocation;
 use crate::tree::ElementRef;
+
+/// Distances that differ by no more than this, in logical pixels, are the same to the eye.
+const SAME: f64 = 0.5;
 
 /// `layout.explain`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,6 +203,15 @@ impl Placed {
             letters_below: None,
         }
     }
+
+    /// Whether it stands in the centre of the other to the eye: within half a pixel to the sides, and
+    /// up and down by its lines or by its letters ([`Self::letters_below`]), whichever a person
+    /// centred it by.
+    #[must_use]
+    pub fn is_centred(&self) -> bool {
+        let letters = self.down + self.letters_below.unwrap_or(0.0);
+        self.right.abs() <= SAME && self.down.abs().min(letters.abs()) <= SAME
+    }
 }
 
 /// A part of how far something is off a centre, and who made it.
@@ -252,6 +269,14 @@ impl Spacing {
         }
     }
 
+    /// Whether every gap is alike to the eye: none is more than half a pixel larger than another.
+    #[must_use]
+    pub fn is_even(&self) -> bool {
+        let sizes = || self.gaps.iter().map(|gap| gap.size);
+        let least = sizes().fold(f64::INFINITY, f64::min);
+        sizes().all(|size| size - least <= SAME)
+    }
+
     /// The gaps that differ to the eye from the usual one, with their places; all of them where no
     /// size is the usual one.
     pub fn odd(&self) -> impl Iterator<Item = (usize, &Gap)> {
@@ -259,7 +284,7 @@ impl Spacing {
         self.gaps
             .iter()
             .enumerate()
-            .filter(move |(_, gap)| usual.is_none_or(|usual| (gap.size - usual).abs() > 0.5))
+            .filter(move |(_, gap)| usual.is_none_or(|usual| (gap.size - usual).abs() > SAME))
     }
 }
 

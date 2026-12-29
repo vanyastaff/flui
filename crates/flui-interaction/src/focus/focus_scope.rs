@@ -2847,6 +2847,17 @@ impl FocusScopeNode {
         }
     }
 
+    /// Makes `node`, a descendant, the one [`set_first_focus`](Self::set_first_focus) goes to while
+    /// nothing in this scope had the focus: the wish of an `autofocus` that a scope closed to the
+    /// focus refused.
+    pub fn prefer_first_focus(&self, node: &Rc<FocusNode>) {
+        if self.focused_child().is_none() && self.inner.has_descendant_node(node) {
+            self.focus_history
+                .borrow_mut()
+                .push_front(Rc::downgrade(node));
+        }
+    }
+
     /// Record a descendant as most recently focused.
     pub(crate) fn record_focus(&self, node: &Rc<FocusNode>) {
         // Any descendant focus satisfies a queued "first focus" request,

@@ -69,6 +69,7 @@ fn a_test_s_end_asks_every_check_by_default() {
             AuditRule::Unreachable,
             AuditRule::NoKeyboard,
             AuditRule::FocusOrder,
+            AuditRule::OffCentre,
         ]
     );
     assert_eq!(checks.expected, []);

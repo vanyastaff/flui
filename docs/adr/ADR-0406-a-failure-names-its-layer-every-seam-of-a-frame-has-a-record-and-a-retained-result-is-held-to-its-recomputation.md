@@ -46,8 +46,8 @@ host that fed the frame its input. At `af8d59a`:
 | The recomputation exists: a reassemble renews the scene, rebuilds every element and makes all four pipeline marks | `PipelineOwner::reassemble` (`crates/flui-rendering/src/pipeline/owner/reassemble.rs`), `PresentationState::reassemble` (`crates/flui-runtime/src/presentation.rs:1110`) |
 | That reassemble sets the layout flag on every node itself, past the invalidation walk, so it does to each node what the walk does besides: it discards the node's layout cache and lifts its layout poison | `PipelineOwner::reassemble`; the walk is `commit_needs_layout` (`crates/flui-rendering/src/pipeline/scheduler.rs`); Flutter's `reassemble` goes through `markNeedsLayout`, which clears the box's cache (`flutter/flutter@3.50.1 rendering/object.dart:2033`, `rendering/box.dart:2861`) |
 | The engine computes a frame in two steps with a typed value between them, and no test above the engine reads it: the painter records a Command IR, and replay turns it into render passes | `record::command_ir::{DrawItem, DrawRun}`, `pub(crate)` (`crates/flui-engine/src/record/command_ir.rs:830`, `:1342`); `crates/flui-engine/ARCHITECTURE.md`, "Record/replay boundary" |
-| A headless window's frames are drawn by nothing: its sink keeps the scene. The capture that runs a window slot's frame protocol and reads it back is the engine's own, for its own tests | `HeadlessSink` (`crates/flui-testing/src/host/sink.rs:22`); `#[cfg(test)] pub(crate) struct RetainedCapture` (`crates/flui-engine/src/headless.rs:462`) |
-| What the raster side did for a frame reaches the frame's record only from a window a raster backend draws, and no perf scenario holds it | `flui_foundation::RasterCounters` (`crates/flui-foundation/src/raster_counters.rs`), carried by `FrameSettlement::counters`, `FrameSnapshot::raster` and `FrameReport::raster`, which `FrameReport::counters` does not list; `RetainedCapture::counters` (`crates/flui-engine/src/headless.rs`) |
+| A headless window mounted without a renderer has its frames drawn by nothing: its sink keeps the scene. The capture that runs a window slot's frame protocol and reads it back is the engine's own, for its own tests | `HeadlessSink` (`crates/flui-testing/src/host/sink.rs:22`); `RetainedCapture`, `cfg(test)` (`crates/flui-engine/src/tests/retained_capture.rs`) |
+| What the raster side did for a frame reaches the frame's record only from a window a raster backend draws | `flui_foundation::RasterCounters` (`crates/flui-foundation/src/raster_counters.rs`), carried by `FrameSettlement::counters`, `FrameSnapshot::raster` and `FrameReport::raster`; `RetainedCapture::counters` (`crates/flui-engine/src/tests/retained_capture.rs`) |
 
 The defects reviews find most often here are a copy of state that misses its source and a mark
 that was not made ([`AGENTS.md`](../../AGENTS.md), "Recurring defects"). Both are invisible at the
@@ -117,7 +117,7 @@ impl Seam {
 | `Paint` | each repaint boundary's commands, in the boundary's own coordinates | the render objects' paint | the content the pipeline keeps for its frame node and for each boundary it published, `flui_rendering::testing::seam::paint` | `Configuration`, `Layout` |
 | `Semantics` | each semantics node's depth, what its configuration says (role, names, states, actions) and its transform and rect, which hold no id | the semantics phase | the semantics tree the pipeline assembled, `flui_rendering::testing::seam::semantics` | `Configuration`, `Layout` |
 | `Scene` | the presented scene: its layers by depth and its commands placed in the window | `flui-layer`, driven by the presentation in `flui-runtime` | the scene the window's sink was presented: the snapshot of its layers and its `DrawList` | `Paint`, `Layout` |
-| `Raster` | the Command IR of the scene drawn whole: each draw item in painter order with its depth, a segment's runs by kind and number of instances, an offscreen group by its operator | `flui-engine`'s recording (`FramePainter`, `DrawBatcher`) | `Rasterize::record` (§5) | `Scene` |
+| `Raster` | the Command IR of the scene drawn whole: each draw item in the order it is drawn, a group's contents under it, a segment's runs by kind and count and each run's instances with their values | `flui-engine`'s recording (`FramePainter`, `DrawBatcher`) | `Present::present_recorded` (§5) | `Scene` |
 | `Pixels` | the image the window's renderer keeps, a line a row of device pixels: what a window would show, its motion at rest | `flui-engine`'s frame protocol: what it kept, its replay, its shaders and the named adapter | `Present::kept` (§5) | `Raster` |
 
 A record states what a frame is, never how it was reached: it holds no address, no id a process
@@ -128,9 +128,13 @@ was laid out, patched, recorded or replayed) is a count of `Frame::report`, wher
 it.
 
 The `Raster` record is absolute by how it is taken: a renderer that kept nothing draws the
-presented scene whole, and the kit prints what it recorded. It holds no buffer offset, atlas
-position or texture id, which depend on what was drawn before. What the frames of the window's
-own renderer recorded and what they replayed are counts (§5).
+presented scene whole, and prints what it recorded on the way. It holds no buffer offset, atlas
+position or texture id, which depend on what was drawn before. So a glyph is told from another only
+by its quad, and the part of an image a quad shows and the curves of a path are read in `Scene`,
+not there; so is what the replay reads from the scene itself: the texels of an image, the camera,
+lights and meshes of a 3D scene. The quads by which a pass shows the glass drawn before it are
+chosen as the frame is lowered, after the record. What the frames of the window's own renderer
+recorded and what they replayed are counts (§5).
 
 `Configuration` is a seam of its own because it is where a widget's mistake lands: a view that
 builds the wrong padding leaves `Build` equal and `Configuration` different, and is told apart
@@ -363,7 +367,7 @@ sink that draws nothing unless the test mounts it with a renderer.
 
 ADR-0400 §6 gives the kit one seam to the engine, `Rasterize`: a layer tree in and pixels out, by
 a renderer that keeps nothing between two calls. It stands, and `Settled::golden` compares its
-image as before. It gains `record`, and beside it stands `Present`, the renderer of a window:
+image as before. Beside it stands `Present`, the renderer of a window:
 
 ```rust
 // flui_layer::testing, re-exported by flui_testing::frame
@@ -382,18 +386,13 @@ pub trait Present {
     /// Draws one frame over the kept image through the engine's frame protocol, and returns what
     /// the raster side did for it.
     fn present(&mut self, frame: WindowFrame<'_>) -> Result<RasterCounters, RasterizeError>;
+    /// Draws one frame as `present` does, and returns the Command IR recorded for it, printed:
+    /// the `Raster` record, asked of a renderer that kept nothing.
+    fn present_recorded(&mut self, frame: WindowFrame<'_>) -> Result<String, RasterizeError>;
     /// The kept image: the `Pixels` record.
     fn kept(&self) -> Result<RasterImage, RasterizeError>;
     /// The adapter, which a capture's header names (`CapturedRenderer::Drew`).
     fn adapter(&self) -> RasterAdapter<'_>;
-}
-
-pub trait Rasterize {
-    // ADR-0400 §6: a layer tree in, its pixels out.
-
-    /// The Command IR this renderer records for `version` drawn whole, printed: the `Raster`
-    /// record (not built yet).
-    fn record(&self, version: &SceneVersion) -> Result<String, RasterizeError>;
 }
 
 // flui_testing::scenario
@@ -409,8 +408,23 @@ impl TestWindow {
 - **Where the traits live.** `flui-testing` is in tier K, above `flui-engine`'s tier R, and tier K
   may not reach the engine; the engine may not name a crate above it (ADR-0081). So both traits
   are declared in `flui_layer::testing`, whose types they speak and which both crates name, the
-  kit re-exports them, and `flui-engine`'s `testing` feature implements them over the capture its
-  own readback tests drive (`RetainedCapture`, `cfg(test)` today).
+  kit re-exports them, and `flui-engine`'s `testing` feature implements them.
+- **The engine draws a test's window by a path an application has.** `Present` is implemented over a
+  standing image (`SlotTarget::Standing`, ADR-0554 §5) of a context on a device the renderers share
+  (ADR-0554 §6): `flui_engine::testing::WindowRenderers` opens them, and
+  `flui::testing::golden::window_renderer` hands them to `drawn_by`. The image is drawn by the plan of a
+  window whose surface cannot be copied from, and where the scene draws nothing it has the scene's
+  background, where an application's standing image is clear. Its fills are drawn as tiles however
+  many they are: the route ADR-0515 chooses at a whole frame and keeps through the partial ones
+  after it is state of the window, by which an image kept and one drawn whole would part at every
+  edge with nothing stale. A path drawn from triangles all the same (`Paint::shares_edges`, or one the
+  tiles refuse) keeps the mesh flattened at its first scale over a sixteenth of an octave, so while it
+  is scaled its edges may still part by that. A frame the engine drew around a panic (ADR-0540) is
+  refused, where an application's window shows it. The capture of the engine's own readbacks
+  (`RetainedCapture`) stays `cfg(test)`: it is a second copy of the slot around the frame
+  protocol, so a test through it would not reach the slot an application's frame goes through. What a
+  surface adds (acquiring, the copy into it, the present, stripes in text, headroom, the opaque
+  colour of a transparent background) stays with `window_present` and the engine's readbacks.
 - **The cold frame is drawn by a window's renderer that kept nothing.** `open` answers a renderer
   that has kept nothing at every call: one for the window, one for each frame computed whole, which
   is given the scene, full damage and every texture's newest image. Both run the frame protocol, so
@@ -418,6 +432,12 @@ impl TestWindow {
   like any other, which `Rasterize`, given a layer tree alone, could not draw. The two share the
   device and nothing else: a capture, a golden or a `recompute` between two frames changes neither
   the next frame's counts nor its kept image.
+- **The record is of a frame that was drawn.** The text is printed as the frame's recording is handed
+  over to be lowered, once the fills have their route and the runs are joined.
+  A `Rasterize::record` beside the pixels would record a layer tree by a second path, without
+  the textures and without the frame protocol. `Frame::capture` at a window with a renderer opens one
+  for the record. A recomputation takes none: both of its captures would record one scene from
+  nothing.
 - **One rule for a frame's damage.** A window mounted with the renderer has a sink that keeps an
   image, and `FrameSink`'s contract gives every such sink one rule, `flui_layer::RasterBase`.
   `RasterBase::damage_for` answers what the publication damaged, the users of the frame's texture
@@ -467,12 +487,13 @@ cache evicted are the work of the painter every window of a GPU context shares: 
 report carries that work since the previous delivered report on the context, from any window,
 and a frame that fails, is skipped or is not shown, or a scene drawn outside a frame, adds to the
 next report. The two timings (`inbox_wait_us`, `raster_cpu_us`) and `FrameReport::gpu_time` are
-measurements, not counts. The raster counts are not a baseline section: `FrameReport::counters`
-lists none of them, so no perf scenario holds them, and the scenario that would hold them under
-their own keys waits with the `Raster` and `Pixels` seams ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)). Such a
-scenario holds counts only, since the heap and the instructions of a window that renders include
-the driver's; the engine's cost in those two instruments is for a `perf` target of `flui-engine`'s
-own (ADR-0396 §5), whose scenarios draw scenes with no render object above them.
+measurements, not counts. `FrameReport::counters` lists the work counts of a window a renderer drew
+after the frame's own, so a perf scenario over such a window holds them in one file, and a failed
+hold names the ones that moved under the raster section; a window with no renderer lists none. Such
+a scenario holds counts only, since the heap and the instructions of a window that renders include
+the driver's. `flui-engine`'s own `perf` target (ADR-0396 §5) holds the same keys for scenes with
+no render object above them, drawn through `WindowRenderers`; it holds no heap or instruction count
+of a recording.
 
 A defect found by any row is pinned in `flui-engine` (§6). Three of its oracles stand: the CPU
 model of the blender (`blend_oracle.rs`), the analytic coverage reference (`crates/flui-engine/src/tests/aa_oracle.rs`),
@@ -569,10 +590,26 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   `a_resized_window_is_drawn_at_its_new_size`,
   `a_texture_s_new_image_reaches_the_kept_image_and_the_one_drawn_whole` and
   `a_renderer_that_panicked_is_replaced_and_given_the_textures_again`.
-- The engine's tests of the two seams (`Present::kept` over a run of frames against a cold frame,
-  a cold draw beside a window's renderer, one scene's `Raster`
-  record after frames that filled the atlases and the recording cache) and the perf scenarios that
-  hold the raster counts wait with the parts of §5 not built ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
+- In `flui-engine`, `a_window_s_renderer_draws_what_a_cold_one_draws` holds `Present::kept` over a run
+  of frames to a cold frame and to the capture a golden is drawn by,
+  `a_stale_kept_image_parts_from_the_cold_frame` that a damage which misses a change is seen,
+  `present_counts_what_the_capture_counted` the counts of each frame, and
+  `a_cold_draw_leaves_the_window_s_renderer_alone` a cold draw beside a window's renderer. In the
+  facade's `golden` target `a_window_drawn_by_the_engine_keeps_its_scene_drawn_whole` runs a tester's
+  window through it. `a_raster_record_survives_what_was_drawn_before` holds the record of one scene to the
+  same text after other scenes filled the glyph atlas and the image and path caches, and
+  `a_raster_record_parts_at_the_draw_that_differs` one changed colour to one line, and
+  `a_raster_record_says_what_each_scissor_cuts` a clip to the draws it cuts,
+  `a_raster_record_tells_what_each_draw_reads` a texture, an image and a program to the draw that
+  reads it, and in `flui-rendering` `a_3d_command_says_what_its_scene_holds` a 3D scene to its `Scene`
+  record. In `flui-testing`
+  `what_the_renderer_recorded_is_told_from_what_it_drew` is the row of `Raster` and of `Pixels` in the
+  table of planted changes, by a renderer with no adapter.
+- `a_report_s_raster_section_covers_the_frames_of_its_move` and
+  `a_chunk_recorded_twice_moves_only_the_raster_keys` (`flui-testing`) hold the raster section of a
+  window with a renderer, and the scenarios `window_first_frame`, `window_recolored_chunk`,
+  `window_panel_under_chunks` and `window_scrolled_one_screen` of `flui-engine`'s `perf` target the
+  raster keys of a scene of 1 000 chunks.
 - `a_frame_s_damage_is_composed_in_one_place` (`flui-layer`): a patch, a texture's users, both, and
   the threshold over both.
 - `a_report_carries_only_the_raster_counters_of_the_frame_its_pump_settled` (`flui-testing`):

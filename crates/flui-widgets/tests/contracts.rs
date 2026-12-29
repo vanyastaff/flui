@@ -1146,6 +1146,10 @@ fn toolbar_pages() {
                 "toolbar_pages::a_right_to_left_toolbar_mirrors_its_page",
                 crate::toolbar_pages::a_right_to_left_toolbar_mirrors_its_page,
             ),
+            (
+                "toolbar_pages::a_plain_page_button_centres_its_arrow_in_a_tall_toolbar",
+                crate::toolbar_pages::a_plain_page_button_centres_its_arrow_in_a_tall_toolbar,
+            ),
         ],
     );
 }

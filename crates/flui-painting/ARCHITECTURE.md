@@ -354,6 +354,11 @@ to another box with sums (`ParagraphLayout::count_lines`). `StableWidths` speaks
 the lines are broken at, which `Counted::width` holds. It reaches down to the balanced width for lines that are
 counted alone: they are all as high, where others may be balanced in one box and too high in the next.
 
+An indent (`TextIndent`, ADR-0584) takes its room from the lines it names: a line ends where it is wider than
+the box less its indent, in Parley and in the sums alike. The box a line needs is `box_for`
+(`parley_text/indent.rs`), the least one for which that difference holds, since the sum of the two rounds
+otherwise. A label has no indent, so the shaping keeps it beside the layout and a text of one line pays nothing.
+
 Where an ellipsis may stand for some of the text (`TextOverflow`, ADR-0503), the paragraph also holds a
 `Cutting` (`parley_text/shape/cutting.rs`): the ellipsis, shaped once for a style and shared by the
 cache, and for each kept line the range of its text that is hidden. `parley_text/cut.rs` finds a range

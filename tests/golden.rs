@@ -5,6 +5,7 @@
 //! goldens step sets it).
 
 use flui::prelude::*;
+use flui::testing::frame::{CapturedRenderer, Seam};
 use flui::testing::golden::{self, Held};
 use flui::testing::scenario::{TestError, TestWindow, Tester, WindowSpec};
 use flui_foundation::geometry::DevicePixelRatio;
@@ -25,6 +26,13 @@ fn card() -> impl IntoView {
                 .child(Center::new().child(Text::new("FLUI"))),
         ),
     )
+}
+
+/// [`card`] with another ground and text.
+fn changed_card() -> impl IntoView {
+    Container::new()
+        .color(Color::rgb(32, 36, 44))
+        .child(Center::new().child(Text::new("drawn")))
 }
 
 /// A 160 x 100 window at two device pixels per logical pixel.
@@ -94,4 +102,43 @@ fn a_golden_name_is_refused_before_the_frame_is_drawn() {
         panic!("an upper-case name with a dash is refused as a golden failure: {refused:?}");
     };
     assert!(reason.starts_with("the golden name \"Card-1\""), "{reason}");
+}
+
+/// A window drawn by the engine keeps the image its last frame leaves: over frames that change
+/// shapes, colours and glyphs it is the scene drawn whole by a renderer that kept nothing.
+/// Each frame's report carries what the engine did for it.
+#[test]
+fn a_window_drawn_by_the_engine_keeps_its_scene_drawn_whole() {
+    let renderer = match golden::window_renderer() {
+        Ok(renderer) => renderer,
+        Err(error) => {
+            assert!(!required(), "the run requires a renderer: {error}");
+            eprintln!("skipping: no usable GPU ({error})");
+            return;
+        }
+    };
+    let mut t = Tester::mount_in(card(), window().drawn_by(renderer));
+    let first = t.frame().capture();
+    assert!(
+        matches!(first.taken_on().renderer, CapturedRenderer::Drew(_)),
+        "{:?}",
+        first.taken_on().renderer
+    );
+    assert_eq!(t.recompute().held.last(), Some(&Seam::Pixels));
+
+    t.replace_root(changed_card());
+    drop(t.settle());
+    let second = t.frame().capture();
+    let recorded = second.record(Seam::Raster).expect("the scene is recorded");
+    assert!(recorded.contains("Glyph x"), "{recorded}");
+    assert_ne!(Some(recorded), first.record(Seam::Raster));
+    let record = second.record(Seam::Pixels).expect("the window is drawn");
+    assert_eq!(record.lines().next(), Some("320 by 200"));
+    assert_ne!(Some(record), first.record(Seam::Pixels));
+    assert_eq!(t.recompute().held.last(), Some(&Seam::Pixels));
+
+    t.replace_root(card());
+    let raster = t.frame().report().raster;
+    let raster = raster.expect("a frame of the engine is counted");
+    assert_ne!(raster.nodes_entered, 0);
 }

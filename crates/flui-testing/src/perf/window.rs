@@ -76,6 +76,10 @@ impl Measured {
     /// delivered input. The scene's damage is the last patch's, as a frame's
     /// report gives it. `None` when the host had no window at either end, so a
     /// window that read no totals never reports zero work.
+    ///
+    /// It holds no [`raster`](FrameReport::raster) section, and its cost would count the heap of a
+    /// renderer drawing on this thread: what a renderer did is read frame by frame, from
+    /// [`Frame::report`](crate::frame::Frame::report).
     #[must_use]
     pub fn report(&self) -> Option<&FrameReport> {
         self.report.as_ref()

@@ -636,3 +636,84 @@ fn an_element_the_frame_does_not_show_is_refused() {
         }
     });
 }
+
+/// What a test expects of a place holds or fails with the numbers and with whose doing they are.
+#[test]
+fn a_test_expects_a_label_in_the_centre_and_even_gaps() {
+    let pad = |left: f64, top: f64| {
+        Padding::only(left, top, 0.0, 0.0).child(Center::new().child(Text::new("Go")))
+    };
+    let empty = RawButton::new(spacer(8.0))
+        .identifier("a")
+        .on_pressed(|_| {});
+    let empty = Center::new().child(empty);
+    let centred: [(BoxedView, &[&str]); 4] = [
+        (button("a", pad(0.0, 0.0)), &[]),
+        // Its letters are a little above the middle of its lines.
+        (button("a", pad(0.0, 1.2)), &[]),
+        (
+            button("a", pad(12.0, 0.0)),
+            &[
+                "is not in the centre of the box drawn around it",
+                "6 right by RenderPadding",
+                "padding=left 12",
+                "scenario_layout.rs:",
+            ],
+        ),
+        (empty.boxed(), &["nothing in it is drawn"]),
+    ];
+    let a = find::id("a");
+    for (screen, said) in centred {
+        failed_with(
+            said,
+            &on(screen, |t| t.try_expect_centred(&a).map_err(text)),
+        );
+    }
+    let row = |last: f64| {
+        let of = vec![
+            square("a"),
+            spacer(8.0),
+            square("b"),
+            spacer(last),
+            square("c"),
+        ];
+        Row::new(of).boxed()
+    };
+    let even: [(BoxedView, &[&str]); 4] = [
+        (row(8.0), &[]),
+        (row(8.4), &[]),
+        (
+            row(12.0),
+            &[
+                "does not stand among neighbours with even gaps",
+                "gaps 8, 12",
+                "12 RenderConstrainedBox",
+            ],
+        ),
+        (
+            Row::new(vec![square("a"), square("b")]).boxed(),
+            &["even gaps"],
+        ),
+    ];
+    for (screen, said) in even {
+        failed_with(
+            said,
+            &on(screen, |t| t.try_expect_even_gaps(&a).map_err(text)),
+        );
+    }
+}
+
+fn text(error: TestError) -> String {
+    error.to_string()
+}
+
+/// `outcome` failed with every part of `said`, and held where there is none.
+fn failed_with(said: &[&str], outcome: &Result<(), String>) {
+    assert_eq!(outcome.is_err(), !said.is_empty(), "{said:?}: {outcome:?}");
+    for part in said {
+        assert!(
+            outcome.as_ref().is_err_and(|error| error.contains(part)),
+            "{part}: {outcome:?}"
+        );
+    }
+}

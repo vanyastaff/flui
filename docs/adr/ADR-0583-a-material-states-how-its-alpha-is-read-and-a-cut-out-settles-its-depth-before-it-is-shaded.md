@@ -2,6 +2,9 @@
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
+- **Revised:** 2026-12-29: a cut-out keeps its area as it goes away, by ADR-0585; a ray goes through its holes.
+- **Superseded-by:** [ADR-0585](ADR-0585-the-levels-of-a-cut-outs-texture-hold-how-much-of-it-is-there.md) §2 only for what is
+  covered where a texture is read past its first level
 - **Supersedes:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   §1 only for what sets batches apart and in which order the opaque pass draws them, and §4 only for
   which materials are translucent
@@ -93,16 +96,18 @@ that covers it, and no order shows.
 
 At one sample a pixel is covered or not, and one draw compares the alpha and discards.
 
+Past the first level of the texture the alpha is the share that is there, and is read so (ADR-0585).
+
 How alpha is read and the cutoff take the two free components of an instance's normal matrix: it stays
-160 bytes, and cut-outs of different cutoffs share a batch.
+160 bytes, and cut-outs of different cutoffs share a batch where they have one texture or none.
 
 ### §3 A cut-out casts its shape
 
 Cut-outs are drawn into the shadow atlas by a pipeline whose fragment stage reads the base colour's alpha
 and discards below the cutoff, with the group of their material bound beside the view's. It reads the
-first level of the texture: the others average leaves and gaps, and a plant of a few texels in the atlas
-would cast nothing. The batches of a mesh that are not cut-outs are drawn as one run without a fragment
-stage. They come before the cut-outs in the order of batches, so a cut-out does not split the run.
+first level of the texture: the others hold how much is there, and a plant of a few texels in the atlas
+would be compared as a whole. The batches of a mesh that are not cut-outs are drawn as one run without a
+fragment stage. They come before the cut-outs in the order of batches, so a cut-out does not split the run.
 
 ### §4 The pipelines of cut-outs are built apart
 
@@ -115,11 +120,10 @@ built ahead of the frames (`DeferredPipeline::Scene3dCutouts`).
 - Good, because an `Opaque` file draws no holes, and its textured instances need no order.
 - Bad, because at four samples the vertices of a cut-out are transformed twice, and its base colour is
   sampled three times.
-- Bad, because the levels of a texture average its alpha: a cut-out with more gaps than leaves loses area
-  as it goes away. `docs/gaps.md` says so.
 - Bad, because an image is premultiplied in its eight bits: under a cutoff of a few hundredths the
   colours of the faintest texels that are there come out coarse.
-- Bad, because a ray and a drag meet the whole mesh, holes included.
+- Bad, because a ray goes through the holes of an image of decoded pixels alone: it meets the whole mesh of
+  a cut-out whose texture is `KTX2` blocks or a live surface, whose alpha the processor does not have.
 - Neutral, because which samples a share of a pixel fills is the device's choice. Where another surface
   lies at the very depth of a cut-out, the pixels its edge crosses may show either.
 
@@ -132,6 +136,7 @@ built ahead of the frames (`DeferredPipeline::Scene3dCutouts`).
   `a_cut_out_casts_its_shape`, `an_opaque_material_ignores_its_alpha`.
 - `scene3d_glb_maps`: `a_material_takes_the_meaning_of_its_alpha`,
   `a_written_material_keeps_the_meaning_of_its_alpha`.
+- `scene3d_cutout_rays`: a ray through a hole, and the edge it finds.
 - `scene3d_contract::a_cutoff_is_part_of_what_a_material_is`: both the cutoff and the mode are part of
   what a frame is compared by.
 - `building_every_deferred_pipeline_leaves_none_to_build`.

@@ -344,6 +344,7 @@ fn upload_map(
         image: [width, height],
         levels: mip_count,
         straight: false,
+        cutoff: None,
     });
     (
         texture.create_view(&wgpu::TextureViewDescriptor::default()),

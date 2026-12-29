@@ -37,7 +37,7 @@
 //! | `RenderAnimatedAlign` | `harness_animated_align_*` | yes | yes | no | yes | tick relayout, refused value |
 //! | `RenderAnimatedSizeFactor` | `harness_animated_size_factor_*` | yes | yes | no | yes | tick relayout, queries, overshoot |
 //! | `RenderAnimatedInset` | `harness_animated_inset_*` | yes | yes | yes | yes | tick relayout, queries, shown clip |
-//! | `RenderAnimatedDecoratedBox` | `harness_animated_decorated_box_*` | yes | yes | yes | yes | tick repaint |
+//! | `RenderAnimatedDecoratedBox` | `harness_animated_decorated_box_*` | yes | yes | yes | yes | tick repaint, track |
 //! | `RenderPaintAnchor` | `harness_paint_anchor_*`, `harness_skeleton_band_*` | yes | yes | yes | — | anchor offset across a boundary |
 //! | `RenderNativeView` | `harness_native_view_*` | yes | yes | yes | yes | hole over the stand-in, semantics |
 //! | `RenderOverPopups` | `harness_over_popups_*` | yes | yes | yes | no | over the pages of popups |
@@ -8138,6 +8138,66 @@ fn harness_animated_decorated_box_tick_repaints_without_layout() {
         (0, 0),
         "an unchanged sample marks nothing"
     );
+}
+
+fn harness_animated_decorated_box_states_its_track_until_it_settles() {
+    use flui_layer::{CubicBezier, CubicBezierTrack, DecorationTrack, Layer, TrackTime};
+    use flui_objects::RenderRepaintBoundary;
+
+    let start = TrackTime::from_nanos(2_000_000_000);
+    let whole = Duration::from_millis(100);
+    let [red, blue] = [Color::RED, Color::BLUE].map(BoxDecoration::with_color);
+    let fade = CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, 1.0, 0.0);
+    let track = DecorationTrack::still(red)
+        .try_sent(blue.clone(), start, fade.expect("a track"))
+        .expect("a fade");
+    let source = Rc::new(flui_animation::ConstantAnimation::new(blue));
+    let stated = |track| RenderAnimatedDecoratedBox::new(Rc::clone(&source) as _).with_track(track);
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .child(box_node(Mounted::new(stated(Some(track.clone())))).label("box")),
+    )
+    .with_size(Size::new(40.0, 40.0))
+    .run_frame();
+    let tracks = |run: &FrameRun| {
+        let tree = run.layer_tree().expect("a painted frame");
+        tree.iter()
+            .filter_map(|(_, node)| match node.layer() {
+                Layer::DecorationMotion(layer) => Some(layer.track().clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let boxed = run.id("box");
+    assert_eq!(tracks(&run), std::slice::from_ref(&track));
+    assert!(run.hit(20.0, 20.0).contains(&boxed));
+
+    let change =
+        |run: &mut FrameRun,
+         of: &dyn Fn(&mut Mounted<RenderAnimatedDecoratedBox>) -> RenderUpdateImpact| {
+            let mut asked = RenderUpdateImpact::NONE;
+            let owner = run.owner_mut();
+            update_render_object::<Mounted<RenderAnimatedDecoratedBox>>(owner, boxed, |node| {
+                asked = of(node);
+                asked
+            });
+            run.pump();
+            asked
+        };
+    let asked = change(&mut run, &|node| settled_at(node, start));
+    assert_eq!(asked, RenderUpdateImpact::NONE, "on its way");
+    let asked = change(&mut run, &|node| settled_at(node, TrackTime::REST));
+    assert_eq!(asked, RenderUpdateImpact::PAINT);
+    assert_eq!(tracks(&run), []);
+    let fills = run.draw_list().rects();
+    assert_eq!(
+        fills.iter().map(|(_, color)| *color).collect::<Vec<_>>(),
+        [Color::BLUE]
+    );
+    let again = change(&mut run, &|node| {
+        node.update(&mut stated(Some(track.clone())))
+    });
+    assert_eq!(again, RenderUpdateImpact::NONE, "drawn to its end once");
 }
 
 fn harness_animated_decorated_box_releases_proxy_after_tree_drop() {
@@ -20457,6 +20517,10 @@ fn family_clips_and_effects() {
             (
                 "animated_decorated_box_releases_proxy_after_tree_drop",
                 harness_animated_decorated_box_releases_proxy_after_tree_drop,
+            ),
+            (
+                "animated_decorated_box_states_its_track_until_it_settles",
+                harness_animated_decorated_box_states_its_track_until_it_settles,
             ),
             (
                 "animated_inset_clips_a_child_outside_its_box",
