@@ -1,0 +1,221 @@
+//! Rows of `RenderSpace3d` (ADR-0586): its planes are drawn from the farthest and hit from the
+//! nearest, where they are drawn; a hidden back is neither; and a turn lays nothing out.
+
+use std::f64::consts::{FRAC_PI_2, PI};
+
+use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
+use flui_objects::{BackFace, Placement3d, RenderColoredBox, RenderSpace3d};
+use flui_painting::DrawOp;
+use flui_painting::styling::Color;
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::testing::{
+    FrameRun, Probe, RenderTester, box_node, inspect, update_render_object,
+};
+use flui_rendering::traits::Motion;
+
+const COLORS: [Color; 3] = [Color::RED, Color::GREEN, Color::BLUE];
+const PLANES: [fn(f64, f64) -> RenderColoredBox; 3] = [
+    RenderColoredBox::red,
+    RenderColoredBox::green,
+    RenderColoredBox::blue,
+];
+const NAMES: [&str; 3] = ["0", "1", "2"];
+
+fn shown(pose: Matrix4) -> Placement3d {
+    Placement3d::new(pose, BackFace::Mirrored)
+}
+
+fn away(z: f64) -> Matrix4 {
+    Matrix4::translation(0.0, 0.0, z)
+}
+
+/// A space of a plane for each of `planes`, under a camera 600 px away.
+fn space(planes: &[(Placement3d, Size)]) -> FrameRun {
+    let places = planes.iter().map(|(place, _)| *place).collect();
+    let mut node = box_node(RenderSpace3d::new(places).with_perspective(Some(600.0)));
+    for (index, (_, size)) in planes.iter().enumerate() {
+        let plane = PLANES[index](size.width, size.height);
+        node = node.child(box_node(plane).label(NAMES[index]));
+    }
+    RenderTester::mount(node)
+        .with_constraints(BoxConstraints::loose(Size::new(400.0, 400.0)))
+        .run_frame()
+}
+
+/// The planes by their place in the list, as the frame draws them.
+fn drawn(run: &FrameRun) -> Vec<usize> {
+    let list = run.draw_list();
+    let colors = list
+        .commands()
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Rect { paint, .. } => COLORS.iter().position(|color| *color == paint.color),
+            _ => None,
+        });
+    colors.collect()
+}
+
+/// Which plane a pointer at the point meets.
+fn hit(run: &FrameRun, x: f64, y: f64) -> Option<usize> {
+    let first = run.hit_first(x, y)?;
+    (0..3).find(|&index| run.try_id(NAMES[index]) == Some(first))
+}
+
+fn turn(run: &mut FrameRun, next: RenderSpace3d) -> RenderUpdateImpact {
+    let (root, mut next) = (run.root(), Some(next));
+    let mut asked = RenderUpdateImpact::NONE;
+    update_render_object::<RenderSpace3d>(run.owner_mut(), root, |space| {
+        asked = space.set_space(next.take().expect("once"));
+        asked
+    });
+    run.pump();
+    asked
+}
+
+pub(super) fn harness_space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest() {
+    let size = Size::new(100.0, 60.0);
+    let mut run = space(&[
+        (shown(away(20.0)), size),
+        (shown(away(-20.0)), size),
+        (shown(away(0.0)), size),
+    ]);
+    assert_eq!(
+        run.box_geometry(run.root()),
+        size,
+        "a pose does not lay out"
+    );
+    assert_eq!(drawn(&run), [1, 2, 0]);
+    assert_eq!(hit(&run, 50.0, 30.0), Some(0));
+
+    // Turned to its back, the nearest is the farthest.
+    let places = [20.0, -20.0, 0.0].map(|z| shown(away(z))).to_vec();
+    let turned = || {
+        RenderSpace3d::new(places.clone())
+            .with_perspective(Some(600.0))
+            .with_pose(Matrix4::rotation_y(PI))
+    };
+    let moved = RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS;
+    assert_eq!(turn(&mut run, turned()), moved);
+    assert_eq!(drawn(&run), [0, 2, 1]);
+    assert_eq!(hit(&run, 50.0, 30.0), Some(1));
+
+    assert_eq!(turn(&mut run, turned()), RenderUpdateImpact::NONE);
+    let under_way = turned().with_motion(Motion::when(true));
+    assert_eq!(turn(&mut run, under_way), RenderUpdateImpact::PAINT);
+}
+
+/// A narrow plane stands before the far end of a wide one that leans. The middle of the wide one is
+/// nearer, and it is behind.
+pub(super) fn harness_space_3d_draws_a_wide_plane_behind_a_narrow_one_first() {
+    let lean = Matrix4::rotation_y(0.6);
+    let narrow = lean * Matrix4::translation(110.0, 0.0, 6.0);
+    let run = space(&[
+        (shown(narrow), Size::new(40.0, 40.0)),
+        (shown(lean), Size::new(300.0, 80.0)),
+    ]);
+    assert_eq!(drawn(&run), [1, 0]);
+    let seen = run
+        .owner()
+        .transform_to(run.id("0"), run.root())
+        .expect("a place")
+        .project_plane_point(20.0, 20.0)
+        .expect("in front of the camera");
+    assert_eq!(hit(&run, seen.0, seen.1), Some(0));
+}
+
+/// The two sides of a card that flips.
+pub(super) fn harness_space_3d_neither_draws_nor_hits_a_hidden_back() {
+    let size = Size::new(100.0, 60.0);
+    let back = Placement3d::new(Matrix4::rotation_y(PI), BackFace::Hidden);
+    let front = Placement3d::new(Matrix4::IDENTITY, BackFace::Hidden);
+    let mut run = space(&[(front, size), (back, size)]);
+    let at = |angle: f64| {
+        RenderSpace3d::new(vec![front, back])
+            .with_perspective(Some(600.0))
+            .with_pose(Matrix4::rotation_y(angle))
+    };
+    for (angle, side) in [
+        (FRAC_PI_2 - 0.2, 0),
+        (FRAC_PI_2 + 0.2, 1),
+        (PI, 1),
+        (1.5 * PI + 0.2, 0),
+        (0.0, 0),
+    ] {
+        let _ = turn(&mut run, at(angle));
+        assert_eq!(drawn(&run), [side], "{angle}");
+        assert_eq!(hit(&run, 50.0, 30.0), Some(side), "{angle}");
+    }
+    // From behind, and with nothing on the back, there is nothing.
+    let alone = RenderSpace3d::new(vec![front, front]).with_pose(Matrix4::rotation_y(PI));
+    let _ = turn(&mut run, alone);
+    assert_eq!(drawn(&run), [0_usize; 0]);
+    assert_eq!(hit(&run, 50.0, 30.0), None);
+}
+
+/// What a coordinate query answers is where the plane is drawn, and a hit there reads the point of the
+/// plane under it: one smaller than the space, out of its middle.
+pub(super) fn harness_space_3d_answers_where_a_plane_is_drawn() {
+    let pose = Matrix4::rotation_y(0.5) * Matrix4::translation(30.0, 0.0, 90.0);
+    let run = space(&[
+        (shown(away(-50.0)), Size::new(200.0, 100.0)),
+        (shown(pose), Size::new(40.0, 20.0)),
+    ]);
+    let plane = run.id("1");
+    let to_root = run
+        .owner()
+        .transform_to(plane, run.root())
+        .expect("a place");
+    // By hand: the corner (-20, -10) of the plane about its middle.
+    let [x, y, z] = pose.transform_point3([-20.0, -10.0, 0.0]);
+    let nearer = 1.0 - z / 600.0;
+    let expected = (100.0 + x / nearer, 50.0 + y / nearer);
+    let corner = to_root.project_plane_point(0.0, 0.0).expect("in front");
+    assert!(
+        (corner.0 - expected.0).hypot(corner.1 - expected.1) < 1e-9,
+        "{corner:?}"
+    );
+
+    let list = run.draw_list();
+    let [rect] = list.rects_of(COLORS[1])[..] else {
+        panic!("it is drawn once");
+    };
+    let whole = Rect::from_origin_size(Point::ZERO, Size::new(40.0, 20.0));
+    let answered = to_root.transform_rect(&whole);
+    assert!(
+        (rect.left() - answered.left()).abs() < 1e-6,
+        "{rect:?} {answered:?}"
+    );
+    assert!(
+        (rect.bottom() - answered.bottom()).abs() < 1e-6,
+        "{rect:?} {answered:?}"
+    );
+
+    let (x, y) = to_root.project_plane_point(3.0, 4.0).expect("in front");
+    let path = run.hit_with_transforms(x, y);
+    let (_, transform) = path.iter().find(|(id, _)| *id == plane).expect("it is hit");
+    let read = inspect::localize_hit_point(transform.expect("recorded"), x, y).expect("a point");
+    assert!((read.dx - 3.0).hypot(read.dy - 4.0) < 1e-9, "{read:?}");
+}
+
+/// A plane that turned out past the box of the space is hit there, as a tilted card is.
+pub(super) fn harness_space_3d_is_hit_on_a_plane_past_its_box() {
+    let size = Size::new(40.0, 40.0);
+    let run = space(&[(shown(Matrix4::translation(100.0, 0.0, 0.0)), size)]);
+    assert_eq!(hit(&run, 120.0, 20.0), Some(0));
+    assert_eq!(hit(&run, 20.0, 20.0), None);
+}
+
+/// More children than places stand in the middle.
+pub(super) fn harness_space_3d_stands_a_plane_with_no_place_in_the_middle() {
+    let node = box_node(RenderSpace3d::new(Vec::new()))
+        .child(box_node(RenderColoredBox::red(80.0, 40.0)).label("0"))
+        .child(box_node(RenderColoredBox::green(20.0, 20.0)).label("1"));
+    let run = RenderTester::mount(node)
+        .with_constraints(BoxConstraints::loose(Size::new(400.0, 400.0)))
+        .run_frame();
+    let small = run.draw_list().rects_of(COLORS[1]);
+    assert_eq!(small, [Rect::from_ltrb(30.0, 10.0, 50.0, 30.0)]);
+    assert_eq!(hit(&run, 40.0, 20.0), Some(1));
+    assert_eq!(hit(&run, 5.0, 5.0), Some(0));
+}
