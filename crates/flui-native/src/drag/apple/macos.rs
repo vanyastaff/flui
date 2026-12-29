@@ -6,6 +6,7 @@ use std::rc::Weak;
 use std::sync::Arc;
 use std::time::Instant;
 
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{DataTransferId, PopupId};
 use flui_platform::transfer::data::{
@@ -62,11 +63,16 @@ impl std::fmt::Debug for AppKitDrops {
 impl AppKitDrops {
     /// Hand each window what it hears, with no borrow held: a target answers through this transport.
     fn deliver(events: impl IntoIterator<Item = Event<Surface>>) {
+        let mut failure = FirstPanic::new();
         for (surface, event) in events {
             if let Some(window) = surface.window.upgrade() {
-                let _result = window.dispatch_input(PlatformInput::DragDrop(event));
+                // One window that panics on the drag leaving it takes nothing from the next.
+                failure.contain(|| {
+                    let _result = window.dispatch_input(PlatformInput::DragDrop(event));
+                });
             }
         }
+        failure.resume();
     }
 
     fn answer(&self, over: &Surface, drag: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
@@ -202,7 +208,10 @@ impl DragTransport for AppKitDrops {
 
     /// The source was told as `performDragOperation:` returned.
     fn conclude_drop(&self, id: DataTransferId, _: DropConclusion) {
-        self.drops.borrow_mut().conclude(id);
+        let board = self.drops.borrow_mut().conclude(id);
+        if let Some(board) = board {
+            board.conclude();
+        }
         let mut after = After::default();
         self.reads.0.lock().retire(id, &mut after);
         reads::run(&self.reads, after);
@@ -254,6 +263,7 @@ impl ReadSource for BoardReads {
         }
     }
 
-    /// AppKit has no way to stop a source that renders: the read keeps its place until it answers.
+    /// AppKit has no way to stop a source that renders: the read keeps its place until it answers. One
+    /// that still waits for the pasteboard thread is skipped there once its drop is concluded.
     fn cancel(&self, _: NonZeroU64) {}
 }

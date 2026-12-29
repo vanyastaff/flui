@@ -76,13 +76,6 @@ impl TestDrag {
     fn of_two_files(window: &Retained<NSWindow>) -> Retained<Self> {
         let main = MainThreadMarker::new().expect("the cases run on the main thread");
         let pasteboard = NSPasteboard::pasteboardWithUniqueName();
-        let files = ["/tmp/flui drop a", "/tmp/flui drop b"].map(|path| {
-            ProtocolObject::<dyn NSPasteboardWriting>::from_retained(NSURL::fileURLWithPath(
-                &NSString::from_str(path),
-            ))
-        });
-        pasteboard.clearContents();
-        assert!(pasteboard.writeObjects(&NSArray::from_retained_slice(&files)));
         let this = Self::alloc(main).set_ivars(DragIvars {
             window: RefCell::new(window.clone()),
             at: Cell::new(NSPoint::new(0.0, 0.0)),
@@ -90,7 +83,21 @@ impl TestDrag {
             pasteboard,
         });
         // SAFETY: `NSObject`'s initializer, sent once to the instance just allocated.
-        unsafe { msg_send![super(this), init] }
+        let drag: Retained<Self> = unsafe { msg_send![super(this), init] };
+        drag.takes_two_files();
+        drag
+    }
+
+    /// A drag of the two files takes the pasteboard.
+    fn takes_two_files(&self) {
+        let files = ["/tmp/flui drop a", "/tmp/flui drop b"].map(|path| {
+            ProtocolObject::<dyn NSPasteboardWriting>::from_retained(NSURL::fileURLWithPath(
+                &NSString::from_str(path),
+            ))
+        });
+        let pasteboard = &self.ivars().pasteboard;
+        pasteboard.clearContents();
+        assert!(pasteboard.writeObjects(&NSArray::from_retained_slice(&files)));
     }
 
     /// The drag is at `at` of `window`, from its bottom left.
@@ -118,6 +125,12 @@ impl TestDrag {
         // SAFETY: as above.
         unsafe { msg_send![view, performDragOperation: self] }
     }
+}
+
+/// AppKit sends a view the drags of the types it registered, so it registers files.
+fn takes_files(view: &NSView) -> bool {
+    let types = view.registeredDraggedTypes();
+    types.iter().any(|one| one.to_string() == "public.file-url")
 }
 
 /// What the window heard of drags since it was asked last.
@@ -168,6 +181,7 @@ pub(super) fn a_drop_is_answered_by_the_target_and_read_after_it() {
     let fixture = &shown.0;
     let window = &fixture.ns_window;
     let view = window.contentView().expect("a content view");
+    assert!(takes_files(&view));
     let height = view.bounds().size.height;
     let transport = data_transfer(&fixture.platform);
     let drag = TestDrag::of_two_files(window);
@@ -235,7 +249,7 @@ pub(super) fn a_drop_is_answered_by_the_target_and_read_after_it() {
     );
 
     // Another drag takes the pasteboard before the target asks again.
-    drag.ivars().pasteboard.clearContents();
+    drag.takes_two_files();
     let late = read(&transport, id, limits);
     assert!(matches!(late, Err(TransferError::SourceGone)), "{late:?}");
     transport.conclude_drop(id, DropConclusion::Taken);
@@ -254,6 +268,7 @@ pub(super) fn a_drag_over_a_menu_is_its_windows() {
     let content = window.contentView().expect("a content view");
     let surface = shown.show(7);
     let menu = view_of(&surface);
+    assert!(takes_files(&menu));
     let panel = panel_of(&menu);
     let drag = TestDrag::of_two_files(window);
     fixture.handler.take_calls();

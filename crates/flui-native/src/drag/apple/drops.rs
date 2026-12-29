@@ -187,16 +187,16 @@ impl<V: Clone + PartialEq, D> Drops<V, D> {
     }
 
     /// The target is done with `id`: its offer retires. A target that concludes a drag still over
-    /// it hears no more of it.
-    pub(super) fn conclude(&mut self, id: DataTransferId) {
+    /// it hears no more of it. Returns what a drop was read from.
+    pub(super) fn conclude(&mut self, id: DataTransferId) -> Option<D> {
         self.hover.take_if(|hover| hover.id == id);
-        self.retire(id);
+        self.retire(id)
     }
 
-    fn retire(&mut self, id: DataTransferId) {
+    fn retire(&mut self, id: DataTransferId) -> Option<D> {
         let _ = self.table.retire(id);
         self.feedback.remove(&id);
-        self.dropped.remove(&id);
+        self.dropped.remove(&id).map(|(data, _)| data)
     }
 }
 

@@ -38,6 +38,7 @@ use std::sync::Arc;
 
 use flui_foundation::PopupId;
 use flui_foundation::geometry::{Bounds, Point};
+use flui_foundation::panic::FirstPanic;
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{EditCommand, TextStoreHost};
 use flui_platform::transfer::data::DragTransport;
@@ -1027,8 +1028,11 @@ impl FluiContentView {
 
     /// The popup `id` of this view's window leaves the screen.
     pub(crate) fn popup_closed(&self, id: PopupId) {
-        self.ivars().input.popup_closed(&self.content(), id);
-        self.with_drops(|drops, view| drops.left(view, Some(id)));
+        // Two deliveries: a panic on the first keeps no drag over a popup that is gone.
+        let mut failure = FirstPanic::new();
+        failure.contain(|| self.ivars().input.popup_closed(&self.content(), id));
+        failure.contain(|| self.with_drops(|drops, view| drops.left(view, Some(id))));
+        failure.resume();
     }
 
     /// Give a key press to the content: the input method while a field has

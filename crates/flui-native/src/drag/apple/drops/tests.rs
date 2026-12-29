@@ -199,7 +199,7 @@ fn a_taken_drop_is_read_until_it_is_concluded() {
 
     // The next drag comes before the target is done with the drop.
     let next = entered(&mut drops, View::Window);
-    drops.conclude(id);
+    assert_eq!(drops.conclude(id), Some("the board"));
     assert!(matches!(
         drops.source(id, first),
         Err(TransferError::StaleOffer(_))

@@ -12,6 +12,7 @@
 //! `autoreleasepool` on the thread for each operation.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use flui_platform::{
@@ -67,9 +68,23 @@ fn resolve(name: Option<&str>) -> Retained<NSPasteboard> {
 
 struct MacOSPasteboard {
     board: Option<String>,
-    /// Read only while the pasteboard holds what it held at this change count (a drag's).
-    held: Option<isize>,
+    /// What a drop reads of a drag's pasteboard; `None` for a clipboard.
+    dropped: Option<DropHeld>,
     expiring: ExpiringRecord<isize>,
+}
+
+/// A drop's part of its drag's pasteboard.
+struct DropHeld {
+    /// The pasteboard is read only while it holds what it held at this change count.
+    change_count: isize,
+    /// The target is done with the drop: nobody waits for a read still queued.
+    concluded: Arc<AtomicBool>,
+}
+
+impl DropHeld {
+    fn is_over(&self, pasteboard: &NSPasteboard) -> bool {
+        self.concluded.load(Ordering::Relaxed) || pasteboard.changeCount() != self.change_count
+    }
 }
 
 impl MacOSPasteboard {
@@ -97,16 +112,16 @@ impl ServedClipboard for MacOSPasteboard {
     }
 
     fn read(&mut self, ask: &ClipboardAsk) -> ClipboardPayloadRead {
-        let (board, held) = (self.board.as_deref(), self.held);
+        let (board, dropped) = (self.board.as_deref(), self.dropped.as_ref());
         objc2::rc::autoreleasepool(|_pool| {
             let pasteboard = resolve(board);
-            let replaced = || held.is_some_and(|held| pasteboard.changeCount() != held);
-            if replaced() {
+            let over = || dropped.is_some_and(|dropped| dropped.is_over(&pasteboard));
+            if over() {
                 return Ok(None);
             }
             let read = read_payload(&pasteboard, ask)?;
             // Another drag may have begun while its owner rendered this.
-            Ok(read.filter(|_| !replaced()))
+            Ok(read.filter(|_| !over()))
         })
     }
 
@@ -198,11 +213,12 @@ fn read_payload(pasteboard: &NSPasteboard, ask: &ClipboardAsk) -> ClipboardPaylo
     for fmt in ask.formats() {
         if let ClipboardFormat::Media(mime) = fmt
             && mime.essence() == "text/uri-list"
+            // A list of several is one entry of the pasteboard as `write` leaves it, which no `NSURL`
+            // reads: its bytes are taken below as they are.
+            && !holds_a_list(pasteboard)
+            && let Some(read) = read_urls(pasteboard, mime, ask.limits())?
         {
-            match read_urls(pasteboard, mime, ask.limits())? {
-                None => continue,
-                read => return Ok(read),
-            }
+            return Ok(Some(read));
         }
         let uti_str = uti_for_format(fmt);
         if uti_str.is_empty() {
@@ -248,6 +264,13 @@ fn read_payload(pasteboard: &NSPasteboard, ask: &ClipboardAsk) -> ClipboardPaylo
     Ok(None)
 }
 
+/// Whether the entry for files is a URI list whole, as a clipboard write of one leaves it, and not the
+/// one URL the system's own applications write.
+fn holds_a_list(pasteboard: &NSPasteboard) -> bool {
+    let uti = NSPasteboardType::from_str(uti_for_mime(&Mime::new("text/uri-list")));
+    (pasteboard.dataForType(&uti)).is_some_and(|data| data.to_vec().contains(&b'\n'))
+}
+
 /// The files and links `pasteboard` holds, one for each of its items, as a URI list
 /// (`text/uri-list`, RFC 2483). A file is named by its path: Finder writes its reference, which
 /// means nothing to anyone else.
@@ -286,18 +309,29 @@ fn read_urls(
 /// What one drop left on the drag's pasteboard.
 pub(crate) struct DroppedBoard {
     pasteboard: Pasteboard,
+    concluded: Arc<AtomicBool>,
 }
 
 impl DroppedBoard {
     /// What the pasteboard `name` holds at its change count `held`.
     pub(crate) fn new(name: String, held: isize) -> Self {
+        let concluded = Arc::new(AtomicBool::new(false));
         Self {
             pasteboard: Pasteboard::new(MacOSPasteboard {
                 board: Some(name),
-                held: Some(held),
+                dropped: Some(DropHeld {
+                    change_count: held,
+                    concluded: Arc::clone(&concluded),
+                }),
                 expiring: ExpiringRecord::default(),
             }),
+            concluded,
         }
+    }
+
+    /// The target is done with the drop: a read not begun yet answers `None` without asking its source.
+    pub(crate) fn conclude(&self) {
+        self.concluded.store(true, Ordering::Relaxed);
     }
 
     /// The payload of `format`, read on the pasteboard thread while this one waits: `None` where
@@ -322,7 +356,7 @@ impl MacOSClipboard {
         Self {
             pasteboard: Pasteboard::new(MacOSPasteboard {
                 board: None,
-                held: None,
+                dropped: None,
                 expiring: ExpiringRecord::default(),
             }),
             #[cfg(test)]
@@ -336,7 +370,7 @@ impl MacOSClipboard {
         Self {
             pasteboard: Pasteboard::new(MacOSPasteboard {
                 board: Some(name.clone()),
-                held: None,
+                dropped: None,
                 expiring: ExpiringRecord::default(),
             }),
             board: Some(name),
@@ -499,7 +533,7 @@ mod tests {
     }
 
     /// What is written beside the text is read back through the system's
-    /// pasteboard under its own type: the markup, and the bytes of a media
+    /// pasteboard under its own type: the markup, a list of files, and the bytes of a media
     /// type the system has no name for. A read is held to its byte limit.
     #[test]
     fn markup_and_a_custom_type_cross_the_pasteboard_whole() {
@@ -507,6 +541,8 @@ mod tests {
 
         let clipboard = MacOSClipboard::for_test(test_board("rich"));
         let custom = Mime::new("application/x-flui-clipboard-test");
+        let list = Mime::new("text/uri-list");
+        let uris: Arc<[u8]> = Arc::from(*b"file:///tmp/a\r\nfile:///tmp/b%20c\r\n");
         let bytes: Arc<[u8]> = Arc::from([0xDE_u8, 0xAD, 0x00, 0xEF, 0x42]);
         crate::testing::clipboard::write_unobserved(
             &clipboard,
@@ -515,6 +551,10 @@ mod tests {
                 .with(TransferPayload::Custom {
                     mime: custom.clone(),
                     bytes: Arc::clone(&bytes),
+                })
+                .with(TransferPayload::Custom {
+                    mime: list.clone(),
+                    bytes: Arc::clone(&uris),
                 }),
         );
         let read = |formats: Vec<ClipboardFormat>, limits: TransferLimits| {
@@ -552,6 +592,17 @@ mod tests {
         assert_eq!(
             crate::testing::clipboard::read_within(ANSWER_WITHIN)(&clipboard).as_deref(),
             Some("plain")
+        );
+        assert_eq!(
+            read(
+                vec![ClipboardFormat::Media(list.clone())],
+                TransferLimits::default(),
+            ),
+            Ok(Some(TransferPayload::Custom {
+                mime: list,
+                bytes: uris,
+            })),
+            "a list of files copied here pastes back as it was"
         );
     }
 
