@@ -15,8 +15,9 @@ import java.util.Set;
  *
  * <p>The native library constructs every instance through JNI with a leaked reference handle and
  * binds {@link #called} and {@link #released} after checking {@link FluiHost#PROTOCOL}. Interface
- * calls reach {@link #called} with the method's name; {@code Object} methods are answered here so
- * framework registries that compare callbacks by identity or equality match the proxy instance.
+ * calls reach {@link #called} with the method's name and arguments; {@code Object} methods are
+ * answered here so framework registries that compare callbacks by identity or equality match the
+ * proxy instance.
  * When the callback becomes unreachable, a daemon thread drains its phantom reference and returns
  * the handle through {@link #released}.
  */
@@ -96,22 +97,19 @@ public final class FluiCallback implements InvocationHandler {
                     return "FluiCallback@" + Long.toHexString(handle);
             }
         }
-        int argument = 0;
-        if (args != null && args.length > 1 && args[1] instanceof Integer) {
-            argument = (Integer) args[1];
-        }
-        called(handle, method.getName(), argument);
+        called(handle, method.getName(), args);
         return null;
     }
 
     /**
-     * The interface method {@code method} was called on the proxy of {@code handle}.
+     * The interface method {@code method} was called on the proxy of {@code handle} with
+     * {@code arguments}, {@code null} for none.
      *
      * <p>An instance method, so the call holds this callback, and with it {@code handle}, for as
      * long as the native code runs: a static call would leave nothing referring to this callback
      * once {@code handle} is read, and the collector could release the handle mid-call.
      */
-    private native void called(long handle, String method, int argument);
+    private native void called(long handle, String method, Object[] arguments);
 
     /** The callback holding {@code handle} was collected and will not be called again. */
     private static native void released(long handle);

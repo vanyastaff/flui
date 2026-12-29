@@ -1,8 +1,10 @@
 //! [`DrawList`]: the draw commands of a presented scene, owned, and the walk that places them.
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{EdgeInsets, Rect};
-use flui_layer::SceneVersion;
+use flui_foundation::geometry::{EdgeInsets, Matrix4, Rect};
+use flui_layer::{
+    BoundaryContent, Entry, EntryAddress, EntryIndex, Layer, SceneNodeId, SceneVersion, TrackTime,
+};
 use flui_painting::styling::Color;
 use flui_painting::{DrawCommandBuf, DrawOp};
 
@@ -190,6 +192,78 @@ impl<'a> IntoIterator for &'a DrawList {
     }
 }
 
+/// A draw command as the raster side shows it at a time: what [`shown_commands`] reads.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ShownCommand {
+    /// The command, its transform to the window's space, moving transforms where they stand.
+    pub command: DrawCommandBuf,
+    /// The product of the opacity layers it stands in.
+    pub opacity: f64,
+    /// The colour of the innermost tint it stands in, which white ink takes.
+    pub tint: Option<Color>,
+    /// The bounds, in the window, of what the clip layers it stands in leave; `None` under no clip
+    /// layer. A clip its own chunk records is a command.
+    pub clip: Option<Rect>,
+}
+
+/// How the layers above an entry show it.
+#[derive(Clone, Copy)]
+struct Place {
+    space: Matrix4,
+    opacity: f64,
+    tint: Option<Color>,
+    clip: Option<Rect>,
+}
+
+impl Place {
+    /// What `layer` makes of it, its tracks read at `at`.
+    fn under(self, layer: &Layer, at: Option<TrackTime>) -> Self {
+        let mut place = self;
+        let clip = match layer {
+            Layer::Transform(layer) => {
+                let matrix = at.map_or_else(
+                    || layer.transform().flattened(),
+                    |at| layer.sample(at).0.flattened(),
+                );
+                place.space = self.space * matrix;
+                return place;
+            }
+            Layer::ClipRect(layer) => Some(layer.bounds()),
+            Layer::ClipRRect(layer) => Some(match at {
+                Some(at) => layer.clip_rrect_at(at).bounding_rect(),
+                None => layer.bounds(),
+            }),
+            Layer::ClipSuperellipse(layer) => Some(match at {
+                Some(at) => layer.clip_superellipse_at(at).outer_rect(),
+                None => layer.bounds(),
+            }),
+            Layer::ClipPath(layer) => Some(layer.bounds()),
+            Layer::Opacity(layer) => {
+                place.opacity *= layer.composite_at(at.unwrap_or(TrackTime::REST)).alpha();
+                None
+            }
+            Layer::ColorFilter(layer) => {
+                if let Some(track) = layer.track() {
+                    place.tint = Some(track.color_at(at.unwrap_or(TrackTime::REST)));
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(bounds) = clip {
+            let bounds = self.space.transform_rect(&bounds);
+            place.clip = Some(match self.clip {
+                Some(outer) => outer.intersect(&bounds).unwrap_or(Rect::ZERO),
+                None => bounds,
+            });
+        }
+        let offset = layer.local_translation();
+        place.space = self.space * Matrix4::translation(offset.dx, offset.dy, 0.0);
+        place
+    }
+}
+
 /// The draw commands of the chunks under `node` in `version` whose painter
 /// `selects`, in paint order, each placed in the space `node` sits in; what
 /// [`DrawList::of_scene`] reads.
@@ -204,13 +278,34 @@ impl<'a> IntoIterator for &'a DrawList {
 ///
 /// [`SceneVersion::follower_transform`]: flui_layer::SceneVersion::follower_transform
 pub fn scene_commands(
-    version: &flui_layer::SceneVersion,
-    node: flui_layer::SceneNodeId,
-    selects: impl Fn(flui_foundation::RenderId) -> bool,
-) -> Vec<flui_painting::DrawCommandBuf> {
-    use flui_foundation::geometry::Matrix4;
-    use flui_layer::{BoundaryContent, Entry, EntryAddress, EntryIndex, Layer, SceneNodeId};
+    version: &SceneVersion,
+    node: SceneNodeId,
+    selects: impl Fn(RenderId) -> bool,
+) -> Vec<DrawCommandBuf> {
+    walk(version, node, None, selects)
+        .into_iter()
+        .map(|shown| shown.command)
+        .collect()
+}
 
+/// The commands [`scene_commands`] reads, every motion track above them where it stands at `at`
+/// (ADR-0439 §2).
+pub fn shown_commands(
+    version: &SceneVersion,
+    node: SceneNodeId,
+    at: TrackTime,
+    selects: impl Fn(RenderId) -> bool,
+) -> Vec<ShownCommand> {
+    walk(version, node, Some(at), selects)
+}
+
+/// Reads the commands with the tracks at `at`, or as their layers stand at rest without one.
+fn walk(
+    version: &SceneVersion,
+    node: SceneNodeId,
+    at: Option<TrackTime>,
+    selects: impl Fn(RenderId) -> bool,
+) -> Vec<ShownCommand> {
     /// A content the walk is inside, and the space each of its entries so
     /// far paints its children in: `None` under a follower nothing places or a
     /// mesh surface.
@@ -219,10 +314,10 @@ pub fn scene_commands(
         content: &'a BoundaryContent,
         effects: Vec<(EntryIndex, &'a Layer)>,
         next_effect: usize,
-        origin: Matrix4,
-        spaces: Vec<Option<Matrix4>>,
+        origin: Place,
+        spaces: Vec<Option<Place>>,
     }
-    let open = |node: SceneNodeId, above: Matrix4| {
+    let open = |node: SceneNodeId, above: Place| {
         let held = version.node(node)?;
         let offset = held.placement().offset();
         let content: &BoundaryContent = held.content();
@@ -231,13 +326,22 @@ pub fn scene_commands(
             content,
             effects: content.effect_layers().collect(),
             next_effect: 0,
-            origin: above * Matrix4::translation(offset.dx, offset.dy, 0.0),
+            origin: Place {
+                space: above.space * Matrix4::translation(offset.dx, offset.dy, 0.0),
+                ..above
+            },
             spaces: Vec::with_capacity(content.entries().len()),
         })
     };
 
+    let root = Place {
+        space: Matrix4::IDENTITY,
+        opacity: 1.0,
+        tint: None,
+        clip: None,
+    };
     let mut commands = Vec::new();
-    let mut stack: Vec<Open<'_>> = open(node, Matrix4::IDENTITY).into_iter().collect();
+    let mut stack: Vec<Open<'_>> = open(node, root).into_iter().collect();
     while let Some(top) = stack.last_mut() {
         let Some(entry) = top.content.entries().get(top.spaces.len()) else {
             stack.pop();
@@ -254,22 +358,24 @@ pub fn scene_commands(
                     .get(top.next_effect)
                     .expect("BUG: each effect entry has a layer, in paint order");
                 top.next_effect += 1;
-                let local = match layer {
-                    Layer::Transform(layer) => Some(layer.transform().flattened()),
-                    Layer::Follower(_) => version.follower_transform(EntryAddress {
-                        node: top.node,
-                        entry: index,
-                    }),
+                let placed = match layer {
+                    Layer::Follower(_) => {
+                        let address = EntryAddress {
+                            node: top.node,
+                            entry: index,
+                        };
+                        let resolved = version.follower_transform(address);
+                        under.zip(resolved).map(|(under, resolved)| Place {
+                            space: under.space * resolved,
+                            ..under
+                        })
+                    }
                     // Drawn on a mesh of a scene (ADR-0438) or on a popup's surface (ADR-0536
                     // §5), at no place of the window.
                     Layer::MeshSurface(_) | Layer::Popup(_) => None,
-                    layer => {
-                        let offset = layer.local_translation();
-                        Some(Matrix4::translation(offset.dx, offset.dy, 0.0))
-                    }
+                    layer => under.map(|under| under.under(layer, at)),
                 };
-                top.spaces
-                    .push(under.zip(local).map(|(under, local)| under * local));
+                top.spaces.push(placed);
                 None
             }
             Entry::Chunk { chunk, .. } => {
@@ -280,8 +386,13 @@ pub fn scene_commands(
                 {
                     commands.extend(chunk.commands().iter().map(|command| {
                         let mut command = command.to_buf();
-                        command.transform = under * command.transform;
-                        command
+                        command.transform = under.space * command.transform;
+                        ShownCommand {
+                            command,
+                            opacity: under.opacity,
+                            tint: under.tint,
+                            clip: under.clip,
+                        }
                     }));
                 }
                 None

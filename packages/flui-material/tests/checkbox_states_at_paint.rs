@@ -146,7 +146,8 @@ pub fn a_checkbox_paints_each_colour_of_its_theme() {
 /// A theme that changes together with the value and the handler resolves the
 /// new states against the new theme alone.
 ///
-/// Red-check: write the states outside `before_build`, and the old theme's
+/// Red-check: leave `Disabled` to the well's node, and the new theme is asked for
+/// an enabled selection first; write the states outside `before_build`, and the old theme's
 /// resolver runs for a selection it never showed.
 pub fn a_replaced_theme_never_resolves_the_states_of_the_new_view() {
     let resolves = Rc::new(Cell::new(0_u32));
@@ -156,9 +157,18 @@ pub fn a_replaced_theme_never_resolves_the_states_of_the_new_view() {
         IDLE
     }));
     resolves.set(0);
-    t.replace_root(themed(Checkbox::new(true), |_| HOVERED));
+    let partial = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&partial);
+    t.replace_root(themed(Checkbox::new(true), move |states| {
+        let whole = WidgetStates::from(WidgetState::Selected).with_state(WidgetState::Disabled);
+        if *states != whole {
+            counted.set(counted.get() + 1);
+        }
+        HOVERED
+    }));
     t.pump();
     assert_eq!(resolves.get(), 0, "the replaced theme is not asked again");
+    assert_eq!(partial.get(), 0, "the new theme sees both states written");
     assert_eq!(outlines(&mut t), [HOVERED]);
     t.finish();
 }

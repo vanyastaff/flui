@@ -5,6 +5,16 @@
 use jni::bind_java_type;
 
 bind_java_type! {
+    pub BackEventApi34 => "android.window.BackEvent",
+    methods {
+        fn get_progress() -> jfloat,
+        fn get_swipe_edge() -> jint,
+        fn get_touch_x() -> jfloat,
+        fn get_touch_y() -> jfloat,
+    },
+}
+
+bind_java_type! {
     pub OnBackInvokedDispatcherApi33 => "android.window.OnBackInvokedDispatcher",
     methods {
         fn register_on_back_invoked_callback(arg0: jint, arg1: "android.window.OnBackInvokedCallback"),

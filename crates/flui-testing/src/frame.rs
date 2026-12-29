@@ -47,7 +47,7 @@ use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner, SemanticsAssembly};
 use flui_rendering::testing::frame as reads;
 pub(crate) use flui_rendering::testing::frame::scene_commands;
-pub use flui_rendering::testing::frame::{DrawList, RenderGeometry};
+pub use flui_rendering::testing::frame::{DrawList, RenderGeometry, ShownCommand};
 
 pub use self::capture::{CaptureHeader, FrameCapture, NotComparable};
 #[cfg(not(target_arch = "wasm32"))]
@@ -279,6 +279,21 @@ where
                 .and_then(|host| host.sink().version()),
             |_| true,
         )
+    }
+
+    /// Every draw command of the scene the window presented last, in paint order, with the place,
+    /// the opacity, the tint and the clip its layers give it at [`shown_at`](Self::shown_at): how
+    /// a test reads a drawing the raster side moves with no frame of the tree (ADR-0439 §2).
+    #[must_use]
+    pub fn shown_commands(&self) -> Vec<ShownCommand> {
+        let at = self.shown_at().unwrap_or(TrackTime::REST);
+        let host = self.tester.connection().host();
+        let Some(version) = host.and_then(|host| host.sink().version()) else {
+            return Vec::new();
+        };
+        let root = version.node(version.root());
+        let frame = root.and_then(|root| root.content().slots().next());
+        frame.map_or_default(|frame| reads::shown_commands(version, frame, at, |_| true))
     }
 
     /// What the frames of the tester's last move of its clock did ([`pump`](Tester::pump),
