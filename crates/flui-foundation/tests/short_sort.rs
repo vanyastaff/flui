@@ -41,9 +41,20 @@ fn a_thousand_entries_in_falling_order_are_sorted() {
     assert_eq!(list, expected);
 }
 
+/// The lengths about the 16 entries that are inserted, and about the first two merges.
+#[test]
+fn a_list_of_each_short_length_is_sorted() {
+    for len in 0..=65_usize {
+        let mut list: Vec<usize> = (0..len).rev().collect();
+        list.sort_short();
+        assert!(list.iter().copied().eq(0..len), "{len} entries");
+    }
+}
+
+/// Each comparison of the sort panics once, those of the insertion and those of the merge.
 #[test]
 fn a_comparison_that_panics_loses_no_entry() {
-    for allowed in 0..200 {
+    let sort = |allowed: usize| {
         let mut list: Vec<Box<usize>> = (0..40).rev().map(Box::new).collect();
         let mut compared = 0;
         let sorted = catch_unwind(AssertUnwindSafe(|| {
@@ -53,14 +64,14 @@ fn a_comparison_that_panics_loses_no_entry() {
                 one.cmp(other)
             });
         }));
-        assert!(
-            sorted.is_err(),
-            "{allowed} comparisons do not sort 40 entries"
-        );
         list.sort();
         assert!(
             list.iter().map(|entry| **entry).eq(0..40),
             "after {allowed}"
         );
-    }
+        sorted.is_ok()
+    };
+    let needed = (0..).find(|&allowed| sort(allowed));
+    // Two stretches of 16 and one of 8, each in falling order, take 268 to insert.
+    assert!(needed.is_some_and(|needed| needed > 268), "{needed:?}");
 }
