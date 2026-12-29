@@ -108,10 +108,11 @@ fn main() {
             )
         },
         // A host whose drags name the types they carry, as many and as long as
-        // their source likes; AppKit and UIKit answer for the types asked.
+        // their source likes; UIKit answers for the types asked.
         named_types: {
             any(
                 windows,
+                target_os = "macos",
                 target_os = "android",
                 target_arch = "wasm32",
                 linux_host

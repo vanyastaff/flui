@@ -28,7 +28,7 @@ use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
 use super::{DisplayList, GlyphFill, ShapedParagraph};
 use crate::paint::ColorFilter;
 use crate::paint::{DashPattern, Image, ImageContent, ImageRange, ImageShader, Paint, Shader};
-use crate::styling::{Color, ColorRamp};
+use crate::styling::{Color, ColorRamp, MeshHandles, MeshPoint};
 
 impl DisplayList {
     /// A hash of what the list's commands draw, so two lists of one length
@@ -716,6 +716,29 @@ impl<S: Sink> Fingerprint<S> {
                     self.0.write_u32(index);
                 }
             }
+            StoredPayload::MeshGradient(mesh) => {
+                self.len(mesh.columns());
+                self.tag(&mesh.color_space());
+                self.len(mesh.points().len());
+                for MeshPoint { at, color, handles } in mesh.points() {
+                    self.f64(at.x);
+                    self.f64(at.y);
+                    self.color(*color);
+                    self.tag(handles);
+                    if let Some(MeshHandles {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    }) = handles
+                    {
+                        for handle in [left, top, right, bottom] {
+                            self.f64(handle.dx);
+                            self.f64(handle.dy);
+                        }
+                    }
+                }
+            }
             StoredPayload::Atlas(atlas) => {
                 self.len(atlas.sprites.len());
                 for sprite in &atlas.sprites {
@@ -1116,6 +1139,14 @@ impl<S: Sink> Fingerprint<S> {
                 paint,
             } => {
                 self.tag(blend_mode);
+                self.paint(paint);
+            }
+            DrawOp::MeshGradient {
+                rect,
+                mesh: _,
+                paint,
+            } => {
+                self.rect(rect);
                 self.paint(paint);
             }
             DrawOp::Color { color, blend_mode } => {

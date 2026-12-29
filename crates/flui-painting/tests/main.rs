@@ -384,6 +384,8 @@ mod image_profile;
 mod ktx2_decode;
 #[path = "long_text.rs"]
 mod long_text;
+#[path = "mesh_gradient.rs"]
+mod mesh_gradient;
 #[path = "support/painting_warnings.rs"]
 mod painting_warnings;
 #[path = "parley_metrics_oracle.rs"]

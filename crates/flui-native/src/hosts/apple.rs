@@ -16,6 +16,8 @@ use crate::clipboard::apple::MacOSClipboard;
 use crate::display::apple::ios::IosDisplays;
 #[cfg(target_os = "macos")]
 use crate::display::apple::macos::MacosDisplays;
+#[cfg(target_os = "macos")]
+use crate::drag::apple::AppKitDrops;
 use crate::error::PlatformError;
 #[cfg(target_os = "ios")]
 use crate::haptics::apple::IOSHaptics;
@@ -106,6 +108,9 @@ impl Host for Apple {
 
     type PrimarySelection = Absent<position::PrimarySelection>;
 
+    #[cfg(target_os = "macos")]
+    type Drag = MacOSLoop;
+    #[cfg(target_os = "ios")]
     type Drag = Absent<position::Drag>;
 
     #[cfg(target_os = "macos")]
@@ -210,6 +215,7 @@ impl MacosHost for Apple {
         ViewHooks {
             input: || Box::new(ViewInputs::default()),
             text: || Box::new(TextView::default()),
+            drops: Rc::new(AppKitDrops::default()),
         }
     }
 }

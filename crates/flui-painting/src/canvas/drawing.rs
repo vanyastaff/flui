@@ -395,6 +395,26 @@ impl Canvas {
         });
     }
 
+    /// Fills `rect` with `mesh`, whose points are in units of it: `0.0` stands on its left or top side
+    /// and `1.0` on its right or bottom one.
+    ///
+    /// Patches whose points stand outside `rect` are drawn there: clip to the box where they should
+    /// not be. The paint gives its alpha and its blend mode; its colour, its shader and its style
+    /// have no part.
+    pub fn draw_mesh_gradient(
+        &mut self,
+        mesh: &crate::styling::MeshGradient,
+        rect: Rect<f64>,
+        paint: &Paint,
+    ) {
+        let paint = self.intern_paint(paint);
+        self.record_with(mesh.clone(), |mesh| DrawOp::MeshGradient {
+            rect,
+            mesh,
+            paint,
+        });
+    }
+
     /// Fills entire canvas with a color (respects clipping).
     pub fn draw_color(&mut self, color: Color, blend_mode: BlendMode) {
         self.record(DrawOp::Color { color, blend_mode });

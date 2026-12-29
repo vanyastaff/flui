@@ -98,7 +98,7 @@ impl Answer for ExpiredClear {
 enum Asker<A> {
     /// A completion, which settles at its owner's next turn.
     Completion(Resolver<A>),
-    /// The loop's end, waiting on the owner thread.
+    /// A thread that waits: the owner's at the loop's end, or a drop's read.
     Waiter(SyncSender<A>),
 }
 
@@ -112,7 +112,7 @@ impl<A: Answer> Owed<A> {
     }
 
     /// An answer owed to the receiver returned.
-    #[cfg(test)]
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn to_waiter() -> (Self, Receiver<A>) {
         let (waiter, answered) = mpsc::sync_channel(1);
         (Self(Some(Asker::Waiter(waiter))), answered)
@@ -373,6 +373,15 @@ pub(crate) fn clear_before_exit(within: Duration, submit: impl FnOnce(Task)) -> 
     answered
         .recv_timeout(within)
         .unwrap_or(ExpiredClear::Failed(ClipboardError::Timeout))
+}
+
+/// Read `ask`, asked through `submit`, and wait for the answer, which every accepted request is
+/// owed ([`Owed`]): not for the owner thread, since the clipboard's owner may take its time.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn read_and_wait(ask: ClipboardAsk, submit: impl FnOnce(Task)) -> ClipboardPayloadRead {
+    let (owed, answered) = Owed::to_waiter();
+    submit(Task::Read(ask, owed));
+    answered.recv().unwrap_or(Err(ClipboardError::Gone))
 }
 
 /// Report the first panic `failure` holds and discard it: nobody on a

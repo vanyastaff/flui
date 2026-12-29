@@ -39,6 +39,12 @@ mod placement;
 #[path = "appkit_window/application.rs"]
 mod application;
 #[cfg(target_os = "macos")]
+#[path = "appkit_window/drags_out.rs"]
+mod drags_out;
+#[cfg(target_os = "macos")]
+#[path = "appkit_window/drops.rs"]
+mod drops;
+#[cfg(target_os = "macos")]
 #[path = "appkit_window/popups.rs"]
 mod popups;
 
@@ -64,7 +70,7 @@ mod cases {
     };
 
     use super::placement::{self, Place};
-    use super::{application, popups};
+    use super::{application, drags_out, drops, popups};
 
     pub(super) const CASES: &[(&str, fn())] = &[
         (
@@ -175,6 +181,18 @@ mod cases {
         (
             "the_keyboard_layout_is_read_and_its_change_heard",
             the_keyboard_layout_is_read_and_its_change_heard,
+        ),
+        (
+            "drags_out::a_drag_out_of_a_window_starts_from_its_press_and_ends_once",
+            drags_out::a_drag_out_of_a_window_starts_from_its_press_and_ends_once,
+        ),
+        (
+            "drops::a_drop_is_answered_by_the_target_and_read_after_it",
+            drops::a_drop_is_answered_by_the_target_and_read_after_it,
+        ),
+        (
+            "drops::a_drag_over_a_menu_is_its_windows",
+            drops::a_drag_over_a_menu_is_its_windows,
         ),
         (
             "popups::a_menu_goes_past_the_edge_in_a_panel_that_is_never_key",

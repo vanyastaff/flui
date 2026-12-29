@@ -481,7 +481,7 @@ fn appkit() -> Profile {
         names_devices: false,
         capabilities: input_availability::macos(),
         haptics: Some(HapticsTable::AppKit),
-        drag: None,
+        drag: Some(input_availability::DESKTOP_DRAG_START),
         keys: Some(KeyDecoder::AppKit),
         ime: Ime::AppKit,
         journal: Backend::AppKit,
@@ -2221,7 +2221,7 @@ const BROKEN: &[BrokenRow] = &[
     (
         "outgoing_drag_is_delivered_as_claimed",
         Fault::OverclaimedDrag,
-        appkit,
+        uikit,
     ),
     (
         "a_drag_source_starts_when_the_backend_declares",
