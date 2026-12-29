@@ -222,7 +222,7 @@ impl ClusterEnds {
             if let Some((_, box_width)) = aligned {
                 breaker.set_prior_line_width(box_width - hyphen);
             }
-            told.push(ToldLine { start, most, end });
+            told.push(ToldLine { start, end, most });
             start = end;
         }
         breaker.finish();
