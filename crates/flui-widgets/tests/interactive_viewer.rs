@@ -405,8 +405,8 @@ pub(crate) fn viewer_inertia_is_a_side_effect_of_the_releasing_sequence() {
 
 /// One release starts two runs, one on each axis, under one sequence: a photo at its lower edge
 /// keeps the sideways share of a diagonal fling, and the page under it takes the other. Both move
-/// at once and neither waits for the other to rest. A connection between the two hears the end of the
-/// photo's run; one above the page hears both runs, and one end for each, under the same sequence id.
+/// at once and neither waits for the other to rest. A connection between the two hears the photo's
+/// run; one above the page hears both, under the same sequence id. Each hears one end.
 /// A table that scrolls across in a page that scrolls down stands on it (ADR-0560 §5).
 pub(crate) fn one_release_flings_a_viewer_and_its_page_on_an_axis_each() {
     for device in ALL_DEVICES {
@@ -475,7 +475,7 @@ pub(crate) fn one_release_flings_a_viewer_and_its_page_on_an_axis_each() {
             glides(true) && glides(false),
             "{device:?}: the connection above hears both runs"
         );
-        assert_eq!(above.ended(), [end, end], "{device:?}: an end for each run");
+        assert_eq!(above.ended(), [end], "{device:?}: one end for both runs");
         t.finish();
     }
 }
