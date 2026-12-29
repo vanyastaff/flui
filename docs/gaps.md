@@ -1417,10 +1417,9 @@ The limits of `flui-engine`, each stated where the code holds it:
   shader's is, would hand the tiling and the levels to the sampler.
 - Each fill by an image shader or a fragment program is a draw with a block of the uniform ring, so a page
   of hundreds of small tiled boxes costs more on the CPU than as many images.
-- The cubic of a fragment program's image and of the resample pass (`ImageFilter::Transform`) clamps its
-  sum to `0..=alpha` (`clamp_premultiplied`), so a magnified HDR highlight is cut to white and a colour
-  outside sRGB to its edge at `FilterQuality::High`, where an image draw and an image shader keep the
-  furthest colour they weighed (`the_cubic_keeps_a_highlight`).
+- The colour a fragment program answers is clamped to `0..=1` (`fragment_program_host.wgsl`), so a program
+  over an HDR image, or one that draws a highlight, shows SDR white at most, where a gradient, a colour and
+  an image keep it.
 - A 3D material's base colour and a 3D card's picture are interpolated by the sampler from straight
   texels, so a cut-out in one takes the colour of its transparent texels along its edge. No test holds it.
 - A `KTX2` image brings its author's levels, whose filter may have reached past a crop, and a gain map is
