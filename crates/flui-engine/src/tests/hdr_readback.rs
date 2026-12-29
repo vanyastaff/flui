@@ -636,8 +636,9 @@ fn screen_of_two_highlights_is_white() {
 fn a_program_answers_an_extended_colour() {
     use flui_foundation::geometry::Point;
     use flui_painting::{
-        Path, VertexMesh,
+        VertexMesh,
         paint::{FragmentProgram, ImageFilter, VertexBlendMode, VertexMode},
+        path::Path,
     };
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
