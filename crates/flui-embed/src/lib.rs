@@ -46,6 +46,47 @@
 //! An application that has nothing to draw on for a while (its window is covered, a loading screen
 //! is up) says so with [`EmbeddedUi::set_visible`]. One that only drops the frames, and turns at
 //! once on the wake each drop brings, runs without a pause for as long as it does.
+//!
+//! # Drawing
+//!
+//! With the feature `wgpu-31`, `EmbeddedPainter` draws the frames on the application's own
+//! `wgpu` device, into a texture it keeps: a small change redraws its part alone, and an interface
+//! at rest draws nothing. The application lays the texture over what it drew
+//! (`EmbeddedPainter::composite`), or samples it where it likes, on a face of a model for one.
+//!
+//! The device's two handlers stay the application's. It installs them through `DeviceWatch`, so
+//! that the painter hears of its own errors and of a loss:
+//!
+#![cfg_attr(feature = "wgpu-31", doc = "```no_run")]
+#![cfg_attr(not(feature = "wgpu-31"), doc = "```ignore")]
+//! # use flui_embed::EmbeddedUi;
+//! use flui_embed::{DeviceWatch, EmbeddedPainter, HostDevice, PaintError, wgpu};
+//!
+//! # fn run(
+//! #     mut ui: EmbeddedUi,
+//! #     (instance, adapter, device, queue): (wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue),
+//! #     view: wgpu::TextureView,
+//! #     format: wgpu::TextureFormat,
+//! # ) -> Result<(), PaintError> {
+//! let watch = DeviceWatch::install(
+//!     &device,
+//!     |error| eprintln!("an error of the application's: {error}"),
+//!     |reason, message| eprintln!("the device is lost: {reason:?} {message}"),
+//! );
+//! let lent = HostDevice::new(instance, adapter, device.clone(), queue.clone(), watch);
+//! let mut painter = EmbeddedPainter::try_new(ui.link(), lent, format)?;
+//!
+//! // Once in each iteration, after the application drew its own scene into `view`:
+//! let turn = ui.turn(web_time::Instant::now());
+//! if let Some(frame) = turn.frame {
+//!     painter.draw(frame)?;
+//! }
+//! let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+//! painter.composite(&mut encoder, &view, format);
+//! queue.submit([encoder.finish()]);
+//! # Ok(())
+//! # }
+//! ```
 
 #![deny(missing_docs)]
 
