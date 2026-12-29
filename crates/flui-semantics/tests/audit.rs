@@ -214,7 +214,7 @@ fn each_rule_finds_the_elements_that_break_it_and_spares_their_twins() {
 
 /// A control with no size or wholly past the window is unreachable. Spared: a row a list scrolls
 /// into view, though the list does not say that it clips; a scrollable of no size; a control a clip
-/// hides; one on a popup, which shows past the window.
+/// hides; one on a popup, which shows past the window, unless it is past the page of the popup too.
 #[test]
 fn a_control_is_unreachable_only_where_nothing_shows_it() {
     let mut f = Fixture::new();
@@ -243,6 +243,9 @@ fn a_control_is_unreachable_only_where_nothing_shows_it() {
     f.add(Some(1), 8, (10.0, 320.0, 48.0, 48.0), |c| {
         button(c, Some("Menu item"));
     });
+    f.add(Some(8), 9, (10.0, 500.0, 48.0, 48.0), |c| {
+        button(c, Some("Past the menu"));
+    });
     f.flush();
 
     let popup = f.id_of(8);
@@ -257,11 +260,12 @@ fn a_control_is_unreachable_only_where_nothing_shows_it() {
         .audit_unreachable(placement())
         .expect("the published tree reads");
     let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
-    assert_eq!(nodes, [element(2), element(3)], "{findings:#?}");
-    for (finding, detail) in findings
-        .iter()
-        .zip(["48 × 48 logical px at (500, 10)", "laid out with no size"])
-    {
+    assert_eq!(nodes, [element(2), element(3), element(9)], "{findings:#?}");
+    for (finding, detail) in findings.iter().zip([
+        "at (500, 10), stands outside the window",
+        "laid out with no size",
+        "at (10, 500), stands outside the popup",
+    ]) {
         assert!(finding.detail.contains(detail), "{}", finding.detail);
     }
 

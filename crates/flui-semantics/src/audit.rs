@@ -68,7 +68,7 @@ use flui_protocol::{
 };
 
 use crate::agent::{
-    AgentFilter, Placement, Published, WireReadError, element_id, is_on_popup, shown_bounds,
+    AgentFilter, Placement, Published, WireReadError, element_id, popup_page_of, shown_bounds,
     wire_node,
 };
 use crate::owner::SemanticsOwner;
@@ -245,13 +245,14 @@ impl SemanticsOwner {
     }
 
     /// Every interactive element nothing can point at, in tree order: it was laid out with no
-    /// size, or lies wholly outside the window with no scrollable above it.
+    /// size, or lies wholly outside the window, or the page of the popup it is on, with no scrollable
+    /// above it there.
     ///
     /// Three kinds are not judged, since the tree does not say that they are lost. One with a
     /// scrollable above it: scrolling may reveal it. A scrollable itself, whose size is that of a
     /// panel, closed or open, while what is to be reached is its content. And one a clip hides
     /// whole, which the assembly publishes as hidden and an agent does not read: screens park a
-    /// closed drawer or the next page there on purpose. An element on a popup shows past the window.
+    /// closed drawer or the next page there on purpose.
     ///
     /// # Errors
     ///
@@ -263,7 +264,6 @@ impl SemanticsOwner {
         let filter = AgentFilter::of(self);
         let published_ratio = self.device_pixel_ratio();
         self.audit(|state, _| {
-            let window = crate::agent::logical_bounds(&state.root(), published_ratio);
             let mut findings = Vec::new();
             for node in agent_nodes(state, filter) {
                 let Some(id) = element_id(&node) else {
@@ -275,25 +275,40 @@ impl SemanticsOwner {
                 }
                 let bounds = crate::agent::logical_bounds(&node, published_ratio)
                     .filter(|bounds| !bounds.is_empty());
-                let detail = match (bounds, window) {
+                let page = popup_page_of(self, &node);
+                let surface = page.unwrap_or_else(|| state.root());
+                let detail = match (
+                    bounds,
+                    crate::agent::logical_bounds(&surface, published_ratio),
+                ) {
                     (None, _) => format!(
                         "this {} was laid out with no size, so no pointer can reach it",
                         role_name(wire.role)
                     ),
-                    (Some(bounds), Some(window))
-                        if window.intersect(&bounds).is_none_or(|seen| seen.is_empty())
-                            && !std::iter::successors(node.parent(), NodeRef::parent)
-                                .any(|above| scrolls(&above))
-                            && !is_on_popup(self, &node) =>
+                    (Some(bounds), Some(surface))
+                        if surface
+                            .intersect(&bounds)
+                            .is_none_or(|seen| seen.is_empty())
+                            && !std::iter::successors(Some(node), |at| {
+                                let ends = page.is_some_and(|page| page.id() == at.id());
+                                at.parent().filter(|_| !ends)
+                            })
+                            .skip(1)
+                            .any(|above| scrolls(&above)) =>
                     {
                         format!(
-                            "this {}, {} × {} logical px at ({}, {}), stands outside the window, \
+                            "this {}, {} × {} logical px at ({}, {}), stands outside the {}, \
                              and nothing scrolls it into view",
                             role_name(wire.role),
                             px(bounds.width()),
                             px(bounds.height()),
                             px(bounds.left()),
                             px(bounds.top()),
+                            if page.is_some() {
+                                "popup it is on"
+                            } else {
+                                "window"
+                            },
                         )
                     }
                     _ => continue,

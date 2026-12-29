@@ -17,4 +17,4 @@
 
 ### Fixed
 
-- **`flui-semantics`**: the `target_size` rule of an audit judges a control on a popup past the window.
+- **`flui-semantics`**: the `target_size` rule of an audit judges a control on a popup past the window, and the `unreachable` rule finds one past the page of its popup.

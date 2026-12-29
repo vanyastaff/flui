@@ -11,7 +11,7 @@ use flui_interaction::events::PointerEventExt;
 use flui_interaction::ids::{InputSurface, PointerId};
 use flui_platform::PlatformInput;
 use flui_platform::input::pointer::{
-    PanZoomPhase, PointerEvent, PointerKind, PointerSignal, ScrollPhase,
+    PanZoomPhase, PointerEvent, PointerKind, PointerSignal, PointerSource, ScrollPhase,
 };
 use smallvec::SmallVec;
 
@@ -25,8 +25,8 @@ pub(super) struct AgentSurfaces {
     /// left the tree has none. What a lease holds bounds them.
     begun: SmallVec<[Begun; 1]>,
     /// The surface the agent's cursor is on, once it was somewhere. The agent is one device, and
-    /// its mice and pens one cursor, as a system's are.
-    cursor: Option<On>,
+    /// its mice and pens one cursor, as a system's are. With the source it was moved by, whose hover ends.
+    cursor: Option<(On, PointerSource)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -77,7 +77,7 @@ impl AgentSurfaces {
         }
         match event.position() {
             Some(position) => Aim::At(position),
-            None => Aim::On(self.cursor.flatten(), Offset::ZERO),
+            None => Aim::On(self.cursor.and_then(|(on, _)| on), Offset::ZERO),
         }
     }
 
@@ -114,11 +114,11 @@ impl AgentSurfaces {
             && moves_cursor(event)
             && source.kind != PointerKind::Touch
         {
-            let before = self.cursor.replace(popup);
-            if let (Some(before), Some(time)) = (before, event.time())
+            let before = self.cursor.replace((popup, source));
+            if let (Some((before, left_by)), Some(time)) = (before, event.time())
                 && before != popup
             {
-                let leave = PointerEvent::Leave(PointerSignal::new(source, time));
+                let leave = PointerEvent::Leave(PointerSignal::new(left_by, time));
                 reported.push((surface_of(before), PlatformInput::Pointer(leave)));
             }
         }
@@ -185,4 +185,61 @@ fn course_of(event: &PointerEvent) -> Option<(Course, Step)> {
         ),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::IdMint;
+    use flui_foundation::geometry::Point;
+    use flui_interaction::events::make_move_event_for_id;
+    use flui_platform::EventTime;
+    use flui_platform::input::pointer::{PanZoomEvent, PanZoomTransform, PointerPosition};
+
+    use super::*;
+
+    /// The pointer that leaves a surface is the one that was there, not the one that goes on
+    /// elsewhere; and a pan-zoom stays on the popup it began on as its focal point leaves the page.
+    ///
+    /// Red-check: leave as the pointer that moved; keep no course for a pan-zoom.
+    #[test]
+    fn what_was_on_a_surface_leaves_it_or_stays() {
+        let popup = IdMint::<PopupId>::new().next().expect("an id");
+        let page = Some((popup, Offset::new(20.0, 100.0)));
+        let mut surfaces = AgentSurfaces::default();
+        let [first, second] =
+            [1, 2].map(|id| PointerId::new(std::num::NonZeroU64::new(id).expect("not zero")));
+        let moved = |pointer| {
+            make_move_event_for_id(pointer, Offset::new(30.0, 110.0), PointerKind::Mouse)
+                .expect("finite")
+        };
+        let _ = surfaces.report(&moved(first), None);
+        let reported = surfaces.report(&moved(second), page);
+        let [(left, PlatformInput::Pointer(leave)), _] = &reported[..] else {
+            panic!("a leave and a move: {reported:?}");
+        };
+        assert_eq!(*left, InputSurface::Window);
+        assert!(matches!(leave, PointerEvent::Leave(_)));
+        assert_eq!(leave.pointer_id(), Some(first));
+
+        let gesture = |x, y, phase| {
+            PointerEvent::PanZoom(PanZoomEvent::new(
+                PointerSource::new(first, PointerKind::Trackpad),
+                EventTime::from_nanos(0),
+                PointerPosition::try_new(Point::new(x, y)).expect("finite"),
+                phase,
+            ))
+        };
+        let update = PanZoomPhase::Update(PanZoomTransform::IDENTITY);
+        let _ = surfaces.report(&gesture(30.0, 110.0, PanZoomPhase::Start), page);
+        for phase in [update, PanZoomPhase::End] {
+            let event = gesture(300.0, 10.0, phase);
+            let Aim::On(on, _) = surfaces.aim(&event) else {
+                panic!("aimed at the point of {event:?}");
+            };
+            assert_eq!(on, Some(popup));
+            let _ = surfaces.report(&event, page);
+        }
+        let after = surfaces.aim(&gesture(300.0, 10.0, update));
+        assert!(matches!(after, Aim::At(_)), "the gesture ended");
+    }
 }

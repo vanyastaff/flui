@@ -372,9 +372,9 @@ pub(crate) fn shown_bounds(
     (!shown.is_empty()).then_some(shown)
 }
 
-/// Whether `node` is the page of a popup or stands in one.
-pub(crate) fn is_on_popup(owner: &SemanticsOwner, node: &NodeRef<'_>) -> bool {
-    std::iter::successors(Some(*node), NodeRef::parent).any(|above| is_popup_page(owner, &above))
+/// The page of the popup `node` stands in, `node` itself where it is one; `None` on the window.
+pub(crate) fn popup_page_of<'a>(owner: &SemanticsOwner, node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
+    std::iter::successors(Some(*node), NodeRef::parent).find(|above| is_popup_page(owner, above))
 }
 
 fn is_popup_page(owner: &SemanticsOwner, node: &NodeRef<'_>) -> bool {
