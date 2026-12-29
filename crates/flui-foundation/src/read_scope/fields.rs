@@ -70,27 +70,17 @@ impl std::ops::BitOrAssign for FieldSet {
 ///
 /// The data type is part of the mask's type, so a mask cannot be passed where
 /// another type's fields are named. A mask of another data type is a compile
-/// error (`wants_size(FieldMask::<Size>::bit(0))` compiles; the `Theme` mask
-/// below does not):
+/// error: `wants_size(FieldMask::<Size>::bit(0))` compiles, and the same call
+/// with a `Theme` mask does not (`flui-view`'s
+/// `tests/ui/field_mask_of_another_type_is_refused.rs`):
 ///
 /// ```
 /// use flui_foundation::read_scope::FieldMask;
 ///
 /// struct Size;
-/// struct Theme;
 ///
 /// fn wants_size(_mask: FieldMask<Size>) {}
 /// wants_size(FieldMask::<Size>::bit(0));
-/// ```
-///
-/// ```compile_fail
-/// use flui_foundation::read_scope::FieldMask;
-///
-/// struct Size;
-/// struct Theme;
-///
-/// fn wants_size(_mask: FieldMask<Size>) {}
-/// wants_size(FieldMask::<Theme>::bit(0));
 /// ```
 pub struct FieldMask<D> {
     set: FieldSet,
