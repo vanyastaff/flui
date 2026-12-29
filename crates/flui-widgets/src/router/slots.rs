@@ -224,6 +224,8 @@ impl<R: Routable> RouterShared<R> {
         let awaited = self.claim(top.key);
         let mut failure = FirstPanic::new();
         let left = self.take_top();
+        // The value goes with this pop, which tells them itself.
+        drop(self.take_left_slots(top.runs[depth - 1]));
         for &run in &top.runs {
             failure.contain(|| self.sync_run(run));
         }

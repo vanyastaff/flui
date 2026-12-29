@@ -22,7 +22,7 @@ use flui_sdk::widgets::{
     Actions, CallbackAction, Center, Directionality, GestureCommand, Intent, SelectionArea, Text,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer};
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 
 /// What the toolbar drew: its card and the colours of its labels.
 #[derive(Debug)]
@@ -360,6 +360,10 @@ pub fn the_toolbar_s_more_button_opens_a_column_whose_commands_run() {
         );
         let row = t.rect(&find::button("Go"));
         let (left, right, _) = drawn_text(&mut t, "Go").expect("the column shows the label Go");
+        assert_eq!(
+            row.height, 48.0,
+            "{direction:?}: a row of the column is 48 px tall, where the toolbar is 44"
+        );
         // "Go" is the last command: 9.5 px of padding at its start.
         let start_gap = match direction {
             TextDirection::Ltr => left - row.x,
@@ -378,6 +382,47 @@ pub fn the_toolbar_s_more_button_opens_a_column_whose_commands_run() {
             1,
             "{direction:?}: a command chosen in the column runs"
         );
+        t.finish();
+    }
+}
+
+/// A press on a command of the toolbar shows ink in the colour of its label, on the
+/// more button in the colour of its icon, and neither shows any before.
+///
+/// Fails against a button that only listens for a tap.
+pub fn a_press_on_a_toolbar_button_is_shown() {
+    let theme = ThemeData::light();
+    let icon = theme.color_scheme.on_surface_variant;
+    for (label, ink) in [("Copy", Color::BLACK), ("More", icon)] {
+        let mut t = Tester::mount_in(
+            MaterialApp::new(Center::new().child(SelectionArea::new(Text::new("alpha beta"))))
+                .theme(ThemeData::light()),
+            TestWindow::new(WindowSpec::new(150, 300).platform(TargetPlatform::Android)),
+        );
+        long_press_middle(&mut t);
+        // The waves a press starts, by their colour.
+        let waves = |t: &mut Tester| {
+            let commands = t.frame().shown_commands();
+            let is_wave = |op: &DrawOp| match op {
+                DrawOp::Circle { paint, .. } => paint.color.with_opacity(1.0) == ink,
+                _ => false,
+            };
+            commands
+                .iter()
+                .filter(|shown| shown.opacity > 0.0 && is_wave(&shown.command.op))
+                .count()
+        };
+        assert_eq!(waves(&mut t), 0, "{label}: at rest");
+        let button = t.rect(&find::button(label));
+        let middle = LogicalPoint::new(
+            button.x + button.width / 2.0,
+            button.y + button.height / 2.0,
+        );
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, middle);
+        t.pump_for(Duration::from_millis(400));
+        assert_ne!(waves(&mut t), 0, "{label}: under a press");
+        finger.cancel(&mut t);
         t.finish();
     }
 }

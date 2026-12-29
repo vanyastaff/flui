@@ -534,6 +534,3 @@ const WEIGHTS_AS_SHARES: &str = r#""bufferView":0,"componentType":5126,"count":4
         std::hint::black_box(i.bounds());
         best[1] = best[1].min(t.elapsed());
         std::hint::black_box(&out);
-    }
-    eprintln!("ZZ {count} {best:?}");
-}
