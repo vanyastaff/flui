@@ -17,8 +17,8 @@ use flui_platform::transfer::data::{
 use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
 use flui_platform::{
     HapticFeedback, PlatformSystemChrome, PlatformSystemNavigation, PlatformTextInput,
-    PlatformWindow, SurfaceTarget, SystemNavigationState, SystemUiOverlayStyle, Unsupported,
-    UnsupportedReason,
+    PlatformWindow, SurfaceTarget, SystemBar, SystemNavigationState, SystemUiOverlayStyle,
+    Unsupported, UnsupportedReason,
 };
 use raw_window_handle::{HandleError, HasDisplayHandle, HasWindowHandle};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
@@ -74,7 +74,7 @@ impl PlatformHaptics for OwnerLocalCapability {
 }
 
 impl PlatformSystemChrome for OwnerLocalCapability {
-    fn set_overlay_style(&self, _: SystemUiOverlayStyle) {
+    fn set_overlay_style(&self, _: SystemBar, _: SystemUiOverlayStyle) {
         self.calls.set(self.calls.get() + 1);
     }
 }
@@ -134,7 +134,7 @@ fn owner_local_window_capabilities_need_no_thread_bounds() {
 
     text.set_ime_allowed(true);
     haptics.perform(HapticFeedback::SelectionClick);
-    chrome.set_overlay_style(SystemUiOverlayStyle::Dark);
+    chrome.set_overlay_style(SystemBar::Status, SystemUiOverlayStyle::Dark);
     nav.set_state(&SystemNavigationState::new(true, Some("/".to_owned())));
     assert_eq!(drag.start_timing(), OsDragStart::OnLeavingWindow);
     transport.conclude_drop(DataTransferId::new(1), DropConclusion::Taken);

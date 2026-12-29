@@ -3,7 +3,8 @@
 - **Status:** Accepted (2026-07-17)
 - **Date:** 2026-07-17
 - **Superseded-by:** [ADR-0210](ADR-0210-two-tier-haptics.md), §1–§4 only; §5 (system chrome
-  deferral) stands, except the overlay style: [ADR-0232](ADR-0232-annotated-regions-and-overlay-style.md);
+  deferral) stands for the change callback alone: [ADR-0232](ADR-0232-annotated-regions-and-overlay-style.md) has the
+  overlay style, [ADR-0567](ADR-0567-a-page-asks-for-the-phones-screen-while-it-is-shown-and-fullscreen-is-one-word-everywhere.md) the orientation and the system UI modes;
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) §4
   and [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md) §1
   for the `Send + Sync` bound and `Arc` handle on `PlatformHaptics` only: it is owner-local (`Rc<dyn PlatformHaptics>`)

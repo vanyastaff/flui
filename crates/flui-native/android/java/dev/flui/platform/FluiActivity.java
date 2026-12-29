@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowManager;
 
 /**
  * The Activity of a FLUI application (ADR-0255 decision 1).
@@ -47,6 +48,18 @@ public class FluiActivity extends NativeActivity {
      */
     static final int EDGE_TO_EDGE_LAYOUT_FLAGS = 1792;
 
+    /** The level from which a window says whether it lies under a cutout. */
+    static final int DISPLAY_CUTOUT_FROM_API = 28;
+
+    /**
+     * {@code LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES}, below
+     * {@link #DECOR_DOES_NOT_FIT_FROM_API}.
+     */
+    static final int CUTOUT_SHORT_EDGES = 1;
+
+    /** {@code LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS}, from it. */
+    static final int CUTOUT_ALWAYS = 3;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         Intent received = getIntent();
@@ -77,6 +90,9 @@ public class FluiActivity extends NativeActivity {
             Api30.edgeToEdge(getWindow());
         } else {
             layoutEdgeToEdge(getWindow());
+        }
+        if (Build.VERSION.SDK_INT >= DISPLAY_CUTOUT_FROM_API) {
+            Api28.underTheCutout(getWindow());
         }
         Intent intent = getIntent();
         // A recreated Activity, and one Recents starts again, carry the
@@ -136,6 +152,21 @@ public class FluiActivity extends NativeActivity {
     private static void layoutEdgeToEdge(Window window) {
         View decor = window.getDecorView();
         decor.setSystemUiVisibility(decor.getSystemUiVisibility() | EDGE_TO_EDGE_LAYOUT_FLAGS);
+    }
+
+    /** What API 28 adds. */
+    private static final class Api28 {
+        // The content lies under the camera's cutout on every level, as it does
+        // for an application that targets API 35: without this a window with no
+        // status bar is moved below it. The cutout is part of the safe area.
+        static void underTheCutout(Window window) {
+            WindowManager.LayoutParams attributes = window.getAttributes();
+            attributes.layoutInDisplayCutoutMode =
+                    Build.VERSION.SDK_INT >= DECOR_DOES_NOT_FIT_FROM_API
+                            ? CUTOUT_ALWAYS
+                            : CUTOUT_SHORT_EDGES;
+            window.setAttributes(attributes);
+        }
     }
 
     /** What API 30 adds. */

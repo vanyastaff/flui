@@ -288,6 +288,13 @@ this one path (ADR-0151 §9).
   when is not its matter: `KeepScreenOn` is a switch, and the holds that add up to it, and the
   rule that a window nobody sees keeps no screen on, are `WindowHandle::keep_screen_on`'s in
   `flui-view`, once for every host.
+- **The way up of a screen is asked for, and the size of the content is the only answer
+  ([ADR-0567](../../docs/adr/ADR-0567-a-page-asks-for-the-phones-screen-while-it-is-shown-and-fullscreen-is-one-word-everywhere.md) §2).**
+  `HoldOrientation(Some)` is admitted against `turns_screen` for `Portrait` and `Landscape` and against
+  `locks_orientation` for `Current`, since an iPad honours the second alone; `HoldOrientation(None)` is
+  what every window already is. A large display of Android turns for no application, so no snapshot
+  claims that it did. `ScreenOrientation` has no value a system could not take: Android has no word for
+  "upright or landscape to the left".
 - **A window says where its popups may go, and shows the newest request of each (ADR-0536 §2, §3).**
   `WindowState::popup_area` is `PopupArea::Screen` where the window knows its place among the
   monitors (`WorkAreas::around` turns their work areas into the logical pixels of the window's

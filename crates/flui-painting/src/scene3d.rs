@@ -16,6 +16,7 @@ mod camera;
 mod glb;
 mod light;
 mod mesh;
+mod placement;
 mod radiance;
 mod scene;
 mod surface;

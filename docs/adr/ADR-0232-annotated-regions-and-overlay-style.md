@@ -2,8 +2,10 @@
 
 - **Status:** Accepted (2026-10-17)
 - **Date:** 2026-10-17
+- **Superseded-by:** [ADR-0567](ADR-0567-a-page-asks-for-the-phones-screen-while-it-is-shown-and-fullscreen-is-one-word-everywhere.md) §4, for the one edge
+  the style is read at: each system bar has the style of its own edge
 - **Supersedes:** [ADR-0031](ADR-0031-platform-haptics-capability-and-system-chrome-deferral.md) §5, for the
-  system-bar overlay style only; orientation, system UI modes and the change callback stay deferred
+  system-bar overlay style only; the change callback stays deferred
 
 ## Context
 

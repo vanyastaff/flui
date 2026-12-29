@@ -64,6 +64,7 @@ mod https;
 mod interrupt;
 mod keys;
 mod languages;
+mod orientation;
 mod output_lines;
 mod proc;
 mod process_tree;

@@ -1,75 +1,118 @@
 //! The system-bar overlay style a presentation's content asks for.
 //!
-//! After each painted frame the presentation probes the composited scene at
-//! the top edge of its window for an annotated
-//! [`SystemUiOverlayStyle`]. The style travels with that frame to its sink and waits until it is on
-//! screen, so a refused, deferred or withheld frame announces nothing, and is
-//! delivered to the window's system chrome only when it differs from the last
-//! delivery.
-//! The native presentation detaching forgets the last delivery, so the next
+//! After each painted frame the presentation probes the composited scene for an
+//! annotated [`SystemUiOverlayStyle`] in the middle of its window's top edge, for the
+//! status bar, and of its bottom edge, for the navigation bar. The styles travel with
+//! that frame to its sink and wait until it is on screen, so a refused, deferred or
+//! withheld frame announces nothing, and each is delivered to the window's system
+//! chrome only when it differs from the last delivery for its bar.
+//! The native presentation detaching forgets the last deliveries, so the next
 //! frame after it attaches again resends.
 
-use flui_foundation::panic::catch;
 use std::cell::{Cell, RefCell};
 
-use flui_foundation::geometry::Point;
+use flui_foundation::geometry::{Point, Size};
+use flui_foundation::panic::{FirstPanic, catch};
 use flui_layer::{AnnotationScratch, SceneVersion};
-use flui_platform::{PlatformWindow, SystemUiOverlayStyle};
+use flui_platform::{PlatformSystemChrome, PlatformWindow, SystemBar, SystemUiOverlayStyle};
+
+/// The style a painted frame has under each system bar; none where it says
+/// nothing of the bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OverlayStyles {
+    status: Option<SystemUiOverlayStyle>,
+    navigation: Option<SystemUiOverlayStyle>,
+}
 
 /// Coalesces per-frame overlay-style probes into changes for the platform.
 #[derive(Debug, Default)]
 pub(crate) struct OverlayStyleCoalescer {
-    staged: Cell<Option<SystemUiOverlayStyle>>,
-    delivered: Cell<Option<SystemUiOverlayStyle>>,
+    staged: Cell<Option<OverlayStyles>>,
+    delivered_status: Cell<Option<SystemUiOverlayStyle>>,
+    delivered_navigation: Cell<Option<SystemUiOverlayStyle>>,
     /// The probe's working vectors, kept between frames so a probe asks the
     /// heap for nothing once they hold room for the depth of the scene.
     scratch: RefCell<AnnotationScratch>,
 }
 
 impl OverlayStyleCoalescer {
-    /// Probe `scene` at the middle of the top edge of a `width`-wide window.
-    /// A frame without an overlay annotation stages nothing and leaves the
-    /// platform's current style alone.
-    pub(crate) fn stage(&self, scene: &SceneVersion, width: f64) {
-        let probe = Point::new(width * 0.5, 0.0);
-        let found = scene
-            .find_annotation_with::<SystemUiOverlayStyle>(probe, &mut self.scratch.borrow_mut());
-        self.staged.set(found.map(|style| *style));
+    /// Probe `scene` at the middle of the top and of the bottom edge of a window
+    /// of `size`. An edge without an overlay annotation leaves the platform's
+    /// current style of its bar alone.
+    pub(crate) fn stage(&self, scene: &SceneVersion, size: Size<f64>) {
+        let mut scratch = self.scratch.borrow_mut();
+        let mut probe = |y: f64| {
+            let at = Point::new(size.width * 0.5, y);
+            let found = scene.find_annotation_with::<SystemUiOverlayStyle>(at, &mut scratch);
+            found.map(|style| *style)
+        };
+        let styles = OverlayStyles {
+            status: probe(0.0),
+            // Inside the last pixel: a region ends before the edge it reaches.
+            navigation: probe((size.height - 0.5).max(0.0)),
+        };
+        let asks = styles.status.is_some() || styles.navigation.is_some();
+        self.staged.set(asks.then_some(styles));
     }
 
-    /// The style the last painted frame probed, taken when that frame is handed to its sink: it
-    /// travels with the frame's record and is delivered only if that frame is shown.
-    pub(crate) fn take_staged(&self) -> Option<SystemUiOverlayStyle> {
+    /// The styles the last painted frame probed, taken when that frame is handed to its sink: they
+    /// travel with the frame's record and are delivered only if that frame is shown.
+    pub(crate) fn take_staged(&self) -> Option<OverlayStyles> {
         self.staged.take()
     }
 
-    /// Deliver `style`, the style of a frame now on screen, to `window` if it changed since the
-    /// last delivery.
-    pub(crate) fn deliver(&self, window: &dyn PlatformWindow, style: SystemUiOverlayStyle) {
-        if self.delivered.get() == Some(style) {
-            return;
-        }
+    /// Deliver `styles`, those of a frame now on screen, to `window`: each that changed since the
+    /// last delivery for its bar.
+    pub(crate) fn deliver(&self, window: &dyn PlatformWindow, styles: OverlayStyles) {
         // Without the capability nothing was delivered, so a backend that
-        // gains it later still receives the current style.
-        if let Some(chrome) = window.system_chrome() {
-            // Recorded before the call, so a reentrant delivery of the same
-            // style is a no-op; a panic restores the previous delivery, and the
-            // next accepted frame with this style tries again.
-            let previous = self.delivered.replace(Some(style));
-            if let Err(payload) = catch(|| {
-                chrome.set_overlay_style(style);
-            }) {
-                if self.delivered.get() == Some(style) {
-                    self.delivered.set(previous);
-                }
-                payload.raise();
+        // gains it later still receives the current styles.
+        let Some(chrome) = window.system_chrome() else {
+            return;
+        };
+        let bars = [
+            (SystemBar::Status, styles.status, &self.delivered_status),
+            (
+                SystemBar::Navigation,
+                styles.navigation,
+                &self.delivered_navigation,
+            ),
+        ];
+        // One bar's panic leaves the other its style.
+        let mut held = FirstPanic::new();
+        for (bar, style, delivered) in bars {
+            if let Some(style) = style {
+                held.contain(|| deliver_changed(&*chrome, bar, style, delivered));
             }
         }
+        held.resume();
     }
 
-    /// Forget the last delivery: the next probed style is sent again.
+    /// Forget the last deliveries: the next probed styles are sent again.
     pub(crate) fn forget_delivery(&self) {
-        self.delivered.set(None);
+        self.delivered_status.set(None);
+        self.delivered_navigation.set(None);
+    }
+}
+
+/// Hand `chrome` the `style` of `bar`, unless it was `delivered` last.
+fn deliver_changed(
+    chrome: &dyn PlatformSystemChrome,
+    bar: SystemBar,
+    style: SystemUiOverlayStyle,
+    delivered: &Cell<Option<SystemUiOverlayStyle>>,
+) {
+    if delivered.get() == Some(style) {
+        return;
+    }
+    // Recorded before the call, so a reentrant delivery of the same
+    // style is a no-op; a panic restores the previous delivery, and the
+    // next accepted frame with this style tries again.
+    let previous = delivered.replace(Some(style));
+    if let Err(payload) = catch(|| chrome.set_overlay_style(bar, style)) {
+        if delivered.get() == Some(style) {
+            delivered.set(previous);
+        }
+        payload.raise();
     }
 }
 
@@ -77,7 +120,7 @@ impl OverlayStyleCoalescer {
 mod tests {
     use std::sync::Arc;
 
-    use flui_foundation::geometry::Rect;
+    use flui_foundation::geometry::{Rect, Size};
     use flui_foundation::{RenderId, SurfaceGeneration};
     use flui_layer::{
         AnnotatedRegionLayer, BoundaryContent, Effect, SceneOp, SceneOwner, SceneVersion,
@@ -85,7 +128,7 @@ mod tests {
     };
     use flui_platform::SystemUiOverlayStyle;
 
-    use super::OverlayStyleCoalescer;
+    use super::{OverlayStyleCoalescer, OverlayStyles};
 
     /// A scene whose only region holds `style` over `rect`.
     fn scene(rect: Rect<f64>, style: SystemUiOverlayStyle) -> SceneVersion {
@@ -108,23 +151,29 @@ mod tests {
         owner.current().clone()
     }
 
-    /// The probe reads the middle of the window's top edge: a region over the
-    /// right half of a 200-wide window answers it, one over the left quarter
-    /// does not.
+    /// Each bar reads the middle of its own edge of a 200 by 100 window: a region
+    /// over the right half of it answers, one over the left quarter does not, and
+    /// one along an edge says nothing of the other.
     #[test]
-    fn the_probe_reads_the_middle_of_the_top_edge() {
+    fn a_bar_reads_the_middle_of_its_own_edge() {
+        use SystemUiOverlayStyle::{Dark, Light};
+        for (region, status, navigation) in [
+            (Rect::from_xywh(100.0, 0.0, 100.0, 10.0), Some(Light), None),
+            (Rect::from_xywh(100.0, 90.0, 100.0, 10.0), None, Some(Light)),
+            (
+                Rect::from_xywh(0.0, 0.0, 200.0, 100.0),
+                Some(Light),
+                Some(Light),
+            ),
+        ] {
+            let coalescer = OverlayStyleCoalescer::default();
+            coalescer.stage(&scene(region, Light), Size::new(200.0, 100.0));
+            let expected = OverlayStyles { status, navigation };
+            assert_eq!(coalescer.take_staged(), Some(expected), "{region:?}");
+        }
         let coalescer = OverlayStyleCoalescer::default();
-        let right = scene(
-            Rect::from_xywh(100.0, 0.0, 100.0, 10.0),
-            SystemUiOverlayStyle::Light,
-        );
-        coalescer.stage(&right, 200.0);
-        assert_eq!(coalescer.take_staged(), Some(SystemUiOverlayStyle::Light));
-        let left = scene(
-            Rect::from_xywh(0.0, 0.0, 50.0, 10.0),
-            SystemUiOverlayStyle::Dark,
-        );
-        coalescer.stage(&left, 200.0);
+        let left = scene(Rect::from_xywh(0.0, 0.0, 50.0, 100.0), Dark);
+        coalescer.stage(&left, Size::new(200.0, 100.0));
         assert_eq!(coalescer.take_staged(), None);
     }
 }

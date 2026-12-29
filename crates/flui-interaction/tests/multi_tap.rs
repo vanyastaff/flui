@@ -164,6 +164,18 @@ fn multi_contact_events_keep_independent_pointer_identity() {
 }
 
 /// Red-check: take the press of the newest contact, or of the lowest pointer id.
+/// ```diff
+/// src/gesture/recognizers/multi_tap.rs
+///              let sequence = state.as_mut().expect("BUG: multi tap sequence admitted");
+/// +            sequence.press = data.press();
+/// ```
+/// ```diff
+/// src/gesture/recognizers/multi_tap.rs
+///              let sequence = state.as_mut().expect("BUG: multi tap sequence admitted");
+/// +            if sequence.contacts.keys().all(|held| pointer < *held) {
+/// +                sequence.press = data.press();
+/// +            }
+/// ```
 #[test]
 fn a_tap_of_several_fingers_names_the_press_of_the_first() {
     let mint = flui_foundation::IdMint::<flui_foundation::PressId>::new();
