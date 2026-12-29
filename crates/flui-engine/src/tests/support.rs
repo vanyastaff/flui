@@ -43,6 +43,13 @@ impl Numbers {
     }
 }
 
+/// `count` lines of one word each, shaped alone.
+#[cfg(feature = "testing")]
+pub(crate) fn shaped_lines(count: usize) -> Arc<ShapedParagraph> {
+    let text = TextSpan::new("line\n".repeat(count));
+    shaped_paragraph(&FontCollection::new(), text)
+}
+
 /// `text` laid out left to right without a width limit over `fonts` and
 /// shaped as the public paint records it: the paragraph a scene hands the
 /// engine.

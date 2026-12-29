@@ -46,7 +46,7 @@ use breaking::{allocated, break_above, break_width, trim_hard_breaks};
 use cutting::Cutting;
 use decoration::SpanEnds;
 pub(crate) use decoration::{ClusterSite, DecoratedStretch, DecorationMetrics, LinePlacement};
-pub(super) use display::InkBox;
+
 #[cfg(test)]
 pub(crate) use family::holds_exactly;
 pub(super) use kept_line::KeptLine;

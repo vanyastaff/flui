@@ -33,6 +33,7 @@
 //! another whole pixel, and a glyph at a rounding boundary can then land a
 //! bin or a row from where a fresh recording puts it.
 
+use crate::pixel_space::RootRect;
 use crate::record::effects::{
     LinearGradientInstance, RadialGradientInstance, ShadowInstance, SweepGradientInstance,
 };
@@ -66,6 +67,15 @@ impl PixelOrigin {
     #[cfg(test)]
     pub(crate) fn pixels(self) -> (i64, i64) {
         (self.x, self.y)
+    }
+
+    /// `pixels`, recorded with a chunk at `self`, once the chunk stands at `to`.
+    pub(crate) fn carried(self, to: Self, pixels: RootRect) -> RootRect {
+        RootRect {
+            x: pixels.x.saturating_add(to.x - self.x),
+            y: pixels.y.saturating_add(to.y - self.y),
+            ..pixels
+        }
     }
 
     /// The move from `self` to `to`; `None` when they are the same, so a

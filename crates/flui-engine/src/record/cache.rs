@@ -4,8 +4,10 @@
 //!
 //! A `ChunkRecording` is the slice of the segment one chunk appended: every
 //! arena's new elements, with each range, offset and index made relative to
-//! where the chunk began, runs that carry no clip chain, and every glyph the
-//! chunk placed, none culled by the scissor it was captured under. Splicing
+//! where the chunk began, runs that carry no clip chain, and the glyphs the
+//! chunk placed, not culled by the scissor it was captured under but by a
+//! window around the target, which text that reaches past it is cut by
+//! (`CaptureWindow`, ADR-0562). Splicing
 //! it (`DrawSegment::splice`) rebases them onto the segment as it stands,
 //! applies the state the chunk is entered under (ADR-0306 §2): each region
 //! takes the entry scissor, the entry SDF clip fills the instances, the runs
@@ -28,6 +30,8 @@
 //! eviction leaves every recording that does not name what went.
 //! The scissor and clip are not in the key, so one recording serves a chunk
 //! scrolled under a fixed clip and a chunk drawn under two clips.
+//! A recording that left glyphs out serves only where its window holds the
+//! pixels the chunk can change (`Kept`).
 //!
 //! [`Generation`]: crate::resources::generation::Generation
 
@@ -36,6 +40,7 @@ mod capture;
 mod key;
 mod splice;
 mod tail;
+mod window;
 
 pub(crate) use self::admission::Admission;
 pub(crate) use self::capture::{ChunkRecording, SegmentMark};
@@ -43,6 +48,7 @@ pub(crate) use self::key::{
     AmbientKey, CachePolicy, ChunkOrigin, ChunkSlot, RasterKey, RecordingKey, ResourceEpoch,
 };
 pub(crate) use self::splice::SpliceAmbient;
+pub(crate) use self::window::CaptureWindow;
 
 use std::num::NonZeroU64;
 use std::sync::{Arc, Weak};
@@ -52,10 +58,24 @@ use flui_layer::{BoundaryContent, ContentVersion, Lineage, SceneNodeId, SceneVer
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
+use crate::record::command_ir::ScissorRect;
+use crate::record::pixel_shift::PixelOrigin;
 use crate::record::tallied_map::TalliedMap;
 use crate::resources::glyph_atlas::FontSource;
 use crate::resources::memory::{DrawTick, Evicted, HolderReport, MemoryClass, MemoryHolder};
 use crate::resources::recency::{EntryId, RecencyList};
+
+/// What the cache holds of a chunk drawn at one place ([`RecordingCache::kept`]).
+#[derive(Debug)]
+pub(crate) enum Kept<'a> {
+    /// No recording.
+    Nothing,
+    /// A recording of all that shows there.
+    Here(&'a ChunkRecording),
+    /// A recording whose window does not reach all that shows there. `drawn` says whether this
+    /// frame drew it already: the chunk then stands at two places, and one recording serves one.
+    Elsewhere { drawn: bool },
+}
 
 /// The lineage of the scene version each target of a painter last drew.
 ///
@@ -297,7 +317,31 @@ impl RecordingCache {
             .find(|&place| recency.get(place).key == *key)
     }
 
+    /// The recording `key` names for a chunk at `origin` that can change `shown`. One that shows
+    /// there is stamped as rastered this frame.
+    pub(crate) fn kept(
+        &mut self,
+        key: &RecordingKey,
+        shown: ScissorRect,
+        origin: PixelOrigin,
+    ) -> Kept<'_> {
+        let Some(place) = self.place(key) else {
+            return Kept::Nothing;
+        };
+        let frame = self.frame;
+        let entry = self.recency.get(place);
+        if !entry.recording.shows(shown, origin) {
+            return Kept::Elsewhere {
+                drawn: entry.last_rastered == frame,
+            };
+        }
+        let entry = self.recency.touch(place);
+        entry.last_rastered = frame;
+        Kept::Here(&entry.recording)
+    }
+
     /// The recording `key` names, stamped as rastered this frame.
+    #[cfg(test)]
     pub(crate) fn get(&mut self, key: &RecordingKey) -> Option<&ChunkRecording> {
         let place = self.place(key)?;
         let entry = self.recency.touch(place);
@@ -863,6 +907,7 @@ mod tests {
             clip: ClipSlot::NONE,
             cut: None,
             origin: PixelOrigin::from_bounded(0.0, 0.0),
+            window: None,
             farthest: 0.0,
             glyph_placements: GlyphPlacements::default(),
             glyph_extent: None,

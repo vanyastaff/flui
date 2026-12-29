@@ -2129,6 +2129,10 @@ fn text_context_contract() {
                 text_context::two_ui_runtimes_shape_in_parallel,
             ),
             (
+                "runs_between_rows_are_the_ones_that_ink_there",
+                text_context::runs_between_rows_are_the_ones_that_ink_there,
+            ),
+            (
                 "a_face_registered_after_the_fork_shapes_in_every_ui_runtime",
                 text_context::a_face_registered_after_the_fork_shapes_in_every_ui_runtime,
             ),
