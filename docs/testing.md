@@ -965,8 +965,8 @@ A window with a renderer (`TestWindow::drawn_by`) adds a section: what the rende
 frames, the counts `Present::present` returned. `FrameReport::counters` lists them after the frame's
 own, so a scenario hands both to its hold in one call, and a failed hold names the moved ones under
 `raster (RasterCounters)`. A window with no renderer lists no raster key, and no list holds a timing,
-a level of the engine's memory or a count of content refused or drawn by a fallback. `Tester::measure` reports no raster section: its cost
-would count the renderer's heap with the frame's.
+a level of the engine's memory or a count of content refused or drawn by a fallback.
+`Tester::measure` reports no raster section: its cost would count the renderer's heap with the frame's.
 
 `crates/flui-widgets/tests/perf.rs` drives a fixed app — a label over a lazy
 10 000-row list — through a one-screen scroll (measured once as the first after
