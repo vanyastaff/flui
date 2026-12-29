@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use flui_driver::explore::Exploration;
+use flui_driver::explore::{Exploration, Growth, Repeated};
 use serde::{Deserialize, Serialize};
 
 use super::FAILURES;
@@ -179,6 +179,13 @@ pub(super) struct Against {
     pub(super) new_failures: Vec<String>,
     /// Those it had and this one did not come upon.
     pub(super) unseen_failures: Vec<String>,
+    /// The ways there and back that leave more on the heap each time, and left nothing in the earlier check.
+    pub(super) new_leaks: Vec<String>,
+    /// Those the earlier check had not repeated, or not for long enough to tell, or saw keep some from one screen
+    /// and none from another: they may be as old.
+    pub(super) uncompared_leaks: Vec<String>,
+    /// Whether the earlier check told of some way what it keeps, and this one of none.
+    pub(super) is_memory_unjudged: bool,
     /// Why the earlier check may have missed what this one tells as new.
     pub(super) may_have_missed: Vec<String>,
     /// What ended this check before its time.
@@ -281,11 +288,33 @@ impl Against {
                 unseen_defects.push(had.clone());
             }
         }
+        let (mut new_leaks, mut uncompared_leaks) = (Vec::new(), Vec::new());
+        for way in &now.exploration.repeated {
+            if way.keeps().is_none() {
+                continue;
+            }
+            // By its round alone: the way there is the search's own, and may differ. Where one round is gone
+            // from several screens, it is told only what holds from each of them.
+            let alike = then.exploration.repeated.iter();
+            let had: Vec<_> = alike.filter(|had| had.round == way.round).collect();
+            let all = |is: fn(&Repeated) -> bool| !had.is_empty() && had.iter().all(|had| is(had));
+            if all(|had| had.growth == Growth::Settled) {
+                new_leaks.push(way.to_string());
+            } else if !all(|had| had.keeps().is_some()) {
+                uncompared_leaks.push(way.to_string());
+            }
+        }
+        let tells = |explored: &Exploration| {
+            (explored.repeated.iter()).any(|way| way.growth != Growth::Unsettled)
+        };
         Self {
             score: then.score.total,
             other_steps: (then.repeat != now.repeat).then(|| then.repeat.clone()),
             new_failures: only_in(now.exploration, &then.exploration),
             unseen_failures: only_in(&then.exploration, now.exploration),
+            new_leaks,
+            uncompared_leaks,
+            is_memory_unjudged: tells(&then.exploration) && !tells(now.exploration),
             may_have_missed: may_have_missed(&then.exploration, &then.audits),
             ended_early: now.exploration.cut_short.clone(),
             new_defects,
@@ -303,12 +332,17 @@ impl Against {
 }
 
 impl Against {
-    /// Fails for a failure or a kind of defect the earlier check had not, and for a check that ended
-    /// early, as one does whose application no longer starts.
+    /// Fails for a failure, a kind of defect or a way that keeps memory the earlier check had not, and
+    /// for a check that ended early, as one does whose application no longer starts.
     pub(super) fn verdict(&self) -> CliResult<()> {
         let mut new = Vec::new();
         for (count, one, many) in [
             (self.new_failures.len(), "new failure", "new failures"),
+            (
+                self.new_leaks.len(),
+                "new way that keeps memory",
+                "new ways that keep memory",
+            ),
             (
                 self.new_defects.len(),
                 "new kind of defect",
@@ -380,6 +414,11 @@ impl fmt::Display for Against {
             .collect();
         for (heading, lines) in [
             ("new failure", &self.new_failures),
+            ("keeps memory since", &self.new_leaks),
+            (
+                "keeps memory, and may have at the earlier check",
+                &self.uncompared_leaks,
+            ),
             ("new defect", &new_defects),
             ("on more elements", &spread),
             ("failure not seen this time", &self.unseen_failures),
@@ -393,6 +432,9 @@ impl fmt::Display for Against {
         if let Some(why) = self.unaudited {
             writeln!(f, "  screen defects not compared: {why}")?;
         }
+        if self.is_memory_unjudged {
+            writeln!(f, "  memory not compared: this check could not judge it")?;
+        }
         if !self.uncompared_rules.is_empty() {
             let rules: Vec<_> = self.uncompared_rules.iter().map(String::as_str).collect();
             writeln!(
@@ -403,6 +445,8 @@ impl fmt::Display for Against {
         }
         if self.new_failures.is_empty()
             && self.new_defects.is_empty()
+            && self.new_leaks.is_empty()
+            && self.uncompared_leaks.is_empty()
             && spread.is_empty()
             && self.ended_early.is_none()
         {
@@ -522,6 +566,61 @@ mod tests {
             said.contains("1 new failure and 1 new kind of defect"),
             "{said}"
         );
+    }
+
+    /// A way that keeps memory is new where the earlier check saw it keep nothing. One that check did not go,
+    /// or could not tell of, may have kept as much then and fails nothing.
+    #[test]
+    fn a_way_is_a_new_leak_only_where_it_kept_nothing() {
+        let gone = |ways: &[(&str, &str)]| {
+            let mut checked = checked(&[], Vec::new());
+            let ways = ways.iter().map(|(key, growth)| {
+                json!({
+                    "way": [], "round": [{ "act": { "press": key } }], "heap": [1, 2],
+                    "growth": { "kind": growth, "bytes_per_round": 10_240 },
+                })
+            });
+            let ways: Value = ways.collect();
+            checked.exploration.repeated = serde_json::from_value(ways).expect("ways");
+            checked
+        };
+        // One round gone from two screens kept something from the one all along: which of them it is now is not told.
+        let then = gone(&[
+            ("a", "settled"),
+            ("b", "unsettled"),
+            ("c", "settled"),
+            ("c", "steady"),
+        ]);
+        let now = gone(&[
+            ("a", "steady"),
+            ("b", "steady"),
+            ("c", "steady"),
+            ("d", "steady"),
+        ]);
+        let told = against(&then, &now);
+        assert_eq!(told.new_leaks, ["about 10.0 KiB stay each time: press a"]);
+        let said = told.verdict().expect_err("one is new").to_string();
+        assert!(said.contains("1 new way that keeps memory"), "{said}");
+        let shown = told.to_string();
+        assert!(
+            shown.contains("keeps memory since: about 10.0 KiB"),
+            "{shown}"
+        );
+        assert!(!shown.contains("no new failure"), "{shown}");
+        assert_eq!(
+            told.uncompared_leaks,
+            ["b", "c", "d"].map(|key| format!("about 10.0 KiB stay each time: press {key}"))
+        );
+        assert!(
+            shown.contains("keeps memory, and may have at the earlier check: about 10.0 KiB"),
+            "{shown}"
+        );
+        let blind = against(&then, &gone(&[("a", "unsettled")])).to_string();
+        assert!(blind.contains("memory not compared"), "{blind}");
+        assert!(!shown.contains("memory not compared"), "{shown}");
+        for same in [&then, &now] {
+            assert!(against(same, same).verdict().is_ok());
+        }
     }
 
     /// A rule that one of the two checks never ran says nothing of what is new: neither that a defect

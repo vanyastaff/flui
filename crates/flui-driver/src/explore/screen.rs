@@ -130,7 +130,7 @@ pub(super) struct Deed(u64);
 /// A deed on a kind of element: what an exploration tries, and remembers having tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Move {
-    on: Kind,
+    pub(super) on: Kind,
     pub(super) deed: Deed,
 }
 

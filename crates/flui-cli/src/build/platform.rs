@@ -390,6 +390,7 @@ mod tests {
         let framework = FrameworkDependency::Named {
             key: "ui".to_owned(),
             optional: false,
+            is_facade: true,
         };
         for (profile, driver, expected) in [
             (
