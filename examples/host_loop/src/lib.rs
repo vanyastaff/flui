@@ -21,8 +21,7 @@ use web_time::Instant;
 use cube::Cube;
 use panel::{Controls, Panel};
 
-/// The format the viewer draws in, the interface's texture included: one encoding for both, so
-/// what is translucent blends as the viewer's own colours do.
+/// The format the viewer draws in.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 /// How far the cube turns in a second, in radians.
@@ -140,7 +139,8 @@ impl Viewer {
         let controls = Controls::default();
         let options = EmbedOptions::new(size, DevicePixelRatio::ONE, now).on_wake(wake);
         let ui = EmbeddedUi::try_new(options, Panel::new(controls.clone()))?;
-        let painter = EmbeddedPainter::try_new(ui.link(), gpu.lent(), FORMAT)?;
+        let painter =
+            EmbeddedPainter::try_new(ui.link(), gpu.lent(), wgpu::TextureFormat::Rgba8Unorm)?;
         let cube = Cube::new(&gpu.device, size);
         Ok(Self {
             gpu,

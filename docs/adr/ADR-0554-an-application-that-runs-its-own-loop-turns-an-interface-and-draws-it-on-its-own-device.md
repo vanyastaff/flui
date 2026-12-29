@@ -240,6 +240,13 @@ device, shows for one frame. A browser tells of a fault only after the frame set
 gone by then, so what the fault left is what shows, and the next frame is drawn into another image, since
 the fault may name this one itself.
 
+**The colours in the texture are encoded.** The engine's shaders write what a window's surface stores: sRGB-encoded
+colours, premultiplied by alpha. A texture of an sRGB format would encode them a second time, and every colour
+would come out too light, so a standing slot refuses one. Most applications draw into an sRGB target or
+one of floats, which take light, so `composite` decodes there: it divides by the alpha, decodes and multiplies
+again. An sRGB view of the texture would decode in the sampler, and is not lent: it decodes a
+premultiplied colour, which leaves a dark edge around whatever is translucent.
+
 A hidden interface keeps its texture, also when the system is short of memory: the application may still
 sample it. The application frees it by dropping the painter.
 

@@ -50,7 +50,7 @@ impl Played {
 
     fn click(&mut self) {
         for down in [true, false] {
-            self.viewer.press(down, Offset::new(60.0, 70.0), self.now);
+            self.viewer.press(down, Offset::new(97.0, 65.0), self.now);
         }
     }
 

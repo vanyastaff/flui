@@ -5,10 +5,11 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::EdgeInsets;
 use flui_objects::MainAxisSize;
+use flui_painting::typography::TextStyle;
 use flui_painting::{Alignment, styling::Color};
 use flui_view::LifecycleContext;
 use flui_view::prelude::*;
-use flui_widgets::{Align, Column, Container, RawButton, SizedBox, Text};
+use flui_widgets::{Align, Column, Container, DefaultTextStyle, RawButton, SizedBox, Text};
 
 /// What the interface and the viewer share: the interface writes it as the user acts, inside a
 /// turn, and the viewer reads it after.
@@ -79,6 +80,7 @@ impl ViewState<Panel> for PanelState {
                 ))
                 .main_axis_size(MainAxisSize::Min),
             );
-        Align::new(Alignment::TOP_LEFT).child(card)
+        let light = TextStyle::new().with_color(Color::rgb(236, 240, 248));
+        Align::new(Alignment::TOP_LEFT).child(DefaultTextStyle::new(light, card))
     }
 }

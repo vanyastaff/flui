@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // What a window system would hand the loop.
         let pressed = matches!(tick, 120 | 124);
         if pressed {
-            viewer.press(tick == 120, Offset::new(60.0, 70.0), now);
+            viewer.press(tick == 120, Offset::new(97.0, 65.0), now);
         }
         // An application with a window waits here, for `next`, its events or the wake.
         let due = match next {

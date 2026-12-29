@@ -19,7 +19,7 @@ use flui_painting::paint::{Image, TextureId};
 use flui_painting::styling::Color;
 use flui_view::LifecycleContext;
 use flui_view::prelude::*;
-use flui_widgets::{Center, SizedBox, Texture};
+use flui_widgets::{Center, ColoredBox, SizedBox, Texture};
 
 use crate::support::{Application, FRAME, Panel, SCALE};
 
@@ -550,31 +550,35 @@ fn a_displaced_watch_is_named() {
 /// A format the engine does not draw in is refused when the painter is made.
 #[test]
 fn a_format_the_engine_does_not_draw_in_is_refused() {
-    let app = Application::new(Panel::default());
-    let refused = EmbeddedPainter::try_new(
-        app.ui.link(),
-        Gpu::checked().lent(),
+    // An sRGB format would encode the engine's colours a second time.
+    for format in [
         wgpu::TextureFormat::R8Unorm,
-    );
-    assert!(matches!(
-        refused,
-        Err(PaintError::Engine(EngineError::InvalidRenderTarget { .. }))
-    ));
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+    ] {
+        let app = Application::new(Panel::default());
+        let refused = EmbeddedPainter::try_new(app.ui.link(), Gpu::checked().lent(), format);
+        assert!(
+            matches!(
+                refused,
+                Err(PaintError::Engine(EngineError::InvalidRenderTarget { .. }))
+            ),
+            "{format:?}"
+        );
+    }
 }
 
-/// The panel lies over what the application drew, which shows wherever the interface draws nothing.
-#[test]
+/// What `painter` lays over a target of `format` cleared to `ground`, by the place of a pixel.
 #[expect(
     clippy::disallowed_methods,
     reason = "the pass is the application's, which has no engine to ask"
 )]
-fn an_interface_lies_over_what_the_application_drew() {
-    let Some(device) = Gpu::that_draws() else {
-        return;
-    };
-    let mut it = Drawing::on(device.clone());
-    it.settle();
-    let target = device.device.create_texture(&wgpu::TextureDescriptor {
+fn laid_over(
+    gpu: &Gpu,
+    painter: &mut EmbeddedPainter,
+    format: wgpu::TextureFormat,
+    ground: wgpu::Color,
+) -> impl Fn(usize, usize) -> [u8; 4] {
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("the application's"),
         size: wgpu::Extent3d {
             width: 400,
@@ -584,32 +588,31 @@ fn an_interface_lies_over_what_the_application_drew() {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: FORMAT,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut encoder = device
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut encoder =
+        (gpu.device).create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: &view,
             depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
+                load: wgpu::LoadOp::Clear(ground),
                 store: wgpu::StoreOp::Store,
             },
         })],
         ..wgpu::RenderPassDescriptor::default()
     }));
-    it.painter.composite(&mut encoder, &view, FORMAT);
+    painter.composite(&mut encoder, &view, format);
 
     // 400 pixels take 1600 bytes, and a row of the copy a multiple of 256.
     const ROW: u32 = 1792;
-    let copied = device.device.create_buffer(&wgpu::BufferDescriptor {
+    let copied = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("the pixels"),
         size: u64::from(ROW) * 300,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
@@ -627,21 +630,78 @@ fn an_interface_lies_over_what_the_application_drew() {
         },
         target.size(),
     );
-    device.queue.submit([encoder.finish()]);
+    gpu.queue.submit([encoder.finish()]);
     copied.slice(..).map_async(wgpu::MapMode::Read, |mapped| {
         mapped.expect("the pixels are mapped");
     });
-    device
-        .device
+    (gpu.device)
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("the copy ends");
-    let pixels = copied.slice(..).get_mapped_range().expect("the pixels");
-    let pixel = |x: usize, y: usize| {
+    let pixels = (copied.slice(..).get_mapped_range())
+        .expect("the pixels")
+        .to_vec();
+    move |x, y| {
         let at = y * ROW as usize + x * 4;
-        [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
+        std::array::from_fn(|channel| pixels[at + channel])
+    }
+}
+
+/// The panel lies over what the application drew, which shows wherever the interface draws nothing.
+#[test]
+fn an_interface_lies_over_what_the_application_drew() {
+    let Some(gpu) = Gpu::that_draws() else {
+        return;
     };
+    let mut it = Drawing::on(gpu.clone());
+    it.settle();
+    let pixel = laid_over(&gpu, &mut it.painter, FORMAT, wgpu::Color::BLUE);
     assert_eq!(pixel(50, 50), [255, 0, 0, 255], "the panel");
     assert_eq!(pixel(99, 99), [255, 0, 0, 255], "its last pixel");
     assert_eq!(pixel(100, 50), [0, 0, 255, 255], "beside it");
     assert_eq!(pixel(300, 200), [0, 0, 255, 255], "far from it");
+}
+
+/// A target that encodes what it stores shows the colours the widgets name, as one that does not;
+/// what is translucent blends there as light does.
+#[test]
+fn a_colour_is_the_one_a_widget_names_on_every_target() {
+    let Some(gpu) = Gpu::that_draws() else {
+        return;
+    };
+    let near = |got: [u8; 4], wanted: [u8; 4]| {
+        assert!(
+            (got.iter().zip(wanted)).all(|(got, wanted)| got.abs_diff(wanted) <= 1),
+            "{got:?} is not {wanted:?}"
+        );
+    };
+    let half_a_light = |channel: u8| {
+        let light = (f32::from(channel) / 255.0 + 0.055) / 1.055;
+        let half = light.powf(2.4) * (128.0 / 255.0);
+        ((1.055 * half.powf(1.0 / 2.4) - 0.055) * 255.0).round() as u8
+    };
+    let colour = [46, 92, 184];
+    let [r, g, b] = colour;
+    for (alpha, encoded, light) in [
+        (255, [r, g, b, 255], [r, g, b, 255]),
+        (
+            128,
+            [r / 2, g / 2, b / 2, 255],
+            [half_a_light(r), half_a_light(g), half_a_light(b), 255],
+        ),
+    ] {
+        let mut app = Application::new(
+            ColoredBox::new(Color::rgba(r, g, b, alpha)).child(SizedBox::expand()),
+        );
+        let mut painter =
+            EmbeddedPainter::try_new(app.ui.link(), gpu.lent(), FORMAT).expect("a painter");
+        let frame = app.turn().frame.expect("the first frame");
+        painter.draw(frame).expect("it is drawn");
+        for (format, wanted) in [
+            (wgpu::TextureFormat::Rgba8Unorm, encoded),
+            (wgpu::TextureFormat::Rgba8UnormSrgb, light),
+        ] {
+            let pixel = laid_over(&gpu, &mut painter, format, wgpu::Color::BLACK);
+            near(pixel(200, 150), wanted);
+        }
+    }
 }

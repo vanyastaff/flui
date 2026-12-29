@@ -90,8 +90,9 @@ pub enum Drawn {
 /// use flui_embed::{EmbeddedPainter, PaintError};
 /// use flui_embed::wgpu;
 ///
+/// // Of the application's target; the interface's own texture is never an sRGB one.
 /// let format = wgpu::TextureFormat::Bgra8UnormSrgb;
-/// let mut painter = EmbeddedPainter::try_new(ui.link(), host, format)?;
+/// let mut painter = EmbeddedPainter::try_new(ui.link(), host, wgpu::TextureFormat::Rgba8Unorm)?;
 ///
 /// // Once in each iteration of the application's loop:
 /// if let Some(frame) = ui.turn(now).frame {
@@ -158,9 +159,10 @@ impl std::fmt::Debug for EmbeddedPainter {
 }
 
 impl EmbeddedPainter {
-    /// Draws the interface that made `link` on `device`, into a texture of `format`: an RGBA8 or
-    /// BGRA8 format, or `Rgba16Float`. Where the application composites it, a format encoded as the
-    /// target is (sRGB or not) blends as the target's own colours do.
+    /// Draws the interface that made `link` on `device`, into a texture of `format`: `Rgba8Unorm`,
+    /// `Bgra8Unorm`, or `Rgba16Float` for colours an 8-bit texture has not. The colours in it are
+    /// encoded already, so an sRGB format, which would encode them again, is refused; a target of
+    /// the application's may well be one ([`composite`](Self::composite)).
     ///
     /// The interface answers with a whole frame at its next turn, at rest too.
     ///
@@ -408,8 +410,11 @@ impl EmbeddedPainter {
     }
 
     /// The interface's picture, in the format the painter was made with and the size of the frame
-    /// drawn last: its colour premultiplied by its alpha, clear where the interface draws nothing.
-    /// `None` until a frame was drawn.
+    /// drawn last, clear where the interface draws nothing. `None` until a frame was drawn.
+    ///
+    /// Its colours are encoded as sRGB encodes them and then premultiplied by their alpha, as a
+    /// browser's are. A shader that works in light divides by the alpha, decodes and multiplies
+    /// again; [`composite`](Self::composite) does it where its target needs it.
     ///
     /// It is another texture after a frame of a new size, after a fault a browser told late and after
     /// [`replace_device`](Self::replace_device), so an application asks for it after each frame.
@@ -426,6 +431,11 @@ impl EmbeddedPainter {
     ///
     /// `target` is not cleared: what the application drew there stays under the interface. Over a
     /// target of the interface's size each pixel lands on its own; over another it is scaled.
+    ///
+    /// The interface has the colours its widgets name on every target. On one that stores light (an
+    /// sRGB format, or one of floats) what is translucent blends as light does, with what the
+    /// application drew; on another, as encoded colours do, which is how a window of FLUI's blends.
+    ///
     /// An error of the pass surfaces where the application finishes or submits `encoder`.
     pub fn composite(
         &mut self,

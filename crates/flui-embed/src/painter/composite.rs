@@ -69,6 +69,7 @@ impl Compositor {
     }
 
     /// Records the pass that blends `texture` over the whole of `target`, a view in `format`.
+    /// Light is blended with light and an encoded colour with encoded ones, as the target's own are.
     pub(super) fn composite(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -144,7 +145,11 @@ impl Compositor {
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &self.shader,
-                    entry_point: Some("fragment"),
+                    entry_point: Some(if stores_light(format) {
+                        "light"
+                    } else {
+                        "encoded"
+                    }),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
@@ -158,4 +163,15 @@ impl Compositor {
         self.pipelines.push((format, pipeline));
         self.pipelines.len() - 1
     }
+}
+
+/// Whether a pass gives a target of `format` light, which it stores or encodes itself, and not
+/// colours encoded already.
+fn stores_light(format: wgpu::TextureFormat) -> bool {
+    use wgpu::TextureFormat as F;
+    format.has_srgb_suffix()
+        || matches!(
+            format,
+            F::Rgba16Float | F::Rgba32Float | F::Rg11b10Ufloat | F::Rgb9e5Ufloat
+        )
 }
