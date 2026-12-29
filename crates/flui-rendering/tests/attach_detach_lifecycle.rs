@@ -728,6 +728,30 @@ fn a_split_batch_attaches_its_parts_in_either_order() {
     }
 }
 
+/// The root of the owner that leaves the batch it was detached with is the root again once its
+/// part is attached, as after a detachment of its own.
+#[test]
+fn a_split_root_is_the_root_again_when_it_is_attached() {
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let root = owner.set_root_render_object(probe(LifecycleLog::default()));
+    let mut rest = owner
+        .detach_render_subtrees(&[root])
+        .expect("attached subtree");
+    assert_eq!(owner.root_id(), None);
+
+    let split = owner
+        .split_detached_render_subtrees(&mut rest, &[root])
+        .expect("the batch holds it");
+    owner
+        .attach_render_subtrees(split)
+        .expect("the part is attached by its own token");
+    owner
+        .attach_render_subtrees(rest)
+        .expect("nothing is left in the batch");
+
+    assert_eq!(owner.root_id(), Some(root));
+}
+
 /// A child moved under a parent that lays it out and does not position it stands at the origin:
 /// the offset it kept was decided by the parent it left, in that parent's coordinates. A child
 /// that stays under such a parent keeps its place.

@@ -28,6 +28,8 @@ name: Weekly
 #   arena-proofs — Kani over the proofs of flui-foundation's frame arena,
 #                 every size and order inside their bounds. The arena changes
 #                 rarely, so a week is soon enough.
+#   random-trees: 20,000 random widget trees no run has seen, edited for ten frames
+#                each (docs/testing.md, "Random widget trees").
 # Runs Monday ~05:17 UTC (off the :00/:30 herd marks). Not a merge gate: a red run keeps the
 # "Weekly run is red" issue open until a green one. Benchmark numbers are not collected
 # here: shared runners are too noisy for a trend, and A/B comparisons happen
@@ -267,10 +269,30 @@ jobs:
       - name: cargo kani (flui-foundation)
         run: cargo kani -p flui-foundation --output-format terse
 
+  random-trees:
+    name: random widget trees
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+
+      # cargo test, not nextest, whose limit on one test is minutes.
+      - name: Trees of this run
+        run: |
+          first=$((GITHUB_RUN_NUMBER * 20000))
+          export FLUI_RANDOM_TREES="$first..$((first + 20000))"
+          echo "$FLUI_RANDOM_TREES"
+          cargo test --locked -p flui-widgets --all-features --test widgets_it a_tree_under_edits
+
   report:
     name: report
     # The canary stays out: it fails on what a coming stable release changes.
-    needs: [latest-deps, release-lints, cli-live-build, red-checks, arena-proofs]
+    needs: [latest-deps, release-lints, cli-live-build, red-checks, arena-proofs, random-trees]
     # A run someone cancelled says nothing; a job that hit its timeout is `cancelled` in a run that
     # is not, and is a failure.
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}

@@ -891,8 +891,9 @@ impl WidgetsBinding {
     }
 
     /// Rebuild what owner code dirtied after this frame's build and layout
-    /// settled, and finalize what that removed, inside the same frame.
-    /// [`Self::settle_layout_with_builders`] comes after it.
+    /// settled, inside the same frame. [`Self::settle_layout_with_builders`]
+    /// comes after it, and unmounts what this removed where a layout builder
+    /// or a lazy host may still claim it. Elsewhere it is unmounted here.
     ///
     /// Unlike [`Self::draw_frame`] this does not open a frame: the recovered
     /// lifecycle panics the frame's first build left stay for the frame's

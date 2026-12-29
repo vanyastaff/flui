@@ -420,15 +420,15 @@ impl PipelineOwner {
             record.root_index = stays[record.root_index]
                 .expect("BUG: a node outside the split subtrees is under a root that stays");
         }
-        token.vacated_owner_root = token
+        let vacated_owner_root = token
             .vacated_owner_root
-            .filter(|root| !membership.contains(*root));
+            .take_if(|root| membership.contains(*root));
 
         Ok(DetachedRenderSubtrees {
             owner_seal: Rc::clone(&token.owner_seal),
             roots: root_ids.to_vec(),
             nodes,
-            vacated_owner_root: None,
+            vacated_owner_root,
             semantics_root_vacated_before: token.semantics_root_vacated_before,
             split_from,
         })
