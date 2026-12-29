@@ -5,14 +5,25 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::geometry::Size;
-use flui_foundation::{ElementId, ViewKey};
+use flui_foundation::inspect::{Fields, Inspect};
+use flui_foundation::{ElementId, Single, TextScaleProfile, TextSize, TextSizeRequest, ViewKey};
+use flui_painting::TextSizing;
+use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::context::BoxLayoutContext;
+use flui_rendering::error::RenderError;
+use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
+use flui_rendering::protocol::BoxProtocol;
+use flui_rendering::traits::RenderBox;
 use flui_view::__runtime::WidgetsBinding;
 use flui_view::element::{ElementKind, LayoutBuilder};
+use flui_view::testing::lazy_page::LazyPage;
+use flui_view::testing::lazy_window::{LazyWindow, lazy_window};
 use flui_view::{
     BoxedView, BuildContext, BuildContextExt, GlobalKey, InheritedView, IntoView, LifecycleContext,
-    RebuildHandle, RebuildReason, StatefulView, StatelessView, View, ViewExt, ViewState,
+    RebuildHandle, RebuildReason, RenderObjectContext, RenderView, StatefulView, StatelessView,
+    View, ViewExt, ViewState,
 };
 
 use crate::first_build::{Row, Trees};
@@ -28,11 +39,12 @@ fn row(children: Vec<BoxedView>) -> BoxedView {
     Row { children }.boxed()
 }
 
-/// A component with a `GlobalKey` that counts its states and shows `shown`.
+/// A component with a `GlobalKey` that counts its states and builds and shows `shown`.
 #[derive(Clone)]
 struct Place {
     key: GlobalKey<Made>,
     states: Rc<Cell<u32>>,
+    builds: Rc<Cell<u32>>,
     shown: Shown,
 }
 
@@ -41,6 +53,7 @@ impl Place {
         Self {
             key: GlobalKey::new(),
             states: Rc::default(),
+            builds: Rc::default(),
             shown: shown(view),
         }
     }
@@ -60,6 +73,7 @@ impl StatefulView for Place {
 
 impl ViewState<Place> for Made {
     fn build(&self, view: &Place, _ctx: &dyn BuildContext) -> impl IntoView {
+        view.builds.set(view.builds.get() + 1);
         view.shown.borrow().clone()
     }
 }
@@ -213,52 +227,253 @@ impl View for Page {
     }
 }
 
-/// The builder's child claims the place during layout, after the build of the frame let it go.
-#[test]
-fn a_layout_builder_claims_a_place_that_the_build_let_go() {
-    let place = Place::over(Row::default());
-    let page = Page {
-        shown: shown(place.clone()),
-        handle: Rc::default(),
-    };
-    let pipeline = PipelineCell::new(PipelineOwner::new(
-        flui_rendering::TextContextHandle::standalone(),
-    ));
-    let binding = WidgetsBinding::new();
-    binding.set_pipeline_owner(pipeline.clone());
-    binding.attach_root_widget(&page).expect("a fresh binding");
-    let frame = || {
-        binding.rebuild_within_frame();
-        let root = binding.with_element_tree(|tree| {
+/// A window whose page is what a test shows in it.
+struct Window {
+    binding: WidgetsBinding,
+    pipeline: PipelineCell,
+    page: Page,
+}
+
+impl Window {
+    fn showing(view: impl IntoView) -> Self {
+        let pipeline = PipelineCell::new(PipelineOwner::new(
+            flui_rendering::TextContextHandle::standalone(),
+        ));
+        let binding = WidgetsBinding::new();
+        binding.set_pipeline_owner(pipeline.clone());
+        let page = Page {
+            shown: shown(view),
+            handle: Rc::default(),
+        };
+        binding.attach_root_widget(&page).expect("a fresh binding");
+        let window = Self {
+            binding,
+            pipeline,
+            page,
+        };
+        window.build();
+        window.lay_out().expect("the page is laid out");
+        window
+    }
+
+    fn show(&self, view: impl IntoView) {
+        *self.page.shown.borrow_mut() = view.into_view().boxed();
+        let handle = self.page.handle.get().expect("the page is built");
+        handle.schedule(RebuildReason::StateChange);
+        self.build();
+    }
+
+    fn build(&self) {
+        self.binding.rebuild_within_frame();
+        let root = self.binding.with_element_tree(|tree| {
             let render_ids = tree.iter_nodes().filter_map(|(_, node)| {
                 let id = node.element().render_id()?;
                 Some((node.depth(), id))
             });
             render_ids.min_by_key(|(depth, _)| *depth).map(|(_, id)| id)
         });
-        pipeline.with_mut(|pipeline| {
+        self.pipeline.with_mut(|pipeline| {
             pipeline.set_root_id(root);
             pipeline.set_root_constraints(Some(BoxConstraints::loose(Size::new(100.0, 100.0))));
         });
-        binding
-            .settle_layout_with_builders(&pipeline)
-            .expect("the page is laid out");
+    }
+
+    fn lay_out(&self) -> Result<(), flui_foundation::TreeError<RenderError>> {
+        self.binding.settle_layout_with_builders(&self.pipeline)
+    }
+}
+
+/// A builder whose child is `place`.
+fn claims(place: &Place) -> LayoutBuilder {
+    let place = place.clone();
+    LayoutBuilder::new(move |_ctx, _constraints| place.clone())
+}
+
+/// The builder's child claims the place during layout, after the build of the frame let it go.
+#[test]
+fn a_layout_builder_claims_a_place_that_the_build_let_go() {
+    let place = Place::over(Row::default());
+    let window = Window::showing(place.clone());
+
+    window.show(claims(&place));
+    window.lay_out().expect("the page is laid out");
+
+    assert_eq!(place.builds.get(), 2, "the layout reached the builder");
+    assert_eq!(place.states.get(), 1, "the state moved with its element");
+}
+
+/// Asks for text to be prepared while `waits`, then lays out its child.
+#[derive(Clone, Debug)]
+struct Prepares {
+    waits: Rc<Cell<bool>>,
+    child: BoxedView,
+}
+
+/// The render object of a [`Prepares`].
+#[derive(Debug)]
+struct Preparing(Rc<Cell<bool>>);
+
+impl Inspect for Preparing {
+    fn kind(&self) -> &'static str {
+        "Preparing"
+    }
+
+    fn inspect(&self, _: &mut Fields<'_>) {}
+}
+
+impl RenderBox for Preparing {
+    type Arity = Single;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        if self.0.get() {
+            // No size is answered yet, as in the first pass over a text of the system's scale.
+            let unanswered = TextSizing::exact([]).expect("answers to no question agree");
+            let asked = TextSizeRequest {
+                size: TextSize::try_new(12.0).expect("a finite size"),
+                profile: TextScaleProfile::Body,
+            };
+            ctx.text()?.resolve_size(asked, Some(&unanswered))?;
+        }
+        ctx.layout_single_child()
+    }
+}
+
+impl RenderView for Prepares {
+    type Protocol = BoxProtocol;
+    type RenderObject = Preparing;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Preparing {
+        Preparing(Rc::clone(&self.waits))
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut Preparing,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+
+    fn has_children(&self) -> bool {
+        true
+    }
+
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+        visitor(&self.child);
+    }
+}
+
+impl View for Prepares {
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::render_variable(self)
+    }
+}
+
+/// A layout that waits for text is gone on with later: what the build let go waits for it too.
+#[test]
+fn a_place_waits_for_the_layout_that_waits_for_text() {
+    let place = Place::over(Row::default());
+    let window = Window::showing(place.clone());
+
+    let waits = Rc::new(Cell::new(true));
+    window.show(Prepares {
+        waits: Rc::clone(&waits),
+        child: claims(&place).boxed(),
+    });
+    let pending = window.lay_out().expect_err("the text is not prepared");
+    assert!(matches!(*pending, RenderError::TextPreparationPending(_)));
+    waits.set(false);
+    window.lay_out().expect("the page is laid out");
+
+    assert_eq!(place.builds.get(), 2, "the layout reached the builder");
+    assert_eq!(place.states.get(), 1, "the state moved with its element");
+}
+
+/// A lazy list of `count` rows, each made by `row`.
+fn list(count: usize, row: impl Fn() -> BoxedView + 'static) -> BoxedView {
+    lazy_window(
+        LazyWindow::new(0..count),
+        count,
+        Rc::new(move |_| Some(row())),
+    )
+    .boxed()
+}
+
+/// The place stood in a list that left the page, and the row of another one claims it as that list
+/// is served, after the layout.
+#[test]
+fn a_lazy_list_claims_a_place_that_the_build_let_go() {
+    let place = Place::over(Row::default());
+    let holds = |place: &Place| {
+        let place = place.clone();
+        list(1, move || place.clone().boxed())
     };
-    frame();
+    let rows = || list(1, || Row::default().boxed());
+    let mut page = LazyPage::new(vec![rows(), holds(&place)]);
+    page.frame();
     assert_eq!(place.states.get(), 1);
 
-    let (claims, built) = (place.clone(), Rc::new(Cell::new(false)));
-    let builds = Rc::clone(&built);
-    let builder = LayoutBuilder::new(move |_ctx, _constraints| {
-        builds.set(true);
-        claims.clone()
+    let claims = list(2, {
+        let place = place.clone();
+        let made = Cell::new(0);
+        move || {
+            made.set(made.get() + 1);
+            if made.get() == 1 {
+                Row::default().boxed()
+            } else {
+                place.clone().boxed()
+            }
+        }
     });
-    *page.shown.borrow_mut() = builder.boxed();
-    page.handle
-        .get()
-        .expect("the page is built")
-        .schedule(RebuildReason::StateChange);
-    frame();
-    assert!(built.get(), "the layout reached the builder");
+    page.show(vec![claims]);
+    page.frame();
+    assert_eq!(page.rows(0), [0, 1]);
     assert_eq!(place.states.get(), 1, "the state moved with its element");
+}
+
+/// A list that left the tree under a key was asked for rows by the layout before. It has none built
+/// for it while it waits to be claimed or unmounted, since its render object is detached.
+#[test]
+fn a_lazy_list_that_left_the_tree_is_not_served() {
+    let built = Rc::new(Cell::new(0));
+    let builds = Rc::clone(&built);
+    let place = Place::over(list(3, move || {
+        builds.set(builds.get() + 1);
+        Row::default().boxed()
+    }));
+    let mut page = LazyPage::new(vec![list(1, || Row::default().boxed()), place.boxed()]);
+    page.layout();
+
+    page.show(vec![list(1, || Row::default().boxed())]);
+    page.frame();
+
+    assert_eq!(built.get(), 0);
+    assert_eq!(page.rows(0), [0]);
+}
+
+/// Two rows show one place, and the frame ends before its last step, which would report them. The
+/// next frame reports them as it begins, and once.
+#[test]
+fn a_duplicate_of_a_frame_that_failed_is_reported_by_the_next() {
+    let place = Place::over(Row::default());
+    let one = row(vec![place.clone().boxed()]);
+    let builder = LayoutBuilder::new(|_ctx, _constraints| Row::default());
+    let window = Window::showing(row(vec![one.clone(), builder.clone().boxed()]));
+    window.show(row(vec![one.clone(), builder.boxed(), one]));
+    window.lay_out().expect("the page is laid out");
+    let reports = || {
+        window
+            .binding
+            .with_build_owner_mut(|owner| owner.take_global_key_diagnostics().len())
+    };
+    assert_eq!(reports(), 0, "the frame has not ended");
+
+    window.binding.draw_frame();
+    assert_eq!(reports(), 1);
+    window.binding.draw_frame();
+    assert_eq!(reports(), 0);
 }

@@ -156,6 +156,14 @@ impl BuildOwner {
         !self.layout_builder_registry.is_empty() || !self.child_manager_registry.borrow().is_empty()
     }
 
+    /// Gives the `GlobalKey` declarations of a frame that failed before its end
+    /// their verdict, so that those of the next one start with none.
+    pub(crate) fn verify_what_a_failed_frame_declared(&mut self, tree: &mut ElementTree) {
+        let mut failure = FirstPanic::new();
+        self.verify_global_key_reservations(tree, &mut failure);
+        failure.resume();
+    }
+
     /// Verify this frame's `GlobalKey` declarations, then clear them.
     ///
     /// Runs at the very end of [`Self::finalize_tree`], AFTER the inactive

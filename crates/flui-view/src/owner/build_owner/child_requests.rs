@@ -2,6 +2,7 @@
 //! evicts what the object's region left and builds what the object wants.
 
 use super::BuildOwner;
+use crate::element::Lifecycle;
 use crate::element::child_manager::{ChildManager, Served, ServicePass};
 use crate::tree::ElementTree;
 use flui_foundation::RenderId;
@@ -128,6 +129,7 @@ impl BuildOwner {
         let mut hosts = std::mem::take(&mut self.lazy_service.hosts);
         let mut failure = FirstPanic::new();
         pipeline.with(|pipeline_owner| pipeline_owner.copy_pending_lazy_hosts(&mut hosts));
+        hosts.retain(|&id| !self.waits_out_of_tree(tree, id));
         // A subscriber that panics here is held until the hosts ask again.
         if !hosts.is_empty() {
             failure.contain(|| {
@@ -156,7 +158,9 @@ impl BuildOwner {
         for at in 0..hosts.len() {
             let id = hosts[at];
             // The service of an earlier host may have removed this one.
-            if !pipeline.with(|pipeline_owner| pipeline_owner.is_pending_lazy_host(id)) {
+            if !pipeline.with(|pipeline_owner| pipeline_owner.is_pending_lazy_host(id))
+                || self.waits_out_of_tree(tree, id)
+            {
                 continue;
             }
             // The registry's borrow ends here: a service registers and unregisters managers.
@@ -204,6 +208,20 @@ impl BuildOwner {
         self.keep_host_buffer(hosts);
         failure.resume();
         worked > 0
+    }
+
+    /// Whether the lazy host at `id` left the tree and waits to be claimed or unmounted. It is owed
+    /// its service still, and has it where it is claimed: until then its render object is detached,
+    /// and the token of that batch would not hold a child built under it.
+    fn waits_out_of_tree(&self, tree: &ElementTree, id: RenderId) -> bool {
+        if self.inactive_elements.is_empty() {
+            return false;
+        }
+        let manager = self.child_manager_registry.borrow().get(&id).map(Rc::clone);
+        manager
+            .and_then(|manager| manager.borrow().host())
+            .and_then(|host| tree.get(host))
+            .is_some_and(|node| node.element().lifecycle() == Lifecycle::Inactive)
     }
 
     fn keep_host_buffer(&mut self, mut hosts: Vec<RenderId>) {

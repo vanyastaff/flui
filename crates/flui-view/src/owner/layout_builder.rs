@@ -43,6 +43,7 @@ use flui_objects::BuildDuringLayoutCell;
 // itself is payload-blind.
 #[cfg(any(test, feature = "testing"))]
 use flui_objects::LayoutConstraintsCell;
+use flui_rendering::error::RenderError;
 use flui_rendering::pipeline::PipelineCell;
 use smallvec::SmallVec;
 
@@ -586,6 +587,9 @@ impl BuildOwner {
     /// §3). A node asked again before that is laid
     /// out by the final `run_frame` or the next frame, so render objects that
     /// ask in every layout cost one pass more and no error.
+    ///
+    /// [`Self::service_child_requests`] comes after it, as the frame's last
+    /// step: it verifies the `GlobalKey` declarations of the frame.
     pub fn run_frame_with_layout_builders(
         &mut self,
         tree: &mut ElementTree,
@@ -611,6 +615,9 @@ impl BuildOwner {
     /// once the tree settles, or once a pass fails. What their disposal hands to
     /// an element that stays is built and laid out before this returns, once.
     ///
+    /// The frame's `GlobalKey` declarations are verified by
+    /// [`Self::service_child_requests`], the last step of a frame, and not here.
+    ///
     /// # Errors
     ///
     /// The first layout error of a pass.
@@ -630,7 +637,11 @@ impl BuildOwner {
     /// them let go, also when a pass fails; answers whether there was any.
     ///
     /// The verdict on the frame's `GlobalKey` declarations is its end's
-    /// ([`Self::service_child_requests`]), which a frame that fails has here.
+    /// ([`Self::service_child_requests`]), or this one's where a pass or a
+    /// destructor fails, which ends the frame here.
+    ///
+    /// A pass that waits for text to be prepared ends nothing: the frame goes
+    /// on from it later, and what it let go may be claimed then.
     fn settle_and_unmount(
         &mut self,
         tree: &mut ElementTree,
@@ -638,10 +649,14 @@ impl BuildOwner {
     ) -> Result<bool, flui_foundation::TreeError<flui_rendering::error::RenderError>> {
         let mut failure = FirstPanic::new();
         let settled = failure.contain(|| self.settle_passes(tree, pipeline));
+        if let Some(Err(error)) = &settled
+            && matches!(**error, RenderError::TextPreparationPending(_))
+        {
+            return settled.expect("BUG: the passes answered").map(|()| false);
+        }
         let disposed = self.has_inactive_elements();
-        if let Some(Ok(())) = settled {
-            failure.absorb(self.unmount_inactive_elements(tree));
-        } else {
+        failure.absorb(self.unmount_inactive_elements(tree));
+        if failure.is_held() || matches!(settled, Some(Err(_))) {
             failure.contain(|| self.finalize_tree(tree));
         }
         failure.resume();
