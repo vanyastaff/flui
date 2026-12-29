@@ -485,7 +485,7 @@ pub(super) fn harness_wheel_paints_at_most_three_opacity_groups() {
         assert_eq!(found[0], 0.5, "{part}/8 of the way: {found:?}");
         assert_eq!(
             groups(config(picker()), (10.0 + f64::from(part) / 8.0) * ITEM),
-            []
+            [0.0_f64; 0]
         );
     }
     // An item no one sees is still there for a hit and for a reader.

@@ -324,11 +324,11 @@ the squeeze, `m` the magnification, `n` the count and `o` the scroll offset.
    (`crates/flui-engine/src/record/compositor.rs:35`); at 1 there is no group.
 10. **Both axes.** The geometry is written along the main and the cross axis, and reversed axes come
     from the viewport.
-11. **Failure.** An unbounded viewport or cross axis is a layout error. Every parameter is finite and in range by
-    its type (`try_new`): an extent of 1 to 10 000 000 logical pixels, a perspective of 0 to 0.01, a
-    diameter ratio, a squeeze and a magnification of 0.01 to 100. With point 4 a pose that is not finite cannot arise from them;
-    if one did, the refusal of §1.6 is the wheel's layout error, and it publishes nothing. A viewport of
-    no extent shows nothing.
+11. **Failure.** An unbounded viewport or cross axis is a layout error. Every parameter is finite and
+    in range by its type (`try_new`): an extent of 1 to 10 000 000 logical pixels, a perspective of 0
+    to 0.01, a diameter ratio, a squeeze and a magnification of 0.01 to 100. With point 4 a pose that
+    is not finite cannot arise from them; if one did, the refusal of §1.6 is the wheel's layout error,
+    and it publishes nothing. A viewport of no extent shows nothing.
 
 An item is shown, announced or absent, as every lazy sliver's child (`shown.rs:60-70`). The facade exports
 the widget, `ListWheelScrollView`, and its controller; the sliver is an implementation of it and not a
