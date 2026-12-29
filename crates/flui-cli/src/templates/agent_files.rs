@@ -42,7 +42,7 @@ const MCP_JSON: &str = r#"{
   "mcpServers": {
     "flui": {
       "command": "flui",
-      "args": ["mcp", "--caps", "control"]
+      "args": ["mcp", "--caps", "control,layout"]
     }
   }
 }
@@ -196,7 +196,7 @@ mod tests {
                         serde_json::from_str(&written).expect("valid JSON");
                     assert_eq!(
                         config["mcpServers"]["flui"]["args"],
-                        serde_json::json!(["mcp", "--caps", "control"])
+                        serde_json::json!(["mcp", "--caps", "control,layout"])
                     );
                 }
                 Err(_) => assert!(is_library, "an application registers its MCP server"),
@@ -239,7 +239,7 @@ mod tests {
         assert_eq!(config["mcpServers"]["flui"]["command"], "flui");
         assert_eq!(
             config["mcpServers"]["flui"]["args"],
-            serde_json::json!(["mcp", "--caps", "control"])
+            serde_json::json!(["mcp", "--caps", "control,layout"])
         );
     }
 }
