@@ -16,7 +16,6 @@ use flui_sdk::interaction::{ButtonChange, PointerDispatch, PointerEvent};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::HitTestBehavior;
 use flui_sdk::view::environment::MediaQuery;
-use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::handler::event_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::{
@@ -26,7 +25,7 @@ use flui_sdk::widgets::__private::node::{
 use flui_sdk::widgets::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_sdk::widgets::{
     Action, ActionOutcome, ActivateIntent, BoundPress, ButtonActivateIntent, CustomPaint,
-    PressHold, WidgetState, WidgetStateProperty, WidgetStatesController,
+    MotionScope, PressHold, WidgetState, WidgetStateProperty, WidgetStatesController,
 };
 
 use crate::ripple::{Indication, IndicationPainter, IndicationStyle, RippleScope};
@@ -682,10 +681,10 @@ impl InkWellState {
     /// Read the ambient clock, ripple configuration, theme colour and motion
     /// policy, registering a dependency on each.
     fn read_ambient(&self, ctx: &dyn LifecycleContext) {
-        let vsync = VsyncScope::maybe_of(ctx);
-        let has_clock = vsync.is_some();
+        let scope = MotionScope::of(ctx);
+        let has_clock = scope.vsync().is_some();
         let indication = &self.core.indication;
-        indication.bind(vsync);
+        indication.bind(scope);
         let configuration = RippleScope::of(ctx);
         let content_color = Theme::color_scheme_of(ctx).map(|scheme| scheme.on_surface);
         let reduce_motion = MediaQuery::motion_of(ctx) == Some(MotionPolicy::Reduce);

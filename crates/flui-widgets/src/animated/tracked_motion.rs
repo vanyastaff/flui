@@ -230,9 +230,26 @@ impl<T: TrackedValue> TrackedMotion<T> {
         self.vsync = vsync;
     }
 
-    /// The value shown now.
+    /// State runs on `clock` from now on ([`clock_of`]).
+    pub(crate) fn set_clock(&mut self, clock: Option<ClockSource>) {
+        self.clock = clock;
+    }
+
+    /// Lets go of a run drawn to its end by `at`: the animation rests at its target. Returns
+    /// whether no run is left.
+    pub(crate) fn settle(&mut self, at: TrackTime) -> bool {
+        if (self.run.as_ref()).is_some_and(|run| run.settles_at() <= at) {
+            self.run = None;
+        }
+        self.run.is_none()
+    }
+
+    /// The value shown now; at rest the target itself, not what its vector rounds to.
     pub(crate) fn value(&self) -> T {
-        T::from_vector(self.underway(self.now()).value)
+        match &self.run {
+            Some(run) => T::from_vector(run.underway(self.now()).value),
+            None => self.animation.value(),
+        }
     }
 
     /// The value the motion goes to.
