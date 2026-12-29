@@ -235,11 +235,8 @@ enum Delivery {
     )]
     LocationRequested(String),
     #[cfg_attr(
-        any(not(test), target_arch = "wasm32"),
-        expect(
-            dead_code,
-            reason = "constructed once Android API 34+ OnBackAnimationCallback lands in classes.dex (docs/gaps.md)"
-        )
+        not(any(target_os = "android", all(test, not(target_arch = "wasm32")))),
+        expect(dead_code, reason = "constructed by Android's back callback")
     )]
     BackGesture(flui_platform::BackGestureEvent),
     Popup(flui_foundation::PopupId, PopupEvent),
@@ -1250,11 +1247,8 @@ impl WindowDelivery {
     /// Deliver a live predictive-back gesture update (Android 14+
     /// `OnBackAnimationCallback`, ADR-0547) in the window's causal FIFO.
     #[cfg_attr(
-        any(not(test), target_arch = "wasm32"),
-        expect(
-            dead_code,
-            reason = "called once Android API 34+ OnBackAnimationCallback lands in classes.dex (docs/gaps.md)"
-        )
+        not(any(target_os = "android", all(test, not(target_arch = "wasm32")))),
+        expect(dead_code, reason = "called by Android's back callback")
     )]
     pub(crate) fn dispatch_back_gesture(&self, event: flui_platform::BackGestureEvent) {
         self.drain(Delivery::BackGesture(event));
