@@ -22,6 +22,9 @@ name: Weekly
 #   cli-live-build — `flui create --local` + `flui build desktop` of the
 #                 generated project (FLUI_CLI_LIVE_BUILD=1), the only run of
 #                 the CLI test that compiles a scaffolded app end to end.
+#   red-checks: each break of the code that a test's comment names, applied in
+#                turn: the test must fail (docs/testing.md, "A break a test
+#                names"). One rebuild of a crate per break.
 # Runs Monday ~05:17 UTC (off the :00/:30 herd marks). Not a merge gate: a red run keeps the
 # "Weekly run is red" issue open until a green one. Benchmark numbers are not collected
 # here: shared runners are too noisy for a trend, and A/B comparisons happen
@@ -216,10 +219,34 @@ jobs:
           FLUI_CLI_LIVE_BUILD: "1"
         run: cargo nextest run -p flui-cli --locked -E 'test(live_desktop_build_produces_an_artifact_on_disk)'
 
+  red-checks:
+    name: the breaks that tests name
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    env:
+      # Each break rebuilds one crate: incremental compilation is most of its speed.
+      CARGO_INCREMENTAL: 1
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9
+
+      - name: cargo run -p red-checks
+        run: cargo run -p red-checks --locked
+
   report:
     name: report
     # The canary stays out: it fails on what a coming stable release changes.
-    needs: [latest-deps, release-lints, cli-live-build]
+    needs: [latest-deps, release-lints, cli-live-build, red-checks]
     # A run someone cancelled says nothing; a job that hit its timeout is `cancelled` in a run that
     # is not, and is a failure.
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
@@ -243,6 +270,7 @@ jobs:
           outcome: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 'failure' || 'success' }}
           body: >-
             The weekly run failed on main: the workspace against the newest compatible
-            dependencies, clippy in the release profile, or the build of a created project.
+            dependencies, clippy in the release profile, the build of a created project, or a test
+            that does not notice the break its comment names.
             The run names the job, and a cancelled one ran out of its time:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

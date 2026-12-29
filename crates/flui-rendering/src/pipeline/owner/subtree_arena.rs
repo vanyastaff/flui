@@ -20,10 +20,11 @@
 use crate::context::{DryLayoutChildRequest, DryLayoutChildResponse};
 use crate::parent_data::CloneParentData;
 use crate::pipeline::TextLender;
-use crate::storage::{EnterRefusal, EnteredNode, TreeLease};
+use crate::storage::{ChildTransforms, EnterRefusal, EnteredNode, TreeLease};
 
 use std::marker::PhantomData;
 
+use flui_foundation::geometry::{Matrix4, Offset};
 use flui_foundation::{RenderId, SlotSet};
 
 use rustc_hash::FxHashSet;
@@ -35,6 +36,7 @@ use crate::{
     parent_data::ParentData,
     protocol::{
         BoxProtocol, DegradationProbe, LazyHostRecord, Protocol, ProvisionalProbe, SliverProtocol,
+        StagedTransform,
     },
     storage::{ErasedConstraints, RenderNode, RenderTree},
 };
@@ -50,6 +52,8 @@ pub(super) struct LayoutBuffers {
     child_ids: BufferPool<RenderId>,
     box_children: BufferPool<crate::protocol::ErasedChildState>,
     sliver_children: BufferPool<crate::protocol::ErasedSliverChildState>,
+    /// The matrices a sliver places its children under, staged until its layout commits.
+    transforms: BufferPool<Matrix4>,
     /// The list a walk records its laid-out repaint boundaries into (see
     /// [`SubtreeArena::laid_out`]), lent to each walk and given back empty
     /// once the owner has marked them for paint.
@@ -69,6 +73,7 @@ impl LayoutBuffers {
         self.child_ids.end_pass();
         self.box_children.end_pass();
         self.sliver_children.end_pass();
+        self.transforms.end_pass();
     }
 
     /// Frees every idle list.
@@ -76,6 +81,7 @@ impl LayoutBuffers {
         self.child_ids.release_room();
         self.box_children.release_room();
         self.sliver_children.release_room();
+        self.transforms.release_room();
         *self.laid_out.borrow_mut() = Vec::new();
     }
 
@@ -85,6 +91,7 @@ impl LayoutBuffers {
         self.child_ids.room_bytes()
             + self.box_children.room_bytes()
             + self.sliver_children.room_bytes()
+            + self.transforms.room_bytes()
     }
 
     /// Where the kept laid-out list lives, its capacity and its length.
@@ -104,8 +111,14 @@ impl LayoutBuffers {
 trait WalkedChild {
     fn child(&self) -> RenderId;
     fn parent_data_slot(&mut self) -> &mut Option<Box<dyn ParentData>>;
-    fn offset(&self) -> flui_foundation::geometry::Offset;
+    fn offset(&self) -> Offset;
     fn laid_out_this_pass(&self) -> bool;
+
+    /// What the parent decided about the transform the child is placed under. Only a sliver
+    /// places a child under one.
+    fn transform(&self) -> StagedTransform {
+        StagedTransform::Cleared
+    }
 }
 
 impl WalkedChild for crate::protocol::ErasedChildState {
@@ -117,7 +130,7 @@ impl WalkedChild for crate::protocol::ErasedChildState {
         &mut self.parent_data
     }
 
-    fn offset(&self) -> flui_foundation::geometry::Offset {
+    fn offset(&self) -> Offset {
         self.offset
     }
 
@@ -135,12 +148,16 @@ impl WalkedChild for crate::protocol::ErasedSliverChildState {
         &mut self.parent_data
     }
 
-    fn offset(&self) -> flui_foundation::geometry::Offset {
+    fn offset(&self) -> Offset {
         self.offset
     }
 
     fn laid_out_this_pass(&self) -> bool {
         self.laid_out_this_pass
+    }
+
+    fn transform(&self) -> StagedTransform {
+        self.transform
     }
 }
 
@@ -199,10 +216,13 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
     }
 
     /// Commits the placement the parent decided into each child's node, after the parent's
-    /// layout succeeded: the offset paint and hit-test read, and, for the children this pass
+    /// layout succeeded: the offset and the transform (`staged` holds the matrices the pass
+    /// named) every reader of a placement answers from, and, for the children this pass
     /// laid out, the parent's fresh layout generation. A child the parent skipped keeps its
     /// previous stamp, so paint and hit-test leave it alone (a lazy sliver's out-of-band
-    /// residents are not painted at an offset that no longer describes the tree).
+    /// residents are not painted at an offset that no longer describes the tree). A child whose
+    /// placement was refused is stamped one generation behind: a child nobody stamped counts as
+    /// placed, so leaving it unstamped would show it.
     ///
     /// The generation advances here, beside the stamps: advancing it at layout entry lets an
     /// early return in between (a protocol error, a poisoned descendant) move the parent forward
@@ -213,16 +233,38 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
     /// children's rects without reading each child at hit time (ADR-0440). It also gives each
     /// child its parent data back while the node is entered, so a layout that succeeds visits
     /// the children once at its end, not twice.
-    fn commit_placement(&mut self, frame: &LayoutFrame<'_, '_>) {
+    fn commit_placement(&mut self, frame: &LayoutFrame<'_, '_>, staged: &[Matrix4]) {
         let generation = frame.node().advance_layout_generation();
         let mut children_stay_in_size = true;
+        let mut transforms = self.arena.child_transforms.borrow_mut();
         for state in self.states.iter_mut() {
-            let Ok(mut entered) = self.arena.lease.enter(state.child()) else {
+            let id = state.child();
+            let Ok(mut entered) = self.arena.lease.enter(id) else {
                 children_stay_in_size = false;
                 continue;
             };
             let node = entered.node();
+            let transform = match state.transform() {
+                StagedTransform::Unplaced => {
+                    if node.is_placed_by_another(frame.id()) {
+                        // The stamp below makes the placement this parent's, and what stands there
+                        // is in the other one's coordinates.
+                        node.set_offset(Offset::ZERO);
+                        transforms.write(id, node, None);
+                    }
+                    node.set_placed_by(frame.id(), generation.wrapping_sub(1));
+                    children_stay_in_size = false;
+                    return_parent_data(state, &mut entered, self.parent);
+                    continue;
+                }
+                StagedTransform::Kept => None,
+                StagedTransform::Cleared => Some(None),
+                StagedTransform::Staged(at) => Some(Some(staged[at])),
+            };
             node.set_offset(state.offset());
+            if let Some(transform) = transform {
+                transforms.write(id, node, transform);
+            }
             if state.laid_out_this_pass() {
                 node.set_placed_by(frame.id(), generation);
                 children_stay_in_size &= node.hit_test_stays_in_size();
@@ -305,6 +347,9 @@ pub(super) struct SubtreeArena<'tree> {
     /// in-flight bit and the parent link in the slot headers, which the walk reads while the
     /// node itself is entered up the stack.
     lease: TreeLease<'tree>,
+    /// The tree's record of the transforms its children are placed under, written where a frame
+    /// commits its children's placement.
+    child_transforms: RefCell<&'tree mut ChildTransforms>,
     /// The node whose walk frame is innermost, the parent of whatever the next
     /// [`LayoutFrame::enter`] is asked to enter. `None` before the dirty root.
     current: Cell<Option<RenderId>>,
@@ -420,6 +465,7 @@ impl<'tree> SubtreeArena<'tree> {
     /// the walk enters each one when it reaches it.
     pub(super) fn new(
         lease: TreeLease<'tree>,
+        child_transforms: &'tree mut ChildTransforms,
         layout_poison: &'tree LayoutPoison,
         buffers: &'tree LayoutBuffers,
         baseline_reads: &'tree super::baseline_reads::BaselineReads,
@@ -428,6 +474,7 @@ impl<'tree> SubtreeArena<'tree> {
     ) -> Self {
         Self {
             lease,
+            child_transforms: RefCell::new(child_transforms),
             current: Cell::new(None),
             laid_out: RefCell::new(buffers.laid_out.take()),
             laid_out_count: Cell::new(0),
@@ -625,12 +672,13 @@ impl<'tree> SubtreeArena<'tree> {
         lazy_hosts: &'tree RefCell<SlotSet<RenderId>>,
         text: TextLender<'tree>,
     ) -> crate::error::RenderResult<Self> {
-        let lease = render_tree.lease();
+        let (lease, child_transforms) = render_tree.lease_with_child_transforms();
         if matches!(lease.enter(id), Err(EnterRefusal::Missing)) {
             return Err(crate::error::RenderError::NodeNotFound(id));
         }
         Ok(Self::new(
             lease,
+            child_transforms,
             layout_poison,
             buffers,
             baseline_reads,
@@ -1400,7 +1448,7 @@ fn layout_subtree_borrowed_impl(
     // persisted offset as the child's position. Only on the parent's success path: the error and
     // panic paths above returned, leaving state unmodified for the NEEDS_LAYOUT retry. A
     // descendant error does NOT skip it, since the parent's own positioning stands.
-    child_states.commit_placement(&frame);
+    child_states.commit_placement(&frame, &[]);
 
     Ok(geometry)
 }
@@ -1645,7 +1693,14 @@ fn layout_sliver_subtree_borrowed_impl(
     // slivers (e.g. `RenderSliverList`) read the position the element tree stamped on each child
     // before this pass.
     let mut child_states = LentChildren::new(arena, id, child_states);
-    child_states.seed(|cs, child| cs.offset = child.offset_placed_by(id));
+    let mut staged_transforms = arena.buffers.transforms.checkout(0);
+    child_states.seed(|cs, child| {
+        cs.offset = child.offset_placed_by(id);
+        // A transform another parent decided does not carry over, as its offset does not.
+        if child.is_placed_by_another(id) {
+            cs.transform = StagedTransform::Cleared;
+        }
+    });
 
     let geometry = {
         let Some(entry) = frame.node_mut().as_sliver_mut() else {
@@ -1741,6 +1796,8 @@ fn layout_sliver_subtree_borrowed_impl(
         let mut ctx = crate::protocol::DriverSliverLayoutContext {
             constraints,
             children: &mut child_states,
+            transforms: &mut staged_transforms,
+            text: arena.text.source(id),
             degradation: DegradationProbe::new(&arena.degradation_events),
             provisional: ProvisionalProbe::new(&arena.provisional_events),
             lazy_host: arena.lazy_host(id),
@@ -1797,7 +1854,7 @@ fn layout_sliver_subtree_borrowed_impl(
     // Commit child paint offsets produced by sliver parents (`RenderSliverPadding` et al.) into
     // the parent-relative offset paint and hit-test consult; on the success path only, as in the
     // Box walk.
-    child_states.commit_placement(&frame);
+    child_states.commit_placement(&frame, &staged_transforms);
 
     Ok(geometry)
 }

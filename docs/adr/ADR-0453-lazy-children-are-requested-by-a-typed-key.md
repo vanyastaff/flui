@@ -2,6 +2,9 @@
 
 - **Status:** Accepted (2026-12-25)
 - **Date:** 2026-12-25
+- **Revised:** 2026-12-28: a wheel that loops needs no signed index (§1, "More information"): it is a
+  run of 2^31 slots over the index
+  ([ADR-0544](ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md) §3).
 - **Supersedes:** [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) §2 and §3 (the
   request and the eviction by index);
   [ADR-0052](ADR-0052-lazy-sliver-child-identity-and-recovery.md) items 1 and 2 only (the
@@ -315,8 +318,7 @@ Each bound is a rule of the request path:
   cannot either. Code that names `usize` can, and the host's map is generic over the key.
 - **Sealed.** The implementations are `usize` and `CellIndex`, both in `flui-rendering`, so every
   `cmp` and every `Debug` the host runs while it is borrowed is framework code. A third key type
-  (a signed index for a wheel that loops) is added by the record that needs it; removing the
-  seal later breaks no caller.
+  is added by the record that needs it; removing the seal later breaks no caller.
 - **`Region` is `Copy` and answers `contains` and `shows` in constant time.** Nothing iterates
   a region: a band over ten million rows that take no room costs six words, and the work of a
   pass is bounded by the children that exist and the keys it wants.
@@ -2109,9 +2111,8 @@ Found on `main` while this record was grounded, and not decided by it:
 
 Revisit when:
 
-- a lazy object needs a key that is not an index or a cell (a signed index for a wheel that
-  loops, a path in a tree): a new implementation of `LazyKey` and a variant of `LazySlot`, or
-  the end of the seal;
+- a lazy object needs a key that is not an index or a cell (a path in a tree): a new implementation
+  of `LazyKey` and a variant of `LazySlot`, or the end of the seal;
 - a table merges cells, so that a cell is kept for a row or a column outside the runs:
   `CellRegion` gains the form that names it;
 - a table's builder yields cells that are no members of its grid: `LazySlot::Cell` gains a

@@ -27,7 +27,7 @@ use flui_interaction::focus::{
 };
 use flui_interaction::pointer::PressProbe;
 use flui_interaction::text_input::{ClientToken, ClipboardHandle, TextInputHandle};
-use flui_objects::FieldLines;
+use flui_objects::{AnchoredText, FieldLines};
 use flui_painting::{
     styling::Color,
     typography::{TextAlign, TextStyle},
@@ -45,6 +45,7 @@ use crate::interaction::actions::{
 };
 use crate::scroll::ScrollReveal;
 use crate::support::command_modifiers;
+use crate::text::anchor::{AnchorClaims, AnchoredPlaces, TextAnchor};
 use crate::text::controller::TextEditingController;
 use crate::text::placeholder_press::PlaceholderPress;
 use crate::text::primary_selection::PrimarySelectionOwner;
@@ -331,6 +332,7 @@ pub struct EditableText {
     pub(super) menu: MenuSettings,
     pub(super) magnifier: Option<MagnifierChoice>,
     pub(super) long_press: Option<LongPressSelection>,
+    pub(super) anchors: AnchoredPlaces,
     #[view(site)]
     site: CreationSite,
 }
@@ -375,6 +377,7 @@ impl EditableText {
             menu: MenuSettings::default(),
             magnifier: None,
             long_press: None,
+            anchors: AnchoredPlaces::default(),
             site: CreationSite::here(),
         }
     }
@@ -454,6 +457,28 @@ impl EditableText {
     #[must_use]
     pub fn selection_style(mut self, style: SelectionStyle) -> Self {
         self.selection_style = Some(style);
+        self
+    }
+
+    /// Marks `place` of the field's text as where `anchor` is, for a
+    /// [`TextFollower`](crate::TextFollower) to stand by and a
+    /// [`TextAnchorObserver`](crate::TextAnchorObserver) to report. A field takes any number of
+    /// anchors, and an anchor given twice marks the later place.
+    ///
+    /// Its offsets count the bytes of [`TextEditingController::text`], what an input method composes
+    /// included, as the controller's caret and selection do. An obscured field puts the place at
+    /// the characters it shows for them. The place does not follow an edit: whoever anchors a word
+    /// listens to the controller and gives the new range with the new text.
+    #[must_use]
+    pub fn anchor(mut self, anchor: &TextAnchor, place: AnchoredText) -> Self {
+        self.anchors.add(anchor, place);
+        self
+    }
+
+    /// The places of `anchors`, in place of its own: how a decorated field forwards its own.
+    #[must_use]
+    pub(crate) fn anchored(mut self, anchors: AnchoredPlaces) -> Self {
+        self.anchors = anchors;
         self
     }
 
@@ -702,6 +727,7 @@ impl std::fmt::Debug for EditableText {
             .field("field_semantics", &self.field_semantics)
             .field("handles", &self.handles.is_some())
             .field("caret_handle", &self.caret_handle)
+            .field("anchors", &self.anchors)
             .finish_non_exhaustive()
     }
 }
@@ -909,6 +935,8 @@ pub struct EditableTextState {
     /// The touch handles: shown by a touch, taken by a key, a mouse, the
     /// focus leaving or a change they did not make.
     touch_handles: Rc<FieldHandles>,
+    /// The field's claims to the anchors of its view.
+    claims: AnchorClaims,
     /// The platform whose conventions the field followed as of its last
     /// build, which the key handler reads at dispatch: the word-jump
     /// modifier and the chords left to the route.
@@ -968,6 +996,7 @@ impl StatefulView for EditableText {
             cursor_area_alive: Rc::new(RefCell::new(None)),
             writer: ctx.writer_source(),
             touch_handles: FieldHandles::new(),
+            claims: AnchorClaims::of(&self.anchors),
             platform: Rc::new(Cell::new(TargetPlatform::Unknown)),
             direction: Rc::new(Cell::new(TextDirection::Ltr)),
             long_press: FieldLongPress::new(),

@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use flui_animation::{Cubic, Curve, MotionOverride, SharedCurve, SpringDescription, curves};
 use flui_foundation::geometry::{Angle, Corners, EdgeInsets, Matrix4, Rect, Vec2};
-use flui_layer::{TrackTime, TransformTrack};
+use flui_layer::{ColorTrack, TrackTime, TransformTrack};
 use flui_objects::{
     RenderAnimatedBackdropBlur, RenderAnimatedBlur, RenderAnimatedClipRRect, RenderAnimatedOpacity,
-    RenderAnimatedTransform, TranslationFraction,
+    RenderAnimatedTransform, RenderContainer, TranslationFraction,
 };
 use flui_painting::paint::ImageFilter;
 use flui_painting::styling::Color;
@@ -21,9 +21,9 @@ use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{Tester, find};
 use flui_widgets::{
-    AnimatedBackdropBlur, AnimatedBlur, AnimatedClipRRect, AnimatedOpacity, AnimatedRotation,
-    AnimatedScale, AnimatedSlide, BackdropGroup, Center, ColoredBox, GestureDetector,
-    MotionBuilder, RotationPath, Semantics, SizedBox, Stack, TickerMode,
+    AnimatedBackdropBlur, AnimatedBlur, AnimatedClipRRect, AnimatedContainer, AnimatedOpacity,
+    AnimatedRotation, AnimatedScale, AnimatedSlide, BackdropGroup, Center, ColoredBox,
+    GestureDetector, MotionBuilder, RotationPath, Semantics, SizedBox, Stack, TickerMode,
 };
 
 /// The button's side, in logical pixels.
@@ -589,4 +589,75 @@ pub(crate) fn a_clip_opens_with_no_frame_of_the_tree() {
     t.pump_for(HALF * 2);
     assert_eq!(shown(&mut t), [0.0, 0.0, SIDE]);
     assert_eq!(tracks(&mut t), 0, "the settle report took the track off");
+}
+
+/// The background of a container goes to its new colour with no frame from the tree, starts from
+/// the one shown where it is turned back midway, and is an ordinary fill once it rests. A curve the
+/// raster side is not told rebuilds the container as it runs, and a colour that appears stands at once.
+///
+/// Red-check: leave the track out of the `Container` the state builds, and the colour jumps; leave
+/// out the relay of `MovingColor`, and the curve that is not told stands still.
+pub(crate) fn a_container_changes_its_colour_with_no_frame_of_the_tree() {
+    const HALF: Duration = Duration::from_millis(150);
+    let view = |color: Option<Color>, told: bool| {
+        let container = AnimatedContainer::new()
+            .child(SizedBox::new(SIDE, SIDE))
+            .duration(HALF * 2);
+        let container = match color {
+            Some(color) => container.color(color),
+            None => container,
+        };
+        Center::new().child(if told {
+            container.curve(curves::LINEAR)
+        } else {
+            container.curve(Untold(curves::LINEAR))
+        })
+    };
+    // The lightness of the background now, and whether a track draws it.
+    let shown = |t: &mut Tester| {
+        let mut frame = t.frame();
+        let at = frame.shown_at();
+        let grounds =
+            frame.read_all::<RenderContainer, (Option<Color>, Option<ColorTrack>)>(|node| {
+                (node.color(), node.drawn_color_track().cloned())
+            });
+        let [(_, (color, track))] = &grounds[..] else {
+            panic!("one container: {grounds:?}");
+        };
+        let color = match (track, at) {
+            (Some(track), Some(at)) => Some(track.color_at(at)),
+            _ => *color,
+        };
+        let light = color.map(|color| f64::from(color.to_premultiplied_oklab().l));
+        (light, track.is_some())
+    };
+    let light = |t: &mut Tester| shown(t).0.expect("a background");
+
+    let mut t = Tester::mount(view(None, true));
+    t.settle();
+    assert_eq!(shown(&mut t), (None, false));
+    t.replace_root(view(Some(Color::BLACK), true));
+    assert_eq!(shown(&mut t), (Some(0.0), false), "it appears at once");
+
+    t.replace_root(view(Some(Color::WHITE), true));
+    t.pump_for(HALF);
+    // The window shows a tick up to two refreshes old, a tenth of the run.
+    let half_way = light(&mut t);
+    assert!((half_way - 0.5).abs() < 0.12, "half way at {half_way}");
+    assert_eq!(t.frame().report().pipeline.frames_produced, 0);
+    t.replace_root(view(Some(Color::BLACK), true));
+    let turned = light(&mut t);
+    assert!((turned - half_way).abs() < 0.12, "{half_way} to {turned}");
+    t.pump_for(HALF * 2);
+    assert_eq!(shown(&mut t), (Some(0.0), false), "the track came off");
+
+    t.replace_root(view(Some(Color::WHITE), false));
+    t.pump_for(HALF);
+    let (half_way, tracked) = shown(&mut t);
+    assert!((half_way.expect("a background") - 0.5).abs() < 0.12);
+    assert!(!tracked, "a curve the raster side has no form of");
+    t.settle();
+    assert!((light(&mut t) - 1.0).abs() < 1e-3);
+    t.replace_root(view(None, true));
+    assert_eq!(shown(&mut t), (None, false));
 }

@@ -85,11 +85,11 @@ pub use raw_gesture_detector::{
     ContactAdmission, GestureRecognizerFactory, RawGestureDetector, RawGestureDetectorState,
     RecognizerContext,
 };
-pub(crate) use shortcuts::offer_text_chord;
 pub use shortcuts::{
     CallbackShortcuts, DefaultFocusTraversal, DefaultFocusTraversalState, ShortcutCallback,
     Shortcuts, ShortcutsState, SingleActivator,
 };
+pub(crate) use shortcuts::{latin_of_code, offer_text_chord};
 pub use system_gesture_exclusion::SystemGestureExclusion;
 pub use tap_region::{TapRegion, TapRegionScope, TapRegionState};
 pub use transformation_controller::TransformationController;

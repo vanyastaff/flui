@@ -194,7 +194,7 @@ impl DrawBatcher {
 
     fn weigh_segment(&self, segment: &DrawSegment, fills: &mut Fills) {
         let target = fills.target();
-        for batch in segment.tile_batches() {
+        for batch in segment.smooth_tile_batches() {
             let pieces = f64::from(self.path_cache.tile_pieces(batch.slot, batch.generation));
             segment.visit_copies_on(batch, target, &mut |drawn, share| {
                 fills.pieces += pieces * share;
@@ -219,7 +219,7 @@ impl DrawBatcher {
         let mut fills = std::mem::take(&mut self.fill_copies);
         fills.clear();
         for_each_segment(items, &mut |segment| {
-            fills.extend(segment.tile_batches().map(|batch| FillCopies {
+            fills.extend(segment.smooth_tile_batches().map(|batch| FillCopies {
                 fill: (batch.slot, batch.generation),
                 count: batch.instance_count as usize,
                 in_gradients: batch.fill == PathFill::Gradient,

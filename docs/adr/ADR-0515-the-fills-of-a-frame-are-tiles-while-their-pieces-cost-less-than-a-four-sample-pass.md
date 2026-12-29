@@ -5,7 +5,7 @@
 - **Revised:** 2026-12-24 (§2: triangles cut in an earlier frame stay on the GPU from 16 vertices on, where
   only those of 256 did)
 - **Revised:** 2026-12-24 (an image over a path is named no more among the draws at four samples: it has always been at one)
-- **Revised:** 2026-12-28 (§2: an image and a program keep the tiles of their paths in a frame of triangles,
+- **Revised:** 2026-12-28 (§2: a path without anti-aliasing, and one in an image or a program, keep their tiles in a frame of triangles, ADR-0512 §4,
   ADR-0555 §4)
 - **Supersedes:** [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)
   §4 only (that a fill of more than eight pieces to a tile of its box is refused, and that a fill
@@ -98,14 +98,15 @@ its box that its scissor and its target leave (`DrawSegment::visit_copies_on`).
 `DrawBatcher::draw_path` records each fill the tiles take as tiles. `DrawBatcher::settle_fills` runs
 in `FramePainter::render_with_load` when the frame is recorded whole, over every segment, those of
 layers, filters and 3D surfaces included, and before the runs are joined. Under the bound it changes
-nothing. Past it, it makes each run of tiles a run of meshes.
+nothing. Past it, it makes each run of tiles a run of meshes, but for the tiles of paths without
+anti-aliasing, whose pixels are whole (ADR-0512 §4): their pieces are not counted either.
 
 The triangles of a fill belong to the entry that holds its tiles and lie in the same space, from the
 fill's anchor in tile units. A draw therefore changes its route and nothing else: the instances, the
 order and the generation stay, copies of one shape stay one draw, and a copy near the origin does not
 take the rounding of a far one that was drawn first. They are flattened for the largest scale of the
 entry's octave, so each scale of it has a finer curve than its own mesh would have. The sheets of the
-tiles are not asked for in such a frame, but for those an image or a program shades (ADR-0555 §4): what
+tiles are not asked for in such a frame, but for those and the ones an image or a program shades (ADR-0555 §4): what
 waits for the rest is counted as memory the cache holds, and goes with its entry.
 
 A fill whose copies come to 256 vertices, or one in a gradient (ADR-0522 §4), is drawn by instance

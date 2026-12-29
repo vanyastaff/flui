@@ -1,0 +1,24 @@
+# Runs the breaks that tests name for themselves: `cargo run -p red-checks`.
+[package]
+name = "red-checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Breaks the code as a test's `Red-check:` comment says, and tells which tests do not notice"
+
+[lints]
+workspace = true
+
+[package.metadata.flui]
+tier-kind = "tool"
+# A host tool: it starts git and cargo.
+wasm = false
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

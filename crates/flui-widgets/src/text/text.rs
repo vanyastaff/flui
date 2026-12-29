@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use flui_foundation::{CreationSite, TextDirection};
-use flui_objects::{RenderParagraph, SubtreeAnchor, TextLinkFocus};
+use flui_objects::{AnchoredText, RenderParagraph, SubtreeAnchor, TextLeader, TextLinkFocus};
 use flui_painting::typography::{
     InlineSpan, TextAlign, TextLink, TextOverflow, TextSpan, TextStyle,
 };
@@ -16,12 +16,14 @@ use flui_view::{
     RenderView, RenderViewState, StatefulRenderView, impl_stateful_render_view,
 };
 
+use super::anchor::{AnchorClaims, AnchoredPlaces, TextAnchor};
 use super::default_text_style::DefaultTextStyle;
 use super::inline_content::InlineContent;
 use super::linked_text::{LinkRouting, LinkedText};
 use super::rich_text::RichText;
 use super::selection_area::{SelectionMembership, handle_leaders};
 use flui_view::handler::ref_callback;
+use smallvec::SmallVec;
 
 /// Displays a string, or a tree of styled spans, in the style around it.
 ///
@@ -86,6 +88,7 @@ pub struct Text {
     wrap: bool,
     overflow: Option<TextOverflow>,
     links: Option<Rc<ReachedLinks>>,
+    anchors: AnchoredPlaces,
     site: CreationSite,
 }
 
@@ -119,6 +122,7 @@ impl std::fmt::Debug for Text {
             .field("wrap", &self.wrap)
             .field("overflow", &self.overflow)
             .field("links", &self.links.is_some())
+            .field("anchors", &self.anchors)
             .finish_non_exhaustive()
     }
 }
@@ -151,6 +155,7 @@ impl Text {
             wrap: true,
             overflow: None,
             links: None,
+            anchors: AnchoredPlaces::default(),
             site: CreationSite::here(),
         }
     }
@@ -215,6 +220,22 @@ impl Text {
     #[must_use]
     pub fn overflow(mut self, overflow: TextOverflow) -> Self {
         self.overflow = Some(overflow);
+        self
+    }
+
+    /// Marks `place` of this text as where `anchor` is, for a [`TextFollower`](crate::TextFollower)
+    /// to stand by and a [`TextAnchorObserver`](crate::TextAnchorObserver) to report. A text takes
+    /// any number of anchors, and an anchor given twice marks the later place.
+    ///
+    /// Its offsets count the bytes of the plain text, a widget among the words standing as the
+    /// character that holds its room. The place does not follow an edit: the text and the range
+    /// that means the same in it are given together.
+    ///
+    /// A list anchors the rows it shows: a row with an anchor is painted while its list caches it,
+    /// also outside the viewport.
+    #[must_use]
+    pub fn anchor(mut self, anchor: &TextAnchor, place: AnchoredText) -> Self {
+        self.anchors.add(anchor, place);
         self
     }
 
@@ -288,6 +309,7 @@ impl PartialEq for Text {
             && self.max_lines == other.max_lines
             && self.wrap == other.wrap
             && self.overflow == other.overflow
+            && self.anchors == other.anchors
             && match (&self.links, &other.links) {
                 (Some(links), Some(others)) => Rc::ptr_eq(links, others),
                 (None, None) => true,
@@ -336,7 +358,8 @@ impl Text {
     }
 
     /// Configures what a [`RichText`]'s paragraph has none of: the links that
-    /// are reached and the selection of the area around the text.
+    /// are reached, the selection of the area around the text and the places
+    /// that are anchored.
     fn configure(
         &self,
         state: &TextState,
@@ -352,11 +375,12 @@ impl Text {
         paragraph.set_anchor(state.anchor());
         let impact = paragraph.set_link_routes(routes)
             | paragraph.set_link_focus(links.and_then(|links| links.focus));
+        let anchored = state.claims.leaders(&self.anchors);
         let Some(selection) = &state.selection else {
             return impact
                 | paragraph.set_selectable(None)
                 | paragraph.set_selection(None)
-                | paragraph.set_leaders(&[]);
+                | paragraph.set_leaders(&anchored.collect::<SmallVec<[TextLeader; 2]>>());
         };
         let placeholders = paragraph
             .painter()
@@ -364,9 +388,10 @@ impl Text {
             .map_or_default(InlineSpan::placeholder_offsets);
         selection.set_text(paragraph.plain_text(), placeholders);
         let highlight = selection.highlight();
-        let leaders = highlight
+        let mut leaders = highlight
             .as_ref()
             .map_or_default(|shown| handle_leaders(&shown.range, shown.handles));
+        leaders.extend(anchored);
         impact
             | paragraph.set_selectable(Some(selection.anchor().clone()))
             | highlight
@@ -386,6 +411,8 @@ pub struct TextState {
     /// [`LinkedText`]'s.
     links_anchor: Option<SubtreeAnchor>,
     selection: Option<SelectionMembership>,
+    /// Kept with the view's anchors.
+    claims: AnchorClaims,
 }
 
 impl std::fmt::Debug for TextState {
@@ -417,6 +444,7 @@ impl StatefulRenderView for Text {
         TextState {
             links_anchor: self.links.as_ref().map(|links| links.anchor.clone()),
             selection: None,
+            claims: AnchorClaims::of(&self.anchors),
         }
     }
 
@@ -481,7 +509,12 @@ impl RenderViewState<Text> for TextState {
             .into()
     }
 
+    fn did_update_view(&mut self, _old: &Text, new: &Text) {
+        self.claims.follow(&new.anchors);
+    }
+
     fn dispose(&mut self) {
+        self.claims.withdraw();
         if let Some(selection) = self.selection.take() {
             selection.leave();
         }

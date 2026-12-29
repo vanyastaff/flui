@@ -277,6 +277,7 @@ pub(super) fn moves(layer: &Layer, from: TrackTime, to: TrackTime) -> bool {
     match layer {
         Layer::Transform(transform) => transform.sample(from) != transform.sample(to),
         Layer::Opacity(opacity) => opacity.composite_at(from) != opacity.composite_at(to),
+        Layer::ColorFilter(filter) => filter.color_filter_at(from) != filter.color_filter_at(to),
         Layer::ImageFilter(filter) => filter.filter_at(from) != filter.filter_at(to),
         Layer::BackdropFilter(filter) => filter.filter_at(from) != filter.filter_at(to),
         _ => moving_clip(layer).is_some_and(|track| track.shape_at(from) != track.shape_at(to)),

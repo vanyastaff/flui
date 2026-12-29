@@ -1,3 +1,4 @@
+use flui_foundation::testing::goals::Goals;
 use proptest::prelude::*;
 
 use super::*;
@@ -195,10 +196,26 @@ const READ_MAJORS: [u8; 17] = [
     2, 20, 31, 37, 39, 45, 51, 55, 60, 61, 62, 63, 65, 73, 75, 76, 78,
 ];
 
-/// A message as a server could send it: mostly an opcode this client reads,
-/// mostly a length that matches the bytes, then anything.
+/// A message as a server could send it: one this client reads with a few
+/// bytes changed, or anything behind mostly an opcode this client reads and
+/// mostly a length that matches the bytes. The second hardly ever makes a
+/// message with a list in it.
 fn arbitrary_message() -> impl Strategy<Value = Vec<u8>> {
-    (
+    let mut whole: Vec<_> = every_message().iter().map(Message::encode).collect();
+    whole.retain(|bytes| READ_MAJORS.contains(&bytes[0]));
+    let edit = (any::<prop::sample::Index>(), any::<u8>());
+    let edited = (
+        proptest::sample::select(whole),
+        proptest::collection::vec(edit, 0..4),
+    )
+        .prop_map(|(mut bytes, edits)| {
+            for (at, byte) in edits {
+                let at = at.index(bytes.len());
+                bytes[at] = byte;
+            }
+            bytes
+        });
+    let steered = (
         proptest::sample::select(READ_MAJORS.to_vec()),
         any::<bool>(),
         any::<bool>(),
@@ -213,29 +230,50 @@ fn arbitrary_message() -> impl Strategy<Value = Vec<u8>> {
                 bytes[2..4].copy_from_slice(&units.to_ne_bytes());
             }
             bytes
-        })
+        });
+    prop_oneof![edited, steered]
 }
 
-proptest! {
-    /// Bytes from the X server decode or are refused with a `WireError`,
-    /// without a panic: every length a message names is read against the
-    /// bytes it came in, so no list or string outgrows them.
-    #[test]
-    fn any_bytes_decode_or_are_refused(bytes in arbitrary_message()) {
+/// Bytes from the X server decode or are refused with a `WireError`,
+/// without a panic: every length a message names is read against the
+/// bytes it came in, so no list or string outgrows them.
+#[test]
+fn any_bytes_decode_or_are_refused() {
+    let goals = Goals::new();
+    let refused = goals.must("a message was refused");
+    let read = READ_MAJORS.map(|major| (major, goals.must(format!("message {major} was read"))));
+    // Seventeen messages share the cases.
+    proptest!(ProptestConfig::with_cases(2048), |(bytes in arbitrary_message())| {
         server_bytes_decode_or_are_refused(&bytes);
-    }
+        let is_read = Message::decode(&bytes).is_ok();
+        refused.reach_if(!is_read);
+        for (major, goal) in &read {
+            goal.reach_if(is_read && bytes.first() == Some(major));
+        }
+    });
+}
 
-    /// COMPOUND_TEXT from the server reads as UTF-8 or as `None`, without a
-    /// panic, whatever escapes it carries.
-    #[test]
-    fn any_compound_text_reads_or_is_refused(
-        bytes in proptest::collection::vec(
-            prop_oneof![Just(0x1b_u8), Just(0x24), Just(0x25), Just(0x28), Just(0x29), any::<u8>()],
-            0..64,
-        ),
-    ) {
+/// COMPOUND_TEXT from the server reads as UTF-8 or as `None`, without a
+/// panic, whatever escapes it carries.
+#[test]
+fn any_compound_text_reads_or_is_refused() {
+    let goals = Goals::new();
+    let read = goals.must("a text with an escape was read");
+    let refused = goals.must("a text was refused");
+    let byte = prop_oneof![
+        Just(0x1b_u8),
+        Just(0x24),
+        Just(0x25),
+        Just(0x28),
+        Just(0x29),
+        any::<u8>()
+    ];
+    proptest!(|(bytes in proptest::collection::vec(byte, 0..64))| {
         server_bytes_decode_or_are_refused(&bytes);
-    }
+        let text = text_of(&bytes);
+        read.reach_if(text.is_some() && bytes.contains(&0x1b));
+        refused.reach_if(text.is_none());
+    });
 }
 
 #[test]

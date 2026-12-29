@@ -216,9 +216,11 @@ impl SingleActivator {
 
     /// Whether a command chord typed on a layout without Latin letters is the
     /// chord's Latin letter or digit by its physical key: Ctrl+С on a Russian
-    /// layout is Ctrl+C. Only a Control or Meta activator qualifies, and only
+    /// layout is Ctrl+C. Only a Control, Meta or Alt activator qualifies, and only
     /// when the layout produced a non-ASCII character, so a layout that has
     /// the letter (AZERTY, Dvorak) keeps matching by what the key produced.
+    /// Alt by itself asks for a letter of another script, since Option on
+    /// Apple's systems types marks and accented letters on a Latin layout too.
     ///
     /// [`overlaps`](Self::overlaps) cannot see this branch: which character a
     /// layout puts on a physical key is not known from the activators alone,
@@ -231,7 +233,12 @@ impl SingleActivator {
         let Key::Character(trigger) = &self.trigger else {
             return false;
         };
-        (self.control || self.meta)
+        let of_another_script = || {
+            let mut typed = produced.as_str().chars();
+            typed.all(|typed| typed.is_alphabetic() && typed > LAST_LATIN)
+        };
+        let command = self.control || self.meta;
+        (command || (self.alt && of_another_script()))
             && !produced.as_str().is_ascii()
             && latin_of_code(event.code).is_some_and(|latin| {
                 let shifted = event.modifiers.contains(Modifiers::SHIFT);
@@ -260,9 +267,13 @@ impl SingleActivator {
     }
 }
 
+/// The end of the block Latin Extended-B, past the accented letters a keyboard
+/// types.
+const LAST_LATIN: char = '\u{24F}';
+
 /// The letter, digit or punctuation mark a US layout puts on the physical key
 /// `code`.
-fn latin_of_code(code: Code) -> Option<&'static str> {
+pub(crate) fn latin_of_code(code: Code) -> Option<&'static str> {
     let name = code.as_str();
     if let Some(tail) = name
         .strip_prefix("Key")

@@ -141,6 +141,11 @@ fn pixels(image: &DecodedImage) -> (u32, u32) {
 ///
 /// Red-check: decode with `Image::decode` (the load keeps 400x300), or start
 /// the decode's size above one pixel on an axis (the 1x1 request keeps 2).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -            .map_or((1, 1), |(_, decoded)| decoded);
+/// +            .map_or((2, 2), |(_, decoded)| decoded);
+/// ```
 fn a_request_keeps_the_size_it_answers() {
     for (request, kept) in [
         (
@@ -172,6 +177,11 @@ fn a_request_keeps_the_size_it_answers() {
 ///
 /// Red-check: decode at the lead's request alone (200x50, and the joined
 /// request is answered short or decodes again).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                size = (size.0.max(width), size.1.max(height));
+/// +                size = if sized_by_one { size } else { (width, height) };
+/// ```
 fn joined_requests_decode_once_at_their_largest() {
     let fixture = Fixture::new();
     let mut wide = fixture.load(&sized(200, 50));
@@ -191,6 +201,11 @@ fn joined_requests_decode_once_at_their_largest() {
 /// decoded.
 ///
 /// Red-check: treat every request as a miss (a second read and decode).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                        if entry.decoded.covers(size) {
+/// +                        if false {
+/// ```
 fn a_covered_request_loads_nothing() {
     let fixture = Fixture::new();
     fixture.settle(&sized(200, 150));
@@ -205,6 +220,11 @@ fn a_covered_request_loads_nothing() {
 /// kept, without a second read, and the entry grows.
 ///
 /// Red-check: keep no encoded bytes in the entry (the upgrade reads again).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                            encoded: entry.encoded.clone(),
+/// +                            encoded: None,
+/// ```
 fn an_upgrade_decodes_from_the_kept_bytes() {
     let fixture = Fixture::new();
     fixture.settle(&sized(100, 75));
@@ -233,6 +253,11 @@ fn an_upgrade_decodes_from_the_kept_bytes() {
 ///
 /// Red-check: size the upgrade by its requests alone (it decodes 100x150,
 /// which does not cover the entry, so the entry answers 200x50).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                            floor: Some((source_size, pixel_size(&entry.decoded))),
+/// +                            floor: None,
+/// ```
 fn an_upgrade_keeps_the_size_of_the_entry_on_the_other_axis() {
     let fixture = Fixture::new();
     fixture.settle(&sized(200, 50));
@@ -255,6 +280,11 @@ fn an_upgrade_keeps_the_size_of_the_entry_on_the_other_axis() {
 ///
 /// Red-check: keep the bytes of a decode at the source's size (the first
 /// entry is evicted).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -            encoded: (keeps_bytes && below_source && !in_memory).then_some(encoded),
+/// +            encoded: (keeps_bytes && !in_memory).then_some(encoded),
+/// ```
 fn a_decode_of_the_whole_source_keeps_no_bytes() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let pixel_bytes = usize::try_from(SOURCE.0 * SOURCE.1 * 4).expect("BUG: fits a usize");
@@ -300,6 +330,13 @@ fn a_decode_over_the_budget_evicts_nothing() {
 /// upgrade after it reads the source again.
 ///
 /// Red-check: leave the kept bytes under pressure (one read).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -            state.drop_encoded(&mut encoded);
+/// +            if false {
+/// +                state.drop_encoded(&mut encoded);
+/// +            }
+/// ```
 fn an_upgrade_after_pressure_reads_again() {
     let fixture = Fixture::new();
     fixture.settle(&sized(100, 75));
@@ -322,6 +359,10 @@ fn an_upgrade_after_pressure_reads_again() {
 ///
 /// Red-check: answer a request joined after the decode chose its size with
 /// that decode (the 400x300 request gets 200x150).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                (None, _) if readmit => Some(Delivery::Readmit),
+/// ```
 fn one_upgrade_in_flight_and_the_late_request_upgrades_after_it() {
     let fixture = Arc::new(Fixture::new());
     fixture.settle(&sized(100, 75));
@@ -379,6 +420,11 @@ fn one_upgrade_in_flight_and_the_late_request_upgrades_after_it() {
 ///
 /// Red-check: close a late waiter instead of admitting it again (the fifth
 /// close answers `Abandoned`).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                (None, _) if readmit => Some(Delivery::Readmit),
+/// +                (None, _) if readmit => None,
+/// ```
 fn a_request_late_for_every_upgrade_is_still_served() {
     let fixture = Arc::new(Fixture::new());
     fixture.settle(&sized(100, 75));
@@ -421,6 +467,11 @@ fn a_request_late_for_every_upgrade_is_still_served() {
 ///
 /// Red-check: use the answer whatever source size it was asked for (the
 /// request misses the new entry and loads again).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                    Some((source_size, size)) if source_size == entry.decoded.source_size => {
+/// +                    Some((source_size, size)) => {
+/// ```
 fn a_request_asked_against_a_replaced_entry_is_asked_again() {
     let fixture = Arc::new(Fixture::new());
     fixture.settle(&sized(100, 75));
@@ -458,6 +509,11 @@ fn a_request_asked_against_a_replaced_entry_is_asked_again() {
 ///
 /// Red-check: keep the upgrade's bytes whatever pressure came after its
 /// admission (the full request decodes them, and the source is read once).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -            let keeps_bytes = pending.pressure_epoch == state.pressure_epoch;
+/// +            let keeps_bytes = true;
+/// ```
 fn pressure_during_an_upgrade_keeps_its_bytes_out() {
     let fixture = Fixture::new();
     fixture.settle(&sized(100, 75));
@@ -477,6 +533,10 @@ fn pressure_during_an_upgrade_keeps_its_bytes_out() {
 ///
 /// Red-check: drop the bytes of one entry only, or leave the total charged
 /// for the bytes dropped (the first entry is evicted).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                self.bytes = self.bytes.saturating_sub(encoded.as_bytes().len());
+/// ```
 fn pressure_drops_the_bytes_of_every_entry_from_the_total() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let pixel_bytes = 100 * 75 * 4;
@@ -514,6 +574,11 @@ fn pressure_drops_the_bytes_of_every_entry_from_the_total() {
 ///
 /// Red-check: leave a departed subscriber's waiter in the load (the decode
 /// keeps 200x150).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                    let left = pending.take_waiter(waiter);
+/// +                    let left: Option<Waiter> = None;
+/// ```
 fn a_request_that_left_does_not_size_the_decode() {
     for large_leads in [false, true] {
         let fixture = Fixture::new();
@@ -603,6 +668,11 @@ impl std::task::Wake for DropsOnWake {
 ///
 /// Red-check: drop a waiter's request outside containment (the third
 /// subscriber is closed by the unwind, and loads again).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -            first.contain(move || drop(request));
+/// +            drop(request);
+/// ```
 fn a_request_whose_drop_panics_costs_the_rest_no_outcome() {
     let fixture = Fixture::budgeted(ImageCacheConfig::default().budget(0));
     let drops_on_wake = Arc::new(DropsOnWake(CrossThreadMutex::new(None)));
@@ -691,6 +761,11 @@ fn a_subscriber_whose_waker_panics_as_it_leaves_costs_the_rest_nothing() {
 ///
 /// Red-check: drop `ImageLoad`'s fields bare (the request's drop panics while
 /// the waker's panic unwinds, and the test binary aborts).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -        first.retire(std::mem::replace(&mut self.state, LoadState::Unadmitted));
+/// +        drop(std::mem::replace(&mut self.state, LoadState::Unadmitted));
+/// ```
 fn a_leaving_subscriber_drops_its_request_after_its_wakers_panic() {
     let fixture = Fixture::new();
     let mut staying = fixture.load(&sized(100, 75));
@@ -728,6 +803,11 @@ fn a_leaving_subscriber_drops_its_request_after_its_wakers_panic() {
 ///
 /// Red-check: drop the decode's clones bare (the panic fails the decode, and
 /// the waiter still waiting answers `Panicked`).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -            drop_contained(request);
+/// +            drop(request);
+/// ```
 fn a_departed_requests_drop_in_the_decode_fails_no_waiter() {
     let fixture = Fixture::new();
     let departing: Arc<CrossThreadMutex<Option<ImageLoad>>> = Arc::default();
@@ -763,6 +843,11 @@ fn a_departed_requests_drop_in_the_decode_fails_no_waiter() {
 ///
 /// Red-check: fail the load with the first request's panic (the second
 /// load answers the first one's message).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                (Some(kind), _) => Some(Delivery::Settled(Err(kind))),
+/// +                (Some(_), answer) => answer.clone().map(Delivery::Settled),
+/// ```
 fn every_request_panicking_fails_each_with_its_own() {
     let fixture = Fixture::new();
     let mut first = fixture.load(&panicking("the first request panics"));
@@ -780,6 +865,11 @@ fn every_request_panicking_fails_each_with_its_own() {
 ///
 /// Red-check: answer a late waiter the load's failure (it answers the
 /// panic it had no part in).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                    Some(Err(_)) => sizing == Sizing::EveryRequestPanicked,
+/// +                    Some(Err(_)) => false,
+/// ```
 fn a_late_request_is_not_failed_by_the_panics_before_it() {
     let fixture = Arc::new(Fixture::new());
     let late: Arc<CrossThreadMutex<Option<ImageLoad>>> = Arc::default();
@@ -843,6 +933,11 @@ fn a_decode_error_reaches_every_joined_request_from_one_read() {
 ///
 /// Red-check: keep the bytes of a source in memory in its entry (the asset
 /// evicts it), or leave a replaced or evicted entry's key bytes charged.
+/// ```diff
+/// src/image_cache/loads.rs
+/// -            encoded: (keeps_bytes && below_source && !in_memory).then_some(encoded),
+/// +            encoded: (keeps_bytes && below_source).then_some(encoded),
+/// ```
 fn a_source_in_memory_is_charged_its_bytes_once() {
     let bytes = png(SOURCE.0, SOURCE.1);
     let (small, large) = (100 * 75 * 4, 200 * 150 * 4);
@@ -905,6 +1000,11 @@ fn a_failed_upgrade_keeps_the_entry() {
 ///
 /// Red-check: replace the entry with whatever the upgrade decoded (the
 /// answer is 200x100 of a 200x100 source).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -        if let Some(entry) = state.entries.get(key)
+/// +        if let Some(entry) = state.entries.get(key).filter(|_| false)
+/// ```
 fn an_upgrade_of_another_source_size_keeps_the_entry() {
     let fixture = Fixture::new();
     fixture.settle(&sized(100, 75));
@@ -929,6 +1029,10 @@ fn an_upgrade_of_another_source_size_keeps_the_entry() {
 /// Red-check: charge an entry its pixels alone (the budget one byte short
 /// keeps the bytes, and the upgrade reads once), or refuse the whole entry
 /// when its bytes do not fit (the budget one byte short keeps nothing).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -        .saturating_add(kept)
+/// ```
 fn the_budget_counts_the_kept_bytes() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let pixel_bytes = 100 * 75 * 4;
@@ -966,6 +1070,11 @@ fn the_budget_counts_the_kept_bytes() {
 ///
 /// Red-check: keep the new entry's bytes whenever they fit the budget alone
 /// (the full decode is evicted to make room for them).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -            .is_none_or(|total| total > self.budget)
+/// +            .is_none_or(|_| size > self.budget)
+/// ```
 fn kept_bytes_never_evict_another_entry() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let (full, reduced) = (400 * 300 * 4, 100 * 75 * 4);
@@ -988,6 +1097,11 @@ fn kept_bytes_never_evict_another_entry() {
 ///
 /// Red-check: ask the request bare in `get` (the case unwinds), or leave the
 /// load with no answer once its request panicked (its poll panics).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -        let size = FirstPanic::new().contain(|| request.decode_size(kept.source_size))?;
+/// +        let size = request.decode_size(kept.source_size);
+/// ```
 fn a_request_panicking_against_the_entry_is_contained() {
     let fixture = Fixture::new();
     fixture.settle(&sized(100, 75));
@@ -1007,6 +1121,11 @@ fn a_request_panicking_against_the_entry_is_contained() {
 /// Red-check: make the entry most recently used before checking that it
 /// covers the request, in `get` or in `load` (the other entry is evicted
 /// instead), or leave a covered entry's place (it is evicted).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                            state.entries.promote(&source.key);
+///                              return Admission::Cached(kept);
+/// ```
 fn a_hit_moves_only_the_entry_it_serves() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let entry_bytes = 100 * 75 * 4 + encoded;

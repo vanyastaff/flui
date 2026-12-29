@@ -3,7 +3,9 @@
 //! This module provides efficient storage and tree operations for render
 //! objects.
 
+use super::child_transforms::ChildTransforms;
 use super::node_slab::{NodeSlab, TreeLease};
+use flui_foundation::geometry::Matrix4;
 use flui_foundation::{RenderId, SlotSet};
 
 use super::node::{RemovedNode, RenderNode};
@@ -50,6 +52,10 @@ pub struct RenderTree {
     /// slab, so collecting a window's regions starts from them instead of walking the tree.
     input_region_sources: SlotSet<RenderId>,
 
+    /// The transforms of the children a sliver placed under one, beside the
+    /// slab: see [`ChildTransforms`].
+    child_transforms: ChildTransforms,
+
     /// How many times the tree's nodes were opened for writing: each exclusive
     /// borrow of its slab ([`Self::slab_mut`]) counts one. The root a hit test
     /// starts from is the owner's, which counts its own changes. See
@@ -92,6 +98,7 @@ impl RenderTree {
         Self {
             nodes: NodeSlab::new(),
             input_region_sources: SlotSet::new(),
+            child_transforms: ChildTransforms::default(),
             revision: 0,
         }
     }
@@ -102,6 +109,7 @@ impl RenderTree {
         Self {
             nodes: NodeSlab::with_capacity(capacity),
             input_region_sources: SlotSet::new(),
+            child_transforms: ChildTransforms::default(),
             revision: 0,
         }
     }
@@ -136,6 +144,13 @@ impl RenderTree {
     /// a time as it reaches them. See [`TreeLease`].
     pub(crate) fn lease(&mut self) -> TreeLease<'_> {
         self.slab_mut().lease()
+    }
+
+    /// [`Self::lease`] with the record its walk commits the transforms of
+    /// placed children to.
+    pub(crate) fn lease_with_child_transforms(&mut self) -> (TreeLease<'_>, &mut ChildTransforms) {
+        self.revision += 1;
+        (self.nodes.lease(), &mut self.child_transforms)
     }
 
     // ========================================================================
@@ -463,6 +478,7 @@ impl RenderTree {
         // Every id of the removed node goes stale: the slot advances its
         // generation, or retires when none is left.
         self.input_region_sources.remove(id);
+        self.child_transforms.forget(id);
         self.slab_mut().remove(id)
     }
 
@@ -555,6 +571,7 @@ impl RenderTree {
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn clear(&mut self) {
         self.input_region_sources.clear();
+        self.child_transforms.clear();
         let nodes = self.slab_mut().take_all();
         drop(nodes);
     }
@@ -599,6 +616,49 @@ impl RenderTree {
             self.nodes.set_index_in_parent(child, slot);
         }
         Some(index)
+    }
+
+    /// The transform the parent of `child` (`id`) placed it under, about the
+    /// child's own origin, as a map of the plane; `None` where it only
+    /// offset it. Costs one flag test for a child without one.
+    #[inline]
+    pub(crate) fn child_transform(&self, id: RenderId, child: &RenderNode) -> Option<Matrix4> {
+        self.child_transforms.of(id, child)
+    }
+
+    /// The map from `child`'s space into `parent`'s, as `parent` draws it in
+    /// `slot`: the parent's own paint transform with the child's offset, then
+    /// the transform the child was placed under. `content` stands in for the
+    /// parent's paint transform where a motion track moves its content.
+    ///
+    /// The one composition of this step. A layer is drawn on the plane of the
+    /// one around it and keeps no depth for it, so each part is the map its
+    /// matrix makes of the plane ([`Matrix4::flattened`], ADR-0437).
+    ///
+    /// `None` when `parent` has **not been laid out**, which is not "no
+    /// transform": see `RenderNode::paint_step`.
+    pub(crate) fn child_step(
+        &self,
+        parent: &RenderNode,
+        slot: usize,
+        (child_id, child): (RenderId, &RenderNode),
+        content: Option<Matrix4>,
+    ) -> Option<Matrix4> {
+        let offset = child.offset();
+        let step = match content {
+            Some(content) => content.flattened() * Matrix4::translation(offset.dx, offset.dy, 0.0),
+            None => parent.paint_step(slot, offset)?,
+        };
+        Some(match self.child_transform(child_id, child) {
+            Some(placed_under) => step * placed_under,
+            None => step,
+        })
+    }
+
+    /// How many nodes of the tree are placed under a transform.
+    #[cfg(test)]
+    pub(crate) fn child_transform_count(&self) -> usize {
+        self.child_transforms.len()
     }
 
     /// Returns the depth of a node in the tree.
@@ -878,6 +938,35 @@ mod tests {
         let _ = tree.set_children(root, &[third, second]);
         assert_eq!(tree.child_index(root, third), Some(0));
         assert_eq!(tree.child_index(root, second), Some(1));
+    }
+
+    #[test]
+    fn a_removed_nodes_transform_leaves_with_it() {
+        let mut tree = RenderTree::new();
+        let root = tree.insert_box(make_leaf());
+        let kept = tree.insert_box_child(root, make_leaf()).expect("kept");
+        let removed = tree.insert_box_child(root, make_leaf()).expect("removed");
+        let below = tree.insert_box_child(removed, make_leaf()).expect("below");
+        let doubled = Matrix4::scaling(2.0, 2.0, 1.0);
+        {
+            let (lease, transforms) = tree.lease_with_child_transforms();
+            for id in [kept, removed, below] {
+                let entered = lease.enter(id).expect("BUG: the node is live");
+                transforms.write(id, entered.node(), Some(doubled));
+            }
+        }
+        assert_eq!(tree.child_transform_count(), 3);
+
+        drop(tree.remove_shallow(removed).expect("removed"));
+        assert_eq!(tree.child_transform_count(), 2, "one node");
+        assert_eq!(
+            tree.remove_recursive(root),
+            2,
+            "the root and the child it kept"
+        );
+        assert_eq!(tree.child_transform_count(), 1, "a subtree");
+        tree.clear();
+        assert_eq!(tree.child_transform_count(), 0, "the whole tree");
     }
 
     #[test]

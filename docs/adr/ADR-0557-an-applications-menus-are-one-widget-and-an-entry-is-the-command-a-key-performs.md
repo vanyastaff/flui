@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-28
+- **Revised:** 2026-12-28: §13 tells a tap of Alt in the focus layer, not by the host's report of `SC_KEYMENU`, and each menu closes with its window's activity, one with a grab too
 - **Supersedes:** [ADR-0216](ADR-0216-gesture-alternatives.md) for the keys the entries of a menu bar may have (§6 below)
 - **Related:** [ADR-0023](ADR-0023-actions-shortcuts-seam.md) (intents, actions, shortcuts),
   [ADR-0350](ADR-0350-a-quit-the-user-asks-for-asks-every-window-and-a-phone-holds-its-background-for-the-writes-in-flight.md)
@@ -117,12 +118,15 @@ whether it can, and hold them where the user works.
 12. **The picture goes to the system once it differs.** The widget publishes after the frame that built it, and an equal
     picture is not sent. Ids are those of ADR-0534 §3; `MenuCommand` there gains the key it shows.
 13. **The strip is worked without a pointer.** F10 puts the focus on the first title. On Windows Alt pressed and released
-    alone does too, and Alt with a letter opens the title that begins with it: the system tells both apart from the other
-    uses of Alt in `SC_KEYMENU`, which the host reports instead of swallowing it. The arrows go through titles and
+    alone does too: `FocusManager::is_tap` tells it from Alt held for a chord, a press, a wheel or another window, from the
+    input every host delivers, so it is checked headless and a recording replays it. The host goes on swallowing
+    `SC_KEYMENU`, which says less: Alt held while the wheel turns is an Alt alone to Windows. Everywhere but on Apple's
+    systems, where Option types, Alt with a letter opens the title that begins with it, by the key's place where the layout
+    has no Latin letters. The arrows go through titles and
     entries, by the reading direction, and through a submenu and back; a letter goes to the next entry that begins with it;
     Escape closes one level and at last gives the focus back. From one title to the next the strip keeps one popup and
     shows it again with another page and anchor, so the grab of the press that opened the first stands for all of them.
-    A menu that no press opened and that holds no grab closes as its window is no longer the active one. The roles are
+    A menu, whoever opened it, closes as its window is no longer the active one, and the strip gives the focus back. The roles are
     menu bar, menu and menu item, a title says whether it is open, an entry its key, its mark and whether it is enabled.
 14. **A submenu is a page of the menu it belongs to, on a popup whose parent is that menu's popup.**
     `PopupShow::parent` names it, and the anchor counts from the parent's page, not from the window. A host shows no child
