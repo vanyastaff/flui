@@ -218,6 +218,10 @@ fn joints_that_do_not_fit_a_mesh_are_refused() {
     };
     let mesh = quad().with_joints(vec![of_no_weight; 4]).expect("a mesh");
     assert_eq!(mesh.joints(), Some(&[VertexJoints::whole(2); 4][..]));
+    // Joints given again take the place of those there are.
+    let again = quad().with_joints(vec![VertexJoints::whole(5); 4]);
+    let again = again.and_then(|mesh| mesh.with_joints(vec![VertexJoints::whole(2); 4]));
+    assert_eq!(again, Ok(mesh));
 }
 
 const VIEW: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 100.0, 100.0);
@@ -528,8 +532,23 @@ fn a_joint_past_the_numbers_of_a_shader_draws_nothing() {
 /// -        if skin.joints.len() < needed {
 /// +        if skin.joints.len() < needed.min(1) {
 /// ```
+///
+/// Red-check: the joints of a file are not counted
+/// ```diff
+/// src/scene3d/glb/skins.rs
+/// -    *left = after.ok_or(GlbError::MalformedChunk)?;
+/// +    *left = after.unwrap_or(0);
+/// ```
+///
+/// Red-check: weights with a sign are taken
+/// ```diff
+/// src/scene3d/glb/meshes.rs
+/// -    let weights = named("WEIGHTS_0")?.map(|at| buffers.shares(at));
+/// +    let weights = named("WEIGHTS_0")?.map(|at| buffers.normalized(at));
+/// ```
 #[test]
 fn a_skin_gltf_does_not_allow_refuses_the_file() {
+    let crowd = format!(r#"{{"joints":[{}]}}"#, vec!["1"; 65_537].join(","));
     let skins = [
         (
             "a joint too few",
@@ -546,6 +565,7 @@ fn a_skin_gltf_does_not_allow_refuses_the_file() {
             "a matrix too few",
             r#"{"joints":[1,2,0],"inverseBindMatrices":3}"#,
         ),
+        ("more joints than a vertex can name", &crowd),
     ];
     for (case, skin) in skins {
         let file = File {
@@ -567,9 +587,10 @@ fn a_skin_gltf_does_not_allow_refuses_the_file() {
             WEIGHTS,
         ),
         (
-            "signed weights below zero",
+            "weights with a sign",
             JOINTS,
-            r#""bufferView":2,"componentType":5120,"count":6,"type":"VEC4""#,
+            // Zeros and ones, as the joints are.
+            r#""bufferView":1,"componentType":5120,"count":6,"type":"VEC4""#,
         ),
     ] {
         let file = File {

@@ -107,6 +107,14 @@ impl<'a> Buffers<'a> {
         }
     }
 
+    /// The shares of the four joints each vertex follows: floats, or integers without a sign.
+    pub(super) fn shares(&self, at: usize) -> Result<Vec<[f32; 4]>, GlbError> {
+        if matches!(self.accessor(at)?.component_type, BYTE | SHORT) {
+            return Err(GlbError::InvalidAccessor);
+        }
+        self.normalized(at)
+    }
+
     /// Vectors of four parts, each a float or an integer whose largest is `1`: rotations, joint weights.
     pub(super) fn normalized(&self, at: usize) -> Result<Vec<[f32; 4]>, GlbError> {
         let accessor = self.vertices(at, 4)?;

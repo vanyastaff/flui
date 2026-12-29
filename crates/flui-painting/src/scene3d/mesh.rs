@@ -195,7 +195,12 @@ impl Mesh3d {
         let skin = MeshSkin::try_new(&self.vertices, joints)?;
         let id = MESH_3D_MINT.next().map_err(|_| MeshError::IdExhausted)?;
         let mut hasher = FxHasher::default();
-        self.content_hash.hash(&mut hasher);
+        // Of the mesh before any joints: those it may have already go.
+        let bare = match &self.skin {
+            Some(_) => hash_mesh_geometry(&self.vertices, &self.indices),
+            None => self.content_hash,
+        };
+        bare.hash(&mut hasher);
         for followed in skin.joints() {
             followed.joints.hash(&mut hasher);
             (followed.weights.map(|weight| (weight + 0.0).to_bits())).hash(&mut hasher);

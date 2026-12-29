@@ -96,7 +96,7 @@ fn read_triangles(
     let joints = named("JOINTS_0")?
         .map(|at| buffers.joints(at))
         .transpose()?;
-    let weights = named("WEIGHTS_0")?.map(|at| buffers.normalized(at));
+    let weights = named("WEIGHTS_0")?.map(|at| buffers.shares(at));
     let weights = weights.transpose()?;
     let count = positions.len();
     let lengths = [

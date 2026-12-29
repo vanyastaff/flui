@@ -10,6 +10,9 @@ use super::{
     nodes::Placed,
 };
 
+/// The joints of all the skins of a file: as many as a vertex can name in one.
+const MAX_JOINTS: usize = 1 << 16;
+
 /// The skins `root` lists, by their index in the file. One that no instance of `placed` follows has no
 /// joints: what it says may be of another scene.
 pub(super) fn read_skins(
@@ -25,12 +28,13 @@ pub(super) fn read_skins(
             *needed = mesh.joint_count().max(*needed);
         }
     }
+    let mut left = MAX_JOINTS;
     let read = |(skin, needed): (&JsonValue, usize)| {
         if needed == 0 {
             return Ok(Skin { joints: Vec::new() });
         }
         let skin = skin.as_obj().ok_or(GlbError::MalformedChunk)?;
-        let skin = read_skin(skin, buffers, placed)?;
+        let skin = read_skin(skin, buffers, placed, &mut left)?;
         if skin.joints.len() < needed {
             return Err(GlbError::InvalidAccessor);
         }
@@ -39,9 +43,17 @@ pub(super) fn read_skins(
     listed.iter().zip(needed).map(read).collect()
 }
 
-fn read_skin(skin: &JsonObject, buffers: &Buffers<'_>, placed: &Placed) -> Result<Skin, GlbError> {
+/// The skin `skin` states, its joints taken from the `left` ones.
+fn read_skin(
+    skin: &JsonObject,
+    buffers: &Buffers<'_>,
+    placed: &Placed,
+    left: &mut usize,
+) -> Result<Skin, GlbError> {
     let joints = skin.get("joints").and_then(JsonValue::as_arr);
     let joints = joints.ok_or(GlbError::MalformedChunk)?;
+    let after = left.checked_sub(joints.len());
+    *left = after.ok_or(GlbError::MalformedChunk)?;
     let inverse_binds = match whole_number(skin, "inverseBindMatrices")? {
         Some(at) => buffers.matrices(at, joints.len())?,
         None => vec![Matrix4::IDENTITY; joints.len()],

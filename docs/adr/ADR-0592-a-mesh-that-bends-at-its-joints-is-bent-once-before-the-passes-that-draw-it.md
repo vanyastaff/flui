@@ -90,8 +90,8 @@ morph targets added before the joints, the passes stay as they are.
 node with a skin follows the joints and not the node, as glTF says. The instances of one skin share a pose.
 A fifth joint of a vertex (`JOINTS_1`) is not read, which glTF allows, and the first four are taken to a sum
 of one. A joint outside the scene, a vertex that names a joint the skin does not have and fewer
-matrices than joints refuse the file. So do more than 1 048 576 bent vertices or 3 145 728 bent indices in
-all, what the largest mesh has, since a small file may place one mesh many times.
+matrices than joints refuse the file. So do more than 65 536 joints, 1 048 576 bent vertices or 3 145 728
+bent indices in all, what the largest mesh has, since a small file may place one mesh many times.
 
 ### Consequences
 

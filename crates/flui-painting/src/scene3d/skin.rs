@@ -194,14 +194,15 @@ impl MeshSkin {
         for reach in &self.reaches {
             let joint = pose.joint(reach.joint);
             for (axis, row) in joint.iter().enumerate() {
-                let (mut least, mut greatest) = (row[3], row[3]);
+                let wide = row.map(f64::from);
+                let (mut least, mut greatest) = (wide[3], wide[3]);
                 for of in 0..3 {
-                    let ends = [row[of] * reach.low[of], row[of] * reach.high[of]];
+                    let ends = [reach.low[of], reach.high[of]].map(|end| wide[of] * f64::from(end));
                     least += ends[0].min(ends[1]);
                     greatest += ends[0].max(ends[1]);
                 }
-                low[axis] = low[axis].min(least);
-                high[axis] = high[axis].max(greatest);
+                low[axis] = low[axis].min(least as f32);
+                high[axis] = high[axis].max(greatest as f32);
             }
         }
         (low, high)
@@ -290,7 +291,7 @@ impl MeshInstance3d {
     }
 
     /// The vertices of the mesh where its pose puts them, before `transform`. `None` where they stand as
-    /// [`Mesh3d::vertices`] has them: the mesh has no joints, or the instance no pose.
+    /// [`Mesh3d::vertices`](super::Mesh3d::vertices) has them: the mesh has no joints, or the instance no pose.
     #[must_use]
     pub fn bent_vertices(&self) -> Option<impl ExactSizeIterator<Item = Vertex3d> + '_> {
         let (skin, pose) = self.bends()?;
