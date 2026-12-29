@@ -12,10 +12,14 @@
 //! face, so a character no listed family covers shapes as `.notdef`
 //! (flui-painting `ARCHITECTURE.md`, mapping decision 17).
 
-use parley::fontique::Script;
+use std::sync::atomic::{AtomicU8, Ordering};
 
+use parley::fontique::{Collection, FallbackKey, FamilyId, Language, Script};
+
+pub(crate) use super::fallback_tables::Han;
 use super::fallback_tables::{self, Platform};
 use super::system_fallback::{FaceRef, SystemFallback};
+use crate::typography::TextLanguage;
 
 /// The fallback lists a host feed installs: a common list, the colour emoji
 /// faces, and a list per script, chosen for one locale.
@@ -24,6 +28,10 @@ pub(crate) struct FallbackChain {
     common: Vec<&'static str>,
     emoji: Vec<&'static str>,
     scripts: Vec<(Script, &'static [&'static str])>,
+    /// The faces of each language that has Han faces of its own.
+    han: Vec<(Han, &'static [&'static str])>,
+    /// The one of them the lists are for, where their locale names one.
+    own_han: Option<Han>,
 }
 
 impl FallbackChain {
@@ -44,6 +52,11 @@ impl FallbackChain {
                     (!list.is_empty()).then_some((script, list))
                 })
                 .collect(),
+            han: Han::ALL
+                .into_iter()
+                .map(|han| (han, fallback_tables::han(platform, han)))
+                .collect(),
+            own_han: Han::named(locale),
         }
     }
 
@@ -57,6 +70,8 @@ impl FallbackChain {
             common: common.to_vec(),
             emoji: Vec::new(),
             scripts: scripts.to_vec(),
+            han: Vec::new(),
+            own_han: None,
         }
     }
 
@@ -65,6 +80,25 @@ impl FallbackChain {
     pub(crate) fn with_emoji(mut self, emoji: &[&'static str]) -> Self {
         self.emoji = emoji.to_vec();
         self
+    }
+
+    /// This chain with `han` as the Han faces of some languages, for a host whose own is `own`.
+    #[cfg(test)]
+    fn with_han(mut self, own: Option<Han>, han: &[(Han, &'static [&'static str])]) -> Self {
+        self.own_han = own;
+        self.han = han.to_vec();
+        self
+    }
+
+    /// The one language with Han faces of its own the locale of the lists names.
+    pub(crate) fn own_han(&self) -> Option<Han> {
+        self.own_han
+    }
+
+    /// The Han faces of the language `tag`, where they are not the ones the lists start with.
+    fn faces_of(&self, tag: &str) -> Option<(Han, &'static [&'static str])> {
+        let named = Han::named(tag).filter(|han| self.own_han != Some(*han))?;
+        self.han.iter().copied().find(|(han, _)| *han == named)
     }
 
     /// The families tried after a script's own list, in order.
@@ -86,6 +120,9 @@ impl FallbackChain {
     }
 }
 
+/// The script of Han characters.
+const HANI: Script = Script::from_bytes(*b"Hani");
+
 /// Every script fontique names, and the Common, Inherited and Unknown
 /// scripts: the keys a collection's fallbacks are set under.
 pub(crate) fn fontique_scripts() -> impl Iterator<Item = Script> {
@@ -102,22 +139,37 @@ pub(crate) fn fontique_scripts() -> impl Iterator<Item = Script> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HostOrder {
     /// Per script, the host's families for it, best first.
-    pub(crate) scripts: Vec<(Script, Vec<parley::fontique::FamilyId>)>,
+    pub(crate) scripts: Vec<(Script, Vec<FamilyId>)>,
     /// The host's colour emoji families, best first.
-    pub(crate) emoji: Vec<parley::fontique::FamilyId>,
+    pub(crate) emoji: Vec<FamilyId>,
     /// The host's common families, best first.
-    pub(crate) common: Vec<parley::fontique::FamilyId>,
+    pub(crate) common: Vec<FamilyId>,
 }
 
 impl HostOrder {
+    /// The host's faces for the script `han` is written with beside Han characters. The host was
+    /// asked in its own locale, so this is all it says of another language.
+    fn beside_han(&self, han: Han) -> &[FamilyId] {
+        match han {
+            Han::Jp => self.script(HIRAGANA),
+            Han::Kr => self.script(HANGUL),
+            Han::Hk | Han::Tw | Han::Sc => &[],
+        }
+    }
+
     /// The host's families for `script`, empty when it named none.
-    fn script(&self, script: Script) -> &[parley::fontique::FamilyId] {
+    fn script(&self, script: Script) -> &[FamilyId] {
         self.scripts
             .iter()
             .find(|(held, _)| *held == script)
             .map_or(&[], |(_, families)| families)
     }
 }
+
+/// The scripts written among Han characters in one language alone, whose faces have that
+/// language's characters too.
+const HIRAGANA: Script = Script::from_bytes(*b"Hira");
+const HANGUL: Script = Script::from_bytes(*b"Hang");
 
 /// `system` resolved against `collection`: each named face replaced by the
 /// family the collection holds it under, each family once per list, in the
@@ -133,12 +185,9 @@ impl HostOrder {
 /// after the faces the host named there, so a host that does not tell its
 /// emoji face apart (Android 6's untagged `NotoColorEmoji.ttf`) still has it
 /// drawn.
-pub(crate) fn resolve(
-    system: &SystemFallback,
-    collection: &mut parley::fontique::Collection,
-) -> HostOrder {
+pub(crate) fn resolve(system: &SystemFallback, collection: &mut Collection) -> HostOrder {
     let mut faces = FaceIndex::default();
-    let mut moved: Vec<parley::fontique::FamilyId> = Vec::new();
+    let mut moved: Vec<FamilyId> = Vec::new();
     let mut text_list = |faces: &mut FaceIndex, refs: &[FaceRef]| {
         let mut ids = Vec::new();
         for face in refs {
@@ -150,7 +199,7 @@ pub(crate) fn resolve(
         }
         ids
     };
-    let scripts: Vec<(Script, Vec<parley::fontique::FamilyId>)> = system
+    let scripts: Vec<(Script, Vec<FamilyId>)> = system
         .scripts
         .iter()
         .map(|(script, refs)| (script.to_fontique(), text_list(&mut faces, refs)))
@@ -192,18 +241,14 @@ pub(crate) fn resolve(
     reason = "keyed by names or paths that come from font files and font directories, so the table keeps SipHash's random seed against chosen collisions"
 )]
 struct FaceIndex {
-    files: Option<std::collections::HashMap<(std::path::PathBuf, u32), parley::fontique::FamilyId>>,
+    files: Option<std::collections::HashMap<(std::path::PathBuf, u32), FamilyId>>,
     unresolved: usize,
 }
 
 impl FaceIndex {
     /// The family `face` is held under, and whether that face has colour
     /// glyph tables.
-    fn resolve(
-        &mut self,
-        face: &FaceRef,
-        collection: &mut parley::fontique::Collection,
-    ) -> Option<(parley::fontique::FamilyId, bool)> {
+    fn resolve(&mut self, face: &FaceRef, collection: &mut Collection) -> Option<(FamilyId, bool)> {
         let found = match face {
             FaceRef::Family(name) => collection.family_id(name).and_then(|id| {
                 let family = collection.family(id)?;
@@ -241,8 +286,8 @@ impl FaceIndex {
     reason = "keyed by names or paths that come from font files and font directories, so the table keeps SipHash's random seed against chosen collisions"
 )]
 fn file_index(
-    collection: &mut parley::fontique::Collection,
-) -> std::collections::HashMap<(std::path::PathBuf, u32), parley::fontique::FamilyId> {
+    collection: &mut Collection,
+) -> std::collections::HashMap<(std::path::PathBuf, u32), FamilyId> {
     let names: Vec<String> = collection.family_names().map(str::to_owned).collect();
     let mut files = std::collections::HashMap::new();
     for name in names {
@@ -291,25 +336,26 @@ fn has_colour_tables(font: &parley::fontique::FontInfo) -> bool {
 /// the chain's, then the host's common list, then the chain's, then the
 /// family the collection's sans-serif generic names; the emoji generic is
 /// the host's colour emoji faces, then the chain's, then the host's and the
-/// chain's common lists (ADR-0271 §2).
+/// chain's common lists (ADR-0271 §2). The Han list of a language that is
+/// not the host's is that language's faces of the chain, then the script's
+/// own list (ADR-0574 §3).
 ///
 /// Only families the collection holds are written, in that order, each
 /// once. The trailing sans-serif family is fontique's last resort, so
 /// a glyph no listed family has still reaches the face the collection's
 /// sans-serif generic names rather than `.notdef` (a host whose common list
-/// is empty, as on Android, falls back there alone). Only the default key
-/// of each script is set (no locale): the Parley path shapes with no locale
-/// today. Every list is replaced, an empty one too, so an answer that names
-/// fewer faces than the one before it withdraws the rest.
+/// is empty, as on Android, falls back there alone). Every list is replaced,
+/// an empty one too, so an answer that names fewer faces than the one before
+/// it withdraws the rest.
 ///
 /// Returns whether any list it wrote differs from the one the collection
 /// had; a list equal to the one already there is not written again.
 pub(crate) fn install_into(
     chain: &FallbackChain,
     host: &HostOrder,
-    collection: &mut parley::fontique::Collection,
+    collection: &mut Collection,
 ) -> bool {
-    use parley::fontique::{FallbackKey, GenericFamily};
+    use parley::fontique::GenericFamily;
 
     let mut changed = false;
     let common = held(collection, chain.common(), host.common.clone());
@@ -322,26 +368,22 @@ pub(crate) fn install_into(
             chain.script(script),
             host.script(script).to_vec(),
         );
-        for id in common.iter().chain(&sans_serif) {
-            if !families.contains(id) {
-                families.push(*id);
-            }
-        }
-        let key = FallbackKey::new(script, None);
-        if !collection
-            .fallback_families(key)
-            .eq(families.iter().copied())
-        {
-            collection.set_fallbacks(key, families.into_iter());
-            changed = true;
+        extend_once(&mut families, common.iter().chain(&sans_serif));
+        changed |= set_fallbacks(collection, FallbackKey::new(script, None), &families);
+        for tag in language_lists(script) {
+            let faces = (script == HANI).then(|| chain.faces_of(tag)).flatten();
+            let of_language = faces.map(|(han, faces)| {
+                let mut of_language = held(collection, faces, Vec::new());
+                extend_once(&mut of_language, host.beside_han(han));
+                extend_once(&mut of_language, &families);
+                of_language
+            });
+            let list = of_language.as_ref().unwrap_or(&families);
+            changed |= set_fallbacks(collection, (script, *tag).into(), list);
         }
     }
     let mut emoji = held(collection, chain.emoji(), host.emoji.clone());
-    for id in &common {
-        if !emoji.contains(id) {
-            emoji.push(*id);
-        }
-    }
+    extend_once(&mut emoji, &common);
     if !collection
         .generic_families(GenericFamily::Emoji)
         .eq(emoji.iter().copied())
@@ -352,13 +394,119 @@ pub(crate) fn install_into(
     changed
 }
 
+/// Makes `families` the fallback of `script` in every language, and returns whether some list
+/// was another.
+///
+/// fontique keeps a list of its own for some languages of a script, and where such a list was not
+/// written it answers with no faces, not with the script's.
+pub(crate) fn set_script_fallbacks(
+    collection: &mut Collection,
+    script: Script,
+    families: &[FamilyId],
+) -> bool {
+    let mut changed = set_fallbacks(collection, FallbackKey::new(script, None), families);
+    for tag in language_lists(script) {
+        changed |= set_fallbacks(collection, (script, *tag).into(), families);
+    }
+    changed
+}
+
+fn set_fallbacks(collection: &mut Collection, key: FallbackKey, families: &[FamilyId]) -> bool {
+    if collection
+        .fallback_families(key)
+        .eq(families.iter().copied())
+    {
+        return false;
+    }
+    collection.set_fallbacks(key, families.iter().copied())
+}
+
+/// The languages fontique keeps a fallback list of `script` for, beside the script's default one.
+fn language_lists(script: Script) -> &'static [&'static str] {
+    match &script.to_bytes() {
+        b"Arab" => &[
+            "ar-IR", "fa", "ks", "ku-IQ", "ku-IR", "la", "ota", "pa-PK", "ps-AF", "ps-PK", "sd",
+            "ug", "ur",
+        ],
+        b"Beng" => &["as", "mni"],
+        b"Deva" => &[
+            "bh", "bho", "bne", "brx", "doi", "hne", "kok", "mai", "mr", "sa", "sat",
+        ],
+        b"Ethi" => &["am", "byn", "sid", "ti-ER", "ti-ET", "tig", "wal"],
+        b"Hani" => &["ja", "ko", "zh-HK", "zh-MO", "zh-SG", "zh-TW"],
+        b"Hebr" => &["yi"],
+        b"Tibt" => &["dz"],
+        _ => &[],
+    }
+}
+
+/// Whose Han faces a collection's default lists start with, for the shaper to read: `None` until a
+/// host feed ran, and where the host's locale names no such language.
+#[derive(Debug, Default)]
+pub(crate) struct HostHan(AtomicU8);
+
+impl HostHan {
+    /// Returns whether it was another.
+    pub(crate) fn set(&self, han: Option<Han>) -> bool {
+        let place = han.and_then(|han| Han::ALL.into_iter().zip(1..).find(|(own, _)| *own == han));
+        let place = place.map_or(0, |(_, place)| place);
+        self.0.swap(place, Ordering::AcqRel) != place
+    }
+
+    pub(crate) fn get(&self) -> Option<Han> {
+        let place = usize::from(self.0.load(Ordering::Acquire));
+        Han::ALL.get(place.checked_sub(1)?).copied()
+    }
+}
+
+/// `language` as the shaper is told it: a language with Han faces of its own by the tag their list
+/// is under, any other as it is. `host` is the collection's [`HostHan`].
+///
+/// `zh` and `zh-CN` stand for the script's default list in fontique, which is the host's, and it
+/// reads the region of `zh-Hans-HK` before its script. So Simplified Chinese goes by the one other
+/// tag whose glyph forms are its own.
+///
+/// `zh` says neither Simplified nor Traditional, and `zh-Hant` not whose: an application translated
+/// into one of them shows it to a reader in Hong Kong and in Taiwan, whose system says which they read.
+#[expect(
+    clippy::expect_used,
+    reason = "the parsed tags are the literals of the match above it"
+)]
+pub(crate) fn shaping_language(language: TextLanguage, host: Option<Han>) -> Language {
+    let own = language.to_parley();
+    let named = match host {
+        Some(Han::Hk | Han::Tw) if says_no_place(&own) => host,
+        _ => Han::named(own.as_str()),
+    };
+    let tag = match named {
+        None => return own,
+        Some(Han::Jp) => "ja",
+        Some(Han::Kr) => "ko",
+        Some(Han::Hk) if own.region() == Some("MO") => "zh-MO",
+        Some(Han::Hk) => "zh-HK",
+        Some(Han::Tw) => "zh-TW",
+        Some(Han::Sc) => "zh-SG",
+    };
+    Language::parse(tag).expect("BUG: a tag of the Han lists is a language tag")
+}
+
+/// Whether `language` is Chinese that may be written in Hong Kong and in Taiwan.
+fn says_no_place(language: &Language) -> bool {
+    language.language() == "zh" && language.region().is_none() && language.script() != Some("Hans")
+}
+
+/// `families` with those of `more` it lacks, in order.
+fn extend_once<'a>(families: &mut Vec<FamilyId>, more: impl IntoIterator<Item = &'a FamilyId>) {
+    for id in more {
+        if !families.contains(id) {
+            families.push(*id);
+        }
+    }
+}
+
 /// `into` extended with the ids of the `names` `collection` holds, in
 /// order, skipping any already present.
-fn held(
-    collection: &mut parley::fontique::Collection,
-    names: &[&str],
-    mut into: Vec<parley::fontique::FamilyId>,
-) -> Vec<parley::fontique::FamilyId> {
+fn held(collection: &mut Collection, names: &[&str], mut into: Vec<FamilyId>) -> Vec<FamilyId> {
     for name in names {
         if let Some(id) = collection.family_id(name)
             && !into.contains(&id)
@@ -378,7 +526,7 @@ mod tests {
     };
 
     use super::super::fallback_tables::Platform;
-    use super::{FallbackChain, HostOrder, fontique_scripts, install_into};
+    use super::{FallbackChain, HostOrder, fontique_scripts, install_into, language_lists};
 
     const ROBOTO: &[u8] = include_bytes!("../../assets/fonts/Roboto-Regular.ttf");
     const MATERIAL_ICONS: &[u8] = include_bytes!("../../assets/fonts/MaterialIcons-Regular.ttf");
@@ -757,5 +905,214 @@ mod tests {
         let tag = String::from_utf8_lossy(&tag);
         assert!(!hani.contains(&decoy[0]), "{tag}: Hani: {hani:?}");
         assert_eq!(emoji, [decoy, common].concat(), "{tag}");
+    }
+
+    /// The faces a query for `script` in `language` tries, by name.
+    fn faces_for(collection: &mut Collection, script: &[u8; 4], language: &str) -> Vec<String> {
+        let key = FallbackKey::from((Script::from_bytes(*script), language));
+        let found: Vec<FamilyId> = collection.fallback_families(key).collect();
+        let mut names = Vec::new();
+        for id in found {
+            names.extend(collection.family_name(id).map(str::to_owned));
+        }
+        names
+    }
+
+    /// fontique's lists a script has beside its default one are those FLUI writes: one it does not
+    /// know of would answer a text of that language with no faces of its script.
+    #[test]
+    fn every_language_fontique_tells_apart_is_written() {
+        let scripts = fontique_scripts().collect::<Vec<_>>();
+        let letters = || (b'a'..=b'z').map(char::from);
+        let pairs = || letters().flat_map(move |a| letters().map(move |b| format!("{a}{b}")));
+        let regions = pairs()
+            .map(|region| region.to_uppercase())
+            .collect::<Vec<_>>();
+        let mut tags = pairs().collect::<Vec<_>>();
+        tags.extend(pairs().flat_map(|two| letters().map(move |third| format!("{two}{third}"))));
+        tags.extend(pairs().flat_map(|language| {
+            let of_region = |region: &String| format!("{language}-{region}");
+            regions.iter().map(of_region).collect::<Vec<_>>()
+        }));
+
+        let mut told_apart = std::collections::BTreeSet::new();
+        for tag in &tags {
+            let Ok(language) = parley::fontique::Language::parse(tag) else {
+                continue;
+            };
+            for script in &scripts {
+                let key = FallbackKey::new(*script, Some(&language));
+                if let (false, Some(locale)) = (key.is_default(), key.locale_str()) {
+                    told_apart.insert((script.to_bytes(), locale.to_owned()));
+                }
+            }
+        }
+        let written = scripts.iter().flat_map(|script| {
+            let tags = language_lists(*script).iter();
+            tags.map(|tag| (script.to_bytes(), (*tag).to_owned()))
+        });
+        assert_eq!(
+            told_apart,
+            written.collect::<std::collections::BTreeSet<_>>()
+        );
+    }
+
+    /// A text of a language with no faces of its own keeps its script's: Persian the Arabic ones.
+    /// The host's answer changes them with the script's.
+    #[test]
+    fn a_language_with_no_faces_of_its_own_keeps_its_scripts() {
+        let mut collection = fixture_collection();
+        for host in [&[][..], &["Material Icons"]] {
+            let order = HostOrder {
+                scripts: vec![(Script::from_bytes(*b"Arab"), ids(&mut collection, host))],
+                ..HostOrder::default()
+            };
+            install_into(&fixture(), &order, &mut collection);
+            for (script, language) in [(b"Arab", "fa"), (b"Deva", "mr"), (b"Hebr", "yi")] {
+                let of_script = faces_for(&mut collection, script, "");
+                assert!(!of_script.is_empty(), "{language}");
+                let of_language = faces_for(&mut collection, script, language);
+                assert_eq!(of_language, of_script, "{language} on a host with {host:?}");
+            }
+        }
+    }
+
+    /// Han characters of a language start with its faces, then the ones the host draws the script
+    /// beside them with, then the host's own list. The host's own language is the host's answer as
+    /// it is, and one no list names faces for is too.
+    #[test]
+    fn han_of_a_language_starts_with_its_faces() {
+        use super::Han;
+
+        let own: &[(Han, &'static [&'static str])] = &[
+            (Han::Sc, &["CupertinoIcons"]),
+            (Han::Jp, &["Nothing Carries This", "CupertinoIcons"]),
+            (Han::Kr, &["Nothing Carries This"]),
+            (Han::Hk, &["CupertinoIcons"]),
+        ];
+        let mut collection = fixture_collection();
+        let sans = ids(&mut collection, &["Roboto"]);
+        collection.set_generic_families(GenericFamily::SansSerif, sans.into_iter());
+        let list = |scripts: &[(&[u8; 4], Vec<FamilyId>)]| HostOrder {
+            scripts: scripts
+                .iter()
+                .map(|(script, faces)| (Script::from_bytes(**script), faces.clone()))
+                .collect(),
+            ..HostOrder::default()
+        };
+        let roboto = ids(&mut collection, &["Roboto"]);
+        let host = list(&[(b"Hira", roboto.clone()), (b"Hang", roboto)]);
+        let hani: &'static [&'static str] = &["Material Icons"];
+        let chain =
+            |own_han| FallbackChain::from_lists(&[], &[(super::HANI, hani)]).with_han(own_han, own);
+        let read = |collection: &mut Collection| {
+            ["ja", "ko", "zh-HK", "zh-MO", "zh-TW", "zh-SG", "zh-CN"]
+                .map(|tag| faces_for(collection, b"Hani", tag))
+        };
+
+        assert!(install_into(&chain(Some(Han::Sc)), &host, &mut collection));
+        let hosts = ["Material Icons", "Roboto"].map(str::to_owned).to_vec();
+        let of_hong_kong = ["CupertinoIcons", "Material Icons", "Roboto"]
+            .map(str::to_owned)
+            .to_vec();
+        let japanese = ["CupertinoIcons", "Roboto", "Material Icons"]
+            .map(str::to_owned)
+            .to_vec();
+        let korean = ["Roboto", "Material Icons"].map(str::to_owned).to_vec();
+        assert_eq!(
+            read(&mut collection),
+            [
+                japanese,
+                korean.clone(),
+                of_hong_kong.clone(),
+                of_hong_kong.clone(),
+                hosts.clone(),
+                hosts.clone(),
+                hosts.clone(),
+            ]
+        );
+        assert!(
+            !install_into(&chain(Some(Han::Sc)), &host, &mut collection),
+            "the same lists again change nothing"
+        );
+
+        assert!(install_into(&chain(Some(Han::Jp)), &host, &mut collection));
+        assert_eq!(
+            read(&mut collection),
+            [
+                hosts.clone(),
+                korean,
+                of_hong_kong.clone(),
+                of_hong_kong.clone(),
+                hosts.clone(),
+                of_hong_kong,
+                hosts,
+            ],
+            "a host that turned Japanese"
+        );
+    }
+
+    /// The shaper is told the tag of the list a language's Han faces are in.
+    #[test]
+    fn a_language_is_shaped_under_the_tag_of_its_faces() {
+        use super::Han;
+
+        for (tag, host, shaped) in [
+            ("ja-JP", None, "ja"),
+            ("ko", None, "ko"),
+            ("zh", None, "zh-SG"),
+            ("zh", Some(Han::Jp), "zh-SG"),
+            ("zh", Some(Han::Tw), "zh-TW"),
+            ("zh", Some(Han::Hk), "zh-HK"),
+            ("zh-CN", Some(Han::Tw), "zh-SG"),
+            ("zh-Hans", Some(Han::Hk), "zh-SG"),
+            ("zh-Hans-HK", None, "zh-SG"),
+            ("zh-Hant", None, "zh-TW"),
+            ("zh-Hant", Some(Han::Hk), "zh-HK"),
+            ("zh-Hant", Some(Han::Sc), "zh-TW"),
+            ("zh-Hant-TW", Some(Han::Hk), "zh-TW"),
+            ("zh-Hant-HK", None, "zh-HK"),
+            ("zh-MO", None, "zh-MO"),
+            ("yue", None, "zh-HK"),
+            ("yue-Hans", None, "zh-SG"),
+            ("fa-IR", None, "fa-IR"),
+            ("en", Some(Han::Tw), "en"),
+        ] {
+            let language = tag.parse::<crate::typography::TextLanguage>();
+            let language = language.expect("a valid tag");
+            let told = super::shaping_language(language, host);
+            assert_eq!(told.as_str(), shaped, "{tag} on a host of {host:?}");
+        }
+    }
+
+    /// Every host's language is read back as it was set, and a set of the same one is no change.
+    #[test]
+    fn the_hosts_han_is_read_as_set() {
+        use super::{Han, HostHan};
+
+        let host = HostHan::default();
+        assert_eq!(host.get(), None);
+        for han in Han::ALL.into_iter().map(Some).chain([None]) {
+            assert!(host.set(han), "{han:?}");
+            assert!(!host.set(han), "{han:?} again");
+            assert_eq!(host.get(), han);
+        }
+    }
+
+    /// Every platform has faces for every language with Han characters of its own, and a chain
+    /// knows which of them its locale names.
+    #[test]
+    fn a_platform_chain_has_every_languages_han() {
+        use super::Han;
+
+        for platform in [Platform::Unix, Platform::Windows, Platform::MacOs] {
+            let chain = FallbackChain::of(platform, "ja-JP");
+            assert_eq!(chain.own_han(), Some(Han::Jp), "{platform:?}");
+            assert_eq!(chain.han.len(), Han::ALL.len(), "{platform:?}");
+            for (han, faces) in &chain.han {
+                assert!(!faces.is_empty(), "{platform:?} {han:?}");
+            }
+            assert_eq!(FallbackChain::of(platform, "en-US").own_han(), None);
+        }
     }
 }

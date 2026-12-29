@@ -527,17 +527,20 @@ fn han_preference(locale: &str) -> Option<&'static str> {
     match subtags.next()? {
         "ja" => Some("ja"),
         "ko" => Some("ko"),
-        "zh" => {
+        chinese @ ("zh" | "yue") => {
             // The script subtag wins over the region: `zh-Hans-TW` is
-            // Simplified (as `fallback_tables::Han::of` reads it).
+            // Simplified, and Cantonese is Traditional without one (as
+            // `fallback_tables::Han::of` reads them).
             let rest: Vec<&str> = subtags.collect();
             let traditional = if rest.contains(&"hant") {
                 true
             } else if rest.contains(&"hans") {
                 false
             } else {
-                rest.iter()
-                    .any(|subtag| matches!(*subtag, "tw" | "hk" | "mo"))
+                chinese == "yue"
+                    || rest
+                        .iter()
+                        .any(|subtag| matches!(*subtag, "tw" | "hk" | "mo"))
             };
             Some(if traditional { "zh-Hant" } else { "zh-Hans" })
         }
@@ -620,6 +623,11 @@ mod tests {
             "api28 Hani zh-Hans-TW (script over region)",
             first(&parse(API_28, dir, "zh-Hans-TW"), b"Hani"),
             Some(file("NotoSansCJK-Regular.ttc", 2)),
+        );
+        check(
+            "api28 Hani yue (Cantonese is written in Traditional)",
+            first(&parse(API_28, dir, "yue"), b"Hani"),
+            Some(file("NotoSansCJK-Regular.ttc", 3)),
         );
         check(
             "api28 Hani zh-Hant-CN",

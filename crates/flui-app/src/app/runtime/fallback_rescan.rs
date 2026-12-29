@@ -14,8 +14,8 @@
 //!
 //! The order follows the host's first preferred locale. The collection is the
 //! app's one, so a window whose app resolves another locale keeps the host's
-//! order; a per-paragraph locale in the fallback key is the follow-up
-//! (`docs/gaps.md#locale-edge-layout-direction-per-app-language-system-fonts-and-fallback`).
+//! order: a text there starts its Han characters with the faces of its own
+//! language (ADR-0574 §3), but the host is not asked in that language.
 
 use flui_foundation::panic::catch;
 use std::cell::RefCell;

@@ -88,7 +88,8 @@ pub(crate) const fn emoji(platform: Platform) -> &'static [&'static str] {
 /// The families tried first for the script whose ISO 15924 code is
 /// `script`, for `locale`. `locale` picks the Han list (Japanese, Korean,
 /// Hong Kong and Taiwan faces; Simplified Chinese otherwise) by its
-/// subtags ([`Han::of`]).
+/// subtags ([`Han::of`]). It is the default list; a text whose language
+/// names other faces starts with those ([`han`]).
 pub(crate) fn script(platform: Platform, script: &str, locale: &str) -> &'static [&'static str] {
     let han = Han::of(locale);
     match platform {
@@ -99,10 +100,22 @@ pub(crate) fn script(platform: Platform, script: &str, locale: &str) -> &'static
     }
 }
 
-/// Which Han faces a locale reads: the glyph forms differ between
+/// The faces of `han` on `platform`.
+pub(super) fn han(platform: Platform, han: Han) -> &'static [&'static str] {
+    match platform {
+        Platform::Windows => windows_han(han),
+        // iOS shares the unix table and has the Han faces of macOS.
+        Platform::Unix if cfg!(target_os = "ios") => macos_han(han),
+        Platform::Unix => unix_han(han),
+        Platform::MacOs => macos_han(han),
+        Platform::Other => &[],
+    }
+}
+
+/// The languages that have Han faces of their own: the glyph forms differ between
 /// Japanese, Korean, Hong Kong, Taiwan and Simplified Chinese text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Han {
+pub(crate) enum Han {
     /// Japanese.
     Jp,
     /// Korean.
@@ -111,35 +124,40 @@ enum Han {
     Hk,
     /// Traditional Chinese as written in Taiwan.
     Tw,
-    /// Simplified Chinese, and every locale that names no other.
+    /// Simplified Chinese.
     Sc,
 }
 
 impl Han {
-    /// The Han faces for a BCP-47 tag or a POSIX locale (`ja-JP`,
+    /// Each of them.
+    pub(super) const ALL: [Self; 5] = [Self::Jp, Self::Kr, Self::Hk, Self::Tw, Self::Sc];
+
+    /// The Han faces `locale` names, or the Simplified Chinese ones where it names none.
+    pub(super) fn of(locale: &str) -> Self {
+        Self::named(locale).unwrap_or(Self::Sc)
+    }
+
+    /// The Han faces a BCP-47 tag or a POSIX locale names (`ja-JP`,
     /// `ja_JP.UTF-8`, `zh-Hant-HK`), read case-insensitively from its
     /// language, script and region subtags. A Chinese tag's script subtag
     /// wins over its region: `zh-Hans-TW` is Simplified, `zh-Hant` with no
-    /// region is Taiwan's.
-    #[expect(
-        clippy::match_same_arms,
-        reason = "the final `(None, false, false)` arm names the no-hint default instead of hiding it in a wildcard"
-    )]
-    fn of(locale: &str) -> Self {
+    /// region is Taiwan's. Cantonese is Hong Kong's unless its script says
+    /// Simplified.
+    pub(super) fn named(locale: &str) -> Option<Self> {
         let tag = locale.split(['.', '@']).next().unwrap_or_default();
         let mut subtags = tag.split(['-', '_']);
         let language = subtags.next().unwrap_or_default();
         if language.eq_ignore_ascii_case("ja") {
-            return Self::Jp;
+            return Some(Self::Jp);
         }
         if language.eq_ignore_ascii_case("ko") {
-            return Self::Kr;
+            return Some(Self::Kr);
         }
-        if !language.eq_ignore_ascii_case("zh") {
-            return Self::Sc;
+        let mut hong_kong = language.eq_ignore_ascii_case("yue");
+        if !hong_kong && !language.eq_ignore_ascii_case("zh") {
+            return None;
         }
         let mut script = None;
-        let mut hong_kong = false;
         let mut taiwan = false;
         for subtag in subtags {
             if subtag.eq_ignore_ascii_case("hant") || subtag.eq_ignore_ascii_case("hans") {
@@ -150,12 +168,11 @@ impl Han {
                 taiwan = true;
             }
         }
-        match (script, hong_kong, taiwan) {
-            (Some(false), ..) => Self::Sc,
+        Some(match (script, hong_kong, taiwan) {
+            (Some(false), ..) | (None, false, false) => Self::Sc,
             (_, true, _) => Self::Hk,
             (Some(true), ..) | (None, _, true) => Self::Tw,
-            (None, false, false) => Self::Sc,
-        }
+        })
     }
 }
 

@@ -4871,10 +4871,13 @@ their own, as Flutter's `RichText` reads it in `createRenderObject` and
 `updateRenderObject` (`basic.dart:6665` and
 `:6687`): a direction change reconfigures the same render object
 (`a_text_run_reads_the_ambient_direction_unless_it_names_one`), and a run that names a
-direction takes no dependency (`a_named_direction_takes_no_dependency_on_the_ambient_one`). A `RichText` built
+direction takes no dependency on it (`a_named_direction_takes_no_dependency_on_the_ambient_one`). They
+take the language of the nearest `Localizations` from the same `Directionality`, or from
+`Localizations` where another `Directionality` stands between (ADR-0574 §2,
+`texts_are_drawn_in_the_language_of_the_locale`). A `RichText` built
 directly reads no `MediaQuery` and lays its spans out at their authored sizes unless it
 is given a sizing, as Flutter's defaults to `TextScaler.noScaling` (`basic.dart:6535`),
-so the ambient direction is its only dependency; `Text` lays out at the `MediaQuery`'s
+so the ambient direction and language are its only dependencies; `Text` lays out at the `MediaQuery`'s
 sizing, or at the presentation's with no `MediaQuery` above
 (`media_text_scaling_changes_the_laid_out_text`,
 `the_system_text_scale_grows_each_span_once`). Native settings never enter

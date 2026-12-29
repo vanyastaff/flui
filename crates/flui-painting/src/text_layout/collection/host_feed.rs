@@ -216,6 +216,7 @@ impl FontCollection {
             announce: true,
         };
         let mut collection = self.0.collection.clone();
-        landed.announce = feed_host_faces(&mut collection, host, Registration::TrialRead);
+        let fed = feed_host_faces(&mut collection, host, Registration::TrialRead);
+        landed.announce = self.0.host_han.set(host.chain.own_han()) || fed;
     }
 }
