@@ -1348,7 +1348,7 @@ mod outline;
 mod wait;
 
 pub use actionability::ActionabilityReading;
-pub(crate) use actionability::{shown_bounds, shown_by_clips};
+pub(crate) use actionability::{popup_page_of, shown_bounds};
 pub use focus::FocusReading;
 pub(crate) use kept::KeptTree;
 use kept::{Kept, Wanted};

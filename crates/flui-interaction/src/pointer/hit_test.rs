@@ -11,8 +11,9 @@ use crate::containment::keep_first;
 pub use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point};
 use flui_platform::input::pointer::{
-    ButtonChange, PanZoomEvent, PointerMove, PointerPosition, PointerSample, ScrollDelta,
-    ScrollEvent, ScrollUnit, SmartZoomEvent, SwipeOffset, TouchpadSwipeEvent, TouchpadSwipePhase,
+    ButtonChange, CancelReason, PanZoomEvent, PointerCancel, PointerMove, PointerPosition,
+    PointerSample, ScrollDelta, ScrollEvent, ScrollUnit, SmartZoomEvent, SwipeOffset,
+    TouchpadSwipeEvent, TouchpadSwipePhase,
 };
 
 use crate::{
@@ -1223,7 +1224,9 @@ pub(crate) struct LocalEvent(Option<PointerEvent>);
 
 impl LocalEvent {
     /// `event` through `transform`, a composed global-to-local transform.
-    /// `None` when a position of it cannot be localized.
+    /// `None` when a position of it cannot be localized, but for an `Up`: it
+    /// ends the contact wherever it lands, so an entry whose plane has no point
+    /// there hears the contact cancelled and not left pressed.
     pub(crate) fn localize(
         &mut self,
         event: &PointerEvent,
@@ -1237,7 +1240,16 @@ impl LocalEvent {
                 })
                 .ok()?;
         } else {
-            self.0 = Some(transform_pointer_event(event, transform)?);
+            let local = transform_pointer_event(event, transform);
+            self.0 = Some(match (local, event) {
+                (Some(local), _) => local,
+                (None, PointerEvent::Up(up)) => PointerEvent::Cancel(PointerCancel::new(
+                    up.pointer,
+                    up.sample.time,
+                    CancelReason::InvalidInput,
+                )),
+                (None, _) => return None,
+            });
         }
         self.0.as_ref()
     }

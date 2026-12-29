@@ -531,7 +531,9 @@ impl FramePainter {
                             pending.bounds
                         );
                         self.note_composited_layer_bounds(composite_bounds);
-                        self.draw_order.push(DrawItem::OpacityLayer(pending));
+                        self.recording()
+                            .target
+                            .push_apart(DrawItem::OpacityLayer(pending));
                     }
                 }
             }
@@ -572,6 +574,16 @@ impl FramePainter {
     /// Splice a layer's content into its parent's draw order, for a layer
     /// that composites nothing of its own: its items, then its last segment.
     fn splice_layer_content(&mut self, final_segment: Box<DrawSegment>, items: Vec<DrawItem>) {
+        let goes_on = match (self.draw_order.last(), items.first()) {
+            (_, None | Some(DrawItem::Segment(_))) => true,
+            (Some(DrawItem::Backdrop(last)), Some(DrawItem::Backdrop(first))) => {
+                first.group.is_some() && first.is_in_the_group_of(last)
+            }
+            _ => false,
+        };
+        if !goes_on {
+            self.recording().target.close();
+        }
         self.draw_order.extend(items);
         if final_segment.is_empty() {
             self.segment_pool.park_segment(final_segment);

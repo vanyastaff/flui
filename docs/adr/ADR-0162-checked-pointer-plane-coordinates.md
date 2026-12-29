@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
+- **Revised:** 2026-12-29: a refused `Up` cancels the contact for that target.
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md),
   [ADR-0113](ADR-0113-finite-inverse-hit-admission.md),
   [ADR-0143](ADR-0143-flui-owned-input-event-vocabulary.md)
@@ -50,7 +51,9 @@ existing forward projection contract.
 `PipelineOwner::global_to_local`, and interaction localization use the shared
 primitive. Hit entries retain full inverse matrices. Current, coalesced and
 predicted positions use the same receiving-plane check; one refused sample
-refuses the localized event for that target. Times, pointer/device identities,
+refuses the localized event for that target. A refused `Up` reaches that target
+as a `Cancel` (`CancelReason::InvalidInput`): the contact ends there too, and
+the target cannot say where. Times, pointer/device identities,
 buttons, modifiers and sensor readings remain unchanged.
 
 ### Displacements and source provenance
