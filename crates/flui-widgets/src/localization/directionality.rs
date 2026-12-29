@@ -30,7 +30,7 @@ pub struct Directionality {
 
 /// How the text under a [`Directionality`] is read: each is a field of its own, so a dependent
 /// that reads the direction is not rebuilt by the language.
-#[derive(Clone, Copy, PartialEq, Observable)]
+#[derive(Debug, Clone, Copy, PartialEq, Observable)]
 pub struct Reading {
     /// The direction the node provides to descendants.
     direction: TextDirection,
