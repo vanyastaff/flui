@@ -375,6 +375,12 @@ fn element_lifecycle_and_dependency_matrix() {
             ("provided_values::a_signal_read_in_provide_republishes_on_write", provided_values::a_signal_read_in_provide_republishes_on_write),
             ("provided_values::a_type_published_twice_keeps_the_last", provided_values::a_type_published_twice_keeps_the_last),
             ("provided_values::a_failure_after_provide_ends_the_build_phase", provided_values::a_failure_after_provide_ends_the_build_phase),
+            ("provided_values::a_reader_activated_again_runs_did_change_dependencies", provided_values::a_reader_activated_again_runs_did_change_dependencies),
+            ("provided_values::a_reader_woken_while_inactive_builds_when_it_is_activated", provided_values::a_reader_woken_while_inactive_builds_when_it_is_activated),
+            ("provided_values::a_scope_refresh_wakes_the_readers_that_looked_a_provider_up", provided_values::a_scope_refresh_wakes_the_readers_that_looked_a_provider_up),
+            ("provided_values::a_provide_change_builds_its_dependents_after_the_siblings_its_reconcile_queued", provided_values::a_provide_change_builds_its_dependents_after_the_siblings_its_reconcile_queued),
+            ("provided_values::the_first_provide_of_an_element_mints_its_source_in_the_armed_build", provided_values::the_first_provide_of_an_element_mints_its_source_in_the_armed_build),
+            ("provided_values::a_lookup_in_apply_view_stands_until_its_reader_is_deactivated", provided_values::a_lookup_in_apply_view_stands_until_its_reader_is_deactivated),
             ("build_owner_tests::build_owners_have_isolated_focus_managers", build_owner_tests::build_owners_have_isolated_focus_managers as fn()),
             ("build_owner_tests::test_build_scope_processes_in_depth_order", build_owner_tests::test_build_scope_processes_in_depth_order as fn()),
             ("build_owner_tests::clean_binding_frames_report_no_builds", build_owner_tests::clean_binding_frames_report_no_builds as fn()),
@@ -543,6 +549,10 @@ fn signal_read_and_write_matrix() {
             (
                 "signal_reads::a_signal_read_in_a_lifecycle_hook_subscribes_nothing",
                 signal_reads::a_signal_read_in_a_lifecycle_hook_subscribes_nothing as fn(),
+            ),
+            (
+                "signal_reads::a_write_between_a_read_and_the_next_pop_wakes_the_reader",
+                signal_reads::a_write_between_a_read_and_the_next_pop_wakes_the_reader as fn(),
             ),
             (
                 "writer_source::writer_source_from_init_state_writes_and_rebuilds_the_reader",

@@ -1318,3 +1318,113 @@ pub(crate) fn a_write_before_a_frame_request_that_panics_is_built_by_the_next_fr
     laid.pump_for(FRAME);
     assert_eq!(*order.borrow(), [0], "the next frame built the reader");
 }
+
+// ============================================================================
+// A read is an edge from the read on (ADR-0549 §1, §4)
+// ============================================================================
+
+/// Reads `signal` in each build, counts its builds, and panics after the read while `fails` is
+/// set.
+#[derive(Clone, StatelessView)]
+struct ReadsThenFails {
+    signal: Signal<u32>,
+    fails: Rc<Cell<bool>>,
+    builds: Rc<Cell<u32>>,
+    id: Rc<Cell<Option<ElementId>>>,
+}
+
+impl StatelessView for ReadsThenFails {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        self.builds.set(self.builds.get() + 1);
+        self.id.set(Some(ctx.element_id()));
+        let _ = self.signal.get(ctx);
+        assert!(
+            !self.fails.replace(false),
+            "authored failure after the read"
+        );
+        Leaf
+    }
+}
+
+/// Writes `signal` once, after the build of `reader` completed.
+struct WritesAfterABuild {
+    reader: Rc<Cell<Option<ElementId>>>,
+    write: RefCell<Option<(flui_view::WriterSource, Signal<u32>)>>,
+}
+
+impl flui_foundation::observe::TreeObserver for WritesAfterABuild {
+    fn element_rebuilt(&self, event: &flui_foundation::observe::ElementRebuilt) {
+        if self.reader.get() != Some(event.element) {
+            return;
+        }
+        if let Some((writer, signal)) = self.write.borrow_mut().take() {
+            writer
+                .write(|ctx| signal.set(ctx, 2))
+                .expect("the observer runs with the write guard down");
+        }
+    }
+}
+
+thread_local! {
+    /// The write the next error view makes, once.
+    static WRITE_IN_THE_ERROR_VIEW: RefCell<Option<(flui_view::WriterSource, Signal<u32>)>> =
+        const { RefCell::new(None) };
+}
+
+/// An error view that makes the write [`WRITE_IN_THE_ERROR_VIEW`] holds.
+fn error_view_that_writes(_error: &flui_view::FrameworkError) -> BoxedView {
+    if let Some((writer, signal)) = WRITE_IN_THE_ERROR_VIEW.with(|write| write.borrow_mut().take())
+    {
+        writer
+            .write(|ctx| signal.set(ctx, 3))
+            .expect("the error view runs with the write guard down");
+    }
+    BoxedView::new(Leaf)
+}
+
+/// A write made after a read and before the next pop finds the read's edge on its source: from
+/// the tree observer after the reader's build, and from the error view of a build that read and
+/// then panicked. The next fan-out wakes the reader, which builds again in the same frame.
+pub(crate) fn a_write_between_a_read_and_the_next_pop_wakes_the_reader() {
+    let (mut laid, graph, writer) = runtime();
+    let signal = graph.signal(0u32);
+    let reader = ReadsThenFails {
+        signal,
+        fails: Rc::new(Cell::new(false)),
+        builds: Rc::new(Cell::new(0)),
+        id: Rc::new(Cell::new(None)),
+    };
+    laid.pump_widget(ReaderRow(vec![BoxedView::new(reader.clone())]));
+    laid.pump_for(FRAME);
+    let built = reader.builds.get();
+
+    let observer = Rc::new(WritesAfterABuild {
+        reader: Rc::clone(&reader.id),
+        write: RefCell::new(Some((writer.clone(), signal))),
+    });
+    laid.with_build_owner_mut(|owner| owner.set_tree_observer(observer));
+    writer.write(|ctx| signal.set(ctx, 1)).expect("live");
+    laid.pump_for(FRAME);
+    assert_eq!(
+        reader.builds.get(),
+        built + 2,
+        "the write from the tree observer woke the reader in the same frame"
+    );
+
+    laid.with_build_owner_mut(|owner| {
+        owner.capabilities_mut().error_view_builder = Some(error_view_that_writes);
+    });
+    WRITE_IN_THE_ERROR_VIEW.with(|write| *write.borrow_mut() = Some((writer.clone(), signal)));
+    reader.fails.set(true);
+    writer.write(|ctx| signal.set(ctx, 4)).expect("live");
+    laid.pump_for(FRAME);
+    assert_eq!(
+        reader.builds.get(),
+        built + 4,
+        "the write from the error view woke the reader whose build read and then panicked"
+    );
+    assert!(
+        WRITE_IN_THE_ERROR_VIEW.with(|write| write.borrow().is_none()),
+        "the error view ran"
+    );
+}
