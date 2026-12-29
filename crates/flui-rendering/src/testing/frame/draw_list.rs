@@ -142,6 +142,10 @@ impl DrawList {
                 | DrawOp::Points { paint, .. }
                 | DrawOp::Vertices { paint, .. }
                 | DrawOp::Paint { paint } => vec![paint.color],
+                DrawOp::MeshGradient { mesh, .. } => {
+                    let mesh = command.payload(*mesh);
+                    mesh.points().iter().map(|point| point.color).collect()
+                }
                 DrawOp::Paragraph { fill, .. } => fill.color().into_iter().collect(),
                 DrawOp::Border { band } => {
                     let band = command.payload(*band);

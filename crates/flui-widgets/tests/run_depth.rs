@@ -10,7 +10,9 @@
 //! A Back takes one entry, and with it exactly the shells no entry is left
 //! under. A popup covers the outermost shell. A shell at any level that
 //! mounts no `Outlet` is reported once. A swipe over a shell asks the pages of
-//! every level below it.
+//! every level below it. An `Outlet` of a middle level may leave its shell and
+//! come back: the edits made meanwhile show then, at every level below. A pop
+//! asks the same of the heap one, two and three levels deep.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -19,7 +21,8 @@ use std::rc::Rc;
 use std::str::FromStr;
 use std::time::Duration;
 
-use flui_foundation::Listenable;
+use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+use flui_foundation::{Listenable, ValueListenable, ValueNotifier};
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::log_capture;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
@@ -28,7 +31,7 @@ use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
     Nested, Outlet, PageHandle, PageTransitions, ParallaxPageTransition, PopScope, PopupRoute,
-    Restore, RouteResult, RouterError, SizedBox,
+    Restore, RouteResult, RouterError, SizedBox, ValueListenableBuilder,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -197,8 +200,30 @@ struct Seen {
     /// Whether the shop's shell places its `Outlet` in a view it updates with
     /// an equal one, so building the shell again does not reach the `Outlet`.
     keeps_outlet: Cell<bool>,
-    /// Whether the shell of an item mounts no `Outlet`.
-    no_item_outlet: Cell<bool>,
+    /// Whether the shell of an item mounts no `Outlet`, heard by the shell.
+    no_item_outlet: Told,
+}
+
+/// A setting of a shell, which builds again when it is set.
+struct Told {
+    value: Cell<bool>,
+    changed: Rc<ValueNotifier<()>>,
+}
+
+impl Told {
+    fn set(&self, value: bool) {
+        self.value.set(value);
+        self.changed.notify();
+    }
+}
+
+impl Default for Told {
+    fn default() -> Self {
+        Self {
+            value: Cell::new(false),
+            changed: Rc::new(ValueNotifier::new(())),
+        }
+    }
 }
 
 fn handle<R: Clone>(cell: &RefCell<Option<R>>) -> R {
@@ -291,9 +316,7 @@ fn shop_page(seen: &Rc<Seen>) -> BoxedView {
             ShopRoute::Item { item, .. } => {
                 pages.saw(&format!("item {item}"), ctx);
                 pages.item_shells.borrow_mut().push(route.clone());
-                if !pages.no_item_outlet.get() {
-                    return scoped(&pages, "item", item_page(&pages));
-                }
+                return item_shell(&pages);
             }
         }
         square()
@@ -304,6 +327,20 @@ fn shop_page(seen: &Rc<Seen>) -> BoxedView {
     } else {
         view
     }
+}
+
+/// The shell of an item, with its `Outlet` unless `Seen::no_item_outlet`.
+fn item_shell(seen: &Rc<Seen>) -> BoxedView {
+    let pages = Rc::clone(seen);
+    let told = Rc::clone(&seen.no_item_outlet.changed) as Rc<dyn ValueListenable<()>>;
+    ValueListenableBuilder::new(told, move |_ctx, (), _child| {
+        if pages.no_item_outlet.value.get() {
+            square()
+        } else {
+            scoped(&pages, "item", item_page(&pages))
+        }
+    })
+    .boxed()
 }
 
 /// A view that is equal to every other, so the build of the view around it
@@ -404,6 +441,12 @@ impl App {
         for _ in 0..10 {
             self.t.pump_for(FRAME);
         }
+    }
+
+    /// Mount the `Outlet` of an item's shell, or take it off, the shell staying.
+    fn show_item_outlet(&mut self, shown: bool) {
+        self.seen.no_item_outlet.set(!shown);
+        self.settle();
     }
 
     fn back(&mut self) -> bool {
@@ -1229,4 +1272,104 @@ fn a_popup_that_fails_above_the_outermost_shell_keeps_none_above_the_shell_insid
     app.settle();
     assert!(menu.try_take().is_some(), "the popup inside goes as well");
     assert_eq!(handle(&app.seen.app).stack(), deep());
+}
+
+/// An edit made while the shell of the item shows no `Outlet`.
+type Edit = fn(&Seen);
+
+#[test]
+fn an_edit_under_a_middle_outlet_taken_off_shows_when_it_is_back() {
+    let photo = |id| shop(1, item(7, photos(PhotoRoute::Photo { id })));
+    let reviews = || shop(1, item(7, ItemRoute::Reviews));
+    let whole = deep();
+    let and = |route: AppRoute| [whole.clone(), vec![route]].concat();
+    let edits: [(&str, Edit, Vec<AppRoute>, &[&str]); 5] = [
+        (
+            "a push of the innermost level",
+            |seen| {
+                let pushed = handle(&seen.photos).push(PhotoRoute::Photo { id: 4 });
+                assert_eq!(pushed, Ok(()));
+            },
+            and(photo(4)),
+            &["item 7", "photo 4", "photos", "shop 1"],
+        ),
+        (
+            "a push of the level taken off",
+            |seen| assert_eq!(handle(&seen.item).push(ItemRoute::Reviews), Ok(())),
+            and(reviews()),
+            &["item 7", "reviews", "shop 1"],
+        ),
+        (
+            "a pop",
+            |seen| assert_eq!(handle(&seen.app).pop(), Ok(true)),
+            whole[..4].to_vec(),
+            &["grid", "item 7", "photos", "shop 1"],
+        ),
+        (
+            "a go that takes the innermost run off",
+            |seen| assert_eq!(handle(&seen.app).go("/shop/1/item/7"), Ok(())),
+            whole[..3].to_vec(),
+            &["item 7", "overview", "shop 1"],
+        ),
+        (
+            "no edit",
+            |_| {},
+            whole.clone(),
+            &["item 7", "photo 3", "photos", "shop 1"],
+        ),
+    ];
+    for (name, edit, stack, shown) in edits {
+        let mut app = App::open(deep());
+        let shell = app.seen.page("item 7");
+        app.show_item_outlet(false);
+        assert_eq!(app.current(), ["item 7", "shop 1"], "{name}: taken off");
+        edit(&app.seen);
+        app.settle();
+        assert_eq!(handle(&app.seen.app).stack(), stack, "{name}");
+        assert_eq!(app.current(), ["item 7", "shop 1"], "{name}: still off");
+        app.show_item_outlet(true);
+        assert_eq!(app.current(), shown, "{name}: back");
+        assert!(shell.is_current(), "{name}: the item keeps its shell");
+        // Each entry has a page, so each goes back alone.
+        for left in (1..stack.len()).rev() {
+            assert!(app.back(), "{name}: {left} entries stay");
+            assert_eq!(handle(&app.seen.app).stack(), stack[..left], "{name}");
+        }
+        assert_eq!(app.current(), ["home"], "{name}");
+        app.t.finish();
+    }
+}
+
+/// What a pop of `top`, pushed over `stack`, asks of the heap, the edit alone.
+fn pop_allocations(stack: &[AppRoute], top: AppRoute) -> u64 {
+    let mut app = App::open(stack.to_vec());
+    let router = handle(&app.seen.app);
+    assert_eq!(router.push(top), Ok(()));
+    app.settle();
+    let (counts, popped) = HeapCounts::during(|| router.pop());
+    assert_eq!(popped, Ok(true));
+    app.settle();
+    app.t.finish();
+    counts.allocations
+}
+
+/// Red-check: the Router lists the pages of every level at each edit.
+/// ```diff
+/// src/router/placement.rs
+/// -             if outlet.is_some_and(|outlet| !outlet.retain_absent(&mut left)) {
+/// +             let _listed = outlet.as_ref().map(NavigatorHandle::present_route_ids);
+/// +             if outlet.is_some_and(|outlet| !outlet.retain_absent(&mut left)) {
+/// ```
+#[test]
+fn perf_a_pop_asks_the_same_of_the_heap_one_to_three_runs_deep() {
+    assert!(CountingAllocator::is_installed());
+    let photo = shop(1, item(7, photos(PhotoRoute::Photo { id: 3 })));
+    // Each goes from beside the entry below it, so no shell goes with it.
+    let pops = [
+        pop_allocations(&deep()[..2], shop(1, ShopRoute::Cart)),
+        pop_allocations(&deep()[..3], shop(1, item(7, ItemRoute::Reviews))),
+        pop_allocations(&deep()[..4], photo),
+    ];
+    assert_ne!(pops[0], 0);
+    assert_eq!(pops, [pops[0]; 3], "at depths 1, 2 and 3");
 }

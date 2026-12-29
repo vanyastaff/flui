@@ -1,0 +1,69 @@
+//! [`RenderMeshGradient`]: paints a [`MeshGradient`] behind its child.
+
+use flui_foundation::inspect::{Fields, Inspect};
+use flui_interaction::pointer::HitTestBehavior;
+use flui_painting::Canvas;
+use flui_painting::paint::Paint;
+use flui_painting::styling::{Color, MeshGradient};
+use flui_rendering::layout::{Hit, Hooks, Render, RenderConfig, Through};
+
+use crate::decoration_paint::decorated;
+
+/// A render object that fills its box with a [`MeshGradient`] behind its child, and shows none of it
+/// past the box.
+#[derive(Debug, RenderConfig)]
+pub struct RenderMeshGradient {
+    #[affects(paint)]
+    mesh: MeshGradient,
+}
+
+impl RenderMeshGradient {
+    /// Paints `mesh` behind the child.
+    #[must_use]
+    pub const fn new(mesh: MeshGradient) -> Self {
+        Self { mesh }
+    }
+
+    /// The gradient painted.
+    #[must_use]
+    pub const fn mesh(&self) -> &MeshGradient {
+        &self.mesh
+    }
+}
+
+impl Inspect for RenderMeshGradient {
+    fn kind(&self) -> &'static str {
+        "RenderMeshGradient"
+    }
+
+    fn inspect(&self, out: &mut Fields<'_>) {
+        out.field("columns", &self.mesh.columns());
+        out.field("rows", &self.mesh.rows());
+    }
+}
+
+impl Render for RenderMeshGradient {
+    type Children = Through;
+
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .paint(|shown, ctx| {
+            let (mesh, rect) = (&shown.node.mesh, decorated(shown.size));
+            let bounds = mesh.bounds();
+            let stays = bounds.left() >= 0.0
+                && bounds.top() >= 0.0
+                && bounds.right() <= 1.0
+                && bounds.bottom() <= 1.0;
+            ctx.draw_within(rect, |canvas: &mut Canvas| {
+                let paint = Paint::fill(Color::WHITE);
+                if stays {
+                    canvas.draw_mesh_gradient(mesh, rect, &paint);
+                } else {
+                    canvas.with_clip_rect(rect, |canvas| {
+                        canvas.draw_mesh_gradient(mesh, rect, &paint);
+                    });
+                }
+            });
+            ctx.paint_child();
+        })
+        .hit(|_| Hit::behind_child(HitTestBehavior::Opaque));
+}

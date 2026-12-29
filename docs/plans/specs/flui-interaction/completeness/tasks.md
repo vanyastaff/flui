@@ -125,7 +125,7 @@ focus-keyboard (закрыта: код на `main`). Её задачи ниже 
 
 | ID | Задача | Требования | Зависит от | Статус |
 |---|---|---|---|---|
-| T40a–e | macOS: ввод · DnD · haptics · IME-проверка · `CGEvent` и записи | P9, P14, R8 | T12 и ядро функции (T21, T28, T16) | todo |
+| T40a–e | macOS: ввод · DnD · haptics · IME-проверка · `CGEvent` и записи | P9, P14, R8 | T12 и ядро функции (T21, T28, T16) | DnD в обе стороны сделан (`drops::a_drop_is_answered_by_the_target_and_read_after_it`, `drags_out::a_drag_out_of_a_window_starts_from_its_press_and_ends_once`, ночной прогон); остальное todo |
 | T41a–e | iOS: ввод · DnD · haptics · `UITextInput` · XCUITest и записи | P10, P14, R8 | T12, T09 и ядро функции | todo |
 | T42a–e | Android: ввод · DnD · haptics · `InputConnection` · `adb shell input`, `uinput` и записи (ADR-0215 §8) | P11, P14, R8 | T12, T09 и ядро функции | merged; часть путей не исполнена (V4), таблица порядка IME построена (V6) |
 | T43a | Linux, нативные хосты Wayland и X11: честный `composing` IME (text-input-v3, IBus/Fcitx5, XIM; строки V6) и `Unavailable`-пути (haptics, исключение системных жестов; на X11: фазы прокрутки и удержание) | P12 | T12 | merged; таблица `availability::wayland`/`x11` держится `every_backend_states_its_availability` и `every_backend_says_whether_a_touchpad_hold_and_swipe_reach_it` |
