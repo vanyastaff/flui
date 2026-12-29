@@ -246,6 +246,8 @@ pub(super) fn publish_provided(
         provide_failed(element.core, owner, element.view_type, caught);
     }
 }
+
+/// The failure half of [`publish_provided`], compiled once: disarms the build
 /// phase, records the hook's panic and resumes it.
 #[inline(never)]
 #[cold]

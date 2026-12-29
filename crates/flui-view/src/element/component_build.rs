@@ -47,6 +47,7 @@ pub(super) trait StateHooks: BuildHooks {
 }
 
 /// The build half of a stateless element.
+#[inline(never)]
 pub(super) fn build_stateless(
     element: Building<'_>,
     publication: &mut Publication,
@@ -73,6 +74,7 @@ pub(super) fn build_stateless(
 ///
 /// `apply_pending` says that the view or the dependencies changed since
 /// `apply_view` last ran.
+#[inline(never)]
 pub(super) fn build_stateful(
     element: Building<'_>,
     publication: &mut Publication,
@@ -127,7 +129,7 @@ fn provide_and_build(
     owner: &mut ElementOwner<'_>,
     ctx: &dyn BuildContext,
     element_kind: &'static str,
-    hooks: &(impl BuildHooks + ?Sized),
+    hooks: &dyn BuildHooks,
 ) -> ChildViews {
     publish_provided(publication, element, owner, &mut |values| {
         hooks.provide(ctx, values);
