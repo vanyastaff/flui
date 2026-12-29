@@ -30,7 +30,7 @@ impl ViewState<RebuildProbe> for RebuildProbeState {
     }
 }
 /// A probe on its own bare owner, built by hand: its wake hook is the
-/// owner's `on_build_scheduled`, the seam a fanout delivery reaches.
+/// owner's wake callback, the seam a fanout delivery reaches.
 struct MountedProbe {
     owner: flui_view::__runtime::BuildOwner,
     tree: flui_view::__runtime::ElementTree,

@@ -12,7 +12,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use flui_foundation::{RenderId, SlotSet, generation::Generation};
+use flui_foundation::{PagedVec, RenderId, SlotSet, generation::Generation};
 
 use crate::RenderUpdateImpact;
 
@@ -89,7 +89,7 @@ pub(crate) fn bit(kind: DirtyKind) -> u8 {
 pub(crate) struct LocalDirtyInbox {
     /// One entry per render-tree slot index that has been bound, the
     /// attachment it holds now.
-    attachments: RefCell<Vec<Option<Attachment>>>,
+    attachments: RefCell<PagedVec<Option<Attachment>>>,
     /// The nodes whose attachment holds marks not yet drained, each once.
     pending: RefCell<Vec<RenderId>>,
     notifier: SharedNotifier,
@@ -103,7 +103,7 @@ pub(crate) struct LocalDirtyInbox {
 impl LocalDirtyInbox {
     pub(crate) fn new(notifier: SharedNotifier) -> Rc<Self> {
         Rc::new(Self {
-            attachments: RefCell::new(Vec::new()),
+            attachments: RefCell::new(PagedVec::new()),
             pending: RefCell::new(Vec::new()),
             notifier,
             painting: Cell::new(false),
@@ -123,8 +123,8 @@ impl LocalDirtyInbox {
     ) -> LocalRenderInvalidationHandle {
         let index = slot_index(id);
         let mut attachments = self.attachments.borrow_mut();
-        if attachments.len() <= index {
-            attachments.resize(index + 1, None);
+        while attachments.len() <= index {
+            attachments.push(None);
         }
         attachments[index] = Some(Attachment {
             generation: id.generation(),
