@@ -10,8 +10,9 @@
   `Generation`
 - **Supersedes:** [ADR-0252](ADR-0252-layout-walk-leases-nodes-on-demand.md) item 1 of its
   decision only, its `GenSlots` ledger and the generation the ledger and the header hold, with
-  the lines of "Slots and lease" that repeat them (the ledger is a `SealedGenSlots` that holds a
-  slot's count, and the header holds the occupant's count)
+  the lines of "Slots and lease" that repeat them and the generation check item 3 names (the
+  ledger is a `SealedGenSlots` that holds a slot's count, and the header holds the occupant's
+  count)
 - **Supersedes:** [ADR-0320](ADR-0320-packed-keys-reserve-their-top-bit-and-synthetic-semantics-ids-set-it.md)
   §1 only for a sealed key (63 bits are a seal, a 25-bit `Count` and a 26-bit slot), the
   context's sentence that a render-backed `AccessibilityNodeId` is the packed `RenderId` (it is
@@ -106,8 +107,8 @@ without a second look at memory per resolve?
   (ADR-0320, drivers), and a wider id costs every child list, queue and side table of the frame
   path.
 - The resolve is on every access of the frame path, under the render-scaling budgets. The fix
-  adds no byte per id, node or slot, no branch, and no read beyond the ledger a resolve reads
-  today.
+  adds no byte per id, node or slot, no branch, and no read beyond the slot header a resolve reads
+  today and one word the walk reads once.
 - The answer is exact. ADR-0313 holds that no id is minted twice for one slot; an owner check
   that is right with a probability is a weaker rule beside it.
 - Owners are created at run time, one per presentation, and ids rest in elements, queues and
@@ -306,10 +307,12 @@ impl<T: SealedDomain> SealedGenSlots<T> {
     pub fn on(lease: SealLease<T>) -> Self;                     // from a test's own table
     pub fn mint_fresh(&mut self) -> Result<GenId<T>, SlotsExhausted>;  // a new slot at the
                                                                 // leased floor + 1; writes
-    pub fn carries(&self, id: GenId<T>) -> bool;                // the compare of a resolve
-    pub fn count_of(&self, id: GenId<T>) -> Option<Count>;      // the id's count under this
-                                                                // ledger's seal; None for
-                                                                // another seal; reads no slot
+    pub fn carries(&self, id: GenId<T>) -> bool;                // the id against the count
+                                                                // this ledger stores
+    pub fn count_of(&self, id: GenId<T>) -> u64;                // the id's count under this
+                                                                // ledger's seal: above every
+                                                                // count for another seal,
+                                                                // never 0; reads no slot
     pub fn id_at(&self, slot: u32) -> Option<GenId<T>>;         // reads the slot's count
     pub fn peek(&self, slot: u32) -> Option<SealedRelease>;     // None at the last count
     pub fn commit(&mut self, release: SealedRelease);           // the step of a slot; writes;
@@ -341,16 +344,18 @@ impl PipelineOwner {
 }
 ```
 
-- `NodeSlab` holds a `SealedGenSlots<Render>` where it holds a `GenSlots`, a slot's header holds
-  its occupant's `Count` where it holds a `Generation`, and a resolve is
-  `slot.occupant == ledger.count_of(id)`. `count_of` XORs the id's word with the ledger's seal
-  in its place and shifts it down by `SEALED_SLOT_BITS`: the XOR clears the ledger's own seal and
-  leaves a bit above the count for any other, a fixture's seal 0 among them, so the value is no
-  `Count` and equals no header. `carries` is the same compare against the count the ledger
-  stores, for an arena that keeps no header of its own. Against today's resolve that is one XOR
-  with the seal word the ledger keeps beside its counts, which every resolve of one walk reads
-  from one cache line, and a mask where there is a truncation. The other 47 entries gain no
-  check, and the header and the ledger stay 4 bytes per slot each.
+- `NodeSlab` holds a `SealedGenSlots<Render>` where it holds a `GenSlots`, and a slot's header
+  holds its occupant's count as a `u32` where it holds an `Option<Generation>`, 0 while the slot
+  has no occupant. A resolve is `u64::from(slot.occupant) == ledger.count_of(id)`: integer
+  against integer, so an empty header equals no id. `count_of` XORs the id's word with the
+  ledger's seal in its place and shifts it down by `SEALED_SLOT_BITS`: the XOR clears the
+  ledger's own seal and leaves a bit above the count for any other, a fixture's seal 0 among
+  them, so the value is above every count, is never 0 and equals no header, vacant and retired
+  slots included. An own id's value is its count, at least 1. `carries` is the same compare
+  against the count the ledger stores, for an arena that keeps no header of its own. A
+  `TreeLease` takes the seal word once beside the slots it lends, and each resolve of the walk
+  makes one XOR with it. The other 47 entries gain no check, and the header and the ledger stay
+  4 bytes per slot each.
 - **One bookkeeping, two ledgers.** `GenSlots` and `SealedGenSlots` hold the same private
   per-slot counter, with its first value, its last, its peek and its commit; `GenSlots` is that
   counter from 1 to `Generation::LAST`, and the sealed ledger adds the lease and the seal. The
@@ -779,6 +784,7 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
 | An integer that holds a seal | `as_u64`, `from_u64`, `generation` and `new_gen` do not compile on a `RenderId`, nor does a conversion of an `ArenaSeal` or a `SealedCount` to an integer (`u64::from`, `as`) | `tests/ui/a_sealed_id_has_no_packed_value.rs` |
 | The form of a key | one of two per domain, and no third outside `flui-foundation` | `tests/ui/a_key_form_is_not_implemented_outside_its_crate.rs` |
 | A fixture id that names an occupied slot and its count, in a testing build | a panic that names the fix; a fixture id of a vacant slot is refused without one | `a_fixture_id_that_names_an_occupant_panics_in_a_testing_build` |
+| An id of another seal, or a fixture id, at a vacant or a retired slot | names no node and writes no header: `set_parent` and `set_index_in_parent` leave the slot as it was, and the next occupant has no parent | `an_id_of_another_seal_resolves_at_no_empty_slot` |
 | More than 4 095 live owners in a test or a bench | the testing constructor's panic names the refusal, the bound (`4095`) and the batch sizes that respect it (`BatchSize::NumIterations`, `BatchSize::PerIteration`) | `the_testing_constructor_names_the_owner_bound_when_no_seal_is_free`, through `new_in` on the test's own table |
 | The text of a sealed id | `Debug` is `GenId<Render>(index=0, seal=3, count=1)` and `Display` is `Render(0:1@3)` | `a_sealed_id_prints_its_seal_apart_from_its_slot_and_count` |
 | Binary size | within the `size` job's limits; the table adds zeroed data only | CI's `size` job |
@@ -889,6 +895,13 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
   `a_detached_batch_and_a_layout_premise_of_another_owner_are_refused`.
   `a_render_object_is_named_outside_its_owner_by_slot_and_count`.
   `a_fixture_id_that_names_an_occupant_panics_in_a_testing_build`.
+  `an_id_of_another_seal_resolves_at_no_empty_slot`: an owner inserts two nodes, removes one,
+  and drives a slot to `Count::LAST` with `seed_count` and removes it; an id of another owner,
+  a fixture id and an id of the same slot at another count are each put to `get`,
+  `set_parent`, `parent` and the lease's `acquire` at the vacant and at the retired slot, and
+  each is refused with the header unchanged. `count_of` is tested in
+  `crates/flui-foundation/tests/generation.rs`: never 0, an own id's count, and above
+  `Count::LAST` for another seal and for seal 0.
   `the_testing_constructor_names_the_owner_bound_when_no_seal_is_free`: a table of its own
   with its 4 095 seals held as bare leases, `PipelineOwner::new_in` on it under
   `catch_unwind`, and the message holds `4095`, `BatchSize::NumIterations` and
@@ -1019,7 +1032,7 @@ section stands.
 |---|---|---|
 | [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) §2, "`GenSlots`, one bookkeeping" as the one ledger (`:80`), and a slot's first and last value | §2 | a sealed arena has a ledger of its own over the same bookkeeping, mints from its lease's floor, closes a slot at `Count::LAST`, and hands out a `SealedRelease` whose commit is checked in every build. `GenSlots` with its `Release`, the peek and the commit stand |
 | ADR-0313 §3, the row of the render tree's slab (`:115`) | §2 | the slab holds a `SealedGenSlots` and a resolve compares seal and count. Its calls stand: `mint_fresh` for a new slot, `peek` before a slot is emptied, `commit` after. The other rows stand |
-| [ADR-0252](ADR-0252-layout-walk-leases-nodes-on-demand.md), item 1 of its decision, "a `GenSlots` ledger parallel to the slots" (`:37`) and "The ledger holds a slot's generation" to "the id's generation for it" (`:43-48`), with the two lines of "Slots and lease" that repeat them (`:142`, `:149`) | §2 | the ledger is a `SealedGenSlots`, holds a slot's count, retires the slot at `Count::LAST`, and an id resolves while the bit is set and the ledger carries its seal and count. The rest of the item stands |
+| [ADR-0252](ADR-0252-layout-walk-leases-nodes-on-demand.md), item 1 of its decision, "`occupant: Option<Generation>`" (`:43`), "a `GenSlots` ledger parallel to the slots" (`:46`) and "The ledger holds a slot's generation" to "refuses the last occupant's id of a retired slot too" (`:52-58`), with the lines of "Slots and lease" that repeat them (`:155`, `:160`, `:163`), and the generation check item 3 names (`:82`) | §2 | the ledger is a `SealedGenSlots`, holds a slot's count and retires the slot at `Count::LAST`; the header holds the occupant's count, 0 while it has none, and an id resolves while the header equals the count its word carries under the ledger's seal. The rest of the item stands |
 | [ADR-0320](ADR-0320-packed-keys-reserve-their-top-bit-and-synthetic-semantics-ids-set-it.md) §1, for a sealed key, and through it the upper half that ADR-0313 §1 types as a `Generation` | §1 | 63 bits are a seal, a 25-bit `Count` and a 26-bit slot. A plain key and `DOMAIN_BIT` stand |
 | ADR-0320, "a render-backed `AccessibilityNodeId` is the packed `RenderId`" (`:21-22`), and the same sentence of [ADR-0204](ADR-0204-synthetic-semantics-nodes.md) (`:20-21`) | §4 | it is the packed `SlotName` of the render object |
 | ADR-0320 §2, "and `RenderId::from_u64` refuses a synthetic value" (`:105-106`) | §1, §4 | a `RenderId` has no `from_u64`. `SlotName::from_u64` refuses a synthetic value, whose `DOMAIN_BIT` is above the widest count. The first half of the clause stands: no render id and no name carries `DOMAIN_BIT` |

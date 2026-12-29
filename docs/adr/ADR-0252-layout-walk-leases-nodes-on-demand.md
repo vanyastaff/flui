@@ -13,10 +13,11 @@
   checked against the occupant's generation in the slot's header
 - **Superseded-by:** [ADR-0565](ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
   for item 1 of the decision only, its `GenSlots` ledger and the generation the ledger and the
-  header hold, with the lines of "Slots and lease" that repeat them: the ledger is a
-  `SealedGenSlots` that holds a slot's count and retires the slot at `Count::LAST`, the header
-  holds the occupant's count, and an id resolves while the header holds the count its word
-  carries under the ledger's seal. The rest of the item stands
+  header hold, with the lines of "Slots and lease" that repeat them and the generation check
+  item 3 names: the ledger is a `SealedGenSlots` that holds a slot's count and retires the slot
+  at `Count::LAST`, the header holds the occupant's count, 0 while it has none, and an id
+  resolves while the header equals the count its word carries under the ledger's seal. The rest
+  of the item stands
 
 ## Context
 
