@@ -285,6 +285,7 @@ const PAINTED_OUT_OF_VIEW: &[(&str, &str)] = &[
         "RenderAnimatedTransform",
         "a paint keeps no box of what it draws under a matrix",
     ),
+    ("RenderOverPopups", "a popup may show it past the window"),
     (
         "RenderSkeleton",
         "its band is laid over the anchor, which a paint alone reads",

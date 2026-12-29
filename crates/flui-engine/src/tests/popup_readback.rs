@@ -8,12 +8,15 @@ use std::time::Duration;
 use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Point, Rect};
 use flui_foundation::{IdMint, PopupId, RenderId};
 use flui_layer::{
-    BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, DamageRect, DamageRegion, FullReason,
-    OpacityLayer, PopupLayer, PopupView, Region, Scene, SceneOp, SceneOwner, SceneVersion,
-    SurfaceKey, TrackTime, TransformLayer, TransformTrack,
+    BoundaryContent, Chunk, ClipRectLayer, CubicBezier, CubicBezierTrack, DamageRect, DamageRegion,
+    FullReason, OpacityLayer, OverPopupsLayer, PopupLayer, PopupView, Region, Scene, SceneOp,
+    SceneOwner, SceneVersion, SurfaceKey, TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::styling::Color;
-use flui_painting::{Canvas, paint::Paint};
+use flui_painting::{
+    Canvas,
+    paint::{Clip, Paint},
+};
 
 use crate::frame::damage::FramePlan;
 
@@ -40,6 +43,8 @@ struct Window {
     page: Option<(Color, Arc<Chunk>)>,
     /// What moves the page in its own space.
     moves: Option<TransformTrack>,
+    /// What is drawn over the popups, in blue, under a clip to the first 14 columns.
+    over: Option<Rect>,
 }
 
 impl Window {
@@ -50,6 +55,7 @@ impl Window {
             ground: None,
             page: None,
             moves: None,
+            over: None,
         }
     }
 
@@ -92,6 +98,15 @@ impl Window {
         content.pop_effect();
         content.pop_effect();
         content.pop_effect();
+        if let Some(over) = self.over {
+            let columns = Rect::from_xywh(0.0, 0.0, 14.0, f64::from(SIDE));
+            let clip = ClipRectLayer::new(columns, Clip::HardEdge);
+            content.push_effect(clip, RenderId::new(6), 0);
+            content.push_effect(OverPopupsLayer, RenderId::new(7), 0);
+            content.chunk(fill(2, over, Color::BLUE));
+            content.pop_effect();
+            content.pop_effect();
+        }
         writer.push(SceneOp::Publish {
             node: root,
             content: Arc::new(content.finish()),
@@ -282,4 +297,50 @@ fn a_page_on_a_track_is_drawn_as_it_moves() {
         .render_scene(&Scene::of_popup(version, view))
         .expect("the frame renders");
     assert_eq!(capture.last_plan(), Some(FramePlan::Skip), "at rest");
+}
+
+/// What is drawn over the popups of a window is on the surface of one over its page, at its place
+/// in the window, cut to the page and by nothing above it, and in the window too.
+///
+/// Red-check: leave out `Recorder::record_over_page`, its clip, or the corner of the surface; draw
+/// it under the page.
+#[test]
+fn what_is_over_a_popup_is_drawn_on_its_page() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut window = Window::new();
+    // The page is laid out from (3, 2) of the window: this is over its last 4 columns and its
+    // first 3 rows, and past it on both sides.
+    window.over = Some(Rect::from_xywh(9.0, 3.0, 12.0, 6.0));
+    let view = PopupView::new(window.popup, DevicePixelRatio::ONE).corner(Point::new(1.0, 3.0));
+    let (version, damage) = window.publish(Color::RED);
+    let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    let mut draw = |scene| {
+        capture.apply_damage(damage);
+        capture.render_scene(&scene).expect("the frame renders");
+        capture.read_rgba().expect("the pixels read back")
+    };
+    let color = |pixels: &[u8], x: u32, y: u32| {
+        let at = ((y * SIDE + x) * 4) as usize;
+        pixels[at..at + 4].to_vec()
+    };
+
+    // The page is at (7, 6) of the window and at (1, 3) of the surface, 6 by 5.
+    let pixels = draw(Scene::of_popup(version.clone(), view));
+    for (x, y, expected) in [
+        (1, 3, RED),
+        (2, 3, RED),
+        (3, 3, BLUE),
+        (6, 5, BLUE),
+        (6, 6, RED),
+        (7, 4, NOTHING),
+        (4, 2, NOTHING),
+    ] {
+        assert_eq!(color(&pixels, x, y), expected, "{x} {y} of the page");
+    }
+
+    // In the window a clip above it leaves its first 5 columns.
+    let pixels = draw(Scene::from_version(version));
+    holds(&pixels, Rect::from_xywh(9.0, 3.0, 5.0, 6.0), BLUE, GREEN);
 }

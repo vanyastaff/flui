@@ -304,6 +304,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderPaintAnchor", || {
         box_node(Mounted::new(RenderPaintAnchor)).child(leaf())
     }),
+    ("RenderOverPopups", || {
+        box_node(Mounted::new(RenderOverPopups)).child(leaf())
+    }),
     ("RenderPopup", || {
         let id = flui_foundation::IdMint::new()
             .next()

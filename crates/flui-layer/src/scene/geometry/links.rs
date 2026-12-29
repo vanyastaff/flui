@@ -478,7 +478,7 @@ mod tests {
     /// kind of layer, stage of a filter and tile mode.
     #[test]
     fn effect_reach_is_the_coarse_form_of_each_layers_links() {
-        let mut kinds = [false; 17];
+        let mut kinds = [false; 18];
         for layer in layers() {
             kinds[kind(&layer)] = true;
             let answers: &[_] = match layer {
@@ -503,9 +503,14 @@ mod tests {
                                 widest
                             }
                         });
+                // The links are of the window, and it shows its ink on a popup too.
+                let widest = match layer {
+                    Layer::OverPopups(_) => EffectReach::Moved,
+                    _ => widest,
+                };
                 assert_eq!(layer.effect_reach(), widest, "{layer:?}");
             }
         }
-        assert_eq!(kinds, [true; 17], "a kind of layer has no row");
+        assert_eq!(kinds, [true; 18], "a kind of layer has no row");
     }
 }

@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::TextDirection;
+use flui_foundation::{IdMint, PopupId, TextDirection};
 use flui_interaction::drag::{
     AllowedActions, DragItem, DragOutcome, DragPoint, DragTrigger, SpringLoading,
 };
@@ -21,15 +21,17 @@ use flui_interaction::events::{
     PointerKind, make_down_event_for_id, make_move_event_for_id, make_up_event_for_id,
 };
 use flui_interaction::pointer::HitTestBehavior;
-use flui_objects::StackFit;
+use flui_objects::{RenderPopup, StackFit};
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::transfer::data::{TransferActions, TransferFormat};
 use flui_platform::transfer::drag::OsDragEnd;
 use flui_platform::{Cursor, CursorIcon, EventTime, HapticFeedback, TargetPlatform};
+use flui_rendering::protocol::BoxProtocol;
 use flui_testing::a11y::{Action, ActionData, ActionRequest, Role, TreeId};
 use flui_testing::widgets::SharedSignal;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
+use flui_view::{Child, ConfiguredView, RenderObjectContext};
 use flui_widgets::{
     AlternativeKind, CommandAppearance, CopySelectionTextIntent, Directionality, DragAnchor,
     DragCommands, Draggable, DropCommands, DropHover, DropTarget, InsertPosition, Listener,
@@ -491,6 +493,66 @@ fn moved_alice() -> Board {
 }
 
 // --- Rows ---------------------------------------------------------------------------------------
+
+/// The page of a popup, over `child`.
+#[derive(Clone)]
+struct MenuPage {
+    popup: PopupId,
+    child: Child,
+}
+
+impl ConfiguredView for MenuPage {
+    type Protocol = BoxProtocol;
+    type Render = RenderPopup;
+
+    fn configure(&self, _: &RenderObjectContext<'_>, _: Option<&RenderPopup>) -> RenderPopup {
+        RenderPopup::new(self.popup)
+    }
+
+    flui_view::single_child_view_children!();
+}
+
+flui_view::impl_render_view!(MenuPage);
+
+/// The feedback of a drag is shown over the page of a popup it crosses, whose surface lies over
+/// the window: where the pointer is, and no longer once the drag ended.
+///
+/// Red-check: show the feedback in the window alone.
+pub(crate) fn the_feedback_shows_over_a_popup() {
+    let shared = shared();
+    let popup = IdMint::new().next().expect("a fresh mint issues");
+    let page = MenuPage {
+        popup,
+        child: Child::some(SizedBox::new(200.0, DONE.1).into_view()),
+    };
+    let desk = Desk {
+        shared: Rc::clone(&shared),
+    };
+    let page = Positioned::new(page).left(0.0).top(DONE.0);
+    let children = vec![desk.into_view().boxed(), page.into_view().boxed()];
+    let window = Stack::new(children).fit(StackFit::Expand);
+    let mut laid = lay_out(
+        Directionality::new(TextDirection::Ltr, window),
+        tight(400.0, 400.0),
+    );
+    let over = |laid: &LaidOut| -> Vec<(f64, f64)> {
+        let version = laid.sink().version().expect("a painted scene");
+        let over = version.over_popup(popup);
+        over.map(|(_, to_page)| to_page.transform_point(0.0, 0.0))
+            .collect()
+    };
+    lift_alice_to(&laid, inside(LOCKED));
+    laid.pump();
+    assert_eq!(over(&laid), [], "below the page");
+    laid.dispatch_pointer_move(inside(DONE).0, inside(DONE).1);
+    laid.pump();
+    let feedback = laid.find_text("feedback").expect("it shows");
+    let at = laid.absolute_offset(feedback);
+    assert_eq!(over(&laid).len(), 1, "it is over the page: {at:?}");
+    laid.dispatch_pointer_up(inside(DONE).0, inside(DONE).1);
+    settle(&mut laid);
+    assert_eq!(over(&laid), [], "the drag ended");
+}
 
 /// A drag within the window: the feedback follows the pointer in the overlay,
 /// the card shows it is lifted, the drop lands on the target that accepted

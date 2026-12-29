@@ -199,7 +199,7 @@ pub(super) enum ScopeReach {
     /// The ink lands where a transform puts it.
     Transformed,
     /// The scope is read by the scene besides its pixels, or its ink is not drawn in the
-    /// content's space at all (a mesh surface, a popup).
+    /// content's space alone (a mesh surface, a popup, what goes over the popups).
     Pinned,
 }
 
@@ -230,7 +230,8 @@ impl ScopeReach {
             | FragmentScope::Leader(_)
             | FragmentScope::Follower(_)
             | FragmentScope::MeshSurface { .. }
-            | FragmentScope::Popup { .. } => Self::Pinned,
+            | FragmentScope::Popup { .. }
+            | FragmentScope::OverPopups => Self::Pinned,
         }
     }
 

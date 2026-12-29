@@ -301,7 +301,7 @@ impl Layer {
     /// the boundary's content lands on changed even though the content did
     /// not. A `Picture` applies no effect to a
     /// subtree and answer `false`;
-    /// an `AnnotatedRegion` changes no pixel and answers `true` for any two.
+    /// an `AnnotatedRegion` changes no pixel, an `OverPopups` none of the window, and each answers `true` for any two.
     #[must_use]
     pub(crate) fn same_effect(&self, other: &Layer) -> bool {
         match (self, other) {
@@ -318,10 +318,10 @@ impl Layer {
             (Layer::BackdropFilter(a), Layer::BackdropFilter(b)) => a == b,
             (Layer::Leader(a), Layer::Leader(b)) => a == b,
             (Layer::Follower(a), Layer::Follower(b)) => a == b,
-            (Layer::AnnotatedRegion(_), Layer::AnnotatedRegion(_)) => true,
+            (Layer::AnnotatedRegion(_), Layer::AnnotatedRegion(_))
+            | (Layer::OverPopups(_), Layer::OverPopups(_)) => true,
             (Layer::MeshSurface(a), Layer::MeshSurface(b)) => a == b,
             (Layer::Popup(a), Layer::Popup(b)) => a == b,
-            (Layer::OverPopups(_), Layer::OverPopups(_)) => true,
             _ => false,
         }
     }

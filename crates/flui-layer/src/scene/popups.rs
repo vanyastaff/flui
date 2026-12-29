@@ -217,7 +217,7 @@ fn note_what_is_over(
     }
 }
 
-/// Whether the tracks of `version` draw anything on the page of `popup` otherwise at `to` than at
+/// Whether the tracks of `version` draw anything on the surface of `popup` otherwise at `to` than at
 /// `from`. A follower stands where its leader comes to rest, so none goes with a track that moves
 /// its leader elsewhere.
 pub(crate) fn page_moved(
@@ -228,8 +228,7 @@ pub(crate) fn page_moved(
     if from == to {
         return false;
     }
-    let mut above = Above::new(Geometry::new(version));
-    let mut on_page = |node, entry| above.entry(Address { node, entry }) == Some(popup);
+    let mut shown = Shown::new(version, popup);
     for (_, &node) in version.tracked.iter() {
         let Some(record) = version.record(node) else {
             continue;
@@ -238,7 +237,7 @@ pub(crate) fn page_moved(
             if !moves(layer, from, to) {
                 continue;
             }
-            if on_page(node, entry) {
+            if shown.holds(Address { node, entry }) {
                 return true;
             }
         }
@@ -246,7 +245,7 @@ pub(crate) fn page_moved(
     false
 }
 
-/// Whether an attached entry on the page of `popup` draws one of `textures`.
+/// Whether an attached entry the surface of `popup` shows draws one of `textures`.
 pub(crate) fn page_draws(
     version: &VersionInner,
     popup: PopupId,
@@ -256,12 +255,42 @@ pub(crate) fn page_draws(
         return false;
     }
     let geometry = Geometry::new(version);
-    let mut above = Above::new(geometry);
+    let mut shown = Shown::new(version, popup);
     textures
         .into_iter()
         .filter_map(|texture| version.textures.get(texture.get()))
         .flatten()
-        .any(|user| geometry.is_attached(user.node) && above.entry(*user) == Some(popup))
+        .any(|user| geometry.is_attached(user.node) && shown.holds(*user))
+}
+
+/// What the surface of a popup shows: its page, and what is drawn over the popups on it.
+struct Shown<'v> {
+    popup: PopupId,
+    above: Above<'v>,
+    over: SmallVec<[Address; 1]>,
+}
+
+impl<'v> Shown<'v> {
+    fn new(version: &'v VersionInner, popup: PopupId) -> Self {
+        let geometry = Geometry::new(version);
+        let over = version.popups.over(popup, geometry);
+        Self {
+            popup,
+            above: Above::new(geometry),
+            over: over.map(|(at, _)| at).collect(),
+        }
+    }
+
+    /// Whether it shows the entry at `at`, which the root reaches or not.
+    fn holds(&mut self, at: Address) -> bool {
+        let on_page = self.above.entry(at);
+        if on_page.is_some() {
+            return on_page == Some(self.popup);
+        }
+        let geometry = self.above.geometry;
+        let mut over = self.over.iter();
+        over.any(|over| at == *over || geometry.is_inside(at, *over))
+    }
 }
 
 /// The popup whose page a node or an entry of a version is on: that of the nearest popup layer

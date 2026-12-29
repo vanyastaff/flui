@@ -229,6 +229,9 @@ pub enum FragmentScope {
         /// The box the scene is drawn over, in node-local coordinates.
         viewport: Rect<f64>,
     },
+    /// What goes over the popups (`RenderOverPopups`): everything inside is drawn in the window
+    /// and over the page of each popup it crosses (ADR-0536 §5).
+    OverPopups,
     /// Popup (`RenderPopup`): everything inside is drawn on the surface of a popup of the
     /// window, and nowhere in the window's picture (ADR-0536 §5).
     Popup {
@@ -983,6 +986,15 @@ impl<'a, A: Arity> PaintContext<'a, A> {
             id,
             page: Rect::from_origin_size(Point::ZERO, self.size),
         });
+        f(self);
+        self.rec.pop_scope();
+    }
+
+    /// Records everything painted inside `f` where it is painted, and over the pages of the
+    /// window's popups it crosses too: what the window alone drew of it would stand under them
+    /// (`RenderOverPopups`, ADR-0536 §5).
+    pub fn with_over_popups(&mut self, f: impl FnOnce(&mut Self)) {
+        self.rec.push_scope(FragmentScope::OverPopups);
         f(self);
         self.rec.pop_scope();
     }
