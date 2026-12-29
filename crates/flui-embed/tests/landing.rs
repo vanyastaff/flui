@@ -11,8 +11,8 @@ use flui_interaction::events::{
 };
 use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::styling::Color;
-use flui_platform::PlatformInput;
-use flui_platform::input::pointer::PointerFrame;
+use flui_platform::{PlatformInput, PointerFrame};
+
 use flui_widgets::{ColoredBox, Listener, Positioned, SizedBox, Stack, Text};
 
 use crate::support::{Application, Panel};
