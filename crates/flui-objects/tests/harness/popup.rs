@@ -385,7 +385,7 @@ fn a_page_out_of_the_tree_is_no_popup_root() {
 /// and the window without a root are placed.
 /// ```diff
 /// /crates/flui-rendering/src/pipeline/owner/popups.rs
-/// -                None => return (self.root_id == Some(at)).then_some(Matrix4::IDENTITY),
+/// -                None => return (self.root_id() == Some(at)).then_some(Matrix4::IDENTITY),
 /// +                None => return Some(Matrix4::IDENTITY),
 /// ```
 #[test]
