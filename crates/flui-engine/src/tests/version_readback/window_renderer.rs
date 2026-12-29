@@ -13,7 +13,8 @@ use flui_layer::{FullReason, SceneBackground, SceneBuilder, TextureUpdates};
 use flui_painting::{
     FontCollection,
     paint::{
-        FilterLength, FilterQuality, Image, ImageFilter, PathFillType, Shader, TextureId, TileMode,
+        FilterLength, FilterQuality, FragmentProgram, FragmentShader, Image, ImageFilter,
+        ImageShader, PathFillType, Shader, TextureId, TileMode,
     },
     styling::OpaqueColor,
     typography::{TextSpan, TextStyle},
@@ -569,4 +570,97 @@ fn a_raster_record_says_what_each_scissor_cuts() {
     }
     assert_eq!(sorted[0], sorted[1], "the same lines, in another order");
     assert_ne!(one, two);
+}
+
+/// Two draws the engine records apart print apart: which of two external textures each quad shows,
+/// the triangles a gradient fills, how an image is read, and the slot a program reads an image from.
+///
+/// Red-check: print an external texture without its number, a gradient without its triangles, an
+/// image without its read bits, or the images of a program without their slots.
+#[test]
+fn a_raster_record_tells_what_each_draw_reads() {
+    let Some(renderers) = renderers_or_skip() else {
+        return;
+    };
+    let ids = [1, 2].map(TextureId::new);
+    let frame = |colour: [u8; 4]| Image::from_rgba8(1, 1, colour.to_vec());
+    let textures = TextureUpdates::from_frames(vec![(ids[0], frame(RED)), (ids[1], frame(GREEN))]);
+    let record = |draw: &dyn Fn(&mut Canvas)| {
+        let mut canvas = Canvas::new();
+        draw(&mut canvas);
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        open(&renderers)
+            .present_recorded(WindowFrame::new(
+                builder.build().version(),
+                WHOLE,
+                &textures,
+            ))
+            .expect("the frame draws")
+    };
+    let whole = Rect::from_xywh(4.0, 4.0, 20.0, 20.0);
+    let shown = |order: [usize; 3]| {
+        record(&|canvas| {
+            for (at, texture) in order.into_iter().enumerate() {
+                let place = Rect::from_xywh(4.0 + 10.0 * at as f64, 4.0, 8.0, 8.0);
+                canvas.draw_texture(ids[texture], place, None, FilterQuality::None, 1.0);
+            }
+        })
+    };
+    assert_ne!(shown([0, 1, 0]), shown([0, 1, 1]), "which texture");
+
+    let gradient = |corners: &[(f64, f64)]| {
+        let shader = Shader::linear_gradient(
+            Offset::new(4.0, 0.0),
+            Offset::new(24.0, 0.0),
+            [Color::RED, Color::BLUE],
+            TileMode::Clamp,
+        );
+        let path = polygon(corners, PathFillType::NonZero);
+        record(&|canvas| {
+            canvas.draw_path(
+                &path,
+                &Paint::fill(Color::WHITE).with_shader(shader.clone()),
+            )
+        })
+    };
+    let bent = |inner: f64| {
+        [
+            (4.0, 4.0),
+            (24.0, 4.0),
+            (inner, 12.0),
+            (24.0, 24.0),
+            (4.0, 24.0),
+        ]
+    };
+    assert_ne!(
+        gradient(&bent(14.0)),
+        gradient(&bent(10.0)),
+        "the triangles"
+    );
+
+    let texels = Image::solid_color(4, 4, Color::RED);
+    let read = |quality| {
+        record(&|canvas| {
+            let paint = Paint::fill(Color::WHITE).with_filter_quality(quality);
+            canvas.draw_image(texels.clone(), whole, Some(&paint));
+        })
+    };
+    let [low, high] = [FilterQuality::Low, FilterQuality::High].map(read);
+    let reads = |text: &str| (text.split_once("read=")).map(|(_, bits)| bits.trim_end().to_owned());
+    assert!(reads(&low).is_some(), "{low}");
+    assert_ne!(reads(&low), reads(&high), "how it is read");
+
+    let slot = |slot: usize| {
+        let source = "fn flui_fragment(_at: vec2<f32>, uv: vec2<f32>) -> vec4<f32> \
+                      { return flui_image(0u, uv) + flui_image(1u, uv); }";
+        let program = FragmentProgram::try_new("pair", source, 0).expect("a program");
+        let image = ImageShader::from_image(texels.clone(), TileMode::Clamp, TileMode::Clamp);
+        let shader = (FragmentShader::try_new(program, Vec::new()))
+            .and_then(|shader| shader.try_image(slot, image))
+            .expect("a slot of the program");
+        let paint = Paint::fill(Color::WHITE).with_shader(Shader::Fragment(shader));
+        record(&|canvas| canvas.draw_rect(whole, &paint))
+    };
+    assert_ne!(slot(0), slot(1), "the slot");
 }

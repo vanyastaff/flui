@@ -16,6 +16,7 @@ use flui_foundation::inspect::{Link, Shared, SnapshotNode, SnapshotQuery, snapsh
 use flui_foundation::testing::seam::{Kept, Names, Record};
 use flui_layer::{BoundaryContent, Entry, SceneNodeId};
 use flui_painting::paint::{Image, ImageContent};
+use flui_painting::scene3d::SurfaceContent;
 use flui_painting::{DrawCommand, DrawOp, SpatialPlacement};
 use rustc_hash::{FxHashMap, FxHasher};
 
@@ -173,8 +174,28 @@ fn write_content<'a>(
     }
 }
 
+/// Prints what a mesh or a card shows: an image by its pixels, a picture by its commands. A layer
+/// is a part of the scene, and prints there.
+fn write_surface(record: &mut Record<'_>, depth: usize, content: &SurfaceContent) {
+    match content {
+        SurfaceContent::Image(image) => {
+            record.line(depth, format_args!("shows {}", Pixels(image)));
+        }
+        SurfaceContent::Picture { list, background } => {
+            record.line(depth, format_args!("shows a picture over {background:?}"));
+            for command in list.as_arc().as_ref() {
+                write_command(record, depth + 1, command);
+            }
+        }
+        SurfaceContent::Layer(surface) => {
+            record.line(depth, format_args!("shows a layer of {:?}", surface.size));
+        }
+        _ => record.line(depth, format_args!("shows {content:?}")),
+    }
+}
+
 /// Prints what a 3D scene or a group of cards holds, a line a part: its camera, its lights, and
-/// where each mesh or card stands. The images and pictures on them are in no line.
+/// where each mesh or card stands, with what it shows under it.
 fn write_spatial(record: &mut Record<'_>, depth: usize, spatial: &SpatialPlacement) {
     match spatial {
         SpatialPlacement::Scene3d(scene) => {
@@ -204,7 +225,7 @@ fn write_spatial(record: &mut Record<'_>, depth: usize, spatial: &SpatialPlaceme
                     depth,
                     format_args!(
                         "mesh {:016x} {:?} base_color: {:?} metallic: {} roughness: {} emissive: {:?} \
-                         normal_scale: {} occlusion: {} {:?} double_sided: {}",
+                         normal_scale: {} occlusion: {} {:?} double_sided: {} surface_size: {:?}",
                         instance.mesh.content_hash(),
                         instance.transform,
                         material.base_color,
@@ -214,9 +235,23 @@ fn write_spatial(record: &mut Record<'_>, depth: usize, spatial: &SpatialPlaceme
                         material.normal_scale,
                         material.occlusion_strength,
                         material.alpha_mode,
-                        material.double_sided
+                        material.double_sided,
+                        material.surface_size
                     ),
                 );
+                if let Some(content) = &material.base_color_texture {
+                    write_surface(record, depth + 1, content);
+                }
+                for (map, image) in [
+                    ("metallic_roughness", &material.metallic_roughness_texture),
+                    ("normal", &material.normal_texture),
+                    ("emissive", &material.emissive_texture),
+                    ("occlusion", &material.occlusion_texture),
+                ] {
+                    if let Some(image) = image {
+                        record.line(depth + 1, format_args!("{map} {}", Pixels(image)));
+                    }
+                }
             }
         }
         SpatialPlacement::CardScene3d(group) => {
@@ -236,6 +271,10 @@ fn write_spatial(record: &mut Record<'_>, depth: usize, spatial: &SpatialPlaceme
                         card.width, card.height, card.transform, card.opacity, card.double_sided
                     ),
                 );
+                if let Some(shader) = &card.custom_shader {
+                    record.line(depth + 1, format_args!("{shader:?}"));
+                }
+                write_surface(record, depth + 1, &card.content);
             }
         }
     }

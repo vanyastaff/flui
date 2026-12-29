@@ -11,10 +11,9 @@
 //!
 //! What is in no line, besides: which glyph a quad shows, for a quad holds its texel alone; the
 //! part of an image a quad shows, in texels of the atlas; the curves of a path, of whose mesh the
-//! box and the place are printed; and what the replay reads from the scene as it stands there (the
-//! texels of an image, the source of a program, the camera, lights and meshes of a 3D scene).
-//! Printed before the frame is lowered, the text also lacks the quads by which a segment shows the
-//! glass and the layers drawn before it: those are items of their own here.
+//! box and the place are printed; and what the replay reads from the scene as it stands there: the
+//! texels of an image, the camera, lights and meshes of a 3D scene. Printed before the frame is
+//! lowered, the text also lacks the quads by which a segment shows the glass drawn before it.
 
 use std::fmt::{Debug, Write as _};
 use std::hash::{Hash as _, Hasher as _};
@@ -195,21 +194,22 @@ impl PrintedIr {
                     self.line(
                         depth,
                         format_args!(
-                            "image#{image} {:?} {:?} {:?} at={:?} {:?} tint={:?} clip={}",
+                            "image#{image} {:?} {:?} {:?} at={:?} {:?} tint={:?} clip={} read={:#x}",
                             draw.route,
                             draw.mode,
                             draw.filter,
                             draw.instance.origin_and_x,
                             draw.instance.axis_y,
                             draw.instance.tint,
-                            draw.instance.clip_id()
+                            draw.instance.clip_id(),
+                            draw.instance.clip_and_read[1]
                         ),
                     );
                 }
             }
             DrawRun::ExternalImage(_) => {
                 for image in &segment.external_images[range] {
-                    let filter = &image.filter;
+                    let (blend, filter) = (image.blend, &image.filter);
                     let instance = &image.instance;
                     match &image.texture {
                         ExternalSource::Application(texture, sampling) => {
@@ -217,12 +217,15 @@ impl PrintedIr {
                             self.line(
                                 depth,
                                 format_args!(
-                                    "application#{number} {sampling:?} {filter:?} {instance:?}"
+                                    "application#{number} {sampling:?} {blend:?} {filter:?} {instance:?}"
                                 ),
                             );
                         }
                         made @ (ExternalSource::Backdrop(_) | ExternalSource::Content(..)) => {
-                            self.line(depth, format_args!("{made:?} {filter:?} {instance:?}"));
+                            self.line(
+                                depth,
+                                format_args!("{made:?} {blend:?} {filter:?} {instance:?}"),
+                            );
                         }
                     }
                 }
@@ -625,8 +628,10 @@ impl std::fmt::Display for ProgramText<'_> {
             shader.program(),
             shader.uniform_bytes()
         )?;
-        for image in shader.images().iter().flatten() {
-            write!(f, " [{}]", ImageText(image))?;
+        for (slot, image) in shader.images().iter().enumerate() {
+            if let Some(image) = image {
+                write!(f, " [{slot}: {}]", ImageText(image))?;
+            }
         }
         Ok(())
     }

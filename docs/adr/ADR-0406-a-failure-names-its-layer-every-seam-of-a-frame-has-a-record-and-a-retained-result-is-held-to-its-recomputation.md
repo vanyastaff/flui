@@ -131,10 +131,10 @@ The `Raster` record is absolute by how it is taken: a renderer that kept nothing
 presented scene whole, and prints what it recorded on the way. It holds no buffer offset, atlas
 position or texture id, which depend on what was drawn before. So a glyph is told from another only
 by its quad, and the part of an image a quad shows and the curves of a path are read in `Scene`,
-not there; so is what the replay reads from the scene itself: the texels of an image, the source of
-a program, the camera, lights and meshes of a 3D scene. The quads by which a pass shows the glass and
-the layers drawn before it are chosen as the frame is lowered, after the record. What the frames of
-the window's own renderer recorded and what they replayed are counts (§5).
+not there; so is what the replay reads from the scene itself: the texels of an image, the camera,
+lights and meshes of a 3D scene. The quads by which a pass shows the glass drawn before it are
+chosen as the frame is lowered, after the record. What the frames of the window's own renderer
+recorded and what they replayed are counts (§5).
 
 `Configuration` is a seam of its own because it is where a widget's mistake lands: a view that
 builds the wrong padding leaves `Build` equal and `Configuration` different, and is told apart
@@ -598,7 +598,10 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   window through it. `a_raster_record_survives_what_was_drawn_before` holds the record of one scene to the
   same text after other scenes filled the glyph atlas and the image and path caches, and
   `a_raster_record_parts_at_the_draw_that_differs` one changed colour to one line, and
-  `a_raster_record_says_what_each_scissor_cuts` a clip to the draws it cuts. In `flui-testing`
+  `a_raster_record_says_what_each_scissor_cuts` a clip to the draws it cuts,
+  `a_raster_record_tells_what_each_draw_reads` a texture, an image and a program to the draw that
+  reads it, and in `flui-rendering` `a_3d_command_says_what_its_scene_holds` a 3D scene to its `Scene`
+  record. In `flui-testing`
   `what_the_renderer_recorded_is_told_from_what_it_drew` is the row of `Raster` and of `Pixels` in the
   table of planted changes, by a renderer with no adapter.
   The perf scenarios that hold the raster counts wait with the parts of

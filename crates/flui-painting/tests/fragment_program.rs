@@ -283,3 +283,47 @@ fn a_deserialized_fragment_shader_with_wrong_uniform_len_or_nan_is_refused() {
         "expected non-finite error, got: {err}"
     );
 }
+
+/// The `Debug` of a program and of a colour table says which bytes it holds, in a hash: a record of
+/// a frame tells one digit of a source, or one texel, by it.
+///
+/// Red-check:
+///
+/// ```diff
+/// -&Digest::of(self.inner.wgsl_source.as_bytes()),
+/// +&self.inner.wgsl_source.len(),
+/// ```
+#[test]
+fn the_debug_of_a_program_and_of_a_table_tells_their_bytes() {
+    use flui_painting::paint::ColorLut;
+
+    let program = |red: &str| {
+        let source = format!(
+            "fn flui_fragment(_at: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {{ return vec4({red}); }}"
+        );
+        format!(
+            "{:?}",
+            FragmentProgram::try_new("glow", source, 0).expect("a program")
+        )
+    };
+    assert_eq!(program("0.5"), program("0.5"));
+    assert_ne!(program("0.5"), program("0.7"));
+
+    let ramp = |first: u8| {
+        let mut texels = [7; 1024];
+        texels[0] = first;
+        format!("{:?}", ColorLut::try_from_1d_rgba8(texels).expect("a ramp"))
+    };
+    assert_eq!(ramp(1), ramp(1));
+    assert_ne!(ramp(1), ramp(2));
+    let cube = |first: u8| {
+        let mut texels = vec![7; 2 * 2 * 2 * 4];
+        texels[0] = first;
+        format!(
+            "{:?}",
+            ColorLut::try_from_3d_rgba8(2, texels).expect("a cube")
+        )
+    };
+    assert_eq!(cube(1), cube(1));
+    assert_ne!(cube(1), cube(2));
+}
