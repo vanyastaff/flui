@@ -59,7 +59,7 @@ impl SequenceSource {
     /// and its leaf comes to rest as `rest` says.
     pub(crate) fn follow_dispatched_latch(
         &self,
-        rest: WheelRest,
+        rest: Option<WheelRest>,
         led: impl FnOnce(InputSequenceId) -> Option<Rc<ScrollSequence>>,
     ) {
         let Some(arena) = self.arena.borrow().clone() else {

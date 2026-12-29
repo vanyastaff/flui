@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use flui_animation::{SharedCurve, Vsync, curves};
 use flui_foundation::geometry::{Axis, Point, Vec2};
+use flui_interaction::pointer::HitTestBehavior;
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::Modifiers;
 use flui_platform::input::pointer::{
@@ -22,13 +23,13 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{ActionSequence, ScrollPhase};
 use flui_semantics::ActionOutcome;
 use flui_testing::a11y::{Action, ActionData, ActionRequest, ScrollUnit as A11yUnit, TreeId};
-use flui_testing::scenario::gesture::{Gesture, Keys, Wheel};
+use flui_testing::scenario::gesture::{Gesture, Keys, Wheel, tap_at};
 use flui_testing::scenario::{FRAME, HeldPointer, Tester};
 use flui_view::ViewExt;
 use flui_view::environment::VsyncScope;
 use flui_widgets::{
-    Column, Focus, NestedScroll, NestedScrollConnection, OverscrollBehavior, PageSnap,
-    ScrollController, ScrollMetrics, ScrollStep, ScrollView, SharedSnapPolicy,
+    Column, Focus, GestureDetector, NestedScroll, NestedScrollConnection, OverscrollBehavior,
+    PageSnap, ScrollController, ScrollMetrics, ScrollStep, ScrollView, SharedSnapPolicy,
     SingleChildScrollView, SizedBox, SnapPolicy, SnapTravel, ViewportFraction,
 };
 
@@ -1045,5 +1046,77 @@ fn a_policy_that_asks_for_the_spring_gets_it() {
         "a spring over 47 items outruns the finger, at {fastest}"
     );
     assert_eq!(scroll.pixels() % 32.0, 0.0);
+    t.finish();
+}
+
+#[test]
+fn a_packet_that_failed_leaves_no_target_for_the_next_notch() {
+    let scroll = ScrollController::new();
+    let mut laid = laid(items(&scroll, 32.0));
+    let armed = Rc::new(Cell::new(true));
+    let fails = Rc::clone(&armed);
+    let listener = scroll.listenable().listen(Rc::new(move || {
+        assert!(!fails.replace(false), "the listener fails");
+    }));
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        packet(
+            &laid,
+            ScrollUnit::Pixels,
+            ScrollPrecision::Unknown,
+            (0.0, 70.0),
+            Modifiers::NONE,
+        );
+    }));
+    assert!(!armed.get(), "premise: it failed");
+    scroll.jump_to(320.0).expect("it is laid out");
+    run(&mut laid, FRAME * 2);
+    turn(&laid, 1.0);
+    run(&mut laid, Duration::from_millis(200));
+    assert_eq!(scroll.pixels(), 352.0, "one item from the one shown");
+    drop(listener);
+}
+
+#[test]
+fn a_phased_packet_after_one_without_a_phase_waits_for_the_latch() {
+    let scroll = ScrollController::new();
+    let mut t = show(VIEW, VIEW, items(&scroll, 32.0));
+    t.perform(&stream(6.0));
+    t.perform(
+        &Gesture::new()
+            .wheel(wheel().precise().in_phase(ScrollPhase::Changed, 0.0, 6.0))
+            .build(),
+    );
+    t.pump_for(Duration::from_secs(1));
+    assert_eq!(scroll.pixels(), 12.0, "fingers still rest on the pad");
+    t.pump_for(Duration::from_secs(4));
+    assert_eq!(scroll.pixels(), 0.0);
+    t.finish();
+}
+
+#[test]
+fn a_click_in_the_quiet_on_an_item_reaches_it() {
+    let scroll = ScrollController::new();
+    let taps = Rc::new(Cell::new(0));
+    let tapped = Rc::clone(&taps);
+    let content = SingleChildScrollView::new()
+        .controller(scroll.clone())
+        .snap_policy(Items::of(32.0))
+        .child(
+            GestureDetector::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_tap(move |_| tapped.set(tapped.get() + 1))
+                .child(SizedBox::new(VIEW, 3000.0)),
+        );
+    let mut t = show(VIEW, VIEW, content);
+    t.perform(&stream(32.0));
+    t.perform(&tap_at(pt(150.0, 150.0)));
+    t.pump();
+    assert_eq!(taps.get(), 1, "the wheel stands on its item");
+    t.pump_for(Duration::from_secs(1));
+    t.perform(&stream(12.0));
+    t.perform(&tap_at(pt(150.0, 150.0)));
+    t.pump_for(Duration::from_secs(1));
+    assert_eq!(taps.get(), 1, "between two, the press catches the wheel");
+    assert_eq!(scroll.pixels(), 32.0);
     t.finish();
 }

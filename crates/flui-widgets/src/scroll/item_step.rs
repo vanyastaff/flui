@@ -13,7 +13,7 @@ use flui_platform::input::pointer::{ScrollEvent, ScrollPrecision, ScrollUnit};
 
 use super::ScrollMetrics;
 use super::nested::ScrollDevice;
-use super::scroll_owner::ScrollOwner;
+use super::scroll_owner::{AT_TARGET, ScrollOwner};
 
 /// Where a move counted in targets goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,6 +40,13 @@ impl ScrollOwner {
     pub(super) fn step_base(&self) -> f64 {
         self.notch_heading()
             .unwrap_or_else(|| self.controller().pixels())
+    }
+
+    /// Whether this leaf rests on a target of a policy that counts in them.
+    pub(super) fn stands_on_item(&self) -> bool {
+        let pixels = self.controller().pixels();
+        self.rests()
+            && matches!(self.step_from(pixels, 0), ItemStep::To(item) if (item - pixels).abs() < AT_TARGET)
     }
 
     /// The target `steps` from the one `from` belongs to.

@@ -1283,7 +1283,9 @@ impl ScrollableState {
     /// Fingers that come to rest on a touchpad catch the motion this
     /// scrollable drives, as a press does (ADR-0208 rule 4): the fling stops
     /// and the position settles through its physics from rest. A notched
-    /// wheel's easing goes on, as it does under a click.
+    /// wheel's easing goes on, as it does under a click, and a wheel that waits
+    /// to settle is left to: fingers that report their rest report their lift
+    /// too, and the settle waits for that.
     #[track_caller]
     fn touchpad_hold(
         &self,
@@ -1341,7 +1343,7 @@ impl ScrollableState {
         let carried = Rc::clone(&self.carried_detents);
         let owner_wheel = Rc::clone(&applied.owner);
         move |data: &ScrollEvent| {
-            // None once a snap policy failed to say: the sequence keeps what it owes.
+            // None once a snap policy failed to say: the leaf keeps what it owes.
             let mut rest = Some(WheelRest::WhereItIs);
             let mut failure = FirstPanic::new();
             let handled = failure.contain(|| {
@@ -1551,11 +1553,25 @@ impl ScrollableState {
                 owner_wheel.end_wheel_pulse();
                 EventPropagation::Stop
             });
+            // A packet that failed on the way retires what it accepted: the
+            // next notch counts from what is shown.
+            if handled.is_none() {
+                let accepted = wheel_motion.borrow().clone();
+                if accepted.is_some_and(|motion| motion.generation.get().is_none()) {
+                    wheel_motion.borrow_mut().take();
+                }
+                let _ = failure.contain(|| owner_wheel.end_wheel_pulse());
+            }
+            // Asked now, while the packet is handled: a press asks only
+            // whether a settle is owed.
+            if rest.is_some_and(|rest| rest != WheelRest::WhereItIs)
+                && failure.contain(|| owner_wheel.stands_on_item()) == Some(true)
+            {
+                rest = Some(WheelRest::WhereItIs);
+            }
             // Moved or not, the packet tells the sequence this leaf
             // leads for its latch where the latch ends.
-            if let Some(rest) = rest {
-                failure.contain(|| owner_wheel.wheel_latch(rest));
-            }
+            let _ = failure.contain(|| owner_wheel.wheel_latch(rest));
             failure.resume();
             handled.unwrap_or(EventPropagation::Stop)
         }

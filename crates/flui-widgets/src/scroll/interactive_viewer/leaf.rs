@@ -302,7 +302,7 @@ impl ViewerLeaf {
     /// says the latch ends (ADR-0209 §5).
     pub(super) fn wheel_latch(&self) {
         self.sequences
-            .follow_dispatched_latch(WheelRest::WhereItIs, |id| {
+            .follow_dispatched_latch(Some(WheelRest::WhereItIs), |id| {
                 self.contactless
                     .borrow()
                     .as_ref()

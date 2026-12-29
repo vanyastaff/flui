@@ -145,19 +145,21 @@ pub(crate) enum WheelRest {
 
 /// Follow the binding's report of where the latch of the packet just
 /// dispatched ends, for `sequence`, the one its leaf leads for it, whose
-/// leaf comes to rest as `rest` says.
+/// leaf comes to rest as `rest` says; `None` changes nothing of that.
 pub(super) fn follow_latch(
     sequence: &Rc<ScrollSequence>,
     arena: &GestureArena,
     end: ScrollLatchEnd,
-    rest: WheelRest,
+    rest: Option<WheelRest>,
     failure: &mut FirstPanic,
 ) {
-    sequence.owe_leaf_settle(rest != WheelRest::WhereItIs);
-    if rest == WheelRest::WhenQuiet {
-        sequence.settle_leaf_at(arena, arena.now() + QUIET_SETTLE);
-    } else {
-        sequence.settle_leaf_with_latch();
+    if let Some(rest) = rest {
+        sequence.owe_leaf_settle(rest != WheelRest::WhereItIs);
+        if rest == WheelRest::WhenQuiet {
+            sequence.settle_leaf_at(arena, arena.now() + QUIET_SETTLE);
+        } else {
+            sequence.settle_leaf_with_latch();
+        }
     }
     match end {
         ScrollLatchEnd::IdleAt(due) => sequence.lapse_at(arena, due),

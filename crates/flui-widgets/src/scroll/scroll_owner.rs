@@ -1938,9 +1938,10 @@ impl ScrollOwner {
     /// A wheel or trackpad packet reached this leaf, moving it or not: the
     /// sequence it leads for the packet's latch ends where the binding says
     /// the latch ends, at its idle deadline or with this packet (ADR-0209
-    /// §5), and the leaf comes to rest as `rest` says. Call once the packet
+    /// §5), and the leaf comes to rest as `rest` says; `None` leaves it as the
+    /// packet before it did. Call once the packet
     /// is handled, so a last packet's delta is still a step of the sequence.
-    pub(crate) fn wheel_latch(&self, rest: WheelRest) {
+    pub(crate) fn wheel_latch(&self, rest: Option<WheelRest>) {
         self.env.sequences.follow_dispatched_latch(rest, |id| {
             self.driving
                 .borrow()
@@ -1979,14 +1980,10 @@ impl ScrollOwner {
     /// settle: to the user the scroll still goes on, so a press catches it
     /// as it catches the settle.
     pub(crate) fn awaits_settle(&self) -> bool {
-        let owes =
-            self.driving.borrow().as_ref().is_some_and(|driving| {
-                driving.run.is_none() && driving.sequence.owes_leaf_settle()
-            });
-        owes && {
-            let pixels = self.controller.pixels();
-            (self.rests_at(pixels, self.device_pixel_ratio()) - pixels).abs() >= AT_TARGET
-        }
+        self.driving
+            .borrow()
+            .as_ref()
+            .is_some_and(|driving| driving.run.is_none() && driving.sequence.owes_leaf_settle())
     }
 
     /// Detach the run the owner drives before new input of `sequence`
