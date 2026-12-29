@@ -2921,6 +2921,8 @@ registers the same on its key node
 (`a_held_scroll_key_ends_its_sequence_when_its_release_goes_elsewhere`,
 `viewer_key_sequence_ends_when_focus_moves_before_the_release`). A key that cannot move
 the scrollable returns `Ignored`, so it bubbles to the enclosing scrollable's own sequence.
+A list wheel is a control and so a Tab stop: its position node publishes the focus and has the ring
+(`tab_stops_at_each_wheel_and_the_arrows_turn_the_one_it_stops_at`).
 
 `PageView` is a `Scrollable` with a `PageSnap` policy over a `SliverFillViewport`, padded at its
 ends by a `SliverFractionalPadding` (below). With a

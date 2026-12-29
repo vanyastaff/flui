@@ -453,7 +453,12 @@ pub(crate) fn request_autofocus(
         .unwrap_or_else(|| Rc::clone(manager.root_scope()));
     let provisional = scope.take_provisional_first_focus();
     if provisional || scope.focused_child().is_none() {
-        let _ = node.request_focus();
+        if scope.as_focus_node().can_request_focus() {
+            let _ = node.request_focus();
+        } else {
+            // A drawer that is still closed: the field is its first once it opens.
+            scope.prefer_first_focus(node);
+        }
     }
 }
 
