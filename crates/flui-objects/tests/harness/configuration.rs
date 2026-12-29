@@ -211,7 +211,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderBaseline", || {
-        box_node(RenderBaseline::new(TextBaseline::Alphabetic, 10.0)).child(leaf())
+        box_node(Mounted::new(RenderBaseline::new(
+            TextBaseline::Alphabetic,
+            10.0,
+        )))
+        .child(leaf())
     }),
     ("RenderConstrainedBox", || {
         box_node(Mounted::new(RenderConstrainedBox::new(
@@ -333,11 +337,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(RenderTransform::new(Matrix4::translation(5.0, 5.0, 0.0))).child(leaf())
     }),
     ("RenderFittedBox", || {
-        box_node(RenderFittedBox::new(
+        box_node(Mounted::new(RenderFittedBox::new(
             BoxFit::Contain,
             Alignment::CENTER,
             Clip::None,
-        ))
+        )))
         .child(leaf())
     }),
     ("RenderFractionallySizedBox", || {
@@ -347,9 +351,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderFractionalTranslation", || {
-        box_node(RenderFractionalTranslation::translated(
+        box_node(Mounted::new(RenderFractionalTranslation::translated(
             TranslationFraction::new(1.0, 0.0),
-        ))
+        )))
         .child(leaf())
     }),
     ("RenderDecoratedBox", || {
@@ -751,21 +755,21 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderIntrinsicHeight::new())).child(leaf())
     }),
     ("RenderConstrainedOverflowBox", || {
-        box_node(RenderConstrainedOverflowBox::centered()).child(leaf())
+        box_node(Mounted::new(RenderConstrainedOverflowBox::centered())).child(leaf())
     }),
     ("RenderSizedOverflowBox", || {
-        box_node(RenderSizedOverflowBox::centered(80.0, 60.0)).child(leaf())
+        box_node(Mounted::new(RenderSizedOverflowBox::centered(80.0, 60.0))).child(leaf())
     }),
     ("RenderConstraintsTransformBox", || {
-        box_node(RenderConstraintsTransformBox::new(
+        box_node(Mounted::new(RenderConstraintsTransformBox::new(
             Alignment::CENTER,
             None,
             Clip::None,
-        ))
+        )))
         .child(leaf())
     }),
     ("RenderRotatedBox", || {
-        box_node(RenderRotatedBox::new(1)).child(leaf())
+        box_node(Mounted::new(RenderRotatedBox::new(1))).child(leaf())
     }),
     ("RenderAnimatedSize", || {
         box_node(RenderAnimatedSize::new(

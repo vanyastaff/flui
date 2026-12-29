@@ -301,6 +301,12 @@ impl PresentationState {
         ends
     }
 
+    /// End the wait: what the frame was dropped by is gone. The streak stays, so the next failure
+    /// waits as long as it would have.
+    pub(crate) fn end_failure_wait(&self) {
+        self.failure_retry.set(FailureRetry::default());
+    }
+
     /// Whether a frame may be attempted at `now`: no wait, or its end has
     /// come, which ends it.
     pub(crate) fn admit_failure_retry(&self, now: Instant) -> bool {

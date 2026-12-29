@@ -8,7 +8,7 @@ mod annotated_region;
 mod backdrop_filter;
 mod blend_group;
 mod blur_motion;
-mod clip;
+pub(crate) mod clip;
 mod color_filtered;
 mod colored_box;
 mod custom_paint;

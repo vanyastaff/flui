@@ -15,7 +15,7 @@ fn every_break_still_finds_its_code_and_its_test() {
             let file = sources.package.join(&named.file);
             let applied = std::fs::read_to_string(root.join(&file))
                 .map_err(|error| format!("{}: {error}", file.display()))
-                .and_then(|text| named.apply(&text).map_err(|error| error.to_string()));
+                .and_then(|text| named.apply(&text).map_err(|error| format!("{error:#}")));
             let site = &named.site;
             let at = format!(
                 "{}:{} {}",
