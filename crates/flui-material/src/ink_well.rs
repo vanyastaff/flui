@@ -562,21 +562,27 @@ impl Core {
         self.feedback.borrow().clone()
     }
 
-    /// Run the current handler of a press beyond the tap, which `slot`
-    /// picks: cloned out, so the slot is free while the handler runs. A well
-    /// built without it since the press group was made runs nothing.
+    /// The current handler of a press beyond the tap, which `slot` picks:
+    /// cloned out, so the slot is free while the handler runs. `None` for a
+    /// well built without it since the press group was made.
+    fn seldom_handler(
+        &self,
+        slot: impl Fn(&SeldomParts) -> &Option<TapCallback>,
+    ) -> Option<TapCallback> {
+        let handlers = self.handlers.borrow();
+        handlers
+            .seldom
+            .as_deref()
+            .and_then(|parts| slot(parts).clone())
+    }
+
+    /// Run the current [`seldom_handler`](Self::seldom_handler), if any.
     fn run_seldom(
         &self,
         ctx: &mut flui_sdk::view::EventContext<'_>,
         slot: impl Fn(&SeldomParts) -> &Option<TapCallback>,
     ) {
-        let handler = self
-            .handlers
-            .borrow()
-            .seldom
-            .as_deref()
-            .and_then(|parts| slot(parts).clone());
-        if let Some(handler) = handler {
+        if let Some(handler) = self.seldom_handler(slot) {
             handler(ctx);
         }
     }
@@ -999,8 +1005,10 @@ fn press_feedback(core: &Rc<Core>, presses: PressSet) -> ControlTap {
     if presses.long_press {
         let core = Rc::clone(core);
         feedback = feedback.on_long_press(move |ctx| {
-            core.feedback().long_press();
-            core.run_seldom(ctx, |parts| &parts.long_press);
+            if let Some(handler) = core.seldom_handler(|parts| &parts.long_press) {
+                core.feedback().long_press();
+                handler(ctx);
+            }
         });
     }
     if presses.secondary_tap {

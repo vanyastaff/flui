@@ -347,7 +347,8 @@ struct FeedbackProbeState {
 impl StatefulView for FeedbackProbe {
     type State = FeedbackProbeState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> FeedbackProbeState {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> FeedbackProbeState {
+        self.slot.replace(PressFeedback::of(ctx));
         FeedbackProbeState {
             slot: Rc::clone(&self.slot),
         }
@@ -355,10 +356,6 @@ impl StatefulView for FeedbackProbe {
 }
 
 impl ViewState<FeedbackProbe> for FeedbackProbeState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        *self.slot.borrow_mut() = PressFeedback::of(ctx);
-    }
-
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
         self.slot.borrow_mut().update(ctx);
     }
@@ -396,7 +393,13 @@ fn press_feedback_vibrates_for_a_long_press_as_its_platform_does() {
         };
         let mut harness = mount_on(under(true, true), platform);
         let mut played = Vec::new();
-        for (haptics, feedback) in [(true, true), (false, true), (true, true), (true, false)] {
+        for (haptics, feedback) in [
+            (true, true),
+            (false, true),
+            (true, true),
+            (true, false),
+            (true, true),
+        ] {
             harness.swap_root(under(haptics, feedback));
             let answer = slot.borrow().clone();
             answer.tap();
