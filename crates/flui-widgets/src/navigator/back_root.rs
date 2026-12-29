@@ -17,6 +17,7 @@
 //! the application: focus, a pointer down and being shown again activate a
 //! stack, and hiding takes it out of the order.
 
+use flui_foundation::ShortSort as _;
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::num::NonZeroU64;
@@ -239,7 +240,7 @@ fn restamp(navigator: &NavigatorHandle) {
         .iter()
         .filter_map(|entry| entry.stack.upgrade())
         .collect();
-    hosted.sort_by_key(|stack| stack.back().activated.get());
+    hosted.sort_short_by_key(|stack| stack.back().activated.get());
     for stack in hosted {
         restamp(&stack);
     }
@@ -317,7 +318,7 @@ fn candidates(navigator: &NavigatorHandle, page: RouteId) -> Vec<NavigatorHandle
         .collect();
     // Mount order is registration order and the sort is stable, so two
     // stacks no one activated since they mounted keep tree order.
-    shown.sort_by_key(|stack| {
+    shown.sort_short_by_key(|stack| {
         let back = stack.back();
         (
             Reverse(back.focus.has_focus()),

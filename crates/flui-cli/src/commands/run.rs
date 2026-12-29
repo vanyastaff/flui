@@ -24,6 +24,7 @@ use crate::agent::reload_outcome::{OUTCOME_DEADLINE, OutcomeWatch, Settled};
 /// the run's subscription: a host still starting takes it within this.
 const SUBSCRIBE_WAIT: Duration = Duration::from_secs(5);
 use crate::agent::app_process::{AppProcesses, ProcessRecord};
+use crate::agent::claim::Claim;
 use crate::agent::supervisor::{ReloadRequest, RunEndpoint};
 use crate::agent::{self, Session};
 use crate::build::web_page::WebPage;
@@ -82,9 +83,13 @@ pub(crate) fn execute(
     let RunOptions {
         web,
         agent,
+        for_model,
         build_overlay,
         asks,
     } = options;
+    if for_model {
+        crate::interrupt::ends_with_its_input();
+    }
     // `--profile release` is `--release` on every target and in every step below: one mode
     // decides the cargo profile, the ceiling, hot reload and the overlay (ADR-0398 §2).
     let release = crate::build::Profile::of_run(release, profile.as_deref())
@@ -123,6 +128,7 @@ pub(crate) fn execute(
             release,
             profile.as_deref(),
             serves_reloads,
+            for_model,
         )?;
         (Some(session), run_endpoint)
     } else {
@@ -177,6 +183,8 @@ pub(crate) struct RunOptions {
     pub(crate) web: WebOptions,
     /// `--agent`: serve the app to an AI agent.
     pub(crate) agent: bool,
+    /// `--for-model`: `flui mcp` started the run, and holds the other end of its input.
+    pub(crate) for_model: bool,
     /// `--no-build-overlay` turns this off: a debug run on this desktop shows
     /// each rebuild over the running app's windows (`overlay.show_build_status`).
     pub(crate) build_overlay: bool,
@@ -352,6 +360,57 @@ fn serve_reloads(session: &mut Session, watches_process: bool) -> CliResult<Opti
     Ok(Some(endpoint))
 }
 
+/// `build` to its end, or its drop once this process is asked to stop: the word may reach it alone, and
+/// the build would hold it for minutes.
+async fn until_ending<T>(
+    build: impl Future<Output = crate::build::error::BuildResult<T>>,
+) -> crate::build::error::BuildResult<T> {
+    let mut build = std::pin::pin!(build);
+    loop {
+        if let Ok(built) = tokio::time::timeout(Duration::from_millis(50), build.as_mut()).await {
+            return built;
+        }
+        if crate::interrupt::is_ending() {
+            return Err(crate::build::error::BuildError::Other("stopped".to_owned()));
+        }
+    }
+}
+
+/// [`CliError::Interrupted`] once this process is asked to stop: between two steps on a device, each of
+/// which may take minutes.
+fn unless_ending() -> CliResult<()> {
+    if crate::interrupt::is_ending() {
+        return Err(CliError::Interrupted);
+    }
+    Ok(())
+}
+
+/// The project for this run, whose session file is to be `file`. A run a model asked for starts
+/// nowhere another runs (`run.agent.taken`). A person's starts all the same, and where a model's holds
+/// the project it takes it over as that one ends.
+fn claim(file: &Path, for_model: bool) -> CliResult<Option<Claim>> {
+    if !for_model {
+        let claim = Claim::beside_others(file).and_then(|claim| {
+            if claim.is_none() {
+                Claim::follow(file)?;
+            }
+            Ok(claim)
+        });
+        return Ok(claim.unwrap_or_else(|why| {
+            ui::debug(format!("a model's run may take this one's place: {why}"));
+            None
+        }));
+    }
+    let claim = Claim::alone(file).context("could not ask whether the project runs already")?;
+    if claim.is_none() {
+        ui::emit("run.agent.taken", &serde_json::json!({ "session": file }));
+        return Err(CliError::Refused(
+            "a `flui run --agent` of this project runs already".to_owned(),
+        ));
+    }
+    Ok(claim)
+}
+
 /// What `--agent` needs before anything is built: this desktop, an iOS
 /// Simulator, an Android device or a browser with a remote protocol of its
 /// own, and an application. Then the session (endpoint, token, session file)
@@ -368,6 +427,7 @@ fn start_agent_session(
     release: bool,
     profile: Option<&str>,
     serves_reloads: bool,
+    for_model: bool,
 ) -> CliResult<(Session, Option<RunEndpoint>)> {
     if let Target::Browser(browser) = target
         && Dialect::of(&browser.id).is_none()
@@ -397,6 +457,9 @@ fn start_agent_session(
     let start = std::env::current_dir().context("could not read current directory")?;
     let workspace = find_workspace_root(&start);
     let target_dir = flui_driver::session::target_dir_override();
+    let planned =
+        agent::session_file_for_writing(&start, workspace.as_deref(), target_dir.as_deref());
+    let claim = claim(&planned, for_model)?;
     let mut session = match target {
         Target::Android(device) => Session::create_forwarded(
             &start,
@@ -412,7 +475,8 @@ fn start_agent_session(
             browser::PAGE_EXPORT,
         )?,
         _ => Session::create(&start, workspace.as_deref(), target_dir.as_deref())?,
-    };
+    }
+    .with_claim(claim);
     if let Some(feature) = driver_feature {
         session = session.with_driver_feature(feature);
     }
@@ -1842,10 +1906,10 @@ impl BrowserSession {
         let ok = timed_build(|| {
             let result = self
                 .runtime
-                .block_on(builder.build_rust(&ctx))
+                .block_on(until_ending(builder.build_rust(&ctx)))
                 .and_then(|artifacts| {
                     self.runtime
-                        .block_on(builder.build_platform(&ctx, &artifacts))
+                        .block_on(until_ending(builder.build_platform(&ctx, &artifacts)))
                 });
             match result {
                 Ok(_) => true,
@@ -2147,13 +2211,13 @@ impl AndroidSession {
         timed_build(|| {
             let result = self
                 .runtime
-                .block_on(builder.build_rust(&ctx))
+                .block_on(until_ending(builder.build_rust(&ctx)))
                 .and_then(|artifacts| {
-                    self.runtime.block_on(builder.build_platform(
+                    self.runtime.block_on(until_ending(builder.build_platform(
                         &ctx,
                         &artifacts,
                         PackageFormats::Apk,
-                    ))
+                    )))
                 });
             match result {
                 Ok(delivered) => {
@@ -2170,6 +2234,7 @@ impl AndroidSession {
     }
 
     fn install_and_start(&self, apk: &Path) -> CliResult<AppChild> {
+        unless_ending()?;
         ui::step(format!("Installing on {}...", self.device.name))?;
         self.adb_ok(
             &["install", "-r", &apk.display().to_string()],
@@ -2179,6 +2244,7 @@ impl AndroidSession {
             "run.android.install",
             &serde_json::json!({ "serial": self.device.serial, "apk": apk }),
         );
+        unless_ending()?;
         // A previous instance would keep the old library mapped.
         force_stop(self.adb(), &self.package, FORCE_STOP_TIMEOUT);
         let component = format!("{}/{ANDROID_ACTIVITY}", self.package);
@@ -2604,7 +2670,7 @@ fn application_target() -> CliResult<crate::build::util::cargo::CargoTarget> {
 /// Watches the scene crate's `src/` directory for changes and rebuilds/pushes
 /// the scene plugin `.so` to the device without restarting the app.
 /// A host app that installs `flui_hot_reload::ScenePluginHook` with
-/// `AppConfig::dev_reload` detects the new `.so` via mtime polling and
+/// `AppConfig::dev_scene` detects the new `.so` via mtime polling and
 /// reloads it; the Android runner warns when the library is on the device but
 /// no hook is installed.
 ///
@@ -2643,7 +2709,7 @@ pub(crate) fn execute_scene(
         style(mode).cyan()
     ))?;
     ui::info(
-        "The app loads the plugin only if it installs `flui_hot_reload::ScenePluginHook`          with `AppConfig::dev_reload`",
+        "The app loads the plugin only if it installs `flui_hot_reload::ScenePluginHook`          with `AppConfig::dev_scene`",
     )?;
 
     let builder = AndroidBuilder::new(&workspace_root)?;

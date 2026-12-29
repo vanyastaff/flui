@@ -4,10 +4,13 @@
 use flui_foundation::TextDirection;
 use smallvec::SmallVec;
 
+use super::shifted::shift_of;
 use crate::parley_text::inline_box::{self, InlineBoxSpec};
 use crate::text_boundaries::is_line_break;
 use crate::text_layout::TextLayoutError;
-use crate::typography::{TextAlign, TextOverflow, TextStyle};
+use crate::typography::{
+    BaselineShift, Hyphens, SharedText, TextAlign, TextLanguage, TextOverflow, TextStyle,
+};
 
 /// What one paragraph is shaped from.
 #[derive(Clone, Copy, Debug)]
@@ -15,7 +18,7 @@ use crate::typography::{TextAlign, TextOverflow, TextStyle};
 pub struct ParagraphSpec<'a> {
     /// The styled spans, in order; their texts concatenate to the paragraph.
     /// Each span's style is already merged over its ancestors'.
-    pub spans: &'a [(String, Option<TextStyle>)],
+    pub spans: &'a [(SharedText, Option<TextStyle>)],
     /// The boxes the text holds, in text order: each stands at a U+FFFC of a span, which has the
     /// style it is aligned against.
     pub inline_boxes: &'a [InlineBoxSpec],
@@ -38,6 +41,8 @@ pub struct ParagraphSpec<'a> {
     /// The paragraph's bidi base direction, and the side Start/End alignment
     /// resolves to (mapping decision 12).
     pub direction: TextDirection,
+    /// The language of the text no style names one for.
+    pub language: Option<TextLanguage>,
     /// The lines the paragraph keeps; `None` or `Some(0)` keeps every line.
     /// Lines past it are dropped, and the metrics report `truncated`.
     pub max_lines: Option<usize>,
@@ -47,6 +52,8 @@ pub struct ParagraphSpec<'a> {
     /// one more, and what stands for it. The kept lines run past the box under
     /// `Visible` and `Clip` alike: whoever paints the paragraph clips it.
     pub overflow: TextOverflow,
+    /// Whether a line that ends at a soft hyphen shows one.
+    pub hyphens: Hyphens,
     /// The greatest height of the box, in logical pixels, which an ellipsis
     /// keeps as many lines as end within, one at least; `None` or an infinite one is no limit.
     pub max_height: Option<f32>,
@@ -57,7 +64,7 @@ impl<'a> ParagraphSpec<'a> {
     /// limits: every line is kept, and starts at the side `direction` says.
     #[must_use]
     pub const fn new(
-        spans: &'a [(String, Option<TextStyle>)],
+        spans: &'a [(SharedText, Option<TextStyle>)],
         font_size: f32,
         direction: TextDirection,
     ) -> Self {
@@ -72,9 +79,11 @@ impl<'a> ParagraphSpec<'a> {
             text_align: TextAlign::Start,
             line_height: None,
             direction,
+            language: None,
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         }
     }
@@ -128,6 +137,13 @@ impl<'a> ParagraphSpec<'a> {
         self
     }
 
+    /// Sets [`Self::language`].
+    #[must_use]
+    pub fn language(mut self, language: impl Into<Option<TextLanguage>>) -> Self {
+        self.language = language.into();
+        self
+    }
+
     /// Sets [`Self::max_lines`].
     #[must_use]
     pub fn max_lines(mut self, max_lines: impl Into<Option<usize>>) -> Self {
@@ -146,6 +162,13 @@ impl<'a> ParagraphSpec<'a> {
     #[must_use]
     pub fn overflow(mut self, overflow: TextOverflow) -> Self {
         self.overflow = overflow;
+        self
+    }
+
+    /// Sets [`Self::hyphens`].
+    #[must_use]
+    pub fn hyphens(mut self, hyphens: Hyphens) -> Self {
+        self.hyphens = hyphens;
         self
     }
 
@@ -203,6 +226,9 @@ pub(super) fn set_one_line_box(paragraph: &ParagraphSpec<'_>) -> bool {
         let of = |style: Option<&TextStyle>| style.and_then(TextStyle::height);
         of(style).or_else(|| of(paragraph.default_style))
     };
+    if off_the_baseline(paragraph) {
+        return false;
+    }
     let laid_out_alike = |one: Option<&TextStyle>, other: Option<&TextStyle>| match (one, other) {
         (Some(one), Some(other)) => one.layout_affecting_eq(other),
         (one, other) => one.is_none() && other.is_none(),
@@ -231,6 +257,15 @@ pub(super) fn set_one_line_box(paragraph: &ParagraphSpec<'_>) -> bool {
         }
     }
     breaks.is_empty()
+}
+
+/// Whether some of `paragraph` stands off the baseline of its line.
+fn off_the_baseline(paragraph: &ParagraphSpec<'_>) -> bool {
+    let is_off = |style: Option<&TextStyle>| shift_of(style, paragraph.default_style).is_some();
+    paragraph
+        .spans
+        .iter()
+        .any(|(_, style)| is_off(style.as_ref()))
 }
 
 /// Whether some of `paragraph` is set closer than its font sets it.
@@ -290,6 +325,15 @@ pub(super) fn validate_request(paragraph: &ParagraphSpec<'_>) -> Result<(), Text
             return Err(TextLayoutError::InvalidLineHeight {
                 height: f64::from(size * 1.2),
             });
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "check the backend representation"
+        )]
+        if let Some(BaselineShift::Em(shift)) = style.baseline_shift()
+            && !(shift as f32 * size).is_finite()
+        {
+            return Err(TextLayoutError::InvalidBaselineShift { shift });
         }
         #[expect(
             clippy::cast_possible_truncation,

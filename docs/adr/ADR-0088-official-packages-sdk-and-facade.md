@@ -6,6 +6,8 @@
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   for the `xtask workspace` and `xtask reach` gates only (§2, §5, Verification): the rule stands
   and its reader confirms it.
+  [ADR-0570](ADR-0570-every-library-crate-of-the-workspace-is-a-directory-of-crates.md) for §1's
+  `packages/` directory only: an official package is a directory of `crates/`.
 - **Amended by:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) (§8) — `flui-geometry` and
   `flui-types` are deleted, so the duplicate-guard list below names two crates that no longer
   exist.

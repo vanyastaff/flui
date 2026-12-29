@@ -32,6 +32,8 @@ pub(crate) struct MeshSurfaces {
 
 struct OpenMeshSurface {
     id: MeshSurfaceId,
+    /// Whether its scale follows a camera, or that of a surface around it does.
+    is_zoomed: bool,
     isolation: OpenIsolation,
 }
 
@@ -132,7 +134,7 @@ impl FramePainter {
     }
 
     /// Opens `layer`'s subtree as the surface its id names: what the walk records until
-    /// [`Self::end_mesh_surface`] goes to an offscreen of the layer's bounds at the device
+    /// [`Self::end_mesh_surface`] goes to an offscreen of the layer's bounds, its zoom times the device
     /// scale the layer stands under, and from the bounds' origin. Answers `false`, recording
     /// nothing and opening nothing, for bounds that cover no texel or a transform that is not
     /// finite, and past [`MAX_SURFACE_DEPTH`] surfaces nested in one another.
@@ -142,9 +144,11 @@ impl FramePainter {
         }
         let bounds = layer.bounds();
         let ctm = self.state.current_transform_matrix().m;
-        // The device length of a logical unit along each axis of the layer's space.
-        let scale_x = ctm[0].hypot(ctm[1]);
-        let scale_y = ctm[4].hypot(ctm[5]);
+        let [zoom_x, zoom_y] = layer.zoom();
+        // The device length of a logical unit along each axis of the layer's space, and how many
+        // times as large the mesh shows it.
+        let scale_x = ctm[0].hypot(ctm[1]) * zoom_x;
+        let scale_y = ctm[4].hypot(ctm[5]) * zoom_y;
         let max_side = f64::from(max_surface_side(self));
         let texels = |logical: f64, scale: f64| {
             let texels = (logical * scale).round();
@@ -167,9 +171,15 @@ impl FramePainter {
             reason = "whole texel counts in 1..=4096"
         )]
         let isolation = self.open_isolation(width as u32, height as u32);
-        self.transform(&to_texels);
+        // A magnified surface changes its size with the camera and no texel of it is a pixel, so its
+        // glyphs are the distance fields of a moving transform, one slot of the atlas at every size.
+        // So are those of a surface in it, whose scale changes with it.
+        let is_zoomed = layer.zoom() != [1.0; 2]
+            || (self.mesh_surfaces.open.last()).is_some_and(|around| around.is_zoomed);
+        self.state.enter_offscreen(&to_texels, is_zoomed);
         self.mesh_surfaces.open.push(OpenMeshSurface {
             id: layer.id(),
+            is_zoomed,
             isolation,
         });
         true

@@ -16,7 +16,7 @@ use crate::{Messages, Semantics, WidgetsMessages};
 const SAME_SCALE: f64 = 1e-6;
 
 /// The viewer's semantics node: its scale as a numeric range that
-/// increment, decrement and set-value adjust, and the scroll actions that pan.
+/// increment, decrement and set-value adjust while it may scale, and the scroll actions that pan.
 pub(super) fn viewer_semantics(
     core: &Rc<ViewerCore>,
     config: &ViewerConfig,
@@ -41,12 +41,18 @@ pub(super) fn viewer_semantics(
     };
     let mut semantics = Semantics::new()
         .value(messages.text(WidgetsMessages::percent(whole_percent(percent))))
-        .on_increment(zoom(ZoomIntent::In))
-        .on_decrement(zoom(ZoomIntent::Out))
         .on_scroll_left(pan(Vec2::new(-1.0, 0.0)))
         .on_scroll_right(pan(Vec2::new(1.0, 0.0)))
         .on_scroll_up(pan(Vec2::new(0.0, -1.0)))
         .on_scroll_down(pan(Vec2::new(0.0, 1.0)));
+    if !config.scale_enabled {
+        return semantics;
+    }
+    semantics = semantics
+        // The zoom keys, which the focused row inside the viewer hears (`zoom_keys`).
+        .keyboard_shortcut("Plus -")
+        .on_increment(zoom(ZoomIntent::In))
+        .on_decrement(zoom(ZoomIntent::Out));
     let (min, max) = (config.min_scale, config.max_scale);
     if min <= max
         && let Ok(range) = NumericRange::try_new(

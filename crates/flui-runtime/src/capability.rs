@@ -15,6 +15,7 @@
 //!   The runtime drains it at every Idle drain, after the inbox, and retires
 //!   its pending completions when it drops.
 
+use flui_foundation::ShortSort as _;
 use std::{
     any::{Any, TypeId},
     fmt,
@@ -157,7 +158,7 @@ impl fmt::Debug for CapabilityRegistry {
             .values()
             .map(RegisteredProvider::name)
             .collect();
-        names.sort_unstable();
+        names.sort_short();
         f.debug_struct("CapabilityRegistry")
             .field("capabilities", &names)
             .field("host", &self.host)
@@ -226,7 +227,7 @@ impl CapabilityRegistryBuilder {
     pub fn build(mut self) -> Result<CapabilityRegistry, CapabilityConflict> {
         // Stable: within a tier, registration order decides which conflict
         // is reported first.
-        self.registrations.sort_by_key(|(tier, _)| *tier);
+        self.registrations.sort_short_by_key(|(tier, _)| *tier);
         let mut names: FxHashMap<&'static str, TypeId> = FxHashMap::default();
         let mut registered: FxHashSet<(ProviderTier, TypeId)> = FxHashSet::default();
         let mut chosen: FxHashMap<TypeId, RegisteredProvider> = FxHashMap::default();

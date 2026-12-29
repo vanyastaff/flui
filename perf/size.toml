@@ -7,9 +7,9 @@
 # the pull request.
 
 [size]
-counter_element_bytes = 171694
+counter_element_bytes = 140656
 counter_release_bytes = 24546728
-counter_wasm_bytes = 15830656
+counter_wasm_bytes = 16401817
 crates_android = 234
 crates_linux = 283
 crates_macos = 217

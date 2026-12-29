@@ -291,10 +291,21 @@ mod tests {
     /// once, again only after its frame was held and the preparation released
     /// it (the generation moved on, or the segment's premises do not accept it
     /// now), never while it holds; and the outcome is read only for a held
-    /// instant. Red-check: ask a held instant again whatever the outcome, and
-    /// a hold that lasts asks the window at the frame rate of its own held
-    /// frames; or compare only the generation, and a frame whose premises move
-    /// after its hold is never asked for again.
+    /// instant.
+    /// Red-check: ask a held instant again whatever the outcome, and a hold that lasts asks the
+    /// window at the frame rate of its own held frames.
+    /// ```diff
+    /// src/occluded_frame.rs
+    /// -            at.is_some() && last.held.is_some_and(|held_at| outcome().releases(held_at));
+    /// +            at.is_some() && last.held.is_some();
+    /// ```
+    /// Red-check: compare only the generation, and a frame whose premises move after its hold is
+    /// never asked for again.
+    /// ```diff
+    /// src/occluded_frame.rs
+    /// -            at.is_some() && last.held.is_some_and(|held_at| outcome().releases(held_at));
+    /// +            at.is_some() && last.held.is_some_and(|held_at| outcome().generation != held_at);
+    /// ```
     #[test]
     fn a_held_instant_is_asked_again_once_its_outcome_moved_on() {
         let window: Weak<dyn PlatformWindow> = Weak::<flui_platform::testing::MockWindow>::new();

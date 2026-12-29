@@ -21,7 +21,8 @@ use super::{
     batches::InstanceBatcher,
     passes::{ScenePass, draw_composite},
     pipelines::SidedPipelines,
-    uniforms::MESH_INSTANCE_SIZE,
+    shadows::{ShadowPlan, ShadowView, WorldBox},
+    uniforms::{MESH_INSTANCE_SIZE, SCENE_UNIFORMS_STRIDE, SHADOW_VIEW_STRIDE},
 };
 
 /// A mesh's buffers, cloned from the scene cache for one frame.
@@ -31,11 +32,15 @@ pub(super) struct MeshBuffers {
     pub(super) index_count: u32,
 }
 
-/// Instances of one mesh drawn into the shadow map: every batch of the mesh.
-pub(super) struct ShadowBatch {
-    pub(super) mesh: MeshBuffers,
+/// Instances of one mesh and one sidedness drawn into the shadow atlas, whatever their materials.
+struct ShadowBatch {
+    mesh: MeshBuffers,
     /// Positions in the scene's instance array.
-    pub(super) instances: Range<u32>,
+    instances: Range<u32>,
+    /// Whether their back faces cast too.
+    double_sided: bool,
+    /// What the instances of the mesh fill: a view that sees none of it draws none of them.
+    bounds: WorldBox,
 }
 
 /// Instances of one mesh and one material drawn by the PBR or WBOIT pass.
@@ -46,12 +51,15 @@ pub(super) struct MeshBatch {
     pub(super) double_sided: bool,
     /// Positions in the scene's instance array.
     pub(super) instances: Range<u32>,
+    /// How far from the camera the farthest of them is, where their texture may cover a pixel in
+    /// part.
+    pub(super) distance: Option<f32>,
 }
 
 /// What a pass of a recording draws, and with which pipelines.
 pub(super) enum SceneDraws {
-    /// The meshes' depths into a directional light's shadow map.
-    Shadow { pipeline: wgpu::RenderPipeline },
+    /// The meshes' depths into the shadow atlas, from every view of the lights.
+    Shadow { pipelines: SidedPipelines },
     /// The lit colour of the opaque batches.
     Opaque { pipelines: SidedPipelines },
     /// The translucent batches into the accumulation and weight targets,
@@ -88,7 +96,9 @@ pub(crate) struct Scene3dRecording {
     pub(super) scene_group: Option<wgpu::BindGroup>,
     /// One group per distinct material binding, by material index.
     pub(super) material_groups: Vec<wgpu::BindGroup>,
-    pub(super) shadow_batches: Vec<ShadowBatch>,
+    /// What the lights see, in the order of their matrices in the region.
+    shadow_views: Vec<ShadowView>,
+    shadow_batches: Vec<ShadowBatch>,
     pub(super) opaque_batches: Vec<MeshBatch>,
     pub(super) translucent_batches: Vec<MeshBatch>,
 }
@@ -103,6 +113,7 @@ impl Scene3dRecording {
         self.shadow_group = None;
         self.scene_group = None;
         self.material_groups.clear();
+        self.shadow_views.clear();
         self.shadow_batches.clear();
         self.opaque_batches.clear();
         self.translucent_batches.clear();
@@ -122,28 +133,31 @@ impl Scene3dRecording {
     }
 
     /// Fills the batches from what `batcher` arranged, with the buffers
-    /// `mesh_buffers` finds for a mesh; the shadow batches too where the scene
-    /// `casts_shadow`.
+    /// `mesh_buffers` finds for a mesh; the shadow batches too where `shadows` has
+    /// views.
     pub(super) fn fill_batches(
         &mut self,
         batcher: &InstanceBatcher,
-        casts_shadow: bool,
+        shadows: &ShadowPlan,
         mesh_buffers: impl Fn(&NonZeroU64) -> MeshBuffers,
     ) {
-        let mut shadow_mesh = None;
-        for (key, positions) in batcher.batches() {
-            if casts_shadow {
-                // A mesh's batches are adjacent, so its instances form one run.
+        self.shadow_views.extend_from_slice(shadows.views());
+        let mut shadow_run = None;
+        for (key, positions, distance) in batcher.batches() {
+            if !self.shadow_views.is_empty() {
+                // A mesh's batches are adjacent, so those of one sidedness that meet form a run.
                 match self.shadow_batches.last_mut() {
-                    Some(last) if shadow_mesh == Some(key.mesh) => {
+                    Some(last) if shadow_run == Some((key.mesh, key.double_sided)) => {
                         last.instances.end = positions.end;
                     }
                     _ => self.shadow_batches.push(ShadowBatch {
                         mesh: mesh_buffers(&key.mesh),
                         instances: positions.clone(),
+                        bounds: shadows.bounds_of(key.mesh),
+                        double_sided: key.double_sided,
                     }),
                 }
-                shadow_mesh = Some(key.mesh);
+                shadow_run = Some((key.mesh, key.double_sided));
             }
             let batches = if key.translucent {
                 &mut self.translucent_batches
@@ -155,8 +169,18 @@ impl Scene3dRecording {
                 material: key.material,
                 double_sided: key.double_sided,
                 instances: positions,
+                distance,
             });
         }
+        // An opaque material writes depth where its texture covers a pixel in part, so what is
+        // behind it is drawn before it: the untextured batches, then the others from the farthest.
+        self.opaque_batches.sort_unstable_by(|a, b| {
+            let order = match (a.distance, b.distance) {
+                (Some(a), Some(b)) => b.total_cmp(&a),
+                (a, b) => a.is_some().cmp(&b.is_some()),
+            };
+            order.then(a.instances.start.cmp(&b.instances.start))
+        });
     }
 
     /// The passes prepared so far.
@@ -165,14 +189,32 @@ impl Scene3dRecording {
         self.passes.len()
     }
 
-    fn draw_shadow(&self, render: &mut CountedPass<'_>, pipeline: &wgpu::RenderPipeline) {
-        render.set_pipeline(pipeline);
+    /// Draws what each light sees into its tiles, one after another.
+    fn draw_shadow(&self, render: &mut CountedPass<'_>, pipelines: &SidedPipelines) {
         let (Some(buffer), Some(group)) = (&self.frame_buffer, &self.shadow_group) else {
             return;
         };
-        render.set_bind_group(0, group, &[self.scene_offset]);
-        for batch in &self.shadow_batches {
-            self.draw(render, buffer, &batch.mesh, &batch.instances);
+        let mut bound_pipeline = None;
+        let mut offset = u64::from(self.scene_offset) + SCENE_UNIFORMS_STRIDE;
+        for view in &self.shadow_views {
+            let mut seen = (self.shadow_batches.iter())
+                .filter(|batch| view.may_show(&batch.bounds))
+                .peekable();
+            if seen.peek().is_some() {
+                render.set_viewport_tile(view.tile.origin, view.tile.side);
+                let offset = u32::try_from(offset)
+                    .expect("BUG: the frame buffer is at most u32::MAX bytes, so an offset fits");
+                render.set_bind_group(0, group, &[offset]);
+            }
+            for batch in seen {
+                let pipeline = pipelines.of(batch.double_sided);
+                if bound_pipeline != Some(pipeline) {
+                    render.set_pipeline(pipeline);
+                    bound_pipeline = Some(pipeline);
+                }
+                self.draw(render, buffer, &batch.mesh, &batch.instances);
+            }
+            offset += SHADOW_VIEW_STRIDE;
         }
     }
 
@@ -230,7 +272,7 @@ impl SideRecording for Scene3dRecording {
             for RecordedPass { pass, stamp, draws } in &passes {
                 let mut render = pass.begin_reserved(stamp.clone(), encoder);
                 match draws {
-                    SceneDraws::Shadow { pipeline } => self.draw_shadow(&mut render, pipeline),
+                    SceneDraws::Shadow { pipelines } => self.draw_shadow(&mut render, pipelines),
                     SceneDraws::Opaque { pipelines } => {
                         self.draw_batches(&mut render, &self.opaque_batches, |batch| {
                             pipelines.of(batch.double_sided)

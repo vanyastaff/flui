@@ -80,11 +80,10 @@ use flui_rendering::{
     context::{BoxHitTestContext, BoxLayoutContext, PaintContext},
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
-    traits::{Motion, PaintEffects, RenderBox},
+    traits::{Motion, PaintEffects, PaintTransform, RenderBox},
 };
 
 use crate::TranslationFraction;
-use crate::layout::{matrix_collapses, paint_transform};
 use crate::subscription::RenderSubscription;
 
 /// The motion a [`RenderAnimatedTransform`] follows.
@@ -298,7 +297,7 @@ fn classify(kind: Kind, sample: (f64, f64), size: Size) -> Class {
 
 fn classify_matrix(m: &Matrix4) -> Class {
     let (ox, oy) = m.transform_point(0.0, 0.0);
-    if matrix_collapses(m) || !ox.is_finite() || !oy.is_finite() {
+    if PaintTransform::at_rest(*m).is_collapsed() || !ox.is_finite() || !oy.is_finite() {
         Class::Degenerate
     } else if m.is_identity() {
         Class::Identity
@@ -754,9 +753,9 @@ impl RenderBox for RenderAnimatedTransform {
         self.has_child && ctx.hit_test_child(0, *ctx.position())
     }
 
-    fn skip_paint(&self) -> bool {
+    fn skip_paint(&self, size: Size) -> bool {
         // A drawn track that rests at nothing still shows the child on its way there.
-        self.drawn.is_none() && self.current(self.cell.size()).0 == Class::Degenerate
+        self.drawn.is_none() && self.current(size).0 == Class::Degenerate
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
@@ -784,7 +783,7 @@ impl RenderBox for RenderAnimatedTransform {
         let reading = self.cell.reading();
         match Self::class_and_matrix(self.kind, reading.value, size) {
             (Class::Layered, matrix) => {
-                PaintEffects::NONE.with_transform(paint_transform(matrix, reading.motion))
+                PaintEffects::NONE.with_transform(PaintTransform::new(matrix, reading.motion))
             }
             (Class::Degenerate | Class::Identity, _) => PaintEffects::NONE,
         }

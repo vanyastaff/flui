@@ -29,8 +29,8 @@
 //! `ListWheelScrollView` (ADR-0544 §2).
 //! `painting::ColorTrack` and `painting::TrackTime` are what a package's painter that states a
 //! moving colour names (ADR-0439 §2); `painting::InkMotion`, `CubicBezier`, `CubicBezierTrack`,
-//! `MotionTrack`, `TransformTrack` and `TrackError` are what one that grows, moves or fades its
-//! drawing names.
+//! `MotionTrack`, `RepeatTrack`, `TransformTrack` and `TrackError` are what one that grows, moves,
+//! turns or fades its drawing names.
 //! `custom_recognizer` proves the extension surface with a recognizer written
 //! against the SDK alone, and `behavioural_widget` a gesture widget whose
 //! gesture and alternatives perform one intent, checked by
@@ -177,7 +177,8 @@ mod measured {
     };
     use flui_sdk::painting::{
         ColorTrack as _, CubicBezier as _, CubicBezierTrack as _, CustomPainter as _,
-        InkMotion as _, MotionTrack as _, TrackError as _, TrackTime as _, TransformTrack as _,
+        InkMotion as _, MotionTrack as _, RepeatTrack as _, TrackError as _, TrackTime as _,
+        TransformTrack as _,
     };
     use flui_sdk::platform::capability::{
         Activity as _, ActivityResult as _, DataRefused as _, IntentFrame as _,
@@ -691,7 +692,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_layer::Scene;",
         "pub use flui_layer::SceneError;",
         "pub use flui_layer::{ColorTrack, CubicBezier, CubicBezierTrack, MotionTrack};",
-        "pub use flui_layer::{TrackError, TrackTime, TransformTrack};",
+        "pub use flui_layer::{RepeatTrack, TrackError, TrackTime, TransformTrack};",
         "pub use flui_objects::CarouselLayout;",
         "pub use flui_objects::CrossAxisAlignment;",
         "pub use flui_objects::FloatingHeaderSnapConfiguration;",

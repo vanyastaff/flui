@@ -7559,6 +7559,9 @@
         "locks_cursor": {
           "$ref": "#/$defs/Capability"
         },
+        "locks_orientation": {
+          "$ref": "#/$defs/Capability"
+        },
         "material": {
           "$ref": "#/$defs/Capability"
         },
@@ -7626,6 +7629,9 @@
           "$ref": "#/$defs/Capability"
         },
         "shows": {
+          "$ref": "#/$defs/Capability"
+        },
+        "turns_screen": {
           "$ref": "#/$defs/Capability"
         }
       },
@@ -11196,12 +11202,6 @@
           ]
         },
         "numbering": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "numeric_region": {
           "type": [
             "string",
             "null"

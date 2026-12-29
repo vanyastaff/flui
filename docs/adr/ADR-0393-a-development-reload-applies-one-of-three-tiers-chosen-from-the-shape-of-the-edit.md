@@ -330,12 +330,12 @@ that is kept. The host, at the end of the turn:
   declarations, the single-instance choice and the registered associations stay the loop's until
   a process restart. The later application's `on_open_files` replaces the earlier one's, which
   drops with the scope.
-- The development reload hook and the driver agent are the loop's, installed as it starts: a later
-  application's `AppConfig::dev_reload` and agent settings are not installed.
+- The development hooks and the driver agent are the loop's, installed as it starts: a later
+  application's `AppConfig::dev_reload`, `dev_scene` and agent settings are not installed.
 
 `flui_runtime::reload::ReloadTier` is deleted, and the runtime's reload command loses its
 argument: a UI runtime reassembles, and the two higher tiers are not operations on a UI runtime.
-`HotReloadTier` of `packages/flui-hot-reload`, its second statement, is deleted in the same change.
+`HotReloadTier` of `crates/flui-hot-reload`, its second statement, is deleted in the same change.
 
 §5. **The tool reports what the process did.** The process tells the tool what it did with each
 version as the development agent's `reload` event (protocol 0.36; `app.reloaded` since 0.43, ADR-0403): the version and its outcome,

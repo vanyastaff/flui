@@ -526,6 +526,10 @@ fn a_tap_on_the_header_reaches_no_row_under_it() {
     assert_eq!(*tapped.borrow(), Vec::<usize>::new());
     t.perform(&tap_at(LogicalPoint::new(200.0, 55.0)));
     assert_eq!(tapped.borrow().len(), 1, "the row below the header");
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 

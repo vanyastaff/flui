@@ -7,7 +7,8 @@
 //! the boxes below it that forward their only child's baseline) holds a
 //! boundary is recorded here: the box asked and the line the reader saw.
 //! After a relayout root's walk, the pipeline reads again the line of each
-//! recorded box on the root's forwarding chain, and a line that moved marks
+//! recorded box on the root's forwarding chain, and a line that moved, or one
+//! read over a layout builder that had not run ([`ReadLine::Unbuilt`]), marks
 //! the box's parent. A read whose chain holds no boundary records nothing,
 //! since any mark on that chain already walks up to the reader.
 //!
@@ -25,7 +26,7 @@ use flui_foundation::{RenderId, SlotSet};
 use rustc_hash::FxHashMap;
 
 use super::eviction::evict_records;
-use crate::error::RenderResult;
+use super::subtree_arena::ChainLine;
 use crate::traits::TextBaseline;
 
 /// A line as a read answered it, compared by its bits.
@@ -39,12 +40,20 @@ pub(super) enum ReadLine {
     /// answering marks its reader, whose layout then meets the failure
     /// itself.
     Refused,
+    /// The chain holds a layout builder that was not built, so the line it
+    /// answers is not the one to align on. It equals every other answer as
+    /// little as [`Self::Refused`] does: the build marks the reader, whose
+    /// pass was provisional, whether or not the line moved.
+    Unbuilt,
 }
 
 impl ReadLine {
-    /// The line `result` answers.
-    pub(super) fn of(result: &RenderResult<Option<f64>>) -> Self {
-        match result {
+    /// The line `read` answers.
+    pub(super) fn of(read: &ChainLine) -> Self {
+        if read.holds_unbuilt {
+            return Self::Unbuilt;
+        }
+        match read.line {
             Ok(Some(line)) => Self::Line(line.to_bits()),
             Ok(None) => Self::Absent,
             Err(_) => Self::Refused,

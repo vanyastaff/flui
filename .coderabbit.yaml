@@ -52,7 +52,7 @@ reviews:
     # animated icons' frames, written by flui-material's `material_it`.
     - "!crates/flui-platform/src/input/keyboard/code.rs"
     - "!crates/flui-platform/src/input/keyboard/named_key.rs"
-    - "!packages/flui-material/src/animated_icons/data/**"
+    - "!crates/flui-material/src/animated_icons/data/**"
     # The render of crates/flui-native/platform-parity.toml; the TOML is what is reviewed.
     - "!docs/platform-parity.md"
     # Compiled Android classes.
@@ -111,7 +111,7 @@ reviews:
           that fails.
         - A cache or coalescing key that leaves out an input the result depends on.
 
-    - path: "{crates/{flui-widgets,flui-semantics,flui-interaction}/src/**/*.rs,packages/{flui-material,flui-cupertino,flui-devtools}/src/**/*.rs}"
+    - path: "crates/{flui-widgets,flui-semantics,flui-interaction,flui-material,flui-cupertino,flui-devtools}/src/**/*.rs"
       instructions: |
         - A semantics action a node advertises that its handler refuses in some state
           (leaving, disabled, offstage), or a disabled control that makes the node it joins
@@ -123,7 +123,7 @@ reviews:
         - A builder or field added to a control only to name it for assistive technology:
           the `Semantics::label` around a control names it (ADR-0407).
 
-    - path: "{crates/{flui-cli,flui-protocol,flui-assets,flui-driver}/src/**/*.rs,packages/flui-hot-reload/src/**/*.rs}"
+    - path: "crates/{flui-cli,flui-protocol,flui-assets,flui-driver,flui-hot-reload}/src/**/*.rs"
       instructions: |
         These crates read bytes they did not write: object files and images, protocol
         frames, assets.
@@ -323,14 +323,14 @@ knowledge_base:
     # `panic!` names its invariant or its `try_` twin.
     filePatterns:
       - files: "docs/PANIC-POLICY.md"
-        applyTo: "crates/*/src/**/*.rs,packages/*/src/**/*.rs,src/**/*.rs"
+        applyTo: "crates/*/src/**/*.rs,src/**/*.rs"
       # The rules of each area (AGENTS.md, "Rules by area").
       - files: "docs/agents/rust.md"
-        applyTo: "crates/*/src/**/*.rs,packages/*/src/**/*.rs,src/**/*.rs"
+        applyTo: "crates/*/src/**/*.rs,src/**/*.rs"
       - files: "docs/agents/tests.md"
         applyTo: "**/tests/**,**/benches/**,**/testing/**,**/tests.rs,**/*_tests.rs,**/testing.rs,crates/flui-testing/src/**"
       - files: "docs/agents/views.md"
-        applyTo: "crates/flui-view/**,crates/flui-widgets/**,crates/flui-interaction/**,packages/**,examples/**"
+        applyTo: "crates/flui-view/**,crates/flui-widgets/**,crates/flui-interaction/**,crates/flui-material/**,crates/flui-cupertino/**,crates/flui-devtools/**,crates/flui-hot-reload/**,examples/**"
       - files: "docs/agents/render.md"
         applyTo: "crates/flui-rendering/**,crates/flui-objects/**,crates/flui-layer/**,crates/flui-painting/**,crates/flui-engine/**,**/*.wgsl"
       - files: "docs/agents/hosts.md"

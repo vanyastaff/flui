@@ -74,7 +74,7 @@ use std::any::Any;
 use crate::{
     layout::{Room, Targets},
     protocol::Protocol,
-    traits::PaintEffects,
+    traits::{PaintEffects, with_move},
 };
 use flui_interaction::pointer::{CursorRequest, PointerTarget};
 use flui_semantics::SemanticsConfiguration;
@@ -557,7 +557,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     // Effect Layers
     // ========================================================================
 
-    /// Whether this render object should suppress all child painting.
+    /// Whether this render object, laid out at `size`, should suppress all child painting.
     ///
     /// Returns `true` when the node is fully transparent and no children
     /// should be painted (e.g. `RenderOpacity`
@@ -571,7 +571,8 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// they recorded.
     ///
     /// Default: `false`.
-    fn skip_paint(&self) -> bool {
+    fn skip_paint(&self, size: flui_foundation::geometry::Size) -> bool {
+        let _ = size;
         false
     }
 
@@ -608,13 +609,38 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         true
     }
 
+    /// How far this node's whole drawing, its children included, is shown from where the node
+    /// lies, when it is shown there by a plain move: a translation at rest, which is worth no
+    /// layer.
+    ///
+    /// The paint walk records and replays the node at its origin moved by it, inside the layers
+    /// of the node's own [`paint_effects`](Self::paint_effects), so the picture, the order of
+    /// the effects and what a paint anchor above reads of a node below are those of the
+    /// translation as a transform layer. [`Self::drawn_transform`] and
+    /// [`Self::apply_paint_transform`] compose it; a node that is hit where it is shown says so
+    /// in [`Self::hit_test_transform`], as it does for a transform of its effects.
+    ///
+    /// Pure in `(self, size)` like `paint_effects`, and read beside it. A change of it is a
+    /// change of paint. An answer that is not finite is no move, as a collapsed matrix is none
+    /// ([`PaintTransform::move_without_layer`](crate::traits::PaintTransform::move_without_layer)
+    /// answers for a matrix).
+    ///
+    /// Override on [`RenderBox`](crate::traits::RenderBox); slivers take the default, `None`.
+    fn own_move(
+        &self,
+        size: flui_foundation::geometry::Size,
+    ) -> Option<flui_foundation::geometry::Offset> {
+        let _ = size;
+        None
+    }
+
     /// The transform this node's own drawing is placed under, in its local space: where the
     /// window shows the node's box, before any ancestor's transform.
     ///
-    /// Default: [`Self::paint_effects`]'s transform, with its track at rest: the layer the
-    /// pipeline pushes around the node. Override when `paint` moves its own drawing without a
-    /// layer, as a translation painted as a plain offset does. Pure in `(self, size)` like
-    /// `paint_effects`. Read by
+    /// Default: [`Self::paint_effects`]'s transform, with its track at rest, over
+    /// [`Self::own_move`], as the pipeline paints them. Override when `paint` itself shows the
+    /// node's own drawing elsewhere, or when the effects' transform moves the child alone. Pure
+    /// in `(self, size)` like `paint_effects`. Read by
     /// [`PipelineOwner::presented_nodes`](crate::pipeline::PipelineOwner::presented_nodes).
     ///
     /// Override on [`RenderBox`](crate::traits::RenderBox); slivers take the default.
@@ -622,7 +648,10 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         &self,
         size: flui_foundation::geometry::Size,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        self.paint_effects(size).matrix_at_rest()
+        with_move(
+            self.paint_effects(size).matrix_at_rest(),
+            self.own_move(size),
+        )
     }
 
     /// Composes onto `transform` the mapping from child `child`'s local
@@ -643,9 +672,9 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     ///
     /// # The default is the paint pipeline's own composition
     ///
-    /// `paint_subtree_impl` wraps children in [`paint_effects`]'s transform
+    /// The paint walk wraps children in [`paint_effects`]'s transform
     /// layer and then paints each child at its committed offset, so
-    /// child-local → parent-local is `paint_effects(size).transform ·
+    /// child-local → parent-local is `paint_effects(size).transform · own_move ·
     /// translate(child_offset)`. The default body is exactly that, which
     /// means every object whose paint follows the pipeline's default path
     /// gets a correct transform **without overriding anything**.
@@ -678,7 +707,10 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         transform: &mut flui_foundation::geometry::Matrix4,
     ) {
         let _ = child;
-        if let Some(matrix) = self.paint_effects(size).matrix_at_rest() {
+        if let Some(matrix) = with_move(
+            self.paint_effects(size).matrix_at_rest(),
+            self.own_move(size),
+        ) {
             *transform *= matrix;
         }
         *transform *=
@@ -840,6 +872,16 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         false
     }
 
+    /// Where this node is read among the children of its parent: a lower rank first, equal ranks
+    /// as they are declared.
+    ///
+    /// For a child whose place in the child list is its place in the paint order. The semantics
+    /// walk publishes siblings in this order and Tab visits them in it (ADR-0575). Nothing
+    /// outside the parent is affected. A change needs a semantics mark. Default: `0`.
+    fn reading_rank(&self) -> i32 {
+        0
+    }
+
     /// Whether the child in `child_slot` reaches the semantics tree at all.
     ///
     /// The per-CHILD counterpart of [`Self::excludes_semantics_subtree`], which
@@ -974,8 +1016,8 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         let _ = handle;
     }
 
-    /// The raster side drew the scene this node's paint effects stated a track in with every
-    /// track settled at `at` (ADR-0439 §6): a node that keeps a track past its settle time
+    /// The raster side drew the scene this node's paint effects stated a track in at `at`, by when
+    /// one of them settled (ADR-0439 §6): a node that keeps a track past its settle time
     /// drops it here, so its layer is a plain one again and the raster side stops evaluating
     /// it, and answers the marks that takes. Called by
     /// [`PipelineOwner::settle_tracks`](crate::pipeline::PipelineOwner::settle_tracks) for each
@@ -1001,6 +1043,24 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     ) -> crate::RenderUpdateImpact {
         let _ = sampling;
         crate::RenderUpdateImpact::NONE
+    }
+
+    /// Lends out what the last layout of this node left for the end of the frame's layout, if
+    /// anything: a [`Mounted`](crate::layout::Mounted) whose configuration remembers.
+    #[doc(hidden)]
+    fn take_draft(&mut self) -> Option<crate::layout::DueDraft> {
+        None
+    }
+
+    /// Takes back the draft [`take_draft`](Self::take_draft) lent out, once its proposal is decided.
+    #[doc(hidden)]
+    fn settle_draft(
+        &mut self,
+        draft: crate::layout::DueDraft,
+        verdict: crate::layout::Verdict,
+    ) -> Option<crate::layout::Settled> {
+        let _ = (draft, verdict);
+        None
     }
 
     /// Tears down whatever [`Self::attach`] subscribed to, before this

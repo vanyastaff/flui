@@ -217,8 +217,12 @@ fn a_given_up_rebuild_holds_frames_until_the_application_asks_again() {
 /// the tree a frame dropped before it left uncommitted.
 ///
 /// Red-check: report only a change into a given-up state (drop `dies` in
-/// `note_primary_device_recovery`) and the death over the given-up rebuild
-/// is never reported.
+/// `note_primary_device_recovery`) and the death over the given-up rebuild is never reported.
+/// ```diff
+/// src/ui_runtime/frame_clock.rs
+/// -        if (abandons && !was_abandoned) || dies {
+/// +        if abandons && !was_abandoned {
+/// ```
 #[test]
 fn a_dead_renderer_is_reported_once_and_its_frames_go_on() {
     // The first frame was dropped on the lost device, so its tree is not
@@ -277,8 +281,12 @@ fn a_dead_renderer_is_reported_once_and_its_frames_go_on() {
 /// tree work a runner may pace behind a frame that showed nothing
 /// (ADR-0353 decision 4), and a repaint asked for is tree work.
 ///
-/// Red-check: drop the backoff from `has_pending_tree_work` and the
-/// retry shows as tree work before its deadline.
+/// Red-check: drop the backoff from `has_pending_tree_work` and the retry shows as tree work
+/// before its deadline.
+/// ```diff
+/// src/ui_runtime/frame_clock.rs
+/// -            && presentation.failure_retry_at().is_none()
+/// ```
 #[test]
 fn a_dropped_frames_retry_is_due_work_and_a_repaint_is_tree_work() {
     let lost = Lost::new();
@@ -317,8 +325,13 @@ fn a_dropped_frames_retry_is_due_work_and_a_repaint_is_tree_work() {
 /// would make a later fallback hold the tree nor due work with an instant of
 /// its own (ADR-0353 decision 4).
 ///
-/// Red-check: count pending motion as tree work and the move shows as tree
-/// work.
+/// Red-check: count pending motion as tree work and the move shows as tree work.
+/// ```diff
+/// src/ui_runtime/frame_clock.rs
+/// -                || presentation.owes_publication())
+/// +                || presentation.owes_publication()
+/// +                || presentation.gestures().has_pending_motion())
+/// ```
 #[test]
 fn a_pointer_move_is_input_work_and_neither_tree_nor_due_work() {
     let mut lost = Lost::new();

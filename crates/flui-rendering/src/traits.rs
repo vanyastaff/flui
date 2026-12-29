@@ -15,6 +15,7 @@ mod render_sliver;
 
 pub use content_fit::{ContentFit, UnfitPart, UnfitText};
 pub use flui_layer::Motion;
+pub(crate) use paint_effects::with_move;
 pub use paint_effects::{
     PaintClip, PaintEffects, PaintOpacity, PaintTransform, read_path_clip, resolve_path_clip,
 };

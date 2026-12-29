@@ -273,6 +273,11 @@ impl<P: Protocol> RenderState<P> {
         self.layout_cache.clear()
     }
 
+    /// Whether this node keeps an answer to a question, which an ancestor's layout may rest on.
+    pub(crate) fn has_answers(&self) -> bool {
+        self.layout_cache.has_answers()
+    }
+
     /// Drops cached dry-layout sizes and dry baselines on this node, keeping
     /// cached intrinsic dimensions. Returns `true` if any dry entry was
     /// cleared.

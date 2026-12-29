@@ -110,8 +110,8 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object_mut().reassemble());
     }
 
-    /// The scene this node's paint effects stated a track in was drawn with every track settled
-    /// at `at` (ADR-0439 §6): dispatches to [`RenderObject::track_settled`] on the underlying
+    /// The scene this node's paint effects stated a track in was drawn with one of them settled
+    /// by `at` (ADR-0439 §6): dispatches to [`RenderObject::track_settled`] on the underlying
     /// object and answers the marks it returns.
     pub(crate) fn track_settled(&mut self, at: flui_layer::TrackTime) -> crate::RenderUpdateImpact {
         with_entry!(self, entry => entry.render_object_mut().track_settled(at))
@@ -123,6 +123,24 @@ impl RenderNode {
         sampling: &mut crate::layout::Sampling,
     ) -> crate::RenderUpdateImpact {
         with_entry!(self, entry => entry.render_object_mut().sample_animations(sampling))
+    }
+
+    /// Dispatches to [`RenderObject::take_draft`] on the underlying object.
+    pub(crate) fn take_draft(&mut self) -> Option<crate::layout::DueDraft> {
+        with_entry!(self, entry => {
+            let was_asked = entry.state().has_answers();
+            let draft = entry.render_object_mut().take_draft()?;
+            Some(draft.of_a_node_asked(was_asked))
+        })
+    }
+
+    /// Dispatches to [`RenderObject::settle_draft`] on the underlying object.
+    pub(crate) fn settle_draft(
+        &mut self,
+        draft: crate::layout::DueDraft,
+        verdict: crate::layout::Verdict,
+    ) -> Option<crate::layout::Settled> {
+        with_entry!(self, entry => entry.render_object_mut().settle_draft(draft, verdict))
     }
 
     /// Tree-lifecycle hook (ADR-0013): hands the freshly-inserted render
@@ -217,6 +235,12 @@ impl RenderNode {
             Self::Box(entry) => entry.render_object().excludes_semantics_subtree(),
             Self::Sliver(entry) => entry.render_object().excludes_semantics_subtree(),
         }
+    }
+
+    /// Where this node is read among its siblings (`RenderObject::reading_rank`).
+    #[inline]
+    pub(crate) fn reading_rank(&self) -> i32 {
+        with_entry!(self, entry => entry.render_object().reading_rank())
     }
 
     /// What this node's render object keeps painted over the leading edge once the child in
@@ -604,7 +628,7 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object().child_parent_data_type_id())
     }
 
-    /// Whether this node's render object requests that child paint be skipped.
+    /// Whether this node's render object requests, at its committed size, that child paint be skipped.
     ///
     /// Returns `true` when the node is fully transparent (e.g. `RenderOpacity`
     /// at alpha=0). The pipeline
@@ -612,7 +636,8 @@ impl RenderNode {
     /// draws.
     #[inline]
     pub fn skip_paint(&self) -> bool {
-        with_entry!(self, entry => entry.render_object().skip_paint())
+        let size = self.committed_size();
+        with_entry!(self, entry => entry.render_object().skip_paint(size))
     }
 
     /// Whether the stored render object adds input regions — see
@@ -638,19 +663,8 @@ impl RenderNode {
     /// nothing is drawn on.
     #[inline]
     pub fn paint_effects(&self) -> crate::traits::PaintEffects {
-        let mut effects = match self {
-            Self::Box(entry) => {
-                let size = entry
-                    .state()
-                    .geometry()
-                    .unwrap_or(flui_foundation::geometry::Size::ZERO);
-                entry.render_object().paint_effects(size)
-            }
-            Self::Sliver(entry) => {
-                let size = entry.state().absolute_paint_size();
-                entry.render_object().paint_effects(size)
-            }
-        };
+        let size = self.committed_size();
+        let mut effects = with_entry!(self, entry => entry.render_object().paint_effects(size));
         let layers =
             effects.filter.is_some() || effects.opacity.is_some() || effects.fade.is_some();
         if layers && self.children().is_empty() && !self.draws_itself() {
@@ -661,8 +675,24 @@ impl RenderNode {
         effects
     }
 
+    /// How far this node's whole drawing is shown from where it lies, at its committed size
+    /// ([`RenderObject::own_move`]). An answer that is not finite is no move.
+    #[inline]
+    pub(crate) fn own_move(&self) -> Option<flui_foundation::geometry::Offset> {
+        let size = self.laid_out_size()?;
+        with_entry!(self, entry => entry.render_object().own_move(size)).filter(|by| by.is_finite())
+    }
+
     fn draws_itself(&self) -> bool {
         with_entry!(self, entry => entry.render_object().draws_itself())
+    }
+
+    /// The size the paint hooks are asked at: that of the last layout, zero before the first.
+    fn committed_size(&self) -> flui_foundation::geometry::Size {
+        match self {
+            Self::Box(entry) => entry.state().geometry().unwrap_or_default(),
+            Self::Sliver(entry) => entry.state().absolute_paint_size(),
+        }
     }
 
     /// This node's committed laid-out size, or `None` before its first layout.

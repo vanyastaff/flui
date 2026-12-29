@@ -25,6 +25,7 @@
 //! Every value is a sum over at most [`MAX_TREE_REVEALS`] blocks beside one offset query of
 //! the index, so a row's place costs `O(log n + R)`.
 
+use flui_foundation::ShortSort as _;
 use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
@@ -166,7 +167,7 @@ impl RevealMap {
                 hidden_before: Vec::new(),
             };
         }
-        ordered.sort_by(|(a, _), (b, _)| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+        ordered.sort_short_by(|(a, _), (b, _)| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
 
         // The enclosing block of each kept one, by its position among the kept.
         type KeptReveal = (Range<usize>, f64, Option<usize>);

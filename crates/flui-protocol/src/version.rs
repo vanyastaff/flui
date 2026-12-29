@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 88);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 91);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -477,6 +477,25 @@ pub const BREAKING: &[Break] = &[
         // One method runs every rule over a window's screen, those of layout among them, and the app
         // answers it.
         renamed: &[("audit.accessibility", "audit.screen")],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 89),
+        adr: "ADR-0238",
+        // The vocabulary of what an audit judges gains a value a client reads alone (`no_keyboard`): an
+        // app speaking 0.89 refuses older clients, which do not know it.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 90),
+        adr: "ADR-0403",
+        // A hook that draws scenes is installed apart from the one that reloads code. The vocabulary of
+        // the hooks an application is configured with gains a value a client reads alone
+        // (`dev_scene`): an app speaking 0.90 refuses older clients, which do not know it.
+        renamed: &[],
         removed: &[],
         required: &[],
     },

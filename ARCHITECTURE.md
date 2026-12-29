@@ -45,7 +45,7 @@ second widget model, and they complement `view`, `widgets` and `foundation`.
 The export set follows the extension tasks an application performs:
 
 - `painting`: implement `CustomPainter` for `widgets::CustomPaint`, painting through the
-  `CustomPaintContext` it is handed (its canvas, size and text loan), with
+  `CustomPaintContext` it is handed (its canvas, size, device pixel ratio and text loan), with
   `Canvas`, `DisplayList`, the paint, style and typography modules, and
   `SemanticsRegion`, `SemanticsRegionId`, `SemanticsRegionKey` and
   `SemanticsRegions`, which a painter reports to assistive technology.
@@ -61,7 +61,7 @@ The export set follows the extension tasks an application performs:
   handlers receive.
 - `semantics`: the types a render object's
   `describe_semantics_configuration` and `widgets::Semantics` take: roles,
-  states, labels, actions, relations, sort keys and text content.
+  states, labels, actions, relations and text content.
 - `app`: the application's configuration, the work it runs off the frame, how
   its windows close and what it does when a frame fails.
 

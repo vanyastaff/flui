@@ -21,7 +21,7 @@ use flui_layer::TrackTime;
 
 use crate::input_regions::map_rect;
 use crate::storage::RenderNode;
-use crate::traits::PaintEffects;
+use crate::traits::{PaintEffects, with_move};
 
 use super::PipelineOwner;
 use super::paint::painted_box;
@@ -93,8 +93,8 @@ impl PipelineOwner {
     ///
     /// When a render object does as it is asked what it is (`kind`) or how it paints
     /// (`skip_paint`, `paint_effects`, `drawn_transform`, `apply_paint_transform`,
-    /// `describe_approximate_paint_clip`). Of these a node whose paint panicked is asked only the
-    /// first two.
+    /// `describe_approximate_paint_clip`). Of these a node whose paint panicked is asked only
+    /// the first.
     #[must_use]
     pub fn presented_nodes(&self, at: TrackTime) -> Vec<PresentedNode> {
         let mut nodes = Vec::new();
@@ -146,7 +146,8 @@ impl PipelineOwner {
         } else {
             node.paint_effects()
         };
-        let tracked = effects.tracked_matrix(inherited.at);
+        let tracked = (effects.tracked_matrix(inherited.at))
+            .and_then(|matrix| with_move(Some(matrix), node.own_move()));
         if !hole && let Some(own) = tracked.or_else(|| drawn_transform(node, size)) {
             content *= own;
         }

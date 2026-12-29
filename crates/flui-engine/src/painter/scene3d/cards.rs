@@ -134,7 +134,7 @@ pub(super) fn record_cards(
             texels: window.texels(),
             content: Rect::from_xywh(0.0, 0.0, picture.size.x, picture.size.y),
             to_texels: window.to_texels(picture.size),
-            motion: window.motion(),
+            is_resampled: window.is_resampled(),
         };
         card_surfaces.push(painter.record_isolated_2d_surface(
             &map,

@@ -425,7 +425,7 @@ pub enum MemoryHolderKind {
     Buffers,
     /// The uniform buffers and gradient-stop ramp kept for reuse.
     Uniforms,
-    /// The 3D scenes' shadow map, and the targets a later pass of a scene reads,
+    /// The 3D scenes' shadow atlases, and the targets a later pass of a scene reads,
     /// kept for reuse.
     SceneAttachments,
     /// The recordings of chunks kept for replay.
@@ -440,6 +440,8 @@ pub enum MemoryHolderKind {
     ColorLuts,
     /// The 3D scenes' mesh buffers.
     SceneMeshes,
+    /// The 3D scenes' environment maps.
+    SceneEnvironments,
     /// The target textures of offscreen slots, the retained class.
     OffscreenTargets,
     /// The resolved images of still 3D scenes each window keeps between
@@ -453,7 +455,7 @@ pub enum MemoryHolderKind {
 
 impl MemoryHolderKind {
     /// How many holders there are.
-    pub const COUNT: usize = 14;
+    pub const COUNT: usize = 15;
 
     /// Every holder, in the order [`EngineMemory::holder`] stores them.
     pub const ALL: [Self; Self::COUNT] = [
@@ -468,6 +470,7 @@ impl MemoryHolderKind {
         Self::Glyphs,
         Self::ColorLuts,
         Self::SceneMeshes,
+        Self::SceneEnvironments,
         Self::OffscreenTargets,
         Self::SceneImages,
         Self::PassAttachments,
@@ -486,9 +489,10 @@ impl MemoryHolderKind {
             Self::Glyphs => 8,
             Self::ColorLuts => 9,
             Self::SceneMeshes => 10,
-            Self::OffscreenTargets => 11,
-            Self::SceneImages => 12,
-            Self::PassAttachments => 13,
+            Self::SceneEnvironments => 11,
+            Self::OffscreenTargets => 12,
+            Self::SceneImages => 13,
+            Self::PassAttachments => 14,
         }
     }
 
@@ -508,6 +512,7 @@ impl MemoryHolderKind {
             Self::Glyphs => "glyphs",
             Self::ColorLuts => "color_luts",
             Self::SceneMeshes => "scene_meshes",
+            Self::SceneEnvironments => "scene_environments",
             Self::OffscreenTargets => "offscreen_targets",
             Self::SceneImages => "scene_images",
             Self::PassAttachments => "pass_attachments",
@@ -530,7 +535,7 @@ pub struct EngineMemory {
     /// attachments and admitted 3D images.
     pub pinned: u64,
     /// What a later frame reuses and could rebuild: recordings, paths,
-    /// images, glyph pages, colour tables, 3D meshes.
+    /// images, glyph pages, colour tables, 3D meshes, environment maps.
     pub cache: u64,
     /// What only saves an allocation: pooled buffers and uniform rings, idle
     /// layer textures, depth and 3D attachments.

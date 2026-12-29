@@ -1,6 +1,5 @@
-//! The queue of a clipboard that a thread of its own serves (ADR-0337): Win32's
-//! and the Apple hosts', whose reads can wait for another process to render
-//! what it copied.
+//! The queue of a clipboard that a thread of its own serves (ADR-0337): Win32's,
+//! the Apple hosts' and Android's, whose calls can wait for another process.
 //!
 //! The owner thread only queues, and never waits: a [`Task`] is what it asks of
 //! the clipboard together with whom the answer is owed to. The queue is bounded
@@ -32,6 +31,9 @@ use flui_platform::{
 use super::queued::{QueuedBytes, Reservation};
 use crate::host::{ExpiredClear, ExpiredEntry};
 
+#[cfg(any(apple_host, target_os = "android", test))]
+pub(crate) mod thread;
+
 /// The most requests waiting for the clipboard's thread at once. The handles of
 /// a UI runtime share one read in flight, so only writes and many runtimes
 /// reach it.
@@ -46,10 +48,33 @@ pub(crate) const LONGEST_QUEUED: Duration = Duration::from_secs(40);
 /// What the clipboard's thread does with the clipboard at a request's turn.
 pub(crate) trait ServedClipboard {
     fn read_text(&mut self) -> ClipboardRead;
-    fn read(&mut self, ask: &ClipboardAsk) -> ClipboardPayloadRead;
+    fn read(&mut self, ask: &ClipboardAsk) -> PayloadRead;
     fn write(&mut self, write: ClipboardWrite) -> ClipboardWritten;
     /// Empty the clipboard if it still holds this expiring entry.
     fn clear_expired(&mut self, entry: ExpiredEntry) -> ExpiredClear;
+}
+
+/// What a read by format came to at its turn.
+pub(crate) enum PayloadRead {
+    /// Its answer.
+    Found(ClipboardPayloadRead),
+    /// Another application is still to give it: a thread of its own waits for
+    /// that, and answers whom it is told of here. The clipboard's thread goes
+    /// on to the next request meanwhile.
+    #[cfg(any(target_os = "android", test))]
+    Elsewhere(SyncSender<Owed<ClipboardPayloadRead>>),
+}
+
+impl From<ClipboardPayloadRead> for PayloadRead {
+    fn from(read: ClipboardPayloadRead) -> Self {
+        Self::Found(read)
+    }
+}
+
+impl Answer for PayloadRead {
+    fn refused(error: ClipboardError) -> Self {
+        Self::Found(Err(error))
+    }
 }
 
 /// An answer that can say why there is none.
@@ -73,7 +98,7 @@ impl Answer for ExpiredClear {
 enum Asker<A> {
     /// A completion, which settles at its owner's next turn.
     Completion(Resolver<A>),
-    /// The loop's end, waiting on the owner thread.
+    /// A thread that waits: the owner's at the loop's end, or a drop's read.
     Waiter(SyncSender<A>),
 }
 
@@ -86,9 +111,16 @@ impl<A: Answer> Owed<A> {
         Self(Some(Asker::Completion(resolver)))
     }
 
+    /// An answer owed to the receiver returned.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn to_waiter() -> (Self, Receiver<A>) {
+        let (waiter, answered) = mpsc::sync_channel(1);
+        (Self(Some(Asker::Waiter(waiter))), answered)
+    }
+
     /// Give the answer. A retired owner, or a loop's end that stopped waiting,
     /// has nobody left to take it.
-    fn give(&mut self, answer: A) {
+    pub(crate) fn give(&mut self, answer: A) {
         match self.0.take() {
             Some(Asker::Completion(resolver)) => drop(resolver.resolve(answer)),
             Some(Asker::Waiter(waiter)) => drop(waiter.try_send(answer)),
@@ -180,7 +212,7 @@ fn found<A: Answer>(failure: &mut FirstPanic, work: impl FnOnce() -> A) -> A {
 #[must_use = "the request is answered `Gone` unless the answer is handed over"]
 pub(crate) enum Answered {
     ReadText(Owed<ClipboardRead>, ClipboardRead),
-    Read(Owed<ClipboardPayloadRead>, ClipboardPayloadRead),
+    Read(Owed<ClipboardPayloadRead>, PayloadRead),
     Written(Owed<ClipboardWritten>, ClipboardWritten),
     Cleared(Owed<ExpiredClear>, ExpiredClear),
     #[cfg(all(windows, test))]
@@ -193,7 +225,13 @@ impl Answered {
     pub(crate) fn hand_over(self, failure: &mut FirstPanic) {
         failure.contain(|| match self {
             Self::ReadText(mut owed, read) => owed.give(read),
-            Self::Read(mut owed, read) => owed.give(read),
+            Self::Read(mut owed, PayloadRead::Found(read)) => owed.give(read),
+            #[cfg(any(target_os = "android", test))]
+            Self::Read(owed, PayloadRead::Elsewhere(reader)) => {
+                // A reader that ended answers `Gone` as the send hands back
+                // what is owed.
+                drop(reader.send(owed));
+            }
             Self::Written(mut owed, written) => owed.give(written),
             Self::Cleared(mut owed, cleared) => owed.give(cleared),
             #[cfg(all(windows, test))]
@@ -337,6 +375,15 @@ pub(crate) fn clear_before_exit(within: Duration, submit: impl FnOnce(Task)) -> 
         .unwrap_or(ExpiredClear::Failed(ClipboardError::Timeout))
 }
 
+/// Read `ask`, asked through `submit`, and wait for the answer, which every accepted request is
+/// owed ([`Owed`]): not for the owner thread, since the clipboard's owner may take its time.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn read_and_wait(ask: ClipboardAsk, submit: impl FnOnce(Task)) -> ClipboardPayloadRead {
+    let (owed, answered) = Owed::to_waiter();
+    submit(Task::Read(ask, owed));
+    answered.recv().unwrap_or(Err(ClipboardError::Gone))
+}
+
 /// Report the first panic `failure` holds and discard it: nobody on a
 /// clipboard's thread resumes it. The report is a `tracing` event, user code
 /// too, so a panic it raises is discarded with its payload.
@@ -372,8 +419,8 @@ mod tests {
             Ok(self.0.clone())
         }
 
-        fn read(&mut self, _: &ClipboardAsk) -> ClipboardPayloadRead {
-            Ok(None)
+        fn read(&mut self, _: &ClipboardAsk) -> PayloadRead {
+            Ok(None).into()
         }
 
         fn write(&mut self, write: ClipboardWrite) -> ClipboardWritten {

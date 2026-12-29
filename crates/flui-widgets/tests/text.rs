@@ -3,8 +3,8 @@
 //! inside other widgets.
 //!
 //! The tests run on the scenario tester, except those that need a read it does
-//! not give: a paragraph's intrinsics, the window's cursor, an assistive
-//! technology's focus request and the dependents of `Directionality`. Those stay
+//! not give: a paragraph's intrinsics, the window's cursor and an assistive
+//! technology's focus request. Those stay
 //! on the `lay_out` harness, and each says which read it waits for.
 
 use std::cell::RefCell;
@@ -719,62 +719,45 @@ pub(crate) fn a_text_run_reads_the_ambient_direction_unless_it_names_one() {
     }
 }
 
-/// An explicit direction wins over the ambient one and takes no dependency on
-/// it; a run with none takes one.
-///
-/// Stays on the widget harness: the scenario tester reads no element's
-/// dependents.
+/// An explicit direction wins over the ambient one, and a run with it is not built when the ambient
+/// one turns; a run with none is.
 pub(crate) fn a_named_direction_takes_no_dependency_on_the_ambient_one() {
-    use crate::common::tight;
     use flui_foundation::TextDirection;
     use flui_painting::typography::TextSpan;
-    use flui_view::ViewExt;
-    use flui_widgets::{Directionality, RichText};
+    use flui_view::{BoxedView, ViewExt};
+    use flui_widgets::{Directionality, RichText, SizedBox};
 
-    // The run's element, which reads it as it configures its paragraph, is
-    // the only reader of the ambient direction here, so the count of its
-    // dependents tells whether the run took the dependency.
-    for (name, view, dependents) in [
-        ("Text", Text::new("abc").boxed(), 1),
+    // The elements built when the direction above the same `view` turns, and what its run then has.
+    let turned = |view: BoxedView| {
+        let under = |direction| loose_space(400.0, Directionality::new(direction, view.clone()));
+        let mut t = Tester::mount(under(TextDirection::Ltr));
+        t.replace_root(under(TextDirection::Rtl));
+        let built = t.frame().report().build.elements_built;
+        let directions = t
+            .frame()
+            .read_all::<RenderParagraph, _>(|run: &RenderParagraph| run.painter().text_direction());
+        t.finish();
+        let directions = directions.into_iter().map(|(_, direction)| direction);
+        (built, directions.collect::<Vec<_>>())
+    };
+    let (unread, _) = turned(SizedBox::square(10.0).boxed());
+    let (ltr, rtl) = (TextDirection::Ltr, TextDirection::Rtl);
+    for (name, view, expected, built) in [
+        ("Text", Text::new("abc").boxed(), rtl, unread + 1),
         (
             "Text with a direction",
-            Text::new("abc").direction(TextDirection::Ltr).boxed(),
-            0,
+            Text::new("abc").direction(ltr).boxed(),
+            ltr,
+            unread,
         ),
         (
             "RichText with a direction",
-            RichText::new(TextSpan::new("abc"))
-                .direction(TextDirection::Ltr)
-                .boxed(),
-            0,
+            RichText::new(TextSpan::new("abc")).direction(ltr).boxed(),
+            ltr,
+            unread,
         ),
     ] {
-        let mut laid = lay_out(
-            Directionality::new(TextDirection::Rtl, view),
-            tight(400.0, 50.0),
-        );
-        let expected = if dependents == 0 {
-            TextDirection::Ltr
-        } else {
-            TextDirection::Rtl
-        };
-        let paragraph = laid.find_by_render_type("RenderParagraph");
-        let direction = laid.pipeline_owner().with(|owner| {
-            owner
-                .render_tree()
-                .get(paragraph)
-                .and_then(|node| node.as_box())
-                .and_then(|node| node.render_object().downcast_ref::<RenderParagraph>())
-                .expect("a mounted paragraph")
-                .painter()
-                .text_direction()
-        });
-        assert_eq!(direction, Some(expected), "{name}");
-        assert_eq!(
-            laid.inherited_dependent_count::<Directionality>(),
-            dependents,
-            "{name}: a named direction takes no dependency on the ambient one"
-        );
+        assert_eq!(turned(view), (built, vec![Some(expected)]), "{name}");
     }
 }
 
@@ -1833,5 +1816,24 @@ pub(crate) fn an_agent_taps_a_link_beside_a_textless_label() {
     t.tap(&terms);
     t.with(assistive_technology).tap(&terms);
     assert_eq!(*opened.borrow(), ["app://terms", "app://terms"]);
+    t.finish();
+}
+
+/// The string an application gives a [`Text`] is the one its paragraph reads, with no copy on
+/// the way.
+pub(crate) fn a_text_and_its_paragraph_share_one_string() {
+    use std::sync::Arc;
+
+    use flui_painting::typography::SharedText;
+
+    let given: Arc<str> = Arc::from("Delivered");
+    let mut t = Tester::mount(loose_space(1000.0, Text::new(Arc::clone(&given))));
+    let shown = t
+        .frame()
+        .read_all::<RenderParagraph, SharedText>(RenderParagraph::plain_text);
+    let [(_, shown)] = shown.as_slice() else {
+        panic!("one paragraph is shown: {shown:?}");
+    };
+    assert!(Arc::ptr_eq(shown.as_arc(), &given), "{shown:?}");
     t.finish();
 }

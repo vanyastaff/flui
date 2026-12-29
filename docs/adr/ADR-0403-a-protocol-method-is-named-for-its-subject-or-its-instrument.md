@@ -661,7 +661,7 @@ pub struct WindowDefaults {
 }
 pub struct StorageReading { pub dir: StorageDir, pub placement: bool }
 pub enum StorageDir { None, Default, Custom }   // never the path
-pub enum InstalledHook { DevReload, DevAgent, DevTreeObserver, FrameFailureHandler, InputTap,
+pub enum InstalledHook { DevReload, DevScene, DevAgent, DevTreeObserver, FrameFailureHandler, InputTap,
                          ErrorViewBuilder, CloseRequestHandler }
 
 // flui_runtime::agent
@@ -719,8 +719,8 @@ impl Service {
 - **`installed` names the application's own hooks**, those its configuration holds. The reading is
   taken before the runner adds the driver agent, so `dev_agent` in it is a tool of the application's
   own beside the agent that answers, which every answer proves is there. After a development restart
-  it says what the later configuration holds. Of those hooks the loop keeps the two it started with,
-  `dev_reload` and `dev_agent`, and the later application's others are installed with it.
+  it says what the later configuration holds. Of those hooks the loop keeps the three it started with,
+  `dev_reload`, `dev_scene` and `dev_agent`, and the later application's others are installed with it.
   A hook stated later is a value added to a closed vocabulary, so it is a new version of the protocol
   like any other.
 - **When the readings change.** They are replaced whole each time another application takes over.

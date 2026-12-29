@@ -17,8 +17,8 @@ use flui_interaction::ids::InputSurface;
 use flui_platform::menu::{MenuBarPicture, MenuEntryId};
 use flui_platform::popup::{PopupArea, PopupEvent, PopupShow};
 use flui_platform::{
-    Cursor, DragDropEvent, InsetCurve, KeyboardPlacement, PlatformInput, SoftKeyboard,
-    SystemNotice, SystemPreferences, WindowExecutionState, WindowInsets,
+    Cursor, DragDropEvent, InsetCurve, KeyboardPlacement, PlatformInput, PlatformWindow,
+    SoftKeyboard, SystemNotice, SystemPreferences, WindowExecutionState, WindowInsets,
 };
 use flui_runtime::presentation::{PointerResampling, PointerResamplingError};
 use flui_semantics::platform::AccessibilityActionListener;
@@ -297,6 +297,31 @@ where
     pub fn keeps_screen_on(&mut self) -> bool {
         self.query("platform.keeps_screen_on", |host| {
             host.window().keeps_screen_on()
+        })
+    }
+
+    /// The system puts the window in `mode`, as the user asks it to, as
+    /// [`HeadlessHost::set_window_mode`] does.
+    #[track_caller]
+    pub fn set_window_mode(&mut self, mode: flui_platform::WindowMode) -> &mut Self {
+        self.report("platform.set_window_mode", |host| {
+            let window = host.primary_window();
+            host.set_window_mode(window, mode);
+        })
+    }
+
+    /// The mode the window stands in.
+    #[track_caller]
+    pub fn window_mode(&mut self) -> flui_platform::WindowMode {
+        self.query("platform.window_mode", |host| host.window().state().mode)
+    }
+
+    /// The orientation the window holds its screen in, as the platform was last
+    /// told; `None` where the screen turns with the device.
+    #[track_caller]
+    pub fn held_orientation(&mut self) -> Option<flui_platform::ScreenOrientation> {
+        self.query("platform.held_orientation", |host| {
+            host.window().held_orientation()
         })
     }
 

@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::CreationSite;
+use flui_objects::ItemEffect;
 use flui_rendering::delegates::{
     SliverGridDelegate, SliverGridDelegateWithFixedCrossAxisCount,
     SliverGridDelegateWithMaxCrossAxisExtent,
@@ -81,6 +82,8 @@ pub struct GridView {
     /// Slides moved items into their new places (a reorderable list's
     /// rows); only the lazy variant honours it.
     placement: Option<flui_objects::Placement>,
+    /// How an item is shown by its place in the viewport.
+    item_effect: Option<Rc<dyn ItemEffect>>,
     #[view(site)]
     site: CreationSite,
 }
@@ -108,6 +111,7 @@ impl GridView {
             focusable: false,
             empty_label: None,
             placement: None,
+            item_effect: None,
             site: CreationSite::here(),
         }
     }
@@ -135,6 +139,7 @@ impl GridView {
             focusable: false,
             empty_label: None,
             placement: None,
+            item_effect: None,
             site: CreationSite::here(),
         }
     }
@@ -167,6 +172,7 @@ impl GridView {
             focusable: false,
             empty_label: None,
             placement: None,
+            item_effect: None,
             site: CreationSite::here(),
         }
     }
@@ -179,6 +185,14 @@ impl GridView {
     pub fn repaint_boundaries(mut self, add: bool) -> Self {
         self.add_repaint_boundaries = add;
         let _ = self.children_in_boundaries.take();
+        self
+    }
+
+    /// Show each tile by its place in the viewport: a transform and an opacity from `effect`
+    /// ([`ItemEffect`]), which move nothing else. Scrolling builds nothing for it.
+    #[must_use]
+    pub fn item_effect(mut self, effect: impl ItemEffect) -> Self {
+        self.item_effect = Some(Rc::new(effect));
         self
     }
 
@@ -265,7 +279,8 @@ impl fmt::Debug for GridView {
             .field("focusable", &self.focusable)
             .field("semantics_label", &self.semantics_label)
             .field("empty_label", &self.empty_label)
-            .field("placement", &self.placement);
+            .field("placement", &self.placement)
+            .field("item_effect", &self.item_effect);
         if self.builder_source.is_some() {
             s.field("builder_source", &self.builder_source);
         } else {
@@ -338,9 +353,15 @@ impl GridView {
     /// boundary as configured. Built once per grid value, so the static
     /// tiles keep their identity across builds (ADR-0053).
     fn sliver(&self) -> BoxedView {
-        let named = |sliver: SliverGrid| match &self.semantics_label {
-            Some(label) => sliver.semantics_label(Arc::clone(label)),
-            None => sliver,
+        let named = |sliver: SliverGrid| {
+            let sliver = match &self.item_effect {
+                Some(effect) => sliver.shared_item_effect(Rc::clone(effect)),
+                None => sliver,
+            };
+            match &self.semantics_label {
+                Some(label) => sliver.semantics_label(Arc::clone(label)),
+                None => sliver,
+            }
         };
         if let Some(ref delegate) = self.builder_source {
             // Lazy variant: wire SliverGrid (element-owned request strategy).

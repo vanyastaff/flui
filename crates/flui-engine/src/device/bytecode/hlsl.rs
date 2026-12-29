@@ -6,6 +6,7 @@
 //! A test on Direct3D compares the text made here with the text wgpu makes for each pipeline of
 //! the engine (`gpu_context::bytecode_tests`), so an update of wgpu that changes a rule fails there.
 
+use flui_foundation::ShortSort as _;
 use std::sync::Arc;
 
 use wgpu::naga::{
@@ -191,7 +192,7 @@ fn options(groups: &[Group<'_>]) -> Result<hlsl::Options, NotWritten> {
             .flat_map(|entries| entries.iter())
             .map(|entry| Ok((entry.binding, Register::of(entry)?)))
             .collect::<Result<Vec<_>, NotWritten>>()?;
-        entries.sort_unstable_by_key(|(binding, _)| *binding);
+        entries.sort_short_by_key(|(binding, _)| *binding);
         let mut bind = |binding, target| {
             options
                 .binding_map

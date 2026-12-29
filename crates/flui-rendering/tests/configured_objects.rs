@@ -18,15 +18,15 @@ use flui_objects::{
     RenderColoredBox, RenderInputRegion, RenderParagraph, RenderSliverToBoxAdapter, RenderStack,
     RenderViewport,
 };
-use flui_painting::paint::{BlendMode, ColorFilter, Paint};
+use flui_painting::paint::{BlendMode, Clip, ColorFilter, Paint};
 use flui_painting::styling::Color;
 use flui_painting::typography::TextSpan;
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry};
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
 use flui_rendering::layout::{
-    Boundary, Hit, Hooks, Line, Mounted, Render, RenderConfig, Source, SubtreeAnchor, Targets,
-    Through, Watched,
+    Boundary, Hit, Hooks, Line, Mounted, Render, RenderConfig, Shown, Source, SubtreeAnchor,
+    Targets, Through, Watched,
 };
 use flui_rendering::parent_data::{BoxParentData, SliverPhysicalParentData};
 use flui_rendering::pipeline::{LocalRenderInvalidationHandle, PipelineOwner};
@@ -34,7 +34,9 @@ use flui_rendering::protocol::{BoxProtocol, Protocol, SliverProtocol};
 use flui_rendering::testing::{
     BoxQueryRun, FrameRun, Probe, RenderTester, TreeNode, box_node, sliver_node,
 };
-use flui_rendering::traits::{PaintEffects, PaintFilter, PaintOpacity, RenderObject, TextBaseline};
+use flui_rendering::traits::{
+    PaintClip, PaintEffects, PaintFilter, PaintOpacity, RenderObject, TextBaseline,
+};
 use flui_semantics::SemanticsConfiguration;
 
 /// A value equal to every other of its number, whatever its `copy`: which of two equal values a
@@ -226,7 +228,7 @@ fn a_hook_answers_in_both_trees() {
         let size = Size::new(30.0, 20.0);
         (
             node.paint_effects(size).opacity.map(PaintOpacity::alpha),
-            node.skip_paint(),
+            node.skip_paint(size),
             [0, 1].map(|slot| node.visits_child_for_semantics(slot, size)),
         )
     }
@@ -948,6 +950,49 @@ fn an_effect_with_nothing_under_it_is_no_layer() {
     assert_eq!(layers(box_node(Mounted::new(DyedPlate {}))), 2);
     assert_eq!(layers(box_node(Mounted::new(Fading {})).child(red())), 1);
     assert_eq!(layers(box_node(Mounted::new(Fading {}))), 0);
+}
+
+/// Cut to its box twice: whichever hook comes last says how.
+#[derive(Debug, RenderConfig, Inspect)]
+struct CutTwice<const LAYER_LAST: bool> {}
+
+fn whole_box<const LAYER_LAST: bool>(shown: &Shown<'_, CutTwice<LAYER_LAST>>) -> PaintClip {
+    let rect = Rect::from_origin_size(Point::ZERO, shown.size);
+    PaintClip::Rect {
+        rect,
+        behavior: Clip::HardEdge,
+    }
+}
+
+impl<const LAYER_LAST: bool> Render for CutTwice<LAYER_LAST> {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = if LAYER_LAST {
+        Hooks::<Self>::NONE
+            .clip_in_paint(|shown| Some(whole_box(shown)))
+            .clip(|shown| Some(whole_box(shown)))
+    } else {
+        Hooks::<Self>::NONE
+            .clip(|shown| Some(whole_box(shown)))
+            .clip_in_paint(|shown| Some(whole_box(shown)))
+    };
+}
+
+/// The clip of a layer stands over nothing too; one in the picture goes with what it would cut.
+#[test]
+fn the_later_of_two_clip_hooks_holds() {
+    let clips = |node: TreeNode| {
+        let run = RenderTester::mount(node)
+            .with_size(Size::new(40.0, 40.0))
+            .run_frame();
+        let clips = |tree: &flui_layer::LayerTree| {
+            tree.iter()
+                .filter(|(_, node)| matches!(node.layer(), Layer::ClipRect(_)))
+                .count()
+        };
+        run.layer_tree().map_or(0, clips)
+    };
+    assert_eq!(clips(box_node(Mounted::new(CutTwice::<true> {}))), 1);
+    assert_eq!(clips(box_node(Mounted::new(CutTwice::<false> {}))), 0);
 }
 
 /// Is hit itself in its left half, behind its child.

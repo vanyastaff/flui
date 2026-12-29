@@ -64,12 +64,13 @@ use objc2::{MainThreadMarker, Message};
 use objc2_foundation::{NSObjectProtocol, NSSet, NSString, NSUserActivity};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDelegate, UIApplicationShortcutItem, UIBackgroundTaskIdentifier,
-    UIOpenURLContext, UIScene, UISceneActivationState, UISceneConfiguration,
-    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIWindowScene,
-    UIWindowSceneDelegate,
+    UIInterfaceOrientationMask, UIOpenURLContext, UIScene, UISceneActivationState,
+    UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIWindow,
+    UIWindowScene, UIWindowSceneDelegate,
 };
 use rustc_hash::FxHashSet;
 
+use crate::drag::apple::UIKitDrops;
 use crate::error::PlatformError;
 use crate::host;
 use crate::owner::app_delivery::AppDelivery;
@@ -81,6 +82,7 @@ use crate::{
     owner::DirectOwnerHooks, owner::OwnerHooks, owner::OwnerPlatform, platform::AppHandler,
     platform::Platform,
 };
+use flui_platform::transfer::data::DragTransport;
 use flui_platform::{SessionEndAnswer, SessionEndPhase, SystemPreferences, WindowId};
 
 use crate::host_window::HostWindow;
@@ -349,7 +351,7 @@ pub(crate) trait SceneWindow: HostWindow {
 pub(crate) trait SceneWindows {
     /// A new window `id`, which wakes the owner through `signal` over `turn`,
     /// names its screen through `displays`, hands its view's touches to
-    /// `touches` and delivers to `handler`.
+    /// `touches` and its drops to `drops`, and delivers to `handler`.
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument is a part the scene window shares with the loop, passed by its one caller"
@@ -362,6 +364,7 @@ pub(crate) trait SceneWindows {
         turn: &Rc<OwnerTurnSlot>,
         displays: Arc<dyn HostDisplays>,
         touches: Box<dyn ViewTouches>,
+        drops: &Rc<UIKitDrops>,
         handler: SceneDelivery,
     ) -> Rc<dyn SceneWindow>;
 }
@@ -512,6 +515,8 @@ pub struct IOSLoop {
     notices: Rc<dyn NoticeChannel>,
     /// Makes the touches of each window's view, as the table names them.
     view_touches: fn() -> Box<dyn ViewTouches>,
+    /// The drags over the windows and what was dropped on them.
+    drops: Rc<UIKitDrops>,
     /// The loop is the main thread's: it lives in the delegate's
     /// thread-local state and never moves.
     _owner_local: std::marker::PhantomData<Rc<()>>,
@@ -608,6 +613,7 @@ impl IOSLoop {
             _screen_observer: NativeOwner::new(screen_observer, marker),
             notices: H::notices(&app),
             view_touches: H::view_touches,
+            drops: Rc::default(),
             _owner_local: std::marker::PhantomData,
         })
     }
@@ -1096,6 +1102,13 @@ impl host::Preferences<IOSLoop> for IOSLoop {
     }
 }
 
+/// The drag position: the drops the windows share.
+impl host::Drag<IOSLoop> for IOSLoop {
+    fn data_transfer(owner: &IOSLoop) -> Rc<dyn DragTransport> {
+        Rc::clone(&owner.drops) as Rc<dyn DragTransport>
+    }
+}
+
 /// UIKit tells the application delegate, which is the loop's, that the process
 /// is about to terminate and that memory is low, and the scene delegate that
 /// the application left the screen; the background task begun then is what a
@@ -1239,6 +1252,19 @@ define_class!(
             });
         }
 
+        /// Every orientation: UIKit turns a window to one that the
+        /// application and its root controller both allow, and the controller
+        /// answers for the window, by the package's list without a hold
+        /// (ADR-0567 §3).
+        #[unsafe(method(application:supportedInterfaceOrientationsForWindow:))]
+        fn supported_orientations(
+            &self,
+            _application: &UIApplication,
+            _window: Option<&UIWindow>,
+        ) -> UIInterfaceOrientationMask {
+            UIInterfaceOrientationMask::All
+        }
+
         /// UIKit asks the application to free memory it can rebuild: the
         /// system is close to terminating it.
         #[unsafe(method(applicationDidReceiveMemoryWarning:))]
@@ -1352,6 +1378,7 @@ impl IOSLoop {
                 &self.turn,
                 Arc::clone(&self.displays),
                 (self.view_touches)(),
+                &self.drops,
                 SceneDelivery {
                     handler,
                     frames: self.frames.clone(),

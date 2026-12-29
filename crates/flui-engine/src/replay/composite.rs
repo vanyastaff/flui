@@ -7,11 +7,12 @@ use crate::{
     pipelines::variants::{coverage_must_not_fold, needs_portable},
     pixel_space::RootRect,
     record::{
-        clip_chain::{ClipChain, ClipForm, Cut, what_cuts},
+        clip_chain::{ClipChain, ClipForm},
         clip_slot::ClipSlot,
-        command_ir::GroupClip,
-        ink::PixelBox,
+        command_ir::{GroupClip, ScissorRect},
         instancing::TextureInstance,
+        lens::PaneLens,
+        texel_map::TexelMap,
         texel_read::TexelRead,
     },
     resources::uniform_pool::RingBlock,
@@ -67,18 +68,7 @@ impl GpuReplay {
         else {
             return Ok(());
         };
-        // A shape that holds what is left of the group whole cuts none of its pixels.
-        let (form, slot) = match (chain.form(), chain.shapes()) {
-            (ClipForm::Slot | ClipForm::Mask, Some(shapes)) => {
-                match what_cuts(&shapes, pixels_of(bounds)) {
-                    Cut::By(None) => (ClipForm::Scissor, None),
-                    Cut::By(Some(at)) => (ClipForm::Slot, Some(shapes[at])),
-                    Cut::BySeveral => (ClipForm::Mask, None),
-                }
-            }
-            (ClipForm::Slot, None) => (ClipForm::Mask, None),
-            (form, _) => (form, None),
-        };
+        let (form, slot) = chain.cut_over(bounds);
         // Coverage that varies inside a pixel folds into the group's alpha under some modes and
         // reaches the blender as a second source under more (`needs_portable`); of a group whose
         // own alpha is coverage only the first holds. Binary masks instead discard the outside
@@ -171,6 +161,7 @@ impl GpuReplay {
                     route: crate::resources::texture_cache::TexelRoute::Sampled,
                     sampling: foreground_sampling,
                     scissor,
+                    bends: false,
                 },
                 table.as_ref(),
                 ctx,
@@ -184,12 +175,76 @@ impl GpuReplay {
         }
         composite_result
     }
-}
 
-/// The whole pixels a quad over `bounds` may write.
-fn pixels_of(bounds: Rect<f64>) -> PixelBox {
-    let edges = [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()];
-    PixelBox::from(edges.map(|edge| edge as f32)).rounded_out()
+    /// Draws a pane of glass that bends the part `reads` of the root pixels `held` holds in
+    /// `texture` over its pixels `output` of `target`, in a pass of its own: where a mask cuts it, or
+    /// no segment follows it.
+    pub(crate) fn composite_pane(
+        &mut self,
+        (texture, held): (&wgpu::TextureView, TexelMap),
+        lens: &PaneLens,
+        (output, reads): (Rect<f64>, Rect<f64>),
+        (clip, scissor): (&GroupClip, ScissorRect),
+        ctx: &mut ReplayContext<'_>,
+        target: RenderTarget<'_>,
+    ) -> Result<()> {
+        let chain = &clip.chain;
+        let Some(bounds) = (scissor.map(RootRect::bounds).into_iter())
+            .chain(chain.root_pixels()?)
+            .try_fold(output, |bounds, cut| bounds.intersect(&cut))
+            .filter(|bounds| !bounds.is_empty())
+        else {
+            return Ok(());
+        };
+        let (form, slot) = chain.cut_over(bounds);
+        let is_masked = form == ClipForm::Mask;
+        let previous_uniform_size = std::mem::replace(&mut self.uniform_size, ctx.viewport_size);
+        let binding = if is_masked {
+            let footprint = super::clip::MaskFootprint::from_scissor(
+                None,
+                ctx.viewport_size,
+                self.attachment_origin,
+            );
+            self.prepare_clip_binding(chain, footprint, ctx)
+        } else {
+            self.prepare_unclipped_binding(ctx.device, ctx.pipelines, ctx.resources)
+        };
+        self.uniform_size = previous_uniform_size;
+        self.viewport_bind_group = binding?;
+        // The pane is the entry after the shape that cuts it, no clip where none does.
+        let cut = slot.unwrap_or(ClipSlot::NONE);
+        let table = ctx.resources.uniform_pool_mut().alloc_block(
+            RingBlock::ClipTable,
+            bytemuck::bytes_of(&[ClipSlot::NONE, cut, lens.shape]),
+            &ctx.pipelines.clip_table_bind_group_layout,
+        );
+        let mut instance = TextureInstance::new(bounds, held.uv(bounds), [1.0; 4])
+            .with_read(TexelRead::WHOLE.blended(BlendMode::SrcOver))
+            .with_clip_id(u32::from(slot.is_some()));
+        instance.near = held.middles_of(reads);
+        let _ = self.texture_batch.add(lens.on(instance, 2));
+        let drawn = self.flush_texture_batch_premultiplied_with_mode_and_clip(
+            crate::replay::TextureBatchDraw {
+                mode: BlendMode::SrcOver,
+                target,
+                texture_view: texture,
+                range: None,
+                route: crate::resources::texture_cache::TexelRoute::Sampled,
+                sampling: wgpu::FilterMode::Linear,
+                scissor,
+                bends: true,
+            },
+            Some(&table),
+            ctx,
+        );
+        if is_masked
+            && let Ok(unclipped) =
+                self.prepare_unclipped_binding(ctx.device, ctx.pipelines, ctx.resources)
+        {
+            self.viewport_bind_group = unclipped;
+        }
+        drawn
+    }
 }
 
 /// The part of a quad over `bounds` showing `uv` that lies in `cut`, `None`

@@ -1,0 +1,11 @@
+error[E0599]: the method `remember` exists for mutable reference `&mut Cx<'_, RenderForgetful>`, but its trait bounds were not satisfied
+  --> tests/compile_fail/a_body_remembers_what_its_type_names.rs:18:12
+   |
+10 | struct RenderForgetful {}
+   | ---------------------- doesn't satisfy `<_ as RenderConfig>::Recall = Remembered<_>`
+...
+18 |         cx.remember(());
+   |            ^^^^^^^^ method cannot be called on `&mut Cx<'_, RenderForgetful>` due to unsatisfied trait bounds
+   |
+   = note: the following trait bounds were not satisfied:
+           `<RenderForgetful as RenderConfig>::Recall = Remembered<_>`

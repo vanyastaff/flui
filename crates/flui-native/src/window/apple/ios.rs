@@ -37,8 +37,8 @@ use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
-    NSArray, NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol, NSPoint, NSRunLoop,
-    NSRunLoopCommonModes, NSSet, NSString, NSValue,
+    NSArray, NSBundle, NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol, NSPoint,
+    NSRunLoop, NSRunLoopCommonModes, NSSet, NSString, NSValue,
 };
 use objc2_quartz_core::{CADisplayLink, CALayer, CAMetalLayer};
 use objc2_ui_kit::{
@@ -53,6 +53,7 @@ use objc2_ui_kit::{
     UIWindowScene,
 };
 
+use crate::drag::apple::{DropTarget, UIKitDrops};
 use crate::host;
 use crate::host::{Host, WindowFacets, WindowPositions};
 use crate::host_window::HostWindow;
@@ -73,7 +74,9 @@ use crate::owner::signal::OwnerSignal;
 use crate::owner::window_delivery::{Retirement, WindowDelivery};
 use crate::platform::HostPlatform;
 use crate::text::TextInput;
-use crate::window::capabilities::{pointer_absence, pointer_lock_absence, scene_capabilities};
+use crate::version::gate::apple::AppleVersion;
+use crate::window::apple::scene_screen::{SceneScreen, package_orientations};
+use crate::window::capabilities::{SceneFacts, pointer_absence, scene_capabilities};
 use crate::window::installation::{PendingWindowInstallation, WindowInstallation};
 use crate::window::keyboard;
 use crate::window::screen_on::ScreenOn;
@@ -86,7 +89,7 @@ use flui_platform::{
 };
 use flui_platform::{
     Cursor, CursorError, PlatformWindow, RedrawRequester, SurfaceChange, SurfaceTarget,
-    WindowExecutionState, WindowId, WindowOptions,
+    WindowExecutionState, WindowId, WindowMode, WindowOptions,
 };
 use pointer_lock::PointerLocks;
 use status_bar::FluiViewController;
@@ -1523,7 +1526,23 @@ struct WindowMetrics {
     keyboard: flui_platform::SoftKeyboard,
 }
 
+/// The orientations the application's package lists, of an iPad or an iPhone:
+/// `infoDictionary` already holds the list of the device it runs on.
+fn listed_orientations(is_ipad: bool) -> crate::window::apple::scene_screen::Orientations {
+    let listed = NSBundle::mainBundle()
+        .objectForInfoDictionaryKey(&NSString::from_str("UISupportedInterfaceOrientations"))
+        .and_then(|value| value.downcast::<NSArray>().ok());
+    let names: Vec<String> = listed
+        .iter()
+        .flat_map(|names| names.iter())
+        .filter_map(|name| name.downcast::<NSString>().ok())
+        .map(|name| name.to_string())
+        .collect();
+    package_orientations(names.iter().map(String::as_str), is_ipad)
+}
+
 /// Whether `window` fills its screen, the one scene UIKit locks the pointer of
+/// and hides the status bar over
 /// ([`crate::window::apple::pointer_lock::fills_its_screen`]).
 fn fills_its_screen(window: &UIWindow) -> bool {
     let (own, screen) = (window.bounds().size, window.screen().bounds().size);
@@ -1608,9 +1627,13 @@ pub struct IOSWindow {
     pointer: Option<flui_platform::CapabilityAbsence>,
     /// The `UIPointerInteraction` installed on the view when `pointer.is_none()`.
     pointer_cursor: Option<crate::window::mobile_cursor::ios::uikit::PointerCursor>,
-    /// Why the window does not lock the pointer on this device; `None` where
-    /// it does ([`pointer_lock_absence`]).
-    pointer_lock: Option<flui_platform::CapabilityAbsence>,
+    /// The `UIDropInteraction` installed on the view, whose delegate it keeps.
+    _drop_target: DropTarget,
+    /// What this device leaves the window without: the pointer's lock and the
+    /// screen's orientation.
+    facts: SceneFacts,
+    /// UIKit's version, for what it can be asked of the orientation.
+    version: AppleVersion,
     /// The process's lock owner, which says whether the system holds this
     /// window's scene's pointer locked.
     locks: Rc<PointerLocks>,
@@ -1644,6 +1667,7 @@ impl IOSWindow {
         turn: &Rc<crate::owner::signal::OwnerTurnSlot>,
         displays: Arc<dyn HostDisplays>,
         touches: Box<dyn ViewTouches>,
+        drops: &Rc<UIKitDrops>,
         positions: &WindowPositions<ViewRef>,
         handler: SceneDelivery,
         SharedByWindows { locks, idle_timer }: &SharedByWindows,
@@ -1669,13 +1693,19 @@ impl IOSWindow {
         }));
         let dark = Rc::new(Cell::new(false));
         let pointer = pointer_absence(displays.shows_a_pointer());
-        let pointer_lock = pointer_lock_absence(displays.shows_a_pointer(), locks.tells_locks());
+        let version = AppleVersion::read();
+        let is_ipad = displays.shows_a_pointer();
+        let facts = SceneFacts::of(is_ipad, locks.tells_locks(), version);
         let status_bar = status_bar::StatusBar::new(
             mtm,
-            pointer_lock.is_none().then(|| status_bar::PreferredLock {
-                locks: Rc::downgrade(locks),
-                window: id,
-            }),
+            SceneScreen::new(listed_orientations(is_ipad), version),
+            facts
+                .pointer_lock
+                .is_none()
+                .then(|| status_bar::PreferredLock {
+                    locks: Rc::downgrade(locks),
+                    window: id,
+                }),
         );
         let view = FluiView::new(
             mtm,
@@ -1689,12 +1719,12 @@ impl IOSWindow {
                 screen: Rc::clone(&screen),
                 window: id,
             },
-            pointer_lock.is_none().then(|| ViewPointerLock {
+            facts.pointer_lock.is_none().then(|| ViewPointerLock {
                 locks: Rc::clone(locks),
                 window: id,
             }),
         );
-        if pointer_lock.is_none() {
+        if facts.pointer_lock.is_none() {
             locks.register(
                 id,
                 objc2::rc::Weak::from_retained(&view),
@@ -1719,6 +1749,7 @@ impl IOSWindow {
         let pointer_cursor = pointer
             .is_none()
             .then(|| crate::window::mobile_cursor::ios::uikit::PointerCursor::install(&view, mtm));
+        let drop_target = DropTarget::install(&view, &delivery, drops, mtm);
         Self {
             facets,
             native: NativeOwner::new(
@@ -1738,7 +1769,9 @@ impl IOSWindow {
             id,
             pointer,
             pointer_cursor,
-            pointer_lock,
+            _drop_target: drop_target,
+            facts,
+            version,
             locks: Rc::clone(locks),
             idle_timer: Rc::clone(idle_timer),
             screen_on: ScreenOn::default(),
@@ -2034,6 +2067,35 @@ impl IOSWindow {
         Ok(())
     }
 
+    /// The scene's window now, cloned out: no borrow is held while UIKit is
+    /// messaged.
+    fn attached_window(&self) -> Option<Retained<UIWindow>> {
+        let attachment = self.native.get(self.main).attachment.borrow();
+        attachment.as_ref().map(|attached| attached.window.clone())
+    }
+
+    /// Which way up the scene stands, 0 while UIKit does not know.
+    fn interface_orientation(&self) -> u32 {
+        #[expect(
+            deprecated,
+            reason = "`effectiveGeometry` starts at iOS 16, above the floor"
+        )]
+        let stands = self
+            .attached_window()
+            .and_then(|window| window.windowScene())
+            .map(|scene| scene.interfaceOrientation());
+        stands.map_or(0, |stands| u32::try_from(stands.0).unwrap_or(0))
+    }
+
+    /// Whether the window asked for the screen without its bars and has it to
+    /// itself. A window out of its scene keeps what it asked.
+    fn is_fullscreen(&self) -> bool {
+        self.status_bar.screen(self.main).wants_fullscreen()
+            && self
+                .attached_window()
+                .is_none_or(|window| fills_its_screen(&window))
+    }
+
     /// What the scene's lifecycle lets the window run now; a closed window is
     /// detached. Read without publishing, as the snapshot reads it.
     fn execution_now(&self) -> WindowExecutionState {
@@ -2074,11 +2136,17 @@ impl IOSWindow {
                     (!self.refusing_safe_area.replace(true)).then_some(error),
                 ),
             };
+        let fullscreen = self.is_fullscreen();
         let sample = Sample::read(geometry, |state| {
             let state = state
                 // A scene cannot hide its window; in the background the system
                 // keeps it from the screen, which is its occlusion.
                 .with_visible(!closed)
+                .with_mode(if fullscreen {
+                    WindowMode::Fullscreen
+                } else {
+                    WindowMode::Normal
+                })
                 .with_resizable(false)
                 .with_frame(flui_platform::WindowFrame::None)
                 .with_display(self.screen.get().id);
@@ -2099,7 +2167,7 @@ impl IOSWindow {
                 hovered: self.delivery.hovered(),
                 // A scene has no activation apart from its focus.
                 focus: flui_platform::WindowFocus::reported(focused, focused),
-                capabilities: scene_capabilities(self.pointer_lock),
+                capabilities: scene_capabilities(self.facts),
                 // The user can resize a scene in Stage Manager or split view,
                 // which this host does not read: it cannot tell.
                 interaction: flui_platform::WindowInteraction::Unknown,
@@ -2356,6 +2424,7 @@ impl SceneWindows for IOSWindows {
         turn: &Rc<crate::owner::signal::OwnerTurnSlot>,
         displays: Arc<dyn HostDisplays>,
         touches: Box<dyn ViewTouches>,
+        drops: &Rc<UIKitDrops>,
         handler: SceneDelivery,
     ) -> Rc<dyn SceneWindow> {
         let window = Rc::new(IOSWindow::new(
@@ -2365,6 +2434,7 @@ impl SceneWindows for IOSWindows {
             turn,
             displays,
             touches,
+            drops,
             &self.positions,
             handler,
             self.shared(marker),
@@ -2396,9 +2466,10 @@ impl host::Window<IOSLoop> for IOSWindow {
     fn capabilities(owner: &IOSLoop, windows: &IOSWindows) -> WindowCapabilities {
         let tells_locks = MainThreadMarker::new()
             .is_some_and(|marker| windows.shared(marker).locks.tells_locks());
-        scene_capabilities(pointer_lock_absence(
+        scene_capabilities(SceneFacts::of(
             owner.displays.shows_a_pointer(),
             tells_locks,
+            AppleVersion::read(),
         ))
     }
 
@@ -2679,11 +2750,10 @@ impl PlatformWindow for IOSWindow {
             return Err(ApplyError::Closed);
         }
         // The system owns the surface: admission refuses every command but a
-        // close, a screen that stays on, a pointer lock where the device takes
-        // one, and what the
-        // scene always is: the normal mode and level. A scene cannot bring
-        // itself to the foreground: the user and the system decide which app
-        // is shown.
+        // close, a screen that stays on, has no bars or is held one way up, a
+        // pointer lock where the device takes one, and what the scene always
+        // is: the normal level. A scene cannot bring itself to the foreground:
+        // the user and the system decide which app is shown.
         match command.against(&self.snapshot.published_capabilities())? {
             WindowCommand::Close => {
                 crate::owner::apple::ios::request_close(self.id);
@@ -2706,8 +2776,22 @@ impl PlatformWindow for IOSWindow {
             WindowCommand::KeepScreenOn(on) => self
                 .screen_on
                 .keep(on, || Ok(self.idle_timer.hold(self.main))),
-            WindowCommand::SetMode(flui_platform::WindowMode::Normal)
-            | WindowCommand::SetLevel(flui_platform::WindowLevel::Normal)
+            WindowCommand::SetMode(mode @ (WindowMode::Fullscreen | WindowMode::Normal)) => {
+                let screen = self.status_bar.screen(self.main);
+                if screen.ask_fullscreen(mode == WindowMode::Fullscreen) {
+                    self.status_bar.refresh_bars(self.main);
+                }
+                self.delivery.publish_state();
+                Ok(())
+            }
+            WindowCommand::HoldOrientation(orientation) => {
+                let screen = self.status_bar.screen(self.main);
+                if screen.hold(orientation, self.interface_orientation()) {
+                    self.status_bar.refresh_orientation(self.main, self.version);
+                }
+                Ok(())
+            }
+            WindowCommand::SetLevel(flui_platform::WindowLevel::Normal)
             | WindowCommand::RequestAttention(None)
             | WindowCommand::ExcludeFromCapture(false) => Ok(()),
             other => Err(crate::window::state::not_carried_out(&other)),

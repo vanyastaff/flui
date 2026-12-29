@@ -4,7 +4,9 @@
 
 use std::rc::Rc;
 
-use flui_objects::{ItemExtentDelegate, Placement, RenderSliverVariedExtentList, StickyRows};
+use flui_objects::{
+    ItemEffect, ItemExtentDelegate, Placement, RenderSliverVariedExtentList, StickyRows,
+};
 use flui_semantics::SetSize;
 
 use super::lazy_render::{ItemBuilder, LazyMultiBoxRender};
@@ -74,6 +76,13 @@ impl LazyMultiBoxRender for RenderSliverVariedExtentList {
         placement: Option<&Placement>,
     ) -> flui_rendering::RenderUpdateImpact {
         RenderSliverVariedExtentList::set_placement(self, placement)
+    }
+
+    fn set_item_effect(
+        &mut self,
+        effect: Option<&Rc<dyn ItemEffect>>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        RenderSliverVariedExtentList::set_item_effect(self, effect)
     }
 }
 

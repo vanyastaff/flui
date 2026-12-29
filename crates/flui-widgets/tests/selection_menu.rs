@@ -395,6 +395,10 @@ fn strings(labels: &[&str]) -> Vec<String> {
 ///
 /// Red-check: offer every item whatever its action says (Cut and Copy
 /// show).
+/// ```diff
+/// src/text/selection_menu/host.rs
+/// -            .filter(|item| item.is_enabled())
+/// ```
 pub(crate) fn the_toolbar_offers_only_what_the_field_can_do() {
     let mut scene = Scene::with(|field| field.obscure_text(true), None);
     let at = scene.along(20.0);
@@ -408,6 +412,10 @@ pub(crate) fn the_toolbar_offers_only_what_the_field_can_do() {
 /// editing commands, and perform through the app's `Actions`.
 ///
 /// Red-check: leave out the scope's commands (Shout is missing).
+/// ```diff
+/// src/text/selection_menu/host.rs
+/// -            .chain(scope_commands)
+/// ```
 pub(crate) fn added_commands_follow_the_editing_commands() {
     let mut scene = Scene::with(
         |field| field.menu_command(GestureCommand::new("Whisper", Whisper)),
@@ -429,6 +437,12 @@ pub(crate) fn added_commands_follow_the_editing_commands() {
 /// a key takes it away with the handles.
 ///
 /// Red-check: keep the toolbar through a handle drag.
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -        self.hide_toolbar(&mut failure);
+///  failure.resume();
+///  let grip = self.end_line(side).map(|(middle, _)| middle - global);
+/// ```
 pub(crate) fn a_handle_drag_hides_the_toolbar_until_it_lets_go() {
     let mut scene = Scene::plain();
     let at = scene.along(width_of("alpha be"));
@@ -465,8 +479,19 @@ pub(crate) fn a_handle_drag_hides_the_toolbar_until_it_lets_go() {
 /// field with no menu opens no popup though the app gives one, and leaves
 /// the menu key to an enclosing answer.
 ///
-/// Red-check: ignore the field's policy (the toolbar shows); bind the
-/// menu key in a field with no menu (the enclosing answer is not heard).
+/// Red-check: ignore the field's policy (the toolbar shows).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -            let toolbar = self.menu.policy().after_long_press();
+/// +            let toolbar = true;
+/// ```
+/// Red-check: bind the menu key in a field with no menu (the enclosing
+/// answer is not heard).
+/// ```diff
+/// src/text/selection_menu/host.rs
+/// -        if let Some(host) = self.owner_opens() {
+/// +        if let Some(host) = self.host.upgrade() {
+/// ```
 pub(crate) fn a_policy_or_no_menu_keeps_the_menu_away() {
     let mut scene = Scene::with(|field| field.menu_policy(SelectionMenuPolicy::NEVER), None);
     let at = scene.along(width_of("alpha be"));
@@ -495,6 +520,10 @@ pub(crate) fn a_policy_or_no_menu_keeps_the_menu_away() {
 /// paste and select all, and the next tap takes it away.
 ///
 /// Red-check: let a lift from the caret's handle do nothing (no toolbar).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -                    handles.caret_tapped();
+/// ```
 pub(crate) fn a_tap_on_the_caret_handle_toggles_the_toolbar() {
     let mut scene = Scene::with(
         |field| {
@@ -528,6 +557,11 @@ pub(crate) fn a_tap_on_the_caret_handle_toggles_the_toolbar() {
 ///
 /// Red-check: leave a shown toolbar as the field's last build left it
 /// (Whisper is missing).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -        if !self.menu.configured(post_frame.as_ref()) {
+/// +        if !self.menu.configured(post_frame.as_ref()) || true {
+/// ```
 pub(crate) fn a_rebuilt_field_refreshes_its_shown_toolbar() {
     let mut scene = Scene::app_handles();
     let at = scene.along(width_of("alpha be"));
@@ -558,8 +592,19 @@ pub(crate) fn a_rebuilt_field_refreshes_its_shown_toolbar() {
 /// performs it and takes the toolbar away. A toolbar shown again starts
 /// from its row.
 ///
-/// Red-check: lay every button out (no "More" button shows); show the
-/// row's buttons under the column (Cut is still announced).
+/// Red-check: lay every button out (no "More" button shows).
+/// ```diff
+/// /crates/flui-objects/src/layout/toolbar_items.rs
+/// -        let row_len = row_len(&widths, held_back, max_width);
+/// +        let row_len = items;
+/// ```
+/// Red-check: show the row's buttons under the column (Cut is still
+/// announced).
+/// ```diff
+/// /crates/flui-objects/src/layout/toolbar_items.rs
+/// -            slot >= self.row_len
+/// +            true
+/// ```
 pub(crate) fn a_toolbar_wider_than_the_window_moves_its_last_commands_behind_more() {
     let mut scene = Scene::with(
         |field| {
@@ -631,6 +676,11 @@ pub(crate) fn a_toolbar_wider_than_the_window_moves_its_last_commands_behind_mor
 ///
 /// Red-check: build the toolbar under the overlay's direction (Cut is left
 /// of Copy).
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -    let direction = host.direction();
+/// +    let direction = TextDirection::Ltr;
+/// ```
 pub(crate) fn the_toolbar_reads_in_the_field_s_direction() {
     let mut scene = Scene::framed(
         |field| field.menu_policy(SelectionMenuPolicy::ALWAYS),
@@ -652,6 +702,11 @@ pub(crate) fn the_toolbar_reads_in_the_field_s_direction() {
 ///
 /// Red-check: close a replaced look's popup only at the next opening (it
 /// stays open).
+/// ```diff
+/// src/text/selection_menu/host.rs
+/// -        if self.has_retired()
+/// +        if false
+/// ```
 pub(crate) fn a_field_rebuilt_without_its_menu_closes_the_popup() {
     let mut scene = Scene::plain();
     let _ = scene.parts.field_focus.request_focus();
@@ -671,6 +726,11 @@ pub(crate) fn a_field_rebuilt_without_its_menu_closes_the_popup() {
 ///
 /// Red-check: attach no secondary tap of its own to the field (the area's
 /// menu opens alone).
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -        if gestures && self.touch_handles.menu().look().is_some() {
+/// +        if false {
+/// ```
 pub(crate) fn a_field_s_secondary_click_wins_over_an_enclosing_menu() {
     let mut scene = Scene::framed(
         |field| field,
@@ -698,8 +758,18 @@ pub(crate) fn a_field_s_secondary_click_wins_over_an_enclosing_menu() {
 /// both, and a policy that shows nothing after a long press shows neither.
 ///
 /// Red-check: show the toolbar after a long press only over a selection
-/// (none over the caret); show it with a handle under the caret (one
-/// follower too many).
+/// (none over the caret).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -                Some(Shown::Caret | Shown::CaretToolbar) => caret,
+/// +                Some(Shown::Caret | Shown::CaretToolbar) => false,
+/// ```
+/// Red-check: show it with a handle under the caret (one follower too many).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -                Shown::CaretToolbar
+/// +                Shown::Caret
+/// ```
 pub(crate) fn a_caret_long_press_shows_the_toolbar_over_the_caret() {
     let caret = |handle: CaretHandle, policy: SelectionMenuPolicy| {
         let mut scene = Scene::with(
@@ -916,10 +986,33 @@ impl Scene {
 /// the selection is from the toolbar.
 ///
 /// Red-check: centre the toolbar on the selection's start (it stands half
-/// the selected word to the left); place it in the whole overlay (the second
-/// row stands over the line, in the safe area); leave out the handle's
-/// clearance (the second row stands 8 under the line); shrink it to the
-/// roomier side (the third row's toolbar is shorter).
+/// the selected word to the left).
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -        Point::new(under.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
+/// +        Point::new(over.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
+/// ```
+/// Red-check: place it in the whole overlay (the second row stands over the
+/// line, in the safe area).
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -                PlacementArea::of(ctx),
+/// +                PlacementArea::default(),
+/// ```
+/// Red-check: leave out the handle's clearance (the second row stands 8 under
+/// the line).
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -        Point::new(under.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
+/// +        Point::new(under.dx, under.dy),
+/// ```
+/// Red-check: shrink it to the roomier side (the third row's toolbar is
+/// shorter).
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -        .no_fit(NoFit::Overlap)
+/// +        .no_fit(NoFit::Shrink)
+/// ```
 pub(crate) fn the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe_area() {
     // The middle of "beta", which a long press in it selects.
     let middle = f64::midpoint(start_of("alpha "), width_of("alpha beta"));
@@ -979,6 +1072,11 @@ pub(crate) fn the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe
 ///
 /// Red-check: place the toolbar afresh on each rebuild (it goes back over
 /// the line at the first scroll back).
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -                self.placement.clone(),
+/// +                PlacementMemory::new(),
+/// ```
 pub(crate) fn the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare() {
     type Controls = fn(DefaultSelectionControls) -> DefaultSelectionControls;
     let looks: [(&str, Controls); 2] = [
@@ -1191,8 +1289,22 @@ impl HarnessScene {
 /// editing commands; Copy writes the selection to the clipboard and takes
 /// the toolbar away, leaving the selection.
 ///
-/// Red-check: show no toolbar after a long press (no toolbar node); place
-/// it unclamped (it hangs off the left edge).
+/// Red-check: show no toolbar after a long press (no toolbar node).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -            if toolbar && over {
+/// +            if false {
+/// ```
+/// Red-check: place it unclamped (it hangs off the left edge).
+/// ```diff
+/// /crates/flui-platform/src/window/popup.rs
+/// -        let x = within(
+/// -            x,
+/// -            child.width,
+/// -            (inside.left(), inside.right()),
+/// -            direction == TextDirection::Ltr,
+/// -        );
+/// ```
 pub(crate) fn a_long_press_shows_the_toolbar_whose_copy_writes_the_clipboard() {
     let mut scene = HarnessScene::plain();
     scene.long_press(scene.along(width_of("alpha be")));
@@ -1231,6 +1343,12 @@ pub(crate) fn a_long_press_shows_the_toolbar_whose_copy_writes_the_clipboard() {
 ///
 /// Red-check: let a secondary press start the selection drag (the click on
 /// the selection collapses it, and Cut and Copy are missing).
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -                    handles.menu().secondary_down(position, resolve(position));
+/// -                    return;
+/// +                    handles.menu().secondary_down(position, resolve(position));
+/// ```
 pub(crate) fn a_secondary_click_opens_the_popup_on_the_selection() {
     let mut scene = HarnessScene::plain();
     let _ = scene.field_focus.request_focus();
@@ -1262,6 +1380,13 @@ pub(crate) fn a_secondary_click_opens_the_popup_on_the_selection() {
 ///
 /// Red-check: leave `ShowContextMenuIntent` unbound in the field (the key
 /// opens nothing).
+/// ```diff
+/// src/text/editable_text.rs
+/// -                erased_action::<ShowContextMenuIntent>(ShowSelectionMenu::new(
+/// -                    self.touch_handles.menu(),
+/// -                    enclosing.as_ref(),
+/// -                )),
+/// ```
 pub(crate) fn the_menu_key_and_assistive_technology_open_the_popup() {
     let mut scene = HarnessScene::plain();
     let _ = scene.field_focus.request_focus();
@@ -1308,13 +1433,66 @@ pub(crate) fn the_menu_key_and_assistive_technology_open_the_popup() {
     assert!(scene.field_focus.has_focus(), "the menu focused the field");
 }
 
+/// The key each platform opens a context menu with opens the popup of the focused field: a Mac's
+/// keyboard has no Menu key, so Control+Enter does it there, and it types no line.
+pub(crate) fn each_platforms_key_opens_the_popup() {
+    use flui_platform::TargetPlatform;
+    use flui_view::environment::PlatformConvention;
+
+    for (platform, key) in [
+        (TargetPlatform::MacOS, "Control+Enter"),
+        (TargetPlatform::iOS, "Control+Enter"),
+        (TargetPlatform::Android, "ContextMenu"),
+        (TargetPlatform::Windows, "Shift+F10"),
+    ] {
+        let mut scene = Scene::framed(
+            |field| field,
+            None,
+            |page| PlatformConvention::new(platform, page).boxed(),
+        );
+        let _ = scene.parts.field_focus.request_focus();
+        scene.parts.controller.set_selection(0, 5);
+        scene.settle();
+        scene.key(key);
+        assert_eq!(scene.popup(), strings(&EDITING), "{platform:?}: {key}");
+        assert_eq!(scene.parts.controller.text(), WORDS, "{platform:?}");
+        scene.key("Escape");
+        assert_eq!(scene.popup(), Vec::<String>::new(), "{platform:?}");
+        scene.t.finish();
+
+        // A touch shows the toolbar, whose items take no focus: it names the same key, that of
+        // the text's platform, though it stands in the overlay above that convention.
+        let mut scene = HarnessScene::framed(
+            |field| field.menu_policy(SelectionMenuPolicy::ALWAYS),
+            None,
+            |page| PlatformConvention::new(platform, page).boxed(),
+        );
+        scene.long_press(scene.along(width_of("alpha be")));
+        assert!(!scene.toolbar().is_empty(), "{platform:?}: a toolbar");
+        let named = scene
+            .tree()
+            .nodes()
+            .filter(|node| node.raw().has_popup() == Some(accesskit::HasPopup::Menu))
+            .find_map(|node| node.raw().keyboard_shortcut().map(str::to_owned))
+            .unwrap_or_default();
+        assert!(
+            named.split(' ').any(|named| named == key),
+            "{platform:?}: the toolbar names {named:?}, and {key} opens the menu"
+        );
+    }
+}
+
 /// Assistive technology cuts and pastes in a field that does not hold the
 /// focus: it opens the field's popup, which focuses the field, and clicks
 /// Cut, then Paste. The cut deletes once the clipboard took the text, and
 /// the paste puts it back, both under the one rule their answers re-check.
 ///
-/// Red-check: refuse an assistive edit at a field without the focus at its
-/// start (the popup focuses the field first, so both still land).
+/// Red-check: open the popup for assistive technology without focusing the
+/// field first (the cut and the paste are refused at its start).
+/// ```diff
+/// src/text/editable_text/field_view.rs
+/// -                focus.focus(ctx);
+/// ```
 pub(crate) fn assistive_technology_cuts_and_pastes_in_an_unfocused_field() {
     let mut scene = HarnessScene::plain();
     scene.controller.set_selection(0, 5);
@@ -1367,6 +1545,10 @@ pub(crate) fn assistive_technology_cuts_and_pastes_in_an_unfocused_field() {
 ///
 /// Red-check: let the cut start at a field without the focus (the clipboard
 /// takes "beta" and the field keeps it).
+/// ```diff
+/// src/text/editable_text/clipboard.rs
+/// -            && (intent == CopySelectionTextIntent::Copy || self.admits_edit())
+/// ```
 pub(crate) fn a_toolbar_cut_at_a_field_without_the_focus_is_refused() {
     let mut scene = HarnessScene::plain();
     scene.long_press(scene.along(width_of("alpha be")));
@@ -1395,7 +1577,12 @@ pub(crate) fn a_toolbar_cut_at_a_field_without_the_focus_is_refused() {
 /// Assistive technology's click on a toolbar button performs it and takes
 /// the toolbar away, as a tap does.
 ///
-/// Red-check: close the toolbar only from the button's tap (it stays).
+/// Red-check: leave the toolbar up after an item is chosen (it stays).
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -        .map(|item| item.when_chosen(Rc::clone(&chosen)))
+/// +        .map(|item| item)
+/// ```
 pub(crate) fn an_assistive_click_on_the_toolbar_takes_it_away() {
     let mut scene = HarnessScene::plain();
     scene.long_press(scene.along(width_of("alpha be")));
@@ -1424,9 +1611,13 @@ pub(crate) fn an_assistive_click_on_the_toolbar_takes_it_away() {
 /// tap where Copy went copies. Scrolled to the window's top, it is placed
 /// again, under the line.
 ///
-/// Red-check: place the toolbar once where the selection was (the tap
-/// lands over it); hear only a leader's resize (the scrolled toolbar
-/// leaves the window).
+/// Red-check: hear only a leader's resize (the scrolled toolbar leaves the
+/// window).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -                        let placed = rebuilt || (moved && handles.menu.toolbar_shown());
+/// +                        let placed = rebuilt;
+/// ```
 pub(crate) fn the_toolbar_follows_a_scroll() {
     let scroll = ScrollController::new();
     let page = scroll.clone();
@@ -1473,6 +1664,11 @@ pub(crate) fn the_toolbar_follows_a_scroll() {
 ///
 /// Red-check: close the open popup only when the look changes (it stays,
 /// without Whisper).
+/// ```diff
+/// src/text/selection_menu/host.rs
+/// -        if changed && same_look {
+/// +        if false {
+/// ```
 pub(crate) fn a_field_rebuilt_with_other_commands_closes_the_popup() {
     let controller = TextEditingController::with_text(WORDS);
     let field_focus = FocusNode::with_debug_label("field");
@@ -1530,8 +1726,13 @@ pub(crate) fn a_field_rebuilt_with_other_commands_closes_the_popup() {
 /// A field rebuilt with no menu while its toolbar shows takes the toolbar
 /// away, though its handles look the same. Only the field rebuilds.
 ///
-/// Red-check: only show the toolbar again after a rebuild, without taking
-/// it away first (the old toolbar stays).
+/// Red-check: only show the toolbar again after a rebuild, without taking it
+/// away first (the old toolbar stays).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -        self.hide_toolbar(&mut failure);
+///  self.show_toolbar(&mut failure);
+/// ```
 pub(crate) fn a_field_rebuilt_without_its_menu_takes_its_toolbar_away() {
     let controller = TextEditingController::with_text(WORDS);
     let field_focus = FocusNode::with_debug_label("field");

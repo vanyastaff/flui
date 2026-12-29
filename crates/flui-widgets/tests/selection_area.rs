@@ -482,6 +482,11 @@ pub(crate) fn a_document_selection_snaps_into_its_texts_or_is_withheld() {
 ///
 /// Red-check: make a linked selectable paragraph merge its descendants
 /// (the two links fold into one node with the last handler).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph.rs
+/// -                    config.set_merge_boundary(true);
+/// +                    config.set_merging_semantics_of_descendants(true);
+/// ```
 pub(crate) fn links_in_a_selection_area_keep_their_own_nodes() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::Text;
@@ -534,6 +539,11 @@ pub(crate) fn links_in_a_selection_area_keep_their_own_nodes() {
 ///
 /// Red-check: snap ends to a `char` boundary only (the report holds half of
 /// the long grapheme).
+/// ```diff
+/// /crates/flui-widgets/src/text/selection_area/mod.rs
+/// -            let byte = text_boundaries::grapheme_floor(&text, at.byte());
+/// +            let byte = text.floor_char_boundary(at.byte());
+/// ```
 pub(crate) fn an_assistive_end_inside_a_long_grapheme_snaps_to_its_start() {
     let grapheme = format!("e{}", "\u{301}".repeat(130));
     let text = format!("ab{grapheme}c");
@@ -569,16 +579,30 @@ pub(crate) fn an_assistive_end_inside_a_long_grapheme_snaps_to_its_start() {
 /// An offstage paragraph between two selected ones is not in the document,
 /// so it is not in the selected text either.
 ///
-/// Red-check: keep offstage entries in the reading order (the report holds
-/// "Hidden" between the two visible texts).
+/// Red-check: order and keep every mounted text by its layout, not by what is
+/// published (the report holds "Hidden" between the two visible texts).
+/// ```diff
+/// src/text/selection_area/order.rs
+/// -                        published,
+/// +                        published: published.filter(|_| false),
+/// @@
+/// -            None => (is_empty() || is_document_text(self.owner, &entry.subtree)) && shown(),
+/// +            None => true,
+/// ```
 pub(crate) fn offstage_text_is_left_out_of_the_selection() {
+    use flui_objects::CrossAxisAlignment;
     use flui_widgets::Offstage;
 
-    let (area, seen) = recorded_area(Column::new((
-        Text::new("Alpha"),
-        Offstage::new().child(Text::new("Hidden")),
-        Text::new("Omega"),
-    )));
+    let (area, seen) = recorded_area(
+        // Start-aligned, the offstage text is laid out where "Omega" is, so only its not being
+        // presented keeps it from reading between the two.
+        Column::new((
+            Text::new("Alpha"),
+            Offstage::new().child(Text::new("Hidden")),
+            Text::new("Omega"),
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::Start),
+    );
     let mut laid = mounted(area);
     let (first, last) = {
         let tree = consumer(&laid);
@@ -598,11 +622,16 @@ pub(crate) fn offstage_text_is_left_out_of_the_selection() {
     );
 }
 
+/// A frame request that panics while a selection commits still lets the area's
 /// listener hear of it, and the failure is reported, not unwound into it.
-/// listener hear of it, and the failure is not swallowed.
 ///
-/// Red-check: call the listener after the wake without containment (the
-/// listener never hears of the committed selection).
+/// Red-check: let a failing frame request unwind into the caller that asked
+/// for it.
+/// ```diff
+/// /crates/flui-view/src/owner/external_build_inbox.rs
+/// -        wake.contain(|| self.request_frame_if_needed(has_fresh_work, request_frame));
+/// +        let _ = self.request_frame_if_needed(has_fresh_work, request_frame);
+/// ```
 pub(crate) fn a_panicking_wake_still_reports_the_committed_selection() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -648,6 +677,11 @@ pub(crate) fn a_panicking_wake_still_reports_the_committed_selection() {
 ///
 /// Red-check: leave a document's children in tree order (every case but
 /// the RTL row reads its texts in authored order).
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/semantics.rs
+/// -    children.extend(order.into_iter().filter_map(|index| slots[index].take()));
+/// +    children.extend(slots.into_iter().flatten());
+/// ```
 pub(crate) fn a_document_reads_its_texts_where_they_are_laid_out() {
     use flui_objects::CrossAxisAlignment;
     use flui_objects::VerticalDirection;
@@ -740,6 +774,11 @@ pub(crate) fn a_document_reads_its_texts_where_they_are_laid_out() {
 ///
 /// Red-check: extract each passed-over text to its authored end (the report
 /// holds "hidden").
+/// ```diff
+/// src/text/selection_area/order.rs
+/// -                range: shown..end.min(text.shown).max(shown),
+/// +                range: start..end,
+/// ```
 pub(crate) fn a_line_limit_bounds_what_a_paragraph_reports() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::Text;
@@ -817,6 +856,12 @@ pub(crate) fn a_cut_text_is_read_and_reported_whole() {
 ///
 /// Red-check: route a blocked text's selection to the document (the area
 /// accepts it and reports "Blocked").
+/// ```diff
+/// /crates/flui-semantics/src/owner.rs
+/// -            if text.config().blocks_user_actions() {
+/// -                return None;
+/// -            }
+/// ```
 pub(crate) fn blocked_text_refuses_assistive_selection() {
     let (area, seen) = recorded_area(Column::new((
         Text::new("Alpha"),
@@ -850,48 +895,16 @@ pub(crate) fn blocked_text_refuses_assistive_selection() {
     assert!(seen.borrow().is_empty(), "the area saw no selection");
 }
 
-/// Sort keys that reverse two texts reverse them in the report too: the
-/// report follows the publication, not the render tree.
-///
-/// Red-check: order the texts by place in the render tree (the report is
-/// "\n").
-pub(crate) fn sort_keys_order_the_reported_text() {
-    use flui_semantics::{SemanticsConfiguration, SemanticsSortKey};
-
-    let keyed = |text: &str, order: f64| {
-        let mut config = SemanticsConfiguration::new();
-        config.set_sort_key(SemanticsSortKey::new(order));
-        Semantics::from_configuration(config)
-            .container(true)
-            .child(Text::new(text.to_owned()))
-    };
-    let (area, seen) = recorded_area(Column::new((keyed("Alpha", 2.0), keyed("Beta", 1.0))));
-    let mut laid = mounted(area);
-    let (alpha, beta, text) = {
-        let tree = consumer(&laid);
-        let state = tree.state();
-        (
-            runs_of(&paragraph(state, "Alpha")),
-            runs_of(&paragraph(state, "Beta")),
-            find_all(state, Role::Document)[0].document_range().text(),
-        )
-    };
-    assert_eq!(text, "BetaAlpha", "the document reads by sort key");
-    laid.invoke_semantics_action(selection_request(beta[0], at(beta[0], 0), at(alpha[0], 5)))
-        .expect("a selection across both texts is accepted");
-    laid.tick();
-    assert_eq!(
-        *seen.borrow(),
-        vec![Some("Beta\nAlpha".to_owned())],
-        "the report covers what the adapter selected"
-    );
-}
-
 /// A text whose semantics label is empty publishes nothing, so a selection
 /// across it does not report it.
 ///
 /// Red-check: keep every mounted text in the order (the report holds
 /// "silent").
+/// ```diff
+/// src/text/selection_area/order.rs
+/// -            Some(published) => published.contains_key(&entry.anchor) || (is_empty() && shown()),
+/// +            Some(_) => true,
+/// ```
 pub(crate) fn a_silenced_text_is_left_out_of_the_selection() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::Text;
@@ -927,9 +940,21 @@ pub(crate) fn a_silenced_text_is_left_out_of_the_selection() {
 /// covers, and a link keeps its override as its name.
 ///
 /// Red-check: read a selectable text that overrides a span through its
-/// label (the text holds its runs itself, so no region holds "Hi ");
-/// publish no region for a silenced span (its runs have no owner, so the
-/// text keeps them all).
+/// label (the text holds its runs itself, so no region holds "Hi ").
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph.rs
+/// -        } else if is_overridden() {
+/// -            Reading::Regions
+/// +        } else if is_overridden() {
+/// +            Reading::Label
+/// ```
+/// Red-check: publish no region for a silenced span (its runs have no owner,
+/// so the text keeps them all).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph/links.rs
+/// -            if silenced && !hosting {
+/// +            if silenced {
+/// ```
 pub(crate) fn span_overrides_read_their_override_and_hold_their_runs() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::Text;
@@ -1011,6 +1036,11 @@ fn painted_selections(laid: &LaidOut) -> Vec<Option<std::ops::Range<usize>>> {
 ///
 /// Red-check: never hand the paragraphs their parts (every paragraph
 /// reports `None`).
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -            *entry.part.borrow_mut() = part;
+/// +            drop(part);
+/// ```
 pub(crate) fn a_selection_highlights_the_parts_it_covers() {
     let (area, _seen) = recorded_area(Column::new((
         Text::new("Alpha beta"),
@@ -1048,8 +1078,13 @@ pub(crate) fn a_selection_highlights_the_parts_it_covers() {
 /// the selection's ends stays covered whole, and the text the selection
 /// starts in stays covered to its end.
 ///
-/// Red-check: hand the paragraphs parts bounded by their text at selection
-/// time (the edited texts keep `0..11` and `6..10`).
+/// Red-check: bound a part that runs to its text's end by the length the text
+/// had at selection time (the edited texts keep `6..10` and `0..11`).
+/// ```diff
+/// src/text/selection_area/order.rs
+/// -                None => (text.text.len(), Bound::Edge),
+/// +                None => (text.text.len(), Bound::At(text.text.len())),
+/// ```
 pub(crate) fn an_edited_text_keeps_its_highlight_current() {
     let view = |first: &str, middle: &str| {
         SelectionArea::new(Column::new((
@@ -1089,6 +1124,12 @@ pub(crate) fn an_edited_text_keeps_its_highlight_current() {
 ///
 /// Red-check: ignore the area's own style (the first case paints the
 /// inherited colour).
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -            .or_else(|| DefaultSelectionStyle::maybe_of(ctx))
+/// +            .filter(|_| false)
+/// +            .or_else(|| DefaultSelectionStyle::maybe_of(ctx))
+/// ```
 pub(crate) fn the_highlight_colour_follows_the_area_style() {
     use flui_painting::styling::Color;
     use flui_widgets::{DefaultSelectionStyle, SelectionStyle};
@@ -1226,8 +1267,18 @@ fn linked_area(width: f64) -> (LaidOut, Rc<RefCell<Vec<Option<String>>>>) {
 /// nodes.
 ///
 /// Red-check: cut no runs at link edges (a run spans "Read the terms", so
-/// no region holds runs); leave the runs on the paragraph (a link holds
-/// none).
+/// no region holds runs).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph.rs
+/// -            self.interaction().runs.region_edges()
+/// +            Vec::new()
+/// ```
+/// Red-check: leave the runs on the paragraph (a link holds none).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph/links.rs
+/// -            host_runs(&mut regions, &spans, run_ranges);
+/// +            drop(spans);
+/// ```
 pub(crate) fn links_in_selectable_text_hold_their_own_runs() {
     let (mut laid, seen) = linked_area(4000.0);
     let (document, before, privacy) = {
@@ -1265,6 +1316,11 @@ pub(crate) fn links_in_selectable_text_hold_their_own_runs() {
 /// selection from one to the other selects the whole link.
 ///
 /// Red-check: leave the runs on the paragraph (the link holds none).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph/links.rs
+/// -            host_runs(&mut regions, &spans, run_ranges);
+/// +            drop(spans);
+/// ```
 pub(crate) fn a_wrapped_link_holds_a_run_on_each_line() {
     let (mut laid, seen) = linked_area(60.0);
     let (document, runs) = {
@@ -1296,6 +1352,13 @@ pub(crate) fn a_wrapped_link_holds_a_run_on_each_line() {
 /// between the text the run is laid out in and the run.
 ///
 /// Red-check: give the node of a region an origin of its own (its runs move off it).
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/semantics/placing.rs
+/// -        let window = above.unwrap_or(Offset::ZERO) + origin;
+/// +        let own = matches!(node.source, SemanticsSource::Region(_));
+/// +        let origin = if own { Offset::new(0.0, 5.0) } else { origin };
+/// +        let window = above.unwrap_or(Offset::ZERO) + origin;
+/// ```
 pub(crate) fn the_runs_a_link_holds_lie_on_it_wherever_the_text_moved() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::Transform;
@@ -1349,6 +1412,11 @@ fn linked_text() -> flui_widgets::LinkedText {
 ///
 /// Red-check: let the regions the clip kept hold their runs (the dropped
 /// link's runs reach no node, which the adapter refuses).
+/// ```diff
+/// /crates/flui-semantics/src/tree.rs
+/// -        !ranges.is_empty() && next == runs
+/// +        !ranges.is_empty()
+/// ```
 pub(crate) fn a_clipped_link_leaves_its_runs_with_the_text() {
     use flui_foundation::geometry::Rect;
     use flui_widgets::ClipRect;
@@ -1407,6 +1475,11 @@ pub(crate) fn a_clipped_link_leaves_its_runs_with_the_text() {
 ///
 /// Red-check: give each run to the region holding its first byte (the run
 /// "é" crosses into the link but is held by the text before it).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph/links.rs
+/// -            .position(|span| span.contains(&run.start) && run.end <= span.end)
+/// +            .position(|span| span.contains(&run.start))
+/// ```
 pub(crate) fn a_link_inside_a_cluster_leaves_the_runs_with_the_text() {
     use flui_painting::typography::TextSpan;
 
@@ -1431,6 +1504,10 @@ pub(crate) fn a_link_inside_a_cluster_leaves_the_runs_with_the_text() {
 ///
 /// Red-check: let a linked selectable text be a plain boundary (the merge
 /// absorbs it and its links, and no run is published).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph.rs
+/// -                    config.set_merge_boundary(true);
+/// ```
 pub(crate) fn linked_text_under_a_merging_ancestor_keeps_its_runs() {
     let laid = mounted(SelectionArea::new(
         MergeSemantics::new().child(linked_text()),
@@ -1448,6 +1525,12 @@ pub(crate) fn linked_text_under_a_merging_ancestor_keeps_its_runs() {
 ///
 /// Red-check: check the regions' ranges against the published text (the
 /// debug assertion fires on the withheld runs).
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/semantics.rs
+/// -    debug_assert_hosted_runs(authored_runs, &authored);
+/// +    let published = config.text_content().map(|content| content.runs().len());
+/// +    debug_assert_hosted_runs(published, &authored);
+/// ```
 pub(crate) fn linked_text_too_large_to_place_withholds_its_runs() {
     use flui_widgets::Transform;
 

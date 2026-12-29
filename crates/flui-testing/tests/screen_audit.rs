@@ -2,9 +2,12 @@
 //! no room, a cut text and a control nobody can reach are found on the element that has them, and
 //! a screen that only looks like one of these is spared.
 
+use std::rc::Rc;
+
 use flui_foundation::geometry::Axis;
 use flui_foundation::{IdMint, PopupId};
-use flui_objects::TrackSize;
+use flui_interaction::focus::{FocusNode, FocusTraversalPolicy, ReadingOrderPolicy};
+use flui_objects::{TrackSize, VerticalDirection};
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
 use flui_painting::typography::TextOverflow;
@@ -14,11 +17,11 @@ use flui_testing::scenario::{TestError, TestWindow, Tester, WindowSpec};
 use flui_view::Child;
 use flui_view::prelude::*;
 use flui_widgets::{
-    Align, ClipRect, Column, CustomScrollView, Expanded, Grid, ListView, Offstage, Opacity,
-    OverflowBar, OverflowBox, PinnedHeaderSliver, Positioned, RawButton, RotatedBox, Row,
-    ScrollController, ScrollView as _, SingleChildScrollView, SizedBox, SliverClipRect,
-    SliverConstrainedCrossAxis, SliverMainAxisGroup, SliverToBoxAdapter, Stack, StickyRows, Table,
-    TableRow, Text, UnconstrainedBox, Wrap,
+    Align, ClipRect, Column, CustomScrollView, Expanded, FocusTraversalGroup, Grid, ListView,
+    Offstage, Opacity, OverflowBar, OverflowBox, PinnedHeaderSliver, Positioned, RawButton,
+    RotatedBox, Row, ScrollController, ScrollView as _, SelectionArea, SingleChildScrollView,
+    SizedBox, SliverClipRect, SliverConstrainedCrossAxis, SliverMainAxisGroup, SliverToBoxAdapter,
+    Stack, StickyRows, Table, TableRow, Text, UnconstrainedBox, Wrap,
 };
 
 use crate::popups::Page;
@@ -686,4 +689,63 @@ fn the_end_of_a_test_judges_the_room_its_screen_has() {
         stale.contains("the label was cut once") && stale.contains("breaks no such rule"),
         "{stale}"
     );
+}
+
+/// Visits the controls of its group last to first.
+#[derive(Debug)]
+struct LastToFirst;
+
+impl FocusTraversalPolicy for LastToFirst {
+    fn order(&self, nodes: &mut [Rc<FocusNode>]) {
+        ReadingOrderPolicy.order(nodes);
+        nodes.reverse();
+    }
+}
+
+/// A step of Tab back to what is read before it is found on the control it lands on. Spared are a
+/// step out to the control that holds the one it leaves, and a step inside a selectable text, which
+/// is read by where it is laid out.
+#[test]
+fn a_step_of_tab_back_in_the_reading_order_is_found() {
+    let backwards = |content: BoxedView| {
+        FocusTraversalGroup::new(content)
+            .policy(Rc::new(LastToFirst))
+            .boxed()
+    };
+    let two = || Column::new((button("One", 100.0, 48.0), button("Two", 100.0, 48.0))).boxed();
+    let upwards = || {
+        Column::new((button("One", 100.0, 48.0), button("Two", 100.0, 48.0)))
+            .vertical_direction(VerticalDirection::Up)
+            .boxed()
+    };
+    let nested = || {
+        RawButton::new(Column::new((
+            Text::new("Outer"),
+            button("Inner", 100.0, 48.0),
+        )))
+        .on_pressed(|_| {})
+        .boxed()
+    };
+    let cases = [
+        ("as declared", two(), None),
+        ("back to front", backwards(two()), Some("\"One\"")),
+        ("out to the holder", backwards(nested()), None),
+        ("a column laid out upwards", upwards(), None),
+        (
+            "a selectable one",
+            SelectionArea::new(upwards()).boxed(),
+            None,
+        ),
+    ];
+    for (name, screen, expected) in cases {
+        let found = findings(name, screen, &[AuditRule::FocusOrder]);
+        match (&found[..], expected) {
+            ([], None) => {}
+            ([(_, detail)], Some(part)) => assert!(
+                detail.contains(part) && detail.contains("Semantics::reading_rank"),
+                "{name}: {detail}"
+            ),
+            _ => panic!("{name}: expected {expected:?}, found {found:#?}"),
+        }
+    }
 }

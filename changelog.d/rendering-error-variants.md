@@ -1,7 +1,7 @@
 ### Changed
 
 - `flui-rendering` `RenderError::InvalidConstraints` names the render object and a static reason (`invalid_constraints(render_object, reason)`), as `InvalidGeometry` does, instead of a message string.
-- `flui-rendering` `RenderError::SemanticsError { message }` is `RenderError::Semantics(SemanticsError)`: the semantics pass's refusal is a typed enum (non-finite sort key, duplicate region key, exhausted region identities, missing or unformed root) instead of its `Display` text.
+- `flui-rendering` `RenderError::SemanticsError { message }` is `RenderError::Semantics(SemanticsError)`: the semantics pass's refusal is a typed enum (duplicate region key, exhausted region identities, missing or unformed root) instead of its `Display` text.
 
 ### Removed
 

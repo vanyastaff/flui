@@ -99,7 +99,7 @@ pointer events and `GestureEndReason` (ADR-0112) in `interaction`, and
 
 ## Consumers
 
-- **`flui-material`** and **`flui-cupertino`** (`packages/`) build on this crate alone: their
+- **`flui-material`** and **`flui-cupertino`** build on this crate alone: their
   normal dependencies are `flui-sdk` and `tracing`, and every framework path in their `src`,
   doctests and tests goes through `flui_sdk::`. Material takes the whole `widgets`, `view` and
   `animation` surfaces, the three `painting` modules, `rendering::objects` types for its
@@ -108,12 +108,12 @@ pointer events and `GestureEndReason` (ADR-0112) in `interaction`, and
   `foundation::Subscription` through `FocusNode::subscribe` for its text field's focus observer (ADR-0165), and
   `pipeline::ScrollDirection` for its tab controller. Cupertino takes `animation::MotionPolicy`
   (ADR-0195) through `view::environment::MediaQuery::motion_of`.
-- **`flui-devtools`** (`packages/flui-devtools`) builds on this crate alone: its normal
+- **`flui-devtools`** (`crates/flui-devtools`) builds on this crate alone: its normal
   dependencies are `flui-sdk` plus `parking_lot`, `serde`, `serde_json`, `tracing`,
   `tracing-subscriber` and `web-time`. Its capture reads the frame spans and frame telemetry the
   framework traces, its ids are `foundation`'s, and its inspector's observation seam (ADR-0040) is
   `foundation::observe` and `foundation::RebuildReason`.
-- **`flui-hot-reload`** (`packages/flui-hot-reload`) builds on this crate alone (ADR-0311 §6):
+- **`flui-hot-reload`** (`crates/flui-hot-reload`) builds on this crate alone (ADR-0311 §6):
   its normal dependencies are `flui-sdk`, `tracing`, `thiserror` and, off wasm32, `serde` and
   `serde_json`, plus the target crates of its dlopen loader. A plugin image mounts its view tree on
   `hooks::PluginPipeline` and returns a `hooks::Scene`; it measures text through a
@@ -172,7 +172,7 @@ each through `GestureCommand::handle` and checks a command's intent with
 strip to the operating system with `ContactAdmission::outside_system_edges`. A widget whose
 commands another widget already draws as controls declares `Alternative::Companion` over a
 `CompanionLink`, which the owner of the shared state makes, as `flui-material`'s `TabBar` does for
-`TabBarView` (`tab_bar_view_with_its_tab_bar` in `packages/flui-material/tests/gesture_alternatives.rs`).
+`TabBarView` (`tab_bar_view_with_its_tab_bar` in `crates/flui-material/tests/gesture_alternatives.rs`).
 `tests/surface/behavioural_widget.rs` is the proof: a fling-to-file widget written against
 `flui_sdk` alone passes `flui_testing::gesture_alternatives::assert_gesture_alternatives`
 (`a_package_gesture_widget_reaches_its_intent_on_every_path`) and performs its second command from

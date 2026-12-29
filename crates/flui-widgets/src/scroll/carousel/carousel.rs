@@ -126,8 +126,8 @@ const PAUSE_CONTROL: f64 = 48.0;
 /// # use flui_widgets::prelude::*;
 /// # use std::time::Duration;
 /// # use flui_objects::CarouselLayout;
-/// # use flui_widgets::{AssetImage, Carousel, CarouselAutoplay, Image, KeylineSnap};
-/// # fn example(photos: Vec<AssetImage>) -> Result<(), Box<dyn std::error::Error>> {
+/// # use flui_widgets::{Carousel, CarouselAutoplay, Image, ImageProvider, KeylineSnap};
+/// # fn example<P: ImageProvider + Clone + 'static>(photos: Vec<P>) -> Result<(), Box<dyn std::error::Error>> {
 /// # let _ =
 /// Carousel::builder(photos.len(), move |_ctx, _scope, index| Image::new(photos[index].clone()))
 ///     .layout(CarouselLayout::multi_browse(40.0, 56.0)?)

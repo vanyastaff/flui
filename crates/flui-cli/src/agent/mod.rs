@@ -25,9 +25,11 @@
 pub(crate) mod app_process;
 pub(crate) mod browser;
 pub(crate) mod build_report;
+pub(crate) mod claim;
 pub(crate) mod drive_session;
 pub(crate) mod explorer;
 pub(crate) mod forward;
+pub(crate) mod launched;
 pub(crate) mod listener;
 pub(crate) mod named_window;
 pub(crate) mod record;
@@ -53,6 +55,7 @@ pub(crate) use flui_protocol::launch::{ENDPOINT_ENV, TOKEN_ENV};
 use flui_protocol::launch::{ENDPOINT_EXTRA, TOKEN_EXTRA};
 
 use self::app_process::AppProcesses;
+use self::claim::Claim;
 use self::forward::AdbForward;
 
 use crate::error::{CliError, CliResult, ResultExt};
@@ -118,7 +121,7 @@ fn reach(
 /// Where a session started in `start` writes its file: beside the build
 /// output of the workspace `start` belongs to, or in `target_dir` when the
 /// command builds into one.
-fn session_file_for_writing(
+pub(crate) fn session_file_for_writing(
     start: &Path,
     workspace_root: Option<&Path>,
     target_dir: Option<&Path>,
@@ -149,6 +152,8 @@ pub(crate) struct Session {
     /// The run's processes, which `app.process` reads at the run endpoint; none when the run
     /// starts no process of its own to watch.
     processes: Option<AppProcesses>,
+    /// What keeps a run a model asks for from starting beside this one.
+    claim: Option<Claim>,
 }
 
 /// What a session holds its endpoint with.
@@ -195,6 +200,7 @@ impl Session {
             file: None,
             driver_feature: None,
             processes: None,
+            claim: None,
         })
     }
 
@@ -225,6 +231,7 @@ impl Session {
             file: Some(file),
             driver_feature: None,
             processes: None,
+            claim: None,
         })
     }
 
@@ -240,6 +247,12 @@ impl Session {
         let mut session = Self::create(start, workspace_root, target_dir)?;
         export.clone_into(&mut session.app_endpoint);
         Ok(session)
+    }
+
+    /// Holding `claim` for as long as the session file is there.
+    pub(crate) fn with_claim(mut self, claim: Option<Claim>) -> Self {
+        self.claim = claim;
+        self
     }
 
     /// Building with `feature` (`<key>/`[`DRIVER_FEATURE`], by the key the

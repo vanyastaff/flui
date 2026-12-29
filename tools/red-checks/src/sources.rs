@@ -5,7 +5,7 @@ use std::process::Command;
 
 use anyhow::{Context as _, Result, ensure};
 
-use crate::scan::{Break, Site};
+use crate::scan::{Break, Site, in_words};
 
 /// The Rust files of one package, as they are in the working tree.
 #[derive(Debug)]
@@ -17,7 +17,7 @@ pub struct Sources {
 }
 
 impl Sources {
-    /// The packages of the checkout at `root` whose tracked files name a break.
+    /// The packages of the checkout at `root` whose tracked files name a break, in words too.
     ///
     /// # Errors
     ///
@@ -64,7 +64,7 @@ impl Sources {
             package
                 .files
                 .iter()
-                .any(|(_, text)| text.contains("```diff"))
+                .any(|(_, text)| text.contains("Red-check"))
         });
         Ok(packages)
     }
@@ -82,6 +82,20 @@ impl Sources {
             );
         }
         Ok(breaks)
+    }
+
+    /// Where its comments name a break in words alone, which no machine tries: a file, from the
+    /// package's directory, and a line from 1.
+    #[must_use]
+    pub fn in_words(&self) -> Vec<(&Path, usize)> {
+        let files = self.files.iter();
+        files
+            .flat_map(|(file, text)| {
+                in_words(text)
+                    .into_iter()
+                    .map(|line| (file.as_path(), line))
+            })
+            .collect()
     }
 
     /// The name of the test that runs `site`: its own, or that of the test that names it as one of

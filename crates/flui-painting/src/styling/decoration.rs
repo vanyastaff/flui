@@ -18,7 +18,7 @@ use flui_foundation::geometry::traits::{CoordinateSpace, NumericUnit};
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
-pub struct DecorationImage {
+pub struct DecorationImage<A: Copy = Alignment> {
     /// The image to paint.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub image: Image,
@@ -27,7 +27,7 @@ pub struct DecorationImage {
     pub fit: Option<BoxFit>,
 
     /// How to align the image within its bounds.
-    pub alignment: Alignment,
+    pub alignment: A,
 
     /// How to repeat the image.
     pub repeat: ImageRepeat,
@@ -61,7 +61,9 @@ impl DecorationImage {
             filter_quality: FilterQuality::Low,
         }
     }
+}
 
+impl<A: Copy> DecorationImage<A> {
     /// Sets how to inscribe the image into the space allocated during layout.
     #[must_use]
     #[inline]
@@ -70,12 +72,21 @@ impl DecorationImage {
         self
     }
 
-    /// Sets how to align the image within its bounds.
+    /// Sets how to align the image within its bounds: by an [`Alignment`], or by an
+    /// [`AlignmentDirectional`](crate::AlignmentDirectional) that a text direction is still to
+    /// [`resolve`](Self::resolve).
     #[must_use]
     #[inline]
-    pub const fn with_alignment(mut self, alignment: Alignment) -> Self {
-        self.alignment = alignment;
-        self
+    pub fn with_alignment<B: Copy>(self, alignment: B) -> DecorationImage<B> {
+        DecorationImage {
+            image: self.image,
+            fit: self.fit,
+            alignment,
+            repeat: self.repeat,
+            opacity: self.opacity,
+            color_filter: self.color_filter,
+            filter_quality: self.filter_quality,
+        }
     }
 
     /// Sets how to repeat the image.

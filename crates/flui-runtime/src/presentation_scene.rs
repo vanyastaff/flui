@@ -476,6 +476,11 @@ impl PresentationScene {
         self.owner.publication()
     }
 
+    /// The owner of the versions it applies.
+    pub(crate) fn owner(&self) -> &SceneOwner {
+        &self.owner
+    }
+
     /// The raster side shows `rastered`: the log before it is let go, and a
     /// debt for that version or an older one of its lineage is paid, since the
     /// screen shows what it owed or a later tree.
@@ -694,6 +699,15 @@ impl SceneSlot {
             self.completed_owed.set(Some(rastered));
         }
         ReleasedContents::default()
+    }
+
+    /// Has the next patch of this presentation's scene leave the nodes it publishes over stale
+    /// ([`SceneOwner::plant_stale_nodes`]). A frame that holds the scene takes no defect.
+    #[cfg(feature = "testing")]
+    pub(crate) fn plant_stale_scene(&self) {
+        if let Some(scene) = self.scene.borrow_mut().as_mut() {
+            scene.owner.plant_stale_nodes();
+        }
     }
 
     /// The surface withheld `version`; see [`PresentationScene::held_retry`].

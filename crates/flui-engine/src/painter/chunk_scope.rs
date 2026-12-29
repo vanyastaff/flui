@@ -148,7 +148,8 @@ impl FramePainter {
     /// for the cache when the chunk can be kept at all: no external texture, a
     /// finite planar transform in range, a live resource epoch, and a key drawn
     /// on enough frames to be admitted ([`Admission`]), outside a mesh surface,
-    /// whose subtree records anew each time it is walked. The scissor and SDF
+    /// whose subtree records anew each time it is walked, and a layer that moves a mesh, whose
+    /// subtree shows otherwise at each tick with the same commands. The scissor and SDF
     /// clip it is entered under are not in the key: a recording takes the
     /// entry's at the splice (ADR-0306 §2). One that left out text past its
     /// window is made again where such text can show (ADR-0562), and one with a
@@ -172,6 +173,7 @@ impl FramePainter {
             || !chunk.textures().is_empty()
             || self.suppressed_layer_depth != 0
             || self.mesh_surfaces.is_recording()
+            || self.moving_mesh().is_some()
         {
             return self.record_settled(None);
         }
@@ -376,10 +378,8 @@ impl FramePainter {
             let Some(layer) = self.compositor.abandon_top() else {
                 break;
             };
-            let open = std::mem::replace(&mut self.current_segment, layer.saved_segment);
-            self.segment_pool.park_segment(open);
-            let items = std::mem::replace(&mut self.draw_order, layer.saved_draw_order);
-            self.segment_pool.recycle_draw_items(items);
+            let content = self.return_to(layer.parent);
+            self.discard(content);
         }
         self.suppressed_layer_depth = entry.layers.suppressed;
         let _ = self.compositor.replace_floor(entry.floor);

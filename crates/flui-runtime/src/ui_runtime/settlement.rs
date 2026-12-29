@@ -4,11 +4,11 @@
 
 use std::rc::Rc;
 
+use crate::overlay_style::OverlayStyles;
 use flui_foundation::FrameEpoch;
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::haptics::HapticCut;
 use flui_layer::SceneVersionId;
-use flui_platform::SystemUiOverlayStyle;
 use flui_platform::input::regions::InputRegion;
 use flui_scheduler::{FramePhaseDurations, FrameTelemetryCut, Instant, PresentOutcome};
 
@@ -58,7 +58,7 @@ pub(crate) struct PendingFrame {
     /// The frame-aligned haptic requests the frame confirms.
     haptics: HapticCut,
     /// The system-bar style the frame's scene asks for, delivered once the frame is shown.
-    overlay_style: Option<SystemUiOverlayStyle>,
+    overlay_styles: Option<OverlayStyles>,
     /// The frame was drawn while its window could not be seen: it is the frame the window owed
     /// its surface, which a refusal of this frame, and of no other, ends (ADR-0357).
     drawn_unseen: bool,
@@ -130,7 +130,7 @@ pub(super) struct VerdictTail {
     pub(super) retry_needed: bool,
     pub(super) retry_draw: RetryDraw,
     pub(super) replay_committed_input: bool,
-    pub(super) overlay_style: Option<SystemUiOverlayStyle>,
+    pub(super) overlay_styles: Option<OverlayStyles>,
     pub(super) held: FirstPanic,
 }
 
@@ -141,7 +141,7 @@ impl VerdictTail {
             retry_needed: false,
             retry_draw: RetryDraw::Wake,
             replay_committed_input: false,
-            overlay_style: None,
+            overlay_styles: None,
             held,
         }
     }
@@ -173,7 +173,7 @@ impl UiRuntime {
             cut,
             layer_reads,
             haptics: producer.haptics().frame_cut(),
-            overlay_style: producer.overlay_style.take_staged(),
+            overlay_styles: producer.overlay_style.take_staged(),
             drawn_unseen: producer.clock().is_hidden(),
         }
     }
@@ -368,7 +368,7 @@ impl UiRuntime {
             retry_needed,
             retry_draw,
             replay_committed_input,
-            overlay_style,
+            overlay_styles,
             mut held,
             ..
         } = tail;
@@ -402,9 +402,9 @@ impl UiRuntime {
         if replay_committed_input {
             held.contain(|| self.replay_committed_held_input(producer));
         }
-        if let Some(style) = overlay_style {
+        if let Some(styles) = overlay_styles {
             held.contain(|| {
-                producer.with_window(|window| producer.overlay_style.deliver(window, style));
+                producer.with_window(|window| producer.overlay_style.deliver(window, styles));
             });
         }
         held.resume();
@@ -434,7 +434,7 @@ impl UiRuntime {
             cut,
             layer_reads,
             haptics,
-            overlay_style,
+            overlay_styles,
             drawn_unseen,
         } = frame;
         // Input held for a commit replays against the tree this frame shows only if no later
@@ -543,7 +543,7 @@ impl UiRuntime {
                     held.absorb(self.commit_painted_frame(producer, tree_revision, &input_regions));
                     // What the tail owes is recorded before the code below that the runtime does
                     // not own (a haptic backend, telemetry, a subscriber) can panic.
-                    tail.overlay_style = overlay_style;
+                    tail.overlay_styles = overlay_styles;
                     tail.presented = true;
                     Self::owe_current_tree(producer, shows_current_tree, &mut tail);
                     producer.record_frame_rendered(&settled);
@@ -576,7 +576,7 @@ impl UiRuntime {
                     // queued request confirms never showed. A request queued
                     // before that previous frame already resolved with it; the
                     // rest resolve `Suppressed` at their deadline.
-                    tail.overlay_style = overlay_style;
+                    tail.overlay_styles = overlay_styles;
                     Self::owe_current_tree(producer, shows_current_tree, &mut tail);
                     // Nothing was owed and nothing was lost — the surface was
                     // never asked to show anything, so a withheld streak is

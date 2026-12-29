@@ -164,41 +164,18 @@ impl RenderTransform {
         &self.transform
     }
 
-    /// Whether this node currently emits an updatable transform effect layer.
+    /// Whether the matrix is carried by an effect layer, which a new value of it patches.
     ///
-    /// Reading `self.transform` rather than `effective_transform(size)` is
-    /// deliberate: a setter has no `size` to hand. The two agree, but the
-    /// reason is narrower than it looks and the clause order below is an
-    /// invariant, not an accident.
-    ///
-    /// The only thing conjugation `T(o)·M·T(-o)` preserves unconditionally is
-    /// the **perspective row** (`m[3]`, `m[7]`, `m[11]`). It changes the linear
-    /// 3×3 basis — with `m[3] = 0.25` and a pivot of 8, `m[0] = 1` conjugates
-    /// to `3` — and it changes `m[15]`, by the dot product of that perspective
-    /// row with `-o` (same example: `1` becomes `-1`).
-    ///
-    /// [`Matrix4::as_translation`] agrees across the conjugation anyway, and
-    /// the argument runs through the perspective row rather than around it.
-    /// That function answers `Some` only when the row is zero. When it is
-    /// zero, both changes above vanish — the dot product is zero and the basis
-    /// is untouched — so every bit it tests is preserved. When it is non-zero
-    /// it answers `None` on both sides, whatever happened to the other
-    /// entries. Neither branch can disagree.
-    ///
-    /// The agreement also fails outright on non-finite matrices, which
-    /// [`transform_owns_layer`] rejects by their determinant. The motion is
-    /// independent of the pivot too: a moving matrix owns a layer unless it is
-    /// the translation by zero, which the conjugation leaves alone.
-    ///
-    /// So the predicate is independent of `size` and of the pivot, which is
-    /// also what lets `set_alignment`/`set_origin` know it cannot flip under
-    /// them.
+    /// Read off the matrix as stated, since a setter knows no size: the answer is the same about
+    /// any origin ([`PaintTransform::needs_layer`]), so a new alignment or origin does not change
+    /// it.
     fn owns_effect_layer(&self) -> bool {
+        let shown = PaintTransform::new(self.transform, self.motion);
         self.has_child
             && if self.track.is_some() {
-                !matrix_collapses(&self.transform)
+                !shown.is_collapsed()
             } else {
-                transform_owns_layer(&self.transform, self.motion)
+                shown.needs_layer()
             }
     }
 
@@ -230,8 +207,9 @@ impl RenderTransform {
     /// States whether a run or a gesture is changing the matrix; `AtRest` when never called
     /// (ADR-0425 §2).
     ///
-    /// A moving translation is carried as a layer and one at rest as a child offset
-    /// (`transform_owns_layer`), so a statement that keeps a layer on both sides patches it and
+    /// A moving translation is carried by a layer and one at rest is a plain move
+    /// ([`PaintTransform::needs_layer`]), so a statement that keeps a layer on both sides patches
+    /// it and
     /// one that crosses repaints.
     pub fn set_motion(&mut self, motion: Motion) -> flui_rendering::RenderUpdateImpact {
         if self.motion == motion {
@@ -439,15 +417,6 @@ impl RenderBox for RenderTransform {
 
     flui_rendering::forward_single_child_box_queries!();
 
-    // `paint()` below and `paint_effects()`'s `transform` field split the
-    // matrix by `transform_owns_layer`: a matrix it does not carry as a layer
-    // (a translation at rest, or the identity while moving) is applied
-    // directly in `paint()` as a plain child offset, with no layer at all;
-    // anything else is reported through `paint_effects().transform`, which
-    // the pipeline wraps in a `TransformLayer` BEFORE replaying `paint()`'s
-    // fragment, so `paint()` must not (and does not) push that matrix a
-    // second time itself.
-
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
         // A transform does NOT test its own (untransformed) size — how the
         // untransformed size and the child's transformed position interact
@@ -464,110 +433,40 @@ impl RenderBox for RenderTransform {
         self.has_child && ctx.hit_test_child(0, *ctx.position())
     }
 
-    fn skip_paint(&self) -> bool {
-        // If the plane map is singular the children would be compressed to a
-        // line or single point, so paint nothing (`det == 0 || !det.is_finite()`).
-        // Painting such a subtree records draw commands and composites layers for output that cannot occupy
-        // a single pixel.
-        //
-        // `self.transform`, not `effective_transform(size)`: the effective
-        // matrix only wraps this one in origin translations, and a
-        // translation's determinant is 1, so the two determinants are equal.
-        // That is what lets the check live on `skip_paint`, which is handed
-        // no laid-out size.
-        //
-        // Painting rejects a collapsed or non-finite determinant. Hit testing
-        // separately requires the computed finite inverse (ADR-0113), so a
-        // finite determinant alone does not promise a usable inverse.
-        matrix_collapses(&self.transform)
+    fn skip_paint(&self, _: Size) -> bool {
+        // The matrix as stated: an origin about it does not change the answer.
+        PaintTransform::at_rest(self.transform).is_collapsed()
     }
 
-    /// Paints the child through the effective transform, or at a plain offset
-    /// with no layer at all when `transform_owns_layer` does not carry the
-    /// matrix as a layer: a translation at rest, or the identity while moving.
+    /// The effective matrix in a layer with the stated motion, unless it is a plain move that
+    /// needs none ([`own_move`](Self::own_move)).
     ///
-    /// A compositing layer per `Transform` is not free, and a translation that
-    /// holds its value is the common case. A translation that a run or a
-    /// gesture is changing is carried as a layer (ADR-0425 §2), so each of its
-    /// frames patches the layer instead of repainting the subtree.
-    ///
-    /// A matrix carried as a layer is reported through [`paint_effects`
-    /// below](Self::paint_effects)'s `transform` field instead of pushed
-    /// here: the pipeline emits a node's `paint_effects` transform layer
-    /// *before* replaying the fragments its `paint` recorded, wrapping the
-    /// whole fragment, the bare child splice below included, in it.
-    /// Pushing the matrix again here would wrap the child in it twice.
-    /// Coordinate mapping keeps the matrix through `apply_paint_transform`
-    /// below regardless of which branch painted.
-    fn paint(&self, ctx: &mut flui_rendering::context::PaintContext<'_, Single>) {
-        if !self.has_child {
-            return;
-        }
-
-        let transform = self.effective_transform(ctx.size());
-        if self.track.is_none()
-            && let Some(offset) = offset_of_unlayered(&transform, self.motion)
-        {
-            ctx.paint_child_at(offset);
-        } else {
-            // The pipeline already pushed this matrix's TransformLayer (see
-            // `paint_effects` below) before replaying this fragment, so a
-            // bare splice is correct: no `with_transform` here.
-            ctx.paint_child();
-        }
-    }
-
-    /// Reports the effective transform, with the stated motion, for the
-    /// pipeline to wrap in a `TransformLayer`, for every matrix except one
-    /// `paint` above applies as a plain child offset with no layer.
-    ///
-    /// This is what makes a matrix change a composited-layer update: the
-    /// layer this reports lands in the enclosing repaint boundary's retained
-    /// capture (`RetainedSubtree::effect_slots`), addressable for
-    /// `set_transform` and `set_motion` to patch in place instead of
-    /// repainting the subtree. See `owns_effect_layer`, which asks the same
-    /// `transform_owns_layer` for the setters.
+    /// The layer lies in the retained capture of the enclosing repaint boundary, where a change
+    /// of the matrix or the motion replaces it with nothing painted again.
     fn paint_effects(&self, size: Size) -> PaintEffects {
         if !self.has_child {
             return PaintEffects::NONE;
         }
-        let transform = self.effective_transform(size);
+        let shown = self.effective_transform(size);
         if let Some(track) = &self.track {
             // The layer carries the track whatever the matrix, a translation included: its
-            // place changes with time alone, which no child offset can state.
-            let mut effects = PaintEffects::NONE.with_transform(PaintTransform::moving(transform));
+            // place changes with time alone, which no plain move can state.
+            let mut effects = PaintEffects::NONE.with_transform(PaintTransform::moving(shown));
             effects.track = Some(Arc::clone(track));
             return effects;
         }
-        if offset_of_unlayered(&transform, self.motion).is_some() {
-            // Painted as a plain offset in `paint` above, with no layer at
-            // all: reporting a transform here too would make the pipeline
-            // push a redundant TransformLayer around content `paint` already
-            // offsets directly.
-            return PaintEffects::NONE;
+        let shown = PaintTransform::new(shown, self.motion);
+        match shown.move_without_layer() {
+            Some(_) => PaintEffects::NONE,
+            None => PaintEffects::NONE.with_transform(shown),
         }
-        PaintEffects::NONE.with_transform(paint_transform(transform, self.motion))
     }
 
-    /// Folds the transform into a child-to-parent coordinate mapping.
-    ///
-    /// Still overridden, and the reason changed with `paint_effects`: the
-    /// default derives the mapping FROM `paint_effects`'s `transform` field,
-    /// which is `None` for a translation at rest: `paint` applies that one as a
-    /// plain child offset instead of a layer. Coordinate mapping needs the
-    /// matrix in **both** branches, so deriving it from the value would
-    /// silently drop the translation from `transform_to` / local-to-global
-    /// and every hero flight built on them. Hence unconditional here.
-    fn apply_paint_transform(
-        &self,
-        _child: usize,
-        child_offset: Offset,
-        size: Size,
-        transform: &mut Matrix4,
-    ) {
-        // A coordinate query names no time: the track is read at rest.
-        *transform *= self.tracked_at(TrackTime::REST) * self.effective_transform(size);
-        *transform *= Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
+    fn own_move(&self, size: Size) -> Option<Offset> {
+        if !self.has_child || self.track.is_some() {
+            return None;
+        }
+        PaintTransform::new(self.effective_transform(size), self.motion).move_without_layer()
     }
 
     fn hit_test_transform(&self, size: Size, at: TrackTime) -> Option<Matrix4> {
@@ -592,56 +491,5 @@ impl RenderBox for RenderTransform {
         // The track is read at the time the hit test asks about: the matrix the raster side
         // draws at that tick (ADR-0439 §4).
         Some(self.tracked_at(at) * self.effective_transform(size))
-    }
-}
-
-/// Whether a subtree painted through `matrix` cannot occupy a pixel: the map it makes of the
-/// plane ([`Matrix4::flattened`]) has a zero determinant, which compresses the subtree to a line
-/// or a point, or a non-finite one, which leaves no geometry. A scale of depth alone, a zero one
-/// included, hides nothing, since a layer is drawn on the plane (ADR-0437).
-/// `RenderTransform` and `RenderContainer` skip painting it.
-pub(crate) fn matrix_collapses(matrix: &Matrix4) -> bool {
-    let determinant = matrix.flattened().determinant();
-    determinant == 0.0 || !determinant.is_finite()
-}
-
-/// Whether a matrix that paints is carried as a layer: while moving, every matrix but the
-/// identity, a pure translation included; at rest, every matrix that is not a pure translation
-/// (ADR-0425 §2). A matrix that collapses ([`matrix_collapses`]) paints nothing and owns none.
-///
-/// The one owner of the layer-or-offset fork: `RenderTransform` and
-/// `RenderContainer` each ask it, and a setter of the matrix or the motion compares its answer
-/// before and after, so a layer on both sides patches the layer (`COMPOSITED_LAYER_UPDATE`) and a
-/// crossing repaints (`PAINT`). A matrix it does not carry as a layer is painted as a plain child
-/// offset ([`offset_of_unlayered`]).
-///
-/// The answer is the same on either side of an origin conjugation `T(o)·M·T(-o)`:
-/// [`Matrix4::as_translation`] is exact and agrees across it (see
-/// `RenderTransform::owns_effect_layer`), the identity is the translation by zero, which the
-/// conjugation leaves alone, and a non-finite matrix collapses on both sides by its determinant.
-pub(crate) fn transform_owns_layer(matrix: &Matrix4, motion: Motion) -> bool {
-    if matrix_collapses(matrix) {
-        return false;
-    }
-    match motion {
-        Motion::AtRest => matrix.as_translation().is_none(),
-        Motion::Moving => matrix.as_translation() != Some((0.0, 0.0)),
-    }
-}
-
-/// The child offset a matrix is painted at when [`transform_owns_layer`] does not carry it as a
-/// layer, or `None` when the matrix is carried as a layer or is no translation.
-pub(crate) fn offset_of_unlayered(matrix: &Matrix4, motion: Motion) -> Option<Offset> {
-    if transform_owns_layer(matrix, motion) {
-        return None;
-    }
-    matrix.as_translation().map(|(dx, dy)| Offset::new(dx, dy))
-}
-
-/// `matrix` as a paint effect with the stated `motion`.
-pub(crate) fn paint_transform(matrix: Matrix4, motion: Motion) -> PaintTransform {
-    match motion {
-        Motion::AtRest => PaintTransform::at_rest(matrix),
-        Motion::Moving => PaintTransform::moving(matrix),
     }
 }

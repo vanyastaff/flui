@@ -8,6 +8,7 @@ use parley::{Alignment, FontData, Glyph, Layout};
 use smallvec::SmallVec;
 
 use super::cutting::PAST_THE_BOX;
+use super::hyphen::Hyphen;
 use super::kept_line::{KeptLine, KeptRun};
 use super::{ParagraphLayout, SpanEnds, Unpainted};
 use crate::display_list::{FontBlob, FontFace, InkBox, InkReach, OwnFill, RunData};
@@ -19,6 +20,7 @@ use crate::glyphs::{FaceKey, Synthesis};
 use crate::parley_text::glyph_fills::GlyphFills;
 use crate::parley_text::line_ends::ROUNDED;
 use crate::parley_text::shape_cache::Shaping;
+use crate::parley_text::stable_widths::steps_back_by;
 use flui_foundation::geometry::{Rect, Size};
 
 impl ParagraphLayout {
@@ -39,7 +41,7 @@ impl ParagraphLayout {
     pub(crate) fn ink(&self) -> Option<Rect<f64>> {
         let ink_of_kept = || {
             let lines = self.kept_lines(self.shaping.layout());
-            ink_of(lines, |run| Pens::of(run.positioned_glyphs()))
+            ink_of(lines, |run, _| Pens::of(run.positioned_glyphs()))
         };
         let ink = if self.shaping_places_lines() {
             *self.shaping.ink.get_or_init(ink_of_kept)
@@ -52,9 +54,9 @@ impl ParagraphLayout {
     }
 
     /// Whether [`Self::ink`] is what the painting says of itself, and not a wider box: a layout
-    /// holds the kept lines, and none is cut.
+    /// holds the kept lines, and none is cut or ends with a hyphen the layout has not.
     pub(crate) fn knows_ink(&self) -> bool {
-        self.counted.is_none() && self.cutting.is_none()
+        self.counted.is_none() && self.cutting.is_none() && !self.ends_with_a_hyphen()
     }
 
     /// The kept lines as `layout`, one that holds them, has them, or the one line of a label where
@@ -136,7 +138,15 @@ impl ParagraphLayout {
         let hang = self.hang();
         let (left, right) = self.sides(hang);
         // Letters set closer than they are wide lead a pen out of its line and back.
-        let back = self.cutting.as_ref().map_or(0.0, |cutting| cutting.back);
+        let back = match &self.cutting {
+            Some(cutting) => cutting.back,
+            // A line a layout holds is here for the hyphen it ends with; no counted one has such letters.
+            None if self.counted.is_none() && self.shaping.steps_back() => {
+                let lines = self.shaping.layout().into_iter().flat_map(Layout::lines);
+                steps_back_by(lines.take(self.kept()))
+            }
+            None => 0.0,
+        };
         // A pen stands where the clusters before it were added to the start of its
         // line, which rounds otherwise than the line's own sum.
         let aside = back + (self.alignment_width.max(self.lines.reach) + hang) * ROUNDED;
@@ -162,7 +172,11 @@ impl ParagraphLayout {
         // Where a glyph is drawn whose cluster starts at a byte, and what in.
         let place = |byte: usize, across: f32| {
             let Some(ends) = &ends else {
-                return Some(Placed { across, fill: None });
+                return Some(Placed {
+                    across,
+                    fill: None,
+                    hyphen: None,
+                });
             };
             let span = ends.at(byte);
             casts
@@ -170,6 +184,7 @@ impl ParagraphLayout {
                 .then(|| Placed {
                     across,
                     fill: span.and_then(|span| fills.own(span)),
+                    hyphen: None,
                 })
         };
         let mut painting = Painting::default();
@@ -185,7 +200,7 @@ impl ParagraphLayout {
             let (start, baseline) = shown.line.origin();
             let down = shown.baseline - baseline;
             let across = shown.start - start;
-            let each = ends.is_some() || shown.hidden.is_some();
+            let each = ends.is_some() || shown.hidden.is_some() || shown.hyphen.is_some();
             placed.clear();
             let ellipsis_at = if each {
                 shown.place_glyphs(across, place, &mut placed)
@@ -252,18 +267,39 @@ pub(super) struct Placed {
     pub(super) across: f32,
     /// Its span's fill; `None` for the paragraph's.
     pub(super) fill: Option<OwnFill>,
+    /// The hyphen drawn in its place.
+    pub(super) hyphen: Option<Hyphen>,
+}
+
+impl Placed {
+    /// What is drawn for `glyph`.
+    pub(super) fn shown(&self, glyph: Glyph) -> Glyph {
+        match self.hyphen {
+            Some(hyphen) => Glyph {
+                id: u32::from(hyphen.glyph),
+                ..glyph
+            },
+            None => glyph,
+        }
+    }
 }
 
 /// How many glyphs of a line are worked out off the heap: a label's.
 pub(super) const LABEL_GLYPHS: usize = 64;
 
 impl Shaping {
-    /// How far around its pen any glyph of the shaping inks, found the first time it is asked;
-    /// `None` when a face gives no bounds.
+    /// How far any glyph of the shaping inks from its pen across and from the baseline of its line
+    /// down, found the first time it is asked; `None` when a face gives no bounds.
     pub(super) fn glyph_overhang(&self) -> Option<InkBox> {
-        *self
-            .overhang
-            .get_or_init(|| ink_of(self.lines(), |run| Pens::of(run.glyphs_at_their_pens())))
+        *self.overhang.get_or_init(|| {
+            ink_of(self.lines(), |run, baseline| {
+                let down = run.baseline() - baseline;
+                Pens::of(run.glyphs_at_their_pens().map(|glyph| Glyph {
+                    y: glyph.y + down,
+                    ..glyph
+                }))
+            })
+        })
     }
 }
 
@@ -316,7 +352,7 @@ impl Painting {
         while let Some(&(_, Placed { fill, .. })) = glyphs.peek() {
             let stretch = std::iter::from_fn(|| {
                 let (glyph, placed) = glyphs.next_if(|(_, placed)| placed.fill == fill)?;
-                Some((glyph, placed.across))
+                Some((placed.shown(glyph), placed.across))
             });
             self.collect(glyph_run, down, fill, stretch);
         }
@@ -380,8 +416,8 @@ struct RunRows {
 }
 
 impl RunRows {
-    /// How far above the run before it a run of the line on `baseline` may stand, in logical
-    /// pixels: the runs of an ellipsis are moved onto the line they end, and the sum rounds.
+    /// How far above the run before it a run of the same baseline may stand, in logical pixels: the
+    /// runs of an ellipsis are moved onto the line they end, and the sum rounds.
     fn rounding(baseline: f32) -> f32 {
         const STEPS: f32 = 4.0;
         (baseline.abs() * f32::EPSILON * STEPS).max(1.0 / 64.0)
@@ -391,9 +427,14 @@ impl RunRows {
     /// no glyph.
     fn add(&mut self, baseline: f32, font_size: f32, rows: Option<(f64, f64)>) {
         let lowest = self.lowest.map_or(baseline, |lowest| lowest.max(baseline));
-        let rounding = Self::rounding(lowest);
-        self.unknown |= !baseline.is_finite() || lowest - baseline > rounding;
-        self.rounding = self.rounding.max(rounding);
+        let above = lowest - baseline;
+        // A subscript, and what stands on the line after it (ADR-0580).
+        let of_one_line = self
+            .largest_font_size
+            .max(font_size)
+            .max(Self::rounding(lowest));
+        self.unknown |= !baseline.is_finite() || above > of_one_line;
+        self.rounding = self.rounding.max(Self::rounding(lowest)).max(above);
         self.lowest = Some(lowest);
         if font_size.is_finite() {
             self.largest_font_size = self.largest_font_size.max(font_size);
@@ -589,23 +630,22 @@ impl Pens {
     }
 }
 
-/// The box the glyphs of `lines` ink within, the pens of each run where `pens` puts
-/// them; `None` when a face gives no bounds to take it from.
+/// The box the glyphs of `lines` ink within, the pens of each run where `pens` puts them, given the
+/// baseline of its line; `None` when a face gives no bounds to take it from.
 fn ink_of<'l>(
     lines: impl Iterator<Item = KeptLine<'l>>,
-    pens: impl Fn(&KeptRun<'l>) -> Pens,
+    pens: impl Fn(&KeptRun<'l>, f32) -> Pens,
 ) -> Option<InkBox> {
     let mut faces = Faces::default();
     let mut ink = InkBounds::default();
-    for glyph_run in lines.flat_map(|line| line.glyph_runs()) {
-        let traits = faces.traits(glyph_run.font()).1;
-        let synthesis = synthesis_of(&glyph_run.synthesis(), glyph_run.weight(), &traits);
-        ink.add(
-            traits.em_bounds,
-            pens(&glyph_run),
-            glyph_run.font_size(),
-            synthesis,
-        );
+    for line in lines {
+        let (_, baseline) = line.origin();
+        for glyph_run in line.glyph_runs() {
+            let traits = faces.traits(glyph_run.font()).1;
+            let synthesis = synthesis_of(&glyph_run.synthesis(), glyph_run.weight(), &traits);
+            let (pens, size) = (pens(&glyph_run, baseline), glyph_run.font_size());
+            ink.add(traits.em_bounds, pens, size, synthesis);
+        }
     }
     ink.finish()
 }
@@ -686,8 +726,9 @@ impl InkBounds {
 mod tests {
     use super::RunRows;
 
-    /// Runs whose baselines fall down the paragraph can be searched by them, one a rounding above
-    /// the run before it among them; runs that do not, or one that inks nobody knows where, cannot.
+    /// Runs whose baselines fall down the paragraph can be searched by them, one no more than a font
+    /// size above the run before it among them; runs that do not, or one that inks nobody knows where,
+    /// cannot.
     #[test]
     fn runs_are_searched_only_where_their_baselines_fall() {
         let reach = |runs: &[(f32, Option<(f64, f64)>)]| {
@@ -705,7 +746,10 @@ mod tests {
             let widened = reach(&rounded).expect("a rounding is no order");
             assert!(widened.above > 8.0 + (down - down.next_down()));
         }
-        let raised = [10.0, 30.0, 20.0].map(|down| (down, inked(down)));
+        let after_a_subscript = [10.0, 12.0, 10.0].map(|down: f32| (down, inked(down)));
+        let widened = reach(&after_a_subscript).expect("on one line");
+        assert!(widened.above >= 10.0 && widened.below >= 4.0, "{widened:?}");
+        let raised = [10.0, 40.0, 20.0].map(|down| (down, inked(down)));
         assert_eq!(reach(&raised), None);
         assert_eq!(reach(&[(f32::NAN, None)]), None);
         assert_eq!(reach(&[(10.0, Some((f64::NEG_INFINITY, 0.0)))]), None);

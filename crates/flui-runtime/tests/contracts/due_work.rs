@@ -16,6 +16,10 @@ use crate::unseen_runtime::Hosted;
 /// brings, and the frame that serves it leaves neither.
 ///
 /// Red-check: count a haptic's delivery alone as due, and the wake finds nothing to do.
+/// ```diff
+/// src/ui_runtime/frame_clock.rs
+/// -        self.visit_turn_deadlines(&mut |_, at| due = due || now >= at);
+/// ```
 #[test]
 fn a_haptic_past_its_deadline_is_due_work_at_its_wake() {
     let mut host = Hosted::new();
@@ -52,6 +56,11 @@ fn a_haptic_past_its_deadline_is_due_work_at_its_wake() {
 ///
 /// Red-check: let the last deadline of the enumeration answer alone, and the task that sleeps
 /// longer hides the haptic.
+/// ```diff
+/// src/ui_runtime/frame_clock.rs
+/// -        self.visit_turn_deadlines(&mut |_, at| due = due || now >= at);
+/// +        self.visit_turn_deadlines(&mut |_, at| due = now >= at);
+/// ```
 #[test]
 fn a_later_deadline_hides_no_due_one() {
     let mut host = Hosted::new();

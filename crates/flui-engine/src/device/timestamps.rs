@@ -21,6 +21,7 @@
 //! timestamp. A device without it gets no ring, so it creates no query set
 //! and times nothing.
 
+use flui_foundation::ShortSort as _;
 use std::sync::{
     Arc,
     atomic::{AtomicU8, AtomicU64, Ordering},
@@ -863,7 +864,7 @@ impl GpuTimestamps {
                         count += 1;
                     }
                 }
-                ordered[..count].sort_unstable_by_key(|&(_, begin, _)| begin);
+                ordered[..count].sort_short_by_key(|&(_, begin, _)| begin);
                 for &(label, _, ticks) in &ordered[..count] {
                     if let Some(gpu) = duration_of(ticks, self.period_ns) {
                         self.passes.times.push(PassTime { label, gpu });
@@ -976,7 +977,7 @@ impl GpuTimestamps {
             *free = Some(time);
         }
         self.ready
-            .sort_unstable_by_key(|ready| ready.map_or(u64::MAX, |time| time.epoch.get()));
+            .sort_short_by_key(|ready| ready.map_or(u64::MAX, |time| time.epoch.get()));
     }
 }
 

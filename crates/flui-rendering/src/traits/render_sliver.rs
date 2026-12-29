@@ -196,12 +196,13 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
         Targets::NONE
     }
 
-    /// Whether this render object should suppress all child painting. Whatever
+    /// Whether this render object, laid out at `size`, should suppress all child painting. Whatever
     /// changes the answer marks the node for paint.
     ///
     /// Default: `false`. See
     /// [`RenderObject::skip_paint`].
-    fn skip_paint(&self) -> bool {
+    fn skip_paint(&self, size: flui_foundation::geometry::Size) -> bool {
+        let _ = size;
         false
     }
 
@@ -291,6 +292,13 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
     /// Default: `false`. See [`RenderObject::excludes_semantics_subtree`].
     fn excludes_semantics_subtree(&self) -> bool {
         false
+    }
+
+    /// Where this child is read among its siblings.
+    ///
+    /// Default: `0`. See [`RenderObject::reading_rank`].
+    fn reading_rank(&self) -> i32 {
+        0
     }
 
     /// Whether the child in `child_slot` reaches the semantics tree at all.
@@ -455,8 +463,8 @@ where
         <T as RenderSliver>::targets(self)
     }
 
-    fn skip_paint(&self) -> bool {
-        <T as RenderSliver>::skip_paint(self)
+    fn skip_paint(&self, size: flui_foundation::geometry::Size) -> bool {
+        <T as RenderSliver>::skip_paint(self, size)
     }
 
     fn paint_effects(&self, size: flui_foundation::geometry::Size) -> PaintEffects {
@@ -503,6 +511,10 @@ where
 
     fn excludes_semantics_subtree(&self) -> bool {
         <T as RenderSliver>::excludes_semantics_subtree(self)
+    }
+
+    fn reading_rank(&self) -> i32 {
+        <T as RenderSliver>::reading_rank(self)
     }
 
     fn describe_approximate_paint_clip(

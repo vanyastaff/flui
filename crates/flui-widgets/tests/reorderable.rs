@@ -341,6 +341,7 @@ fn texts_at(t: &mut Tester, name: &str) -> Vec<Offset> {
                 .painter()
                 .text()
                 .map_or_default(flui_painting::typography::InlineSpan::to_plain_text)
+                .to_string()
         })
         .into_iter()
         .filter(|(_, shown)| shown == name)

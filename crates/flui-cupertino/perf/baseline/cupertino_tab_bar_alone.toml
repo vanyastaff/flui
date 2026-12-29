@@ -1,0 +1,9 @@
+# Written by `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf`;
+# counts, not timings.
+
+[cupertino_tab_bar_alone]
+allocations = 151
+bytes = 30006
+elements = 31
+reallocations = 3
+render_nodes = 19

@@ -1,6 +1,8 @@
 use flui::geometry::{Matrix4, Size};
+use flui::painting::paint::Image;
 use flui::painting::scene3d::{
-    Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d, Scene3d,
+    Camera3d, EnvironmentLight3d, EnvironmentMap, Mesh3d, MeshInstance3d, PbrMaterial,
+    PointLight3d, Scene3d,
 };
 use flui::prelude::*;
 use flui::widgets::{Center, ColoredBox, DragSlot, GestureDetector, Padding};
@@ -101,11 +103,10 @@ impl ViewState<Surface> for SurfaceState {
         let count = self.count;
         let face = ColoredBox::new(swatch::OTHER).child(
             Center::new().child(
-                GestureDetector::new()
-                    .on_tap(move |ctx| count.update(ctx, |count| *count += 1))
-                    .child(ColoredBox::new(swatch::SUBJECT).child(
-                        Padding::all(12.0).child(Text::new(format!("Tapped {}", count.get(ctx)))),
-                    )),
+                RawButton::new(ColoredBox::new(swatch::SUBJECT).child(
+                    Padding::all(12.0).child(Text::new(format!("Tapped {}", count.get(ctx)))),
+                ))
+                .on_pressed(move |ctx| count.update(ctx, |count| *count += 1)),
             ),
         );
         stage::ground(
@@ -174,15 +175,14 @@ impl ViewState<Face> for FaceState {
         } else {
             swatch::OTHER
         };
-        GestureDetector::new()
-            .on_tap(move |ctx| count.update(ctx, |count| *count += 1))
-            .child(
-                ColoredBox::new(ground).child(Center::new().child(Text::new(format!(
-                    "Face {}: {}",
-                    view.index + 1,
-                    count.get(ctx)
-                )))),
-            )
+        RawButton::new(
+            ColoredBox::new(ground).child(Center::new().child(Text::new(format!(
+                "Face {}: {}",
+                view.index + 1,
+                count.get(ctx)
+            )))),
+        )
+        .on_pressed(move |ctx| count.update(ctx, |count| *count += 1))
     }
 }
 
@@ -222,6 +222,104 @@ impl ViewState<CubeOfCards> for CubeOfCardsState {
     }
 }
 
+/// A room as a panorama: a dark floor, pale walls, and three windows of daylight.
+fn room() -> Image {
+    let (width, height) = (256_u32, 128_u32);
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for row in 0..height {
+        for column in 0..width {
+            let window = column % 85 > 45 && (30..60).contains(&row);
+            pixels.extend(match row {
+                _ if window => [255, 250, 235, 255],
+                0..75 => [92, 98, 110, 255],
+                _ => [46, 36, 30, 255],
+            });
+        }
+    }
+    Image::from_rgba8(width, height, pixels)
+}
+
+/// Three brass spheres in one room, polished, satin and matt: the first shows its windows, the
+/// last their light alone.
+#[derive(Clone, StatefulView)]
+struct Polished;
+
+struct PolishedState {
+    scene: Scene3d,
+}
+
+impl StatefulView for Polished {
+    type State = PolishedState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        let camera = Camera3d::perspective(
+            [0.0, 0.0, 5.0],
+            [0.0, 0.0, 0.0],
+            std::f64::consts::FRAC_PI_4,
+        );
+        let scene = Scene3d::new(camera).with_lights(Vec::new());
+        // A panorama this small is filtered with the page. A photograph of a room belongs on a
+        // worker (`EnvironmentMap`).
+        let room = EnvironmentMap::try_from_equirect(&room())
+            .expect("BUG: a painted panorama has its pixels");
+        let scene = scene.with_environment(EnvironmentLight3d::from_map(room, 1.0));
+        let sphere = Mesh3d::uv_sphere(0.6, 64, 32);
+        let brass = Color::rgb(214, 170, 92);
+        let scene = [(-1.5, 0.05), (0.0, 0.3), (1.5, 0.8)].into_iter().fold(
+            scene,
+            |scene, (x, roughness)| {
+                scene.with_instance(MeshInstance3d::new(
+                    sphere.clone(),
+                    PbrMaterial::from_color(brass, roughness).metallic(1.0),
+                    Matrix4::translation(x, 0.0, 0.0),
+                ))
+            },
+        );
+        PolishedState { scene }
+    }
+}
+
+impl ViewState<Polished> for PolishedState {
+    fn build(&self, _view: &Polished, _ctx: &dyn BuildContext) -> impl IntoView {
+        stage::ground(220.0, Scene3dView::new(self.scene.clone()))
+    }
+}
+
+/// A lamp on a floor among four blocks, seen from above: the shadow of each falls away from the
+/// lamp.
+fn lamp_among_blocks() -> Scene3d {
+    let camera = Camera3d::perspective(
+        [0.0, 4.2, 3.4],
+        [0.0, 0.0, 0.0],
+        std::f64::consts::FRAC_PI_4,
+    );
+    let floor = MeshInstance3d::new(
+        Mesh3d::quad(8.0, 6.0),
+        PbrMaterial::from_color(Color::WHITE, 0.9),
+        Matrix4::rotation_x(-std::f64::consts::FRAC_PI_2),
+    );
+    let lamp = MeshInstance3d::new(
+        Mesh3d::uv_sphere(0.12, 24, 12),
+        PbrMaterial::from_color(Color::WHITE, 0.5).emissive([4.0, 3.2, 2.0]),
+        Matrix4::translation(0.0, 0.8, 0.0),
+    );
+    let block = Mesh3d::cube(0.5);
+    let scene = Scene3d::new(camera)
+        .with_lights(Vec::new())
+        .with_environment(EnvironmentLight3d::new([0.5, 0.6, 0.8], [0.3; 3], 0.4))
+        .punctual_light(PointLight3d::new([0.0, 0.8, 0.0], [1.0, 0.85, 0.6], 5.0).shadows(true))
+        .with_instance(floor)
+        .with_instance(lamp);
+    let places = [(-1.1, -0.5), (0.9, -0.9), (1.2, 0.5), (-0.6, 0.8)];
+    places.into_iter().fold(scene, |scene, (x, z)| {
+        scene.with_instance(MeshInstance3d::new(
+            block.clone(),
+            PbrMaterial::from_color(swatch::SUBJECT, 0.6),
+            Matrix4::translation(x, 0.25, z) * Matrix4::rotation_y(x),
+        ))
+    })
+}
+
 pub(super) const PAGE: Page = Page {
     slug: "scene3d-view",
     title: "Scene3dView",
@@ -243,6 +341,14 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "A cube of six live cards, turned by a drag",
             build: || CubeOfCards.boxed(),
+        },
+        Story {
+            name: "Polished, satin and matt brass in one room",
+            build: || Polished.boxed(),
+        },
+        Story {
+            name: "A lamp among blocks, which throw their shadows from it",
+            build: || stage::ground(260.0, Scene3dView::new(lamp_among_blocks())),
         },
     ],
 };

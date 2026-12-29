@@ -98,6 +98,10 @@ pub(crate) fn a_toolbar_s_controller_expands_it_and_names_what_it_hides() {
     controller.toggle();
     t.pump();
     assert_eq!(shown(&mut t), ["a", "b", "Popup"]);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "a toolbar alone, without the text whose keys do the same",
+    );
     t.finish();
 }
 
@@ -132,6 +136,10 @@ pub(crate) fn a_toolbar_s_own_controller_starts_from_the_row_when_its_items_chan
 
     t.replace_root(app(ToolbarItems::new(items(2))));
     assert_eq!(shown(&mut t), ["a", "b"]);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "a toolbar alone, without the text whose keys do the same",
+    );
     t.finish();
 }
 

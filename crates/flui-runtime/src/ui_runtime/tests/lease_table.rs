@@ -448,6 +448,46 @@ fn the_registry_knows_whether_runs_move_with_the_clock() {
     assert!(!real(), "below a muted registry");
 }
 
+/// A motion the raster side draws hears of a clock a driver paused in a frame asked for that alone,
+/// and of the rate the lease's end gave back in another: never inside the call or the end, whose
+/// other steps a listener that panics would cut.
+///
+/// Fails if the clock tells whoever listens as it changes, or if a pause asks for no frame.
+#[test]
+fn a_change_of_pace_is_told_in_a_frame_of_its_own() {
+    let (ui_runtime, window) = shown();
+    let id = ui_runtime.presentation_id();
+    let state = ui_runtime.presentations.get(id).expect("open");
+    let told = Rc::new(Cell::new(0));
+    let _listens = state.vsync().listen_pace({
+        let told = Rc::clone(&told);
+        Rc::new(move || told.set(told.get() + 1))
+    });
+    let frame = || {
+        let mut recovery = flui_foundation::panic::PanicRecovery::new();
+        (state.vsync_driver()).tell_pace_with_recovery(&mut recovery.scope());
+        recovery.finish();
+        state.clock().clear_demand(DemandKind::Host);
+    };
+    let lease = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    frame();
+    let before = told.get();
+    let paused = clock_rate(window.id(), 0.0);
+    let paused = lease.call::<method::ClockSet>(paused).expect("room");
+    served(&ui_runtime, paused).expect("paused");
+    assert_eq!(told.get(), before, "not in the call");
+    assert!(host_demand(state), "a frame is owed for it");
+    frame();
+    assert_eq!(told.get(), before + 1);
+
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+    assert_eq!(told.get(), before + 1, "not in the end");
+    assert!(host_demand(state), "a frame is owed for it");
+    frame();
+    assert_eq!(told.get(), before + 2);
+}
+
 /// The end of the lease whose build status the window draws clears it and asks for the frame
 /// that draws the window without it.
 ///

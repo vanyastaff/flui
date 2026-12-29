@@ -441,7 +441,7 @@ pub(super) fn linkable_library(package: &Package) -> Option<&cargo_metadata::Tar
 }
 
 /// The reload package's source: beside the facade, at its version. A facade from a directory is
-/// FLUI's own checkout, which holds the package under `packages/`.
+/// FLUI's own checkout, which holds the package under `crates/`.
 fn reload_source(metadata: &Metadata) -> Result<Source, DevDylibError> {
     let facade = metadata
         .packages
@@ -454,7 +454,7 @@ fn reload_source(metadata: &Metadata) -> Result<Source, DevDylibError> {
         })?;
     match Source::of(facade)? {
         Source::Path(dir) => {
-            let dir = dir.join("packages").join(RELOAD_PACKAGE);
+            let dir = dir.join("crates").join(RELOAD_PACKAGE);
             if dir.join("Cargo.toml").is_file() {
                 Ok(Source::Path(dir))
             } else {

@@ -31,7 +31,7 @@
   [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md) (containment of
   user code); [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) §3 (the `Send` positions of the
   public API); [ADR-0215](ADR-0215-input-recording-and-backend-conformance.md) §1 (`InputTapFactory`,
-  the same factory shape); [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) §7
+  a factory called once per runtime); [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) §7
   (the development agent's hooks, which the loop owns the same way); [ADR-0097](ADR-0097-no-process-global-state-gate.md) (the `globals`
   entries); [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   §10 (the lent plugin scene is rendered inline)
@@ -39,6 +39,8 @@
   the record a loop keeps and the hook's restart and outcome methods, in place of the two-variant
   `ReloadEvent`, the epoch and the restart event left to a code patcher. 2026-12-23, §4: an
   application with a scene hook draws its windows on the owner thread on every host (ADR-0391 §2).
+  2026-12-29, §2, §3: the factories have no `Send` or `Sync` bound, since `AppConfig` stays on the
+  owner thread, and the scene hook's builder is `dev_scene`, the bare name ADR-0325 asks for.
 - **Sources:** `DioxusLabs/dioxus@cb27832398e8a3fa30a0fc8d6917c6d8a86fa71a`
   (tag `v0.8.0-alpha.3`)
   [packages/cli/src/build/patch.rs:1036-1046](https://github.com/DioxusLabs/dioxus/blob/cb27832398e8a3fa30a0fc8d6917c6d8a86fa71a/packages/cli/src/build/patch.rs#L1036-L1046)
@@ -48,7 +50,7 @@
 
 Hot reload reaches a running application through a seam in `flui-view` that names no reload tool.
 It was built ahead of the code patcher ADR-0094 proposed, whose spike failed on Windows; ADR-0094
-is rejected, so the seam had no accepted record. What `main` holds:
+is rejected, so the seam had no accepted record. What `main` held:
 
 | Fact | Evidence |
 |---|---|
@@ -58,7 +60,7 @@ is rejected, so the seam had no accepted record. What `main` holds:
 | The host keeps the instance in `Arc<Mutex<Slot>>`, lends it out of the slot for each call and catches each call's panic by hand | `crates/flui-app/src/app/hot_reload.rs` (`DevReload`, `lend`, `disable`) |
 | Hosts called different methods when this record was accepted: desktop and iOS `attach`, `poll` and `detach`; Android only `scene_frame`; the web none. A worker hook did nothing on Android, a scene hook nothing elsewhere ([ADR-0391](ADR-0391-every-native-host-drives-the-scene-frame.md) has every native host ask the scene hook) | the trait's module table; `runner/desktop.rs`, `runner/ios.rs`, `runner/main_window.rs`, `runner/android.rs` |
 | `flui-app` has no edge to `flui-hot-reload` under any feature | `FACTS` in `tools/xtask/src/workspace/reach.rs` |
-| `flui-hot-reload` is an official package (`tier-kind = "official"`) under `packages/`, implementing both hooks behind its `host-hook` feature | `packages/flui-hot-reload/Cargo.toml`, `src/hook.rs` |
+| `flui-hot-reload` is an official package (`tier-kind = "official"`), implementing both hooks behind its `host-hook` feature | `crates/flui-hot-reload/Cargo.toml`, `src/hook.rs` |
 | Nine manifest exceptions are debt of the dlopen path: in `flui-hot-reload` two `reach-exceptions` and six `globals`; in `flui-view` one `globals` (`REGISTRY_STACK`, `ManuallyDrop` for a hot-reload `cdylib`) | the manifests' `[package.metadata.flui]` |
 
 What is the contract of the reload seam, independent of the tool behind it, and where do the dlopen
@@ -74,7 +76,7 @@ path's exceptions exit?
   on every platform it is installed on.
 - A hook is user code: a panic, a re-entry or a missing hook costs hot reload, never the frame
   (ADR-0287, ADR-0281).
-- Several owner threads may come later (ADR-0266 §5), and one `Send` instance cannot be split
+- Several owner threads may come later (ADR-0266 §5), and one instance cannot be split
   between them.
 - An exception names the change that removes it (ADR-0081 §2, ADR-0097).
 - CI executes Linux and wasm32 only, and what a code patcher needs is upstream and on devices.
@@ -127,15 +129,15 @@ thread.**
 impl AppConfig {
     pub fn dev_reload<H: DevReloadHook>(
         self,
-        make: impl Fn() -> H + Send + Sync + 'static,
+        make: impl Fn() -> H + 'static,
     ) -> Self;
 }
 ```
 
-- `AppConfig` holds the factory erased (`Arc<dyn Fn() -> Box<dyn DevReloadHook> + Send + Sync>`),
-  so the configuration stays `Send` and its clones share the factory, not an instance: the factory
-  crosses threads and the hook never does, as with `flui_runtime::InputTapFactory` (ADR-0215 §1).
-  A later call replaces the factory.
+- `AppConfig` holds the factory erased, behind an `Rc`. The configuration
+  stays on the owner thread, which its `Rc` fields state, so neither the factory nor the hook has a
+  `Send` or `Sync` position (ADR-0323 §1). Its clones share the factory, not an instance. A later call
+  replaces the factory.
 - An event loop that drives the hook (§4) calls the factory once when it starts, on its owner
   thread, before its first window, and attaches the instance. The loop's owner-local state owns the
   instance and its bookkeeping (`Rc`, `Cell`, `RefCell`; no `static`, no lock). Every UI runtime
@@ -151,6 +153,9 @@ impl AppConfig {
   when it next draws. A version whose layout differs restarts the loop instead (ADR-0393 §4).
 - When the loop ends it detaches the instance and destroys it. A `detach` that arrives while a call
   has the instance lent runs when that call returns.
+- A development launcher (ADR-0394 §1) has no configuration until the first image's entry hands one
+  over, and the hook that ran that entry holds the image. The launcher gives that instance to its one
+  loop, in place of a factory's.
 - With no factory installed nothing is built, and the frame boundary costs one `Option` check.
 
 §3. **A scene frame is a hook of its own.**
@@ -173,9 +178,9 @@ pub trait DevSceneHook: 'static {
 }
 
 impl AppConfig {
-    pub fn with_dev_scene<H: DevSceneHook>(
+    pub fn dev_scene<H: DevSceneHook>(
         self,
-        make: impl Fn() -> H + Send + Sync + 'static,
+        make: impl Fn() -> H + 'static,
     ) -> Self;
 }
 ```
@@ -226,7 +231,7 @@ user code:
 
 §6. **The reload tool is an official package on `flui-sdk` alone.**
 
-- `flui-hot-reload` lives under `packages/`. Its normal dependencies are `flui-sdk` and the contract
+- `flui-hot-reload` is an official package. Its normal dependencies are `flui-sdk` and the contract
   crates (ADR-0088 §2), with no `edge-exceptions`, and it implements §1 and §3 through
   `flui_sdk::view::dev_reload`.
 - The items of the plugin ABI that its `app-plugin` half names are Evolving items of
@@ -270,23 +275,16 @@ user code:
 - Good, because the fifteen exceptions name an accepted record with a stated exit.
 - Good, because a second owner thread gets an instance of its own from the same configuration.
 - Bad, because `dev_reload` breaks its callers: they pass a closure that builds the hook, and
-  the Android `--scene` host moves to `with_dev_scene`.
-- Bad, because `cargo xtask send-positions` gains the two factories' `Send` and `Sync` positions
-  while losing the hook's `Send` supertrait; they stay because the factory really crosses threads
-  inside `AppConfig` (ADR-0323 §2, a `handle`).
+  the Android `--scene` host moves to `dev_scene`.
 - Bad, because a reload that kept `State` needed a three-crate project until ADR-0394,
   and Android and the web have no widget reload.
 - Neutral, because the reload tiers are ADR-0393's, which a hook reports as versions.
 
 ### Confirmation
 
-- **The compiler.** Both hooks are `'static` alone. The implementing change adds a doctest on
-  `AppConfig::dev_reload` whose hook holds an `Rc` (it compiles only without `Send`), and a
-  `compile_fail` case that calls `scene_frame` on a `dyn DevReloadHook`; the existing
-  `tests/ui/scene_frame_is_unsafe.rs` (E0133, a safe `scene_frame` call) moves to `DevSceneHook`.
-- **`cargo xtask send-positions`.** The `flui_view::dev_reload::DevReloadHook` supertrait entry of
-  `tools/xtask/allowlists/send-positions.toml` is deleted, so a `Send` bound returning on either hook
-  fails the gate; the factories' positions are listed.
+- **The compiler.** Both hooks are `'static` alone. The doctests of `AppConfig::dev_reload` and
+  `AppConfig::dev_scene` each install a hook that holds an `Rc`, and compile only without `Send`.
+  `tests/ui/scene_frame_is_unsafe.rs` refuses a safe `scene_frame` call (E0133).
 - **`cargo xtask reach`.** The facts `flui-hot-reload must be absent from flui-app's default graph`
   and `flui-hot-reload must be absent from flui-app's graph with every feature` hold §6 for the
   host, and `flui-hot-reload must be absent from the facade's graph with every feature` holds it
@@ -304,17 +302,23 @@ user code:
   `a_panicking_attach_leaves_the_loop_without_reload` (ADR-0393 §3 replaced
   `each_reload_event_maps_to_the_ui_runtime_tier` with the record's tests); the runner's
   `main_window_reload_hook_stays_attached_across_failed_reopens_and_detaches_with_loop`. The
-  package's (`packages/flui-hot-reload/src/hook/tests.rs`):
+  package's (`crates/flui-hot-reload/src/hook/tests.rs`):
   `an_artifact_change_wakes_the_host`, `dropping_a_watcher_joins_its_thread`,
   `scene_frame_without_a_loaded_plugin_draws_nothing` and `scene_frame_reset_recovery_matrix`.
   `flui-view`'s `a_wake_clone_calls_the_same_host_request`.
-- **Tests the implementing change adds.** The factory is called once per loop, on that loop's
-  thread, and never by a host that does not drive its hook; a panicking factory leaves that loop
-  without reload and the next loop calls it again; two loops started from clones of one
-  configuration each attach an instance of their own, which replaces the refusal half of
-  `attach_and_detach_pair_once_per_loop_and_a_second_attach_is_refused`; the scene hook's lend and
-  containment run on the Linux host, not only under `cfg(target_os = "android")`.
-  `scene_frame_default_never_calls_render` goes with the default it pins.
+- **The scene hook's.** `dev_scene` (`crates/flui-app/tests/dev_scene.rs`):
+  `each_loop_builds_a_hook_of_its_own_and_destroys_it`,
+  `a_factory_that_panics_leaves_the_window_its_widgets` and
+  `a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets`; the lend's
+  `a_call_inside_a_hooks_own_call_finds_no_hook`.
+- **The reload hook's factory.** `dev_reload` (`crates/flui-app/tests/dev_reload.rs`):
+  `each_loop_builds_a_hook_of_its_own_for_every_window`,
+  `a_factory_that_panics_leaves_its_loop_without_reload` and
+  `a_restart_never_calls_the_later_applications_factory`; the matrix's
+  `each_loop_attaches_and_detaches_a_hook_of_its_own`,
+  `a_hook_that_panics_as_its_loop_ends_is_destroyed_with_it` and
+  `a_poll_that_panics_after_its_loop_ended_gets_no_detach`. That Android and the web never call the
+  factory is read for: their runners name it only in `log_undriven_hooks`.
 
 ## Pros and cons of the options
 
@@ -331,8 +335,8 @@ user code:
 
 - Good, because the compiler holds the owner-thread rule, and owner-local state replaces the lock.
 - Good, because each hook's calls are the same on every host that drives it.
-- Good, because the shape is the one `InputTapFactory` already has.
-- Bad, because it breaks `dev_reload`'s callers and adds the factories' `Send` positions.
+- Good, because the shape is `InputTapFactory`'s, without its thread bounds.
+- Bad, because it breaks `dev_reload`'s callers.
 
 ### 3. Delete the dlopen path and run without hot reload
 
@@ -362,4 +366,4 @@ user code:
   run it, then on Windows, macOS and Android devices.
 - **Revisit** this record when ADR-0266 §5 brings a thread per runtime: the factory may then be
   called per runtime instead of per loop.
-- The factory shape: `flui_runtime::InputTapFactory` (`crates/flui-runtime/src/input_tap.rs`).
+- A factory of the same purpose: `flui_runtime::InputTapFactory` (`crates/flui-runtime/src/input_tap.rs`).

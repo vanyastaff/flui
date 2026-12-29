@@ -18,7 +18,7 @@
 
 Assembly folds every configuration a node takes into one `SemanticsConfiguration`
 (`merge_child_fragments` in `crates/flui-rendering/src/pipeline/owner/semantics.rs`): the
-receiver first, then the fragments in reading order (sort key, then tree order), each of which
+receiver first, then the fragments in reading order (reading rank, then tree order), each of which
 may itself be the fold of its own descendants. `absorb` keeps each group of attributes by the
 merge table of ADR-0206 decision 4, but inserts every standard action's handler
 unconditionally, so the last contributor's handler wins. An ordinary merge never shows this: two
@@ -240,7 +240,7 @@ the overwritten ones were.
   over a detector, and a `value` declarer beside a `SetValue` registrant, publish what they
   published before.
 - `merge_semantics_over_a_tile_and_radio_clicks_the_radio` in
-  `packages/flui-material/tests/list_tile.rs`, with an unselected radio and a tile tap that
+  `crates/flui-material/tests/list_tile.rs`, with an unselected radio and a tile tap that
   records its own call, then one shared callback: Click runs the radio's once, and the tile's
   own tap does not run.
 

@@ -200,13 +200,7 @@ fn refresh(
     let mut recovery = flui_foundation::panic::PanicRecovery::new();
     let mut query = None;
     recovery.run(|| {
-        query = Some(
-            presentation
-                .with_window(|window| window.gesture_geometry())
-                .unwrap_or(Err(PreferenceQueryError::Unsupported(
-                    flui_platform::Unsupported::new(flui_platform::UnsupportedReason::NoWindow),
-                ))),
-        );
+        query = Some(presentation.with_window(|window| window.gesture_geometry()));
     });
     let mut diagnostic = None;
     let geometry = {
@@ -216,12 +210,19 @@ fn refresh(
             recovery.finish();
             return;
         }
-        if let Some(query) = query {
-            diagnostic = state.accept(
-                &presentation.gestures().default_profiles(),
-                values.gestures(),
-                query,
-            );
+        match query {
+            Some(Some(answer)) => {
+                diagnostic = state.accept(
+                    &presentation.gestures().default_profiles(),
+                    values.gestures(),
+                    answer,
+                );
+            }
+            // The window is gone, and a presentation is never given another: no retry could be
+            // answered, and one would wake the owner for nothing until the presentation closes.
+            Some(None) => state.pending = None,
+            // The query panicked: its retry stands.
+            None => {}
         }
         state.geometry()
     };

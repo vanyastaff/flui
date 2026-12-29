@@ -7,6 +7,7 @@
   nothing, and `NativeClipboard` had a `write_text` shorthand);
   [ADR-0312](ADR-0312-drag-and-drop-owns-the-transfer-transport-and-the-clipboard-stays-plain-text.md)
   §6 in part (the same write shape, restated there)
+- **Revised:** 2026-12-29: the clipboard thread of the Apple hosts serves Android too, and a picture's read there answers from a thread of its own
 - **Related:** [ADR-0152](ADR-0152-capability-seam-revised.md) §5 (a read answers through a
   resolver), [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (containment
   of code a thread does not own), [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md) §10
@@ -147,7 +148,7 @@ can act on it and keeps the owner thread free of another process's waits.
   | Win32 | the text and its markers are set | never | `Unavailable`: held past the patience (§2), memory not made (the clipboard untouched), `EmptyClipboard` or `SetClipboardData` failed (the clipboard left without text), more than `MAX_WAITING` requests or `MAX_QUEUED_BYTES` of text wait; `Timeout`: waited past `LONGEST_QUEUED` for its turn; `Gone`: the clipboard thread could not start or has ended |
   | AppKit | the pasteboard took the string | never | `Unavailable`: a marker or the set failed after `clearContents` (the pasteboard left without text) |
   | UIKit | the pasteboard took the string | never | `Gone`: off its main thread, which UIKit never serves (the set replaces the items in one call) |
-  | Android | `setPrimaryClip` returned | never | `Unavailable`: a JNI failure (the clip is built and marked before it is set); `Gone`: the activity has no clipboard service |
+  | Android | `setPrimaryClip` returned | never | `Unavailable`: a JNI failure (the clip is built and marked before it is set), a picture not written to the cache, or an empty text beside nothing a clip can carry, which no retry changes; `Gone`: the activity has no clipboard service |
   | X11 | the clipboard thread owns `CLIPBOARD` at the server's time | never | `Unavailable`: another client took it first; a write a newer one replaced before it owned shares the newer one's answer; `Gone`: the clipboard thread has ended, for a read or write sent after, still waiting or still queued (a command's answer is owed until the thread takes it) |
   | Wayland | the seat's selection serves the write: a new source set under the input's serial, or the source set under it answering in place (a plain write through a hinted source is served marked secret) | no data device on the seat, or no `wl_data_device_manager`: kept until a newer write or the first selection that arrives, never offered later | `Unavailable`: no input in focus to set it under (none yet, the keyboard left the window, or the window closed), nothing kept; `Gone`: the loop released the clipboard |
   | Web | `writeText`'s promise resolved | no Clipboard API (an insecure context): the page keeps the text for its own reads | the browser's refusal (`Denied` for a permission), the page keeping its earlier text |
@@ -174,8 +175,8 @@ can act on it and keeps the owner thread free of another process's waits.
   `MAX_WAITING` (64) requests and `MAX_QUEUED_BYTES` (64 MiB) of write text, a write that comes
   to an empty queue taken whatever its size, and a request past either is refused `Unavailable`
   at once. The queue, its bounds and its typed answers are `clipboard::lane`'s, which the one
-  pasteboard thread of the AppKit and UIKit hosts serves from too (`clipboard::apple::lane`): a
-  pasteboard item another application provides lazily keeps that thread, not the owner's. A
+  clipboard thread of the AppKit, UIKit and Android hosts serves from too (`clipboard::lane::thread`): a
+  pasteboard item or a content URI another application provides keeps that thread, not the owner's. A
   write's text is encoded into the clipboard's global memory directly, so a queued
   write holds one copy of it and a write at its turn two. Requests are
   served in the order they were made, so a read after a write answers what the write left.
@@ -217,9 +218,10 @@ can act on it and keeps the owner thread free of another process's waits.
 - Bad, because a cut deletes its selection one owner turn after the chord rather than inside it.
 - Bad, because every Win32 clipboard answer crosses a thread, and the requests behind a read of a
   late renderer wait up to Win32's thirty seconds.
-- Neutral, because Android still reads on the owner thread, where it takes the item's own text and
-  opens no content URI, so no other application's answer is waited for
-  ([gaps](../gaps.md#clipboard-is-broken-on-two-environments)).
+- Neutral, because a read of a picture on Android waits for the application that copied it on threads
+  of its own, up to five seconds, so its answer may come after those of requests made later. A write
+  made meanwhile replaces the clip, and with it the grant the read opens the picture by: a read not
+  yet open then answers `Unavailable`, as it does when any other application copies.
 
 ### Confirmation
 
@@ -227,9 +229,9 @@ can act on it and keeps the owner thread free of another process's waits.
   `the_delay_saturates_without_overflow`.
 - `clipboard::lane` tests: `a_request_nobody_serves_has_a_typed_answer`,
   `a_full_queue_refuses_until_it_moves`, `a_request_waits_for_its_turn_up_to_a_bound`,
-  `a_request_whose_work_panics_is_answered_and_the_next_is_served`; `clipboard::apple::lane` tests:
+  `a_request_whose_work_panics_is_answered_and_the_next_is_served`; `clipboard::lane::thread` tests:
   `a_provider_that_takes_its_time_never_holds_the_owner`,
-  `every_apple_clipboard_of_the_process_shares_one_thread`.
+  `every_clipboard_of_the_process_shares_one_thread`.
 - `clipboard::windows::tests` on Windows: `a_write_and_a_read_while_the_clipboard_is_held_for_a_moment_land_once_it_is_let_go`,
   `a_clipboard_held_past_the_patience_refuses_the_write`, `a_write_that_cannot_be_made_leaves_the_clipboard_as_it_was`,
   `a_panicking_subscriber_leaves_the_clipboard_thread_serving`, `a_read_of_text_rendered_late_never_holds_the_caller`,

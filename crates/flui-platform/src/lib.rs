@@ -210,7 +210,7 @@ pub use storage::{
     AppDataDir, CopiedAside, InvalidAppDataDir, Storage, StorageError, StorageFuture, StorageName,
     Stored, StoredVersion, StoredVersionBuilder, WriteMode,
 };
-pub use system_chrome::{PlatformSystemChrome, SystemUiOverlayStyle};
+pub use system_chrome::{PlatformSystemChrome, SystemBar, SystemUiOverlayStyle};
 pub use system_failure::{BrowserException, SystemFailure};
 pub use system_navigation::{
     BackGestureEdge, BackGestureEvent, PlatformSystemNavigation, SystemNavigationState,
@@ -251,6 +251,7 @@ pub use window::options::{
 pub use window::placement::{PlacementError, PlacementOffset, ResolvedPlacement, WindowPlacement};
 pub use window::platform_window::{PlatformWindow, PreferenceQueryError, WindowAt};
 pub use window::portal_parent::{PortalParent, PortalParentAnswer};
+pub use window::screen_orientation::ScreenOrientation;
 pub use window::state::{
     AdmissionError, AdmittedCommand, ApplyError, AspectRatio, CloseAsker, CommandRefusal,
     PlatformFailure, SizeConstraints, SubmitError, WindowCommand, WindowControl, WindowFocus,

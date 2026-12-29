@@ -393,7 +393,7 @@ impl ElementBehavior<SliverLayoutBuilder, Variable> for SliverLayoutBuilderBehav
         core: &mut ElementCore<SliverLayoutBuilder, Variable>,
         owner: &mut ElementOwner<'_>,
     ) -> crate::view::ChildViews {
-        if !should_build_with_trace(core, "SliverLayoutBuilderBehavior") {
+        if !should_build_with_trace(core.state(), "SliverLayoutBuilderBehavior") {
             return crate::view::ChildViews::none();
         }
         if self.inner.render_id.is_none() {
@@ -409,15 +409,20 @@ impl ElementBehavior<SliverLayoutBuilder, Variable> for SliverLayoutBuilderBehav
             return crate::view::ChildViews::none();
         };
 
-        let ctx_choice = make_build_ctx(core, owner);
+        let ctx_choice = make_build_ctx(core.state(), owner);
         let ctx = ctx_choice.as_ctx();
-        let view = Rc::clone(core.shared_view());
+        let view = core.view();
         let built = Cell::new(false);
-        let child_view = build_or_recover(core, owner, "SliverLayoutBuilderElement", || {
-            let child = view.builder.build(ctx, constraints);
-            built.set(true);
-            child
-        });
+        let child_view = build_or_recover(
+            core.building(),
+            owner,
+            "SliverLayoutBuilderElement",
+            &mut || {
+                let child = view.builder.build(ctx, constraints);
+                built.set(true);
+                child
+            },
+        );
         // A panicking builder is replaced by a box error view, which this
         // sliver cannot lay out: it goes in as the child of a box adapter.
         let child_view = if built.get() {
@@ -425,7 +430,7 @@ impl ElementBehavior<SliverLayoutBuilder, Variable> for SliverLayoutBuilderBehav
         } else {
             SliverErrorAdapter { child: child_view }.boxed()
         };
-        single_child_views(core, child_view, "SliverLayoutBuilderBehavior")
+        single_child_views(core.state(), child_view, "SliverLayoutBuilderBehavior")
     }
 
     /// Unregister before the render object is disposed; the registry's pruning

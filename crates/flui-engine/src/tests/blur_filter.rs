@@ -904,6 +904,7 @@ mod gpu_tests {
                         &ImageFilter::blur(FilterLength::new(sigma)),
                         BlendMode::SrcOver,
                         None,
+                        None,
                     )
                     .expect("a blurred panel records");
             }

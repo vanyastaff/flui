@@ -83,6 +83,83 @@ fn a_listener_may_unregister_from_inside_tick_all() {
     );
 }
 
+/// Whoever listens to the pace is told of each change of whether runs move with the frame clock,
+/// wherever above it the change is made, and of nothing else; one that fails keeps no other from it.
+/// A change of the clock is told at the next tick, for which its caller hears that one is owed, since
+/// the clocks of an application change where no user code may run.
+///
+/// Red-check: leave the word out of `tick_all_with_recovery`, `set_muted` or `attach_child`, tell of
+/// the clock in `set_real_time`, or stop the round at the first failure.
+/// ```diff
+/// src/vsync.rs
+/// -        self.tell_pace_due(retirement);
+/// ```
+/// ```diff
+/// src/vsync.rs
+/// -        self.tell_pace(&mut retirement.scope());
+/// ```
+/// ```diff
+/// src/vsync.rs
+/// -        let told = !retirement.has_failure();
+/// +        let told = false;
+/// ```
+/// ```diff
+/// src/vsync.rs
+///          if changed {
+///              self.collect_pace(&mut told);
+/// +            told.iter().for_each(|pace| pace.notify_listeners());
+/// ```
+/// ```diff
+/// src/vsync.rs
+/// -            retirement.run(|| pace.notify_listeners());
+/// +            if !retirement.has_failure() {
+/// +                retirement.run(|| pace.notify_listeners());
+/// +            }
+/// ```
+fn a_change_of_pace_is_told_below() {
+    let driver = VsyncDriver::new();
+    let middle = Vsync::new();
+    let inner = Vsync::new();
+    let _inner_seat = middle.attach_child(&inner).unwrap();
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let subscription = inner.listen_pace({
+        let (inner, told) = (inner.clone(), Rc::clone(&told));
+        Rc::new(move || told.borrow_mut().push(inner.runs_in_real_time()))
+    });
+    let took = || std::mem::take(&mut *told.borrow_mut());
+
+    let mut clock = MotionClock::new();
+    let mut frame = || driver.tick_all(&clock.frame(Duration::ZERO));
+    assert!(!driver.set_real_time(true), "nobody waits for it");
+    frame();
+    assert!(took().is_empty(), "not below the driver yet");
+    let _middle_seat = driver.vsync().attach_child(&middle).unwrap();
+    assert_eq!(took(), [true], "attached under a clock that runs");
+    for (real, says) in [(true, vec![]), (false, vec![false]), (true, vec![true])] {
+        assert_eq!(driver.set_real_time(real), !says.is_empty());
+        assert!(took().is_empty(), "not before the frame");
+        frame();
+        assert_eq!(took(), says, "a clock at its own rate: {real}");
+    }
+    for (muted, says) in [(false, vec![]), (true, vec![false]), (false, vec![true])] {
+        middle.set_muted(muted);
+        assert_eq!(took(), says, "muted above: {muted}");
+    }
+
+    // The registry above is told first and fails.
+    let failing = middle.listen_pace(Rc::new(|| panic!("a listener fails")));
+    assert!(driver.set_real_time(false));
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut frame));
+    assert!(failure.is_err(), "the failure reaches the frame");
+    assert_eq!(took(), [false], "and the one below was told");
+    drop(failing);
+
+    drop(subscription);
+    assert!(!driver.set_real_time(true));
+    frame();
+    assert!(took().is_empty(), "a listener that left is not told");
+}
+
 #[test]
 fn vsync_admission_contract() {
     crate::run_table(&[
@@ -97,6 +174,10 @@ fn vsync_admission_contract() {
         (
             "completion listener retires its own registry seat",
             a_listener_may_unregister_from_inside_tick_all,
+        ),
+        (
+            "a change of pace reaches who listens below",
+            a_change_of_pace_is_told_below,
         ),
     ]);
 }

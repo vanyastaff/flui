@@ -33,6 +33,7 @@ steps to add a widget, its constructor and its names are in [extending](../exten
   its `shows!` lists. In `examples/gallery/coverage.toml` a name under `support` is not a view, and
   `pending` gains no name; the gallery's test accepts both lists as they are.
 - **`flui-view`'s `element/`** (ADR-0405). A helper whose body names nothing of the view but its
-  `TypeId` takes `CoreState` and the `TypeId`, not `&ElementCore<V, A>`; a body that runs only after a
-  hook panicked is `#[inline(never)]` and `#[cold]` behind `FirstPanic::is_held`. A generic one is
-  compiled again for every view type.
+  `TypeId` takes `CoreState` and the `TypeId` (`Building`), not `&ElementCore<V, A>`; the steps around an
+  author's hook are one body that takes the hook as `dyn`; a body that runs only after a hook panicked is
+  `#[inline(never)]` and `#[cold]` behind `FirstPanic::is_held`. A generic one is compiled again for
+  every view type.

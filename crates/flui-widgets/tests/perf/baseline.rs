@@ -40,12 +40,17 @@ const SCENARIOS: &[&str] = &[
     "semantics_action_over_text",
     "slide_transition_tick",
     "sort_3000_equal_rows",
+    "spinner_among_100_observed_rows",
+    "spinner_among_300_observed_rows",
     "spinner_over_1000_rows",
+    "spinner_over_100_marked_rows",
     "spinner_over_100_observed_rows",
     "spinner_over_100_rows",
+    "spinner_over_300_marked_rows",
     "spinner_over_300_observed_rows",
     "texture_frame",
     "varied_extent_list_eager_layout",
+    "wheel_scroll_within_an_item",
 ];
 
 /// This target's baseline files.

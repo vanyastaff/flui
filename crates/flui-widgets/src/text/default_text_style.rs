@@ -8,10 +8,8 @@
 //!
 //! # Not implemented
 //!
-//! * Soft wrap: `Text::wrap` is the run's own. Text width basis and text height behavior: `Text` has
+//! * Soft wrap and hyphens: `Text::wrap` and `Text::hyphens` are the run's own. Text width basis and text height behavior: `Text` has
 //!   no counterpart properties yet; they join when it grows them.
-//! * A `merge` wrapper that layers a partial style over the enclosing scope's —
-//!   a convenience over a plain `depend_on` read; add it when a caller exists.
 //! * An inheritance opt-out: the properties of a `TextStyle` are all optional and unset
 //!   ones always inherit via `merge`, so a run that wants no inheritance
 //!   sets every property it cares about.
@@ -70,6 +68,26 @@ impl DefaultTextStyle {
                 style,
                 ..AmbientText::default()
             },
+            child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
+        }
+    }
+
+    /// Provide the enclosing scope's style with `style` merged over it, and that scope's alignment, line
+    /// cap and overflow, to every descendant `Text` under `child`: what `style` leaves unset stays as it
+    /// is above, as Flutter's `DefaultTextStyle.merge` does
+    /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/widgets/text.dart:111`).
+    ///
+    /// It reads the scope in the build it is called in, which runs again when that scope changes.
+    #[track_caller]
+    pub fn merge(ctx: &dyn BuildContext, style: &TextStyle, child: impl IntoView) -> Self {
+        let mut ambient = ctx.depend_on::<Self, _>(Self::ambient).unwrap_or_default();
+        if style.fill().is_some() {
+            ambient.live_color = None;
+        }
+        ambient.style = ambient.style.merge(style);
+        Self {
+            ambient,
             child: BoxedView::new(child.into_view()),
             site: CreationSite::here(),
         }

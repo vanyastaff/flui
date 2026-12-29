@@ -518,9 +518,10 @@ pumps and background pumps service due obligations. One owner operation and
 its nested host gates share a typed-presentation attempt budget, so slow
 getters or host work cannot cause a second retry in the same operation.
 Standalone pumps create their own turn. Deadlines join `next_wake`; querying
-does not create redraw or synthetic-frame debt, and closing removes the
-presentation's obligation. Strong barrier identities refuse stale query or
-diagnostic continuations without a wrapping generation counter. Containment
+does not create redraw or synthetic-frame debt. Closing the presentation removes
+the obligation, and so does a query that finds its window gone, since a
+presentation is never given another. Strong barrier identities refuse stale
+query or diagnostic continuations without a wrapping generation counter. Containment
 preserves the first query, publication or pacing failure through recovery.
 Background preparation failure leaves ready futures unpolled and restores their
 wake delivery. Recovery adopts geometry before the next task batch, while
@@ -1348,6 +1349,12 @@ leaves the next windows' waits answered. The stability check remembers the two e
 held act reads and room for polls beside them (`AgentStability`), forgetting the element read
 longest ago.
 
+An agent aims at points of the window's content, the page of a popup past its edge among them. Injected input
+is sent where a system would report it (`AgentSurfaces`): to the popup shown at its point, in the coordinates
+of that page, and a contact or a scroll in phases to the surface it began on until it ends. A cursor that goes from one surface to
+another sends the first a `Leave`, and the agent has one, as it is one device. The hit test of the actionability check finds the
+page too, and the journal names each point where it is in the window.
+
 An act's deadline is a promise: every act is answered by it, the input it queued included (an act
 that types moves it on, once, by the time its focus takes to play and to show). The
 input an act queues (a gesture's injection, `type_text` and `press_keys`, a scroll step) carries
@@ -1547,7 +1554,8 @@ frame-counting wait's frames, an owed reading), which drive a frame without mark
 presentation's work. The runtime's half: a redraw, a scheduled frame, work a frame takes (tree
 work, due work, pointer motion) and each presentation's running animation (`Ticker`, painted or
 not) are the next turn's while frames are on, and not listed with frames off. A motion track the
-raster side draws is a `Ticker` of its shown window with a deadline, the time it comes to rest; one that
+raster side draws is a `Ticker` of its shown window with a deadline, when the first tick that shows it at rest is due, or with
+none and listed as cleared from outside where it repeats without end; one that
 only frames move (`RuntimeHostServices::with_tracks_in_frames`) is work of the next frame, and waits for the
 sink while that is full. A cause of a
 presentation whose dropped frame's retry is ahead is listed at that retry, and another
@@ -1651,8 +1659,8 @@ render object or view that panics while the tree is read (`kind`, `inspect`) ans
 pinned by `a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes`.
 
 **Audit.** `audit.screen` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
-own: `unnamed`, `target_size` and `unreachable` are `flui-semantics`' `SemanticsOwner::audit_unnamed`,
-`audit_target_size` (by `flui-rendering`'s `PipelineOwner::revealed_size`) and `audit_unreachable` over the committed tree, `content_overflow` and `text_cut`
+own: `unnamed`, `target_size`, `unreachable` and `no_keyboard` are `flui-semantics`' `SemanticsOwner::audit_unnamed`,
+`audit_target_size` (by `flui-rendering`'s `PipelineOwner::revealed_size`), `audit_unreachable` and `audit_no_keyboard` over the committed tree, `content_overflow` and `text_cut`
 are `flui-rendering`'s `PipelineOwner::audit_content_fit` over the committed layout, `text_contrast` is its
 `PipelineOwner::audit_text_contrast` over the version the presentation's scene last applied
 (`SceneSlot::current_version`; the scene keeps holding it, so the copy releases nothing when it

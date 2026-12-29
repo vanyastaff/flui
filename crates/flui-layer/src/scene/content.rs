@@ -9,15 +9,17 @@ use flui_painting::paint::TextureId;
 use flui_painting::{DisplayList, DrawOp};
 use smallvec::SmallVec;
 
+use self::layers::{LayerLists, Layers, Listing};
 use super::geometry::{Reach, Scope};
 use super::holders::Feature;
 use super::id::{ContentVersion, NodeKey, SceneNodeId};
 use super::marks::Marks;
 use super::siblings::{BLOCK, Blocks, Families, Siblings};
-use crate::damage::closure::FilterReads;
 use crate::layer::{Effect, Layer};
 use crate::link::LayerLink;
 use crate::track::TrackTime;
+
+mod layers;
 
 /// An entry's position in its boundary's paint-order stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -348,6 +350,11 @@ impl EffectScope {
         self.end as usize
     }
 
+    /// Whether a child boundary stands anywhere in its scope.
+    pub(crate) fn holds_slot(&self) -> bool {
+        self.holds_slot
+    }
+
     /// Where the effect around it stands among the effects of its content.
     pub(crate) fn outer(&self) -> Option<usize> {
         self.outer.map(|at| at as usize)
@@ -361,51 +368,43 @@ fn kept(position: usize) -> u32 {
         .expect("BUG: a boundary's entries are indexed by u32; 2^32 entries never fit in memory")
 }
 
-/// An effect's layer with what the effect and everything under it draw.
-#[derive(Debug, Clone)]
-struct DrawnEffect {
-    effect: Effect,
-    /// In the space that holds the effect ([`Scope::out_of`]). `None` where
-    /// its content alone cannot say: a child boundary or a follower in its
-    /// scope draws what its version makes of it.
-    draws: Option<Scope>,
-}
-
-impl From<Effect> for DrawnEffect {
-    /// One whose drawing no one read yet.
-    fn from(effect: Effect) -> Self {
-        Self {
-            effect,
-            draws: None,
-        }
+/// What stands directly under the effect at `at` draws, in the space under its
+/// own map, from what the effects under it draw; `None` where its content alone
+/// cannot say. `blocks` cover the children an effect is among, and those of this
+/// effect are up to date.
+fn inside(stream: &Stream, layers: &Layers, blocks: &Blocks, at: usize) -> Option<Scope> {
+    let scope = &stream.effects[at];
+    if scope.holds_slot {
+        return None;
     }
-}
-
-/// Reads what each effect `stale` names draws, by its position. An effect
-/// that draws otherwise makes those around it stale: the caller names them
-/// too.
-fn read_draws(effects: &[EffectScope], layers: &mut [DrawnEffect], stale: impl Fn(usize) -> bool) {
-    for (at, (scope, layer)) in effects.iter().zip(&mut *layers).enumerate() {
-        if stale(at) {
-            layer.draws = (!scope.holds_slot).then_some(scope.level.chunks);
-        }
+    if !scope.level.holds_effect {
+        return Some(scope.level.chunks);
     }
-    // The effects stand in paint order, an effect before those in its scope:
-    // backwards, each is read once it holds what every effect under it draws.
-    for (at, scope) in effects.iter().enumerate().rev() {
-        if stale(at) {
-            let layer = &mut layers[at];
-            layer.draws = layer
-                .draws
-                .and_then(|inside| inside.out_of(layer.effect.as_layer()));
-        }
-        if let Some(outer) = scope.outer()
-            && stale(outer)
+    let whole = stream.families.whole(Some(scope.entry), blocks);
+    whole.or_else(|| {
+        let end = scope.end();
+        let mut inside = scope.level.chunks;
+        let mut next = at + 1;
+        while let Some(child) = stream.effects.get(next)
+            && child.entry.get() < end
         {
-            let own = layers[at].draws;
-            let around = &mut layers[outer].draws;
-            *around = around.zip(own).map(|(around, own)| around.join(own));
+            inside = inside.join(layers.draws(next)?);
+            next = stream.effect_after(next);
         }
+        Some(inside)
+    })
+}
+
+/// Reads what every effect draws. The effects stand in paint order, an effect
+/// before those in its scope: backwards, each is read once every effect under it
+/// is.
+fn read_draws(stream: &Stream, layers: &mut Layers) {
+    // The blocks are read off what this reads.
+    let none = Blocks::default();
+    for at in (0..stream.effects.len()).rev() {
+        let draws =
+            inside(stream, layers, &none, at).and_then(|inside| inside.out_of(layers.layer(at)));
+        layers.set_draws(at, draws);
     }
 }
 
@@ -414,10 +413,12 @@ fn read_draws(effects: &[EffectScope], layers: &mut [DrawnEffect], stale: impl F
 /// so one heavy boundary does not pin its memory.
 const KEPT_STREAM_ROOM: usize = 1024;
 
-/// The most room, in elements summed over its layer vector and the indexes of
-/// its layers but their blocks, an emptied content keeps: a content that held
-/// more lets them go, for the same reason.
-const KEPT_LAYER_ROOM: usize = 256;
+/// The most room, in elements summed over its layers and the lists they fill,
+/// an emptied content keeps, counting only the blocks of layers it held alone: a
+/// content that held more lets them go, for the same reason. It is that of 256
+/// layers in blocks, with the sixteen pointers to them and the vector of sixteen
+/// layers they were first pushed to.
+const KEPT_LAYER_ROOM: usize = 256 + 16 + 16;
 
 /// The most blocks over its effects and their siblings an emptied content keeps
 /// room for: those of some 15 000 children. Their number follows the children
@@ -650,6 +651,18 @@ impl Stream {
             families.push_run(parent, within.start, within.len());
         }
     }
+
+    /// Where the effect after the one at `position` and everything under it
+    /// stands among the effects.
+    fn effect_after(&self, position: usize) -> usize {
+        let scope = &self.effects[position];
+        if !scope.level.holds_effect {
+            return position + 1;
+        }
+        let end = scope.end();
+        self.effects
+            .partition_point(|effect| effect.entry.get() < end)
+    }
 }
 
 /// Where the effect at `entry` stands among `effects`.
@@ -683,130 +696,13 @@ fn children<'s>(
     })
 }
 
-/// What the layers of a content put into its indexes.
-#[derive(Debug, Default)]
-struct LayerIndexes {
-    /// Each link layer, in paint order.
-    links: Vec<(LayerLink, LinkRole, EntryIndex)>,
-    /// Each popup layer, by popup, in paint order.
-    popups: Vec<(PopupId, EntryIndex)>,
-    /// Each layer drawn over the popups too, in paint order.
-    over_popups: Vec<EntryIndex>,
-    /// Each texture layer, by texture, in paint order.
-    textures: Vec<(TextureId, EntryIndex)>,
-    /// Each effect that reads pixels other than those it draws, in paint
-    /// order.
-    closures: Vec<EntryIndex>,
-    /// The blocks of each family of the stream an effect is a child in.
-    blocks: Blocks,
-    /// Each effect that follows a track, in paint order.
-    tracked: Vec<EntryIndex>,
-    /// Each annotated region, in paint order.
-    annotated: Vec<EntryIndex>,
-    /// The last time a track of the content settles at, `None` when it states none
-    /// (ADR-0439 §4).
-    tracks_settle: Option<TrackTime>,
-}
-
-impl LayerIndexes {
-    fn of(stream: &Stream, layers: &[DrawnEffect]) -> Self {
-        let mut indexes = Self::default();
-        indexes.refill(stream, layers);
-        indexes
-    }
-
-    /// Rebuilds the indexes for `layers`, what each draws read, in the
-    /// vectors already held.
-    fn refill(&mut self, stream: &Stream, layers: &[DrawnEffect]) {
-        self.index(stream, layers);
-        self.blocks
-            .refill(&stream.families, true, drawn_by(stream, layers));
-    }
-
-    /// Rebuilds the indexes for `layers`, which draw as those `base` indexes
-    /// do but for the effects at `changed`, by their positions among the
-    /// effects of `stream`.
-    fn refill_from(
-        &mut self,
-        base: &Self,
-        stream: &Stream,
-        layers: &[DrawnEffect],
-        changed: impl Iterator<Item = usize>,
-    ) {
-        self.index(stream, layers);
-        let effects = &stream.effects;
-        let children = changed.map(|at| {
-            let parent = effects[at].outer().map(|outer| effects[outer].entry);
-            (parent, effects[at].entry.get())
-        });
-        self.blocks.refill_from(
-            &base.blocks,
-            &stream.families,
-            children,
-            drawn_by(stream, layers),
-        );
-    }
-
-    /// Rebuilds every index of `layers` but the blocks.
-    fn index(&mut self, stream: &Stream, layers: &[DrawnEffect]) {
-        self.clear();
-        for (scope, layer) in stream.effects.iter().zip(layers) {
-            let (index, layer) = (scope.entry, layer.effect.as_layer());
-            match layer {
-                Layer::Leader(leader) => {
-                    self.links.push((leader.link(), LinkRole::Leader, index));
-                }
-                Layer::Popup(popup) => self.popups.push((popup.id(), index)),
-                Layer::OverPopups(_) => self.over_popups.push(index),
-                Layer::AnnotatedRegion(_) => self.annotated.push(index),
-                Layer::Follower(follower) => {
-                    self.links
-                        .push((follower.link(), LinkRole::Follower, index));
-                }
-                _ => {}
-            }
-            let settles = layer.track_settles_at();
-            if settles.is_some() {
-                self.tracked.push(index);
-            }
-            self.tracks_settle = self.tracks_settle.max(settles);
-            if layer_has_closure(layer) {
-                self.closures.push(index);
-            }
-        }
-    }
-
-    fn clear(&mut self) {
-        self.links.clear();
-        self.popups.clear();
-        self.over_popups.clear();
-        self.textures.clear();
-        self.closures.clear();
-        self.tracked.clear();
-        self.annotated.clear();
-        self.blocks.clear();
-        self.tracks_settle = None;
-    }
-
-    /// The room its vectors hold but for the blocks, summed.
-    fn room(&self) -> usize {
-        self.links.capacity()
-            + self.popups.capacity()
-            + self.over_popups.capacity()
-            + self.textures.capacity()
-            + self.closures.capacity()
-            + self.tracked.capacity()
-            + self.annotated.capacity()
-    }
-}
-
 /// What the entry at a position of `stream` draws in the space of its parent,
 /// an effect as its layer among `layers` says.
-fn drawn_by<'s>(stream: &'s Stream, layers: &'s [DrawnEffect]) -> impl Fn(usize) -> Scope + 's {
+fn drawn_by<'s>(stream: &'s Stream, layers: &'s Layers) -> impl Fn(usize) -> Scope + 's {
     |position| match &stream.entries[position] {
         Entry::Chunk { chunk, .. } => chunk.scope(),
         Entry::Effect { .. } => position_of(&stream.effects, EntryIndex::at(position))
-            .and_then(|at| layers[at].draws)
+            .and_then(|at| layers.draws(at))
             .unwrap_or(Scope::ANYWHERE),
         Entry::Slot { .. } => Scope::ANYWHERE,
     }
@@ -818,14 +714,17 @@ fn drawn_by<'s>(stream: &'s Stream, layers: &'s [DrawnEffect]) -> impl Fn(usize)
 ///
 /// The stream and everything that depends only on it are shared; each
 /// effect's layer is held beside it, so a composited-layer update
-/// ([`SceneWriter::with_effects`](super::SceneWriter::with_effects)) copies
-/// the layers and shares the stream.
+/// ([`SceneWriter::with_effects`](super::SceneWriter::with_effects)) shares
+/// the stream and every block of layers it does not write into.
 #[derive(Debug)]
 pub struct BoundaryContent {
     stream: Arc<Stream>,
     /// One layer per effect, in paint order.
-    layers: Vec<DrawnEffect>,
-    indexes: LayerIndexes,
+    layers: Layers,
+    /// What the layers put into the indexes, `None` where they put nothing.
+    lists: Option<Arc<LayerLists>>,
+    /// The blocks of each family of the stream an effect is a child in.
+    blocks: Blocks,
 }
 
 impl BoundaryContent {
@@ -835,14 +734,33 @@ impl BoundaryContent {
         ContentBuilder::default()
     }
 
-    fn of(stream: Arc<Stream>, mut layers: Vec<DrawnEffect>) -> Self {
-        read_draws(&stream.effects, &mut layers, |_| true);
-        let indexes = LayerIndexes::of(&stream, &layers);
-        Self {
+    fn of(stream: Arc<Stream>, layers: Layers) -> Self {
+        let mut content = Self {
             stream,
             layers,
-            indexes,
-        }
+            lists: None,
+            blocks: Blocks::default(),
+        };
+        content.read_layers();
+        content
+    }
+
+    /// Reads what each layer draws and lists, with the blocks over them, in the
+    /// room the content holds.
+    fn read_layers(&mut self) {
+        read_draws(&self.stream, &mut self.layers);
+        self.lists = LayerLists::of(self.lists.take(), &self.stream.effects, &self.layers);
+        self.blocks.refill(
+            &self.stream.families,
+            true,
+            drawn_by(&self.stream, &self.layers),
+        );
+    }
+
+    /// What the layers put into the indexes.
+    fn lists(&self) -> &LayerLists {
+        const NONE: &LayerLists = &LayerLists::NONE;
+        self.lists.as_deref().unwrap_or(NONE)
     }
 
     /// The stream in paint order.
@@ -855,7 +773,7 @@ impl BoundaryContent {
     #[must_use]
     pub fn effect_layer(&self, entry: EntryIndex) -> Option<&Layer> {
         let at = self.effect_position(entry)?;
-        self.layers.get(at).map(|layer| layer.effect.as_layer())
+        (at < self.layers.len()).then(|| self.layers.layer(at))
     }
 
     /// Each effect's entry and layer, in paint order.
@@ -863,8 +781,8 @@ impl BoundaryContent {
         self.stream
             .effects
             .iter()
-            .map(|effect| effect.entry)
-            .zip(self.layers.iter().map(|layer| layer.effect.as_layer()))
+            .enumerate()
+            .map(|(at, effect)| (effect.entry, self.layers.layer(at)))
     }
 
     /// The child boundaries the stream names, in paint order.
@@ -890,21 +808,16 @@ impl BoundaryContent {
         after(&self.stream.effects, &self.stream.entries, position)
     }
 
-    /// Each effect with its scope, ascending by entry.
-    pub(crate) fn effects(&self) -> &[EffectScope] {
-        &self.stream.effects
-    }
-
     /// The layer of the effect at `position` among the effects.
     pub(crate) fn layer_at(&self, position: usize) -> &Layer {
-        self.layers[position].effect.as_layer()
+        self.layers.layer(position)
     }
 
     /// What the effect at `position` among the effects and everything under
     /// it draw, in the space that holds it; `None` where only a version can
     /// say.
     pub(crate) fn effect_draws(&self, position: usize) -> Option<Scope> {
-        self.layers[position].draws
+        self.layers.draws(position)
     }
 
     /// The scope of the effect at `position` among the effects.
@@ -935,7 +848,7 @@ impl BoundaryContent {
     pub(crate) fn siblings(&self, parent: Option<EntryIndex>) -> Option<Siblings<'_>> {
         self.stream
             .families
-            .of(parent, &self.stream.blocks, &self.indexes.blocks)
+            .of(parent, &self.stream.blocks, &self.blocks)
     }
 
     /// Each effect and slot entry, ascending.
@@ -953,27 +866,28 @@ impl BoundaryContent {
         Arc::ptr_eq(&self.stream, &other.stream)
     }
 
+    /// Whether `effect`, one of the content's, or any in its scope, is a leader or a follower.
+    pub(crate) fn holds_link(&self, effect: EffectScope) -> bool {
+        let links = &self.lists().links;
+        let from = links.partition_point(|&(.., entry)| entry < effect.entry);
+        (links.get(from)).is_some_and(|(.., entry)| entry.get() < effect.end())
+    }
+
     pub(crate) fn popups(&self) -> &[(PopupId, EntryIndex)] {
-        &self.indexes.popups
+        &self.lists().popups
     }
 
     pub(crate) fn over_popups(&self) -> &[EntryIndex] {
-        &self.indexes.over_popups
+        &self.lists().over_popups
     }
 
     pub(crate) fn links(&self) -> &[(LayerLink, LinkRole, EntryIndex)] {
-        &self.indexes.links
+        &self.lists().links
     }
 
-    /// Each entry that draws an external texture, by texture, in paint
-    /// order.
+    /// Each chunk that draws an external texture, by texture, in paint order.
     pub(crate) fn textures(&self) -> impl Iterator<Item = (TextureId, EntryIndex)> + '_ {
-        merged(
-            &self.stream.chunk_textures,
-            &self.indexes.textures,
-            |(_, entry)| *entry,
-        )
-        .copied()
+        self.stream.chunk_textures.iter().copied()
     }
 
     /// The slot that names `child`, if one does.
@@ -991,19 +905,14 @@ impl BoundaryContent {
     /// around a pixel, a chunk that reads the destination. A node with
     /// one is filtered, and closing damage visits only these entries.
     pub(crate) fn closure_entries(&self) -> impl Iterator<Item = EntryIndex> + '_ {
-        merged(
-            &self.stream.chunk_closures,
-            &self.indexes.closures,
-            |entry| *entry,
-        )
-        .copied()
+        merged(&self.stream.chunk_closures, &self.lists().closures)
     }
 
     /// The last time a track of the content settles at, `None` when the content states no
     /// track: until then the raster side samples it at each tick (ADR-0439 §4).
     #[must_use]
     pub fn tracks_settle_at(&self) -> Option<TrackTime> {
-        self.indexes.tracks_settle
+        self.lists().tracks_settle
     }
 
     /// Each effect that follows a track, with the render object that pushed it, in paint order.
@@ -1017,7 +926,7 @@ impl BoundaryContent {
 
     /// Each effect that follows a track with its layer, in paint order.
     pub(crate) fn tracked_effects(&self) -> impl Iterator<Item = (EntryIndex, &Layer)> + '_ {
-        self.indexes
+        self.lists()
             .tracked
             .iter()
             .filter_map(|&entry| Some((entry, self.effect_layer(entry)?)))
@@ -1025,7 +934,7 @@ impl BoundaryContent {
 
     /// Each annotated region, in paint order.
     pub(crate) fn annotated(&self) -> &[EntryIndex] {
-        &self.indexes.annotated
+        &self.lists().annotated
     }
 
     /// Each follower with its link, in paint order.
@@ -1038,21 +947,22 @@ impl BoundaryContent {
     pub(crate) fn holds(&self, feature: Feature) -> bool {
         match feature {
             Feature::Closure => {
-                !self.stream.chunk_closures.is_empty() || !self.indexes.closures.is_empty()
+                !self.stream.chunk_closures.is_empty() || !self.lists().closures.is_empty()
             }
             Feature::Track => self.tracks_settle_at().is_some(),
             Feature::Follower => self.followers().next().is_some(),
-            Feature::Annotation => !self.indexes.annotated.is_empty(),
+            Feature::Annotation => !self.lists().annotated.is_empty(),
         }
     }
 
     /// Writes into `target` the same stream with the effects at the given
-    /// entries replaced by new layers, the stream shared: how a
-    /// composited-layer update republishes a boundary without repainting it
+    /// entries replaced by new layers: how a composited-layer update
+    /// republishes a boundary without repainting it
     /// ([`SceneWriter::with_effects`](super::SceneWriter::with_effects)). It
-    /// costs the content's effects and the siblings in a block with one that now
-    /// draws otherwise; the blocks over the rest are copied, and no other chunk is
-    /// read. It reuses the vectors `target` holds.
+    /// costs the blocks of layers it writes into, the effects over a replaced one
+    /// that now draw otherwise, and the siblings in a block with each of them;
+    /// every other block of layers is shared, and so are the lists while no
+    /// replaced layer is listed otherwise. It reuses the room `target` holds.
     ///
     /// # Errors
     ///
@@ -1065,60 +975,133 @@ impl BoundaryContent {
         replaced: impl IntoIterator<Item = (EntryIndex, Effect)>,
     ) -> Result<(), EntryIndex> {
         target.stream = Arc::clone(&self.stream);
-        target.layers.clone_from(&self.layers);
+        target.layers.copy_from(&self.layers);
         // Which positions this update wrote, so a repeated index is refused
         // instead of dropping the layer it would replace.
-        let mut written = Marks::over(self.layers.len());
+        let mut stale = Marks::over(self.layers.len());
+        let mut listed_alike = true;
         let mut refused = None;
-        for (index, layer) in replaced {
-            let position = self.effect_position(index).filter(|&at| written.mark(at));
+        for (index, effect) in replaced {
+            let position = self.effect_position(index).filter(|&at| stale.mark(at));
             match (refused, position) {
                 // The layer it replaces is a clone of one `self` still holds,
                 // so its drop runs no annotation's destructor.
-                (None, Some(at)) => target.layers[at].effect = layer,
+                (None, Some(at)) => {
+                    listed_alike = listed_alike
+                        && Listing::of(self.layers.layer(at)) == Listing::of(effect.as_layer());
+                    target.layers.replace(at, effect);
+                }
                 // A refused update keeps every layer it was handed, so their
                 // destructors run where the caller drops `target`.
                 (None, None) => {
                     refused = Some(index);
-                    target.layers.push(layer.into());
+                    target.layers.push(effect);
                 }
-                (Some(_), _) => target.layers.push(layer.into()),
+                (Some(_), _) => target.layers.push(effect),
             }
         }
         if let Some(index) = refused {
             return Err(index);
         }
-        // An effect that draws otherwise makes those around it draw
-        // otherwise; what the others draw came with their layers.
-        let effects = &self.stream.effects;
-        for (at, scope) in effects.iter().enumerate().rev() {
-            if written.holds(at)
-                && let Some(outer) = scope.outer()
-            {
-                written.mark(outer);
-            }
-        }
-        read_draws(effects, &mut target.layers, |at| written.holds(at));
-        let changed = (0..effects.len())
-            .filter(|&at| written.holds(at) && target.layers[at].draws != self.layers[at].draws);
-        target
-            .indexes
-            .refill_from(&self.indexes, &self.stream, &target.layers, changed);
+        target.lists = if listed_alike {
+            self.lists.clone()
+        } else {
+            LayerLists::of(target.lists.take(), &self.stream.effects, &target.layers)
+        };
+        target.redraw(self, stale);
         Ok(())
     }
 
-    /// Layers the content's vector holds room for without allocating.
-    pub(crate) fn layer_room(&self) -> usize {
-        self.layers.capacity()
+    /// Reads what the effects at the `stale` positions draw, and what those
+    /// around one that draws otherwise do, over `base`'s blocks: the layers are
+    /// `base`'s but there.
+    fn redraw(&mut self, base: &Self, mut stale: Marks) {
+        let Self {
+            stream,
+            layers,
+            blocks,
+            ..
+        } = self;
+        let (stream, families) = (&**stream, &stream.families);
+        blocks.copy_from(&base.blocks);
+        let mut stale_blocks = Marks::over(blocks.len());
+        // An effect stands after the one around it: backwards, each is read once
+        // every effect under it is, and marks the one around it.
+        while let Some(at) = stale.take_last() {
+            let scope = stream.effects[at];
+            let under = Some(scope.entry);
+            blocks.refresh(families, under, &mut stale_blocks, drawn_by(stream, layers));
+            let draws = inside(stream, layers, blocks, at)
+                .and_then(|inside| inside.out_of(layers.layer(at)));
+            if draws == base.layers.draws(at) {
+                continue;
+            }
+            layers.set_draws(at, draws);
+            let around = scope.outer();
+            let parent = around.map(|outer| stream.effects[outer].entry);
+            if let Some(block) = families.finest_block(parent, scope.entry.get()) {
+                stale_blocks.mark(block);
+            }
+            if let Some(outer) = around {
+                stale.mark(outer);
+            }
+        }
+        blocks.refresh(families, None, &mut stale_blocks, drawn_by(stream, layers));
     }
 
-    /// The room left over once [`Self::effects_into`] writes `other` with new
-    /// layers into this emptied content; `None` where the layers, or the blocks
+    /// The positions, among the effects, of those whose layer is another in
+    /// `other`, a content of the same stream, ascending.
+    pub(crate) fn changed_effects<'c>(
+        &'c self,
+        other: &'c Self,
+    ) -> impl Iterator<Item = usize> + 'c {
+        debug_assert!(
+            self.shares_stream(other),
+            "BUG: the effects of two streams do not pair by position"
+        );
+        self.layers.changed(&other.layers)
+    }
+
+    /// What stands directly under the effect at `position`, or under the
+    /// boundary itself for `None`, draws in the space under it; `None` where the
+    /// content alone cannot say, or only by reading every child of the boundary.
+    pub(crate) fn drawn_inside(&self, position: Option<usize>) -> Option<Scope> {
+        match position {
+            Some(at) => inside(&self.stream, &self.layers, &self.blocks, at),
+            None if !self.stream.slot_entries.is_empty() => None,
+            None if !self.stream.top.holds_effect => Some(self.stream.top.chunks),
+            None => self.stream.families.whole(None, &self.blocks),
+        }
+    }
+
+    /// Where the effect after the one at `position` and everything under it
+    /// stands among the effects.
+    pub(crate) fn effect_after(&self, position: usize) -> usize {
+        self.stream.effect_after(position)
+    }
+
+    /// Whether `other`, a content of the same stream, lists the effects this
+    /// one does in the very lists it does.
+    pub(crate) fn shares_lists(&self, other: &Self) -> bool {
+        self.shares_stream(other)
+            && match (&self.lists, &other.lists) {
+                (Some(one), Some(two)) => Arc::ptr_eq(one, two),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
+    /// Layers the content holds room for without allocating, once emptied.
+    pub(crate) fn layer_room(&self) -> usize {
+        self.layers.room()
+    }
+
+    /// The room left over once [`Self::effects_into`] writes `other` with one new
+    /// layer into this emptied content; `None` where the layers, or the blocks
     /// over them, would ask the heap for more.
     pub(crate) fn room_beyond(&self, other: &Self) -> Option<usize> {
-        let layers = self.layers.capacity().checked_sub(other.layers.len())?;
-        let blocks = &self.indexes.blocks;
-        Some(layers + blocks.room().checked_sub(other.indexes.blocks.len())?)
+        let layers = self.layers.room_beyond(&other.layers)?;
+        Some(layers + self.blocks.room().checked_sub(other.blocks.len())?)
     }
 
     /// The elements the content's stream holds room for on the heap, summed
@@ -1133,8 +1116,9 @@ impl BoundaryContent {
     pub(crate) fn blank(&self) -> Self {
         Self {
             stream: Arc::clone(&self.stream),
-            layers: Vec::with_capacity(self.layers.len()),
-            indexes: LayerIndexes::default(),
+            layers: self.layers.blank(),
+            lists: None,
+            blocks: Blocks::default(),
         }
     }
 
@@ -1172,9 +1156,9 @@ impl BoundaryContent {
     /// of the scene. A stream nothing else holds is emptied in place while its
     /// room is at most [`KEPT_STREAM_ROOM`], for the next content built into
     /// this one ([`ContentBuilder::over_spare`]); any other is replaced by
-    /// `empty`'s. The layer vector and the layers' indexes are emptied while
-    /// their room is at most [`KEPT_LAYER_ROOM`], the blocks among them while
-    /// theirs is at most [`KEPT_BLOCK_ROOM`], and let go otherwise. The
+    /// `empty`'s. The layers and the lists they fill are emptied while the
+    /// room it alone holds for them is at most [`KEPT_LAYER_ROOM`], the blocks over
+    /// siblings while theirs is at most [`KEPT_BLOCK_ROOM`], and let go otherwise. The
     /// layers and stream it held drop here, an annotation's value among them,
     /// so a caller runs this with no borrow held.
     pub(crate) fn scrub(&mut self, empty: &Self) {
@@ -1182,17 +1166,21 @@ impl BoundaryContent {
             Some(stream) if stream.room() <= KEPT_STREAM_ROOM => stream.clear(),
             _ => self.stream = Arc::clone(&empty.stream),
         }
-        let mut blocks = std::mem::take(&mut self.indexes.blocks);
-        if self.layers.capacity() + self.indexes.room() <= KEPT_LAYER_ROOM {
-            self.layers.clear();
-            self.indexes.clear();
+        let mut blocks = std::mem::take(&mut self.blocks);
+        let mut lists = (self.lists.take()).filter(|lists| Arc::strong_count(lists) == 1);
+        let listed = lists.as_ref().map_or(0, |lists| lists.room());
+        if self.layers.room_once_clear() + listed <= KEPT_LAYER_ROOM {
+            self.layers.clear(KEPT_LAYER_ROOM - listed);
+            if let Some(lists) = lists.as_mut().and_then(Arc::get_mut) {
+                lists.clear();
+            }
+            self.lists = lists;
         } else {
-            self.layers = Vec::new();
-            self.indexes = LayerIndexes::default();
+            self.layers = Layers::default();
         }
         if blocks.room() <= KEPT_BLOCK_ROOM {
             blocks.clear();
-            self.indexes.blocks = blocks;
+            self.blocks = blocks;
         }
     }
 
@@ -1210,36 +1198,30 @@ impl BoundaryContent {
 
     /// Whether `other` puts the same entries into the indexes.
     pub(crate) fn same_indexes(&self, other: &Self) -> bool {
-        // Chunk and effect textures are compared apart: equal halves are
-        // equal lists, and halves that differ only reindex.
+        if self.shares_lists(other) {
+            return true;
+        }
+        let (one, two) = (self.lists(), other.lists());
         (self.shares_stream(other) || self.stream.chunk_textures == other.stream.chunk_textures)
-            && self.indexes.links == other.indexes.links
-            && self.indexes.popups == other.indexes.popups
-            && self.indexes.over_popups == other.indexes.over_popups
-            && self.indexes.textures == other.indexes.textures
+            && one.links == two.links
+            && one.popups == two.popups
+            && one.over_popups == two.over_popups
             && Feature::ALL
                 .iter()
                 .all(|&feature| self.holds(feature) == other.holds(feature))
     }
 }
 
-/// Two lists, each ascending by `key`, as one: no key is in both.
-fn merged<'a, T>(
-    first: &'a [T],
-    second: &'a [T],
-    key: impl Fn(&T) -> EntryIndex,
-) -> impl Iterator<Item = &'a T> {
-    let (mut a, mut b) = (first.iter().peekable(), second.iter().peekable());
-    std::iter::from_fn(move || match (a.peek(), b.peek()) {
-        (Some(x), Some(y)) => {
-            if key(x) <= key(y) {
-                a.next()
-            } else {
-                b.next()
-            }
-        }
-        (Some(_), None) => a.next(),
-        (None, _) => b.next(),
+/// Two ascending lists of entries as one: no entry is in both.
+fn merged(first: &[EntryIndex], second: &[EntryIndex]) -> impl Iterator<Item = EntryIndex> {
+    let (mut first, mut second) = (
+        first.iter().copied().peekable(),
+        second.iter().copied().peekable(),
+    );
+    std::iter::from_fn(move || match (first.peek(), second.peek()) {
+        (Some(one), Some(two)) if two < one => second.next(),
+        (Some(_), _) => first.next(),
+        (None, _) => second.next(),
     })
 }
 
@@ -1264,7 +1246,7 @@ pub struct ContentMark {
 #[derive(Debug, Default)]
 pub struct ContentBuilder {
     entries: Entries,
-    layers: Vec<DrawnEffect>,
+    layers: Layers,
     open: SmallVec<[EntryIndex; 8]>,
     /// The emptied content [`Self::finish_shared`] writes into, when the
     /// builder was started over one.
@@ -1273,7 +1255,7 @@ pub struct ContentBuilder {
 
 impl ContentBuilder {
     /// A builder over `spare`, an emptied content nothing else holds
-    /// ([`BoundaryContent::scrub`]): its entry and layer vectors take what is
+    /// ([`BoundaryContent::scrub`]): its entry vector and layers take what is
     /// pushed, and [`Self::finish_shared`] writes the content into it.
     pub(crate) fn over_spare(mut spare: Arc<BoundaryContent>) -> Self {
         let held =
@@ -1301,7 +1283,7 @@ impl ContentBuilder {
             ordinal,
             parent,
         });
-        self.layers.push(DrawnEffect::from(effect.into()));
+        self.layers.push(effect.into());
         self.open.push(index);
         index
     }
@@ -1398,7 +1380,7 @@ impl ContentBuilder {
     /// [`Self::finish`] behind the `Arc` a scene holds contents by, written
     /// into the emptied content the builder was started over
     /// ([`SceneWriter::content_builder`](super::SceneWriter::content_builder))
-    /// when there is one: its `Arc` and its layer vector are reused, and so is
+    /// when there is one: its `Arc` and the room of its layers are reused, and so is
     /// its stream, `Arc` and vectors, when `BoundaryContent::scrub` kept
     /// one of its own.
     #[must_use]
@@ -1419,8 +1401,7 @@ impl ContentBuilder {
             None => held.stream = Arc::new(Stream::of(entries)),
         }
         held.layers = layers;
-        read_draws(&held.stream.effects, &mut held.layers, |_| true);
-        held.indexes.refill(&held.stream, &held.layers);
+        held.read_layers();
         spare
     }
 
@@ -1453,6 +1434,7 @@ fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
         | DrawOp::DRRect { paint: p, .. }
         | DrawOp::Points { paint: p, .. }
         | DrawOp::Vertices { paint: p, .. }
+        | DrawOp::MeshGradient { paint: p, .. }
         | DrawOp::Paint { paint: p }
         | DrawOp::SaveLayer { paint: p, .. } => paint(p),
         DrawOp::Image { paint: p, .. }
@@ -1478,16 +1460,5 @@ fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
         | DrawOp::RestoreLayer
         | DrawOp::Save
         | DrawOp::Restore => false,
-    }
-}
-
-/// Whether an effect of `layer` reads pixels other than those it draws, so
-/// damage that meets it takes its read closure (ADR-0304 §6). A colour filter
-/// and an image filter of colour stages make each pixel from the one under it.
-fn layer_has_closure(layer: &Layer) -> bool {
-    match layer {
-        Layer::BackdropFilter(_) => true,
-        Layer::ImageFilter(filter) => FilterReads::of(filter.filter()) != FilterReads::ItsOwn,
-        _ => false,
     }
 }

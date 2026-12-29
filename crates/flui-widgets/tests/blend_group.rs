@@ -73,7 +73,9 @@ fn a_mask_is_laid_out_at_the_size_of_its_child() {
     );
     let mut frame = t.frame();
     let size = Some(Size::new(40.0, 20.0));
-    let mask = frame.only::<RenderMask>().expect("one mask is mounted");
+    let mask = frame
+        .only::<Mounted<RenderMask>>()
+        .expect("one mask is mounted");
     assert_eq!(mask.size, size);
     let boxes = frame.read_all::<Mounted<RenderDecoratedBox>, _>(|_| ());
     assert_eq!(boxes.len(), 2, "the content and the mask");

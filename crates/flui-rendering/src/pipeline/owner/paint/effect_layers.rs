@@ -4,8 +4,8 @@
 use flui_foundation::geometry::{Matrix4, Offset};
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
-    ClipSuperellipseLayer, ColorFilterLayer, Effect, EntryIndex, MeshSurfaceLayer, OpacityLayer,
-    OverPopupsLayer, PopupLayer, ShaderMaskLayer, TransformLayer,
+    ClipSuperellipseLayer, ColorFilterLayer, Effect, EntryIndex, MeshMotionLayer, MeshSurfaceLayer,
+    OpacityLayer, OverPopupsLayer, PopupLayer, ShaderMaskLayer, TransformLayer,
 };
 use smallvec::SmallVec;
 
@@ -102,7 +102,7 @@ pub(super) fn transform_layer(transform: PaintTransform, origin: Offset) -> Tran
 /// here) and the per-child [`FragmentOp::PushTransform`](crate::context::FragmentOp::PushTransform) op (`RenderFlow`
 /// and any other Variable-arity node giving each child its own paint-time
 /// transform). The result is `T(offset)·M·T(−offset)`.
-pub(super) fn conjugate(
+pub(in crate::pipeline::owner) fn conjugate(
     matrix: flui_foundation::geometry::Matrix4,
     origin: Offset,
 ) -> flui_foundation::geometry::Matrix4 {
@@ -138,6 +138,7 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
         }
         FragmentScope::Clip(clip) => clip_layer(clip, origin),
         FragmentScope::Tint(track) => Effect::from(ColorFilterLayer::tint(track)),
+        FragmentScope::MoveMesh(track) => Effect::from(MeshMotionLayer::new(track)),
         FragmentScope::Fade(track) => Effect::from(OpacityLayer::tracked(track, Offset::ZERO)),
         FragmentScope::Move(track) => Effect::from(TransformLayer::tracked(
             Matrix4::IDENTITY,
@@ -157,13 +158,15 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
             blend_mode,
             bounds,
             group,
+            lens,
         } => Effect::from(
             BackdropFilterLayer::new(
                 filter_moved(filter, origin),
                 blend_mode,
                 bounds.translate_offset(origin),
             )
-            .with_group(group),
+            .with_group(group)
+            .with_lens(lens.map(|lens| *lens)),
         ),
         FragmentScope::AnnotatedRegion { value, bounds } => Effect::from(
             AnnotatedRegionLayer::from_value(bounds.translate_offset(origin), value),
@@ -179,11 +182,15 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
             id,
             bounds,
             viewport,
-        } => Effect::from(MeshSurfaceLayer::new(
-            id,
-            bounds.translate_offset(origin),
-            viewport.translate_offset(origin),
-        )),
+            zoom,
+        } => Effect::from(
+            MeshSurfaceLayer::new(
+                id,
+                bounds.translate_offset(origin),
+                viewport.translate_offset(origin),
+            )
+            .with_zoom(zoom),
+        ),
         FragmentScope::OverPopups => Effect::from(OverPopupsLayer),
         FragmentScope::Popup { id, page } => {
             Effect::from(PopupLayer::new(id, page.translate_offset(origin)))

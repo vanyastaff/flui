@@ -199,7 +199,7 @@ fn render_throughput(c: &mut Criterion) {
     // NOT part of the benchmark; it runs before `bench_function` is called.
     // The label is shaped once, as a widget's `TextPainter` would cache it:
     // the bench measures the engine, not the shaper.
-    let spans = [("Hello, flui bench!".to_owned(), None)];
+    let spans = [("Hello, flui bench!".into(), None)];
     let label = std::sync::Arc::new(
         flui_painting::TextContext::new(&flui_painting::FontCollection::new())
             .shape(&flui_painting::parley_text::ParagraphSpec::new(
@@ -1182,7 +1182,7 @@ fn path_scene(c: &mut Criterion) {
         return;
     };
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let spans = [("Frame of paths".to_owned(), None)];
+    let spans = [("Frame of paths".into(), None)];
     let label = Arc::new(
         flui_painting::TextContext::new(&flui_painting::FontCollection::new())
             .shape(&flui_painting::parley_text::ParagraphSpec::new(

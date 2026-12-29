@@ -13,8 +13,10 @@ mod ahead;
 mod batches;
 mod bindings;
 mod dfg;
+mod environments;
 #[cfg(all(test, feature = "testing"))]
 pub(crate) use dfg::sample_dfg;
+mod card_batches;
 mod cards;
 mod frame_data;
 mod instances;
@@ -27,7 +29,10 @@ mod pbr;
 mod pipelines;
 mod recording;
 mod resources;
+mod shadow_atlas;
+mod shadows;
 mod uniforms;
+mod visibility;
 
 pub(crate) use ahead::{ScenesAhead, join_scenes_ahead};
 pub(crate) use kept::{ResolvedImage, SceneImageCache, SceneImageHolder, UnlentCaches};
@@ -53,7 +58,6 @@ use crate::{
     },
 };
 
-const SHADOW_MAP_SIZE: u32 = 1024;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The WBOIT accumulation target: the weighted premultiplied colour summed in
 /// `rgb`, and in `a` how much of what is behind still shows.
@@ -171,7 +175,7 @@ impl GpuReplay {
                     card_surfaces,
                     cards,
                 },
-            ) => ResolvedImage::Pooled(self.render_card_scene3d_to_transient(
+            ) => ResolvedImage::Pooled(self.render_card_scene3d(
                 group,
                 card_surfaces,
                 cards,
@@ -252,6 +256,7 @@ impl GpuReplay {
                 route: crate::resources::texture_cache::TexelRoute::Sampled,
                 sampling: wgpu::FilterMode::Linear,
                 scissor: op.scissor,
+                bends: false,
             },
             None,
             ctx,
@@ -265,24 +270,28 @@ impl GpuReplay {
         drawn
     }
 
-    /// Draws each of `surfaces` into level zero of a pooled texture of its own size and as many
-    /// levels as `levels_of` answers for that size, which
+    /// Draws each of `surfaces` that `levels_of` answers levels for, by its index and size, into level
+    /// zero of a pooled texture of that size and as many levels, which
     /// `textures` holds under the same index. The levels after it are the caller's to draw.
     pub(super) fn rasterize_live_surfaces(
         &mut self,
         surfaces: &[IsolatedSurface],
-        levels_of: impl Fn((u32, u32)) -> u32,
-        textures: &mut Vec<PooledTexture>,
+        levels_of: impl Fn(usize, (u32, u32)) -> Option<u32>,
+        textures: &mut Vec<Option<PooledTexture>>,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<()> {
         textures.clear();
-        for surface in surfaces {
+        for (index, surface) in surfaces.iter().enumerate() {
             let dim = (surface.width.max(1), surface.height.max(1));
+            let Some(levels) = levels_of(index, dim) else {
+                textures.push(None);
+                continue;
+            };
             let texture = ctx.resources.layer_texture_pool_mut().acquire_chain(
                 dim.0,
                 dim.1,
                 ctx.surface_format,
-                levels_of(dim),
+                levels,
             );
             self.over_attachment(
                 crate::pixel_space::AttachmentOrigin::ROOT,
@@ -297,7 +306,7 @@ impl GpuReplay {
                     )
                 },
             )?;
-            textures.push(texture);
+            textures.push(Some(texture));
         }
         Ok(())
     }

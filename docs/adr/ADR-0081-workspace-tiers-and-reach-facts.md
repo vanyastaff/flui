@@ -298,7 +298,7 @@ The forward direction (an `official` package's normal and build dependencies are
 `flui-platform` and `flui-protocol`, and an edge to another `official` package, in any
 dependency kind, is declared) is ADR-0088's rule. `cargo xtask workspace` checks it; a package
 not yet on `flui-sdk` declares its remaining internal-crate edges in its own `edge-exceptions`,
-a list that can only shrink, and a member under `packages/` declares none.
+a list that can only shrink, and an official package declares none.
 
 A new crate still needs a reason, as ADR-0041 required: a tier, a kind, and an ADR that names
 its second consumer or the compile or semver seam it buys.

@@ -78,6 +78,7 @@ impl Schedule {
 pub(crate) fn compile_graph(
     textures: &[TextureNode],
     passes: &[PassNode],
+    reads: &[TextureHandle],
     scratch: &mut CompileScratch,
     out: &mut Schedule,
 ) -> Result<(), CompileError> {
@@ -89,7 +90,7 @@ pub(crate) fn compile_graph(
     }
 
     for pass in passes {
-        for &read_tex in &pass.reads {
+        for &read_tex in &reads[pass.reads.clone()] {
             if (read_tex.0 as usize) >= tex_count {
                 return Err(CompileError::InvalidTexture(read_tex));
             }
@@ -116,7 +117,7 @@ pub(crate) fn compile_graph(
     // declaration order; every recorded predecessor index is strictly below `pass_idx`.
     for (pass_idx, pass) in passes.iter().enumerate() {
         let edge_start = scratch.pred_edges.len();
-        for &read_tex in &pass.reads {
+        for &read_tex in &reads[pass.reads.clone()] {
             if pass.color_writes.iter().any(|cw| cw.target == read_tex) {
                 return Err(CompileError::CycleDetected);
             }
@@ -186,7 +187,7 @@ pub(crate) fn compile_graph(
             }
             scratch.last_touch_step[slot] = Some(exec_step);
         };
-        for &read_tex in &pass.reads {
+        for &read_tex in &reads[pass.reads.clone()] {
             note_touch(read_tex);
         }
         for cw in &pass.color_writes {

@@ -294,7 +294,7 @@ pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights()
         .with_font_family("FLUI Probe Variable")
         .with_font_variation(FontVariation::new(OpenTypeTag::new(*b"wght"), 100.0));
     let color_only = TextStyle::default().with_color(flui_painting::styling::Color::BLACK);
-    let spans = [("AA".to_owned(), Some(color_only))];
+    let spans = [("AA".into(), Some(color_only))];
     let inherited = TextContext::new(&fonts)
         .shape(
             &flui_painting::parley_text::ParagraphSpec::new(&spans, 16.0, TextDirection::Ltr)
@@ -700,7 +700,7 @@ pub(crate) mod parley_measurement {
             through_b.width
         );
 
-        let spans = vec![("AAAA".to_owned(), Some(probe_style()))];
+        let spans = vec![("AAAA".into(), Some(probe_style()))];
         #[expect(
             clippy::cast_possible_truncation,
             reason = "the probe size is exact in f32"
@@ -733,8 +733,8 @@ pub(crate) mod parley_measurement {
             .expect("the probe face loads");
         let mut ctx = TextContext::new(&with_probe);
         let spans = vec![
-            ("AAAA".to_owned(), Some(probe_style())),
-            ("AA".to_owned(), Some(probe_style())),
+            ("AAAA".into(), Some(probe_style())),
+            ("AA".into(), Some(probe_style())),
         ];
         let unused_root = TextStyle::new()
             .with_font_family("FLUI Absent Serif")
@@ -862,7 +862,7 @@ pub(crate) mod parley_measurement {
 #[test]
 fn a_painter_holds_its_shaping_behind_a_pointer() {
     let size = std::mem::size_of::<TextPainter>();
-    assert!(size <= 384, "a TextPainter takes {size} bytes");
+    assert!(size <= 344, "a TextPainter takes {size} bytes");
 }
 
 /// A recolour keeps the layout, and a plain paragraph of one colour asks the heap for
@@ -910,6 +910,51 @@ fn a_recolor_asks_the_heap_only_for_what_the_layout_keeps() {
     }
 }
 
+/// A text that names its family and sets its size, weight, slant and spacing asks the heap for as much as one that sets nothing:
+/// the name is read where the style holds it, and the list of properties keeps its room from the
+/// text before.
+#[test]
+fn a_named_family_costs_a_shaping_no_allocation() {
+    use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+    use flui_painting::typography::{FontStyle, FontWeight, TextStyle};
+
+    assert!(
+        CountingAllocator::is_installed(),
+        "the painting contracts count allocations"
+    );
+    let fonts = FontCollection::new();
+    let shaped = |style: &TextStyle| {
+        let mut context = TextContext::new(&fonts);
+        let mut lay_out = |text: &str| {
+            let mut painter = TextPainter::new()
+                .with_text(TextSpan::styled(text, style.clone()))
+                .with_text_direction(TextDirection::Ltr);
+            let (heap, ()) = HeapCounts::during(|| {
+                painter
+                    .layout(&mut context, 0.0, 400.0)
+                    .expect("valid fixture lays out");
+            });
+            (heap.allocations, painter.size())
+        };
+        // The first texts grow the room the context keeps.
+        lay_out("aaaa bbbb");
+        lay_out("bbbb cccc");
+        lay_out("cccc dddd")
+    };
+    let set = TextStyle::new()
+        .with_font_size(14.0)
+        .with_font_weight(FontWeight::W500)
+        .with_font_style(FontStyle::Italic)
+        .with_letter_spacing(0.5)
+        .with_word_spacing(0.5);
+    let (unstyled, _) = shaped(&TextStyle::new());
+    let (unnamed, _) = shaped(&set);
+    let (named, size) = shaped(&set.with_font_family("Roboto"));
+    assert!(size.width > 0.0, "the text is shaped: {size:?}");
+    assert_eq!(unnamed, unstyled, "allocations of a text with settings");
+    assert_eq!(named, unnamed, "allocations of a text with a named family");
+}
+
 /// A placeholder that is the whole text reserves its own box on a line of the default style, not
 /// the glyph of the character it stands for.
 #[test]
@@ -939,7 +984,7 @@ fn a_placeholder_root_lays_out_as_its_box() {
 
 /// A dry measure of a warm paragraph asks the heap for nothing, under exact
 /// sizing as under fixed: the answers it finds sit in the room its requests
-/// take inline, and the span's text the measurement shapes from is copied into
+/// take inline, and the measurement shapes from the spans' own texts, listed in
 /// the room the context kept from the measure before.
 #[test]
 fn an_exact_dry_measure_finds_its_answers_without_a_heap_list() {

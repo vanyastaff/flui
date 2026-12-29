@@ -1303,7 +1303,8 @@ impl LaidOut {
     /// `RenderAnimatedInset`). It is `true` when a child of the last layout
     /// that committed an answer lies outside the box, and before the first
     /// layout and after a layout that failed, that a descendant degraded or
-    /// whose size the walk refused. `RenderFittedBox`, `RenderConstraintsTransformBox`
+    /// whose size the walk refused. `RenderFittedBox`, `RenderAnimatedSize`,
+    /// `RenderConstraintsTransformBox`
     /// and `RenderAnimatedInset` answer by the clip they report, so `false` under `Clip::None`. Panics
     /// if `id` is none of them.
     pub fn has_visual_overflow(&self, id: RenderId) -> bool {
@@ -1330,8 +1331,11 @@ impl LaidOut {
             {
                 return clips_a_child(node);
             }
-            if let Some(render) = node.downcast_render_object::<RenderAnimatedSize>() {
-                return render.has_visual_overflow();
+            if node
+                .downcast_render_object::<Mounted<RenderAnimatedSize>>()
+                .is_some()
+            {
+                return clips_a_child(node);
             }
             if node
                 .downcast_render_object::<Mounted<RenderConstraintsTransformBox>>()
@@ -1367,8 +1371,8 @@ impl LaidOut {
     pub fn container_transform(&self, id: RenderId) -> Option<Matrix4> {
         self.pipeline_owner.with(|owner| {
             owner
-                .render_object::<RenderContainer>(id)
-                .map(RenderContainer::transform)
+                .render_object::<Mounted<RenderContainer>>(id)
+                .map(|node| node.configuration().transform())
                 .expect("render node should be a RenderContainer")
         })
     }
@@ -1424,12 +1428,17 @@ impl LaidOut {
     /// `Padding` level). Probes that used to read a nested `RenderDecoratedBox`
     /// want this instead. Panics if `id` is not a `RenderContainer`.
     pub fn container_inner_size(&self, id: RenderId) -> Size {
-        self.pipeline_owner.with(|owner| {
+        let margin = self.pipeline_owner.with(|owner| {
             owner
-                .render_object::<RenderContainer>(id)
-                .map(RenderContainer::inner_size)
+                .render_object::<Mounted<RenderContainer>>(id)
+                .map(|node| node.configuration().margin())
                 .expect("render node should be a RenderContainer")
-        })
+        });
+        let size = self.size(id);
+        Size::new(
+            (size.width - margin.horizontal_total()).max(0.0),
+            (size.height - margin.vertical_total()).max(0.0),
+        )
     }
 
     /// The destination rectangle [`RenderImage::paint_rect_in`] computes for

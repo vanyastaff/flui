@@ -13,6 +13,8 @@ pub struct RenderSliverSemanticsAnnotations {
     configuration: SemanticsConfiguration,
     #[affects(semantics)]
     exclude_descendants: bool,
+    #[affects(semantics)]
+    reading_rank: i32,
 }
 
 impl RenderSliverSemanticsAnnotations {
@@ -22,6 +24,7 @@ impl RenderSliverSemanticsAnnotations {
         Self {
             configuration,
             exclude_descendants: false,
+            reading_rank: 0,
         }
     }
 
@@ -29,6 +32,13 @@ impl RenderSliverSemanticsAnnotations {
     #[must_use]
     pub const fn with_exclude_descendants(mut self, exclude: bool) -> Self {
         self.exclude_descendants = exclude;
+        self
+    }
+
+    /// Where the subtree is read among its siblings: a lower rank first.
+    #[must_use]
+    pub const fn with_reading_rank(mut self, rank: i32) -> Self {
+        self.reading_rank = rank;
         self
     }
 }
@@ -43,6 +53,7 @@ impl Inspect for RenderSliverSemanticsAnnotations {
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("exclude_descendants", &self.exclude_descendants)
             .default(&false);
+        out.field("reading_rank", &self.reading_rank).default(&0);
         Inspect::inspect(&self.configuration, out);
     }
 }
@@ -52,5 +63,6 @@ impl Render for RenderSliverSemanticsAnnotations {
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .semantics(|node, semantics| *semantics = node.configuration.clone())
-        .excludes_semantics(|node| node.exclude_descendants);
+        .excludes_semantics(|node| node.exclude_descendants)
+        .reading_rank(|node| node.reading_rank);
 }

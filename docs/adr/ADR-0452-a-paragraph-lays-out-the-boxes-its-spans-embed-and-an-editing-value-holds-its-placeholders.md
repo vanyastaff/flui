@@ -13,7 +13,9 @@
   §1's list of texts for which no table is made (§3 adds a text that holds an inline box);
   [ADR-0492](ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)
   for the consequence that a field does not need the placeholders a `TextPainter` keeps (§4)
-- **Related:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
+- **Related:** [ADR-0575](ADR-0575-tab-visits-the-controls-in-the-order-the-screen-is-read.md) (§3: what is
+  drawn among the children has rank 0),
+  [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
   (§1: Parley lays a paragraph out once and that layout is the paragraph; §6: ICU4X is the one
   source of boundaries),
   [ADR-0491](ADR-0491-the-lines-of-a-paragraph-at-a-width-are-added-up-from-its-shaping-and-placed-when-something-reads-them.md)
@@ -94,7 +96,7 @@ position in it. The span types name a placeholder, and nothing lays one out:
 | A paragraph's spoken label reads a placeholder as U+FFFC | `SemanticsPieces::of` (`text_spans.rs:163`) |
 | `Text` is one element that owns its paragraph, compared with the view it replaces; `RichText` holds a span and no child, and `Text::rich` takes a `TextSpan` | `impl StatefulRenderView for Text` (`crates/flui-widgets/src/text/text.rs:397`), its equality (`:275`), `Text::rich` (`:137`); `RichText` (`crates/flui-widgets/src/text/rich_text.rs:44`, `:65`) |
 | A render view with state builds one child | `RenderViewState::child` (`crates/flui-view/src/view/stateful_render.rs:131`), read once by the element (`crates/flui-view/src/element/stateful_render.rs:173`) |
-| A field's text is one shared string: a clone counts a holder, and an edit copies the text only when another holder keeps the older version | `SharedText` (`crates/flui-widgets/src/text/shared_text.rs:14`, `replace` at `:19`), ADR-0492 §6; `ControllerInner.text` (`crates/flui-widgets/src/text/controller.rs:144`), written at `:69`, `:79`, `:190`, `:640`, `:659`, `:689` and `:1151` |
+| A field's text is one shared string: a clone counts a holder, and an edit copies the text only when another holder keeps the older version | `EditingSnapshot` (`crates/flui-widgets/src/text/editing_text.rs`), ADR-0492 §6; `ControllerInner::text` (`crates/flui-widgets/src/text/controller.rs`) |
 | The field undoes and redoes its edits from steps that hold the removed and the inserted text | `EditHistory` and `Step` (`crates/flui-widgets/src/text/edit_history.rs:34`, `:23`), `Step::between` (`:132`), `TextEditingController::undo` and `redo` (`controller.rs:1033`, `:1039`); `set_text` begins a new history (`:692`) |
 | An input session edits a copy of that text by range and writes the whole copy back | `Doc` (`crates/flui-widgets/src/text/text_store.rs:111`), `Doc::replace` (`:193`), the session's copy (`:599`), `write_back` (`:619`) and `SessionWrite` (`controller.rs:198`) |
 | An application edit drops a session that opened before it | `ControllerInner.generation` (`controller.rs:157`), `write_session` (`:1139`) |
@@ -107,7 +109,7 @@ position in it. The span types name a placeholder, and nothing lays one out:
 | A selection area copies slices of each text's plain text | `joined` (`crates/flui-widgets/src/text/selection_area/mod.rs:898`), the text each entry shares with its paragraph (`:1211`) |
 | A field publishes its text as its semantics value, and assistive technology sets that value whole | `crates/flui-widgets/src/text/editable_text/field_view.rs:234` and `:246`, `set_text` (`editable_text/field_semantics.rs:72`), which calls the controller's `set_text` (`:74`) |
 | The editable scrolls its text inside its own layout and clips it to its box | `text_width_constraints` (`editable.rs:778`), `scroll_x` written in `perform_layout` alone (`:997` to `:1001`), the clip in `paint` (`:1134`) |
-| A render object's regions are read before all of its children or after all of them, whether or not the children are presented, and a sibling's sort key is its own configuration's | `SemanticsRegions` (`crates/flui-semantics/src/regions.rs:56`); the walk appends the first list (`crates/flui-rendering/src/pipeline/owner/semantics.rs:958`), each child's fragments in slot order under `presents_children` (`:971`, the test at `:773`), then the second list (`:1084`); keyed siblings sort before unkeyed ones, which keep that order (`by_sort_key`, `:1521`) |
+| A render object's regions are read before all of its children or after all of them, whether or not the children are presented | `SemanticsRegions` (`crates/flui-semantics/src/regions.rs:56`); the walk appends the first list (`crates/flui-rendering/src/pipeline/owner/semantics.rs:958`), each child's fragments in slot order under `presents_children` (`:971`, the test at `:773`), then the second list (`:1084`) |
 | A non-link paragraph publishes one label, and one that routes links reads by regions keyed in three spaces | `describe_semantics_configuration` (`paragraph.rs:1226`), `semantics_regions` (`:1183`); `RegionIdentity` (`crates/flui-objects/src/text/paragraph/links.rs:505`) |
 | Three records hold what a layout showed, and a test finds every type that keeps one | `OverflowClip`, `SliverParts` and `ShownClip` (`crates/flui-objects/src/shown.rs:1`); `RECORD_TYPES` and `every_keeper_of_a_shown_record_runs_the_shared_row` (`crates/flui-objects/tests/harness/shown.rs:3791`, `:3972`) |
 | The workspace is on Parley 0.14.0 | `Cargo.toml:584` |
@@ -763,10 +765,9 @@ What both forms decide alike:
 
 On `main` a parent cannot put a child's nodes between two of its regions. The walk reads the
 regions before the children, each child's fragments in slot order, then the regions after
-them (`crates/flui-rendering/src/pipeline/owner/semantics.rs:958`, `:971`, `:1084`), and it
-sorts keyed siblings before unkeyed ones, which keep that order (`by_sort_key`, `:1521`). A
-sort key is the fragment's own node's (`:1368`), so a paragraph cannot key a child, and a key
-on its regions alone would put every region before every child. `SemanticsRegions` gains the
+them (`crates/flui-rendering/src/pipeline/owner/semantics.rs:958`, `:971`, `:1084`). A reading
+rank orders the children of one parent (ADR-0575 §1) and says nothing of its regions, so no order of
+the children alone puts one between two regions. `SemanticsRegions` gains the
 list that is missing:
 
 ```rust
@@ -865,8 +866,8 @@ the regions for one label at each such width and take assistive focus with them.
   words to silence and is published.
 - A child's nodes are attached by its slot, so a child that publishes none moves nobody, and a
   hidden child is not visited (§5).
-- An inline child that carries a sort key of its own is ordered by it, as any keyed sibling is
-  (ADR-0226). Under a node that makes document selections the walk orders the unkeyed children
+- An inline child that carries a reading rank of its own is ordered by it, as any sibling is
+  (ADR-0575 §1). Under a node that makes document selections the walk orders its children
   by their boxes (`in_reading_order`, `semantics.rs:1547`), regions and children alike.
 - The runs a selectable paragraph publishes (ADR-0214) cover its text without a gap
   (`TextContent::try_new`, `crates/flui-semantics/src/text_content.rs:377`), so a placeholder
@@ -1084,7 +1085,7 @@ pub struct InlineContentBuilder { /* private */ }
 impl InlineContentBuilder {
     pub fn new() -> Self;
     /// Appends text in the current style.
-    pub fn text(&mut self, text: impl Into<String>) -> &mut Self;
+    pub fn text(&mut self, text: impl Into<SharedText>) -> &mut Self;
     /// Appends a span and its subtree as authored.
     pub fn span(&mut self, span: TextSpan) -> &mut Self;
     /// Appends a measured placeholder and the child that fills it.

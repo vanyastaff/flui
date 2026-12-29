@@ -45,11 +45,11 @@ members = [
     "crates/flui-embed",  # An interface in an application's own loop (ADR-0554)
 
     # pkg: official packages, built on flui-sdk alone (ADR-0088)
-    "packages/flui-material",   # Material Design theming and the M3 widget catalog
-    "packages/flui-cupertino",  # Cupertino theming and widget family
-    "packages/flui-devtools",   # Profiler, timeline and inspector counters
-    "packages/flui-hot-reload", # Hot reload: the dlopen reload hooks (ADR-0311)
-    "crates/flui-system",       # Capability crate: launcher and file dialogs (ADR-0154)
+    "crates/flui-material",   # Material Design theming and the M3 widget catalog
+    "crates/flui-cupertino",  # Cupertino theming and widget family
+    "crates/flui-devtools",   # Profiler, timeline and inspector counters
+    "crates/flui-hot-reload", # Hot reload: the dlopen reload hooks (ADR-0311)
+    "crates/flui-system",     # Capability crate: launcher and file dialogs (ADR-0154)
 
     # Examples and tools (tier-kind = "tool")
     "examples/desktop_scene",                # Hot-reloadable scene plugin, loaded by HotReloadDriver
@@ -72,7 +72,7 @@ members = [
 # feature.
 
 [workspace.metadata.flui]
-# Crate tiers, bottom to top (ADR-0081). Each crate under crates/ or packages/
+# Crate tiers, bottom to top (ADR-0081). Each crate under crates/
 # and the facade set `[package.metadata.flui] tier`, `tier-kind` and `order`
 # (unique within the tier); examples and tools set only `tier-kind = "tool"`. A normal or build
 # dependency points to a lower tier, or to a smaller `order` in the same tier,
@@ -394,11 +394,11 @@ flui-widgets = { path = "crates/flui-widgets", version = "=0.1.0-dev" }
 flui-runtime = { path = "crates/flui-runtime", version = "=0.1.0-dev" }
 flui-native = { path = "crates/flui-native", version = "=0.1.0-dev" }
 flui-app = { path = "crates/flui-app", version = "=0.1.0-dev" }
-flui-hot-reload = { path = "packages/flui-hot-reload", version = "=0.1.0-dev" }
+flui-hot-reload = { path = "crates/flui-hot-reload", version = "=0.1.0-dev" }
 flui-system = { path = "crates/flui-system", version = "=0.1.0-dev" }
-flui-material = { path = "packages/flui-material", version = "=0.1.0-dev" }
-flui-cupertino = { path = "packages/flui-cupertino", version = "=0.1.0-dev" }
-flui-devtools = { path = "packages/flui-devtools", version = "=0.1.0-dev" }
+flui-material = { path = "crates/flui-material", version = "=0.1.0-dev" }
+flui-cupertino = { path = "crates/flui-cupertino", version = "=0.1.0-dev" }
+flui-devtools = { path = "crates/flui-devtools", version = "=0.1.0-dev" }
 
 # === Shared GPU/Window dependencies ===
 # Used by flui-engine, flui-app, and root examples
@@ -1106,7 +1106,7 @@ path = "tests/wasm_consumer.rs"
 
 # The acceptance application's counted perf scenarios (ADR-0396 §5), held to
 # `perf/baseline/` when `FLUI_PERF_BASELINE` asks: the counts by `perf.yml`'s
-# `perf-counts` job, `instructions` by its `perf-gates` job, both run on request.
+# `perf-counts` job, `instructions` by its `perf-gates` job, both run over main every night and on request (ADR-0572).
 # A target of its own: it installs the kit's counting global allocator.
 [[test]]
 name = "perf"

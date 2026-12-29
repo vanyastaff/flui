@@ -39,6 +39,7 @@
 //! went ([`TextureCache::is_placed`]), so a bind group never keeps an
 //! evicted texture alive.
 
+use flui_foundation::ShortSort as _;
 use std::{borrow::Cow, sync::Arc};
 
 use flui_foundation::MemoryHolderKind;
@@ -1610,7 +1611,7 @@ impl TextureCache {
             .filter(|(_, t)| t.last_used < before)
             .map(|(id, t)| (t.last_used, id.clone()))
             .collect();
-        stale.sort_unstable_by_key(|(tick, _)| *tick);
+        stale.sort_short_by_key(|(tick, _)| *tick);
 
         let held = self.memory_bytes();
         let mut removed_any = false;

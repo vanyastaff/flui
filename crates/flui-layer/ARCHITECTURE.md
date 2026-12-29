@@ -11,7 +11,7 @@ Citations below name symbols, not line numbers.
 
 | Layer | FLUI | Notes |
 |---|---|---|
-| `Layer` and its container behaviour | [`src/layer.rs`](src/layer.rs) `enum Layer` | Closed enum, 18 variants; no `Box<dyn Layer>` (decision 1). |
+| `Layer` and its container behaviour | [`src/layer.rs`](src/layer.rs) `enum Layer` | Closed enum, 19 variants; no `Box<dyn Layer>` (decision 1). |
 | `PictureLayer` | [`src/layer/picture.rs`](src/layer/picture.rs) | `Arc<DisplayList>`; the leaf of hand-authored `LayerTree` scenes (`SceneBuilder`, `Scene::new`, hot-reload scene plugins, and `testing` oracles; production paint writes `Chunk`s into `BoundaryContent`). |
 | `Effect` | [`src/layer/effect.rs`](src/layer/effect.rs) | Every layer but a picture: what `ContentBuilder::push_effect` takes, so an effect of a content never draws; what a content draws is a `Chunk`. |
 | `OffsetLayer` (and the `offset` field on `ImageFilterLayer`, `TransformLayer`, `OpacityLayer`) | `offset.rs`, and an `offset` field on `image_filter.rs`, `opacity.rs`, `leader.rs` | Translation is a per-variant field; the shared query is `Layer::local_translation` (decision 3). |
@@ -19,8 +19,9 @@ Citations below name symbols, not line numbers.
 | `ColorFilterLayer`, `ImageFilterLayer`, `ShaderMaskLayer`, `BackdropFilterLayer` | `color_filter.rs`, `image_filter.rs`, `shader_mask.rs`, `backdrop_filter.rs` | |
 | `LayerLink`, `LeaderLayer`, `FollowerLayer`, `LeaderClip` | [`src/link.rs`](src/link.rs) `LayerLink`; `SceneVersion::follower_transform` resolves a follower (`src/scene/geometry/followers.rs`), and `resolve_follower_transform` over a hand-built tree (`src/tree/follower.rs`, feature `testing`) is its oracle; `leader.rs`; `follower.rs` | The leader index lives on the tree, not on the link (decision 2); the anchor math lives on the follower layer (decision 4). |
 | `AnnotatedRegionLayer` | `annotated_region.rs` | Carries an `AnnotationValue`; written by `RenderAnnotatedRegion`, read by `SceneVersion::find_annotation`, whose oracle over a hand-built tree is `LayerTree::find_annotations` (`src/tree/annotations.rs`, feature `testing`); see [Producers](#producers). |
-| `MeshSurfaceLayer` | `mesh_surface.rs` | Its subtree is the live surface a 3D mesh shows (ADR-0438): nothing under it draws into the parent; the engine records it into an offscreen keyed by its `MeshSurfaceId`, which the bound material of a later `Scene3d` samples. Its reach and damage are its `viewport` (the scene view's box), and an annotation lookup does not descend into it. |
+| `MeshSurfaceLayer` | `mesh_surface.rs` | Its subtree is the live surface a 3D mesh shows (ADR-0438): nothing under it draws into the parent; the engine records it into an offscreen keyed by its `MeshSurfaceId` and `zoom` times its size (ADR-0568), which the bound material of a later `Scene3d` samples. Its reach and damage are its `viewport` (the scene view's box), and an annotation lookup does not descend into it. |
 | `PopupLayer` | `popup.rs` | Its subtree is the page of a popup of the window (ADR-0536 §5), shown on the popup's own surface: nothing under it is drawn, bounds, damages or answers an annotation lookup in the window. The engine steps over the subtree in the window's frame and draws it alone in the frame of a `Scene::of_popup`, which no host asks for yet. |
+| `MeshMotionLayer` | `mesh_motion.rs` | The mesh gradients of its subtree show the mesh a `MeshTrack` has at the time (ADR-0439 §2); written by `PaintContext::draw_moving_mesh` |
 | `OverPopupsLayer` | `over_popups.rs` | Its subtree is drawn in the window and again over the page of each popup it crosses (ADR-0536 §5); `SceneVersion::over_popup` places it there |
 | `MotionTrack`, `TransformTrack`, `TrackTime`, `TrackCadence` | [`src/track.rs`](src/track.rs), `src/track/spring.rs`, `src/track/bezier.rs` | An animation as a pure function of time, carried by `TransformLayer::tracked` and `OpacityLayer::tracked` (decision 10). |
 | `SceneBuilder` push/pop, `build` to a `Scene` | [`src/compositor/builder.rs`](src/compositor/builder.rs) `SceneBuilder` | Hand-authored scenes only; the production frame is a scene patch (decision 5). |
@@ -239,11 +240,19 @@ chunks' bounds, the union of the top-level chunks' bounds, the slots by node, th
 texture and closure entries, and, for a parent of more than sixteen children, blocks over runs of its
 entries (`src/scene/siblings.rs`). Beside each layer the content keeps what its effect and
 everything under it draw, unless a child boundary or a follower is among them, and the blocks over
-siblings that are effects too. `SceneWriter::with_effects`, the composited-layer update, copies the
-layers into a content the owner reclaimed when it holds one, rebuilds the indexes they feed (links,
-texture layers, filter closures, what each replaced effect and those around it draw) and shares the
-stream. It copies the blocks and reads again those over an effect that now draws otherwise, so it
-costs the content's effects, up to sixteen siblings of such an effect, and no other chunk. A refused
+siblings that are effects too. The layers of a content of more than
+sixteen effects stand in blocks of sixteen that contents share, and the lists of the effects a version
+looks up by kind (links, popups, filter closures, tracks, annotated regions) in an `Arc`
+(`src/scene/content/layers.rs`). `SceneWriter::with_effects`, the composited-layer update, writes
+into a content the owner reclaimed when it holds one: it shares the stream, every block of layers it
+does not write into, and the lists while no replaced layer is listed otherwise. It copies the blocks
+over siblings and reads again those over an effect that now draws otherwise, walking out from each
+replaced effect while the one around it does too. So an update costs one block of layers and up to
+sixteen siblings of each such effect; what grows with the content is one pointer and one bound for
+each sixteen effects. What reads the update finds the changed effects the same way: damage and the
+watched leaders step over the blocks two contents share (`BoundaryContent::changed_effects`), and a
+stored bound takes what a content keeps of each effect that holds no child boundary or follower, or
+the block over more than sixteen such children at once. A refused
 update (an index that names no effect, or names one twice) hands the
 layers it was given to the owner, which drops them with what the next apply or completion releases,
 or when the next patch opens if neither comes first, as it does a discarded content.
@@ -289,10 +298,13 @@ patch may have moved is resolved again in both versions against its link's last 
 published node no slot reaches draws nothing and never shadows it), and one whose transform changed
 damages its subtree under both. Both chains of a follower stop at the lowest common ancestor of it and its leader, as
 `SceneVersion::follower_transform` walks them, so nested followers cost their unshared chains.
-A follower is passed over, unresolved, when the patch names no node on its chain or its leader's
-(`src/scene/unmoved.rs`); the patch climbs from each node over the followers once, however many
-stand under it. One under another follower, one whose leader is, one beside a second leader and one
-the root does not reach, itself or its leader, are always resolved. `find_annotation` reads the nodes
+A follower is passed over, unresolved, when the patch changes nothing on its chain or its leader's: no node placed
+or recorded anew, and no effect over either replaced (`src/scene/changes.rs`, `src/scene/unmoved.rs`). So an effect that turns in
+a boundary leaves the followers beside it (`an_effect_replaced_beside_followers_moves_none`). The patch climbs from each node over the followers once, however many
+stand under it, and reads none where it did no more than replace effects that hold no leader, no follower and
+no child boundary. `SceneOwner::moved_followers` names those that moved, for a reader that keeps where each
+stands. One under another follower, one whose leader is, one beside a second leader and one
+the root does not reach, itself or its leader, are resolved whenever any follower is read. `find_annotation` reads the nodes
 that hold a region and the effects over them, not the scene. A picture
 effect changes its display list's damage extent. A subtree carries, beside its local
 bounds, a kernel in device pixels. How far a shadow or a mask blurs is in the bounds, since a map above
@@ -303,9 +315,9 @@ by and those a moving translation carries, the maximum of the children's and a s
 filter no length bounds, one with a tiled blur or a transform that is not a uniform scale, is unbounded
 up to the nearest clip. A
 footprint adds the kernel once the bounds are mapped to the surface. The region then closes over the filtered nodes of
-both versions. A follower under `LeaderClip::Hide` is damaged when the patch changes a node on its
-leader's branch, and so is every follower whose chains pass through it, since hidden it hides
-them. A scope's footprint folds only its effects and slots, in one pass in paint order that keeps
+both versions. A follower that a leader's clip hides in one version and not in the other has moved, whatever hid it:
+its own `LeaderClip::Hide` or that of a follower on its chain
+(`a_follower_that_starts_to_hide_moves_the_followers_of_what_it_holds`). A scope's footprint folds only its effects and slots, in one pass in paint order that keeps
 the effects open around the entry it reads, each effect starting from its direct chunks' union; a
 clip over
 filters with a kernel bounds their scope by the clip. Any other clip keeps what a pixel shows of the
@@ -351,8 +363,8 @@ emptied, the version records, table nodes (`table.rs` `Spares`), contents and th
 owner held alone; `SceneOwner::restock` takes them back up to `SPARE_CONTENTS` contents and
 `SPARE_CHUNKS` chunks, each emptied one bounded in the room it keeps: a chunk only while its
 command list's room is at most `KEPT_CHUNK_ROOM`, a content's stream while its vectors' room is at
-most `KEPT_STREAM_ROOM` and its layer vector and layer indexes while theirs is at most
-`KEPT_LAYER_ROOM`, its blocks while theirs is at most `KEPT_BLOCK_ROOM`. The owner holds its emptied
+most `KEPT_STREAM_ROOM` and its layers and the lists they fill while the room it alone holds for them is at most
+`KEPT_LAYER_ROOM`, its blocks over siblings while theirs is at most `KEPT_BLOCK_ROOM`. The owner holds its emptied
 contents in two lists, those that kept a stream of
 their own and those that kept only layer room, so each taker finds its kind whatever order a frame
 released them in. A write that copies a shared table node copies it into an emptied one, an
@@ -457,14 +469,14 @@ that drew beside the chunks that draw, and options no row honoured: the readout 
 ## Producers
 
 One variant has no production producer today: `Picture`.
-The other seventeen are written into the retained scene as effect entries of a boundary's content
+The other eighteen are written into the retained scene as effect entries of a boundary's content
 (`ContentBuilder::push_effect`), by `flui-rendering`'s paint composer
 (`crates/flui-rendering/src/pipeline/owner/paint/composer.rs`, `push_layer`) and, for the performance
 overlay, by `flui-runtime`:
 
 - `scope_layer` and `clip_layer` turn a recorded `FragmentScope` or `PaintClip` into `Opacity`,
   `ClipRect`, `ClipRRect`, `ClipSuperellipse`, `ClipPath`, `ShaderMask`, `BackdropFilter`,
-  `AnnotatedRegion`, `Leader`, `Follower`, `MeshSurface`, `Popup` and `OverPopups`. `ClipSuperellipse` comes from
+  `AnnotatedRegion`, `Leader`, `Follower`, `MeshSurface`, `Popup`, `OverPopups` and `MeshMotion`. `ClipSuperellipse` comes from
   `PaintClip::RSuperellipse`, which `RenderClipRSuperellipse` (`flui-objects`, behind the
   `ClipRSuperellipse` widget) records; `AnnotatedRegion` comes from `PaintContext::with_annotated_region`,
   which `RenderAnnotatedRegion` calls; `MeshSurface` comes from `PaintContext::with_mesh_surface`,

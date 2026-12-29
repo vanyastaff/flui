@@ -1,6 +1,8 @@
 //! The device pixels a recorded draw reaches: the box of each instance and
 //! mesh, as its geometry and as every fragment its vertex stage may shade.
 
+use flui_foundation::geometry::Rect;
+
 use crate::record::command_ir::{
     DrawRun, DrawSegment, GradientRun, ResidentMeshBatch, ScissorRect, ScissorRegion, ShaderFill,
     ShaderFillGeometry, TessellatedBatch, spans_within,
@@ -62,6 +64,12 @@ impl PixelBox {
         bottom: f32::INFINITY,
     };
 
+    /// The box of `rect`, in `f32`s.
+    pub(crate) fn of(rect: Rect<f64>) -> Self {
+        let edges = [rect.left(), rect.top(), rect.right(), rect.bottom()];
+        Self::from(edges.map(|edge| edge as f32))
+    }
+
     /// The pixels of a target of `width` by `height`.
     pub(crate) const fn of_size((width, height): (u32, u32)) -> Self {
         Self {
@@ -70,6 +78,19 @@ impl PixelBox {
             right: width as f32,
             bottom: height as f32,
         }
+    }
+
+    /// The box in root coordinates, `None` where it holds nothing.
+    pub(crate) fn rect(self) -> Option<Rect<f64>> {
+        let edge = f64::from;
+        (self.left < self.right && self.top < self.bottom).then(|| {
+            Rect::from_ltrb(
+                edge(self.left),
+                edge(self.top),
+                edge(self.right),
+                edge(self.bottom),
+            )
+        })
     }
 
     /// The box moved by `x` and `y`.
@@ -473,8 +494,8 @@ impl DrawSegment {
                 }
             }
             DrawRun::ExternalImage(range) => {
-                for (_, instance, scissor, _) in &self.external_images[range.clone()] {
-                    visit(quad_corners_aabb(instance.corners())?, *scissor);
+                for image in &self.external_images[range.clone()] {
+                    visit(quad_corners_aabb(image.instance.corners())?, image.scissor);
                 }
             }
             DrawRun::ShaderFill(range) => {
@@ -690,6 +711,14 @@ impl DrawSegment {
                 let quad = [0.0, 0.0, width, height];
                 let boxes = sdf_box_bounds(quad, fill.transform, fill.translate, 0.0)?;
                 visit(reach.of(boxes), fill.scissor);
+                return Some(());
+            }
+            ShaderFillGeometry::Patches => {
+                let [left, top, right, bottom] =
+                    transform_quad_aabb([0.0, 0.0, width, height], fill.transform, fill.translate)?;
+                // Their outer sides are smoothed over half a pixel, by triangles a pixel wider.
+                let drawn = [left - 1.0, top - 1.0, right + 1.0, bottom + 1.0];
+                visit(reach.of(([left, top, right, bottom], drawn)), fill.scissor);
                 return Some(());
             }
             ShaderFillGeometry::Tiles(placed) => {

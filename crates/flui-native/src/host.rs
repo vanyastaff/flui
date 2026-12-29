@@ -35,17 +35,24 @@
 
 mod clipboard;
 mod drag;
-#[cfg(any(windows, target_os = "android", linux_host, test))]
+#[cfg(any(windows, apple_host, target_os = "android", linux_host, test))]
 mod transfer_bounds;
 
-#[cfg(any(linux_host, windows, apple_host, test))]
+#[cfg(any(linux_host, windows, apple_host, target_os = "android", test))]
 pub(crate) use clipboard::MAX_TEXT;
 pub(crate) use clipboard::SyncClipboard;
-#[cfg(any(windows, apple_host, target_arch = "wasm32", wayland_host, test))]
+#[cfg(any(
+    windows,
+    apple_host,
+    target_os = "android",
+    target_arch = "wasm32",
+    linux_host,
+    test
+))]
 pub(crate) use clipboard::admit_payload_bytes;
 #[cfg(any(target_arch = "wasm32", linux_host, test))]
 pub(crate) use clipboard::owned_text;
-#[cfg(x11_host)]
+#[cfg(linux_host)]
 pub(crate) use clipboard::text_read_as_payload;
 #[cfg(any(windows, target_os = "android", apple_host))]
 pub(crate) use clipboard::{ClearDecision, ExpiringRecord};
@@ -58,7 +65,7 @@ pub(crate) use clipboard::{admit_text, host_text};
 pub(crate) use drag::{MAX_OFFERED_TYPES, MAX_TYPE_LEN};
 #[cfg(x11_host)]
 pub(crate) use transfer_bounds::MAX_CHUNK;
-#[cfg(any(windows, target_os = "android", linux_host, test))]
+#[cfg(any(windows, apple_host, target_os = "android", linux_host, test))]
 pub(crate) use transfer_bounds::{MAX_TRANSFERS, MAX_WAITING_TRANSFERS, TRANSFER_TIMEOUT};
 
 use std::marker::PhantomData;
@@ -70,7 +77,7 @@ use flui_platform::capability::{DockMenu, WayBack};
 use flui_platform::haptics::{HapticCapabilities, HapticOutcome, HapticPattern, HapticRequest};
 use flui_platform::transfer::data::{DragTransport, NullDragTransport};
 use flui_platform::{
-    AppDataDir, DisplaySnapshot, HapticFeedback, LaunchKey, PlatformSystemChrome,
+    AppDataDir, DisplaySnapshot, HapticFeedback, LaunchKey, PlatformSystemChrome, SystemBar,
     SystemPreferences, SystemUiOverlayStyle, Unsupported, UnsupportedReason, WindowCapabilities,
     WindowHandler, WindowOptions, haptics::PlatformHaptics, input::pointer::DeviceId,
 };
@@ -791,7 +798,7 @@ impl<O> Lifecycle<O> for Absent<position::Lifecycle> {
 }
 
 impl PlatformSystemChrome for Absent<position::Chrome> {
-    fn set_overlay_style(&self, _: SystemUiOverlayStyle) {}
+    fn set_overlay_style(&self, _: SystemBar, _: SystemUiOverlayStyle) {}
 }
 
 /// Every window styles system bars that are not there.

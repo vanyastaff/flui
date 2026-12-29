@@ -1,5 +1,6 @@
 //! Complete language identity for resource selection and platform observations.
 
+use flui_foundation::ShortSort as _;
 use language_tags::LanguageTag;
 use std::{fmt, str::FromStr};
 
@@ -480,7 +481,7 @@ impl Locale {
                 merged.push(((*key).to_owned(), vec![value.clone()]));
             }
         }
-        merged.sort_by(|(left, _), (right, _)| left.cmp(right));
+        merged.sort_short_by(|(left, _), (right, _)| left.cmp(right));
         let mut u_body: Vec<String> = body[..attributes_end]
             .iter()
             .map(|part| (*part).to_owned())
@@ -489,7 +490,7 @@ impl Locale {
             u_body.push(key);
             u_body.extend(values);
         }
-        extensions.sort_by(|(left, _), (right, _)| left.cmp(right));
+        extensions.sort_short_by(|(left, _), (right, _)| left.cmp(right));
 
         let mut rebuilt = subtags[..prefix_end].join("-");
         for (singleton, body) in &extensions {

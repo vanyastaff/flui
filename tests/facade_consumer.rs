@@ -786,7 +786,7 @@ fn hot_reload_dependencies() -> Option<toml::Table> {
     dependencies.insert("flui".into(), facade_with_features(root, &[]));
     let mut package = dependency(
         "flui-hot-reload",
-        &root.join("packages/flui-hot-reload"),
+        &root.join("crates/flui-hot-reload"),
         false,
     );
     package

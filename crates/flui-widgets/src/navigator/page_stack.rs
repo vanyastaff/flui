@@ -46,7 +46,8 @@ pub(crate) trait PageStack {
     fn claim_result(&self, route: RouteId) -> Option<Box<dyn AwaitedResult>>;
 
     /// The pages inside `route`, innermost first, that leave with it: the ones
-    /// the `Outlet`s of a shell show for its last entry.
+    /// the `Outlet`s of a shell show for its last entry, or for every entry an
+    /// edit took off with it.
     fn pages_inside(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)>;
 
     /// Ask the top entry to leave with the value of `request`, honouring the

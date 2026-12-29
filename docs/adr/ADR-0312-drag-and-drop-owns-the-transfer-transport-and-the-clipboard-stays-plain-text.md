@@ -204,10 +204,12 @@ Each host puts the answer in its source's own terms:
 | X11, XDND 5 | `XdndFinished` accepted, with the action | `XdndFinished` unaccepted, with none |
 | Wayland, `wl_data_offer` version 3 | `finish`, then `destroy` | `destroy` alone, which cancels the source |
 | Wayland before it, which drops only copies | `destroy` | `destroy` |
-| Headless, and FLUI's own drag on Android | `OsDragEnd::Dropped(action)` | `OsDragEnd::Cancelled` |
+| Headless, and FLUI's own drag on Android or macOS | `OsDragEnd::Dropped(action)` | `OsDragEnd::Cancelled` |
 | X11, a source older than XDND 5 | `XdndFinished` | the same: no word of a failure crosses, so its move is permitted as a copy |
 | Web, concluded before the drop event returns | the event's `dropEffect` is the action | the `dropEffect` is `none` |
 | Another application's drag on Android | nothing: the system told the source as `ACTION_DROP` returned | nothing |
+| Another application's drag on macOS | nothing: AppKit told the source as `performDragOperation:` returned | nothing |
+| A drag on iOS | nothing: UIKit told the source as `performDrop:` returned | nothing |
 
 The Web's source hears the `dropEffect` the drop event returns with and nothing after. A text or a
 link is in memory by then. A file is read after it, so a drag that carries files permits no move there:
@@ -217,6 +219,13 @@ the last `dragover` instead of the drop event's. A drag that FLUI started on the
 one of its canvases hears how it went from the drop itself; for a drag of another page or application,
 a move of a text whose target then refuses it (past its limit) is told as done there, and the page has
 no other way to say so.
+
+AppKit takes its answer as `performDragOperation:` returns and reads nothing before it, so a macOS window
+permits another application's drag no move: its target may copy or link. A drag of FLUI's own ends as its
+target concludes it, a move included.
+
+UIKit takes its answer from `dropInteraction:sessionDidUpdate:` and hears nothing of the data after
+`performDrop:`, so an iOS window permits no move either.
 
 OLE takes its answer as `Drop` returns, so that call waits for the conclusion, with the thread's
 messages running and the user's input left queued, for as long as one request may take. A target
@@ -353,6 +362,7 @@ impl ClipboardWrite {
   `a_drag_over_a_suspended_window_ends_when_it_leaves_or_drops` (`flui-runtime`, §4), with each host's drag tests
   (`drag::linux::x11::tests`, `wayland_drag`, `ole_drag_and_drop_on_real_windows`,
   `our_own_drag_ends_as_its_target_took_the_data` for Android,
+  `a_drop_is_answered_by_the_target_and_read_after_it` on AppKit,
   `a_drop_event_returns_with_what_its_target_concluded` and
   `a_drag_of_the_page_hears_its_drop_on_a_canvas_from_the_drop` in Chrome).
 - The clipboard's tests (§6): `copy_and_paste_round_trip_through_the_headless_clipboard`,

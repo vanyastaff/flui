@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use smallvec::SmallVec;
 
-use crate::typography::{InlineSpan, PlaceholderSpan, TextStyle};
+use crate::typography::{InlineSpan, PlaceholderSpan, SharedText, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
@@ -108,7 +108,7 @@ impl TextPainter {
         shaped: ShapedBox,
     ) -> crate::parley_text::ParagraphSpec<'a> {
         crate::parley_text::ParagraphSpec {
-            font_weight_adjustment: self.font_weight_adjustment,
+            font_weight_adjustment: i32::from(self.font_weight_adjustment),
             spans: &text.spans,
             inline_boxes: &text.inline_boxes,
             default_style: text.default_style.as_ref(),
@@ -118,9 +118,11 @@ impl TextPainter {
             text_align: self.text_align,
             line_height: None,
             direction: self.text_direction.unwrap_or(TextDirection::Ltr),
-            max_lines: self.max_lines.map(|lines| lines as usize),
+            language: self.language,
+            max_lines: self.max_lines.map(|lines| lines.get() as usize),
             wrap: self.wrap,
             overflow: self.overflow,
+            hyphens: self.hyphens,
             max_height: shaped.max_height,
         }
     }
@@ -377,32 +379,21 @@ pub(super) struct ResolvedText {
 /// remain available for an exact answer lookup; shaping never reconstructs
 /// them from scaled runs.
 ///
-/// The pairs are written into `spare`, spans an earlier measurement gave
-/// back ([`TextContext::spare_spans`]): each span's text is copied into the
-/// room of the text that held its place, so a paragraph measured again asks
-/// the heap for no span text that fits there.
+/// The pairs share the texts of the tree, and are written into `spare`, the room of an earlier
+/// measurement's ([`TextContext::spare_spans`]).
 ///
-/// Average and worst case O(total spans + text bytes): one pre-order
+/// Average and worst case O(total spans): one pre-order
 /// walk.
-pub(super) fn collect_authored_spans(span: &InlineSpan, spare: AuthoredSpans) -> AuthoredSpans {
-    let mut out = spare;
-    let mut collected = 0;
+pub(super) fn collect_authored_spans(span: &InlineSpan, mut spare: AuthoredSpans) -> AuthoredSpans {
+    spare.clear();
     for_each_authored(span, |text, style| {
-        if let Some((kept_text, kept_style)) = out.get_mut(collected) {
-            kept_text.clear();
-            kept_text.push_str(text);
-            *kept_style = style.cloned();
-        } else {
-            out.push((text.to_owned(), style.cloned()));
-        }
-        collected += 1;
+        spare.push((text.clone(), style.cloned()));
     });
-    out.truncate(collected);
-    out
+    spare
 }
 
 /// The merged style of each span [`collect_authored_spans`] gives for
-/// `span`, in the same order, without copying their text. One span's
+/// `span`, in the same order. One span's
 /// style sits inline.
 pub(super) fn authored_styles(span: &InlineSpan) -> SpanStyles {
     let mut out = SpanStyles::new();
@@ -417,15 +408,15 @@ pub(super) type SpanStyles = SmallVec<[Option<TextStyle>; 1]>;
 /// its style merged over its ancestors'. A placeholder is a span of its own,
 /// the character `\u{FFFC}` in the style of the span that holds it, which its
 /// box is aligned against; at the root it has no style.
-fn for_each_authored(span: &InlineSpan, mut visit: impl FnMut(&str, Option<&TextStyle>)) {
+fn for_each_authored(span: &InlineSpan, mut visit: impl FnMut(&SharedText, Option<&TextStyle>)) {
     fn walk(
         span: &InlineSpan,
         inherited: Option<&TextStyle>,
-        visit: &mut dyn FnMut(&str, Option<&TextStyle>),
+        visit: &mut dyn FnMut(&SharedText, Option<&TextStyle>),
     ) {
         let span = match span {
             InlineSpan::Text(span) => span,
-            InlineSpan::Placeholder(_) => return visit(PlaceholderSpan::TEXT, inherited),
+            InlineSpan::Placeholder(_) => return visit(PlaceholderSpan::shared_text(), inherited),
         };
         let merged: Option<TextStyle> = match (inherited, span.style.as_ref()) {
             (Some(parent), Some(own)) => Some(parent.merge(own)),
@@ -448,10 +439,12 @@ fn for_each_authored(span: &InlineSpan, mut visit: impl FnMut(&str, Option<&Text
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{AuthoredSpans, collect_authored_spans};
     use crate::TextPainter;
-    use crate::text_layout::{FontCollection, TextContext};
-    use crate::typography::{InlineSpan, TextSpan, TextStyle};
+    use crate::text_layout::{FontCollection, SPARE_SPANS, TextContext};
+    use crate::typography::{InlineSpan, SharedText, TextSpan, TextStyle};
     use flui_foundation::TextDirection;
 
     fn three_spans() -> InlineSpan {
@@ -468,71 +461,46 @@ mod tests {
         spans.iter().map(|(text, _)| text.as_str()).collect()
     }
 
-    /// Spans collected into spare ones are the spans a fresh collection gives,
-    /// however many spare spans there were, and a text that fits the room of
-    /// the spare text in its place is written there.
+    /// Spans collected into spare ones are the spans a fresh collection gives, however many the
+    /// spare ones were, and each text is the authored one, not a copy.
     #[test]
     fn spans_collected_into_spare_ones_are_a_fresh_collection() {
         let text = three_spans();
         let fresh = collect_authored_spans(&text, AuthoredSpans::new());
-        for spare_texts in [&[][..], &["x"], &["roomy enough", "y", "z", "w", "v"]] {
+        assert_eq!(texts(&fresh), ["aaaa ", "bbbb ", "cccc dddd"]);
+        for spare_texts in [&[][..], &["x"], &["v", "y", "z", "w", "v"]] {
+            let style = || Some(TextStyle::default().with_font_size(99.0));
             let spare: AuthoredSpans = spare_texts
                 .iter()
-                .map(|t| {
-                    let mut text = String::with_capacity(32);
-                    text.push_str(t);
-                    (text, Some(TextStyle::default().with_font_size(99.0)))
-                })
+                .map(|text| (SharedText::from(*text), style()))
                 .collect();
-            let first_room = spare.first().map(|(text, _)| text.as_ptr());
             let collected = collect_authored_spans(&text, spare);
             assert_eq!(collected, fresh, "over {} spare spans", spare_texts.len());
-            if let Some(room) = first_room {
-                assert_eq!(
-                    collected[0].0.as_ptr(),
-                    room,
-                    "the first text is written into the first spare text's room"
-                );
+            for ((collected, _), (fresh, _)) in collected.iter().zip(&fresh) {
+                assert!(Arc::ptr_eq(collected.as_arc(), fresh.as_arc()), "{fresh:?}");
             }
         }
     }
 
-    /// A context keeps the spans a measurement gives back emptied of their
-    /// texts and styles, while their texts' room is small; past that it keeps
-    /// none.
+    /// A context keeps the room of the spans a measurement gives back, of a few and not of many,
+    /// and none of their texts.
     #[test]
-    fn a_context_keeps_small_spare_spans_empty() {
+    fn a_context_keeps_the_room_of_a_few_spans() {
         let mut ctx = TextContext::new(&FontCollection::new());
-        assert!(ctx.spare_spans().is_empty(), "a new context keeps none");
+        assert_eq!(ctx.spare_spans().capacity(), 0, "a new context keeps none");
 
         ctx.keep_spans(collect_authored_spans(&three_spans(), AuthoredSpans::new()));
         let kept = ctx.spare_spans();
-        assert_eq!(texts(&kept), ["", "", ""]);
-        assert!(
-            kept.iter()
-                .all(|(text, style)| text.capacity() > 0 && style.is_none())
-        );
-        assert!(ctx.spare_spans().is_empty(), "taken spans are gone");
+        assert!(kept.is_empty(), "a kept text would hold its paragraph's");
+        assert!(kept.capacity() >= 3, "the room is kept");
+        assert_eq!(ctx.spare_spans().capacity(), 0, "taken room is gone");
 
-        let limit = crate::text_layout::SPARE_SPAN_TEXT;
-        let at_limit: InlineSpan = TextSpan::new("a".repeat(limit)).into();
-        ctx.keep_spans(collect_authored_spans(&at_limit, AuthoredSpans::new()));
-        assert_eq!(
-            ctx.spare_spans()[0].0.capacity(),
-            limit,
-            "room up to the limit is kept"
-        );
-        let long: InlineSpan = TextSpan::new("a".repeat(limit + 1)).into();
-        ctx.keep_spans(collect_authored_spans(&long, AuthoredSpans::new()));
-        let kept = ctx.spare_spans();
-        assert!(kept.is_empty(), "a long text's room is not kept");
-        assert_eq!(kept.capacity(), 4, "the room of its spans is");
-        let mut many = TextSpan::new("a".repeat(limit));
-        for _ in 0..8 {
+        let mut many = TextSpan::new("a");
+        for _ in 0..2 * SPARE_SPANS {
             many = many.with_child(TextSpan::new("b"));
         }
         ctx.keep_spans(collect_authored_spans(&many.into(), AuthoredSpans::new()));
-        assert_eq!(ctx.spare_spans().capacity(), 4, "of a few, not of many");
+        assert_eq!(ctx.spare_spans().capacity(), SPARE_SPANS);
     }
 
     /// A reclaim drops the spare spans with the rest of the scratch buffers.
@@ -541,7 +509,7 @@ mod tests {
         let mut ctx = TextContext::new(&FontCollection::new());
         ctx.keep_spans(collect_authored_spans(&three_spans(), AuthoredSpans::new()));
         ctx.reclaim(flui_foundation::memory::MemoryPressureLevel::Moderate);
-        assert!(ctx.spare_spans().is_empty(), "a reclaim keeps none");
+        assert_eq!(ctx.spare_spans().capacity(), 0, "a reclaim keeps none");
     }
 
     /// A dry size is at least the minimum width it is asked at, as a layout's.
@@ -588,7 +556,7 @@ mod tests {
         for (name, measure) in measures {
             let mut ctx = TextContext::new(&fonts);
             measure(&mut ctx);
-            assert_eq!(texts(&ctx.spare_spans()), ["", "", ""], "{name}");
+            assert!(ctx.spare_spans().capacity() >= 3, "{name}");
         }
     }
 }

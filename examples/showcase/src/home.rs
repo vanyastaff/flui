@@ -22,8 +22,8 @@ use flui::prelude::*;
 use flui::rendering::HitTestBehavior;
 use flui::semantics::Toggled;
 use flui::widgets::{
-    Animated, AnimatedAlign, AnimatedContainer, ExcludeSemantics, GestureDetector, MotionBuilder,
-    Semantics,
+    Actions, ActivateIntent, Animated, AnimatedAlign, AnimatedContainer, ButtonActivateIntent,
+    CallbackAction, ExcludeSemantics, Focus, FocusRing, GestureDetector, MotionBuilder, Semantics,
 };
 
 use crate::ScreenSize;
@@ -100,6 +100,9 @@ impl ViewState<Home> for HomeState {
                                 Color::WHITE,
                                 FontWeight::W600,
                             ))
+                            // The padding of a large button leaves 18 px of these 50, less than the line
+                            // of the label.
+                            .padding(EdgeInsets::symmetric(14.0, 20.0))
                             .on_pressed({
                                 let speaker = self.speaker;
                                 move |ctx| speaker.set(ctx, true)
@@ -147,6 +150,10 @@ fn stage(room: Rc<Room>, lights: bool) -> impl View + Clone {
     .duration(DIMMING)
 }
 
+/// The speaker's body: an ellipsoid, by its center and its half sizes.
+const BODY_CENTER: [f64; 3] = [-0.7, 0.05, 0.0];
+const BODY_RADII: [f64; 3] = [0.62, 0.98, 0.62];
+
 /// The meshes of the room, made once: a frame of the dimming changes the light, not the shapes.
 #[derive(Debug)]
 struct Room {
@@ -188,30 +195,28 @@ impl Room {
                     * Matrix4::scaling(size[0], size[1], size[2]),
             )
         };
+        // A driver sits in the speaker's face and is turned as the face is at its height.
+        let driver = |y: f64, radius: f64| {
+            let rise = (y - BODY_CENTER[1]) / BODY_RADII[1];
+            let forward = (1.0 - rise * rise).sqrt();
+            let tilt = (rise / BODY_RADII[1]).atan2(forward / BODY_RADII[2]);
+            MeshInstance3d::new(
+                self.driver.clone(),
+                grille.clone(),
+                Matrix4::translation(BODY_CENTER[0], y, forward * BODY_RADII[2] - 0.03)
+                    * Matrix4::rotation_x(-tilt)
+                    * Matrix4::scaling(radius, radius, 0.12),
+            )
+        };
         Scene3d::new(Camera3d::perspective(
             [0.0, 0.7, 4.1],
             [0.0, 0.1, 0.0],
             std::f64::consts::FRAC_PI_4,
         ))
         // The speaker: a tall rounded body with two drivers on its face.
-        .with_instance(at(
-            &self.body,
-            &speaker,
-            [-0.7, 0.05, 0.0],
-            [0.62, 0.98, 0.62],
-        ))
-        .with_instance(at(
-            &self.driver,
-            &grille,
-            [-0.7, 0.38, 0.5],
-            [0.24, 0.24, 0.12],
-        ))
-        .with_instance(at(
-            &self.driver,
-            &grille,
-            [-0.7, -0.22, 0.52],
-            [0.32, 0.32, 0.14],
-        ))
+        .with_instance(at(&self.body, &speaker, BODY_CENTER, BODY_RADII))
+        .with_instance(driver(0.38, 0.24))
+        .with_instance(driver(-0.22, 0.32))
         // The lamp: a glowing shade on a brass stem and foot.
         .with_instance(at(&self.body, &shade, [1.0, 0.55, 0.0], [0.5, 0.36, 0.5]))
         .with_instance(at(&self.stem, &brass, [1.0, -0.25, 0.0], [0.06, 0.9, 0.06]))
@@ -282,10 +287,18 @@ fn switch_row(
         .checkbox(Toggled::from_bool(shown))
         .label(name)
         .child(
-            GestureDetector::new()
-                .behavior(HitTestBehavior::Opaque)
-                .on_tap(move |ctx| on.update(ctx, |on| *on = !*on))
-                .child(ExcludeSemantics::new().child(row(code, tint, name, toggle(shown)))),
+            Actions::new(Focus::new(FocusRing::new(
+                GestureDetector::new()
+                    .behavior(HitTestBehavior::Opaque)
+                    .on_tap(move |ctx| on.update(ctx, |on| *on = !*on))
+                    .child(ExcludeSemantics::new().child(row(code, tint, name, toggle(shown)))),
+            )))
+            .action(CallbackAction::new(move |ctx, _: &ActivateIntent| {
+                let _gone = on.update(ctx, |on| *on = !*on);
+            }))
+            .action(CallbackAction::new(move |ctx, _: &ButtonActivateIntent| {
+                let _gone = on.update(ctx, |on| *on = !*on);
+            })),
         )
         .boxed()
 }

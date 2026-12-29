@@ -532,6 +532,9 @@ pub struct HeadlessWindowSystem {
     /// Whether the window keeps its screen on
     /// ([`WindowCommand::KeepScreenOn`]).
     pub screen_on: bool,
+    /// The orientation the window last asked for
+    /// ([`WindowCommand::HoldOrientation`]).
+    pub orientation: Option<flui_platform::ScreenOrientation>,
     /// Where the window last told its accessibility bridge it lies, as every
     /// native window tells its own ([`WindowAccessibility::bounds_changed`](crate::host::WindowAccessibility::bounds_changed)).
     pub accessibility_bounds: Option<ScreenBounds>,
@@ -871,6 +874,7 @@ struct HeadlessHostWindowState {
     attention: Option<flui_platform::Attention>,
     excluded_from_capture: bool,
     screen_on: bool,
+    orientation: Option<flui_platform::ScreenOrientation>,
     /// The display this window is on; `None` when the platform has no displays.
     display: Option<DisplayId>,
     /// What the simulated window system lets this window do now.
@@ -1246,6 +1250,7 @@ impl HeadlessHostWindow {
             excluded_from_capture: options.excluded_from_capture
                 && capabilities.excludes_from_capture().is_available(),
             screen_on: false,
+            orientation: None,
             display: display.as_ref().map(|display| display.id),
             capabilities,
             reported: None,
@@ -1605,6 +1610,7 @@ impl HeadlessHostWindow {
             attention: state.attention,
             excluded_from_capture: state.excluded_from_capture,
             screen_on: state.screen_on && !state.closed,
+            orientation: state.orientation.filter(|_| !state.closed),
             accessibility_bounds: state.bridge_bounds,
         }
     }
@@ -2085,6 +2091,7 @@ impl PlatformWindow for HeadlessHostWindow {
                     state.excluded_from_capture = excluded;
                 }
                 WindowCommand::KeepScreenOn(on) => state.screen_on = on,
+                WindowCommand::HoldOrientation(orientation) => state.orientation = orientation,
                 WindowCommand::MenuBar(menus) => {
                     // No fact of the snapshot.
                     state.menu_bar = menus.map(|menus| *menus);
@@ -2280,13 +2287,23 @@ impl HostWindow for HeadlessHostWindow {
 /// [`PlatformWindow::system_chrome`], in delivery order.
 #[derive(Default)]
 pub struct HeadlessSystemChrome {
-    styles: RefCell<Vec<flui_platform::SystemUiOverlayStyle>>,
+    styles: RefCell<
+        Vec<(
+            flui_platform::SystemBar,
+            flui_platform::SystemUiOverlayStyle,
+        )>,
+    >,
 }
 
 impl HeadlessSystemChrome {
-    /// Every delivered overlay style, in delivery order.
+    /// Every delivered overlay style with its bar, in delivery order.
     #[must_use]
-    pub fn styles(&self) -> Vec<flui_platform::SystemUiOverlayStyle> {
+    pub fn styles(
+        &self,
+    ) -> Vec<(
+        flui_platform::SystemBar,
+        flui_platform::SystemUiOverlayStyle,
+    )> {
         self.styles.borrow().clone()
     }
 }
@@ -2300,8 +2317,12 @@ impl std::fmt::Debug for HeadlessSystemChrome {
 }
 
 impl flui_platform::PlatformSystemChrome for HeadlessSystemChrome {
-    fn set_overlay_style(&self, style: flui_platform::SystemUiOverlayStyle) {
-        self.styles.borrow_mut().push(style);
+    fn set_overlay_style(
+        &self,
+        bar: flui_platform::SystemBar,
+        style: flui_platform::SystemUiOverlayStyle,
+    ) {
+        self.styles.borrow_mut().push((bar, style));
     }
 }
 

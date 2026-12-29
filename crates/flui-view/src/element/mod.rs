@@ -36,6 +36,7 @@ pub(crate) mod stream_builder;
 mod arity;
 mod behavior;
 pub(crate) mod behavior_commons;
+mod component_build;
 // `dispatch` is the only View-update routing path:
 // `ElementCore::update_view` unconditionally routes through
 // `dispatch_view_update`, which downcasts only after a concrete
@@ -66,7 +67,7 @@ pub use kind::{
     RenderElementBase, RootElementBase, StatefulElementBase, StatelessElementBase,
 };
 pub use layout_builder::LayoutBuilder;
-pub use lazy_render::{FindKey, ItemBuilder, LazyMultiBoxRender, LazyRender};
+pub use lazy_render::{FindKey, ItemBuilder, LazyMultiBoxRender, LazyRender, ShowsItemEffect};
 pub use lifecycle::Lifecycle;
 // The notifications are named at the crate root; the notifiable-element
 // trait is the element side of their dispatch.

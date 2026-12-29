@@ -18,13 +18,14 @@ mod reach;
 mod scope;
 mod to_surface;
 
+use std::cell::Cell;
+
 use flui_foundation::geometry::Matrix4;
 use smallvec::SmallVec;
 
 use self::chain::landed;
 pub(crate) use self::chain::map_out_spread;
 pub(crate) use self::chain::{Chain, ContentLanding, Steps};
-pub(crate) use self::followers::Watch;
 pub(crate) use self::links::{Link, Links};
 pub(crate) use self::reach::Reach;
 pub(crate) use self::scope::Scope;
@@ -74,8 +75,8 @@ pub(crate) type Sweeps = SmallVec<[Option<Sweep>; 1]>;
 #[derive(Clone, Copy)]
 pub(crate) struct Geometry<'v> {
     pub(super) version: &'v VersionInner,
-    /// What the resolutions it makes report, when a patch is being read.
-    watch: Option<&'v Watch<'v>>,
+    /// Counts the follower resolutions it makes, nested ones included, when a patch is being read.
+    resolutions: Option<&'v Cell<u64>>,
     /// Whether a follower under [`LeaderClip::Hide`](crate::LeaderClip::Hide) whose leader's anchor a
     /// clip on the leader's chain leaves out resolves to nothing, as the
     /// renderer draws it. A footprint reader leaves it shown and over-reports.
@@ -88,7 +89,7 @@ impl<'v> Geometry<'v> {
     pub(crate) fn new(version: &'v VersionInner) -> Self {
         Self {
             version,
-            watch: None,
+            resolutions: None,
             clip_hides: false,
             moment: Moment::Any,
         }
@@ -99,19 +100,17 @@ impl<'v> Geometry<'v> {
     pub(crate) fn shown(version: &'v VersionInner) -> Self {
         Self {
             version,
-            watch: None,
+            resolutions: None,
             clip_hides: true,
             moment: Moment::Any,
         }
     }
 
-    /// A reader whose follower resolutions report to `watch`.
-    pub(crate) fn watching(version: &'v VersionInner, watch: &'v Watch<'v>) -> Self {
+    /// The same reader, whose follower resolutions add to `resolutions`.
+    pub(crate) fn counted(self, resolutions: &'v Cell<u64>) -> Self {
         Self {
-            version,
-            clip_hides: false,
-            watch: Some(watch),
-            moment: Moment::Any,
+            resolutions: Some(resolutions),
+            ..self
         }
     }
 
@@ -277,6 +276,13 @@ impl<'v> Geometry<'v> {
         outer: ToSurface,
     ) -> Scope {
         let content = self.record(key).content();
+        if start.is_none()
+            && filters.is_none()
+            && self.reads_as_kept(outer)
+            && let Some(whole) = content.drawn_inside(None)
+        {
+            return whole;
+        }
         let entries = content.entries();
         let all = content.structural();
         let (structural, first_effect, whole, floor) = match start {
@@ -307,6 +313,11 @@ impl<'v> Geometry<'v> {
         let position = content
             .effect_position(entry)
             .expect("BUG: an effect entry is among its content's effects");
+        if self.reads_as_kept(ToSurface::STORED)
+            && let Some(inside) = content.drawn_inside(Some(position))
+        {
+            return inside;
+        }
         let scope = content.effect_scope(position);
         let all = content.structural();
         let from = all.partition_point(|index| *index <= entry);
@@ -324,6 +335,18 @@ impl<'v> Geometry<'v> {
         )
     }
 
+    /// Whether what a content keeps of what its effects draw
+    /// ([`BoundaryContent::drawn_inside`], [`BoundaryContent::effect_draws`]) holds in
+    /// a space whose map to the surface is `outer`: it covers every time and whatever
+    /// stands above. A fold there reads the same but for a clip under a track that turns,
+    /// which it keeps whole ([`Scope::crossing`]).
+    ///
+    /// [`BoundaryContent::drawn_inside`]: super::content::BoundaryContent::drawn_inside
+    /// [`BoundaryContent::effect_draws`]: super::content::BoundaryContent::effect_draws
+    fn reads_as_kept(self, outer: ToSurface) -> bool {
+        matches!(self.moment, Moment::Any) && outer == ToSurface::STORED
+    }
+
     /// Folds `structural`, the effects and slots of one scope, into `whole`:
     /// an entry whose parent is at or after `floor` joins its parent's
     /// inside, any other joins `whole`. `first_effect` is the position of the
@@ -332,7 +355,8 @@ impl<'v> Geometry<'v> {
     ///
     /// Entries stand in paint order, so an effect's scope is the run after
     /// it: one pass keeps the effects open around the entry it reads, and a
-    /// scope of any length costs the room of its nesting.
+    /// scope of any length costs the room of its nesting. An effect whose content
+    /// alone says what it draws is taken whole, where that holds.
     #[expect(
         clippy::too_many_arguments,
         reason = "the fold's slice, its floor and its outer map come from two callers that \
@@ -350,6 +374,7 @@ impl<'v> Geometry<'v> {
     ) -> Scope {
         let content = self.record(key).content();
         let entries = content.entries();
+        let unfiltered = filters.is_none();
         let mut open: SmallVec<[OpenEffect<'v>; 4]> = SmallVec::new();
         // Leaves the innermost open effect: its inside, through its own
         // links, joins what holds it.
@@ -375,8 +400,11 @@ impl<'v> Geometry<'v> {
             *into = into.join(left.inside.through(&links, to));
         };
         let mut nodes = self.version.nodes.reader();
+        let kept = unfiltered && self.reads_as_kept(outer);
         let mut next_effect = first_effect;
-        for &index in structural {
+        let mut at = 0;
+        while let Some(&index) = structural.get(at) {
+            at += 1;
             let entry = &entries[index.get()];
             let parent = entry.parent().filter(|parent| parent.get() >= floor);
             while open.last().is_some_and(|open| Some(open.entry) != parent) {
@@ -384,6 +412,18 @@ impl<'v> Geometry<'v> {
             }
             match entry {
                 Entry::Effect { .. } => {
+                    if kept && let Some(drawn) = content.effect_draws(next_effect) {
+                        let into = open.last_mut().map_or(&mut whole, |open| &mut open.inside);
+                        *into = into.join(drawn);
+                        let end = content.effect_scope(next_effect).end();
+                        if structural.get(at).is_some_and(|next| next.get() < end) {
+                            at += structural[at..].partition_point(|next| next.get() < end);
+                            next_effect = content.effect_after(next_effect);
+                        } else {
+                            next_effect += 1;
+                        }
+                        continue;
+                    }
                     let layer = content.layer_at(next_effect);
                     // A follower resolves once here, for its map and its
                     // links.
@@ -462,9 +502,12 @@ impl<'v> Geometry<'v> {
         self.scope(key, None, None, ToSurface::STORED)
     }
 
-    /// How many effects and slots [`Self::subtree_scope`] of `key` folds.
-    pub(crate) fn structural_len(self, key: NodeKey) -> usize {
-        self.record(key).content().structural().len()
+    /// How many effects and slots [`Self::subtree_scope`] of `key` reads at most:
+    /// one, the block over them all, where the content alone says what it draws.
+    pub(crate) fn subtree_reads(self, key: NodeKey) -> usize {
+        let content = self.record(key).content();
+        let all = content.structural().len();
+        content.drawn_inside(None).map_or(all, |_| all.min(1))
     }
 
     /// Where `entry` of `key` and its scope land on the surface; nothing when

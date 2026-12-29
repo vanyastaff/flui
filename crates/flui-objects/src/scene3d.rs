@@ -2,7 +2,7 @@
 //! shows its children on meshes (ADR-0436 §2, §3; ADR-0438).
 
 use flui_foundation::Variable;
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_painting::scene3d::{LayerSurface, MeshSurfaceId, Scene3d, SceneHit};
 use flui_rendering::{
@@ -12,6 +12,10 @@ use flui_rendering::{
     parent_data::BoxParentData,
     traits::RenderBox,
 };
+
+/// How far from the point of the surface hit the map of a hit may take the pointer, in the child's
+/// logical pixels: more is another point.
+const HALF_A_PIXEL: f64 = 0.5;
 
 /// Which instance of the scene shows a child of the view, and the logical size the child is laid
 /// out at: the child's surface spans the instance's UVs, so a hit at `uv` lands at
@@ -67,9 +71,9 @@ struct ChildSurface {
 /// scene's depth decides which surface is seen where two overlap or cross, and a pointer meets the
 /// meshes nearest first: it enters the child of a bound instance
 /// at `uv * size`, and goes on to the mesh behind where that child is not hit, so what shows through
-/// a child is what takes the pointer. The walk pushes the translation that takes the hit's point of the
-/// box to that point of the child, which is exact for the point itself: a drag that started on
-/// the surface keeps the mapping of its down point as it moves across the mesh. A child without a
+/// a child is what takes the pointer. The walk pushes the map of the plane the hit is in
+/// ([`Scene3d::surface_transform_at`]), so a drag that started on the surface follows the pointer over
+/// that face; over a curved mesh it goes on in the plane it started in. A child without a
 /// binding is laid out at zero size and neither painted nor hit, and of two bindings that name
 /// one instance the later is shown.
 #[derive(Debug)]
@@ -105,18 +109,23 @@ impl RenderScene3dView {
         &self.scene
     }
 
-    /// Paints another scene. Paint-only: an equal scene changes nothing.
+    /// Paints another scene, and tells semantics where the children are shown now. An equal scene
+    /// changes nothing.
     pub fn set_scene(&mut self, scene: Scene3d) -> RenderUpdateImpact {
         if self.scene == scene {
             return RenderUpdateImpact::NONE;
         }
         self.scene = scene;
         self.show();
-        RenderUpdateImpact::PAINT
+        if self.surfaces.is_empty() {
+            RenderUpdateImpact::PAINT
+        } else {
+            RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
+        }
     }
 
     /// Shows the children on other instances, or at other sizes. A new size lays the children
-    /// out again; a new instance only repaints.
+    /// out again; a new instance repaints and tells semantics where the child is shown.
     pub fn set_surfaces(&mut self, bindings: &[SurfaceBinding]) -> RenderUpdateImpact {
         if self.bindings().eq(bindings.iter().copied()) {
             return RenderUpdateImpact::NONE;
@@ -127,9 +136,9 @@ impl RenderScene3dView {
             .eq(bindings.iter().map(|binding| binding.size));
         self.bind(bindings);
         if resized {
-            RenderUpdateImpact::LAYOUT
+            RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS
         } else {
-            RenderUpdateImpact::PAINT
+            RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
         }
     }
 
@@ -160,6 +169,16 @@ impl RenderScene3dView {
             .take(self.child_count)
             .enumerate()
             .filter(|(_, surface)| surface.binding.covers_area())
+    }
+
+    /// The binding of the child at `child` where its instance shows it, and not that of another
+    /// child bound to it later.
+    fn shown_binding(&self, child: usize) -> Option<SurfaceBinding> {
+        let (_, surface) = self.live_surfaces().find(|(index, _)| *index == child)?;
+        let binding = surface.binding;
+        let later = (self.live_surfaces())
+            .any(|(index, other)| index > child && other.binding.instance == binding.instance);
+        (!later).then_some(binding)
     }
 
     /// Restates the scene shown from the scene given and the live surfaces.
@@ -273,7 +292,12 @@ impl RenderBox for RenderScene3dView {
         let size = ctx.size();
         // The surfaces are recorded before the scene that samples them, in paint order.
         for (index, surface) in self.live_surfaces() {
-            ctx.with_mesh_surface(surface.id, surface.binding.size, |ctx| {
+            let SurfaceBinding {
+                instance,
+                size: own,
+            } = surface.binding;
+            let zoom = self.shown.surface_zoom(instance, own, size);
+            ctx.with_mesh_surface(surface.id, own, zoom, |ctx| {
                 ctx.paint_child(index);
             });
         }
@@ -283,32 +307,78 @@ impl RenderBox for RenderScene3dView {
         );
     }
 
+    /// Where the child is drawn: on the plane of its mesh, or in the box around a mesh that no plane
+    /// holds. A child no mesh shows stays at its flat layout.
+    fn apply_paint_transform(
+        &self,
+        child: usize,
+        child_offset: Offset,
+        size: Size,
+        transform: &mut Matrix4,
+    ) {
+        let placed = self.shown_binding(child).and_then(|binding| {
+            let viewport = Rect::from_origin_size(Point::ZERO, size);
+            (self.shown).surface_transform(binding.instance, binding.size, viewport)
+        });
+        if let Some(placed) = placed {
+            *transform *= placed;
+        }
+        *transform *= Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
+    }
+
+    /// A child on a mesh turned away from the camera, or beside the view, is not there for
+    /// assistive technology, as it is not there to be seen; one behind another mesh is.
+    fn visits_child_for_semantics(&self, child: usize, size: Size) -> bool {
+        !size.is_empty()
+            && self.shown_binding(child).is_some_and(|binding| {
+                self.shown
+                    .may_show(binding.instance, size.width / size.height)
+            })
+    }
+
+    /// The view's box, which the scene is drawn in: a mesh may reach past it.
+    fn describe_approximate_paint_clip(&self, _child: usize, size: Size) -> Option<Rect> {
+        Some(Rect::from_origin_size(Point::ZERO, size))
+    }
+
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Variable, BoxParentData>) -> bool {
         if !ctx.is_within_own_size() {
             return false;
         }
         let position = ctx.offset();
-        let hits = self.shown.raycast_all(
-            Point::new(position.dx, position.dy),
-            Rect::from_origin_size(Point::ZERO, ctx.own_size()),
-        );
+        let viewport = Rect::from_origin_size(Point::ZERO, ctx.own_size());
+        let hits = (self.shown).raycast_all(Point::new(position.dx, position.dy), viewport);
         for hit in &hits {
             let child = self
                 .live_surfaces()
                 .filter(|(_, surface)| surface.binding.instance == hit.instance_index)
                 .last();
             // A mesh without a child covers what is behind it.
-            let (Some((child, _)), Some(at)) = (child, hit.surface_2d_point) else {
+            let (Some((child, surface)), Some(at)) = (child, hit.surface_2d_point) else {
                 break;
             };
-            // The child is entered where the hit lands on its surface: a forward offset of the
-            // box's point minus the child's makes the child's position `at`, and the entry's
-            // inverse maps the pointer there. One that is not hit there lets the pointer through
-            // to the mesh behind, as a child of a stack does.
-            if ctx.hit_test_child_at_offset(
-                child,
-                Offset::new(position.dx - at.x, position.dy - at.y),
-            ) {
+            // The child is entered where the hit lands on its surface, through the plane of the
+            // triangle hit, so a drag goes on over the surface as the finger does over the mesh. An
+            // offset takes the point hit alone where that plane does not: a triangle has none that
+            // its texture coordinates do not span, and past the edge of the surface the mesh shows
+            // the edge. One that is not hit there lets the pointer through to the mesh behind, as a
+            // child of a stack does.
+            let transform = (self.shown)
+                .surface_transform_at(hit, surface.binding.size, viewport)
+                .filter(|transform| {
+                    // Read as the entry reads it for each event, so the press is not refused there.
+                    let entered = (transform.try_inverse())
+                        .and_then(|inverse| inverse.unproject_to_plane(position.dx, position.dy));
+                    entered.is_some_and(|(x, y)| {
+                        (x - at.x).abs() < HALF_A_PIXEL && (y - at.y).abs() < HALF_A_PIXEL
+                    })
+                })
+                .unwrap_or_else(|| {
+                    Matrix4::translation(position.dx - at.x, position.dy - at.y, 0.0)
+                });
+            if ctx.with_transform(transform, |ctx| {
+                ctx.hit_test_child(child, Offset::new(at.x, at.y))
+            }) {
                 break;
             }
         }

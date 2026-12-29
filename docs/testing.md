@@ -14,7 +14,8 @@ Write the test with `flui::testing::scenario::{Tester, find, matcher}` (ADR-0400
 the driver and an agent use (`Find<One>` for a verb aimed at one element, `Find<Many>` for a
 count), a read is a turn that runs no frame, an act goes through the window's own input path and
 ends with an owner turn, and `Tester::expect(&find, matcher)` waits on the virtual clock until the
-matcher holds. The end of the test (`finish`, or `Drop`) settles, audits, unmounts and checks that
+matcher holds. The end of the test (`finish`, or `Drop`) settles, audits, holds what a screen reader
+was told to the render tree, unmounts and checks that
 nothing was left behind, unless a failure is already on its way to the caller. In process,
 `Tester::frame` reads the frame through types (`flui::testing::frame`: a render object's geometry
 or a field it copies out at an element, the element's draw commands, the layer outline), which a
@@ -476,7 +477,7 @@ before diagnosing an intermittent leak. This command returns advisory exit code
   without the driver's `x11_desktop::`, `orca::` and `input_methods::` cases, which the full lane runs.
   Both parts leave the engine's unit tests, its warm-path binary, its thin-shape coverage and
   the goldens to the job's GPU steps, which run on the same two parts; the perf binaries run in
-  `perf.yml` on request; `test-nested` runs
+  `perf.yml`, every night over main and on request; `test-nested` runs
   `-p flui -p flui-cli` with `-E 'group(nested-cargo)'` and `test-trybuild`
   runs `-E 'group(trybuild)'` (ci.yml has the full lines). The full lane drops nothing: the three
   filtersets and `binary(perf)` are the whole suite; the wide lane also leaves out those three. A
@@ -717,23 +718,28 @@ written against, as a diff in its comment, and a machine tries that one:
 fn an_image_in_memory_is_charged_its_encoded_bytes() {
 ```
 
-The first line is the file, from the root of the test's package. The lines without a sign and those
+The first line is the file, from the root of the test's package; a leading `/` counts from the root
+of the repository, for code of a crate under the test's. The lines without a sign and those
 with `-` stand exactly once in it, whatever their indentation; a line around them tells two like
 places apart. A line `@@` starts another place of the same file, broken together with the first: two
 guards that give one answer fall only together. A comment may hold several diffs, each tried alone.
 The function under the comment is a test, or a case that a test of the package runs from its table.
+A `Red-check:` in words alone is refused, but in the packages `IN_WORDS` of
+`tools/red-checks/tests/every_break.rs` lists: their comments are older than the diffs, and a package
+leaves the list with its last one. A break no single file holds is told without the word.
 
 ```bash
 cargo run -p red-checks                      # each break; fails when a test does not notice its own
 cargo run -p red-checks -- flui-assets       # those whose package, file or function has this in its name
 cargo run -p red-checks -- --list            # name them and run none
+cargo run -p red-checks -- --part 2/3        # the second third of them
 ```
 
 The breaks are applied in a worktree under `target/red-checks`, with a build directory of its own
 that stays for the next run, so the checkout is never broken. It holds the uncommitted changes of
-tracked files too. Each break builds, incrementally, only the binary that holds its test: about six
-seconds in a small crate, thirteen in `flui-rendering`. The `red-checks` job of
-`weekly.yml` runs them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
+tracked files too. Each break builds, incrementally and unoptimized, only the binary that holds its
+test: about six seconds in a small crate, twenty in `flui-interaction`, whose tests build the crates
+over it. The `red-checks` jobs of `weekly.yml` share them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
 alone, which builds nothing: code that moved away from a break fails it, and the same change writes
 what breaks the test now.
 
@@ -1038,8 +1044,21 @@ whose name is not in its list of scenarios. With a mode set and `FLUI_PERF_OUT`
 naming a directory, each scenario writes its counts there; `perf.yml`'s `perf-counts` job runs
 the perf binaries with `check` and then fails on a baseline file no scenario
 wrote a record for, and prints each record that moved, which is where a cost
-that fell shows. No pull request and no push to `main` runs it: it runs on
-request (`gh workflow run Perf --ref <branch>`). The files are blessed at opt-level 0 with the
+that fell shows. A check also writes `<scenario>.check` there: the differences it fails on, and an
+empty file when it passes. No pull request and no push to `main` runs the job: it runs over main
+every night and on request (`gh workflow run Perf --ref <branch>`,
+[ADR-0572](adr/ADR-0572-the-perf-baselines-are-held-over-main-every-night-and-a-miss-names-its-commit.md)).
+A miss over main keeps the issue "Perf counts moved on main" open, with each scenario's
+differences and the first commit at which it misses. `tools/perf-culprit.sh` finds that commit: it
+runs the check at commits between the last run that passed and the one that missed, halving the
+range on what the `.check` files say, and the same search runs locally:
+
+```bash
+PERF_CULPRIT_RUN='FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf' \
+  tools/perf-culprit.sh <a commit that held> <one that misses> <scenario>...
+```
+
+The files are blessed at opt-level 0 with the
 features of the command `flui_testing::perf::BLESS_COMMAND` names, which are `perf.yml`'s and the
 `test` job's without `flui/golden`: other features change what a frame builds, and the optimizer
 can remove an allocation, so a run with either differs. A
@@ -2073,8 +2092,8 @@ needs. One row per job:
 | `test-trybuild` | `cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --features flui/material,flui/cupertino,flui/native -E 'group(trybuild)'`, then `cargo nextest run -p flui-native --test compiler_guards --locked --no-fail-fast` | compile-fail suites in three shards (`facade`, `core`, `view`) on three runners, because every trybuild project builds under Cargo's lock on `target/tests/trybuild` and suites on one runner wait for each other; a shard adds its `--test` list and its binaries' `binary_id` filter from the job's matrix, so it builds only its own test targets with the whole run's features; locally the command above runs every suite |
 | `test-features` | the job's `cargo nextest run` lines | — |
 | `doc` | `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps --locked --document-private-items --keep-going --features <every package's testing feature>` | the job reads the feature list from `cargo metadata`; its step shows how |
-| `perf-counts` | `FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run` over the `perf` binaries with the features of `BLESS_COMMAND` (the `test` job's without `flui/golden`), then a check that every baseline file got a record | `perf.yml`, run on request only (`gh workflow run Perf --ref <branch>`); no pull request or push to `main` runs it; the engine's scenarios count the GPU work of a frame on lavapipe, which the job installs, and `FLUI_REQUIRE_GPU=1` fails one that finds no adapter |
-| `perf-gates` | the job's `cargo nextest run --release --test perf` under `FLUI_PERF_INSTRUCTIONS=callgrind`, over every `perf` target but the 3 000-card messages resize, which holds the `instructions` lines | `perf.yml`, run on request only; needs valgrind (Linux); the other lines of the files are `perf-counts'` |
+| `perf-counts` | `FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run` over the `perf` binaries with the features of `BLESS_COMMAND` (the `test` job's without `flui/golden`), then a check that every baseline file got a record | `perf.yml`, over main every night and on request (`gh workflow run Perf --ref <branch>`, ADR-0572); no pull request or push to `main` runs it, and a miss over main is followed by `tools/perf-culprit.sh`, which names the commit; the engine's scenarios count the GPU work of a frame on lavapipe, which the job installs, and `FLUI_REQUIRE_GPU=1` fails one that finds no adapter |
+| `perf-gates` | the job's `cargo nextest run --release --test perf` under `FLUI_PERF_INSTRUCTIONS=callgrind`, over every `perf` target but the 3 000-card messages resize, which holds the `instructions` lines | `perf.yml`, over main every night and on request; needs valgrind (Linux); the other lines of the files are `perf-counts'` |
 | `size` | the job's step: `flui create --local` once, two `cargo build --release` runs (Linux and wasm32) with the facade's release ceiling (the build `flui build --release` makes, less its rewrites of the build machine's source paths) and their binaries' bytes, and the counter's element code bytes from `nm` of the same build linked again unstripped, against `perf/size.toml` | full lane only, CI only: two cold release builds and one more fat-LTO link on Linux x86_64, the baseline's host |
 | `deps` | `cargo deny --workspace --locked check bans licenses sources`, `cargo deny --workspace --locked check advisories`, then for each triple `cargo tree --locked --quiet --edges normal --prefix none --package flui --target <triple> \| awk 'NF >= 2 { print $1, $2 }' \| LC_ALL=C sort -u \| wc -l` against `perf/size.toml` | an unused or misplaced dependency is not this job's: cargo's `unused_dependencies` lint fails every build under `CARGO_BUILD_WARNINGS=deny`; every lane but `docs` runs it; the advisories step blocks on main and only reports on a pull request, because a new RustSec entry can fail a commit that passed the day before; `advisories.yml` runs the same step against main every day |
 | `doc-test` | `cargo test --workspace --locked --doc --no-fail-fast --features flui/testing,flui/material,flui/cupertino` | none |
@@ -2113,6 +2132,30 @@ main" issue open while a finding stands. `fuzz.yml` runs the fuzz targets every
 night ([Fuzzing](#fuzzing)).
 
 A change cannot be merged if any of these fail. If you encounter a flaky test, file a fix issue rather than retrying CI.
+
+### Before the merge
+
+A pull request's CI answers for main as it was when the run began. Among 267 merges of 27 to 29
+December 2026 the median one landed 23 minutes later, and main had moved under 233 of them. A second
+run before each merge would cost those minutes again and start the same race, so the author asks the
+crates of the change instead, on their own machine, right before the merge:
+
+```bash
+tools/merge-check.sh
+```
+
+It merges `origin/main` into a detached `HEAD`, leaves the branch where it was, and runs:
+
+- the ADR numbers and [the breaks that tests name](#a-break-a-test-names), over the whole tree;
+- every target of the changed packages, then their libraries and binaries without the features the
+  dev-dependencies turn on, on Linux and for the web;
+- for a change to `flui-native`, the crate with no feature, for Windows with its tests, and for macOS
+  and Android.
+
+It takes 2 to 8 minutes on four cores. A failure is fixed on the branch with main merged in, and that
+push runs the pull request's CI again. It does not ask what costs more than that, which stays the full
+lane's: iOS, the doctests, trybuild, the size gate, the GL readbacks and the wasm32 tests. A change to
+an item a doctest calls runs `cargo test --doc -p <crate>` for the crates that document it.
 
 ### Runtime and native compilation coverage
 

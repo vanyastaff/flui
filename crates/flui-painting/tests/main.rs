@@ -382,8 +382,12 @@ mod image_placement;
 mod image_profile;
 #[path = "ktx2_decode.rs"]
 mod ktx2_decode;
+#[path = "logical_anchors.rs"]
+mod logical_anchors;
 #[path = "long_text.rs"]
 mod long_text;
+#[path = "mesh_gradient.rs"]
+mod mesh_gradient;
 #[path = "support/painting_warnings.rs"]
 mod painting_warnings;
 #[path = "parley_metrics_oracle.rs"]
@@ -402,6 +406,12 @@ mod recording;
 mod rich_text_example;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
+#[path = "scene3d_environment_map.rs"]
+mod scene3d_environment_map;
+#[path = "scene3d_glb_lights.rs"]
+mod scene3d_glb_lights;
+#[path = "scene3d_glb_maps.rs"]
+mod scene3d_glb_maps;
 
 #[test]
 fn scene3d_contract() {
@@ -412,6 +422,10 @@ fn scene3d_contract() {
             (
                 "glb_roundtrip_and_malformed_chunk_rejection",
                 s3d::glb_roundtrip_and_malformed_chunk_rejection,
+            ),
+            (
+                "the_made_meshes_face_outwards_and_carry_pictures_unmirrored",
+                s3d::the_made_meshes_face_outwards_and_carry_pictures_unmirrored,
             ),
             (
                 "bvh_sah_split_and_watertight_raycast",
@@ -460,8 +474,12 @@ mod placeholder_spans;
 mod shape_cache;
 #[path = "shapes_contract.rs"]
 mod shapes_contract;
+#[path = "shared_text.rs"]
+mod shared_text;
 #[path = "skip_ink.rs"]
 mod skip_ink;
+#[path = "soft_hyphen.rs"]
+mod soft_hyphen;
 #[path = "text_boundaries.rs"]
 mod text_boundaries;
 #[path = "text_context.rs"]
@@ -2226,6 +2244,10 @@ fn text_decorations_contract() {
                 td::trailing_whitespace_and_breaks_are_not_decorated,
             ),
             (
+                "an_underline_runs_straight_under_a_script",
+                td::an_underline_runs_straight_under_a_script,
+            ),
+            (
                 "a_decoration_only_change_repaints_without_relayout",
                 td::a_decoration_only_change_repaints_without_relayout,
             ),
@@ -2906,6 +2928,110 @@ fn long_text_contract() {
             (
                 "ink_that_reaches_into_view_is_painted",
                 lt::ink_that_reaches_into_view_is_painted,
+            ),
+        ],
+    );
+}
+
+#[path = "text_language.rs"]
+mod text_language;
+
+/// A text is drawn in the forms of its language (ADR-0574).
+#[test]
+fn text_language_contract() {
+    use text_language as tl;
+    run_cases(
+        "text language",
+        &[
+            (
+                "a_language_picks_its_glyph_forms",
+                tl::a_language_picks_its_glyph_forms,
+            ),
+            (
+                "a_language_is_part_of_what_a_text_is_found_by",
+                tl::a_language_is_part_of_what_a_text_is_found_by,
+            ),
+            (
+                "a_language_moves_no_line_end",
+                tl::a_language_moves_no_line_end,
+            ),
+            ("a_tag_is_parsed_or_refused", tl::a_tag_is_parsed_or_refused),
+            (
+                "a_painter_is_set_a_language",
+                tl::a_painter_is_set_a_language,
+            ),
+            #[cfg(feature = "serde")]
+            (
+                "a_style_is_written_with_its_language",
+                tl::a_style_is_written_with_its_language,
+            ),
+        ],
+    );
+}
+
+/// Gradients and decoration images whose anchors follow the text direction (ADR-0579 §2).
+#[test]
+fn logical_anchors_contract() {
+    run_cases(
+        "logical_anchors",
+        &[
+            (
+                "a_gradient_resolves_the_anchors_that_follow_the_text",
+                logical_anchors::a_gradient_resolves_the_anchors_that_follow_the_text,
+            ),
+            (
+                "a_gradient_of_either_kind_of_anchor_becomes_one_of_both",
+                logical_anchors::a_gradient_of_either_kind_of_anchor_becomes_one_of_both,
+            ),
+            (
+                "a_decoration_image_resolves_its_alignment",
+                logical_anchors::a_decoration_image_resolves_its_alignment,
+            ),
+        ],
+    );
+}
+
+#[path = "baseline_shift.rs"]
+mod baseline_shift;
+
+/// Text off the baseline of its line stands where its font says and parts no lines (ADR-0580).
+#[test]
+fn baseline_shift_contract() {
+    use baseline_shift as bs;
+    run_cases(
+        "baseline shift",
+        &[
+            (
+                "a_script_stands_where_its_font_says",
+                bs::a_script_stands_where_its_font_says,
+            ),
+            (
+                "a_font_that_says_no_script_is_not_asked",
+                bs::a_font_that_says_no_script_is_not_asked,
+            ),
+            (
+                "a_script_does_not_move_the_lines",
+                bs::a_script_does_not_move_the_lines,
+            ),
+            (
+                "a_script_asks_the_font_it_is_drawn_in",
+                bs::a_script_asks_the_font_it_is_drawn_in,
+            ),
+            (
+                "a_cut_line_is_as_high_as_the_whole",
+                bs::a_cut_line_is_as_high_as_the_whole,
+            ),
+            (
+                "a_shift_by_hand_is_interpolated",
+                bs::a_shift_by_hand_is_interpolated,
+            ),
+            (
+                "a_paragraph_shifts_what_no_span_does",
+                bs::a_paragraph_shifts_what_no_span_does,
+            ),
+            (
+                "a_shift_that_is_no_number_is_refused",
+                bs::a_shift_that_is_no_number_is_refused,
             ),
         ],
     );

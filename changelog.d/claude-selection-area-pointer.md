@@ -6,6 +6,6 @@
 
 ### Changed
 
-- **`flui-widgets`**: a `SelectionArea` publishes its texts in reading order: explicit sort keys
-  first, then where each text is laid out, in the ambient direction. A column laid out upwards, a
+- **`flui-widgets`**: a `SelectionArea` publishes its texts in reading order:
+  where each text is laid out, in the ambient direction. A column laid out upwards, a
   stack or a right-to-left row reads and reports the way it looks, not in tree order.

@@ -31,7 +31,7 @@ use crate::{
         registered::ProgramTable,
         runs::{EarlyZPipeline, RunGroups, RunLayouts, RunPipeline, SampleSeed},
         textures::{TextureCompositeKey, TextureCompositePipelines, TextureLayouts},
-        variants::{BlendKey, PipelineVariants, ShapeGeometry},
+        variants::{PipelineVariants, ShapeGeometry},
     },
     replay::{
         background_clear::BackgroundClearPipeline, clip_mask::ClipMaskPipeline,
@@ -86,6 +86,8 @@ pub(crate) struct PipelineSet {
     portable_coverage: OnceCell<PortableCoveragePipeline>,
     /// The two-plane Y'CbCr pipeline of an external texture (ADR-0444).
     external_yuv: PerPass<OnceCell<wgpu::RenderPipeline>>,
+    /// A pane of glass over its bent backdrop (ADR-0576).
+    lens: PerPass<OnceCell<wgpu::RenderPipeline>>,
     path_shadow: OnceCell<PathShadowPipeline>,
     /// A partial frame's clear of its damage, blending off (ADR-0469 §2).
     background_clear: OnceCell<BackgroundClearPipeline>,
@@ -166,6 +168,7 @@ impl PipelineSet {
             scene3d: None,
             portable_coverage: OnceCell::new(),
             external_yuv: Default::default(),
+            lens: Default::default(),
             path_shadow: OnceCell::new(),
             background_clear: OnceCell::new(),
             clip_mask: ClipMaskPipeline::default(),
@@ -299,12 +302,27 @@ impl PipelineSet {
         })
     }
 
+    /// The pipeline of a pane of glass that bends its backdrop, for a pass at `samples` and
+    /// `depth_use`.
+    pub(crate) fn lens(
+        &self,
+        device: &wgpu::Device,
+        samples: Samples,
+        depth_use: DepthUse,
+    ) -> &wgpu::RenderPipeline {
+        self.lens[samples.index()][depth_use.index()].get_or_init(|| {
+            self.textures
+                .lens(self.frame_device(device), samples, depth_use)
+        })
+    }
+
     /// The 3D pipelines, or `None` where the device's limits or the format
     /// rule them out.
     pub(crate) fn ensure_scene3d(&mut self, device: &wgpu::Device) -> Option<&Scene3dPipelines> {
         if self.scene3d.is_none()
             && device.limits().max_bind_groups >= 2
-            && device.limits().max_sampled_textures_per_shader_stage >= 4
+            && device.limits().max_sampled_textures_per_shader_stage
+                >= Scene3dPipelines::SAMPLED_TEXTURES
             && device.limits().max_color_attachments >= 2
         {
             self.scene3d = Scene3dPipelines::try_new(
@@ -385,17 +403,6 @@ impl PipelineSet {
     ) -> &wgpu::RenderPipeline {
         let gpu = self.source.on_frame(device, &self.demanded);
         self.textures.composite(gpu, key)
-    }
-
-    /// The pipeline that draws a decoded image through a colour filter.
-    pub(crate) fn filtered_texture_composite(
-        &mut self,
-        device: &wgpu::Device,
-        blend: BlendKey,
-        route: TexelRoute,
-    ) -> &wgpu::RenderPipeline {
-        let gpu = self.source.on_frame(device, &self.demanded);
-        self.textures.filtered_composite(gpu, blend, route)
     }
 
     /// The pipeline that draws a decoded image into the isolation pair, with

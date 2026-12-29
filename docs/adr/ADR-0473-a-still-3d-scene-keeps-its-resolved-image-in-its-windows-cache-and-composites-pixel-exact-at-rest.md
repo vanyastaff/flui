@@ -20,7 +20,7 @@ At `origin/main`:
 | Fact | Evidence |
 |---|---|
 | Preparing a `Scene3d` runs the shadow map (1024²), the PBR pass at MSAA 4 with its own depth, and WBOIT, then resolves into a pooled texture of the surface's format | `crates/flui-engine/src/scene3d.rs:52-55`, `scene3d/pbr.rs:41-118` |
-| Both the encode worker's path and the in-place path prepare through `prepare_scene3d`; a card scene renders through `render_card_scene3d_to_transient` | `scene3d.rs:136-226`, `scene3d/ahead.rs:11-12`, `scene3d/cards.rs:27` |
+| Both the encode worker's path and the in-place path prepare through `prepare_scene3d`; a card scene renders through `render_card_scene3d` | `scene3d.rs:136-226`, `scene3d/ahead.rs:11-12`, `scene3d/cards.rs:27` |
 | The resolved texture goes back to the pool after it is composited | `scene3d.rs:268-272` |
 | A sampled compositor track makes the slot's frame a full frame | `crates/flui-engine/src/executor.rs:1520-1523` |
 | A partial frame walks only what its damage reaches, so a scene its damage misses is not prepared | `frame/damage.rs:11-16`; `DrawOp::Spatial` bounds, `crates/flui-painting/src/display_list/command_ops.rs:437` |

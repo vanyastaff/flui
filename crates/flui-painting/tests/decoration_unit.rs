@@ -789,6 +789,15 @@ pub(crate) fn decoration_image_filter_quality_propagates_to_display_list() {
 /// whose edges it fits to the device grid.
 ///
 /// Red-check: clip with `clip_rrect` and no path clips.
+/// ```diff
+/// src/styling/box_decoration_paint.rs
+/// -                    canvas.clip_path_with(
+/// -                        &Path::circle(circle.center, circle.radius),
+/// -                        ClipOp::Intersect,
+/// -                        Clip::AntiAlias,
+/// -                    );
+/// +                    canvas.clip_rrect_with(circle_rrect(*circle), ClipOp::Intersect, Clip::AntiAlias);
+/// ```
 pub(crate) fn a_circle_cuts_its_image_where_it_stands() {
     use flui_painting::paint::{ClipOp, Image};
     use flui_painting::styling::DecorationImage;
@@ -900,9 +909,24 @@ fn side(color: Color, width: f64) -> BorderSide {
 /// the box's shape. Without a blur a circle's is the circle at the offset and
 /// no box shadow, which a renderer fits to the device grid (ADR-0425 §4).
 ///
-/// Red-check: record `draw_shadow` with the blur radius as the elevation and
-/// no row casts a box shadow; record the circle's sharp shadow as a box
-/// shadow and its row finds no circle.
+/// Red-check: record `draw_shadow` with the blur radius as the elevation and no row casts a box
+/// shadow.
+/// ```diff
+/// src/styling/box_shadow_paint.rs
+/// -    canvas.draw_shadow_of(silhouette, side, shadow.offset, sigma, shadow.color);
+/// +    canvas.draw_shadow(
+/// +        &crate::paint::Path::from_rrect(silhouette),
+/// +        shadow.color,
+/// +        shadow.blur_radius.max(0.0),
+/// +    );
+/// ```
+///
+/// Red-check: record the circle's sharp shadow as a box shadow and its row finds no circle.
+/// ```diff
+/// src/styling/box_shadow_paint.rs
+/// -        && side == BoxShadowSide::Outer
+/// +        && side != BoxShadowSide::Outer
+/// ```
 pub(crate) fn an_outer_shadow_keeps_its_offset_blur_and_color() {
     let rect = square_rect();
     let color = Color::rgba(10, 20, 30, 77);
@@ -986,8 +1010,20 @@ pub(crate) fn an_outer_shadow_keeps_its_offset_blur_and_color() {
 /// coverage is one, casts the circle a `BoxShape::Circle` of its size casts. A negative spread
 /// moves both in, a corner to square at least, and a box spread to nothing casts nothing.
 ///
-/// Red-check: leave `coverage` out and the round box of 20 casts corners of 31.11; grow the radii
-/// by `RRect::inflate` and the square corner comes out with the spread as its radius.
+/// Red-check: leave `coverage` out and the round box of 20 casts corners of 31.11.
+/// ```diff
+/// src/styling/box_shadow_paint.rs
+/// -            let short = (1.0 - radius / spread).powi(3) * (1.0 - coverage.powi(3));
+/// +            let short = (1.0 - radius / spread).powi(3);
+/// ```
+///
+/// Red-check: grow the radii by `RRect::inflate` and the square corner comes out with the spread as
+/// its radius.
+/// ```diff
+/// src/styling/box_decoration_paint.rs
+/// -                CastShape::RRect(shadow_outset(&self.rrect(rect), spread))
+/// +                CastShape::RRect(self.rrect(rect).inflate(spread))
+/// ```
 pub(crate) fn a_shadow_spread_shapes_its_corners_by_the_css_curve() {
     let rect = square_rect();
     let spread_by = |rect: Rect<f64>, radii: BorderRadius, spread: f64| {
@@ -1133,8 +1169,12 @@ pub(crate) fn a_shadow_spread_shapes_its_corners_by_the_css_curve() {
 /// the padding box an inset shadow is cast in, an outer shadow's spread and a
 /// table's border.
 ///
-/// Red-check: derive the inner edge from the authored radii and its corner is
-/// the authored 98.
+/// Red-check: derive the edges from the radii as authored, without fitting them to the box.
+/// ```diff
+/// src/styling/box_decoration_paint.rs
+/// -        authored.normalized()
+/// +        authored
+/// ```
 pub(crate) fn overlapping_radii_are_fitted_once_for_every_edge() {
     // A side of 40 holds one radius of 100 as 40, and 100 beside 50 as two
     // thirds and one third.
@@ -1254,7 +1294,18 @@ fn shown(widths: [f64; 4], colors: [Color; 4]) -> [Color; 4] {
 /// cast in the band's hole, each corner a quarter ellipse about the centre less the sides beside
 /// it, and none where the sides leave no hole.
 ///
-/// Red-check: leave the band on the grid, or cast the shadow in the whole circle.
+/// Red-check: leave the band on the grid.
+/// ```diff
+/// src/styling/box_decoration_paint.rs
+/// -    band.edges = edges;
+/// ```
+///
+/// Red-check: cast the shadow in the whole circle.
+/// ```diff
+/// src/styling/box_decoration_paint.rs
+/// -            Some(border) => border.inner_edge(&outer),
+/// +            Some(_) => outer,
+/// ```
 pub(crate) fn a_circle_border_of_sides_that_differ_is_one_band() {
     let rect = square_rect();
     for (widths, last) in [
@@ -1594,6 +1645,11 @@ const ALIGNED: [(f64, f64, f64, [f64; 2]); 14] = [
 /// the edge it belongs to, a square one stays square.
 ///
 /// Red-check: resolve every side as one inside the box.
+/// ```diff
+/// src/styling/resolved_border.rs
+/// -                    outside: outside(width, side.stroke_align, ratio),
+/// +                    outside: 0.0,
+/// ```
 pub(crate) fn a_border_stands_where_its_alignment_says() {
     let rect = Rect::from_ltrb(20.0, 30.0, 120.0, 130.0);
     for (ratio, width, align, [outside, inside]) in ALIGNED {
@@ -1658,7 +1714,19 @@ pub(crate) fn a_border_stands_where_its_alignment_says() {
 /// Each side of an uneven border has its own alignment: the outer edge of its band is the box's
 /// moved out by what of each side lies outside, round corners with it.
 ///
-/// Red-check: paint the band, or the rectangles of two sides apart, from the box's own edge.
+/// Red-check: paint the band from the box's own edge.
+/// ```diff
+/// src/styling/resolved_border.rs
+/// -            self.outer_edge(shape),
+/// +            *shape,
+/// ```
+///
+/// Red-check: paint the rectangles of two sides apart from the box's own edge.
+/// ```diff
+/// src/styling/box_decoration_paint.rs
+/// -    let rect = border.outer_edge(&shape).rect;
+/// +    let rect = shape.rect;
+/// ```
 pub(crate) fn each_side_of_a_border_has_its_own_alignment() {
     let rect = Rect::from_ltrb(20.0, 20.0, 120.0, 120.0);
     let sides = |last: Color| Border {
@@ -1748,6 +1816,10 @@ pub(crate) fn each_side_of_a_border_has_its_own_alignment() {
 /// is, and what is painted after it is not. A square box's image needs no clip.
 ///
 /// Red-check: draw the image to the whole rect.
+/// ```diff
+/// src/styling/box_decoration_paint.rs
+/// -                    canvas.clip_rrect_with(*rrect, ClipOp::Intersect, Clip::AntiAlias);
+/// ```
 pub(crate) fn a_rounded_box_cuts_its_image() {
     use flui_painting::paint::{Clip, ClipOp, Image};
     use flui_painting::styling::DecorationImage;
@@ -1818,6 +1890,13 @@ pub(crate) fn a_rounded_box_cuts_its_image() {
 /// A border around a box may be wider than the box: all of it is drawn, and the bounds hold it.
 ///
 /// Red-check: compare the whole width of a side with the box, and not the part inside.
+/// ```diff
+/// src/styling/box_decoration_paint.rs
+/// -            let across = left.inside() <= rect.width() && right.inside() <= rect.width();
+/// -            let down = top.inside() <= rect.height() && bottom.inside() <= rect.height();
+/// +            let across = left.logical() <= rect.width() && right.logical() <= rect.width();
+/// +            let down = top.logical() <= rect.height() && bottom.logical() <= rect.height();
+/// ```
 pub(crate) fn a_border_around_a_small_box_may_be_wider_than_it() {
     let rect = Rect::from_ltrb(40.0, 40.0, 60.0, 60.0);
     let around = Border::all(side(Color::RED, 45.0).with_stroke_align(1.0));
@@ -1847,6 +1926,11 @@ pub(crate) fn a_border_around_a_small_box_may_be_wider_than_it() {
 /// side and one of no width have no place to move from.
 ///
 /// Red-check: interpolate the alignment from that of a side without a width.
+/// ```diff
+/// src/styling/border.rs
+/// -        let is_hidden = |side: &Self| side.width <= T::zero() || side.style.is_none();
+/// +        let is_hidden = |_: &Self| false;
+/// ```
 pub(crate) fn a_side_that_fades_in_keeps_its_alignment() {
     let around = side(Color::RED, 4.0).with_stroke_align(1.0);
     let with = Border {
@@ -1892,6 +1976,11 @@ pub(crate) fn a_side_that_fades_in_keeps_its_alignment() {
 /// A side of a width below zero takes nothing from the hole, which stays in its box.
 ///
 /// Red-check: move the hole out by the width.
+/// ```diff
+/// src/display_list/border_band.rs
+/// -        EdgeInsets::new(top.max(0.0), right.max(0.0), bottom.max(0.0), left.max(0.0))
+/// +        EdgeInsets::new(top, right, bottom, left)
+/// ```
 pub(crate) fn a_side_below_zero_leaves_the_hole_in_its_box() {
     let outer = RRect::from_rect(square_rect());
     let colors = [Color::RED; 4];

@@ -216,9 +216,9 @@ fn shows_on_purpose(slug: &str) -> &'static [(AuditRule, &'static str)] {
             ),
         ],
         "rich-text" => &[LINES],
-        "table" => &[(
-            AuditRule::ContentOverflow,
-            "a cell with no baseline stands below its row (issue 4906)",
+        "toolbar-items" | "toolbar-pages" => &[(
+            AuditRule::NoKeyboard,
+            "a selection's toolbar stands alone here, without the text whose keys do the same",
         )],
         _ => &[],
     }

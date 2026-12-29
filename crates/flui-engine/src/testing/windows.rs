@@ -328,7 +328,7 @@ impl<'a> ScriptedWindowSlot<'a> {
     /// Returns [`Error`] if `size` is invalid or `renderer` is busy.
     pub fn srgb8(renderer: &'a crate::HeadlessRenderer, size: (u32, u32)) -> Result<Self> {
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let offer = Arc::new(crate::surface::slot::SurfaceOffer {
+        let offer = Arc::new(crate::surface::configuration::SurfaceOffer {
             capabilities: wgpu::SurfaceCapabilities {
                 formats: vec![format],
                 format_capabilities: vec![wgpu::SurfaceFormatCapabilities {
@@ -364,7 +364,7 @@ impl<'a> ScriptedWindowSlot<'a> {
         size: (u32, u32),
     ) -> Result<Self> {
         let format = wgpu::TextureFormat::Bgra8UnormSrgb;
-        let offer = Arc::new(crate::surface::slot::SurfaceOffer {
+        let offer = Arc::new(crate::surface::configuration::SurfaceOffer {
             capabilities: wgpu::SurfaceCapabilities {
                 formats: vec![format],
                 format_capabilities: vec![wgpu::SurfaceFormatCapabilities {
@@ -402,7 +402,7 @@ impl<'a> ScriptedWindowSlot<'a> {
     ) -> Result<Self> {
         let sdr = wgpu::TextureFormat::Rgba8Unorm;
         let hdr_fmt = wgpu::TextureFormat::Rgba16Float;
-        let offer = Arc::new(crate::surface::slot::SurfaceOffer {
+        let offer = Arc::new(crate::surface::configuration::SurfaceOffer {
             capabilities: wgpu::SurfaceCapabilities {
                 formats: vec![hdr_fmt, sdr],
                 format_capabilities: vec![
@@ -453,7 +453,7 @@ impl<'a> ScriptedWindowSlot<'a> {
     ) -> Result<Self> {
         let sdr = wgpu::TextureFormat::Rgba8Unorm;
         let pq_fmt = wgpu::TextureFormat::Rgb10a2Unorm;
-        let offer = Arc::new(crate::surface::slot::SurfaceOffer {
+        let offer = Arc::new(crate::surface::configuration::SurfaceOffer {
             capabilities: wgpu::SurfaceCapabilities {
                 formats: vec![pq_fmt, sdr],
                 format_capabilities: vec![
@@ -495,7 +495,7 @@ impl<'a> ScriptedWindowSlot<'a> {
         renderer: &'a crate::HeadlessRenderer,
         size: (u32, u32),
         request: crate::surface::color::ColorRequest,
-        offer: Arc<crate::surface::slot::SurfaceOffer>,
+        offer: Arc<crate::surface::configuration::SurfaceOffer>,
     ) -> Result<Self> {
         let factory = noop_surface_factory(Arc::new(FakeDisplay));
         let surface = factory.create(Arc::new(FakeWindow::new(1)))?;

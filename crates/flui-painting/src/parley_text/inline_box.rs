@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 use super::shape::Unpainted;
 use crate::text_boundaries::{OBJECT_REPLACEMENT, line_break_between};
 use crate::text_layout::TextLayoutError;
-use crate::typography::{PlaceholderAlignment, PlaceholderDimensions, TextStyle};
+use crate::typography::{PlaceholderAlignment, PlaceholderDimensions, SharedText, TextStyle};
 
 /// One box of a paragraph's text, in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -138,7 +138,7 @@ impl InlineBoxSpec {
 /// length no box has, one that stands at no U+FFFC and one out of the order of the text.
 pub(super) fn validate(
     boxes: &[InlineBoxSpec],
-    spans: &[(String, Option<TextStyle>)],
+    spans: &[(SharedText, Option<TextStyle>)],
 ) -> Result<(), TextLayoutError> {
     for placed in boxes {
         validate_lengths(PlaceholderDimensions {

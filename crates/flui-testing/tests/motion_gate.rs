@@ -187,6 +187,12 @@ pub(crate) fn an_opacity_change_snaps_unless_it_fades() {
 /// way.
 ///
 /// Red-check: read the tracks at rest in `PipelineOwner::presented_nodes`.
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/presented.rs
+///              opacity: 1.0,
+/// -            at,
+/// +            at: flui_layer::TrackTime::REST,
+/// ```
 pub(crate) fn a_motion_track_is_recorded_where_it_is_shown() {
     type Tree = fn(f64) -> BoxedView;
     let trees: [(&str, Tree); 4] = [

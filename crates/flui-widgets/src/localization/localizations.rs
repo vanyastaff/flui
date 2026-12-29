@@ -19,6 +19,7 @@ use std::rc::Rc;
 use rustc_hash::FxHashMap;
 
 use flui_foundation::{CreationSite, TextDirection};
+use flui_painting::typography::TextLanguage;
 use flui_platform::Locale;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, InheritedView, impl_inherited_view};
@@ -105,6 +106,8 @@ impl fmt::Debug for BoxedLocalizationsDelegate {
 #[derive(Clone)]
 struct LocalizationsSnapshot {
     state: Rc<ScopeState>,
+    /// The locale as a text names it, parsed here once for every text below.
+    language: Option<TextLanguage>,
     resources: Rc<FxHashMap<TypeId, Rc<dyn Any>>>,
     /// The delegates `resources` were loaded from.
     delegates: Rc<[BoxedLocalizationsDelegate]>,
@@ -149,6 +152,10 @@ pub(crate) fn scope_state_of(ctx: &dyn BuildContext) -> Option<Rc<ScopeState>> {
 /// with `Message::resolve` or `Messages::of`, and a delegate's resources
 /// with [`Localizations::of`]. The subtree's [`Directionality`] is the
 /// locale's (`Locale::is_rtl`).
+///
+/// Every text and field below is drawn in the locale's language, which picks the forms of its glyphs and
+/// the faces of its Han characters (ADR-0574); a locale the text cannot be told, such as a private-use
+/// tag, picks none.
 #[derive(Clone, StatefulView)]
 pub struct Localizations {
     locale: Locale,
@@ -227,6 +234,15 @@ impl Localizations {
     #[must_use]
     pub fn maybe_locale_of(ctx: &dyn BuildContext) -> Option<Locale> {
         ctx.depend_on::<LocalizationsScope, _>(|scope| scope.snapshot.state.locale().clone())
+    }
+
+    /// The language of the nearest `Localizations` as a text names it, for a render view's
+    /// configuration.
+    pub(super) fn language_of_render_object(
+        ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Option<TextLanguage> {
+        ctx.depend_on::<LocalizationsScope, _>(|scope| scope.snapshot.language)
+            .flatten()
     }
 
     /// The resource of type `R` a delegate of the nearest ancestor
@@ -344,8 +360,11 @@ impl ViewState<Localizations> for LocalizationsState {
             Some(snapshot) if delegates_kept => Rc::clone(&snapshot.resources),
             _ => load_resources(&view.locale, &view.delegates),
         };
+        // A private-use tag, or one with an extended language (`zh-yue`), names none.
+        let language = view.locale.to_language_tag().parse::<TextLanguage>().ok();
         self.snapshot = Some(LocalizationsSnapshot {
             state: Rc::new(ScopeState::new(view.locale.clone(), packs)),
+            language,
             resources,
             delegates: Rc::clone(&view.delegates),
         });
@@ -356,6 +375,7 @@ impl ViewState<Localizations> for LocalizationsState {
             .snapshot
             .clone()
             .expect("BUG: apply_view runs before the first build");
+        let language = snapshot.language;
         let direction = if snapshot.state.is_rtl() {
             TextDirection::Rtl
         } else {
@@ -363,7 +383,9 @@ impl ViewState<Localizations> for LocalizationsState {
         };
         LocalizationsScope {
             snapshot,
-            child: Directionality::new(direction, view.child.clone()).boxed(),
+            child: Directionality::new(direction, view.child.clone())
+                .with_language(language)
+                .boxed(),
         }
     }
 }

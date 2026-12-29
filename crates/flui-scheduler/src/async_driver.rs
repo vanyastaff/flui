@@ -102,6 +102,7 @@
 //! rebuild calls `RebuildHandle::schedule()`, which only writes to the
 //! build owner's inbox.
 
+use flui_foundation::ShortSort as _;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -426,7 +427,7 @@ impl TaskStore {
 
         // Ascending order keeps polling deterministic; `dedup` (adjacent-only,
         // hence the sort first) collapses a same-id double push.
-        remaining.sort_unstable();
+        remaining.sort_short();
         remaining.dedup();
 
         let mut guard = PumpGuard {

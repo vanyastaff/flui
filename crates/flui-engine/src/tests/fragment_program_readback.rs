@@ -654,13 +654,19 @@ fn a_program_filter_whose_pipeline_fails_draws_nothing_not_the_unfiltered_conten
     );
 
     // 2. Program mask over bright green content on a black background.
-    use flui_layer::{Layer, LayerTree, PictureLayer, Scene, ShaderMaskLayer};
+    use flui_layer::{Layer, LayerTree, OpacityLayer, PictureLayer, Scene, ShaderMaskLayer};
     let mut mbg = Canvas::new();
     mbg.draw_rect(
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &Paint::fill(Color::BLACK),
     );
     let mut mask_tree = LayerTree::new(Layer::from(PictureLayer::new(mbg.finish())));
+    let beside = mask_tree.push_child(mask_tree.root(), Layer::from(OpacityLayer::new(0.5)));
+    let mut faded = Canvas::new();
+    let corner = Rect::from_xywh(0.0, 0.0, 12.0, 12.0);
+    faded.draw_rect(corner, &Paint::fill(Color::BLUE));
+    faded.draw_rect(corner, &Paint::fill(Color::GREEN));
+    mask_tree.push_child(beside, Layer::from(PictureLayer::new(faded.finish())));
     let mask_node = mask_tree.push_child(
         mask_tree.root(),
         Layer::from(ShaderMaskLayer::new(
@@ -686,6 +692,11 @@ fn a_program_filter_whose_pipeline_fails_draws_nothing_not_the_unfiltered_conten
         pixel_at(&mask_pixels, 64, 32, 32),
         [0, 0, 0, 255],
         "refused program mask must draw nothing, not the unmasked green content"
+    );
+    assert_ne!(
+        pixel_at(&mask_pixels, 64, 6, 6),
+        [0, 0, 0, 255],
+        "what the refused mask clears holds no other layer"
     );
     assert_eq!(
         mask_counters.shader_images_missing, 1,
