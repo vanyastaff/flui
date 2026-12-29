@@ -53,7 +53,7 @@ impl DrawBatcher {
     /// the atlas for the same keys on every frame. A colour glyph keeps its
     /// colour image on either route; on the device grid a colour glyph of a
     /// run on the field route is drawn at its device size instead, keyed as
-    /// a grid glyph, up to [`COLOR_MAX_DEVICE_SIZE`] pixels and magnified
+    /// a grid glyph, up to [`resting::COLOR_MAX_DEVICE_SIZE`] pixels and magnified
     /// from that size above it, or from the largest size whose image the
     /// compositor draws (ADR-0471 §2). One the atlas cannot place there
     /// draws its field image and, once that is recorded, is counted

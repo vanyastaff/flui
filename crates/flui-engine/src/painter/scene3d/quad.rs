@@ -67,7 +67,7 @@ impl DeviceQuad {
             clippy::cast_sign_loss,
             reason = "clamped positive pixel bounds"
         )]
-        let [width, height] = sides.map(|side| side.round().clamp(1.0, max_side) as u32);
+        let pixels = |side: f64| side.round().clamp(1.0, max_side) as u32;
         #[expect(
             clippy::cast_possible_truncation,
             reason = "one past an `f32` is caught below"
@@ -80,7 +80,7 @@ impl DeviceQuad {
             .then_some(Self {
                 origin_and_x,
                 axis_y,
-                pixels: (width, height),
+                pixels: (pixels(sides[0]), pixels(sides[1])),
                 is_clamped: sides.iter().any(|side| side.round() > max_side),
                 is_pixel_exact: snapped.is_some(),
             })
