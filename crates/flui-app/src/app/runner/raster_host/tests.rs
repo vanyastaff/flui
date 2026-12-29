@@ -1846,7 +1846,7 @@ fn surface_pace(host: &mut RasterHost) -> &mut RestorePace {
 /// Puts the next attempt out of the reach of a test: the first pace is 16 ms, which a loaded
 /// machine spends between two lines of one.
 fn hold_surface_pace(host: &mut RasterHost) {
-    let next = web_time::Instant::now() + Duration::from_secs(3600);
+    let next = web_time::Instant::now() + std::time::Duration::from_secs(3600);
     surface_pace(host).next = Some(next);
 }
 
