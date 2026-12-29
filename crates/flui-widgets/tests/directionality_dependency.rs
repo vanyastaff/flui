@@ -617,14 +617,17 @@ pub(crate) fn an_image_and_a_container_align_by_the_direction() {
             Container::new().alignment(alignment).child(child).boxed()
         }),
     ];
-    let drawn = |direction, view: BoxedView| {
-        let page = Constrain::tight(Size::new(100.0, 40.0));
-        let mut t = Tester::mount(page.child(Directionality::new(direction, view)));
-        t.pump();
+    let commands = |t: &mut Tester| -> Vec<String> {
         let list = t.frame().draw_list();
         let drawn: Vec<_> = list.iter().map(|command| format!("{command:?}")).collect();
         assert!(!drawn.is_empty(), "something is drawn");
         drawn
+    };
+    let drawn = |direction, view: BoxedView| {
+        let page = Constrain::tight(Size::new(100.0, 40.0));
+        let mut t = Tester::mount(page.child(Directionality::new(direction, view)));
+        t.pump();
+        commands(&mut t)
     };
     let start = || AlignmentDirectional::TOP_START.into();
     for (widget, aligned) in widgets {
@@ -640,6 +643,21 @@ pub(crate) fn an_image_and_a_container_align_by_the_direction() {
             drawn(TextDirection::Rtl, aligned(start())),
             right,
             "{widget}"
+        );
+
+        // A mounted one moves with the direction, whatever its page builds.
+        let page = |direction| {
+            let page = Constrain::tight(Size::new(100.0, 40.0));
+            page.child(Directionality::new(direction, aligned(start())))
+        };
+        let mut t = Tester::mount(page(TextDirection::Ltr));
+        t.pump();
+        t.replace_root(page(TextDirection::Rtl));
+        t.pump();
+        assert_eq!(
+            commands(&mut t),
+            right,
+            "{widget}: after the direction changed"
         );
 
         let physical = render_dependents(aligned(Alignment::TOP_LEFT.into()));

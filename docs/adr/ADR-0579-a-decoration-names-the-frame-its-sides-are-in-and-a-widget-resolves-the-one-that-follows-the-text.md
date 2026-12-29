@@ -111,7 +111,7 @@ DecoratedBox::new(
   transition does, is resolved by who makes it, as it is now.
 - A gradient that fills text (`TextStyle::with_gradient`): a paragraph has a direction of its own, which
   may differ from the ambient one.
-- `Image::alignment` and `Container::alignment`, which are physical and hold no decoration: they take
+- `Image::alignment` and `Container::alignment`, which are in no decoration: they take
   an `AlignmentGeometry` by the rule `Align` already follows.
 - An image that is itself turned over in right-to-left text (`matchTextDirection` in Flutter): a property
   of the image, not of its place.
