@@ -469,7 +469,8 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
   surface, unless the surface cannot be read or shows another encoding.
 - **A standing slot shows the retained image itself** (`SlotTarget::Standing`, [ADR-0554] §5): no surface, no blit,
   and `GpuContext::standing_image` lends the view. A frame of a new size is drawn into an image of its own, and the
-  old one stays lent until that frame is committed. A fault leaves the image lent and its next frame whole.
+  old one stays lent until that frame is committed. A fault leaves the image lent and its next frame whole; one a
+  browser tells after the frame has the next frame drawn into another image.
 - **The present names the rectangles** the frame redrew, measured against the last present.
 - **A clear writes the window's background** ([ADR-0469]).
 
@@ -548,7 +549,7 @@ time of day ages nothing; seconds measure only how long nothing was drawn.
 |---|---|---|
 | The end of a turn that drew | the memory pass | what is over the budget, and what no draw used for its holder's number of draws |
 | A chunk recorded over the budget | `FramePainter::hold_budget` | entries of earlier draws |
-| A pressure notice | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache down to half the budget. `Critical`: both classes, and what is not in them: scratch, unregistered programs, the blitter's pipelines, the retained images of hidden windows |
+| A pressure notice | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache down to half the budget. `Critical`: both classes, and what is not in them: scratch, unregistered programs, the blitter's pipelines, the retained images of hidden windows. A hidden standing image stays, since the application may sample it |
 | No window is shown | `FramePainter::release_transient` | the transient class |
 | Nothing drawn for `IDLE_RECLAIM_AFTER` | `RasterBackend::reclaim_transient`, once a stretch | the transient class, which a frame refills without recording anything again |
 

@@ -432,7 +432,6 @@ impl GpuContext {
         let standing = StandingSlot::new(colour_format(format)?, size);
         self.insert(slot, ContextSlot::Standing(Box::new(standing)))?;
         self.warm_slot(slot);
-        self.refresh_slot_memory();
         Ok(())
     }
 
@@ -441,10 +440,11 @@ impl GpuContext {
     /// drawn into it without a fault and of the size that frame had. `None`
     /// for another slot, and until such a frame.
     ///
-    /// It changes when the slot is resized or its device replaced, so it is
-    /// asked for again after each frame. Work the application submits after
-    /// a frame samples what the frame drew. After a frame the device refused, the
-    /// image may hold part of it until the next one.
+    /// It changes with the first frame drawn after a resize, after the device was replaced and
+    /// after a fault the device told late, so it is asked for again after each frame. Work the
+    /// application submits after a frame samples what the frame drew. After a frame the device
+    /// refused, the image may hold part of it until the next one. A browser tells of a refusal
+    /// only after the frame, so there that also holds of the first frame of a new size.
     #[must_use]
     pub fn standing_image(&self, slot: SlotId) -> Option<&wgpu::TextureView> {
         match &self.slots.get(slot)?.target {
@@ -779,6 +779,8 @@ impl GpuContext {
     /// completed once the device is polled.
     pub(super) fn give_back_memory(&mut self, level: MemoryPressureLevel) {
         if level == MemoryPressureLevel::Critical {
+            // A standing image stays, hidden or not: the application may still sample it, and
+            // lets it go by detaching its slot.
             for (_, record) in self.slots.iter_mut() {
                 if let ContextSlot::Window(window) = &mut record.target
                     && !window.is_shown()
@@ -1001,6 +1003,13 @@ fn colour_format(format: wgpu::TextureFormat) -> Result<wgpu::TextureFormat> {
     }
 }
 
+/// What a standing slot answers an overlay with.
+fn shows_no_overlay() -> Error {
+    Error::InvalidRenderTarget {
+        reason: "a standing image is lent as it is and shows no debug overlay",
+    }
+}
+
 /// `size`, where a texture of a device whose largest side is `max_dim` can have it.
 fn extent_within(max_dim: u32, size: (u32, u32)) -> Result<(u32, u32)> {
     let (width, height) = size;
@@ -1055,10 +1064,14 @@ impl RasterBackend for GpuContext {
                 self.refresh_slot_memory();
             }
             SlotTarget::Standing { size, format } => {
+                if !config.debug_overlays.is_empty() {
+                    return Err(shows_no_overlay());
+                }
                 self.attach_standing(slot, device_extent(size)?, format)?;
                 if let Some(record) = self.slots.get_mut(slot) {
                     record.target.set_shown(config.visibility.is_shown());
                 }
+                self.refresh_slot_memory();
             }
         }
         if let Some(record) = self.slots.get_mut(slot) {
@@ -1152,9 +1165,8 @@ impl RasterBackend for GpuContext {
                 }
                 Ok(())
             }
-            Some(ContextSlot::Standing(_)) => Err(Error::InvalidRenderTarget {
-                reason: "a standing image is lent as it is and shows no debug overlay",
-            }),
+            Some(ContextSlot::Standing(_)) if overlays.is_empty() => Ok(()),
+            Some(ContextSlot::Standing(_)) => Err(shows_no_overlay()),
             Some(ContextSlot::Offscreen(entry)) => {
                 entry.set_debug_overlays(overlays);
                 if !overlays.is_empty() {

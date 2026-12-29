@@ -1,5 +1,8 @@
-//! Single in-place retained image per presentation slot (ADR-0464 §1,
-//! superseding ADR-0100's candidate copy).
+//! The retained image of a presentation slot, drawn in place (ADR-0464 §1,
+//! superseding ADR-0100's candidate copy). A slot holds one, and a second only
+//! where the image is itself what is shown (ADR-0554 §5): the one shown stands
+//! until another, of a new size or in place of one a late fault may name, holds
+//! a frame.
 //!
 //! A retained frame draws directly into its one retained image inside the
 //! frame's single submission. `valid` is cleared immediately before
@@ -26,10 +29,11 @@ use flui_foundation::{FrameStamp, MemoryHolderKind};
 pub(crate) struct RetainedTarget {
     slot: Option<Slot>,
     /// Whether the image is itself what the presentation shows, with no copy of it presented
-    /// (ADR-0554 §5): it is then not let go before another holds a frame without a fault.
+    /// (ADR-0554 §5): it is then not let go before another holds a frame.
     is_shown_itself: bool,
-    /// The image shown while the one in `slot`, of another size, holds no frame without a fault
-    /// yet; only of a target that [is shown itself](Self::shown_itself).
+    /// The image shown while the one in `slot` holds no frame yet; only of a target that
+    /// [is shown itself](Self::shown_itself). A browser tells of a fault after the frame commits, so
+    /// there it goes before the one that follows it is known to be whole.
     standing: Option<Slot>,
     valid: bool,
     /// Stamp of the frame that last committed pixels into this retained image
@@ -117,7 +121,7 @@ impl RetainedTarget {
     }
 
     /// Settles a fault told after its frame committed, as a browser tells
-    /// it. The image may be what the device refused, and it is all there is to show, so the
+    /// it. An image held may be what the device refused, and it is all there is to show, so the
     /// next frame is drawn into another.
     pub(crate) fn late_fault(&mut self) {
         if !self.is_shown_itself {
@@ -125,7 +129,10 @@ impl RetainedTarget {
             return;
         }
         self.invalidate();
-        if let Some(slot) = self.slot.as_mut() {
+        for slot in [self.slot.as_mut(), self.standing.as_mut()]
+            .into_iter()
+            .flatten()
+        {
             slot.is_suspect = true;
         }
     }
