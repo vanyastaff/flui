@@ -132,11 +132,11 @@ Measured over a full window on Direct3D 12 (2026-12-29), with the test and witho
 
 | A page of | UHD 770 | RTX 3070 Ti |
 |---|---|---|
-| one image, read once a pixel | 1369, 1161 | 87, 83 |
+| one image, read once a pixel | 1372, 1162 | 87, 84 |
 | one image with levels | 1422, 1177 | 76, 72 |
-| an image shader | 1665, 1343 | 105, 105 |
-| a program | 1319, 1056 | 55, 49 |
-| a radial gradient | 1217, 1194 | 75, 68 |
+| an image shader | 1665, 1341 | 105, 105 |
+| a program | 1217, 1114 (the clock varied) | 54, 49 |
+| a radial gradient | 1199, 1085 | 75, 68 |
 
 Only `SrcOver` has such a pipeline: the other modes are seldom drawn over a page. A program and an image shader have one
 for a box and none for a path or a mesh, since each program is compiled once more for each. A run of images or of
