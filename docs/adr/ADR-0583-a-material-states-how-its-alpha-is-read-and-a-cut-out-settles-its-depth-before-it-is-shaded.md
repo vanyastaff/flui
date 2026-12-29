@@ -12,8 +12,8 @@
   [ADR-0573](ADR-0573-every-light-of-a-3d-scene-that-casts-a-shadow-draws-it-into-its-tiles-of-one-depth-atlas.md)
   (the shadow atlas)
 - **Sources:** Khronos glTF 2.0, "Alpha Coverage" (`alphaMode`, `alphaCutoff`),
-  `KhronosGroup/glTF@main specification/2.0/Specification.adoc` lines 2916 to 2936; Filament,
-  `google/filament@main shaders/src/surface_depth_main.fs` lines 33 to 35 (a masked material discards
+  `KhronosGroup/glTF@748284ce specification/2.0/Specification.adoc` lines 2916 to 2936; Filament,
+  `google/filament@e617d5e7 shaders/src/surface_depth_main.fs` lines 33 to 35 (a masked material discards
   below its threshold in the depth pass)
 
 ## Context and problem statement

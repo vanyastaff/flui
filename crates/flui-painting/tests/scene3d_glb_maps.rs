@@ -182,15 +182,15 @@ fn a_written_material_keeps_the_meaning_of_its_alpha() {
 /// Red-check: the factors of a file taken as they are
 /// ```diff
 /// src/scene3d/glb.rs
-/// -        if !mat.is_finite() || mat.emissive.iter().any(|&glow| glow < 0.0) {
-/// +        if mat.emissive.iter().any(|&glow| glow < 0.0) {
+/// -        if !mat.is_finite() || cuts_below_nothing || glows_below_nothing {
+/// +        if cuts_below_nothing || glows_below_nothing {
 /// ```
 ///
 /// Red-check: a glow below nothing taken
 /// ```diff
 /// src/scene3d/glb.rs
-/// -        if !mat.is_finite() || mat.emissive.iter().any(|&glow| glow < 0.0) {
-/// +        if !mat.is_finite() {
+/// -        if !mat.is_finite() || cuts_below_nothing || glows_below_nothing {
+/// +        if !mat.is_finite() || cuts_below_nothing {
 /// ```
 #[test]
 fn a_material_with_factors_none_can_have_refuses_the_file() {
@@ -204,6 +204,7 @@ fn a_material_with_factors_none_can_have_refuses_the_file() {
         glow("[0,0,0]", "1e39"),
         glow("[1,1e30,2]", "1e30"),
         glow("[1,1,1]", "-4"),
+        r#"{"alphaMode":"MASK","alphaCutoff":-0.5}"#.to_owned(),
         r#"{"normalTexture":{"index":0,"scale":1e39}}"#.to_owned(),
         r#"{"pbrMetallicRoughness":{"baseColorFactor":[1,1e39,1,1]}}"#.to_owned(),
     ] {

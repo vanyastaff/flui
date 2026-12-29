@@ -542,7 +542,7 @@ fn gltf_default_material() -> PbrMaterial {
 }
 
 /// The materials a file lists. One whose factors no material can have, a number past what an `f32`
-/// holds or a glow below nothing, refuses the file, as a light with such values does.
+/// holds, a glow or a cutoff below nothing, refuses the file, as a light with such values does.
 fn parse_materials(
     root: &JsonObject,
     textures: &[Option<usize>],
@@ -613,7 +613,10 @@ fn parse_materials(
                 mat.double_sided = true;
             }
         }
-        if !mat.is_finite() || mat.emissive.iter().any(|&glow| glow < 0.0) {
+        let cuts_below_nothing =
+            matches!(mat.alpha_mode, AlphaMode::Cutout { cutoff } if cutoff < 0.0);
+        let glows_below_nothing = mat.emissive.iter().any(|&glow| glow < 0.0);
+        if !mat.is_finite() || cuts_below_nothing || glows_below_nothing {
             return Err(GlbError::MalformedChunk);
         }
         out.push(mat);

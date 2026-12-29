@@ -222,6 +222,7 @@ impl Scene3dRecording {
             return;
         };
         let mut bound_pipeline = None;
+        let mut bound_material = None;
         let mut offset = u64::from(self.scene_offset) + SCENE_UNIFORMS_STRIDE;
         for view in &self.shadow_views {
             let mut seen = (self.shadow_batches.iter())
@@ -243,8 +244,9 @@ impl Scene3dRecording {
                     render.set_pipeline(pipeline);
                     bound_pipeline = Some(pipeline);
                 }
-                if let Some(material) = batch.cutout {
+                if let Some(material) = batch.cutout.filter(|_| bound_material != batch.cutout) {
                     render.set_bind_group(1, &self.material_groups[material as usize], &[]);
+                    bound_material = batch.cutout;
                 }
                 self.draw(render, buffer, &batch.mesh, &batch.instances);
             }
