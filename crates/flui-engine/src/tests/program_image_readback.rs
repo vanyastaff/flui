@@ -373,9 +373,9 @@ fn a_read_under_a_branch_is_the_read_outside_it() {
     let outside = read("return flui_image(0u, uv);");
     let inside = read(
         // The coordinates of two neighbours are far apart, and what each reads is its own `uv`.
-        "let is_odd = u32(at.x) % 2u == 1u;
-         let place = select(uv + vec2<f32>(7.0), uv, is_odd);
-         if (is_odd) {
+        "let is_odd = u32(at.x) % 2u;
+         let place = uv + 7.0 * f32(1u - is_odd);
+         if (is_odd == 1u) {
              return flui_image(0u, place);
          }
          var last = vec4<f32>(0.0);
