@@ -4,9 +4,8 @@
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
-    ClipboardError, ClipboardRead, ClipboardWrite,
-    capability::Resolver,
-    transfer::data::{TransferLimits, TransferPayload},
+    ClipboardAsk, ClipboardError, ClipboardFormat, ClipboardWrite, capability::Resolver,
+    transfer::data::TransferPayload,
 };
 use std::sync::Arc;
 
@@ -49,7 +48,7 @@ pub(super) enum Command {
     /// The owner thread's text for an offer the thread asked about; `None`
     /// when the offer is no longer the application's or holds no text.
     Answer(Generation, Option<String>),
-    /// Answer the reader with the selection's text.
+    /// Answer the reader with what the selection holds.
     Read(Name, Reader),
     /// Let go of the clipboard if it still holds this expiring entry, once
     /// the write asked before it owned or failed (ADR-0363).
@@ -115,24 +114,66 @@ impl Drop for OwedClear {
     }
 }
 
-/// Who reads a selection, answered with the text the read found.
+/// Who reads a selection, answered with what the read found.
 pub(super) enum Reader {
     /// A plain-text read.
     Text(Owed<Option<Arc<str>>>),
-    /// A read by format that asked for text, which takes no more bytes than
-    /// its limits say.
-    Payload(Owed<Option<TransferPayload>>, TransferLimits),
+    /// A read by format, which takes no more bytes than its ask says.
+    Payload(Owed<Option<TransferPayload>>, ClipboardAsk),
+}
+
+/// What a read asks the selection for: readers that want the same share one
+/// read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Want {
+    /// The text, whatever limit each reader puts on it.
+    Text,
+    /// The first of the ask's formats the selection holds.
+    Formats(ClipboardAsk),
+}
+
+/// What a read found: `Ok(None)` when the selection holds nothing asked for.
+pub(super) type Found = Result<Option<Held>, ClipboardError>;
+
+/// What a selection held of what a read asked for.
+#[derive(Debug, Clone)]
+pub(super) enum Held {
+    /// Its text, one copy for every reader.
+    Text(Arc<str>),
+    /// Another format, already within the limit of the ask it answers.
+    Payload(TransferPayload),
 }
 
 impl Reader {
-    /// Answer with `text`. A retired owner has nobody left to answer.
-    pub(super) fn settle(self, text: ClipboardRead) {
+    /// What this reader asks the selection for.
+    pub(super) fn want(&self) -> Want {
+        match self {
+            Self::Payload(_, ask) if ask.formats() != [ClipboardFormat::Text] => {
+                Want::Formats(ask.clone())
+            }
+            Self::Text(_) | Self::Payload(..) => Want::Text,
+        }
+    }
+
+    /// Answer with `found`. A retired owner has nobody left to answer.
+    pub(super) fn settle(self, found: Found) {
         match self {
             Self::Text(answer) => {
+                let text = found.map(|held| match held {
+                    Some(Held::Text(text)) => Some(text),
+                    Some(Held::Payload(_)) | None => None,
+                });
                 let _ = answer.take().resolve(text);
             }
-            Self::Payload(answer, limits) => {
-                let payload = text_read_as_payload(text, limits);
+            Self::Payload(answer, ask) => {
+                let payload = match found {
+                    Ok(Some(Held::Text(text))) => {
+                        text_read_as_payload(Ok(Some(text)), ask.limits())
+                    }
+                    Ok(Some(Held::Payload(payload))) => Ok(Some(payload)),
+                    Ok(None) => Ok(None),
+                    Err(error) => Err(error),
+                };
                 let _ = answer.take().resolve(payload);
             }
         }
