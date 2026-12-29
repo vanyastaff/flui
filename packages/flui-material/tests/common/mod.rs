@@ -142,6 +142,12 @@ impl WidgetsLocalizations for German {
     fn select_all_button_label(&self) -> &'static str {
         "Alle auswählen"
     }
+    fn add_to_dictionary_button_label(&self) -> &'static str {
+        DefaultWidgetsLocalizations.add_to_dictionary_button_label()
+    }
+    fn ignore_spelling_button_label(&self) -> &'static str {
+        DefaultWidgetsLocalizations.ignore_spelling_button_label()
+    }
     fn look_up_button_label(&self) -> &'static str {
         DefaultWidgetsLocalizations.look_up_button_label()
     }

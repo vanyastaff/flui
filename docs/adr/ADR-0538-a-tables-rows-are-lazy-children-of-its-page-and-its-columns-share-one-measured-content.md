@@ -307,7 +307,7 @@ of its field:
 - the controller leaves out what stays over the rows, by the walk a focus reveal takes
   (`place_in_viewport`): the header before the list in the group, and the pinned slivers before the
   table, such as an app bar. A group or a sticky list before the table takes its headers with it, so
-  they are not counted (`obstruction_past_its_end`).
+  they are not counted (`SliverGeometry::pinned_extent`).
 
 With fixed rows one jump lands on the row. With content rows the jump goes to an estimated place, and
 after each of the next frames, eight at most, the page goes to where the rows measured by then put the

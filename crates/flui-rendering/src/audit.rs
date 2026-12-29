@@ -226,12 +226,13 @@ impl PipelineOwner {
         with_nodes
     }
 
-    /// Whether `id` is drawn on a popup, which shows past the window: it or a render object above it
-    /// is where one begins.
+    /// The render object at which the popup `id` is drawn on begins, `id` itself or the nearest one
+    /// above it. A popup shows past the window, and past the popup it was opened from. `None` where
+    /// `id` is drawn on the window.
     #[must_use]
-    pub fn is_on_popup(&self, id: RenderId) -> bool {
+    pub fn popup_of(&self, id: RenderId) -> Option<RenderId> {
         let tree = self.render_tree();
-        std::iter::successors(Some(id), |&id| tree.parent(id)).any(|id| {
+        std::iter::successors(Some(id), |&id| tree.parent(id)).find(|&id| {
             tree.get(id)
                 .is_some_and(crate::storage::RenderNode::is_popup_boundary)
         })

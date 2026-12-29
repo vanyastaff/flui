@@ -635,8 +635,9 @@ impl PipelineCell {
         self.with_mut(PipelineOwner::run_layout_alone)
     }
 
-    /// Adds each node some render object asked a layout of since the last pass
-    /// to `asked`, and answers whether one of them was not in it.
+    /// Adds each node some render object asked a layout of since the last pass, or
+    /// whose animation has ticked since and may ask for one, to `noted`, and answers
+    /// whether any of it was new.
     ///
     /// A frame driver asks before it takes the tree as settled: a layout left
     /// for [`Self::run_frame`] runs after the last build, so what it publishes is
@@ -648,8 +649,8 @@ impl PipelineCell {
     /// them.
     ///
     /// [`LocalRenderInvalidationHandle`]: crate::pipeline::LocalRenderInvalidationHandle
-    pub fn note_layout_marks(&self, asked: &mut flui_foundation::SlotSet<RenderId>) -> bool {
-        self.with(|owner| owner.local_dirty.note_layout_marks(asked))
+    pub fn note_layout_marks(&self, noted: &mut crate::pipeline::NotedLayouts) -> bool {
+        self.with(|owner| owner.local_dirty.note_layout_marks(noted))
     }
 
     /// Reports the semantics diagnostics the last frames queued to `tracing`

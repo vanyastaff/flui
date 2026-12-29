@@ -43,8 +43,10 @@ mod http;
 pub use http::{ScriptedHttp, ScriptedResponse};
 
 mod launcher;
+mod spelling;
 
 pub use launcher::{LaunchRequest, ScriptedLauncher};
+pub use spelling::WordListChecker;
 
 pub mod mock_window;
 

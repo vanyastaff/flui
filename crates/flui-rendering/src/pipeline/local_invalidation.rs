@@ -86,6 +86,32 @@ pub(crate) fn bit(kind: DirtyKind) -> u8 {
     }
 }
 
+/// The nodes whose layout a frame driver has given a pass for already
+/// ([`PipelineCell::note_layout_marks`](super::PipelineCell::note_layout_marks)).
+///
+/// A mark and an unread tick of an animation are noted apart: a tick that moved no layout does
+/// not use up the pass of a mark made after it.
+#[derive(Debug, Default)]
+pub struct NotedLayouts {
+    marked: SlotSet<RenderId>,
+    ticked: SlotSet<RenderId>,
+}
+
+impl NotedLayouts {
+    /// Forgets every node, once something was built that may give one a reason to ask again.
+    pub fn clear(&mut self) {
+        self.marked.clear();
+        self.ticked.clear();
+    }
+
+    /// Notes what `marks` of `id` may lay out, and answers whether any of it is new.
+    fn note(&mut self, id: RenderId, marks: u8) -> bool {
+        let marked = marks & bit(DirtyKind::Layout) != 0 && self.marked.insert(id);
+        let ticked = marks & SAMPLE != 0 && self.ticked.insert(id);
+        marked || ticked
+    }
+}
+
 pub(crate) struct LocalDirtyInbox {
     /// One entry per render-tree slot index that has been bound, the
     /// attachment it holds now.
@@ -156,8 +182,9 @@ impl LocalDirtyInbox {
         !self.pending.borrow().is_empty()
     }
 
-    /// Adds each node with a pending layout mark to `asked`, and answers whether one was not in it.
-    pub(crate) fn note_layout_marks(&self, asked: &mut SlotSet<RenderId>) -> bool {
+    /// Adds each node with a pending layout mark, or with an animation to read that may ask for a
+    /// layout, to `noted`, and answers whether anything was new to it.
+    pub(crate) fn note_layout_marks(&self, noted: &mut NotedLayouts) -> bool {
         let attachments = self.attachments.borrow();
         let mut any_new = false;
         for &id in self.pending.borrow().iter() {
@@ -166,9 +193,7 @@ impl LocalDirtyInbox {
                 .and_then(Option::as_ref)
                 .filter(|attachment| attachment.generation == id.generation())
                 .map_or(0, |attachment| attachment.marks);
-            if marks & bit(DirtyKind::Layout) != 0 {
-                any_new |= asked.insert(id);
-            }
+            any_new |= noted.note(id, marks);
         }
         any_new
     }

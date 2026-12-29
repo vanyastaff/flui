@@ -471,6 +471,21 @@ pub(crate) fn a_range_decoration_is_the_spans_decoration() {
         drawn(&record(&spanned, at)),
         "a range's underline is a span's"
     );
+    let wavy = TextDecoration::UNDERLINE.with_style(TextDecorationStyle::Wavy);
+    let two = TextSpan::styled("", style())
+        .with_child(TextSpan::styled("ab", decorated(wavy)))
+        .with_child(TextSpan::new("c"))
+        .with_child(TextSpan::styled("de", decorated(TextDecoration::UNDERLINE)))
+        .with_child(TextSpan::new("f"));
+    assert_eq!(
+        drawn(&ranged(&[
+            (0..2, wavy),
+            (2..2, TextDecoration::UNDERLINE),
+            (3..5, TextDecoration::UNDERLINE)
+        ])),
+        drawn(&record(&painter_of(&fonts, two), at)),
+        "each of several ranges has its own decoration"
+    );
     for ranges in [
         vec![(2..2, TextDecoration::UNDERLINE)],
         vec![(2..4, TextDecoration::NONE)],

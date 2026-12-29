@@ -26,7 +26,7 @@ pub use flui_foundation::GpuWork;
 use smallvec::SmallVec;
 
 use super::debug_group::{DebugGroups, GroupDepth};
-use super::samples::{PassDepth, Samples, SingleCoverage, StrokeDepth};
+use super::samples::{DepthUse, PassDepth, Samples, SingleCoverage};
 use super::timestamps::{PassStamp, PassStamps};
 use crate::pixel_space::TexelRect;
 
@@ -311,7 +311,7 @@ impl FrameEncoder {
             pass,
             work: &mut self.work,
             samples: Samples::One,
-            stroke_depth: StrokeDepth::Absent,
+            depth_use: DepthUse::Absent,
             coverage_steps: 0,
             empty_draw: None,
             resolved,
@@ -334,7 +334,21 @@ impl FrameEncoder {
             "BUG: a stroke-depth pass must attach a Depth16Unorm depth_stencil_attachment"
         );
         let mut pass = self.begin_render_pass(desc);
-        pass.stroke_depth = StrokeDepth::Present;
+        pass.depth_use = DepthUse::Strokes;
+        pass
+    }
+
+    /// Begins a single-sample render pass with a depth its draws test against (ADR-0427 §3).
+    pub(crate) fn begin_occluder_pass<'e>(
+        &'e mut self,
+        desc: &wgpu::RenderPassDescriptor<'_>,
+    ) -> CountedPass<'e> {
+        debug_assert!(
+            desc.depth_stencil_attachment.is_some(),
+            "BUG: a pass with occluders must attach their depth"
+        );
+        let mut pass = self.begin_render_pass(desc);
+        pass.depth_use = DepthUse::Occluders;
         pass
     }
 
@@ -348,16 +362,21 @@ impl FrameEncoder {
         &'e mut self,
         desc: &wgpu::RenderPassDescriptor<'_>,
         empty_draw: Option<wgpu::RenderPipeline>,
-        stroke_depth: StrokeDepth,
+        depth_use: DepthUse,
     ) -> CountedPass<'e> {
         debug_assert!(
-            stroke_depth == StrokeDepth::Absent || desc.depth_stencil_attachment.is_some(),
+            depth_use == DepthUse::Absent || desc.depth_stencil_attachment.is_some(),
             "BUG: a stroke-depth multisample pass must attach a Depth16Unorm depth_stencil_attachment"
+        );
+        debug_assert_ne!(
+            depth_use,
+            DepthUse::Occluders,
+            "BUG: a pass with occluders draws at one sample"
         );
         bump(&mut self.work.multisample_passes);
         let mut pass = self.begin_render_pass(desc);
         pass.samples = Samples::Four;
-        pass.stroke_depth = stroke_depth;
+        pass.depth_use = depth_use;
         pass.empty_draw = empty_draw;
         pass
     }
@@ -508,9 +527,8 @@ pub(crate) struct CountedPass<'e> {
     work: &'e mut GpuWork,
     /// The count the pass draws at; pipelines set on it have this count.
     samples: Samples,
-    /// Whether this pass carries a transient `Depth16Unorm` stroke depth
-    /// attachment (ADR-0481 §2).
-    stroke_depth: StrokeDepth,
+    /// What the depth attachment of this pass is for, if it has one.
+    depth_use: DepthUse,
     /// The single-coverage draws the pass issued ([`Self::step_single_coverage`]).
     coverage_steps: u16,
     /// The draw a four-sample pass issues when it ends without one; taken
@@ -554,10 +572,9 @@ impl CountedPass<'_> {
         self.samples
     }
 
-    /// Whether this pass carries a transient `Depth16Unorm` stroke depth
-    /// attachment (ADR-0481 §2).
-    pub(crate) const fn stroke_depth(&self) -> StrokeDepth {
-        self.stroke_depth
+    /// What the depth attachment of this pass is for, if it has one.
+    pub(crate) const fn depth_use(&self) -> DepthUse {
+        self.depth_use
     }
 
     pub(crate) fn set_pipeline(&mut self, pipeline: &wgpu::RenderPipeline) {
@@ -605,6 +622,13 @@ impl CountedPass<'_> {
     pub(crate) fn set_viewport(&mut self, (width, height): (u32, u32)) {
         self.pass
             .set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+    }
+
+    /// [`Self::set_viewport`] with every draw at `depth`, whatever its shader says: how a draw
+    /// whose instances hold no depth takes its place among the occluders of the pass.
+    pub(crate) fn set_viewport_at(&mut self, (width, height): (u32, u32), depth: f32) {
+        self.pass
+            .set_viewport(0.0, 0.0, width as f32, height as f32, depth, depth);
     }
 
     /// Lifts the next draw, one over `size` texels in depth state `depth`, a

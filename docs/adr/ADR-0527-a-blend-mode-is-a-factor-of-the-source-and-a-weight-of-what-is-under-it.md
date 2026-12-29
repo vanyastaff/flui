@@ -175,7 +175,7 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
 - Bad, because a gradient under `Plus`, whose edge always has a coverage of its own, still takes passes of its own.
 - Bad, because a device with one source builds 35 pipelines a format more, those of `Screen`.
 - Bad, because a segment with a rectangle, a shape or a gradient under another mode than `SrcOver` has no early depth pass
-  (`DrawSegment::early_z_has_a_pipeline_for_all`): what such a draw used to cut into two segments, each with a depth pass
+  (`is_drawn_among_occluders`): what such a draw used to cut into two segments, each with a depth pass
   of its own, is one segment without. Not measured.
 - Neutral, because the triangles of one mesh that lie over each other blend one after another under `Screen` and `Multiply`,
   as they do under `Plus` and in Skia; drawn apart they were laid over each other first, which a device with one source

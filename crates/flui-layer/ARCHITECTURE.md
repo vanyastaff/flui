@@ -318,7 +318,12 @@ through a chain that is. A known chain says two things more: the scope is first 
 reaches under the map to the surface and the blur is spent at the cut, and content no pixel spans to from
 the clip is cut away. A stored bound keeps the strip however far the content is, and the whole clip where
 it cuts a blur ([ADR-0517](../../docs/adr/ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)).
-Under a perspective, or a motion track that turns, a clip is kept whole.
+Under a motion track that turns, a clip is kept whole. A chain with a perspective is read as the renderer
+draws it ([ADR-0437](../../docs/adr/ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md) §2):
+everything inside the layer lands flat, in the pixels around it, and `Camera` (`scene/geometry/camera.rs`)
+takes the box of that to the box of its projected corners. A stored bound has none across a camera, so a
+placed or slotted node that holds a 3D layer, and an effect above one in the same content, still damage
+all their clips show.
 A node's foreground filter inputs are read
 only once the damage meets its subtree footprint, in one fold; until then only the content's
 closure entries are visited, never its other chunks. A surface

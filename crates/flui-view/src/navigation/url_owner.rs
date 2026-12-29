@@ -262,21 +262,11 @@ impl UrlOwnerSlot {
             .is_some_and(|(_, root)| root.handles_back())
     }
 
-    /// The current route path reported by the presentation's URL owner, if
-    /// one is mounted.
+    /// The locations of the stack of the presentation's URL owner, bottom to top
+    /// ([`UrlOwner::stack`]). `None` when no owner is mounted, or it publishes none.
     #[must_use]
-    pub fn location(&self) -> Option<RoutePath> {
+    pub fn stack(&self) -> Option<Rc<[RoutePath]>> {
         let owner = self.0.owners.borrow().iter().find_map(Weak::upgrade)?;
-        owner.location()
-    }
-
-    /// The active flat route stack reported by the presentation's URL owner,
-    /// bottom to top (ADR-0546). Empty when no owner is mounted or it is vacant.
-    #[must_use]
-    pub fn stack(&self) -> Vec<RoutePath> {
-        let Some(owner) = self.0.owners.borrow().iter().find_map(Weak::upgrade) else {
-            return Vec::new();
-        };
         owner.stack()
     }
 

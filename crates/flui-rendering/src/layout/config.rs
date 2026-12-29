@@ -28,9 +28,9 @@ pub use flui_macros::RenderConfig;
 /// itself. Two fields that decide together are one value with a `by`.
 ///
 /// A field of [`Watched`](super::Watched) sources, or one of a [`Tracked`](super::Tracked) value, marks
-/// what it names at each change it hears of too. Neither takes `none`, a watched one takes no `by`,
-/// and a tracked one no `layout` yet. The derive reads the written type: under an alias such a
-/// field does not compile, for want of a `PartialEq`.
+/// what it names at each change it hears of too. Neither takes `none`, and a watched one takes no
+/// `by`. The derive reads the written type: under an alias such a field does not compile, for want of
+/// a `PartialEq`.
 ///
 /// A part listens and reads its animations as a whole does, and its [`Render`](super::Render), if it
 /// has one, is not asked: the hooks of the whole say what of the part they use.

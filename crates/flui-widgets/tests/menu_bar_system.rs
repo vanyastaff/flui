@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_interaction::focus::FocusNode;
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{Key, Modifiers, NamedKey};
 use flui_platform::menu::{BarPlace, MenuEntryId, MenuKey, MenuMark, PictureEntry, PictureKind};
@@ -17,7 +18,7 @@ use flui_view::BoxedView;
 use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
 use flui_widgets::{
-    Action, ActionOutcome, Actions, CallbackAction, Column, GestureCommand, Intent, MenuBar,
+    Action, ActionOutcome, Actions, CallbackAction, Column, Focus, GestureCommand, Intent, MenuBar,
     MenuEntry, RawButton, SingleActivator, SizedBox, Text, WidgetsApp,
 };
 
@@ -85,6 +86,8 @@ struct Window {
     log: Log,
     shows: SharedSignal<Shows>,
     can_save: Rc<Cell<bool>>,
+    /// The node the right pane takes the focus by, where the application keeps it.
+    right: Option<Rc<FocusNode>>,
 }
 
 struct WindowState(Signal<Shows>);
@@ -104,16 +107,23 @@ impl ViewState<Window> for WindowState {
             let log = Rc::clone(&view.log);
             move || log.borrow_mut().push(word)
         };
-        let pane = |name: &'static str, word, can_save: Rc<Cell<bool>>| {
+        let pane = |name: &'static str, word, can_save: Rc<Cell<bool>>, node| {
             let saved = writes(word);
-            let button = RawButton::new(Text::new(name)).on_pressed(|_ctx| {});
-            Actions::new(SizedBox::new(120.0, 40.0).child(button))
+            let content = match node {
+                Some(node) => Focus::new(Text::new(name)).focus_node(node).boxed(),
+                None => RawButton::new(Text::new(name))
+                    .on_pressed(|_ctx| {})
+                    .boxed(),
+            };
+            Actions::new(SizedBox::new(120.0, 40.0).child(content))
                 .action(SaveIfAny { can_save, saved })
                 .boxed()
         };
-        let mut panes = vec![pane("Left", "left saved", Rc::clone(&view.can_save))];
+        let can_save = Rc::clone(&view.can_save);
+        let mut panes = vec![pane("Left", "left saved", can_save, None)];
         if shows != Shows::LeftAlone {
-            panes.push(pane("Right", "right saved", Rc::new(Cell::new(true))));
+            let can_save = Rc::new(Cell::new(true));
+            panes.push(pane("Right", "right saved", can_save, view.right.clone()));
         }
         let content = Column::new(panes).boxed();
         if shows == Shows::NoBar {
@@ -165,6 +175,10 @@ fn bar(
 }
 
 fn mount() -> Live {
+    mount_with(None)
+}
+
+fn mount_with(right: Option<Rc<FocusNode>>) -> Live {
     let log: Log = Rc::default();
     let shows = SharedSignal::new(Shows::Both);
     let can_save = Rc::new(Cell::new(true));
@@ -172,6 +186,7 @@ fn mount() -> Live {
         log: Rc::clone(&log),
         shows: shows.clone(),
         can_save: Rc::clone(&can_save),
+        right,
     });
     let app = PlatformConvention::new(TargetPlatform::MacOS, app);
     let window = TestWindow::new(WindowSpec::new(500, 300)).system_menu_bar();
@@ -333,28 +348,31 @@ fn an_entry_is_asked_as_its_menu_opens() {
 }
 
 /// The pane the user worked in went away while the menu was open: its entry
-/// performs nothing, though another pane could save.
+/// performs nothing, though another pane could save, and though the application
+/// keeps the pane's focus node.
 #[test]
 fn an_entry_whose_widget_is_gone_performs_nothing() {
-    let mut live = mount();
-    live.press(&["Tab", "Tab"]);
-    let save = live.id("Save");
-    live.t.platform().open_menu_bar();
-    assert!(live.offers(save));
-    live.show(Shows::LeftAlone);
-    live.press(&["Tab"]);
-    assert!(!live.offers(save));
-    live.choose(save);
-    assert_eq!(live.log(), [""; 0]);
+    for right in [None, Some(FocusNode::with_debug_label("right"))] {
+        let mut live = mount_with(right);
+        live.press(&["Tab", "Tab"]);
+        let save = live.id("Save");
+        live.t.platform().open_menu_bar();
+        assert!(live.offers(save));
+        live.show(Shows::LeftAlone);
+        live.press(&["Tab"]);
+        assert!(!live.offers(save));
+        live.choose(save);
+        assert_eq!(live.log(), [""; 0]);
 
-    live.t.platform().open_menu_bar();
-    live.choose(save);
-    assert_eq!(
-        live.log(),
-        ["left saved"],
-        "the next menu is for the next pane"
-    );
-    live.t.finish();
+        live.t.platform().open_menu_bar();
+        live.choose(save);
+        assert_eq!(
+            live.log(),
+            ["left saved"],
+            "the next menu is for the next pane"
+        );
+        live.t.finish();
+    }
 }
 
 /// Another file of the same name took the place of the one in the open menu: the

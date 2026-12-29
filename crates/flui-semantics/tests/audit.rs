@@ -157,7 +157,7 @@ fn each_rule_finds_the_elements_that_break_it_and_spares_their_twins() {
         .expect("the published tree reads");
     let undersized = f
         .owner
-        .audit_target_size(minimum, placement(), revealed_in_window)
+        .audit_target_size(minimum, placement(), revealed_in_window, |_| None)
         .expect("the published tree reads");
 
     let unreachable = f
@@ -281,7 +281,7 @@ fn a_target_size_finding_names_the_hit_region_inside_the_clip() {
     let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
     let findings = f
         .owner
-        .audit_target_size(minimum, placement(), revealed_in_window)
+        .audit_target_size(minimum, placement(), revealed_in_window, |_| None)
         .expect("the published tree reads");
     let detail = |index| {
         findings
@@ -405,7 +405,7 @@ fn an_inline_link_and_a_target_inside_a_larger_control_are_not_judged() {
     let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
     let findings = f
         .owner
-        .audit_target_size(minimum, placement(), whole)
+        .audit_target_size(minimum, placement(), whole, |_| None)
         .expect("the published tree reads");
     let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
     let wanted: Vec<_> = [7, 11, 12, 13, 15, 18].into_iter().map(element).collect();
@@ -422,7 +422,7 @@ fn a_link_that_is_the_whole_tree_is_judged() {
     let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
     let findings = f
         .owner
-        .audit_target_size(minimum, placement(), whole)
+        .audit_target_size(minimum, placement(), whole, |_| None)
         .expect("the published tree reads");
     let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
     assert_eq!(nodes, [element(1)], "{findings:#?}");
@@ -508,10 +508,96 @@ fn a_context_menu_region_is_no_target() {
     let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
     let findings = f
         .owner
-        .audit_target_size(minimum, placement(), whole)
+        .audit_target_size(minimum, placement(), whole, |_| None)
         .expect("the published tree reads");
     let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
     assert_eq!(nodes, [element(2)], "{findings:#?}");
+}
+
+/// The slider a scroll view stands for is no target: it neither shelters a small button in it nor
+/// is reported where the view itself is small. A slider that scrolls nothing is judged like any
+/// other control.
+#[test]
+fn the_slider_of_a_scroll_view_is_neither_judged_nor_a_larger_target() {
+    let slider = |c: &mut SemanticsConfiguration, scrolls: bool| {
+        c.set_role(SemanticsRole::Slider);
+        c.set_label("Position");
+        c.add_action(
+            SemanticsAction::SetValue,
+            flui_semantics::SemanticsActionHandler::new(|_| {}),
+        );
+        if scrolls {
+            c.set_scroll_position(0.0);
+        }
+    };
+    let mut f = Fixture::new();
+    f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| {
+        c.set_label("Settings");
+    });
+    f.add(Some(1), 2, (0.0, 0.0, 200.0, 200.0), |c| slider(c, true));
+    f.add(Some(2), 3, (10.0, 10.0, 20.0, 20.0), |c| {
+        button(c, Some("Small in a list"));
+    });
+    f.add(Some(1), 4, (300.0, 10.0, 20.0, 20.0), |c| slider(c, true));
+    f.add(Some(1), 5, (300.0, 100.0, 20.0, 20.0), |c| slider(c, false));
+    f.add(Some(1), 6, (0.0, 200.0, 100.0, 100.0), |c| slider(c, false));
+    f.add(Some(6), 7, (10.0, 210.0, 20.0, 20.0), |c| {
+        button(c, Some("Small in a slider"));
+    });
+    f.flush();
+    let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
+    let findings = f
+        .owner
+        .audit_target_size(minimum, placement(), whole, |_| None)
+        .expect("the published tree reads");
+    let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
+    assert_eq!(nodes, [element(3), element(5)], "{findings:#?}");
+}
+
+/// A popup shows past the window, so a small control on one is judged there, and the same control
+/// under no popup is not, nor one that a list on the popup hides now. A popup opened from that list
+/// shows past it. One laid out with no size is what
+/// the rule of unreachable elements finds.
+#[test]
+fn a_small_control_past_the_window_is_judged_on_a_popup_alone() {
+    let mut f = Fixture::new();
+    f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| {
+        c.set_label("Settings");
+    });
+    f.add(Some(1), 2, (500.0, 10.0, 20.0, 20.0), |c| {
+        button(c, Some("On a popup"));
+    });
+    f.add(Some(1), 3, (500.0, 100.0, 20.0, 20.0), |c| {
+        button(c, Some("Lost"));
+    });
+    f.add(Some(1), 4, (500.0, 200.0, 0.0, 20.0), |c| {
+        button(c, Some("Without a size on a popup"));
+    });
+    f.add(Some(1), 5, (500.0, 220.0, 100.0, 50.0), |c| {
+        c.set_label("List on a popup");
+    });
+    clipping(&mut f, 5);
+    f.add(Some(5), 6, (500.0, 280.0, 20.0, 20.0), |c| {
+        button(c, Some("Scrolled out of the list"));
+    });
+    f.add(Some(5), 7, (700.0, 10.0, 20.0, 20.0), |c| {
+        button(c, Some("On a popup opened from the list"));
+    });
+    f.flush();
+    let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
+    let findings = f
+        .owner
+        .audit_target_size(minimum, placement(), whole, |id| {
+            let on = |indices: &[u32]| indices.iter().any(|&index| element(index).element == id);
+            if on(&[2, 4, 5, 6]) {
+                Some(RenderId::new(1))
+            } else {
+                on(&[7]).then(|| RenderId::new(2))
+            }
+        })
+        .expect("the published tree reads");
+    let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
+    assert_eq!(nodes, [element(2), element(7)], "{findings:#?}");
 }
 
 /// A minimum that is not a finite positive extent is refused, one met to

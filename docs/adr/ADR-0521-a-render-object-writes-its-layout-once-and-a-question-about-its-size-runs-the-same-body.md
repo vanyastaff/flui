@@ -293,7 +293,8 @@ the tree and applied the impact. A `by` field is swapped whatever the function a
 delegates cannot be compared. Only the derive implements the trait, and a `Box` of a configuration
 forwards it: its method is `#[doc(hidden)]`.
 
-- **`Watched<T>`** is a listened object without a value, alone in a field, in an `Option` or in a `Vec`.
+- **`Watched<T>`** is a listened object, alone in a field, in an `Option` or in a `Vec`. The field keeps no
+  value of it: a `LiveValue` (ADR-0423 §3) is read by the paint it marks.
   It holds its subscription while the node is mounted, and an update keeps that of a source that stays.
 - **`Tracked<V, T>`** is the value of an animation in a field, with the same subscription, and where the
   raster may draw the motion alone the track `T` of it (ADR-0439). A tick only marks. The value is read
@@ -308,9 +309,10 @@ forwards it: its method is `#[doc(hidden)]`.
   not ask the pipeline. What a change marks is asked about a `Reading` before and one after, the value with
   the track drawn in its place: the same rule answers an update, a tick and a track that has settled. The
   track is left out once it has settled at the value the animation holds, and the same track stated again is
-  not drawn again. A value that affects layout is to be read only by a drain before a layout, so that a body
-  that runs twice in a pass reads one value: until that drain is told apart `#[affects(layout)]` is refused
-  on such a field, and a `by` function that answers a layout panics.
+  not drawn again. A change that marks a layout is read by a drain before a layout alone, so that a body
+  that runs twice in a pass reads one value and no phase draws a value over the layout made with another:
+  a later drain of the frame leaves the value and its mark for the next frame. A frame driver counts an
+  unread tick among the layouts left to do, so one raised inside a layout is served in its frame.
 - **A part** is a field that is a configuration itself, `#[affects(part)]`: an update goes into it, and its
   fields say what they mark and what they listen to, for the node of the whole. One that may be absent
   stands in an `Option` and names what its arrival and its departure mark, `#[affects(part = semantics)]`.

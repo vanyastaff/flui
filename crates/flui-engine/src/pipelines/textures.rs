@@ -11,7 +11,7 @@ use crate::{resources::image_range::ImageRangeBinding, resources::texture_cache:
 use crate::device::{
     pipeline_device::PipelineDevice,
     pipeline_table::{GroupLayout, PipelineLayout},
-    samples::{PassDepth, Samples, StrokeDepth},
+    samples::{DepthUse, PassDepth, Samples},
 };
 use crate::pipelines::{
     unit_quad::{QuadPipelineSpec, create_unit_quad_pipeline},
@@ -25,7 +25,7 @@ pub(crate) struct TextureCompositeKey {
     pub(crate) blend: BlendKey,
     pub(crate) route: TexelRoute,
     pub(crate) samples: Samples,
-    pub(crate) stroke_depth: StrokeDepth,
+    pub(crate) depth_use: DepthUse,
 }
 
 /// The texture composition and coverage-isolation pipelines of a
@@ -107,7 +107,7 @@ impl TextureCompositePipelines {
                 ),
                 "Texture Composite Pipeline",
                 key.samples,
-                PassDepth::passthrough(key.stroke_depth),
+                PassDepth::passthrough(key.depth_use),
             )
         })
     }
@@ -308,7 +308,7 @@ mod tests {
     use flui_painting::paint::BlendMode;
 
     use super::TextureCompositeKey;
-    use crate::device::samples::{Samples, StrokeDepth};
+    use crate::device::samples::{DepthUse, Samples};
     use crate::pipelines::variants::BlendKey;
     use crate::resources::texture_cache::TexelRoute;
 
@@ -318,7 +318,7 @@ mod tests {
             blend,
             route,
             samples: Samples::One,
-            stroke_depth: StrokeDepth::Absent,
+            depth_use: DepthUse::Absent,
         }
     }
 

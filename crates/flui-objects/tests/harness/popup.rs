@@ -231,8 +231,13 @@ fn a_popup_page_is_published_whole_past_the_window() {
             "{name}: no edge of the window cuts it"
         );
     }
-    for (name, on_popup) in [("page", true), ("popup", true), ("holder", false)] {
-        assert_eq!(run.owner().is_on_popup(run.id(name)), on_popup, "{name}");
+    for (name, popup) in [
+        ("page", Some("popup")),
+        ("popup", Some("popup")),
+        ("holder", None),
+    ] {
+        let popup = popup.map(|popup| run.id(popup));
+        assert_eq!(run.owner().popup_of(run.id(name)), popup, "{name}");
     }
     for name in ["route", "holder"] {
         assert!(!published(&run, name).1.clips_children(), "{name}");

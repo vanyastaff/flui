@@ -1075,7 +1075,13 @@ impl RenderBox for RenderTable {
                     self.table_width,
                     self.row_tops[y + 1],
                 );
-                paint_decoration(ctx, decoration, rect, DecorationPaintOptions::default());
+                paint_decoration(
+                    ctx,
+                    decoration,
+                    None,
+                    rect,
+                    DecorationPaintOptions::default(),
+                );
             }
         }
 

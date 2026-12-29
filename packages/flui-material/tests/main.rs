@@ -774,6 +774,22 @@ fn text_input_contracts() {
             input_decorator::a_standalone_decorator_keeps_its_label_and_hint_readable,
         ),
         (
+            "input_decorator::hovering a field repaints without building",
+            input_decorator::hovering_a_field_repaints_without_building,
+        ),
+        (
+            "input_decorator::hovering a field in error recolours its label",
+            input_decorator::hovering_a_field_in_error_recolours_its_label,
+        ),
+        (
+            "input_decorator::a field disabled under the pointer shows no hover",
+            input_decorator::a_field_disabled_under_the_pointer_shows_no_hover,
+        ),
+        (
+            "input_decorator::a field given another theme repaints",
+            input_decorator::a_field_given_another_theme_repaints,
+        ),
+        (
             "selection_handles::a selection shows material drops pointing at its ends",
             selection_handles::a_selection_shows_material_drops_pointing_at_its_ends,
         ),
