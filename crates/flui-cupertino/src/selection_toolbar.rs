@@ -41,7 +41,7 @@
 //! follow the app's `CupertinoTheme`, not one a page wraps the selection in.
 //! A button is tinted while a tap on it is held, until the contact lifts or
 //! moves past the tap slop. The bar cuts its buttons to its rounded corners,
-//! where they take no touch either, as Flutter's shape does.
+//! where they take no touch either.
 //! A label wider than its page ends in an ellipsis. The fade and size
 //! transition between pages and the swipe that steps them are not drawn yet
 //! (issue #3960).
