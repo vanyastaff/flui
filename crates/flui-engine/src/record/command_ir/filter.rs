@@ -473,7 +473,7 @@ pub(crate) struct ChainStep {
     /// The frame the pass writes.
     pub(crate) output: FilterFrame,
     /// The resolution a blur's last pass writes: reduced only for the last
-    /// step of a backdrop, whose texture the composite samples bilinearly.
+    /// step of a chain, whose texture the composite samples bilinearly.
     pub(crate) terminal: BlurTerminal,
 }
 
@@ -569,7 +569,11 @@ impl FilterOp {
                 support,
                 input,
                 output,
-                terminal: BlurTerminal::FullRes,
+                terminal: if index + 1 == self.passes.len() {
+                    BlurTerminal::Reduced
+                } else {
+                    BlurTerminal::FullRes
+                },
             });
             let frame = output.bounds();
             let shown = if support.is_empty() {

@@ -15,7 +15,7 @@ use flui_painting::paint::{BlurAxis, BlurKernel, BlurLine, LineStep, TileMode};
 use smallvec::SmallVec;
 
 use crate::record::{
-    command_ir::{BlurTerminal, ChainStep, FilterFrame},
+    command_ir::{BlurTerminal, ChainStep, FilterFrame, FilterOp, ImageFilterPass, blur_kernel},
     texel_map::TexelMap,
 };
 
@@ -155,6 +155,18 @@ impl Texels {
         ])
     }
 
+    /// The texels a blur by `kernel` leaves for its composite, over the pixels of `output`: those its
+    /// last doubling would read.
+    pub(crate) fn before_the_last_doubling(kernel: BlurKernel, output: FilterFrame) -> Self {
+        let Self([across, down]) = Self::of(output);
+        let read_for = |span: Span, axis: BlurAxis| match axis.halvings() {
+            0 => span,
+            _ => span.doubled_from(),
+        };
+        let [by_across, by_down] = kernel.axes();
+        Self([read_for(across, by_across), read_for(down, by_down)])
+    }
+
     /// The size of the texture that holds them.
     pub(crate) fn size(self) -> (u32, u32) {
         (self.0[0].length(), self.0[1].length())
@@ -180,6 +192,25 @@ impl Texels {
     pub(crate) fn onto(self, source: Self) -> ([f32; 2], [f32; 2]) {
         let [across, down] = [0, 1].map(|axis: usize| self.0[axis].onto(source.0[axis]));
         ([across.0, down.0], [across.1, down.1])
+    }
+}
+
+impl FilterOp {
+    /// The texels its last pass writes: those a blur leaves for the composite to enlarge, or the
+    /// pixels of its last frame.
+    pub(crate) fn makes(&self) -> Texels {
+        match self.passes.last() {
+            Some(ImageFilterPass::Blur {
+                sigma_x,
+                sigma_y,
+                correlation,
+                ..
+            }) => Texels::before_the_last_doubling(
+                blur_kernel([*sigma_x, *sigma_y], *correlation),
+                self.output_fb(),
+            ),
+            _ => Texels::of(self.output_fb()),
+        }
     }
 }
 
@@ -939,6 +970,21 @@ mod tests {
         assert!((at(top, height) - origin[1]).abs() < 1e-3);
         assert!((at(right, width) - (120.0 * scale[0] + origin[0])).abs() < 1e-3);
         assert!((at(bottom, height) - (33.0 * scale[1] + origin[1])).abs() < 1e-3);
+    }
+
+    /// What a caller is told a reduced blur leaves is what its last pass writes.
+    #[test]
+    fn a_reduced_result_is_foretold_from_the_output_alone() {
+        let input = frame(-7, 3, (301, 200));
+        for sigma in [[0.0, 0.0], [2.0, 9.0], [9.0, 2.0], [0.0, 5.0], [40.0, 4.0]] {
+            for x in 0..4 {
+                let output = frame(x, 9 - x, (120 + x as u32, 33));
+                let step = step(input, output, BlurTerminal::Reduced);
+                let plan = along_the_axes(sigma, TileMode::Decal, &step, LIMIT);
+                let foretold = Texels::before_the_last_doubling(blur_kernel(sigma, 0.0), output);
+                assert_eq!(plan.result(), foretold, "{sigma:?} at {x}");
+            }
+        }
     }
 
     /// A backdrop's closure holds the reach of the device sigma the engine

@@ -110,7 +110,7 @@ fn contents_shown_by_a_segment_look_as_on_their_own() {
                             .with_blend_mode(mode);
                         painter.draw_path(&bubble(area), &paint);
                     }
-                    4 => blurred(painter, 2.0, |painter| {
+                    4 => blurred(painter, [2.0, 6.0][random.below(2) as usize], |painter| {
                         painter.draw_shadow(&bubble(area), Color::BLACK, 4.0);
                         painter.draw_rect(area.inflate(-3.0, -3.0), &Paint::fill(color));
                     }),
@@ -257,8 +257,8 @@ fn shadows_of_many_texels_take_a_sheet_after_another() {
     );
 }
 
-/// A page of path shadows costs the three passes of one, and the page; each filtered card costs its own
-/// passes alone.
+/// A page of path shadows costs the three passes of one, and the page; each blurred card costs its content, a
+/// halving and two Gaussians, for the page's draw enlarges what they leave.
 #[test]
 fn a_page_of_contents_costs_one_pass_of_the_page() {
     let mut stage = Stage::new(WINDOW);
@@ -276,14 +276,13 @@ fn a_page_of_contents_costs_one_pass_of_the_page() {
         let drawn = frame(&mut stage, false, |painter| {
             label(painter, Rect::from_xywh(0.0, 0.0, 640.0, 480.0));
             for at in 0..count {
-                blurred(painter, 2.0, |painter| label(painter, card(at)));
+                blurred(painter, 6.0, |painter| label(painter, card(at)));
                 label(painter, card(at).inflate(-15.0, -15.0));
             }
         });
         drawn.work.render_passes
     };
-    let one = blurs(1) - 1;
-    assert_eq!(blurs(12), 12 * one + 1);
+    assert_eq!(blurs(24), 24 * 4 + 1);
 }
 
 /// The last segment of a frame shows contents of each kind from one texture each: the shadows from
