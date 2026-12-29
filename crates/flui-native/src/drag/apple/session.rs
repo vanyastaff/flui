@@ -1,10 +1,11 @@
 //! A drag that starts in a window of the application, as plain state: what its pasteboard items
-//! hold, and how it ended.
+//! hold, who serves its data, and how it ended.
 
 use flui_platform::transfer::data::{
-    DropConclusion, RepresentationIndex, TransferActions, TransferFormat, TransferPayload,
+    DropConclusion, RepresentationIndex, TransferActions, TransferError, TransferFormat,
+    TransferPayload,
 };
-use flui_platform::transfer::drag::{OsDragEnd, OsDragEndHook, OsDragTerms};
+use flui_platform::transfer::drag::{OsDragEnd, OsDragEndHook, OsDragProvider, OsDragTerms};
 
 use crate::clipboard::apple::item_type_of;
 
@@ -64,6 +65,53 @@ fn uris(list: Option<&TransferPayload>) -> impl Iterator<Item = &str> {
     text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
+}
+
+/// The source's data: a closure of the application that may ask for more of it, or conclude the drop it
+/// serves, while it runs.
+pub(super) enum Provider {
+    Held(OsDragProvider),
+    /// Out of its place while it runs.
+    Serving,
+    /// Nobody asks any more.
+    Gone,
+}
+
+impl Provider {
+    /// The closure, to run with no borrow held and [give back](Self::give_back).
+    ///
+    /// # Errors
+    ///
+    /// [`TransferError::Busy`] while it runs; [`TransferError::SourceGone`] once it was let go.
+    pub(super) fn take(&mut self) -> Result<OsDragProvider, TransferError> {
+        match std::mem::replace(self, Self::Serving) {
+            Self::Held(provider) => Ok(provider),
+            Self::Serving => Err(TransferError::Busy),
+            Self::Gone => {
+                *self = Self::Gone;
+                Err(TransferError::SourceGone)
+            }
+        }
+    }
+
+    /// `provider` ran. It is handed back to be dropped where it was let go meanwhile.
+    #[must_use]
+    pub(super) fn give_back(&mut self, provider: OsDragProvider) -> Option<OsDragProvider> {
+        if matches!(self, Self::Gone) {
+            return Some(provider);
+        }
+        *self = Self::Held(provider);
+        None
+    }
+
+    /// Nobody asks any more: the closure, to be dropped, unless it runs now.
+    #[must_use]
+    pub(super) fn let_go(&mut self) -> Option<OsDragProvider> {
+        match std::mem::replace(self, Self::Gone) {
+            Self::Held(provider) => Some(provider),
+            Self::Serving | Self::Gone => None,
+        }
+    }
 }
 
 /// The end of a drag, told to its source once: as AppKit ends the session, or, where a view of the

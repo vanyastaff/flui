@@ -14,8 +14,7 @@ use flui_platform::transfer::data::{
     TransferFormat, TransferLimits, TransferPayload,
 };
 use flui_platform::transfer::drag::{
-    DragError, DragImage, OsDragParts, OsDragProvider, OsDragRequest, OsDragStart,
-    PlatformDragSource,
+    DragError, DragImage, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
 };
 use flui_platform::{Unsupported, UnsupportedReason};
 use objc2::rc::{Retained, Weak};
@@ -28,7 +27,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSData, NSObject, NSPoint, NSRect, NSSize, NSString};
 
-use super::super::session::{Ending, Told, items};
+use super::super::session::{Ending, Provider, Told, items};
 use super::MARK;
 use crate::owner::apple::NativeOwner;
 use crate::owner::apple::macos::bitmap;
@@ -43,8 +42,7 @@ const NO_PICTURE: f64 = 32.0;
 pub(super) struct OwnDrag {
     pub(super) formats: Vec<TransferFormat>,
     pub(super) allowed: TransferActions,
-    /// Taken while it serves, since it is user code that may ask again.
-    provider: RefCell<Option<OsDragProvider>>,
+    provider: RefCell<Provider>,
     /// By the type of an item it is asked for.
     promised: Vec<(String, RepresentationIndex)>,
     ending: RefCell<Ending>,
@@ -57,11 +55,12 @@ impl OwnDrag {
         index: RepresentationIndex,
         limits: TransferLimits,
     ) -> Result<TransferPayload, TransferError> {
-        let mut provider = self.provider.take().ok_or(TransferError::Busy)?;
+        let mut provider = self.provider.borrow_mut().take()?;
         let served = catch(|| provider(index));
-        self.provider.replace(Some(provider));
+        let gone = self.provider.borrow_mut().give_back(provider);
+        contain_owner_callback(|| drop(gone));
         let payload = served.unwrap_or_else(|failure| {
-            contain_owner_callback(|| drop(failure));
+            drop(failure);
             contain_owner_callback(|| tracing::error!("a drag's provider panicked"));
             Err(TransferError::SourceGone)
         })?;
@@ -71,7 +70,7 @@ impl OwnDrag {
 
     /// Nobody asks for the data any more.
     fn let_go(&self) {
-        let provider = self.provider.take();
+        let provider = self.provider.borrow_mut().let_go();
         contain_owner_callback(|| drop(provider));
     }
 
@@ -99,8 +98,7 @@ impl Drop for OwnDrag {
     fn drop(&mut self) {
         let told = self.ending.get_mut().abandoned();
         tell(told);
-        let provider = self.provider.take();
-        contain_owner_callback(|| drop(provider));
+        self.let_go();
     }
 }
 
@@ -157,7 +155,12 @@ define_class!(
             _session: &NSDraggingSession,
             _context: NSDraggingContext,
         ) -> NSDragOperation {
-            mask_of(self.drag().allowed)
+            os_entry(
+                "draggingSession:sourceOperationMaskForDraggingContext:",
+                (),
+                AfterPanic::Answer(|()| NSDragOperation::None),
+                || mask_of(self.drag().allowed),
+            )
         }
 
         /// The session takes the mouse: no view hears the release of the press that began it.
@@ -188,12 +191,12 @@ define_class!(
             item: &NSPasteboardItem,
             name: &NSPasteboardType,
         ) {
-            // The source is the owner thread's. AppKit asks there for another application; what is
-            // asked on any other thread is left without data.
-            if MainThreadMarker::new().is_none() {
-                return;
-            }
             os_entry("pasteboard:item:provideDataForType:", (), AfterPanic::Answer(|()| ()), || {
+                // The source is the owner thread's. AppKit asks there for another application;
+                // what is asked on any other thread is left without data.
+                if MainThreadMarker::new().is_none() {
+                    return;
+                }
                 if let Some(data) = self.data_of(&name.to_string()) {
                     item.setData_forType(&data, name);
                 }
@@ -323,7 +326,7 @@ fn start(
         .find(|(_, one)| one.format == TransferFormat::UriList)
         .and_then(|(index, _)| failure.contain(|| provider(index).ok()).flatten());
     if failure.is_held() {
-        contain_owner_callback(|| drop(failure));
+        drop(failure);
         contain_owner_callback(|| tracing::error!("a drag's provider panicked"));
     }
     // Another drag began while the source served its list.
@@ -339,7 +342,7 @@ fn start(
                     .map(|one: &RepresentationDescriptor| one.format.clone())
                     .collect(),
                 allowed: terms.allowed(),
-                provider: RefCell::new(Some(provider)),
+                provider: RefCell::new(Provider::Held(provider)),
                 promised: items[0].promised.clone(),
                 ending: RefCell::new(Ending::new(terms.allowed(), on_end)),
             }),

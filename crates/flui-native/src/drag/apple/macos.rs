@@ -177,14 +177,30 @@ impl ViewDrops for AppKitDrops {
         };
         let at = at(view, drag);
         let performed = self.drops.borrow_mut().perform(&over, at, dropped);
-        let Some((event, taken)) = performed else {
+        let Some((event, _)) = performed else {
             return false;
         };
+        let DragDropEvent::Dropped { id, action, .. } = &event.1 else {
+            Self::deliver([event]);
+            return false;
+        };
+        let id = *id;
         // Before the target hears of the drop, which it may conclude at once.
-        if let (Some(own), DragDropEvent::Dropped { action, .. }) = (own, &event.1) {
+        if let Some(own) = own {
             own.dropped_here(*action);
         }
-        Self::deliver([event]);
+        let mut failure = FirstPanic::new();
+        let heard = failure.contain(|| {
+            let window = event.0.window.upgrade()?;
+            let _result = window.dispatch_input(PlatformInput::DragDrop(event.1));
+            Some(())
+        });
+        let taken = heard.flatten().is_some();
+        if !taken {
+            // Its target will not conclude it, and the source would wait for its end.
+            self.conclude_drop(id, DropConclusion::Failed);
+        }
+        failure.resume();
         taken
     }
 }

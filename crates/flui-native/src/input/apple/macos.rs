@@ -16,6 +16,7 @@ use objc2::Message;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSEvent, NSEventType};
 
+use crate::input::apple::held::HeldPresses;
 use crate::input::apple::title_bar::{self, DoubleClick, Press};
 use crate::input::assembly::NativeSurface;
 use crate::input::regions::ProjectedInputRegions;
@@ -37,8 +38,8 @@ pub(crate) struct ViewInputs {
     locked: Cell<bool>,
     /// The press `acceptsFirstMouse:` last delivered as a first click.
     first_click: title_bar::FirstClickTicket,
-    /// The last mouse event of the press held on the view or on a popup of its window, and where.
-    held: RefCell<Option<(Retained<NSEvent>, NativeSurface)>>,
+    /// The mouse presses held on the view and on the popups of its window.
+    held: RefCell<HeldPresses<Retained<NSEvent>>>,
 }
 
 /// The window's input regions in device pixels, and the scale they were
@@ -84,10 +85,12 @@ impl ViewInputs {
             | NSEventType::RightMouseDragged
             | NSEventType::OtherMouseDown
             | NSEventType::OtherMouseDragged => {
-                self.held.replace(Some((event.retain(), surface)));
+                let button = event.buttonNumber();
+                let event = event.retain();
+                self.held.borrow_mut().pressed(button, event, surface);
             }
             NSEventType::LeftMouseUp | NSEventType::RightMouseUp | NSEventType::OtherMouseUp => {
-                self.held.take();
+                self.held.borrow_mut().released(event.buttonNumber());
             }
             _ => {}
         }
@@ -164,6 +167,7 @@ impl ViewInput for ViewInputs {
     }
 
     fn popup_closed(&self, view: &ContentView<'_>, id: PopupId) {
+        self.held.borrow_mut().closed(surface_of(id));
         let ended = self.state.borrow_mut().cancel_surface(surface_of(id));
         for input in ended {
             view.dispatch_popup_input(id, input);
@@ -198,19 +202,22 @@ impl ViewInput for ViewInputs {
         if press.is_some_and(|press| !self.state.borrow().holds(press)) {
             return None;
         }
-        let held = self.held.borrow();
-        held.as_ref().map(|(event, _)| Retained::clone(event))
+        self.held.borrow().last().cloned()
     }
 
     fn press_taken(&self, view: &ContentView<'_>) {
-        let Some((_, surface)) = self.held.take() else {
-            return;
-        };
-        let ended = self.state.borrow_mut().cancel_surface(surface);
-        for input in ended {
-            match popup_of(surface) {
-                Some(popup) => view.dispatch_popup_input(popup, input),
-                None => view.dispatch_input(input),
+        // Each ends before any is told of: a callback may re-enter the view.
+        let surfaces = self.held.borrow_mut().take();
+        let ended: Vec<_> = surfaces
+            .into_iter()
+            .map(|surface| (surface, self.state.borrow_mut().cancel_surface(surface)))
+            .collect();
+        for (surface, inputs) in ended {
+            for input in inputs {
+                match popup_of(surface) {
+                    Some(popup) => view.dispatch_popup_input(popup, input),
+                    None => view.dispatch_input(input),
+                }
             }
         }
     }

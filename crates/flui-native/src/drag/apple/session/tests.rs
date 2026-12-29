@@ -121,3 +121,27 @@ fn a_drop_on_a_window_of_the_application_ends_once_its_target_has_the_data() {
         }
     }
 }
+
+#[test]
+fn a_source_let_go_while_it_serves_is_not_kept() {
+    let held = Rc::new(());
+    let captured = Rc::clone(&held);
+    let mut place = Provider::Held(Box::new(move |_| {
+        let _ = &captured;
+        Err(TransferError::SourceGone)
+    }));
+    let serving = place.take().expect("held");
+    assert!(
+        matches!(place.take(), Err(TransferError::Busy)),
+        "asked again"
+    );
+    assert!(place.give_back(serving).is_none(), "kept for the next");
+
+    let serving = place.take().expect("held");
+    assert!(place.let_go().is_none(), "it runs");
+    let refused = place.give_back(serving);
+    assert!(refused.is_some(), "handed back to be dropped");
+    drop(refused);
+    assert_eq!(Rc::strong_count(&held), 1, "its captures are gone");
+    assert!(matches!(place.take(), Err(TransferError::SourceGone)));
+}
