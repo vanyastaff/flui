@@ -18,6 +18,7 @@ use flui_layer::{ScenePublication, SceneVersionId, TrackCadence, TrackTime};
 use flui_objects::TranslationFraction;
 use flui_platform::{FrameRequest, RefreshPeriod};
 use flui_protocol::wait::{ClearedBy, UnsettledReason};
+use flui_runtime::pump::SampledClock;
 use flui_runtime::settledness::Unsettled;
 use flui_runtime::sink::{
     FrameSettlement, FrameSink, Settled, SubmitVerdict, TracksDrawn, TracksRedraw,
@@ -508,4 +509,43 @@ fn a_refused_scene_is_not_published_again_for_its_tracks() {
     host.advance(DEFAULT_REFRESH_PERIOD);
     let mut half = Unsettled::new(host.now());
     assert_eq!(runtime.turn_due(&mut half), TurnDue::Nothing, "{half:?}");
+}
+
+/// A refusal is of its own frame: the tracks of the one submitted after it move on once that is
+/// drawn.
+///
+/// Red-check: forget the tracks whichever frame was refused.
+#[test]
+fn a_refused_frame_leaves_the_tracks_of_the_one_after_it() {
+    let host = ManualClock::new();
+    let (mut runtime, mut sink, [slid, _]) = boxes(&host);
+    slide(&slid);
+    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    host.advance(DEFAULT_REFRESH_PERIOD);
+    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    assert_eq!(sink.0.len(), 2, "two frames of the slide");
+    sink.settle(&mut runtime, SubmitVerdict::Refused);
+    sink.settle(&mut runtime, SubmitVerdict::Presented);
+    host.advance(DEFAULT_REFRESH_PERIOD);
+    let mut half = Unsettled::new(host.now());
+    assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame, "{half:?}");
+}
+
+/// The time of a frame is the one it is pumped with, wherever the clock has got to by then.
+///
+/// Red-check: compare with the clock's reading in `tracks_moved`.
+#[test]
+fn a_frame_moves_the_tracks_to_its_own_time() {
+    let host = ManualClock::new();
+    let (mut runtime, mut sink, [slid, _]) = boxes(&host);
+    let mut frame = SampledClock(host.now());
+    slide(&slid);
+    let _ = runtime.pump(&mut frame, &mut sink);
+    sink.settle(&mut runtime, SubmitVerdict::Presented);
+    host.advance(Duration::from_millis(1));
+    let _ = runtime.pump(&mut frame, &mut sink);
+    assert!(sink.0.is_empty(), "the same picture");
+    frame.0 += DEFAULT_REFRESH_PERIOD;
+    let _ = runtime.pump(&mut frame, &mut sink);
+    assert_eq!(sink.0.len(), 1, "a frame ahead of the clock");
 }

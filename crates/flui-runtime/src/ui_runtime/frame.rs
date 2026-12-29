@@ -10,6 +10,7 @@ use flui_foundation::geometry::Size;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::panic::catch;
 use flui_foundation::{MemoryHolderKind, PresentationId};
+use flui_layer::TrackTime;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_scheduler::__runtime::DriveFrame as _;
@@ -172,6 +173,7 @@ impl UiRuntime {
                     constraints,
                     &self.text,
                     fresh,
+                    self.track_time(now),
                 )
             });
 
@@ -593,7 +595,13 @@ impl UiRuntime {
         constraints: BoxConstraints,
         text: &flui_rendering::TextContextHandle,
     ) -> Result<FramePaintOutcome, flui_foundation::TreeError<flui_rendering::RenderError>> {
-        Self::draw_prepared_frame_for_presentation(presentation, constraints, text, true)
+        Self::draw_prepared_frame_for_presentation(
+            presentation,
+            constraints,
+            text,
+            true,
+            TrackTime::REST,
+        )
     }
 
     fn draw_prepared_frame_for_presentation(
@@ -601,6 +609,7 @@ impl UiRuntime {
         constraints: BoxConstraints,
         text: &flui_rendering::TextContextHandle,
         fresh: bool,
+        at: TrackTime,
     ) -> Result<FramePaintOutcome, flui_foundation::TreeError<flui_rendering::RenderError>> {
         presentation.enter_segment_phase(SegmentPhase::Build);
         let mut phases = PhaseStopwatch::start(presentation);
@@ -769,7 +778,7 @@ impl UiRuntime {
                 && !textures_republish
                 && !presentation.owes_lost_content()
                 && !presentation.owes_debug_overlays()
-                && !presentation.tracks_moved()
+                && !presentation.tracks_moved(at)
             {
                 return Ok(FramePaintOutcome::Idle);
             }
@@ -1131,7 +1140,7 @@ impl UiRuntime {
                 // The raster side samples the frame's tracks from the frame's time on, and
                 // the events that follow are hit-tested at the same ticks (ADR-0439 §3).
                 publication.cadence =
-                    self.state_track_cadence(producer, &publication.scene, frame_time);
+                    self.state_track_cadence(producer, &publication.scene, frame_time, epoch);
                 submitted = Some((epoch, sink.submit(epoch, publication)));
             });
             let (epoch, render_verdict) = match (submitted, span_outcome) {
