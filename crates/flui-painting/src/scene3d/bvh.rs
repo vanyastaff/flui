@@ -206,19 +206,25 @@ impl MeshBvh {
         ray: Ray3d,
         cull_backfaces: bool,
     ) -> Option<MeshHit> {
-        self.intersect_signed(vertices, indices, ray, cull_backfaces, 1.0)
+        self.intersect_where(
+            vertices,
+            indices,
+            ray,
+            Sides::unmirrored(cull_backfaces),
+            |_| true,
+        )
     }
 
-    /// Intersects `ray` with `winding_sign` (`1.0` for positive-determinant model
-    /// transforms, `-1.0` for mirrored transforms that reverse triangle winding).
+    /// Where `ray` first meets a triangle on one of `sides`, past every point whose UV `is_there`
+    /// refuses.
     #[must_use]
-    pub(crate) fn intersect_signed(
+    pub(crate) fn intersect_where(
         &self,
         vertices: &[Vertex3d],
         indices: &[u32],
         ray: Ray3d,
-        cull_backfaces: bool,
-        winding_sign: f64,
+        sides: Sides,
+        is_there: impl Fn([f32; 2]) -> bool,
     ) -> Option<MeshHit> {
         if self.nodes.is_empty() {
             return None;
@@ -255,21 +261,19 @@ impl MeshBvh {
                     let v0 = vertices[indices[base] as usize];
                     let v1 = vertices[indices[base + 1] as usize];
                     let v2 = vertices[indices[base + 2] as usize];
-                    if let Some((hit_t, bary_u, bary_v)) = moller_trumbore_signed(
-                        ray,
-                        v0.position,
-                        v1.position,
-                        v2.position,
-                        cull_backfaces,
-                        winding_sign,
-                    ) && hit_t < closest_t
+                    if let Some((hit_t, bary_u, bary_v)) =
+                        moller_trumbore(ray, v0.position, v1.position, v2.position, sides)
+                        && hit_t < closest_t
                     {
-                        closest_t = hit_t;
                         let bary_w = 1.0 - bary_u - bary_v;
                         let uv = [
                             bary_w * v0.uv[0] + bary_u * v1.uv[0] + bary_v * v2.uv[0],
                             bary_w * v0.uv[1] + bary_u * v1.uv[1] + bary_v * v2.uv[1],
                         ];
+                        if !is_there(uv) {
+                            continue;
+                        }
+                        closest_t = hit_t;
                         let nx =
                             bary_w * v0.normal[0] + bary_u * v1.normal[0] + bary_v * v2.normal[0];
                         let ny =
@@ -546,24 +550,35 @@ fn ray_aabb(
     Some(tmin)
 }
 
+/// The triangles a ray may meet, by the side they turn to it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Sides {
+    /// Either side.
+    Both,
+    /// The front alone: the side its corners go around counter-clockwise.
+    Front,
+    /// The side its corners go around clockwise, which is the front under a transform that mirrors.
+    MirroredFront,
+}
+
+impl Sides {
+    /// The front alone where `cull_backfaces`, and either side otherwise.
+    pub(crate) const fn unmirrored(cull_backfaces: bool) -> Self {
+        if cull_backfaces {
+            Self::Front
+        } else {
+            Self::Both
+        }
+    }
+}
+
 /// Watertight-tolerant `f64` Moller-Trumbore ray-triangle intersection.
 pub(crate) fn moller_trumbore(
     ray: Ray3d,
     v0: [f32; 3],
     v1: [f32; 3],
     v2: [f32; 3],
-    cull_backfaces: bool,
-) -> Option<(f64, f32, f32)> {
-    moller_trumbore_signed(ray, v0, v1, v2, cull_backfaces, 1.0)
-}
-
-pub(crate) fn moller_trumbore_signed(
-    ray: Ray3d,
-    v0: [f32; 3],
-    v1: [f32; 3],
-    v2: [f32; 3],
-    cull_backfaces: bool,
-    winding_sign: f64,
+    sides: Sides,
 ) -> Option<(f64, f32, f32)> {
     let p0 = [f64::from(v0[0]), f64::from(v0[1]), f64::from(v0[2])];
     let e1 = [
@@ -578,11 +593,12 @@ pub(crate) fn moller_trumbore_signed(
     ];
     let pvec = cross3(ray.direction, e2);
     let det = dot3(e1, pvec);
-    if cull_backfaces {
-        if det * winding_sign <= 1e-10 {
-            return None;
-        }
-    } else if det.abs() <= 1e-10 {
+    let towards = match sides {
+        Sides::Both => det.abs(),
+        Sides::Front => det,
+        Sides::MirroredFront => -det,
+    };
+    if towards <= 1e-10 {
         return None;
     }
     let inv_det = 1.0 / det;

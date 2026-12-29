@@ -10,9 +10,10 @@ use flui_foundation::ValueKey;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_interaction::events::PointerEvent;
 use flui_interaction::pointer::HitTestBehavior;
+use flui_painting::paint::Image;
 use flui_painting::scene3d::{
-    Camera3d, LayerSurface, Mesh3d, MeshInstance3d, MeshSurfaceId, PbrMaterial, PointLight3d,
-    Scene3d, SceneHit,
+    AlphaMode, Camera3d, LayerSurface, Mesh3d, MeshInstance3d, MeshSurfaceId, PbrMaterial,
+    PointLight3d, Scene3d, SceneHit,
 };
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
@@ -95,6 +96,37 @@ fn a_tap_on_a_mesh_picks_it_and_a_tap_beside_it_reaches_behind() {
         1,
         "the empty corner reaches the detector behind the view"
     );
+    t.finish();
+}
+
+/// A leaf on the left half of a quad that fills the window: a click on it picks it, and one on the
+/// empty half, which shows what lies behind the view, reaches that.
+#[test]
+fn a_tap_through_the_hole_of_a_cut_out_reaches_what_shows_in_it() {
+    let texels = (0..16).flat_map(|at| [40, 160, 40, if at % 4 < 2 { 255 } else { 0 }]);
+    let leaf = PbrMaterial::default()
+        .base_color_image(Image::from_rgba8(4, 4, texels.collect()))
+        .alpha_mode(AlphaMode::Cutout { cutoff: 0.5 });
+    let camera = Camera3d::orthographic([0.0, 0.0, 4.0], [0.0, 0.0, 0.0], 1.0);
+    let quad = MeshInstance3d::new(Mesh3d::quad(2.0, 2.0), leaf, Matrix4::IDENTITY);
+    let [picks, behind] = [(); 2].map(|()| Rc::new(Cell::new(0_u32)));
+    let [picked, tapped] = [&picks, &behind].map(Rc::clone);
+    let mut t = Tester::mount(
+        Constrain::tight(Size::new(400.0, 400.0)).child(Stack::new((
+            GestureDetector::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_tap(move |_ctx| tapped.set(tapped.get() + 1))
+                .child(SizedBox::expand()),
+            Scene3dView::new(Scene3d::new(camera).with_instance(quad))
+                .on_pick(move |_ctx, _hit| picked.set(picked.get() + 1)),
+        ))),
+    );
+    let mut counts_after = |x| {
+        click(&mut t, x, 200.0);
+        (picks.get(), behind.get())
+    };
+    assert_eq!(counts_after(100.0), (1, 0), "on the leaf");
+    assert_eq!(counts_after(300.0), (1, 1), "through the hole");
     t.finish();
 }
 

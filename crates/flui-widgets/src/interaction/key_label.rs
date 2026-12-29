@@ -79,8 +79,21 @@ impl SingleActivator {
         MenuKey::new(self.trigger.clone(), modifiers)
     }
 
+    /// `keys` as `aria-keyshortcuts` lists them, one space between two. A key it has no name for is
+    /// left out.
+    pub(crate) fn aria_list(keys: &[Self]) -> String {
+        let mut list = String::new();
+        for name in keys.iter().map(Self::aria).filter(|name| !name.is_empty()) {
+            if !list.is_empty() {
+                list.push(' ');
+            }
+            list.push_str(&name);
+        }
+        list
+    }
+
     /// The key in the `aria-keyshortcuts` grammar, the same on every platform: `Control+Shift+S`.
-    pub(crate) fn aria(&self) -> String {
+    fn aria(&self) -> String {
         let trigger = match &self.trigger {
             Key::Named(key) => key.as_str().to_owned(),
             Key::Character(text) => match text.as_str() {
