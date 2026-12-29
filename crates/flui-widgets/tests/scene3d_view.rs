@@ -15,11 +15,11 @@ use flui_painting::scene3d::{
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::fixture::Constrain;
-use flui_testing::scenario::Tester;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{Tester, find, matcher};
 use flui_view::prelude::*;
 use flui_widgets::{
-    ColoredBox, GestureDetector, LayoutBuilder, Positioned, Scene3dView, SizedBox, Stack,
+    ColoredBox, GestureDetector, LayoutBuilder, Positioned, Scene3dView, Semantics, SizedBox, Stack,
 };
 
 /// A sphere to the left (instance 0) and a unit cube in the middle (instance 1), seen from four
@@ -446,5 +446,85 @@ fn a_second_child_for_an_instance_replaces_the_first() {
         ),
     );
     assert_eq!(built.get(), [false, true]);
+    t.finish();
+}
+
+/// A card on a mesh, turned over by a tap beside it, with a button at [`BUTTON_ORIGIN`].
+#[derive(Clone, StatefulView)]
+struct TurnedCard {
+    taps: Rc<Cell<u32>>,
+}
+
+struct TurnedCardState {
+    turn: Signal<f64>,
+}
+
+impl StatefulView for TurnedCard {
+    type State = TurnedCardState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> TurnedCardState {
+        TurnedCardState {
+            turn: ctx.signal(0.9),
+        }
+    }
+}
+
+impl ViewState<TurnedCard> for TurnedCardState {
+    fn build(&self, view: &TurnedCard, ctx: &dyn BuildContext) -> impl IntoView {
+        let turn = self.turn;
+        let taps = Rc::clone(&view.taps);
+        let scene = Scene3d::new(Camera3d::perspective(
+            [0.0, 0.0, 4.0],
+            [0.0, 0.0, 0.0],
+            std::f64::consts::FRAC_PI_4,
+        ))
+        .with_instance(MeshInstance3d::new(
+            Mesh3d::quad(2.0, 2.0),
+            PbrMaterial::from_color(Color::WHITE, 0.5),
+            Matrix4::rotation_y(turn.get(ctx)),
+        ));
+        let button = Semantics::new().label("Buy").button(true).child(
+            GestureDetector::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_tap(move |_ctx| taps.set(taps.get() + 1))
+                .child(SizedBox::new(80.0, 40.0)),
+        );
+        let (left, top) = BUTTON_ORIGIN;
+        Stack::new((
+            GestureDetector::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_tap(move |ctx| turn.set(ctx, turn.get(ctx) + std::f64::consts::PI))
+                .child(SizedBox::expand()),
+            Scene3dView::new(scene).surface(
+                0,
+                SURFACE,
+                Stack::new((Positioned::new(button).left(left).top(top),)),
+            ),
+        ))
+    }
+}
+
+/// A button on a turned card is found where the card shows it, so a tap at the middle of its
+/// bounds reaches it, and a card that is turned away has none for assistive technology.
+#[test]
+fn a_button_on_a_turned_card_is_found_where_it_is_drawn() {
+    let taps: Rc<Cell<u32>> = Rc::default();
+    let mut t = Tester::mount(Constrain::tight(Size::new(400.0, 400.0)).child(TurnedCard {
+        taps: Rc::clone(&taps),
+    }));
+    let button = find::button("Buy");
+    let flat = 80.0;
+    let shown = t.rect(&button);
+    assert!(
+        shown.width < 0.8 * flat,
+        "a card turned by 0.9 shows its button narrower: {shown:?}"
+    );
+    t.tap(&button);
+    assert_eq!(taps.get(), 1, "the tap lands on the button at {shown:?}");
+
+    click(&mut t, 8.0, 8.0);
+    t.expect(&button, matcher::gone());
+    click(&mut t, 8.0, 8.0);
+    assert_eq!(t.rect(&button), shown, "turned back, it is where it was");
     t.finish();
 }

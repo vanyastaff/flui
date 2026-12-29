@@ -2228,6 +2228,56 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
         "the empty corner enters neither the view nor its child"
     );
 
+    // Of three children, one shares its quad with a later one and one is on a quad turned away: the
+    // third alone is there for assistive technology, and stands where the pointer enters it.
+    let quad = |turn: f64| {
+        flui_painting::scene3d::MeshInstance3d::new(
+            flui_painting::scene3d::Mesh3d::quad(2.0, 1.0),
+            flui_painting::scene3d::PbrMaterial::default(),
+            Matrix4::rotation_y(turn),
+        )
+    };
+    let scene = cube_scene()
+        .with_instance(quad(std::f64::consts::PI))
+        .with_instance(quad(0.5));
+    let run = RenderTester::mount(
+        box_node(RenderScene3dView::new(scene.clone()).surfaces(&[
+            SurfaceBinding::new(2, Size::new(7.0, 7.0)),
+            SurfaceBinding::new(1, surface),
+            SurfaceBinding::new(2, surface),
+        ]))
+        .child(box_node(RenderColoredBox::red(1.0, 1.0)))
+        .child(box_node(RenderColoredBox::red(1.0, 1.0)))
+        .child(box_node(RenderColoredBox::red(1.0, 1.0)).label("shown")),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let size = Size::new(200.0, 200.0);
+    let view = run
+        .try_box::<RenderScene3dView>(run.root())
+        .expect("the view is the root");
+    let visited: Vec<usize> = (0..3)
+        .filter(|&child| view.visits_child_for_semantics(child, size))
+        .collect();
+    assert_eq!(visited, [2]);
+    let placed = run
+        .owner()
+        .transform_to(run.id("shown"), run.root())
+        .expect("the view places its child");
+    let at = scene
+        .with_layer_surface(2, LayerSurface::new(MeshSurfaceId::mint(), surface))
+        .raycast(
+            Point::new(150.0, 90.0),
+            Rect::from_origin_size(Point::ZERO, size),
+        )
+        .and_then(|hit| hit.surface_2d_point)
+        .expect("the turned quad is under the point");
+    let (x, y) = placed.transform_point(at.x, at.y);
+    assert!(
+        (x - 150.0).abs() < 1e-3 && (y - 90.0).abs() < 1e-3,
+        "{at:?} of the child is drawn at (150, 90) and not at ({x}, {y})"
+    );
+
     // The painted instance names the surface while a child is laid out on it, and keeps its own
     // texture under a binding with no child, which no walk would record.
     let surface_texture = |run: &flui_rendering::testing::FrameRun| {
@@ -2378,12 +2428,12 @@ fn harness_scene3d_view_enters_the_child_of_the_nearest_mesh() {
             SurfaceBinding::new(1, sizes[0]),
             SurfaceBinding::new(0, sizes[0])
         ]),
-        flui_rendering::RenderUpdateImpact::PAINT,
+        flui_rendering::RenderUpdateImpact::PAINT | flui_rendering::RenderUpdateImpact::SEMANTICS,
         "children that change places keep their layout"
     );
     assert_eq!(
         view.set_surfaces(&[SurfaceBinding::new(1, sizes[0])]),
-        flui_rendering::RenderUpdateImpact::LAYOUT
+        flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
     );
     assert_eq!(
         view.set_surfaces(&[SurfaceBinding::new(1, sizes[0])]),
