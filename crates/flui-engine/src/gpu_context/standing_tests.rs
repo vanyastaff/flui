@@ -389,7 +389,7 @@ fn a_hidden_standing_image_has_no_budget_and_stays() {
     context.set_visibility(shown, SlotVisibility::Hidden);
     let image = context.standing_image(shown).cloned();
     assert!(image.is_some());
-    context.reclaim(flui_foundation::MemoryPressureLevel::Critical);
+    context.reclaim(flui_platform::MemoryPressureLevel::Critical);
     assert_eq!(context.standing_image(shown).cloned(), image);
 }
 
