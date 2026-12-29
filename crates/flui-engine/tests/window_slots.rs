@@ -586,8 +586,8 @@ impl flui_engine::executor::RasterBackend for ReentersOwner {
         self.inner.adopt_device(device)
     }
 
-    fn can_request_devices(&self) -> bool {
-        self.inner.can_request_devices()
+    fn device_request_refusal(&self) -> Option<flui_engine::DeviceRequestRefusal> {
+        self.inner.device_request_refusal()
     }
 
     fn frame_not_presented(&mut self, slot: flui_engine::executor::SlotId, settled: SettledFrames) {

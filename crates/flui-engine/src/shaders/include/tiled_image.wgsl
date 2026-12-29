@@ -39,6 +39,7 @@ fn bicubicSampleTexture(
     let wx = mitchell_weights(t.x, MITCHELL_B, MITCHELL_C);
     let wy = mitchell_weights(t.y, MITCHELL_B, MITCHELL_C);
     var sum = vec4<f32>(0.0);
+    var span = unit_span();
     for (var j = 0; j < 4; j = j + 1) {
         let ty = tileTexel(base.y + j - 1, size.y, tile_y);
         var row = vec4<f32>(0.0);
@@ -47,12 +48,14 @@ fn bicubicSampleTexture(
             if (tx >= 0 && ty >= 0) {
                 let coord = origin + vec2<i32>(tx, ty);
                 let texel = textureLoad(tex, coord, 0);
-                row = row + vec4<f32>(texel.rgb * texel.a, texel.a) * wx[i];
+                let premultiplied = vec4<f32>(texel.rgb * texel.a, texel.a);
+                span = span_with(span, premultiplied);
+                row = row + premultiplied * wx[i];
             }
         }
         sum = sum + row * wy[j];
     }
-    let premultiplied = clamp_premultiplied(sum);
+    let premultiplied = clamp_to_span(sum, span);
     if (premultiplied.a <= 0.0) {
         return vec4<f32>(0.0);
     }

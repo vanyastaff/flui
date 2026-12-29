@@ -19,7 +19,7 @@ pub(crate) struct OpenIsolation {
     state: GpuStateStack,
     compositor: LayerCompositor,
     suppressed: usize,
-    capturing: bool,
+    capture_window: Option<crate::record::cache::CaptureWindow>,
 }
 
 /// The mesh surfaces of the frame being recorded: the ones the walk is inside, innermost
@@ -70,7 +70,7 @@ impl FramePainter {
             state: std::mem::replace(&mut self.state, state),
             compositor: std::mem::replace(&mut self.compositor, compositor),
             suppressed: std::mem::replace(&mut self.suppressed_layer_depth, 0),
-            capturing: std::mem::replace(&mut self.capturing, false),
+            capture_window: self.capture_window.take(),
         }
     }
 
@@ -108,7 +108,7 @@ impl FramePainter {
             state,
             compositor,
             suppressed,
-            capturing,
+            capture_window,
         } = open;
         if keep_budget {
             segment.budget = self.current_segment.budget.clone();
@@ -119,7 +119,7 @@ impl FramePainter {
         let mut sub_state = std::mem::replace(&mut self.state, state);
         let mut sub_compositor = std::mem::replace(&mut self.compositor, compositor);
         self.suppressed_layer_depth = suppressed;
-        self.capturing = capturing;
+        self.capture_window = capture_window;
         sub_state.recycle_frame_clips();
         sub_state.reset();
         sub_compositor.reset();

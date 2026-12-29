@@ -4,7 +4,6 @@ mod animated_inset;
 mod animated_size;
 mod aspect_ratio;
 mod baseline;
-mod center;
 mod column_content;
 mod constrained_box;
 mod constraints_transform_box;
@@ -52,14 +51,13 @@ mod wrap_split;
 // Public items are re-exported through lib.rs; pub use here so that
 // `pub use layout::X` in lib.rs has a pub path to resolve.
 // `shifted_box` is intentionally excluded — AligningShiftedBox is pub(crate)
-// internal plumbing used only by align/center.
+// plumbing of the boxes that place one child.
 pub use align::*;
 pub use animated_align::{AlignMotion, RenderAnimatedAlign};
 pub use animated_inset::RenderAnimatedInset;
 pub use animated_size::*;
 pub use aspect_ratio::*;
 pub use baseline::*;
-pub use center::*;
 pub use column_content::ColumnContent;
 pub use constrained_box::*;
 pub use constraints_transform_box::*;

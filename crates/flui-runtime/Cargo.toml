@@ -171,7 +171,7 @@ all-features = true
 # above `flui-view` and `flui-widgets` in the order, because the UI runtime it
 # owns drives a widget tree (naming no widget: see `reach-forbid`), and below
 # `flui-testing`, the headless host that pumps it;
-# `flui-app` (tier H) is its only other normal dependent. Internal: it is not an embedder API (ADR-0027 §9), except
+# `flui-app` and `flui-embed` (tier H) are its only other normal dependents. Internal: it is not an embedder API (ADR-0027 §9), except
 # the execution host-injection seam and the frame-failure report types that
 # `flui-app` re-exports (ADR-0089 §1).
 [package.metadata.flui]
@@ -181,9 +181,10 @@ order = 4
 # ADR-0047: only a host crate constructs the execution services, and no other
 # workspace crate reaches their pools. They are `pub` here only so the host can
 # construct them, so the hosts are the crates allowed a normal edge: `flui-app`,
+# `flui-embed`, whose loop is an application's own (ADR-0554),
 # and `flui-testing`, the host of the headless test loop, whose driver runs the
 # UI runtime's frame (ADR-0083 §4). Dev edges are not restricted.
-allowed-dependents = ["flui-app", "flui-testing"]
+allowed-dependents = ["flui-app", "flui-embed", "flui-testing"]
 # The UI runtime names no widget catalog: the presentation's root scopes
 # live in `flui-view`, keyboard traversal is installed by the composition
 # root through `flui_widgets::app_root`, and tests drive widgets as dev edges.

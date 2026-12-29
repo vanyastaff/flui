@@ -684,7 +684,7 @@ pub(crate) fn a_relocated_child_leaves_its_old_offset_behind() {
     let padding = insert(
         &mut owner,
         root,
-        Box::new(RenderPadding::new(EdgeInsets::all(10.0))),
+        Box::new(Mounted::new(RenderPadding::new(EdgeInsets::all(10.0)))),
     );
     let moved = insert(
         &mut owner,

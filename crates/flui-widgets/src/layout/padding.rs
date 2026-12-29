@@ -4,7 +4,7 @@ use flui_foundation::CreationSite;
 use flui_foundation::geometry::EdgeInsets;
 use flui_objects::RenderPadding;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// A widget that insets its child by the given [`EdgeInsets`].
 ///
@@ -69,25 +69,16 @@ impl Padding {
     }
 }
 
-impl RenderView for Padding {
+impl ConfiguredView for Padding {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderPadding;
+    type Render = RenderPadding;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderPadding>,
+    ) -> RenderPadding {
         RenderPadding::new(self.insets)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_padding(self.insets);
-        impact
     }
 
     flui_view::single_child_view_children!();

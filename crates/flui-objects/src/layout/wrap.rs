@@ -89,7 +89,7 @@ use flui_rendering::{
         BoxLayoutContext, PaintContext,
     },
     parent_data::BoxParentData,
-    traits::{RenderBox, TextBaseline},
+    traits::{ContentFit, RenderBox, TextBaseline},
 };
 
 use super::gap::gap;
@@ -1304,6 +1304,10 @@ impl RenderBox for RenderWrap {
         // the line above wrote them.
         let (size, overflows, decided) = self.lay_out(ctx)?;
         self.commit_pass(ctx, size, overflows, decided)
+    }
+
+    fn content_fit(&self, _size: Size) -> ContentFit {
+        ContentFit::HoldsChildren
     }
 
     fn compute_dry_layout(

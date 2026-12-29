@@ -5,7 +5,7 @@ use flui_foundation::CreationSite;
 use flui_objects::{FractionFactor, RenderFractionallySizedBox};
 use flui_painting::{Alignment, AlignmentGeometry};
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 use crate::Directionality;
 
@@ -69,10 +69,23 @@ impl FractionallySizedBox {
     fn factor(value: Option<f64>) -> Option<FractionFactor> {
         value.map(FractionFactor::new_unchecked)
     }
+}
 
-    fn build_render_object(
+impl Default for FractionallySizedBox {
+    #[track_caller]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ConfiguredView for FractionallySizedBox {
+    type Protocol = BoxProtocol;
+    type Render = RenderFractionallySizedBox;
+
+    fn configure(
         &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
+        ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderFractionallySizedBox>,
     ) -> RenderFractionallySizedBox {
         let mut render_object = RenderFractionallySizedBox::new()
             .with_alignment(Directionality::resolve_alignment(ctx, self.alignment));
@@ -83,35 +96,6 @@ impl FractionallySizedBox {
             render_object = render_object.with_height_factor(factor);
         }
         render_object
-    }
-}
-
-impl Default for FractionallySizedBox {
-    #[track_caller]
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl RenderView for FractionallySizedBox {
-    type Protocol = BoxProtocol;
-    type RenderObject = RenderFractionallySizedBox;
-
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
-        self.build_render_object(ctx)
-    }
-
-    fn update_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_width_factor(Self::factor(self.width_factor));
-        impact |= render_object.set_height_factor(Self::factor(self.height_factor));
-        impact |=
-            render_object.set_alignment(Directionality::resolve_alignment(ctx, self.alignment));
-        impact
     }
 
     flui_view::single_child_view_children!();

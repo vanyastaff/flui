@@ -766,6 +766,16 @@ pub(crate) fn swapping_the_decoration_keeps_the_render_object() {
         DecoratedBoxTransition::new(fading(&second, Color::GREEN), child_box()).foreground(),
     ));
     assert_eq!(node(&mut t), before, "the swap keeps the node");
+    let last = t
+        .frame()
+        .draw_list()
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Rect { paint, .. } => Some(paint.color),
+            _ => None,
+        })
+        .next_back();
+    assert_eq!(last, Some(Color::GREEN), "drawn over the child now");
     assert_eq!(decoration_fill(&mut t), Color::GREEN);
 
     first.set_value(1.0).expect("no build is running");

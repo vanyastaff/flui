@@ -9,6 +9,7 @@ use flui_foundation::Leaf;
 use flui_foundation::geometry::Size;
 use flui_foundation::{Subscription, inspect::Inspect};
 use flui_objects::RenderConstrainedBox;
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     RenderUpdateImpact,
     constraints::BoxConstraints,
@@ -133,9 +134,9 @@ fn scrolled(position: &ScrollPosition) -> FrameRun {
                     .label("node")
                     // Tight, so that the viewport lays out and nothing above it does.
                     .child(
-                        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                            10.0, 10.0,
-                        ))))
+                        box_node(Mounted::new(RenderConstrainedBox::new(
+                            BoxConstraints::tight(Size::new(10.0, 10.0)),
+                        )))
                         .child(box_node(viewport).label("viewport")),
                     ),
             )

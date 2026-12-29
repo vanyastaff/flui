@@ -85,6 +85,7 @@
 //! The crate is a contract crate (ADR-0095 §1): no upstream type appears in
 //! its signatures and it depends on no runtime, platform or OS crate.
 
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 #[macro_use]

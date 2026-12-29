@@ -40,6 +40,7 @@ impl GpuContext {
         slot: SlotId,
         updates: TextureUpdates,
     ) -> Result<()> {
+        let _engine = self.domain.enter();
         let Some(record) = self.slots.get_mut(slot) else {
             return Err(not_attached());
         };

@@ -13,7 +13,7 @@ use flui_platform::input::pointer::{ScrollEvent, ScrollPrecision, ScrollUnit};
 
 use super::ScrollMetrics;
 use super::nested::ScrollDevice;
-use super::scroll_owner::{AT_TARGET, ScrollOwner};
+use super::scroll_owner::{AT_TARGET, ScrollOwner, within_range};
 
 /// Where a move counted in targets goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,9 +57,7 @@ impl ScrollOwner {
         let metrics = ScrollMetrics::from(&self.controller().position());
         match snap.step(&metrics, from, steps) {
             None => ItemStep::Distance,
-            Some(target) if target.is_finite() => {
-                ItemStep::To(target.clamp(metrics.min_scroll_extent, metrics.max_scroll_extent))
-            }
+            Some(target) if target.is_finite() => ItemStep::To(within_range(&metrics, target)),
             Some(target) => {
                 tracing::warn!(
                     target,

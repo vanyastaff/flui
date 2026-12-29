@@ -41,6 +41,7 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, RRect};
 use flui_layer::{SceneBackground, TrackTime};
 use flui_painting::paint::ImageFilter;
+use flui_painting::styling::Color;
 use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner, SemanticsAssembly};
 use flui_rendering::testing::frame as reads;
@@ -235,6 +236,19 @@ where
             .host()
             .and_then(|host| host.sink().layer_tree())
             .map_or_default(|tree| flui_rendering::testing::inspect::clip_rrects_at(tree, at))
+    }
+
+    /// The colour of every tint of the scene the window presented last, depth first, as the raster
+    /// side draws it at [`shown_at`](Self::shown_at): what a painter or a fill draws in a moving
+    /// colour is recorded in white, inside a tint (ADR-0439 §2). Empty when no scene was presented.
+    #[must_use]
+    pub fn tints(&self) -> Vec<Color> {
+        let at = self.shown_at().unwrap_or(TrackTime::REST);
+        self.tester
+            .connection()
+            .host()
+            .and_then(|host| host.sink().layer_tree())
+            .map_or_default(|tree| flui_rendering::testing::inspect::tints_at(tree, at))
     }
 
     /// The time the raster side samples the scene presented last at the clock's reading now: the

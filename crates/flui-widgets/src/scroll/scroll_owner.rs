@@ -123,9 +123,11 @@ pub(crate) fn snap_target(
 /// The offset nearest to the `target` of a snap policy within the extents: a
 /// target that is not finite is replaced by the extent it points past, with a
 /// diagnostic.
-fn within_range(metrics: &ScrollMetrics, target: f64) -> f64 {
+pub(super) fn within_range(metrics: &ScrollMetrics, target: f64) -> f64 {
     if target.is_finite() {
-        target.clamp(metrics.min_scroll_extent, metrics.max_scroll_extent)
+        metrics
+            .ordered_extents()
+            .map_or(target, |(min, max)| target.clamp(min, max))
     } else {
         tracing::warn!(
             target,
@@ -1973,6 +1975,8 @@ impl ScrollOwner {
         });
         if self.alive.get() && leads && !self.runs_motion() && self.contact().is_none() {
             let _ = self.start_run(sequence, 0, 0.0, self.device_pixel_ratio(), failure);
+            // Without frames to run on, the settle that was announced is over at once.
+            self.end_activity_at_rest(failure);
         }
     }
 

@@ -211,6 +211,7 @@ pub fn paragraph_with_run_styles(
     let mut paragraph = paragraph.clone();
     paragraph.coords = coords.into();
     paragraph.ink = None;
+    paragraph.reach = None;
     for run in &mut paragraph.runs {
         run.synthesis = synthesis;
         run.coords = 0..end;

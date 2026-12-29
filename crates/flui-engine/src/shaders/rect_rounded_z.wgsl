@@ -90,7 +90,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if (in.clip_and_flags.y & BOX_FLAG_MIDDLE) != 0u {
         return vec4<f32>(in.color.rgb, in.color.a * clip_alpha);
     }
+    // The pass takes no box its map turns, leans or stretches (`is_compact_rounded_rect`).
+    let half = in.rect_size * 0.5;
     let alpha =
-        roundedBoxCoverage(p, derivatives, in.rect_size * 0.5, in.corner_radii, in.stroke_width);
+        roundedBoxCoverage(p, derivatives, half, in.corner_radii, in.stroke_width, true);
     return vec4<f32>(in.color.rgb, in.color.a * alpha * clip_alpha);
 }

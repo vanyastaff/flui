@@ -52,6 +52,7 @@ use flui_objects::{
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{ActionSequence, PointerDevice, ScrollPhase, ScrollPrecision};
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::view::{ScrollDirection, ViewportOffset};
 use flui_semantics::SemanticsRole;
 use flui_testing::fixture::Constrain;
@@ -293,7 +294,7 @@ pub(crate) fn constrained_sliver_updates_layout_without_replacing_the_child() {
             .expect("one limit");
         let child = *t
             .frame()
-            .render_all::<RenderConstrainedBox>()
+            .render_all::<Mounted<RenderConstrainedBox>>()
             .last()
             .expect("the sized box under the adapter");
         (limit, child)
