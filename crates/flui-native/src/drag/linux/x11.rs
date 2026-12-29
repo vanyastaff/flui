@@ -1698,14 +1698,14 @@ impl X11Drag {
     }
 
     /// The drag left, or its source gave up.
-    fn leave(&self, source: xproto::Window) {
+    fn leave(&self, over: xproto::Window, source: xproto::Window) {
         let mut after = After::default();
         {
             let mut state = self.state.borrow_mut();
             if state
                 .hover
                 .as_ref()
-                .is_some_and(|hover| hover.source == source)
+                .is_some_and(|hover| hover.source == source && hover.over == over)
             {
                 state.end_hover(&self.wire(), &mut after);
             }
@@ -1716,14 +1716,20 @@ impl X11Drag {
     /// The user dropped: the window hears `Dropped` with the action its
     /// cached feedback resolves, or `Exited` when it refuses, which the
     /// source hears at once.
-    fn drop_on(&self, source: xproto::Window, time: xproto::Timestamp) {
+    fn drop_on(&self, over: xproto::Window, source: xproto::Window, time: xproto::Timestamp) {
         let mut after = After::default();
         let (refused, dropped) = {
             let mut state = self.state.borrow_mut();
-            let Some(hover) = state.hover.as_ref().filter(|hover| hover.source == source) else {
+            let hover =
+                (state.hover.as_ref()).filter(|hover| hover.source == source && hover.over == over);
+            let Some(hover) = hover else {
+                drop(state);
+                // No drag of it is here: it would wait for the finish.
+                self.send(source, self.atoms.finished, model::finished(over, None));
+                self.flush();
                 return;
             };
-            let (window, over) = (hover.window.xid, hover.over);
+            let window = hover.window.xid;
             let accepted = match hover.phase {
                 Phase::Over(id) => state
                     .offers
@@ -2052,8 +2058,8 @@ impl LoopDrag for X11Drag {
                         time,
                         action,
                     } => self.position(over, source, root, time, action),
-                    Message::Leave { source } => self.leave(source),
-                    Message::Drop { source, time } => self.drop_on(source, time),
+                    Message::Leave { source } => self.leave(over, source),
+                    Message::Drop { source, time } => self.drop_on(over, source, time),
                 }
                 true
             }

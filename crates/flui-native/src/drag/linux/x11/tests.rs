@@ -1173,6 +1173,18 @@ fn a_drag_over_a_popup_is_the_windows() {
     source.position(target.xid, (20, 30), 14, atoms.copy);
     let status = source.expect_message(&target, atoms.status);
     assert_eq!(status, model::status(target.xid, Some(atoms.copy)));
+
+    // It goes over to the popup again: what it says late of the window is not of the popup's drag.
+    target.drag.popup_opened(popup, window);
+    source.enter(popup, &[atoms.utf8]);
+    source.position(popup, (310, 220), 15, atoms.copy);
+    source.expect_message(&target, atoms.status);
+    let before = target.heard().len();
+    source.send(target.xid, atoms.leave, [source.window, 0, 0, 0, 0]);
+    source.send(target.xid, atoms.drop, [source.window, 0, 16, 0, 0]);
+    let finished = source.expect_message(&target, atoms.finished);
+    assert_eq!(finished, model::finished(target.xid, None));
+    assert_eq!(target.heard().len(), before, "the popup's drag goes on");
 }
 
 /// What the target's connection selects on `window`.
@@ -2296,6 +2308,34 @@ fn a_session_released_over_a_refusing_target_is_cancelled() {
     target
         .start(request(&again))
         .expect("a second session starts");
+}
+
+/// A session let go over a target that left the screen with no word, as another application's menu
+/// that closed, ends at once: a drop there would have no answer.
+///
+/// Red-check: leave out `is_shown` in `released`.
+#[test]
+fn a_session_released_where_its_target_went_is_cancelled_at_once() {
+    let _server = server();
+    let Some(target) = Target::open(1.0) else {
+        return;
+    };
+    let other = Source::new();
+    let foreign = Foreign::open(&other);
+    let _held = Held::press(&other.connection);
+    let ended = Rc::new(Cell::new(None));
+    accepted(&target, &other, &foreign, request(&ended));
+    let connection = &other.connection;
+    connection
+        .unmap_window(foreign.window)
+        .expect("the window is unmapped");
+    let answered = connection
+        .get_input_focus()
+        .expect("the request is sent")
+        .reply();
+    answered.expect("the server took it off the screen");
+    target.release(101);
+    assert_eq!(ended.get(), Some(OsDragEnd::Cancelled));
 }
 
 /// A session with no button held would never hear its release: it does not

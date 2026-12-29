@@ -1014,13 +1014,14 @@ fn an_os_drag_over_an_x11_popup_is_its_windows() {
     // The source hears it as the pointer moves, and lets go where the popup was with no move after.
     xtest.move_to(431, 320);
     run_for(&fixture.platform, Duration::from_millis(40)).expect("the loop turns");
+    drags();
     apply(&fixture, PopupCommand::Close(popup(7)));
     let gone = drags();
     assert!(
-        matches!(gone.last(), Some(DragDropEvent::Exited { .. })),
+        matches!(gone[..], [DragDropEvent::Exited { .. }]),
         "{gone:?}"
     );
     xtest.send(BUTTON_RELEASE_EVENT, 1, (0, 0));
     run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
-    assert!(ended.borrow().is_some(), "it heard the release");
+    assert_eq!(*ended.borrow(), Some(OsDragEnd::Cancelled));
 }

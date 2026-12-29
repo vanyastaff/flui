@@ -1433,9 +1433,10 @@ impl WindowMessages for DropTargetRegistration {
         _lparam: LPARAM,
     ) -> Option<LRESULT> {
         if msg == WM_NCDESTROY {
-            // The window's last message: the target of a window whose
-            // destruction was not announced goes with it. Heard, not
+            // The window's last message: the targets of a window or popup whose
+            // destruction was not announced go with it. Heard, not
             // answered.
+            self.revoke_popups(|held| held.window.hwnd() == hwnd || held.popup == hwnd);
             Self::revoke(self.windows.take_handle(hwnd));
         }
         None
