@@ -39,6 +39,7 @@
 //! extension of a pure histogram type, and is left for a follow-up rather
 //! than rushed into this slice.
 
+use flui_foundation::ShortSort as _;
 use web_time::Duration;
 
 use crate::frame_telemetry::{FrameSnapshot, PresentOutcome};
@@ -170,7 +171,7 @@ impl Default for LatencyHistogram {
 #[must_use]
 pub fn frame_interval_histogram(snapshots: &[FrameSnapshot]) -> LatencyHistogram {
     let mut ordered: Vec<&FrameSnapshot> = snapshots.iter().collect();
-    ordered.sort_by_key(|snapshot| snapshot.frame_id);
+    ordered.sort_short_by_key(|snapshot| snapshot.frame_id);
     let mut histogram = LatencyHistogram::new();
     for pair in ordered.windows(2) {
         let interval = pair[1]
@@ -279,7 +280,7 @@ pub struct FramePace {
 #[must_use]
 pub fn frame_pace(snapshots: &[FrameSnapshot]) -> FramePace {
     let mut ordered: Vec<&FrameSnapshot> = snapshots.iter().collect();
-    ordered.sort_by_key(|snapshot| snapshot.frame_id);
+    ordered.sort_short_by_key(|snapshot| snapshot.frame_id);
     let (mut interval_total, mut intervals) = (Duration::ZERO, 0u32);
     for pair in ordered.windows(2) {
         let interval = pair[1]

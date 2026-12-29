@@ -207,7 +207,7 @@ tokio = { workspace = true, features = ["macros"] }
 # Only for the env-var contract test in `commands/run.rs`; never in the
 # `cargo install` graph. No `version`: a path-only dev-dependency is dropped
 # from the published manifest, so the CLI publishes without the framework.
-flui-hot-reload = { path = "../../packages/flui-hot-reload" }
+flui-hot-reload = { path = "../flui-hot-reload" }
 # Only for the test holding the packaged asset keys (`build::assets`) to
 # `flui_platform::assets::AssetKey`'s allow-list; path-only like the lines above.
 flui-platform = { path = "../flui-platform" }

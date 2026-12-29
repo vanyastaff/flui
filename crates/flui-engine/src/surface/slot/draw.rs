@@ -357,7 +357,7 @@ impl WindowSlot {
     fn settle(&mut self, after_present: AfterPresent, gpu: &SlotDevice<'_>) -> bool {
         let (Some(held), Some(configured)) = (self.lease.surface(), self.configured.as_mut())
         else {
-            return false;
+            unreachable!("BUG: a presented frame had a configured surface");
         };
         after_present.settle(
             &mut Acquire {

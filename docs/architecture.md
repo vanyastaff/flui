@@ -18,7 +18,7 @@ This page describes the architecture as it is. The decisions that set the target
 
 ## Layered Modular Workspace
 
-The crates under `crates/` and `packages/` and the `flui` facade form a strict directed acyclic graph (DAG). Dependencies flow downward only; circular dependencies are forbidden. Each crate exposes its public API exclusively through `lib.rs` (and an optional `prelude` module). Internal modules default to `pub(crate)`.
+The crates under `crates/` and the `flui` facade form a strict directed acyclic graph (DAG). Dependencies flow downward only; circular dependencies are forbidden. Each crate exposes its public API exclusively through `lib.rs` (and an optional `prelude` module). Internal modules default to `pub(crate)`.
 
 Each crate's manifest declares a tier, its kind and its order (`[package.metadata.flui] tier`, `tier-kind`, `order`); the root `[workspace.metadata.flui] tiers` names the tiers bottom to top. The diagram below is read from those manifests, grouped by tier, with each crate's `order` in brackets:
 

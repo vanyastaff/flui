@@ -561,24 +561,37 @@ pub(crate) struct CursorOverride {
 }
 
 impl CursorOverride {
-    /// Show `cursor` instead, if this override is still the one in force.
-    pub(crate) fn set(&self, cursor: CursorIcon) {
+    /// Show `cursor` instead if this override is still the one in force;
+    /// returns `false` once another override superseded or cleared it.
+    pub(crate) fn set(&self, cursor: CursorIcon) -> bool {
         let Some(tracker) = self.tracker.upgrade() else {
-            return;
+            return false;
         };
         {
             let mut inner = tracker.borrow_mut();
             match &mut inner.cursor_override {
                 Some((token, shown)) if Some(*token) == self.token => *shown = cursor,
-                _ => return,
+                _ => return false,
             }
         }
         publish_shown(&tracker, self.pointer);
+        true
     }
-}
 
-impl Drop for CursorOverride {
-    fn drop(&mut self) {
+    /// Whether this override's token is still the active override on its tracker.
+    pub(crate) fn is_current(&self) -> bool {
+        let Some(tracker) = self.tracker.upgrade() else {
+            return false;
+        };
+        tracker
+            .borrow()
+            .cursor_override
+            .is_some_and(|(token, _)| Some(token) == self.token)
+    }
+
+    /// Clear this override if it is still the one in force and restore the
+    /// window cursor. Idempotent: a later release or drop changes nothing.
+    pub(crate) fn release(&self) {
         let Some(tracker) = self.tracker.upgrade() else {
             return;
         };
@@ -605,6 +618,12 @@ impl Drop for CursorOverride {
         if !panicking {
             publish_shown(&tracker, self.pointer);
         }
+    }
+}
+
+impl Drop for CursorOverride {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 

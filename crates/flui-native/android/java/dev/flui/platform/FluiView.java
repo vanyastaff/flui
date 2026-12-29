@@ -9,7 +9,6 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.res.AssetFileDescriptor;
 import android.database.ContentObserver;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -19,7 +18,6 @@ import android.graphics.Point;
 import android.graphics.RectF;
 import android.net.Uri;
 import android.os.Build;
-import android.os.CancellationSignal;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -43,8 +41,6 @@ import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -766,7 +762,7 @@ public final class FluiView extends View {
     static final int MAX_PASTED_BYTES = 67108864;
 
     /**
-     * The text {@code clip}'s items hold ({@link ClipData.Item#getText}),
+     * The text {@code clip}'s items hold ({@link FluiClip#textOf}),
      * joined in order; null when none holds any, or when the joined text is
      * longer than {@link #MAX_PASTED_BYTES} as UTF-8, which refuses it whole,
      * as every host's clipboard read refuses it. Its length is counted before
@@ -779,7 +775,7 @@ public final class FluiView extends View {
         long length = 0;
         boolean any = false;
         for (int index = 0; index < clip.getItemCount(); index++) {
-            CharSequence text = clip.getItemAt(index).getText();
+            CharSequence text = FluiClip.textOf(clip.getItemAt(index));
             if (text != null) {
                 any = true;
                 length = saturatingAdd(length, utf8Length(text));
@@ -790,7 +786,7 @@ public final class FluiView extends View {
         }
         StringBuilder joined = new StringBuilder();
         for (int index = 0; index < clip.getItemCount(); index++) {
-            CharSequence text = clip.getItemAt(index).getText();
+            CharSequence text = FluiClip.textOf(clip.getItemAt(index));
             if (text != null) {
                 joined.append(text);
             }
@@ -838,7 +834,7 @@ public final class FluiView extends View {
         if (firstUri(clip) != null && Build.VERSION.SDK_INT >= 24) {
             permissions = Api24.permissions(activity, event);
         }
-        HeldDrop held = new HeldDrop(clip, permissions);
+        HeldDrop held = new HeldDrop(new FluiClip(activity, clip), permissions);
         // Held before the native side wakes FLUI, which may read it at once.
         if (drops.putIfAbsent(offer, held) != null) {
             held.release();
@@ -879,10 +875,10 @@ public final class FluiView extends View {
      * request already.
      */
     private static final class HeldDrop {
-        final ClipData clip;
+        final FluiClip clip;
         private final Object permissions;
 
-        HeldDrop(ClipData clip, Object permissions) {
+        HeldDrop(FluiClip clip, Object permissions) {
             this.clip = clip;
             this.permissions = permissions;
         }
@@ -893,8 +889,8 @@ public final class FluiView extends View {
         }
     }
 
-    /** The clip held under {@code offer}, or null when it was released or carried none. */
-    private ClipData heldClip(long offer) {
+    /** The clip held under {@code offer}, or null when it was released. */
+    private FluiClip heldClip(long offer) {
         HeldDrop held = drops.get(offer);
         return held == null ? null : held.clip;
     }
@@ -942,8 +938,8 @@ public final class FluiView extends View {
     }
 
     /**
-     * Start a system drag of what FLUI offers: plain text and HTML in one item,
-     * then one item per URI, described by every media type of the offer
+     * Start a system drag of what FLUI offers: plain text, HTML and the first
+     * URI in one item, then one per further URI, described by every media type of the offer
      * (FLUI's session identity among them). Returns whether the system started it.
      */
     public boolean startDrag(String label, String[] mimeTypes, String text, String html,
@@ -951,24 +947,7 @@ public final class FluiView extends View {
         if (Build.VERSION.SDK_INT < 24) {
             return false;
         }
-        ClipData clip = null;
-        if (text != null || html != null) {
-            CharSequence plain = text != null ? text : "";
-            ClipData.Item item = html != null ? new ClipData.Item(plain, html)
-                    : new ClipData.Item(plain);
-            clip = new ClipData(new ClipDescription(label, mimeTypes), item);
-        }
-        for (String uri : uris) {
-            ClipData.Item item = new ClipData.Item(Uri.parse(uri));
-            if (clip == null) {
-                clip = new ClipData(new ClipDescription(label, mimeTypes), item);
-            } else {
-                clip.addItem(item);
-            }
-        }
-        if (clip == null) {
-            clip = new ClipData(new ClipDescription(label, mimeTypes), new ClipData.Item(""));
-        }
+        ClipData clip = FluiClip.of(label, mimeTypes, text, html, uris);
         dragging = Api24.startDrag(this, clip, new Shadow(this, shadowWidth, shadowHeight),
                 session, flags);
         return dragging;
@@ -1001,145 +980,39 @@ public final class FluiView extends View {
     }
 
     /**
-     * The text of the drop held under {@code offer}, every item's joined, or
-     * with {@code html} the first item's HTML, as UTF-8 of at most
-     * {@code limit} bytes; null when the clip carries none or is released, or
-     * when it is larger, and then {@code read[0]} is its length. Its length
-     * is counted before anything is copied. Called on a thread of FLUI's.
+     * {@link FluiClip#text} of the drop held under {@code offer}; null when it was released,
+     * and for a drop whose text is empty. Called on a thread of FLUI's.
      */
     public byte[] readDropText(long offer, boolean html, long limit, long[] read) {
-        ClipData clip = heldClip(offer);
-        if (clip == null) {
-            return null;
-        }
-        java.util.ArrayList<CharSequence> parts = new java.util.ArrayList<CharSequence>();
-        long length = 0;
-        for (int index = 0; index < clip.getItemCount(); index++) {
-            ClipData.Item item = clip.getItemAt(index);
-            CharSequence part = html ? item.getHtmlText() : item.getText();
-            if (part == null) {
-                continue;
-            }
-            parts.add(part);
-            length = saturatingAdd(length, utf8Length(part));
-            if (html) {
-                break;
-            }
-        }
-        if (parts.isEmpty() || (!html && length == 0)) {
-            return null;
-        }
-        if (length > limit || length > Integer.MAX_VALUE) {
-            read[0] = length;
-            return null;
-        }
-        byte[] out = new byte[(int) length];
-        int at = 0;
-        for (CharSequence part : parts) {
-            at = encodeUtf8(part, out, at);
-        }
-        return out;
+        FluiClip clip = heldClip(offer);
+        byte[] text = clip == null ? null : clip.text(html, limit, read);
+        return text != null && text.length == 0 && !html ? null : text;
     }
 
     /**
-     * Every URI of the drop held under {@code offer}, when its
-     * {@code text/uri-list}, a CRLF after each, is at most {@code limit}
-     * bytes; null when the clip carries none or is released, or when the
-     * list is larger, and then {@code read[0]} is its length. Called on a
-     * thread of FLUI's.
+     * {@link FluiClip#uris} of the drop held under {@code offer}; null when it was released.
+     * Called on a thread of FLUI's.
      */
     public String[] readDropUris(long offer, long limit, long[] read) {
-        ClipData clip = heldClip(offer);
-        if (clip == null) {
-            return null;
-        }
-        java.util.ArrayList<String> uris = new java.util.ArrayList<String>();
-        long length = 0;
-        for (int index = 0; index < clip.getItemCount(); index++) {
-            Uri uri = clip.getItemAt(index).getUri();
-            if (uri == null) {
-                continue;
-            }
-            String text = uri.toString();
-            length = saturatingAdd(length, saturatingAdd(utf8Length(text), 2));
-            if (length > limit) {
-                read[0] = length;
-                return null;
-            }
-            uris.add(text);
-        }
-        return uris.isEmpty() ? null : uris.toArray(new String[0]);
+        FluiClip clip = heldClip(offer);
+        return clip == null ? null : clip.uris(limit, read);
     }
 
-    /** The most a read of a dropped URI reserves at once for a stated size. */
-    private static final int INITIAL_READ_CAPACITY = 16 * 1024 * 1024;
-
     /**
-     * The bytes behind the first content URI of the drop held under
-     * {@code offer}, at most {@code limit} of them, as FLUI's read
-     * {@code ticket}; null when it cannot be read, is larger, or
-     * {@link #cancelDropRead} stopped it. The size the provider states is
-     * asked before anything is read, and one past {@code limit} is refused
-     * then; a stream longer than it stated stops at {@code limit} all the
-     * same. {@code read[0]} is the stated size it refused, or how many bytes
-     * it read, past {@code limit} when it stopped there. While it reads it
-     * holds one buffer of the bytes (two while the buffer grows, and while
-     * the answer is copied out of it). Called on a thread of FLUI's.
+     * {@link FluiClip#bytes} of the drop held under {@code offer}, as FLUI's read
+     * {@code ticket}; null too when it was released or {@link #cancelDropRead} stopped it.
+     * Called on a thread of FLUI's.
      */
-    public byte[] readDropBytes(long offer, long ticket, long limit, long[] read) {
+    public byte[] readDropBytes(long offer, long ticket, String mime, long limit, long[] read) {
         DropRead fresh = new DropRead();
         DropRead prior = dropReads.putIfAbsent(ticket, fresh);
         DropRead running = prior != null ? prior : fresh;
         running.begun = true;
-        AssetFileDescriptor file = null;
-        InputStream stream = null;
         try {
-            Uri uri = firstUri(heldClip(offer));
-            if (uri == null || running.isCancelled()) {
-                return null;
-            }
-            file = activity.getContentResolver()
-                    .openAssetFileDescriptor(uri, "r", running.signal);
-            if (file == null) {
-                return null;
-            }
-            // The size the provider states is asked first: one past the limit
-            // is refused before a byte is read. The read below still stops at
-            // the limit, whatever was stated.
-            long declared = file.getLength();
-            if (declared > limit) {
-                read[0] = declared;
-                return null;
-            }
-            stream = file.createInputStream();
-            if (!running.attach(stream)) {
-                return null;
-            }
-            ByteArrayOutputStream out = new ByteArrayOutputStream(
-                    declared > 0 ? (int) Math.min(declared, INITIAL_READ_CAPACITY) : 16384);
-            byte[] chunk = new byte[16384];
-            int count;
-            while ((count = stream.read(chunk)) > 0) {
-                read[0] += count;
-                if (read[0] > limit) {
-                    return null;
-                }
-                out.write(chunk, 0, count);
-            }
-            return running.isCancelled() ? null : out.toByteArray();
-        } catch (Exception error) {
-            return null;
+            FluiClip clip = heldClip(offer);
+            return clip == null ? null : clip.bytes(mime, running.read, limit, read);
         } finally {
             dropReads.remove(ticket);
-            if (stream != null) {
-                closeQuietly(stream);
-            } else if (file != null) {
-                try {
-                    file.close();
-                } catch (Exception ignored) {
-                    // Nothing to recover: no stream was opened on it.
-                }
-            }
         }
     }
 
@@ -1153,7 +1026,7 @@ public final class FluiView extends View {
     public void cancelDropRead(long ticket) {
         DropRead fresh = new DropRead();
         DropRead prior = dropReads.putIfAbsent(ticket, fresh);
-        (prior != null ? prior : fresh).cancel();
+        (prior != null ? prior : fresh).read.cancel();
         if (prior == null) {
             long now = android.os.SystemClock.uptimeMillis();
             for (java.util.Map.Entry<Long, DropRead> entry : dropReads.entrySet()) {
@@ -1168,68 +1041,18 @@ public final class FluiView extends View {
     /** How long a stop waits for its read to begin, far past FLUI's deadline. */
     private static final long STALE_STOP_MILLIS = 60_000;
 
-    private static void closeQuietly(InputStream stream) {
-        if (stream != null) {
-            try {
-                stream.close();
-            } catch (Exception ignored) {
-                // Nothing to recover: the bytes were read or the read failed.
-            }
-        }
-    }
-
-    /** One read of a dropped URI's bytes, which another thread may stop. */
+    /** One read of a dropped URI's bytes, running or stopped before it began. */
     private static final class DropRead {
-        final CancellationSignal signal = new CancellationSignal();
+        final FluiClip.Read read = new FluiClip.Read();
         final long created = android.os.SystemClock.uptimeMillis();
         /** Whether {@link #readDropBytes} took it up; set once, before any read. */
         volatile boolean begun;
-        private InputStream stream;
-        private boolean cancelled;
-
-        /** Hold {@code opened} to close on cancellation; false when already stopped. */
-        synchronized boolean attach(InputStream opened) {
-            if (cancelled) {
-                return false;
-            }
-            stream = opened;
-            return true;
-        }
-
-        synchronized boolean isCancelled() {
-            return cancelled;
-        }
-
-        void cancel() {
-            InputStream opened;
-            synchronized (this) {
-                if (cancelled) {
-                    return;
-                }
-                cancelled = true;
-                opened = stream;
-            }
-            // Outside the lock: the provider's cancellation and the close
-            // may block, and the reading thread takes the lock to attach.
-            signal.cancel();
-            closeQuietly(opened);
-        }
     }
 
-    private static long saturatingAdd(long a, long b) {
+    static long saturatingAdd(long a, long b) {
         return a > Long.MAX_VALUE - b ? Long.MAX_VALUE : a + b;
     }
 
-    /**
-     * {@code text} as UTF-8, a lone surrogate as U+FFFD: the library's one
-     * copy of a clip's text, which it measures with {@link #utf8Length} first
-     * and asks for only within its limit. Any thread.
-     */
-    static byte[] utf8(CharSequence text) {
-        byte[] out = new byte[(int) Math.min(utf8Length(text), Integer.MAX_VALUE)];
-        encodeUtf8(text, out, 0);
-        return out;
-    }
 
     /**
      * The UTF-8 length of {@code text}, a lone surrogate counted as U+FFFD,
@@ -1259,7 +1082,7 @@ public final class FluiView extends View {
      * Write {@code text} as UTF-8 into {@code out} from {@code at}, a lone
      * surrogate as U+FFFD, exactly {@link #utf8Length} bytes; returns the end.
      */
-    private static int encodeUtf8(CharSequence text, byte[] out, int at) {
+    static int encodeUtf8(CharSequence text, byte[] out, int at) {
         int count = text.length();
         for (int index = 0; index < count; index++) {
             char unit = text.charAt(index);

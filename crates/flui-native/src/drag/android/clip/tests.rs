@@ -426,15 +426,15 @@ fn a_drag_offers_no_more_types_than_every_host_reads() {
     );
 }
 
-/// `FluiView.readDropBytes` asks the size the provider states before it
+/// `FluiClip.bytes` asks the size the provider states before it
 /// reads, refuses one past the request's limit with that size counted (the
 /// model reads it as `TooLarge`), and only then opens the stream, which
 /// still stops at the limit.
 fn a_dropped_uri_is_refused_on_its_stated_size_before_it_is_read() {
-    let view = crate::owner::android::java_host::java_source("dev.flui.platform.FluiView");
+    let clip = crate::owner::android::java_host::java_source("dev.flui.platform.FluiClip");
     let at = |needle: &str| {
-        view.find(needle)
-            .unwrap_or_else(|| panic!("{needle:?} in FluiView"))
+        clip.find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} in FluiClip"))
     };
     let stated = at("long declared = file.getLength();");
     let refused = at("if (declared > limit) {");

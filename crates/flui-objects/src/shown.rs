@@ -131,6 +131,7 @@
 //!   there means nothing, and the transform to it answers it all the same: whoever reads one asks
 //!   first whether the child is shown.
 
+use flui_foundation::ShortSort as _;
 use std::ops::Range;
 
 use flui_foundation::geometry::{Axis, Offset, PRECISION_ERROR_TOLERANCE, Point, Rect, Size};
@@ -519,7 +520,7 @@ impl PartsBuilder {
         }
         self.parts.spill_first();
         let parts = &mut self.parts.spill().parts;
-        parts.sort_unstable_by_key(|part| part.slots.start);
+        parts.sort_short_by_key(|part| part.slots.start);
         parts.dedup_by(|next, last| last.absorb(next));
     }
 }

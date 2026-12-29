@@ -29,6 +29,7 @@ mod links;
 
 pub use links::{ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute};
 
+use flui_foundation::ShortSort as _;
 use std::cell::OnceCell;
 
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
@@ -39,8 +40,8 @@ use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{
-    InlineSpan, LineMetrics, PlaceholderSpan, SharedText, TextAffinity, TextAlign, TextBox,
-    TextOverflow, TextPosition, TextSpan,
+    Hyphens, InlineSpan, LineMetrics, PlaceholderSpan, SharedText, TextAffinity, TextAlign,
+    TextBox, TextOverflow, TextPosition, TextSpan,
 };
 use flui_painting::{
     Canvas, Invalidation, PaintValue, TextConstraints, TextPainter, paint::Paint,
@@ -446,7 +447,7 @@ impl RenderParagraph {
                 .flat_map(|(byte, _)| [byte, byte + PlaceholderSpan::TEXT.len()]),
         );
         if cuts.len() > edges {
-            cuts.sort_unstable();
+            cuts.sort_short();
         }
         self.semantics_text_content(&self.plain_text(), &cuts)
     }
@@ -590,6 +591,13 @@ impl RenderParagraph {
     #[must_use]
     pub fn with_overflow(mut self, overflow: TextOverflow) -> Self {
         self.painter.set_overflow(overflow);
+        self
+    }
+
+    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one (builder form).
+    #[must_use]
+    pub fn with_hyphens(mut self, hyphens: Hyphens) -> Self {
+        self.painter.set_hyphens(hyphens);
         self
     }
 
@@ -762,6 +770,11 @@ impl RenderParagraph {
         impact
     }
 
+    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one.
+    pub fn set_hyphens(&mut self, hyphens: Hyphens) -> flui_rendering::RenderUpdateImpact {
+        text_invalidation_impact(self.painter.set_hyphens(hyphens), true)
+    }
+
     /// Sets whether lines break where the box is too narrow for them, and not
     /// at hard breaks alone.
     pub fn set_wrap(&mut self, wrap: bool) -> flui_rendering::RenderUpdateImpact {
@@ -929,6 +942,7 @@ impl Inspect for RenderParagraph {
         out.field("live_color", &self.live_color.get());
         out.field("max_lines", &self.painter.max_lines());
         out.field("overflow", &self.painter.overflow());
+        out.field("hyphens", &self.painter.hyphens());
         // The plain text lets a test find a paragraph by its content without walking the
         // `InlineSpan` tree, and the style lets it read a resolved text color back out. The text
         // is borrowed from the span: one run is the `text` field, several are the `text_runs`

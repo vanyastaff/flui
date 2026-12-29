@@ -6,15 +6,16 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
 
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 use flui_objects::RenderParagraph;
-use flui_painting::typography::{TextAlign, TextOverflow, TextSpan, TextStyle};
+use flui_painting::typography::{Hyphens, TextAlign, TextOverflow, TextSpan, TextStyle};
 use flui_protocol::audit::AuditRule;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::matcher::exists;
 use flui_testing::scenario::{Tester, find};
 use flui_view::IntoView;
-use flui_widgets::{AnimatedDefaultTextStyle, DefaultTextStyle, Text};
+use flui_widgets::{AnimatedDefaultTextStyle, DefaultTextStyle, RichText, Text};
 
 const NAME: &str = "Quarterly report for the board.pdf";
 
@@ -201,4 +202,37 @@ fn a_text_takes_the_alignment_of_the_style_around_it() {
     assert_eq!(align(Text::new(NAME)), [TextAlign::End]);
     let own = Text::new(NAME).align(TextAlign::Center);
     assert_eq!(align(own), [TextAlign::Center]);
+}
+
+/// A text broken at a soft hyphen is narrower by the hyphen where that is hidden, and laid out
+/// again when it is shown.
+#[test]
+fn a_text_shows_or_hides_the_hyphen_it_breaks_at() {
+    const WORD: &str = "inter\u{ad}national";
+    let of_text = |hyphens| page(Text::new(WORD).hyphens(hyphens), 70.0, 100.0);
+    let of_rich = |hyphens| {
+        let text = RichText::new(TextSpan::new(WORD)).hyphens(hyphens);
+        page(text.direction(TextDirection::Ltr), 70.0, 100.0)
+    };
+    for of in [&of_text as &dyn Fn(Hyphens) -> Constrain, &of_rich] {
+        let mut t = Tester::mount(of(Hyphens::Hidden));
+        let mut first_line = |hyphens| {
+            t.replace_root(of(hyphens));
+            t.settle();
+            let mut all = t.frame().read_all::<RenderParagraph, _>(|paragraph| {
+                let lines = paragraph.painter().line_metrics();
+                assert_eq!(lines.len(), 2);
+                lines[0].width
+            });
+            all.remove(0).1
+        };
+        let hidden = first_line(Hyphens::Hidden);
+        let shown = first_line(Hyphens::Manual);
+        assert!(
+            shown > hidden + 1.0,
+            "{shown} with a hyphen, {hidden} without"
+        );
+        assert_eq!(first_line(Hyphens::Hidden), hidden);
+        t.finish();
+    }
 }

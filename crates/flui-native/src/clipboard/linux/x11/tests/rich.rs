@@ -292,6 +292,92 @@ fn a_read_asks_an_owner_for_what_it_lists() {
     }
 }
 
+/// A read's own limit holds for text as for the other formats, and to the
+/// byte: text an owner announces past it is refused before any of it comes,
+/// and a value a few bytes past it is refused though the decoded one would
+/// fit.
+#[test]
+fn a_reads_limit_holds_before_the_value_comes_and_to_the_byte() {
+    use Written::{Atoms, Bytes, Words};
+    const TEXT: &str = "UTF8_STRING";
+    const HTML: &str = "text/html";
+    let Some(_server) = server() else {
+        return;
+    };
+    let table: [(&[(&str, Written)], u64); 2] = [
+        (
+            &[("TARGETS", Atoms(&[TEXT])), (TEXT, Words("INCR", &[2048]))],
+            1024,
+        ),
+        (
+            &[
+                ("TARGETS", Atoms(&[HTML])),
+                (HTML, Bytes(HTML, b"\xef\xbb\xbf<p>a\0")),
+            ],
+            5,
+        ),
+    ];
+    for (written, limit) in table {
+        let _owner = AnsweringOwner::start(written);
+        let limits = TransferLimits::default().with_max_bytes(limit);
+        let ask = ClipboardAsk::new(vec![ClipboardFormat::Html, ClipboardFormat::Text], limits);
+        assert_eq!(
+            Answers::new().read_formats(&clipboard(), ask),
+            Err(ClipboardError::TooLarge),
+            "within {limit} bytes"
+        );
+    }
+}
+
+/// A read that asks for nothing X11 has a name for is answered at once: an
+/// owner that answers no request is not waited for.
+#[test]
+fn a_read_for_nothing_waits_for_no_owner() {
+    let Some(_server) = server() else {
+        return;
+    };
+    let _silent = silent_owner();
+    let reader = clipboard();
+    let nameless = format!("image/{}", "x".repeat(usize::from(u16::MAX)));
+    for formats in [vec![], vec![media(&nameless)]] {
+        let started = Instant::now();
+        assert_eq!(
+            Answers::new().read_formats(&reader, ask(&formats)),
+            Ok(None),
+            "{} formats",
+            formats.len()
+        );
+        let took = started.elapsed();
+        assert!(took < TRANSFER_TIMEOUT, "the read took {took:?}");
+    }
+}
+
+/// An owner that announced markup in chunks and then says it has none is
+/// read to the end: its chunks come into the property all the same, and the
+/// next format is not asked for into it.
+#[test]
+fn a_transfer_under_way_is_not_refused_after_all() {
+    use Written::{Atoms, Bytes, Words};
+    const TEXT: &str = "UTF8_STRING";
+    const HTML: &str = "text/html";
+    let Some(_server) = server() else {
+        return;
+    };
+    let owner = AnsweringOwner::start(&[
+        ("TARGETS", Atoms(&[HTML, TEXT])),
+        (HTML, Words("INCR", &[0])),
+        (TEXT, Bytes(TEXT, b"words")),
+    ]);
+    assert_eq!(
+        Answers::new().read_formats(
+            &clipboard(),
+            ask(&[ClipboardFormat::Html, ClipboardFormat::Text])
+        ),
+        Ok(Some(html("")))
+    );
+    assert_eq!(*owner.asked.lock(), [atom("TARGETS"), atom(HTML)]);
+}
+
 /// A text read asks an owner that lists its targets for text alone: one that
 /// holds a picture, which may answer whatever it is asked with it, is asked
 /// for none, and one that names no charset is read all the same.

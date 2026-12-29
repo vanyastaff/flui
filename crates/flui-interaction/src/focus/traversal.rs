@@ -6,6 +6,7 @@ use super::{
     TraversalDirection, TraversalEdgeBehavior,
 };
 use crate::ids::FocusNodeId;
+use flui_foundation::ShortSort as _;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Rect;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -166,7 +167,8 @@ impl GroupOrderSnapshot {
                 for (rank, &node_id) in order.iter().enumerate() {
                     ranks.entry(node_id).or_insert(rank);
                 }
-                members.sort_by_key(|node| ranks.get(&node.id()).copied().unwrap_or(usize::MAX));
+                members
+                    .sort_short_by_key(|node| ranks.get(&node.id()).copied().unwrap_or(usize::MAX));
             } else {
                 if let Some(&group_idx) = self.group_by_id.get(&id) {
                     let group = &self.groups[group_idx];
@@ -242,7 +244,7 @@ fn group_order(
         for (rank, &node_id) in order.iter().enumerate() {
             ranks.entry(node_id).or_insert(rank);
         }
-        nodes.sort_by_key(|node| ranks.get(&node.id()).copied().unwrap_or(usize::MAX));
+        nodes.sort_short_by_key(|node| ranks.get(&node.id()).copied().unwrap_or(usize::MAX));
     } else {
         failure.run(|| config.policy.order(&mut nodes, config.direction));
         snapshot.order(&mut nodes, cache, failure);
@@ -267,16 +269,80 @@ pub(super) fn linear_step(
     let Some(current) = current else {
         // A scope that holds the focus with nothing in it to enter has no place in
         // the order around it, so the scope around it is entered as if anew.
-        let mut scope = Rc::clone(scope);
+        let transitions = manager.transitions();
+        let origin = scope;
+        let origin_node = origin.as_focus_node();
+        let origin_generation = origin_node.attachment_generation();
+        let mut failure = FocusClosePanic::for_rejection(origin_node.traversal_close_mode());
+        let mut current_scope = Rc::clone(scope);
+        let mut result = ResolvedStep::None;
         loop {
-            let step = scope.step(None, direction);
+            if failure.preserving() {
+                break;
+            }
+            let scope_node = current_scope.as_focus_node();
+            let scope_id = scope_node.id();
+            let scope_generation = scope_node.attachment_generation();
+            let origin_valid = || {
+                !manager.is_closed()
+                    && manager.transitions() == transitions
+                    && origin_node.is_attached()
+                    && origin_node.attachment_generation() == origin_generation
+                    && origin_node
+                        .manager()
+                        .is_some_and(|owner| std::ptr::eq(owner.as_ref(), manager))
+                    && (origin_node.id() == scope_id
+                        || origin_node
+                            .ancestors()
+                            .any(|parent| parent.id() == scope_id))
+            };
+            if !origin_valid()
+                || !scope_node.is_attached()
+                || !scope_node
+                    .manager()
+                    .is_some_and(|owner| std::ptr::eq(owner.as_ref(), manager))
+            {
+                break;
+            }
+            let step = failure
+                .invoke(|| current_scope.step(None, direction))
+                .unwrap_or_default();
+            if failure.preserving()
+                || !origin_valid()
+                || !scope_node.is_attached()
+                || scope_node.attachment_generation() != scope_generation
+                || !scope_node
+                    .manager()
+                    .is_some_and(|owner| std::ptr::eq(owner.as_ref(), manager))
+            {
+                failure.retire(step);
+                break;
+            }
+            if let ResolvedStep::Focus(target) = &step {
+                if eligible(manager, target)
+                    && target.ancestors().any(|parent| parent.id() == scope_id)
+                {
+                    result = step;
+                } else {
+                    failure.retire(step);
+                }
+                break;
+            }
             let leaves = matches!(step, ResolvedStep::None)
-                && scope.traversal_edge_behavior() == TraversalEdgeBehavior::ParentScope;
-            match scope.as_focus_node().enclosing_scope() {
-                Some(around) if leaves => scope = around,
-                _ => return step,
+                && current_scope.traversal_edge_behavior() == TraversalEdgeBehavior::ParentScope;
+            match scope_node.enclosing_scope() {
+                Some(around) if leaves => {
+                    let previous = std::mem::replace(&mut current_scope, around);
+                    failure.retire(previous);
+                }
+                _ => {
+                    result = step;
+                    break;
+                }
             }
         }
+        failure.retire(current_scope);
+        return failure.finish_with(result);
     };
     let transitions = manager.transitions();
     let current_generation = current.attachment_generation();
@@ -316,21 +382,26 @@ pub(super) fn linear_step(
             Boundary::Group(group, config) => {
                 let nodes = group_order(group, current, config.clone(), &mut cache, &mut failure);
                 let index = nodes.iter().position(|node| Rc::ptr_eq(node, current));
-                let target = match direction {
-                    TraversalDirection::Forward => index.and_then(|index| nodes.get(index + 1)),
-                    TraversalDirection::Backward => index
-                        .and_then(|index| index.checked_sub(1).and_then(|index| nodes.get(index))),
+                let group_id = group.id();
+                let valid = |node: &Rc<FocusNode>| {
+                    eligible(manager, node)
+                        && node.ancestors().any(|parent| parent.id() == group_id)
                 };
+                let target =
+                    match direction {
+                        TraversalDirection::Forward => index
+                            .and_then(|index| nodes[index + 1..].iter().find(|node| valid(node))),
+                        TraversalDirection::Backward => index
+                            .and_then(|index| nodes[..index].iter().rev().find(|node| valid(node))),
+                    };
                 let result = if let Some(target) = target {
                     ResolvedStep::Focus(Rc::clone(target))
                 } else {
                     match config.edge {
                         TraversalEdgeBehavior::ClosedLoop => match direction {
-                            TraversalDirection::Forward => {
-                                nodes.iter().find(|node| eligible(manager, node))
-                            }
+                            TraversalDirection::Forward => nodes.iter().find(|node| valid(node)),
                             TraversalDirection::Backward => {
-                                nodes.iter().rev().find(|node| eligible(manager, node))
+                                nodes.iter().rev().find(|node| valid(node))
                             }
                         }
                         .map_or(ResolvedStep::None, |node| {
@@ -613,6 +684,8 @@ pub(super) fn directional_step(
     current: &Rc<FocusNode>,
     direction: FocusDirection,
 ) -> ResolvedStep {
+    let transitions = manager.transitions();
+    let current_generation = current.attachment_generation();
     // Retain every backing node and freeze edges before a provider can replace
     // registrations, release the last external owner, or reparent a subtree.
     let mut scopes: SmallVec<[Rc<FocusScopeNode>; 8]> = SmallVec::new();
@@ -654,6 +727,9 @@ pub(super) fn directional_step(
             .enumerate()
             .take(outermost_reachable.saturating_add(1))
         {
+            if failure.preserving() {
+                break;
+            }
             if let Some(target) = spatial_target(
                 &search,
                 &boundary.node,
@@ -669,6 +745,7 @@ pub(super) fn directional_step(
                 TraversalEdgeBehavior::Stop => break,
                 TraversalEdgeBehavior::LeaveView => {
                     step = ResolvedStep::Unfocus;
+                    selected_boundary = Some(boundary.node.id());
                     break;
                 }
                 TraversalEdgeBehavior::ClosedLoop => {
@@ -702,9 +779,23 @@ pub(super) fn directional_step(
         failure.retire(scope);
     }
     let step = failure.finish_with(step);
-    if !manager
-        .primary_focus()
-        .is_some_and(|focused| Rc::ptr_eq(&focused, current))
+    // Discard the step if a provider moved focus, closed the manager, detached
+    // or reparented `current`, or moved `current` out of `selected_boundary`.
+    if manager.transitions() != transitions
+        || manager.is_closed()
+        || !current.is_attached()
+        || current.attachment_generation() != current_generation
+        || !current
+            .manager()
+            .is_some_and(|owner| std::ptr::eq(owner.as_ref(), manager))
+        || !manager
+            .primary_focus()
+            .is_some_and(|focused| Rc::ptr_eq(&focused, current))
+    {
+        return ResolvedStep::None;
+    }
+    if !matches!(step, ResolvedStep::None)
+        && !selected_boundary.is_some_and(|id| current.ancestors().any(|parent| parent.id() == id))
     {
         return ResolvedStep::None;
     }

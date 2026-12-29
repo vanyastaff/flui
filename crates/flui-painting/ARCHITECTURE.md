@@ -299,7 +299,8 @@ as wide as with it, for the break, the alignment, the caret and the least intrin
 whose hyphen leaves the box is not taken. Parley does not say where a line it has just broken ends, so
 `ClusterEnds` tells it from the line's width and asks the broken layout once at the end; an end told wrong
 is corrected and the lines are broken again. A text with such a line is broken at each new width, since no range of
-widths is known to keep its lines.
+widths is known to keep its lines. Under `Hyphens::Hidden` the line ends there with nothing drawn or counted,
+and the shape cache keeps the text apart from the same one with its hyphens.
 
 A text on one line, left to right, of one style and a glyph a cluster, is kept as a `Label`
 (`parley_text/shape/label.rs`, ADR-0533): the run's face and metrics, and a glyph and an advance a letter. A
@@ -802,7 +803,7 @@ tests load them.
 
 **Choice:** [`TextPainter`](src/text_painter/measure.rs) min and max intrinsic widths are read off the
 shaping (`ParagraphLayout::content_widths`): the widest run no line may break in and the whole text on
-the lines its hard breaks give it; a part that ends at a soft hyphen counts with its hyphen. `max_lines` and the height of a box do not reach them. Where an
+the lines its hard breaks give it; a part that ends at a soft hyphen counts with the hyphen it shows. `max_lines` and the height of a box do not reach them. Where an
 ellipsis may stand for some of the text, the least width has room for it, or for the whole text where
 that is narrower. `layout`, `dry_size`, `intrinsic_height` and `dry_baseline` are cut as the layout is.
 

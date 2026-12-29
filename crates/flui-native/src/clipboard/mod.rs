@@ -27,7 +27,7 @@ pub(crate) mod apple;
 #[cfg(any(windows, test, feature = "testing"))]
 pub(crate) mod cf_html;
 mod headless;
-#[cfg(any(windows, apple_host, test))]
+#[cfg(any(windows, apple_host, target_os = "android", test))]
 mod lane;
 #[cfg(linux_host)]
 pub(crate) mod linux;
@@ -35,7 +35,7 @@ pub(crate) mod linux;
 mod page;
 #[cfg(any(windows, test))]
 mod patience;
-#[cfg(any(windows, apple_host, test))]
+#[cfg(any(windows, apple_host, target_os = "android", test))]
 mod queued;
 #[cfg(linux_host)]
 pub(crate) mod text;
