@@ -268,6 +268,8 @@ mod capture_writer;
 mod close_guard;
 #[path = "controller_restart.rs"]
 mod controller_restart;
+#[path = "drawn_window.rs"]
+mod drawn_window;
 #[path = "first_frame_deferral.rs"]
 mod first_frame_deferral;
 #[path = "frame_capture.rs"]

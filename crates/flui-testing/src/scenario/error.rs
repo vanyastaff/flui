@@ -187,6 +187,15 @@ pub enum TestError {
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
+    /// The renderer the window was mounted with drew no image of a frame a recomputation compares
+    /// ([`TestWindow::drawn_by`](super::TestWindow::drawn_by)).
+    #[non_exhaustive]
+    NotDrawn {
+        /// What the renderer answered.
+        reason: String,
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
     /// A recomputation sent no reassemble: the window was hidden, so it would present no frame,
     /// or its UI runtime refused the request (its command inbox is full). Nothing was
     /// compared, and the tree is as it was.
@@ -239,6 +248,7 @@ impl TestError {
             | Self::Unanswered { diagnosis, .. }
             | Self::Stale { diagnosis, .. }
             | Self::Golden { diagnosis, .. }
+            | Self::NotDrawn { diagnosis, .. }
             | Self::NotRecomputed { diagnosis } => diagnosis,
         }
     }
@@ -262,6 +272,7 @@ impl TestError {
             | Self::Unanswered { diagnosis, .. }
             | Self::Stale { diagnosis, .. }
             | Self::Golden { diagnosis, .. }
+            | Self::NotDrawn { diagnosis, .. }
             | Self::NotRecomputed { diagnosis } => diagnosis,
         }
     }
@@ -406,6 +417,12 @@ impl TestError {
                 Ok(())
             }
             Self::Golden { reason, .. } => f.write_str(reason),
+            Self::NotDrawn { reason, .. } => {
+                write!(
+                    f,
+                    "the window's renderer drew no image to compare: {reason}"
+                )
+            }
             Self::NotRecomputed { .. } => f.write_str(
                 "the window presented no frame for the reassemble, so nothing was recomputed",
             ),

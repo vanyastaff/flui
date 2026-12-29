@@ -1783,7 +1783,9 @@ steps around the Command IR, and keeps recordings and an image between frames (A
 | Two captures: `Raster` equal, `Pixels` different, and `recompute` holds in both | the replay or a shader; across two adapters, the adapter. The full lane runs the readbacks on GL as well as Vulkan |
 | A frame's raster counts (`FrameReport::raster`) moved and its other counts did not | the engine's work for a frame; its pipelines built and recordings evicted are the context's work since the previous report |
 
-The `Raster` and `Pixels` seams wait for the renderer under test
+A capture holds `Pixels` at a window mounted with a renderer (`TestWindow::drawn_by`), a line a row
+of device pixels, so two images part at the topmost row that differs. The engine's renderer behind it
+and the `Raster` seam are not built yet
 ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
 
 **A failure on a device that the headless host does not show.** The device's input recording

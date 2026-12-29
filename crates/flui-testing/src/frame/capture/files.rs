@@ -12,6 +12,7 @@
 //! settled=true
 //! step=4
 //! frame=3
+//! renderer=absent
 //! seams=build configuration layout paint semantics scene
 //! ```
 //!
@@ -28,7 +29,8 @@ use flui_platform::TargetPlatform;
 
 use flui_protocol::client::FrameCaptureWrite;
 
-use super::{CaptureHeader, FrameCapture};
+use super::CapturedImage;
+use super::{CaptureHeader, CapturedRenderer, FrameCapture};
 use crate::scenario::Headless;
 use crate::seam::Seam;
 
@@ -210,7 +212,7 @@ impl<S> Headless<S> {
         if self.host().is_none() {
             return FrameCaptureWrite::NoFrame;
         }
-        match self.capture(step).write(directory) {
+        match self.capture(step, CapturedImage::Kept).write(directory) {
             Ok(()) => FrameCaptureWrite::Written,
             Err(error) => FrameCaptureWrite::Refused(error.to_string()),
         }
@@ -226,8 +228,14 @@ fn header_text(header: &CaptureHeader, seams: &[Seam]) -> String {
         settled,
         step,
         frame,
+        renderer,
     } = header;
     let scale = scale.map_or_else(|| "none".to_owned(), |scale| scale.get().to_string());
+    let renderer = match renderer {
+        CapturedRenderer::Absent => "absent".to_owned(),
+        CapturedRenderer::Drew => "drew".to_owned(),
+        CapturedRenderer::Refused(reason) => format!("refused: {reason}"),
+    };
     let seams = seams
         .iter()
         .map(|seam| seam.name())
@@ -235,7 +243,7 @@ fn header_text(header: &CaptureHeader, seams: &[Seam]) -> String {
         .join(" ");
     format!(
         "size={}x{}\nscale={scale}\nplatform={platform}\nsettled={settled}\nstep={step}\n\
-         frame={frame}\nseams={seams}\n",
+         frame={frame}\nrenderer={renderer}\nseams={seams}\n",
         size.width, size.height
     )
 }
@@ -389,6 +397,16 @@ fn parse_header(text: &str) -> Result<(CaptureHeader, Vec<Seam>), (usize, String
     let frame = frame
         .parse::<u64>()
         .map_err(|_| (line, format!("`{frame}` is not a count of frames")))?;
+    let (line, renderer) = field("renderer")?;
+    let renderer = match renderer {
+        "absent" => CapturedRenderer::Absent,
+        "drew" => CapturedRenderer::Drew,
+        other => CapturedRenderer::refused(
+            other
+                .strip_prefix("refused: ")
+                .ok_or_else(|| (line, format!("`{other}` is no answer of a renderer")))?,
+        ),
+    };
     let (line, listed) = field("seams")?;
     let mut seams = Vec::new();
     // An empty list holds no seam; any other is the names, a space between two.
@@ -417,6 +435,7 @@ fn parse_header(text: &str) -> Result<(CaptureHeader, Vec<Seam>), (usize, String
         settled,
         step,
         frame,
+        renderer,
     };
     // A number has more than one text that reads as it (`+3`, `1e0`, `800.0`), and `write`
     // prints one: a header in another is not one this build wrote.
@@ -453,7 +472,7 @@ mod tests {
 
     use flui_platform::TargetPlatform;
 
-    use super::{CaptureHeader, FrameCapture};
+    use super::{CaptureHeader, CapturedRenderer, FrameCapture};
 
     /// A capture of no seam on a window of `size`, at `scale`.
     fn capture(size: Size, scale: Option<DevicePixelRatio>) -> FrameCapture {
@@ -465,6 +484,7 @@ mod tests {
                 settled: false,
                 step: 0,
                 frame: 0,
+                renderer: CapturedRenderer::Absent,
             },
             seams: Vec::new(),
             records: Vec::new(),
@@ -492,7 +512,9 @@ mod tests {
             capture.write(root.path()).expect("the capture is written");
             assert_eq!(
                 std::fs::read_to_string(root.path().join("header.txt")).expect("a header"),
-                format!("{printed}\nplatform=unknown\nsettled=false\nstep=0\nframe=0\nseams=\n")
+                format!(
+                    "{printed}\nplatform=unknown\nsettled=false\nstep=0\nframe=0\nrenderer=absent\nseams=\n"
+                )
             );
             assert_eq!(
                 FrameCapture::try_read(root.path()).expect("the capture is read back"),

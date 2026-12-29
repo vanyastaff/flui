@@ -93,6 +93,7 @@ mod turn;
 mod window;
 mod window_control;
 mod window_lifecycle;
+pub(crate) mod window_renderer;
 mod windows;
 mod work_totals;
 
@@ -1096,6 +1097,11 @@ impl HeadlessHost {
     /// the host that moves time goes through it.
     pub fn advance(&self, dt: Duration) {
         self.scripted.clock.advance(dt);
+    }
+
+    /// Draws the frames the sink presents from now on through a renderer of `open`.
+    pub(crate) fn draw_with(&mut self, open: window_renderer::OpenRenderer) {
+        self.sink.draw_with(open);
     }
 
     /// The sink frames are submitted through.

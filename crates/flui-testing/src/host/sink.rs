@@ -6,8 +6,11 @@ use std::num::NonZeroU32;
 
 use flui_layer::{
     LayerTree, Lineage, ScenePublication, SceneVersion, TextureRegistry, TextureUpdates,
+    testing::RasterImage,
 };
 use flui_runtime::sink::{FrameSink, SubmitVerdict};
+
+use super::window_renderer::{OpenRenderer, WindowRenderer};
 
 /// The frame sink of a [`HeadlessHost`](super::HeadlessHost): a surface of fixed size that
 /// presents every scene and keeps the last version, unless told to leave
@@ -54,6 +57,8 @@ pub struct HeadlessSink {
     /// The fault of the frame submitted last, until the UI runtime takes it
     /// ([`FrameSink::take_gpu_fault`]).
     gpu_fault: Option<flui_foundation::GpuFault>,
+    /// What draws the frames, at a window mounted with a renderer; `None` where nothing does.
+    renderer: Option<WindowRenderer>,
 }
 
 /// Why a [`HeadlessSink`] leaves a frame unshown, as a real surface does:
@@ -142,7 +147,29 @@ impl HeadlessSink {
             cadence: None,
             settled: None,
             gpu_fault: None,
+            renderer: None,
         }
+    }
+
+    /// Draws every later frame through a renderer of `open`.
+    pub(super) fn draw_with(&mut self, open: OpenRenderer) {
+        self.renderer = Some(WindowRenderer::new(open));
+    }
+
+    /// The image the window's renderer keeps, or why there is none; `None` at a window mounted with
+    /// no renderer.
+    pub(crate) fn kept_image(&self) -> Option<Result<RasterImage, String>> {
+        Some(self.renderer.as_ref()?.image())
+    }
+
+    /// The scene presented last drawn whole by a renderer that kept nothing; `None` as
+    /// [`Self::kept_image`].
+    pub(crate) fn image_from_nothing(&self) -> Option<Result<RasterImage, String>> {
+        let renderer = self.renderer.as_ref()?;
+        Some(match self.version() {
+            Some(version) => renderer.image_from_nothing(version),
+            None => renderer.image(),
+        })
     }
 
     /// Replaces the registries a publication takes its texture updates from
@@ -164,6 +191,11 @@ impl HeadlessSink {
         };
         if let Some((_, registry)) = self.registries.iter().find(|(of, _)| *of == lineage) {
             registry.take_updates_into(&mut self.textures);
+            if let Some(renderer) = &mut self.renderer
+                && !self.textures.is_empty()
+            {
+                renderer.present_textures(&self.textures);
+            }
         }
     }
 
@@ -274,6 +306,11 @@ impl FrameSink for HeadlessSink {
         } else {
             self.unclaimed = Some(lineage);
         }
+        self.reported_raster = self.next_raster.take();
+        if let Some(renderer) = &mut self.renderer {
+            let drawn = renderer.present(&publication, self.size, &self.textures);
+            self.reported_raster = self.reported_raster.or(drawn);
+        }
         self.cadence = publication.cadence;
         self.last = Some((publication.scene, OnceCell::new()));
         self.submits = self.submits.saturating_add(1);
@@ -281,7 +318,6 @@ impl FrameSink for HeadlessSink {
             self.presented.pop_front();
         }
         self.presented.push_back(epoch);
-        self.reported_raster = self.next_raster.take();
         SubmitVerdict::Presented
     }
 

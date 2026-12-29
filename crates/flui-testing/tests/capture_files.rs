@@ -91,7 +91,7 @@ fn a_capture_survives_its_text() {
         header,
         format!(
             "size=800x600\nscale=1\nplatform=macos\nsettled=true\nstep={}\nframe={}\n\
-             seams=build configuration layout paint semantics scene\n",
+             renderer=absent\nseams=build configuration layout paint semantics scene\n",
             capture.taken_on().step,
             capture.taken_on().frame
         )
@@ -282,6 +282,7 @@ fn entries_named_like_a_capture_are_not_taken_for_one() {
 #[test]
 fn a_header_in_another_form_is_refused_at_its_line() {
     const READ: &str = "size=800x600\nscale=1\nplatform=linux\nsettled=false\nstep=2\nframe=1\n\
+                        renderer=absent\n\
                         seams=build\n";
     let root = tempfile::tempdir().expect("a scratch directory");
     fs::write(root.path().join("header.txt"), READ).expect("a header");
@@ -295,9 +296,9 @@ fn a_header_in_another_form_is_refused_at_its_line() {
         ("size=800x600\nscale=1", "scale=1\nsize=800x600", 1),
         ("scale=1\n", "scale=wide\n", 2),
         ("frame=1", "frame=-1", 6),
-        ("seams=build", "seams=layout build", 7),
-        ("seams=build\n", "seams=build\nextra=2\n", 8),
-        ("seams=build\n", "", 7),
+        ("seams=build", "seams=layout build", 8),
+        ("seams=build\n", "seams=build\nextra=2\n", 9),
+        ("seams=build\n", "", 8),
         ("size=800x600", "size=800", 1),
         ("size=800x600", "size=infx600", 1),
         ("size=800x600", "size=-5x600", 1),
@@ -309,10 +310,12 @@ fn a_header_in_another_form_is_refused_at_its_line() {
         ("step=2", "step=-2", 5),
         ("step=2", "step=+2", 5),
         ("frame=1", "frame=+1", 6),
-        ("seams=build", "seams=build build", 7),
-        ("seams=build", "seams=glyphs", 7),
-        ("seams=build", "seams=build ", 7),
-        ("seams=build\n", "seams=build", 7),
+        ("seams=build", "seams=build build", 8),
+        ("seams=build", "seams=glyphs", 8),
+        ("seams=build", "seams=build ", 8),
+        ("seams=build\n", "seams=build", 8),
+        ("renderer=absent", "renderer=gone", 7),
+        ("renderer=absent\n", "", 7),
         ("platform=linux\n", "", 3),
         ("settled=false\n", "", 4),
         ("step=2\n", "", 5),

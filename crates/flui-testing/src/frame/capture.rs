@@ -29,11 +29,14 @@
 //! assert_eq!(parted.blamed[0].seam, Seam::Configuration);
 //! ```
 
+use std::hash::Hasher as _;
+
 use flui_foundation::geometry::{DevicePixelRatio, Size, WindowMetrics};
 use flui_foundation::testing::seam::Record;
-use flui_layer::SceneVersion;
+use flui_layer::{SceneVersion, testing::RasterImage};
 use flui_platform::{PlatformWindow as _, TargetPlatform};
 use flui_rendering::testing::seam as render_seam;
+use rustc_hash::FxHasher;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
@@ -64,6 +67,36 @@ pub struct CaptureHeader {
     pub step: u64,
     /// How many frames the window had presented.
     pub frame: u64,
+    /// What the window's renderer made of the frame.
+    pub renderer: CapturedRenderer,
+}
+
+/// What a window's renderer made of the frame a capture was taken of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CapturedRenderer {
+    /// The window was mounted with no renderer, so nothing draws its frames.
+    Absent,
+    /// It keeps an image, which the capture holds at [`Seam::Pixels`].
+    Drew,
+    /// It keeps no image, for this reason, in one line.
+    Refused(String),
+}
+
+impl CapturedRenderer {
+    /// The refusal `reason` states, its line breaks and runs of blanks each one space.
+    fn refused(reason: &str) -> Self {
+        Self::Refused(reason.split_whitespace().collect::<Vec<&str>>().join(" "))
+    }
+}
+
+/// Which image a capture holds at [`Seam::Pixels`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CapturedImage {
+    /// The one the window's renderer keeps.
+    Kept,
+    /// The scene drawn whole by a renderer that kept nothing.
+    FromNothing,
 }
 
 /// The records of one frame, a text a [`Seam`], taken by [`Frame::capture`].
@@ -167,6 +200,23 @@ fn scene_record(version: &SceneVersion) -> String {
     record.finish()
 }
 
+/// The `Pixels` record: the size of `image`, then a line a row of device pixels, the row and a
+/// fingerprint of its bytes, so two images part at the topmost row that differs.
+fn pixels_record(image: &RasterImage) -> String {
+    let mut record = Record::new();
+    record.line(0, format_args!("{} by {}", image.width, image.height));
+    let row_bytes = usize::try_from(image.width)
+        .expect("BUG: an image held in memory has a width of memory")
+        .saturating_mul(4)
+        .max(1);
+    for (row, pixels) in image.rgba.chunks_exact(row_bytes).enumerate() {
+        let mut hasher = FxHasher::default();
+        hasher.write(pixels);
+        record.line(1, format_args!("row {row}: {:016x}", hasher.finish()));
+    }
+    record.finish()
+}
+
 impl<S> Frame<'_, S>
 where
     Headless<S>: Target,
@@ -178,13 +228,13 @@ where
     /// presented one. A connection whose test has ended holds no seam.
     #[must_use]
     pub fn capture(&self) -> FrameCapture {
-        self.capture_of_step(self.tester.journal_step())
+        self.capture_of_step(self.tester.journal_step(), CapturedImage::Kept)
     }
 
     /// [`Self::capture`], its header naming `step` of the journal: the step a verb that captures
     /// within steps of its own files the capture under.
-    pub(crate) fn capture_of_step(&self, step: u64) -> FrameCapture {
-        self.tester.connection().capture(step)
+    pub(crate) fn capture_of_step(&self, step: u64, image: CapturedImage) -> FrameCapture {
+        self.tester.connection().capture(step, image)
     }
 }
 
@@ -193,7 +243,7 @@ impl<S> Headless<S> {
     /// the header naming `step` of the tester's journal, read from the trees as they stand:
     /// [`Frame::capture`] after the owner turn that lends the frame, a tester's writer with no
     /// turn.
-    pub(crate) fn capture(&self, step: u64) -> FrameCapture {
+    pub(crate) fn capture(&self, step: u64, image: CapturedImage) -> FrameCapture {
         let mut capture = FrameCapture {
             header: CaptureHeader {
                 size: Size::ZERO,
@@ -202,6 +252,7 @@ impl<S> Headless<S> {
                 settled: false,
                 step,
                 frame: 0,
+                renderer: CapturedRenderer::Absent,
             },
             seams: Vec::new(),
             records: Vec::new(),
@@ -220,6 +271,7 @@ impl<S> Headless<S> {
             settled: host.unsettled().is_empty(),
             step: capture.header.step,
             frame: host.sink().submits(),
+            renderer: CapturedRenderer::Absent,
         };
         let mut hold = |seam: Seam, record: String| {
             capture.seams.push(seam);
@@ -253,13 +305,25 @@ impl<S> Headless<S> {
         if let Some(version) = host.sink().version() {
             hold(Seam::Scene, scene_record(version));
         }
+        let drawn = match image {
+            CapturedImage::Kept => host.sink().kept_image(),
+            CapturedImage::FromNothing => host.sink().image_from_nothing(),
+        };
+        match drawn {
+            None => {}
+            Some(Ok(image)) => {
+                hold(Seam::Pixels, pixels_record(&image));
+                capture.header.renderer = CapturedRenderer::Drew;
+            }
+            Some(Err(reason)) => capture.header.renderer = CapturedRenderer::refused(&reason),
+        }
         capture
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CaptureHeader, Divergence, FrameCapture, Seam};
+    use super::{CaptureHeader, CapturedRenderer, Divergence, FrameCapture, Seam};
     use flui_foundation::geometry::{DevicePixelRatio, Size};
     use flui_platform::TargetPlatform;
 
@@ -273,6 +337,7 @@ mod tests {
                 settled: true,
                 step: 1,
                 frame: 2,
+                renderer: CapturedRenderer::Absent,
             },
             seams: records.iter().map(|(seam, _)| *seam).collect::<Vec<Seam>>(),
             records: records

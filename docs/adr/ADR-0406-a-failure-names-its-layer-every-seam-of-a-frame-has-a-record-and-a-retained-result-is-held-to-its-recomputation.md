@@ -118,7 +118,7 @@ impl Seam {
 | `Semantics` | each semantics node's depth, what its configuration says (role, names, states, actions) and its transform and rect, which hold no id | the semantics phase | the semantics tree the pipeline assembled, `flui_rendering::testing::seam::semantics` | `Configuration`, `Layout` |
 | `Scene` | the presented scene: its layers by depth and its commands placed in the window | `flui-layer`, driven by the presentation in `flui-runtime` | the scene the window's sink was presented: the snapshot of its layers and its `DrawList` | `Paint`, `Layout` |
 | `Raster` | the Command IR of the scene drawn whole: each draw item in painter order with its depth, a segment's runs by kind and number of instances, an offscreen group by its operator | `flui-engine`'s recording (`FramePainter`, `DrawBatcher`) | `Rasterize::record` (§5) | `Scene` |
-| `Pixels` | the image the window's renderer keeps: what a window would show | `flui-engine`'s frame protocol: what it kept, its replay, its shaders and the named adapter | `Present::kept` (§5) | `Raster` |
+| `Pixels` | the image the window's renderer keeps, a line a row of device pixels: what a window would show, its motion at rest | `flui-engine`'s frame protocol: what it kept, its replay, its shaders and the named adapter | `Present::kept` (§5) | `Raster` |
 
 A record states what a frame is, never how it was reached: it holds no address, no id a process
 mints, no count of work, no damage and nothing of the frame before it. A node is named by its
@@ -362,36 +362,45 @@ the image a partial frame draws its damage over (ADR-0304 §9). A headless windo
 sink that draws nothing, so today neither is reached by a test above the engine.
 
 ADR-0400 §6 gives the kit one seam to the engine, `Rasterize`: a layer tree in and pixels out, by
-a renderer that keeps nothing between two calls. It stands, `Settled::golden` compares its image
-as before, and it is the cold frame of this record. It gains one method, and one trait is added
-beside it for the renderer of a window:
+a renderer that keeps nothing between two calls. It stands, and `Settled::golden` compares its
+image as before. It gains `record`, and beside it stands `Present`, the renderer of a window:
 
 ```rust
-// flui_layer::testing, re-exported by flui_testing::golden
-#[non_exhaustive]
+// flui_layer::testing, re-exported by flui_testing::frame
 pub struct RasterImage { pub width: u32, pub height: u32, pub rgba: Vec<u8> }
 
-pub trait Rasterize {
-    type Error: std::error::Error;
-    // ADR-0400 §6: a layer tree in, a `RasterImage` out.
-
-    /// The Command IR this renderer records for `version` drawn whole, printed: the `Raster`
-    /// record.
-    fn record(&mut self, version: &SceneVersion) -> Result<String, Self::Error>;
+/// The scene, its tracks at rest, the damage `RasterBase` composed for it and the external
+/// textures with a new image.
+pub struct WindowFrame<'a> {
+    pub version: &'a SceneVersion,
+    pub damage: DamageRegion,
+    pub textures: &'a TextureUpdates,
 }
 
 /// The renderer of one window, which keeps what a window's renderer keeps.
 pub trait Present {
-    type Error: std::error::Error;
-    /// Draws one frame over the kept image through the engine's frame protocol, with the damage
-    /// the sink's `RasterBase` composed for it, and returns what the raster side did for it.
-    fn present(
-        &mut self,
-        version: &SceneVersion,
-        damage: DamageRegion,
-    ) -> Result<flui_foundation::RasterCounters, Self::Error>;
+    /// Draws one frame over the kept image through the engine's frame protocol, and returns what
+    /// the raster side did for it.
+    fn present(&mut self, frame: WindowFrame<'_>) -> Result<RasterCounters, RasterizeError>;
     /// The kept image: the `Pixels` record.
-    fn kept(&mut self) -> Result<RasterImage, Self::Error>;
+    fn kept(&self) -> Result<RasterImage, RasterizeError>;
+}
+
+pub trait Rasterize {
+    // ADR-0400 §6: a layer tree in, its pixels out.
+
+    /// The Command IR this renderer records for `version` drawn whole, printed: the `Raster`
+    /// record (not built yet).
+    fn record(&self, version: &SceneVersion) -> Result<String, RasterizeError>;
+}
+
+// flui_testing::scenario
+impl TestWindow {
+    /// Draws the window's frames with a renderer `open` opens for its size in device pixels.
+    pub fn drawn_by(
+        self,
+        open: impl Fn((u32, u32)) -> Result<Box<dyn Present>, RasterizeError> + 'static,
+    ) -> Self;
 }
 ```
 
@@ -400,11 +409,13 @@ pub trait Present {
   are declared in `flui_layer::testing`, whose types they speak and which both crates name, the
   kit re-exports them, and `flui-engine`'s `testing` feature implements them over the capture its
   own readback tests drive (`RetainedCapture`, `cfg(test)` today).
-- **Two renderers, one device.** The cold renderer shares the device with the window's and nothing
-  else: its own painter, atlases and recording cache. A capture, a golden or a `recompute`
-  between two frames changes neither the next frame's counts nor its kept image
-  (not built yet: [gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
-- **One rule for a frame's damage.** A window mounted with the renderer has a sink that keeps an
+- **The cold frame is drawn by a window's renderer that kept nothing.** `open` answers a renderer
+  that has kept nothing at every call: one for the window, one for each frame computed whole, which
+  is given the scene, full damage and every texture's newest image. Both run the frame protocol, so
+  the two images differ only by what one of them kept, and a scene with external textures compares
+  like any other, which `Rasterize`, given a layer tree alone, could not draw. The two share the
+  device and nothing else: a capture, a golden or a `recompute` between two frames changes neither
+  the next frame's counts nor its kept image.
   image, and `FrameSink`'s contract gives every such sink one rule, `flui_layer::RasterBase`.
   `RasterBase::damage_for` answers what the publication damaged, the users of the frame's texture
   updates and the threshold over both, so every host and the kit's sink compose a frame's damage
@@ -412,11 +423,16 @@ pub trait Present {
   lost device, a dead executor) stays its own, and
   `flui-app`'s tests hold it: under a headless test run the engine's frame protocol and the
   base's rule, not the host.
+- **Motion is drawn at rest.** A frame is drawn with its motion tracks where they come to rest, so an
+  image does not depend on the clock and one with an endless track compares too. What a track draws
+  on its way is the executor's, which its own tests hold.
 - **Counts by frame.** `present` returns the counts of its frame, and the connection sums them
   over the frames of one move of the clock, where it sums the build, pipeline and scene sections
   of `Frame::report`. No reader drains them.
 - **A renderer that fails** leaves the capture without `Raster` and `Pixels` and its header with
-  the error; whether that fails the test is ADR-0400 §6's rule for an adapter that cannot verify.
+  the reason (`CapturedRenderer::Refused`), and `recompute` answers `TestError::NotDrawn`: a frame
+  that did not draw is not one that compared equal. The next frame is drawn whole by a renderer
+  opened anew. A test for a host with no adapter mounts its window without `drawn_by`.
 
 `recompute` at such a window recomputes the engine too: the second capture's `Pixels` are the cold
 frame's. The engine's part of a failure is then one of four rows:
@@ -542,10 +558,14 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   `Stale` naming that seam and node. The `Scene` row is `a_stale_scene_node_is_named_at_the_scene`:
   no render object keeps a scene node stale, so the scene itself loses what a patch publishes.
   `recompute_of_a_hidden_window_is_refused`.
-- The `Pixels` row of `a_planted_stale_result_is_named_at_its_seam` runs with no adapter: a
-  renderer of the kit's that keeps its first image stands behind the seam.
-- The `Raster` and `Pixels` seams' tests (`Present::kept` over a run of frames against
-  `Rasterize`'s image of the last, a cold draw beside a window's renderer, one scene's `Raster`
+- `an_image_kept_past_its_scene_is_named_at_the_pixels` (`flui-testing`) is the `Pixels` row, with no
+  adapter: a renderer of rectangles that leaves its first image as it was stands behind the seam.
+  Beside it `a_window_s_kept_image_is_its_scene_drawn_whole`,
+  `a_refused_frame_leaves_no_image_and_the_next_is_drawn_whole`,
+  `a_resized_window_is_drawn_at_its_new_size` and
+  `a_texture_s_new_image_reaches_the_kept_image_and_the_one_drawn_whole`.
+- The engine's tests of the two seams (`Present::kept` over a run of frames against a cold frame,
+  a cold draw beside a window's renderer, one scene's `Raster`
   record after frames that filled the atlases and the recording cache) and the perf scenarios that
   hold the raster counts wait with the parts of §5 not built ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
 - `a_frame_s_damage_is_composed_in_one_place` (`flui-layer`): a patch, a texture's users, both, and
