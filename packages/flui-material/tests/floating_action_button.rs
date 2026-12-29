@@ -179,7 +179,6 @@ pub fn a_fab_with_an_elevation_that_shows_none_is_not_repainted_by_a_build() {
     };
     assert_eq!(shadows(&mut t), 0);
     t.replace_root(themed_fab(f64::NAN, true));
-    t.pump();
     let report = t.frame().report().pipeline;
     assert_eq!(report.nodes_painted, 0, "{report:#?}");
     t.finish();
