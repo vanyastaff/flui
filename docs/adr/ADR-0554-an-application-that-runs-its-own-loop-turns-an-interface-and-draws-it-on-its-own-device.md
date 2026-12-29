@@ -348,7 +348,7 @@ it is the first thing an engine's author meets.
   `a_resize_that_faults_keeps_the_old_texture`, `what_a_frame_left_out_is_drawn_at_rest`,
   `a_painter_made_again_draws_the_whole_interface`, `a_painter_with_an_older_link_draws_nothing`.
 - Cost: `an_interface_at_rest_draws_nothing` (1000 turns with nothing due: no frame, no submission,
-  no allocation by `CountingAllocator`) and `a_caret_draws_its_damage_alone`, by the engine's
+  no allocation by `CountingAllocator`) and `a_change_draws_its_damage_alone`, by the engine's
   counters and a readback.
 - Device, with the application's own handlers installed, on wgpu's no-op backend (it checks, refuses and
   loses as any other):
