@@ -9,9 +9,10 @@ use super::{
     scene::{MeshInstance3d, Scene3d},
 };
 
-/// The most triangles of an instance that [`Scene3d::may_show`] looks at. A mesh of more is shown: a
-/// closed solid never turns away whole, and a flat face is a few.
-const MOST_TRIANGLES: usize = 64;
+/// The most triangles of an instance that [`Scene3d::may_show`] looks at. A mesh of more is shown: the
+/// walk ends at the first triangles that are seen, so only a mesh turned away or beside the view costs
+/// all of them.
+const MOST_TRIANGLES: usize = 1024;
 
 /// The least determinant in `is_behind`, by the lengths it is made of, that counts as away from the
 /// camera: a triangle nearer to edge-on may round to either side on the device.
@@ -30,7 +31,8 @@ impl Scene3d {
     /// some triangle of it is not culled, and not all of it stands beyond one side of the view.
     ///
     /// It errs towards shown: `false` promises that no pixel shows the instance, and `true` says
-    /// nothing of another mesh in front of it. An index past the instances is not shown.
+    /// nothing of another mesh in front of it. A mesh of more than 1024 triangles is not looked at
+    /// and counts as shown. An index past the instances is not shown.
     #[must_use]
     pub fn may_show(&self, instance: usize, aspect: f64) -> bool {
         let camera = self.camera().view_projection_matrix(aspect);
@@ -42,8 +44,9 @@ impl Scene3d {
     /// mesh in front of it may cover.
     ///
     /// The map is exact for a mesh whose positions follow its texture coordinates in a plane, as a
-    /// quad's do. No matrix maps a curved mesh or one of several faces: there the surface takes the
-    /// box around the mesh in the view. [`Self::surface_transform_at`] is exact at a point of any.
+    /// quad's do. No matrix maps a curved mesh or one of several faces, and none maps to a box in the
+    /// view a surface that reaches behind the camera: there the surface takes the box around the mesh,
+    /// or the whole view. [`Self::surface_transform_at`] is exact at a point of any.
     ///
     /// `None` where no surface is shown: no instance is there, or `size` or `viewport` has no area
     /// or is not finite.
@@ -56,9 +59,13 @@ impl Scene3d {
     ) -> Option<Matrix4> {
         let mesh = &self.instances().get(instance)?.mesh;
         let to_viewport = self.to_viewport(instance, size, viewport)?;
-        let plane = plane_of(mesh, 0, size).filter(|plane| holds_all(plane, mesh, size));
-        finite(match plane {
-            Some(plane) => (to_viewport * plane).flattened(),
+        let on_plane = (0..mesh.indices().len() / 3)
+            .find_map(|triangle| plane_of(mesh, triangle, size))
+            .filter(|plane| holds_all(plane, mesh, size))
+            .map(|plane| to_viewport * plane)
+            .filter(|placed| is_before_the_camera(placed, size));
+        finite(match on_plane {
+            Some(placed) => placed.flattened(),
             None => onto_box(size, box_of(mesh, &to_viewport, viewport)),
         })
     }
@@ -206,6 +213,13 @@ fn holds_all(plane: &Matrix4, mesh: &Mesh3d, size: Size) -> bool {
         let off = sub([x, y, z], vertex.position.map(f64::from));
         dot(off, off).sqrt() <= FLATNESS * side
     })
+}
+
+/// Whether `placed` takes no corner of a surface of `size`, and so no point of it, behind the camera.
+fn is_before_the_camera(placed: &Matrix4, size: Size) -> bool {
+    [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+        .iter()
+        .all(|(u, v)| transform(placed, [u * size.width, v * size.height, 0.0, 1.0])[3] > 0.0)
 }
 
 /// The box in the view around the corners of the bounds of `mesh`, no larger than `viewport`; all of
@@ -461,6 +475,45 @@ mod tests {
                 Some(viewport)
             );
         }
+    }
+
+    /// A flat mesh that reaches behind the camera has no box in the view, so its surface takes all of
+    /// the view, as a curved one does.
+    ///
+    /// Red-check: answer `true` from `is_before_the_camera`.
+    #[test]
+    fn a_flat_surface_that_reaches_behind_the_camera_takes_the_view() {
+        let size = Size::new(120.0, 60.0);
+        let viewport = Rect::from_ltrb(10.0, 20.0, 330.0, 220.0);
+        let floor = MeshInstance3d::new(
+            Mesh3d::quad(1.0, 20.0),
+            PbrMaterial::from_color(Color::WHITE, 0.5),
+            Matrix4::translation(0.0, -0.5, 0.0) * Matrix4::rotation_x(-PI / 2.0),
+        );
+        let scene = Scene3d::new(Camera3d::perspective([0.0, 0.0, 3.0], [0.0; 3], 0.8))
+            .with_instance(floor);
+        assert!(scene.may_show(0, 1.6));
+        assert_eq!(
+            (scene.surface_transform(0, size, viewport))
+                .map(|placed| placed.transform_rect(&Rect::from_origin_size(Point::ZERO, size))),
+            Some(viewport)
+        );
+    }
+
+    /// A quad whose first triangle has no area on the surface is placed by its second.
+    ///
+    /// Red-check: take the first triangle alone in `surface_transform`.
+    #[test]
+    fn a_triangle_of_no_area_does_not_decide_the_plane() {
+        let quad = Mesh3d::quad(1.6, 0.8);
+        let camera = || Camera3d::perspective([0.0, 0.0, 3.0], [0.0; 3], 0.8);
+        let indices = [&[0, 0, 0], quad.indices()].concat();
+        let led = Mesh3d::try_new(quad.vertices().to_vec(), indices).expect("a valid mesh");
+        let placed = |mesh| {
+            let (scene, size, viewport) = tilted(mesh, camera());
+            scene.surface_transform(0, size, viewport)
+        };
+        assert_eq!(placed(led), placed(quad));
     }
 
     /// No surface is placed where there is none, or on a view of no area.

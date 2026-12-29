@@ -13,6 +13,10 @@ use flui_rendering::{
     traits::RenderBox,
 };
 
+/// How far from the pointer the map of a hit may take the point of the surface it hit, in logical
+/// pixels: more is another point.
+const HALF_A_PIXEL: f64 = 0.5;
+
 /// Which instance of the scene shows a child of the view, and the logical size the child is laid
 /// out at: the child's surface spans the instance's UVs, so a hit at `uv` lands at
 /// `uv * size` in the child.
@@ -320,10 +324,16 @@ impl RenderBox for RenderScene3dView {
     /// A child on a mesh turned away from the camera, or beside the view, is not there for
     /// assistive technology, as it is not there to be seen; one behind another mesh is.
     fn visits_child_for_semantics(&self, child: usize, size: Size) -> bool {
-        self.shown_binding(child).is_some_and(|binding| {
-            self.shown
-                .may_show(binding.instance, size.width / size.height)
-        })
+        !size.is_empty()
+            && self.shown_binding(child).is_some_and(|binding| {
+                self.shown
+                    .may_show(binding.instance, size.width / size.height)
+            })
+    }
+
+    /// The view's box, which the scene is drawn in: a mesh may reach past it.
+    fn describe_approximate_paint_clip(&self, _child: usize, size: Size) -> Option<Rect> {
+        Some(Rect::from_origin_size(Point::ZERO, size))
     }
 
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Variable, BoxParentData>) -> bool {
@@ -343,13 +353,19 @@ impl RenderBox for RenderScene3dView {
                 break;
             };
             // The child is entered where the hit lands on its surface, through the plane of the
-            // triangle hit, so a drag goes on over the surface as the finger does over the mesh. A
-            // triangle its texture coordinates do not span is no plane: an offset takes the point
-            // hit alone. One that is not hit there lets the pointer through to the mesh behind, as a
+            // triangle hit, so a drag goes on over the surface as the finger does over the mesh. An
+            // offset takes the point hit alone where that plane does not: a triangle has none that
+            // its texture coordinates do not span, and past the edge of the surface the mesh shows
+            // the edge. One that is not hit there lets the pointer through to the mesh behind, as a
             // child of a stack does.
             let transform = (self.shown)
                 .surface_transform_at(hit, surface.binding.size, viewport)
-                .filter(|transform| transform.try_inverse().is_some())
+                .filter(|transform| {
+                    let (x, y) = transform.transform_point(at.x, at.y);
+                    transform.try_inverse().is_some()
+                        && (x - position.dx).abs() < HALF_A_PIXEL
+                        && (y - position.dy).abs() < HALF_A_PIXEL
+                })
                 .unwrap_or_else(|| {
                     Matrix4::translation(position.dx - at.x, position.dy - at.y, 0.0)
                 });

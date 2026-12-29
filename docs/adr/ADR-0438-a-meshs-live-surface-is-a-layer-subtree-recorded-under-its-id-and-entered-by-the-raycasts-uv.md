@@ -186,11 +186,16 @@ and the engine draws no fragment of it, so the button seen through a card is the
 
 The scene places a surface, so every host reads one rule. `Scene3d::surface_transform` is the map from the
 surface to the view: exact for a mesh whose positions follow its texture coordinates in a plane, and the
-box around any other. The view's `apply_paint_transform` composes it, and semantics, `to_window` and the
-caret rectangle follow. `Scene3d::surface_transform_at` is the map of the plane of the triangle a hit is in,
-which the hit's entry takes. `Scene3d::may_show` answers whether an instance may cover a pixel of the view: a
-child it denies has no node for assistive technology and no surface in the engine. A child behind another
-mesh keeps its node, as one under another child of a `Stack` does.
+box around any other, which is the whole view where the mesh or a corner of the surface is behind the
+camera. The view's `apply_paint_transform` composes it, and semantics, `to_window` and the
+caret rectangle follow, cut to the view's box. `Scene3d::surface_transform_at` is the map of the plane of the
+triangle a hit is in, which the hit's entry takes. A pointer that leaves the face for a point that plane
+does not reach is not moved on the child, and its release there cancels the contact
+([ADR-0162](ADR-0162-checked-pointer-plane-coordinates.md)). `Scene3d::may_show` answers whether an instance
+may cover a pixel of the view: a child it denies has no node for assistive technology and no surface in the
+engine. A child behind another mesh keeps its node, as one under another child of a `Stack` does. The
+keyboard still reaches a child without a node: Tab goes through the widgets that are mounted, as it does to
+one scrolled out of a view, and an application that hides a face takes its focus away with `ExcludeFocus`.
 
 The children share the scene's depth buffer, so the faces of a cube and cards that cross each other cover
 each other at each pixel where their surfaces are opaque. This is what an application writes where CSS has

@@ -10,3 +10,5 @@
   tests and an input method's caret, and one on a face turned away is not read out. A drag over a turned face
   follows the pointer.
 - **`flui-painting`**: `Scene3d::raycast` meets the back of a translucent mesh, which is drawn.
+- **`flui-interaction`**: a contact that lifts where a target drawn in perspective has no point ends for that
+  target as a `Cancel` (`CancelReason::InvalidInput`); the target heard nothing before and stayed pressed.
