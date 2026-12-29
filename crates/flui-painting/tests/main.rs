@@ -881,6 +881,14 @@ fn path_geometry_contract() {
                 path_geometry::a_quadratic_with_its_control_on_an_end_points_along_the_chord,
             ),
             (
+                "a_cubic_with_controls_on_an_end_points_at_the_next_control",
+                path_geometry::a_cubic_with_controls_on_an_end_points_at_the_next_control,
+            ),
+            (
+                "a_query_answers_where_a_cut_at_its_distance_ends",
+                path_geometry::a_query_answers_where_a_cut_at_its_distance_ends,
+            ),
+            (
                 "transform_maps_the_curves_and_refuses_perspective",
                 path_geometry::transform_maps_the_curves_and_refuses_perspective,
             ),

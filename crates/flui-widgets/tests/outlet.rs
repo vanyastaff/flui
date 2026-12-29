@@ -1498,6 +1498,112 @@ fn go_cut_short(seen: &Rc<Seen>, t: &mut Tester) {
     assert!(!seen.built(&note));
 }
 
+/// A popup whose code panics with `failure`, if there is one, as it is
+/// dismissed.
+fn popup_that(failure: Option<&'static str>) -> PopupRoute<()> {
+    PopupRoute::new(move |_ctx, _animation, _secondary| {
+        PopScope::new(SizedBox::new(10.0, 10.0))
+            .on_pop_invoked(move |_ctx, _| {
+                if let Some(failure) = failure {
+                    std::panic::panic_any(failure);
+                }
+            })
+            .boxed()
+    })
+}
+
+#[test]
+fn a_popup_that_fails_as_an_edit_dismisses_it_keeps_none_of_the_others() {
+    // The failure of each popup, the lowest first: those above the page inside
+    // the run, and those above its shell.
+    type Popups = &'static [Option<&'static str>];
+    const TOP_FAILS: Popups = &[None, Some("first")];
+    const TWO_FAIL: Popups = &[None, Some("second"), Some("first")];
+    let edits: [(&str, Popups, Popups, usize, Edit); 6] = [
+        ("go", TOP_FAILS, &[], 2, |router| {
+            let _ = router.go("/settings/security");
+        }),
+        ("go, two fail", TWO_FAIL, &[], 2, |router| {
+            let _ = router.go("/settings/security");
+        }),
+        // The page the entry left stays until the next edit ends this one.
+        ("go to a page below", TWO_FAIL, &[], 2, |router| {
+            let _ = router.go("/settings");
+        }),
+        ("replace", TOP_FAILS, &[], 2, |router| {
+            let _ = router.replace(settings(SettingsRoute::Security));
+        }),
+        ("push", &[], TWO_FAIL, 2, |router| {
+            let _ = router.push(settings(SettingsRoute::Security));
+        }),
+        ("go, outside", &[], TOP_FAILS, 2, |router| {
+            let _ = router.go("/login");
+        }),
+    ];
+    for (name, inside, above, left, edit) in edits {
+        let (mut t, seen, _) = open(vec![
+            AppRoute::Home,
+            settings(SettingsRoute::Index),
+            settings(SettingsRoute::Privacy),
+        ]);
+        let (outer, inner) = (seen.outer(), seen.inner());
+        for &failure in inside {
+            drop(inner.push(popup_that(failure)));
+        }
+        for &failure in above {
+            drop(outer.push(popup_that(failure)));
+        }
+        settle(&mut t);
+        let router = seen.router();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0287: the test observes the panic a popup's callback raises in an edit"
+        )]
+        let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| edit(&router)));
+        let failure = gone.expect_err("the panic reaches the caller");
+        assert_eq!(failure.downcast_ref(), Some(&"first"), "{name}");
+        settle(&mut t);
+        assert_eq!(outer.route_ids().len(), 2, "{name}: home and the shell");
+        assert_eq!(inner.route_ids().len(), left, "{name}: the pages alone");
+    }
+}
+
+#[test]
+fn a_go_takes_the_popups_under_a_page_that_leaves_though_they_fail() {
+    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let (inner, router) = (seen.inner(), seen.router());
+    // The upper one shows another before it fails.
+    drop(inner.push(popup_that(None)));
+    let shows = inner.clone();
+    drop(inner.push(PopupRoute::<()>::new(
+        move |_ctx, _animation, _secondary| {
+            let shows = shows.clone();
+            PopScope::new(SizedBox::new(10.0, 10.0))
+                .on_pop_invoked(move |_ctx, _| {
+                    drop(shows.push(popup_that(None)));
+                    fails();
+                })
+                .boxed()
+        },
+    )));
+    settle(&mut t);
+    assert_eq!(router.push(settings(SettingsRoute::Privacy)), Ok(()));
+    settle(&mut t);
+    assert_eq!(
+        inner.route_ids().len(),
+        4,
+        "a push keeps its level's popups"
+    );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0287: the test observes the panic a popup's callback raises in an edit"
+    )]
+    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go("/settings")));
+    assert!(gone.is_err(), "the panic reaches the caller");
+    settle(&mut t);
+    assert_eq!(inner.route_ids().len(), 1, "the page the entry shows");
+}
+
 #[test]
 fn an_edit_ends_the_go_a_panic_cut_short_first() {
     let note = SettingsRoute::Note { fuse: Fuse(1) };

@@ -634,6 +634,13 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             CarouselItemFrames::new(),
         )))
     }),
+    ("RenderSliverWheel", || {
+        let extent = WheelItemExtent::try_new(50.0).expect("an extent in range");
+        with_items(sliver_node(RenderSliverWheel::new(
+            WheelConfig::new(extent),
+            12,
+        )))
+    }),
     ("RenderSliverFixedExtentList", || {
         with_items(sliver_node(RenderSliverFixedExtentList::new(50.0, 12)))
     }),
@@ -879,6 +886,7 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderSliverClipRRect", "clip", "0,0 400x40"),
     ("RenderDecoratedSliver", "decoration_rect", "0,0 400x40"),
     ("RenderSliverCarousel", "shown", "5"),
+    ("RenderSliverWheel", "shown", "5"),
     ("RenderSliverFixedExtentList", "shown", "11"),
     ("RenderSliverGrid", "shown", "6"),
     ("RenderSliverList", "shown", "12"),
