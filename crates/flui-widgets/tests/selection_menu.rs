@@ -1334,6 +1334,26 @@ pub(crate) fn each_platforms_key_opens_the_popup() {
         scene.key("Escape");
         assert_eq!(scene.popup(), Vec::<String>::new(), "{platform:?}");
         scene.t.finish();
+
+        // A touch shows the toolbar, whose items take no focus: it names the same key, that of
+        // the text's platform, though it stands in the overlay above that convention.
+        let mut scene = HarnessScene::framed(
+            |field| field.menu_policy(SelectionMenuPolicy::ALWAYS),
+            None,
+            |page| PlatformConvention::new(platform, page).boxed(),
+        );
+        scene.long_press(scene.along(width_of("alpha be")));
+        assert!(!scene.toolbar().is_empty(), "{platform:?}: a toolbar");
+        let named = scene
+            .tree()
+            .nodes()
+            .filter(|node| node.raw().has_popup() == Some(accesskit::HasPopup::Menu))
+            .find_map(|node| node.raw().keyboard_shortcut().map(str::to_owned))
+            .unwrap_or_default();
+        assert!(
+            named.split(' ').any(|named| named == key),
+            "{platform:?}: the toolbar names {named:?}, and {key} opens the menu"
+        );
     }
 }
 

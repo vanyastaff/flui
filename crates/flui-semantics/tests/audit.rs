@@ -6,7 +6,7 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{AxisDirection, Rect, Size};
 use flui_protocol::audit::AuditRule;
 use flui_semantics::{
-    MinimumTarget, SemanticsAction, SemanticsConfiguration, SemanticsRole, Toggled,
+    HasPopup, MinimumTarget, SemanticsAction, SemanticsConfiguration, SemanticsRole, Toggled,
 };
 
 use crate::fixture::{Fixture, element, element_of, placement};
@@ -643,8 +643,9 @@ fn a_minimum_target_is_a_finite_positive_extent() {
     }
 }
 
-/// The keyboard reaches a control that takes the focus, and one that publishes, itself or by what is
-/// above it, the keys that do the same. Spared too: a disabled control, and what operates nothing.
+/// The keyboard reaches a control that takes the focus, one that publishes the keys that do the same,
+/// and one in what names the key that opens its commands as a menu, but not one under any other key.
+/// Spared too: a disabled control, and a tab with no handler.
 #[test]
 fn a_control_with_no_focus_and_no_keys_is_out_of_the_keyboards_reach() {
     let mut f = Fixture::new();
@@ -668,17 +669,33 @@ fn a_control_with_no_focus_and_no_keys_is_out_of_the_keyboards_reach() {
         c.set_keyboard_shortcut("Escape");
     });
     f.add(Some(1), 6, (0.0, 50.0, 200.0, 48.0), |c| {
-        c.set_role(SemanticsRole::Toolbar);
         c.set_keyboard_shortcut("Shift+F10");
+        c.set_has_popup(HasPopup::Menu);
     });
     f.add(Some(6), 7, (0.0, 0.0, 48.0, 48.0), |c| {
         button(c, Some("Copy"));
     });
     f.add(Some(1), 8, (0.0, 100.0, 200.0, 48.0), |c| {
         c.set_role(SemanticsRole::Toolbar);
+        c.set_keyboard_shortcut("Control+S");
     });
     f.add(Some(8), 9, (0.0, 0.0, 48.0, 48.0), |c| {
         button(c, Some("Share"));
+    });
+    let tab = |c: &mut SemanticsConfiguration, name: &str| {
+        c.set_role(SemanticsRole::Tab);
+        c.set_label(name);
+        c.set_selected(false);
+    };
+    f.add(Some(1), 10, (0.0, 150.0, 48.0, 48.0), |c| {
+        tab(c, "Shown only")
+    });
+    f.add(Some(1), 11, (50.0, 150.0, 48.0, 48.0), |c| {
+        tab(c, "Pointer only");
+        c.add_action(
+            SemanticsAction::Click,
+            flui_semantics::SemanticsActionHandler::new(|_| {}),
+        );
     });
     f.flush();
     let findings = f
@@ -686,11 +703,15 @@ fn a_control_with_no_focus_and_no_keys_is_out_of_the_keyboards_reach() {
         .audit_no_keyboard(placement())
         .expect("the published tree reads");
     let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
-    assert_eq!(nodes, [element(2), element(9)], "{findings:#?}");
+    assert_eq!(
+        nodes,
+        [element(2), element(9), element(11)],
+        "{findings:#?}"
+    );
     for finding in &findings {
         assert_eq!(finding.rule, AuditRule::NoKeyboard);
         assert!(
-            finding.detail.starts_with("this button takes no focus"),
+            finding.detail.contains(" takes no focus, so no key"),
             "{}",
             finding.detail
         );

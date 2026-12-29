@@ -2,7 +2,7 @@
 //!
 //! Implementation notes: the item row is a tab list, and each item one tab
 //! node carrying the selection, the label's text and, while the bar has
-//! `on_tap`, the click.
+//! `on_tap`, the click and the focus.
 
 use std::rc::Rc;
 
@@ -153,7 +153,8 @@ type TabTapCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>, usize)>;
 ///
 /// The item row is a `SemanticsRole::TabList` and each item a
 /// `SemanticsRole::Tab` carrying its selected state and its label's text,
-/// whose screen-reader activation runs [`on_tap`](Self::on_tap). Flutter's
+/// whose screen-reader activation runs [`on_tap`](Self::on_tap). With it, Tab
+/// stops at each item and Enter or Space selects the one it stands on. Flutter's
 /// cupertino item has no role; the tab role is the one material's
 /// `NavigationBar` gives its destinations.
 ///

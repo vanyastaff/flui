@@ -754,6 +754,8 @@ pub(crate) enum ReservedKey {
     Escape,
     /// Goes back one page.
     Back,
+    /// Opens the context menu of what has the focus.
+    ContextMenu,
     /// Closes the window or the tab.
     Close,
     /// Types, moves the caret or edits in a focused text field.
@@ -761,7 +763,7 @@ pub(crate) enum ReservedKey {
 }
 
 /// The reserved meaning `activator` already has on `platform`, if any: a
-/// gesture command bound to it would steal traversal, Escape, Back, closing
+/// gesture command bound to it would steal traversal, Escape, Back, the context menu, closing
 /// or text editing (ADR-0216 §1).
 pub(crate) fn reserved_key(
     platform: TargetPlatform,
@@ -780,14 +782,14 @@ pub(crate) fn reserved_key(
     {
         return Some(ReservedKey::Back);
     }
+    if ShowContextMenuIntent::default_keys(platform)
+        .iter()
+        .any(|menu| menu.trigger == activator.trigger && same_modifiers(menu, activator))
+    {
+        return Some(ReservedKey::ContextMenu);
+    }
     match &activator.trigger {
         Key::Named(NamedKey::Escape) => Some(ReservedKey::Escape),
-        // Control+Enter opens the context menu on Apple platforms.
-        Key::Named(NamedKey::Enter)
-            if apple && activator.control && !activator.alt && !activator.meta && !shift =>
-        {
-            None
-        }
         Key::Named(NamedKey::Tab | NamedKey::Enter | NamedKey::Select) => {
             Some(ReservedKey::Traversal)
         }
@@ -854,7 +856,7 @@ pub(crate) fn reserved_key(
 pub(crate) fn works_the_interface(platform: TargetPlatform, activator: &SingleActivator) -> bool {
     match reserved_key(platform, activator) {
         None | Some(ReservedKey::Back | ReservedKey::Close) => false,
-        Some(ReservedKey::Traversal | ReservedKey::Escape) => true,
+        Some(ReservedKey::Traversal | ReservedKey::Escape | ReservedKey::ContextMenu) => true,
         Some(ReservedKey::TextEditing) => {
             matches!(activator.trigger, Key::Character(_)) && !activator.control && !activator.meta
         }
@@ -1157,8 +1159,8 @@ mod collision_tests {
             for key in &menu_keys {
                 assert_eq!(
                     reserved_key(platform, key),
-                    None,
-                    "{platform:?}: the menu key {key:?} takes nothing reserved"
+                    Some(ReservedKey::ContextMenu),
+                    "{platform:?}: the menu key {key:?} opens the menu and nothing else"
                 );
             }
             assert!(!menu_keys.is_empty(), "{platform:?}: no key opens a menu");
@@ -1205,7 +1207,7 @@ mod collision_tests {
 
         let command = |key: &str| SingleActivator::character(key).control();
         let apple_command = |key: &str| SingleActivator::character(key).meta();
-        let rows: [(TargetPlatform, SingleActivator, Option<ReservedKey>); 22] = [
+        let rows: [(TargetPlatform, SingleActivator, Option<ReservedKey>); 26] = [
             (
                 TargetPlatform::Windows,
                 SingleActivator::named(NamedKey::Escape),
@@ -1225,6 +1227,26 @@ mod collision_tests {
                 TargetPlatform::Linux,
                 SingleActivator::named(NamedKey::Enter),
                 Some(ReservedKey::Traversal),
+            ),
+            (
+                TargetPlatform::iOS,
+                SingleActivator::named(NamedKey::Enter).control(),
+                Some(ReservedKey::ContextMenu),
+            ),
+            (
+                TargetPlatform::MacOS,
+                SingleActivator::named(NamedKey::Enter).control().shift(),
+                Some(ReservedKey::Traversal),
+            ),
+            (
+                TargetPlatform::Windows,
+                SingleActivator::named(NamedKey::Enter).control(),
+                Some(ReservedKey::Traversal),
+            ),
+            (
+                TargetPlatform::Linux,
+                SingleActivator::named(NamedKey::F10).shift(),
+                Some(ReservedKey::ContextMenu),
             ),
             (
                 TargetPlatform::Android,

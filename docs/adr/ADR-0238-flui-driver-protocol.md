@@ -168,8 +168,9 @@ API, a CLI and MCP.
       A text painted past its box is content with no room; one its own overflow clips is cut. A control is
       out of reach only where the tree is sure of it: no size, or outside the window with no scrollable
       above and no popup under it.
-      A control the keyboard does not reach takes no focus, and neither it nor anything above it
-      publishes the keys that do the same (`keyboard_shortcut`), as a selection toolbar does.
+      A control the keyboard does not reach takes no focus, and does not publish the keys that do the
+      same (`keyboard_shortcut`), nor stands in what publishes a menu and the key that opens it, as a
+      selection toolbar does.
       The end of every test runs five of them (`EndChecks::RULES`): `unnamed`, `content_overflow`,
       `text_cut`, `unreachable` and `no_keyboard`. Not rules, since each reports what screens do on purpose:
       siblings that overlap (a floating button over a list) and an ellipsis, which says itself that

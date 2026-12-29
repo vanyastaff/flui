@@ -14,14 +14,14 @@ use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::SingleChildLayoutDelegate;
 use flui_rendering::pipeline::PipelineCell;
 use flui_scheduler::{FrameTiming, PostFrameHandle};
+use flui_semantics::HasPopup;
 use flui_view::BoxedView;
-use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
 
 use super::SelectionMenu;
 use super::host::MenuHost;
 use super::placement::{ToolbarPlacementWatch, ToolbarSide};
-use crate::interaction::MenuItem;
+use crate::interaction::{MenuItem, ShowContextMenuIntent, SingleActivator};
 use crate::localization::Directionality;
 use crate::overlay::OverlayHandle;
 use crate::text::selection_area::handles::LinkFollower;
@@ -133,6 +133,7 @@ pub(crate) fn toolbar(
             items,
             anchor,
             direction,
+            platform: host.platform(),
         },
     );
     let room = SizedBox::new(room.width, room.height).child(bar);
@@ -163,6 +164,8 @@ struct PlacedToolbar {
     items: Rc<[MenuItem]>,
     anchor: Rect,
     direction: TextDirection,
+    /// The platform the text follows, whose menu key opens the same items.
+    platform: TargetPlatform,
 }
 
 /// The side the toolbar is on and where it stands against the selection,
@@ -214,12 +217,18 @@ impl ViewState<PlacedToolbar> for PlacedToolbarState {
             watch: self.watch.clone(),
         };
         let look = view.look.toolbar(&view.items, &self.watch, ctx);
-        // The keys stay with the text, so no item takes the focus: the menu key opens the same
-        // items as a popup whose rows do.
+        // The keys stay with the text, so no item takes the focus: the menu key pressed there opens
+        // the same items as a popup whose rows do.
+        let keys = ShowContextMenuIntent::default_keys(view.platform)
+            .iter()
+            .map(SingleActivator::aria)
+            .collect::<Vec<String>>()
+            .join(" ");
         let keyed = Semantics::new()
             .container(true)
             .explicit_child_nodes(true)
-            .keyboard_shortcut(menu_keys(PlatformConvention::of(ctx)))
+            .has_popup(HasPopup::Menu)
+            .keyboard_shortcut(keys)
             .child(look);
         CustomSingleChildLayout::new(layout).child(keyed)
     }
@@ -266,15 +275,5 @@ impl SingleChildLayoutDelegate for WatchedLayout {
         (old_delegate as &dyn std::any::Any)
             .downcast_ref::<Self>()
             .is_none_or(|old| self.placed.should_relayout(&old.placed))
-    }
-}
-
-/// The keys that open a selection's menu on `platform`, in the `aria-keyshortcuts` grammar: those of
-/// [`ShowContextMenuIntent::default_keys`](crate::ShowContextMenuIntent::default_keys).
-fn menu_keys(platform: TargetPlatform) -> &'static str {
-    match platform {
-        TargetPlatform::MacOS | TargetPlatform::iOS => "Control+Enter",
-        TargetPlatform::Android => "ContextMenu",
-        _ => "ContextMenu Shift+F10",
     }
 }

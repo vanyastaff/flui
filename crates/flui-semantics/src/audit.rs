@@ -41,12 +41,15 @@
 //! The slider that stands for a scroll view's position is no target: it covers
 //! the whole view, assistive technology sets its value, and a pointer in it
 //! reaches the content. It is neither judged nor what a missed target lands on.
+//! It publishes a scroll, or, in a view that loops and has no end, is the child of a scroll view.
 //!
-//! The keyboard operates an element that takes the focus. One that does not is spared where it, or
-//! an element above it, publishes the keys that do the same (`keyboard_shortcut`, the web's
-//! `aria-keyshortcuts`): a dialog's barrier names Escape, and the toolbar of a text selection, which
-//! leaves the focus in the text, names the key that opens the same commands as a menu. A disabled
-//! element is spared too. WCAG 2.1.1 asks for a way to operate by keys, not for a stop of Tab.
+//! The keyboard operates an element that takes the focus. One that does not is spared where it
+//! publishes the keys that do the same (`keyboard_shortcut`, the web's `aria-keyshortcuts`), as a
+//! dialog's barrier names Escape, and under an element that publishes both a menu (`has_popup`) and
+//! the keys that open it: the toolbar of a text selection leaves the focus in the text, whose menu
+//! key opens the same commands. Any other key above an element says nothing of it. A disabled
+//! element is spared too, and a tab or an option whose selection has no handler. WCAG 2.1.1 asks for
+//! a way to operate by keys, not for a stop of Tab.
 //!
 //! Two kinds of target are not judged, from what the tree publishes:
 //!
@@ -331,7 +334,7 @@ impl SemanticsOwner {
     }
 
     /// Every interactive element the keyboard does not operate, in tree order: it takes no focus,
-    /// and neither it nor an element above it publishes the keys that do the same (module docs).
+    /// and nothing publishes the keys that do the same (module docs).
     ///
     /// # Errors
     ///
@@ -352,6 +355,7 @@ impl SemanticsOwner {
                     || wire.focusable
                     || wire.disabled
                     || has_keys_elsewhere(&node)
+                    || is_inert(&node, &wire)
                 {
                     continue;
                 }
@@ -451,14 +455,28 @@ fn is_in_a_larger_target(node: &NodeRef<'_>, admitted: impl Fn(ElementId) -> boo
     })
 }
 
-/// Whether `node`, or something above it, publishes the keys that do what a pointer does here
-/// (module docs).
+/// Whether `node` publishes the keys that do what a pointer does here, or is under a node that
+/// publishes those that open its commands as a menu (module docs).
 fn has_keys_elsewhere(node: &NodeRef<'_>) -> bool {
-    std::iter::successors(Some(*node), NodeRef::parent).any(|at| {
+    let has_keys = |at: &NodeRef<'_>| {
         at.data()
             .keyboard_shortcut()
             .is_some_and(|keys| !keys.trim().is_empty())
-    })
+    };
+    has_keys(node)
+        || std::iter::successors(node.parent(), NodeRef::parent).any(|above| {
+            above.data().has_popup() == Some(accesskit::HasPopup::Menu) && has_keys(&above)
+        })
+}
+
+/// Whether `node`, which reads as `wire`, lists nothing but a selection it has no handler for: UI
+/// Automation offers one by the role and the state alone.
+fn is_inert(node: &NodeRef<'_>, wire: &Node) -> bool {
+    !node.data().supports_action(accesskit::Action::Click)
+        && wire
+            .actions
+            .iter()
+            .all(|action| *action == ActionName::Select || !is_interactive(&[*action]))
 }
 
 /// Whether a pointer operates `node`, which reads as `wire`: an interactive element but the slider

@@ -1064,7 +1064,7 @@ an element once every scrollable above it has revealed as much of it as it can. 
 a scroll position is known where the clips are, so the caller answers that size
 (`PipelineOwner::revealed_size` in `flui-rendering`) for the element's whole bounds
 (`window_reveal_rect`). The slider that stands for a scroll view's position (role `slider`, publishing
-a scroll) is no target: it covers the view, and a pointer in it reaches the content, so it is neither
+a scroll, or the child of a scroll view, for one that loops has no end to publish) is no target: it covers the view, and a pointer in it reaches the content, so it is neither
 judged nor what a missed target lands on. An element that neither the window nor its popup shows now
 is not judged, nor is a `link` beside a named sibling that operates nothing (a link inline in the
 regions a paragraph publishes), nor a target inside an interactive ancestor of which a pointer
@@ -1072,8 +1072,9 @@ reaches the minimum. A target a fixed clip cuts is judged by what the clip leave
 names the bounds it was cut from. An element laid out with no size, or wholly outside the window with no
 node above it that publishes a scroll and not on a popup, is `unreachable`; a scrollable itself never is (a closed
 panel), nor is one a clip hides whole, which is published hidden and no agent reads.
-An element that takes no focus and is not disabled is `no_keyboard`, unless it or a node above it publishes a
-keyboard shortcut: a modal barrier names Escape, a selection toolbar the key that opens the same commands as a menu.
+An enabled element that takes no focus is `no_keyboard`, unless it publishes the keys that do the same, as a modal
+barrier names Escape, or a node above it publishes a menu and the key that opens it, as a selection toolbar does. A
+tab or an option whose selection has no handler is not judged.
 
 **Why.** WCAG 2.5.8 exempts a target set in a sentence or held to the line-height of the text
 around it, which is what a paragraph's link region is: no change to the link fixes a height the

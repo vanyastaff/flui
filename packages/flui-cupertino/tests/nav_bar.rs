@@ -337,12 +337,6 @@ pub fn a_translucent_bar_blurs_its_backdrop_and_an_opaque_one_does_not() {
             frame.render_all::<Mounted<RenderClipRect>>().is_empty(),
             "{name}: the filter already covers only the bar; no clip"
         );
-        if name.ends_with("tab bar") {
-            t.expect_finding(
-                flui_protocol::audit::AuditRule::NoKeyboard,
-                "the bar has no `on_tap`",
-            );
-        }
         t.finish();
     }
 }
