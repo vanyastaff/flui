@@ -27,6 +27,7 @@ use std::fmt;
 use std::cell::RefCell;
 
 use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 
 use crate::navigator::binding::is_pageless_popup;
 use crate::navigator::history::{ReplaceTarget, RouteHistory};
@@ -213,14 +214,14 @@ impl NavigatorHandle {
         self.seed_reporting_id(route).0
     }
 
-    /// Take off every route, the last page among them, of a navigator that is not mounted: a run
+    /// Take off every present route, the last page among them, of a navigator that is not mounted: a run
     /// its `Outlet` left placed them, and the run it takes next seeds its own.
     pub(crate) fn clear_left_routes(&self) {
         if self.present_route_ids().is_empty() {
             return;
         }
         self.shared.mutate("clear_left_routes", |history| {
-            let left: Vec<RouteId> = history.present_ids().collect();
+            let left: SmallVec<[RouteId; 4]> = history.present_ids().collect();
             for route in left.into_iter().rev() {
                 history.remove_route(route, None);
             }
