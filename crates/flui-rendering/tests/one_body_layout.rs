@@ -14,7 +14,8 @@ use flui_rendering::context::{
     BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext,
 };
 use flui_rendering::layout::{
-    BoxLayout, End, Hooks, Kid, KidsOf, Limit, Mounted, One, Render, RenderConfig, Room,
+    BoxLayout, End, Hooks, Kid, KidsOf, Limit, Line, Mounted, One, Render, RenderConfig, Room,
+    Through,
 };
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::protocol::BoxProtocol;
@@ -791,4 +792,39 @@ fn a_body_reads_the_line_of_its_child_everywhere() {
     );
     assert_eq!(run.max_intrinsic_height(root, 50.0), 28.0);
     assert_eq!(run.max_intrinsic_width(root, INF), 100.0);
+}
+
+/// Passes its child through and places its line where no line can be.
+#[derive(Debug, RenderConfig)]
+struct LineNowhere {}
+
+impl Inspect for LineNowhere {
+    fn kind(&self) -> &'static str {
+        "LineNowhere"
+    }
+
+    fn inspect(&self, _: &mut Fields<'_>) {}
+}
+
+impl Render for LineNowhere {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.line(|_, _| Line::At(f64::NAN));
+}
+
+/// A line that is no number is none, after a layout as before it, and not the line of the child.
+#[test]
+fn a_line_that_is_no_number_is_not_the_line_of_the_child() {
+    let line = Rc::new(Cell::new(Some(0.0)));
+    let nowhere = box_node(Mounted::new(LineNowhere {}))
+        .label("nowhere")
+        .child(words(&Rc::default()));
+    let mut run = RenderTester::mount(box_node(ReadsLine(Rc::clone(&line))).child(nowhere))
+        .with_constraints(tight(60.0, 60.0))
+        .run_layout();
+    assert_eq!(line.get(), None);
+    let id = run.id("nowhere");
+    assert_eq!(
+        run.dry_baseline(id, tight(60.0, 60.0), TextBaseline::Alphabetic),
+        None
+    );
 }

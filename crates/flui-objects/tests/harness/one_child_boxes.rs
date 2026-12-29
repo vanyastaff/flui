@@ -334,3 +334,21 @@ fn one_bound_of_an_overflow_box_never_crosses_the_other() {
         }
     }
 }
+
+/// A covering fit cuts what leaves the box, and nothing where the box has no area to show it in.
+#[test]
+fn a_box_without_area_cuts_nothing() {
+    for (width, cuts) in [(40.0, true), (0.0, false)] {
+        let fitted = RenderFittedBox::default()
+            .with_fit(BoxFit::Cover)
+            .with_clip_behavior(Clip::HardEdge);
+        let run = RenderTester::mount(
+            box_node(Mounted::new(fitted)).child(box_node(RenderColoredBox::red(20.0, 10.0))),
+        )
+        .with_constraints(BoxConstraints::tight(Size::new(width, 50.0)))
+        .run_frame();
+        let layers = run.structure();
+        let clipped = layers.iter().any(|layer| layer.contains("Clip"));
+        assert_eq!(clipped, cuts, "{width} wide: {layers:?}");
+    }
+}

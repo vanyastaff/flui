@@ -529,7 +529,12 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
     }
 
     fn forwards_baseline_to_only_child(&self, baseline: TextBaseline) -> bool {
-        !self.is_offstage() && self.line(baseline) != Line::None
+        !self.is_offstage()
+            && match self.line(baseline) {
+                Line::Child => true,
+                Line::None => false,
+                Line::At(line) => line_seen_from_above(line, 0.0).is_some(),
+            }
     }
 
     fn actual_baseline_raw(&self, baseline: TextBaseline) -> RenderResult<Option<f64>> {
