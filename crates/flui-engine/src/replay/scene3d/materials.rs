@@ -134,12 +134,6 @@ pub(super) fn resolve_materials(
     complete
 }
 
-/// Whether an instance of `material` composites through WBOIT: it blends,
-/// or its base colour is not opaque.
-pub(super) fn is_translucent(material: &PbrMaterial) -> bool {
-    material.alpha_blend || material.base_color[3] < 0.999
-}
-
 /// The per-instance vertex data of `inst`, whose material resolved to `views`.
 pub(super) fn mesh_instance(
     inst: &MeshInstance3d,

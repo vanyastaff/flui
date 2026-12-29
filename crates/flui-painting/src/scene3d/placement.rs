@@ -1,0 +1,436 @@
+//! Where an instance of a scene stands in its view: whether the view shows it, and where the flat
+//! surface on its mesh lands.
+
+use flui_foundation::geometry::{Matrix4, Rect, Size};
+
+use super::{
+    mesh::Mesh3d,
+    scene::{MeshInstance3d, Scene3d},
+};
+
+/// The most triangles of an instance that [`Scene3d::may_show`] looks at. A mesh of more is shown: a
+/// closed solid never turns away whole, and a flat face is a few.
+const MOST_TRIANGLES: usize = 64;
+
+/// The least determinant in `is_behind`, by the lengths it is made of, that counts as away from the
+/// camera: a triangle nearer to edge-on may round to either side on the device.
+const TURNED_AWAY: f64 = -1e-3;
+
+/// How far from the plane of its texture coordinates a vertex of a flat mesh may lie, by the
+/// greatest side of the mesh.
+const FLATNESS: f64 = 1e-4;
+
+impl Scene3d {
+    /// Whether the instance at `instance` may cover a pixel of a view `aspect` wide for its height:
+    /// some triangle of it is not culled, and not all of it stands beyond one side of the view.
+    ///
+    /// It errs towards shown: `false` promises that no pixel shows the instance, and `true` says
+    /// nothing of another mesh in front of it. An index past the instances is not shown.
+    #[must_use]
+    pub fn may_show(&self, instance: usize, aspect: f64) -> bool {
+        let camera = self.camera().view_projection_matrix(aspect);
+        (self.instances().get(instance)).is_some_and(|instance| instance.may_be_seen(&camera))
+    }
+
+    /// Where `viewport` shows a flat surface of `size` on the mesh of the instance at `instance`:
+    /// the map of a point of the surface, `uv * size`, to that of the view that shows it, which a
+    /// mesh in front of it may cover.
+    ///
+    /// The map is exact for a mesh whose positions follow its texture coordinates in a plane, as a
+    /// quad's do. No matrix maps a curved mesh or one of several faces: there the surface takes the
+    /// box around the mesh in the view.
+    ///
+    /// `None` where no surface is shown: no instance is there, it has no volume and no area, or
+    /// `size` or `viewport` has no area or is not finite.
+    #[must_use]
+    pub fn surface_transform(
+        &self,
+        instance: usize,
+        size: Size,
+        viewport: Rect<f64>,
+    ) -> Option<Matrix4> {
+        let instance = self.instances().get(instance)?;
+        let has_area = |size: Size| size.is_finite() && size.width > 0.0 && size.height > 0.0;
+        if !has_area(size) || !has_area(viewport.size()) {
+            return None;
+        }
+        let camera = self
+            .camera()
+            .view_projection_matrix(viewport.width() / viewport.height());
+        let to_viewport = from_clip(viewport) * camera * instance.transform;
+        let placed = match plane_of(&instance.mesh, size) {
+            Some(plane) => (to_viewport * plane).flattened(),
+            None => onto_box(size, box_of(&instance.mesh, &to_viewport, viewport)),
+        };
+        placed
+            .m
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some(placed)
+    }
+}
+
+impl MeshInstance3d {
+    /// Whether a triangle may cover a pixel of the view that `camera` takes the world to.
+    fn may_be_seen(&self, camera: &Matrix4) -> bool {
+        let indices = self.mesh.indices();
+        if indices.len() > 3 * MOST_TRIANGLES {
+            return true;
+        }
+        let vertices = self.mesh.vertices();
+        let to_clip = *camera * self.transform;
+        let culls = self.material.culls_backs();
+        // The sides of the view that every corner so far stands beyond.
+        let mut beyond = [true; 4];
+        let mut faces = false;
+        for triangle in indices.as_chunks::<3>().0 {
+            let corners = [0, 1, 2].map(|corner| {
+                let [x, y, z] = vertices[triangle[corner] as usize].position.map(f64::from);
+                transform(&to_clip, [x, y, z, 1.0])
+            });
+            for [x, y, _, w] in corners {
+                for (beyond, is_beyond) in beyond.iter_mut().zip([x < -w, x > w, y < -w, y > w]) {
+                    *beyond &= is_beyond;
+                }
+            }
+            faces |= !culls || !is_behind(corners);
+            if faces && beyond == [false; 4] {
+                return true;
+            }
+        }
+        // What is not a number is beyond no side and turned no way, so it is seen.
+        faces && beyond == [false; 4]
+    }
+}
+
+/// Whether the camera sees the back of a triangle whose corners the projection takes to `corners`,
+/// given counterclockwise from the front.
+///
+/// The sign of the determinant of their `[x, y, w]` is the side it shows: of a triangle partly
+/// behind the camera as well, and under a projection that keeps parallels.
+fn is_behind(corners: [[f64; 4]; 3]) -> bool {
+    let [a, b, c] = corners.map(|[x, y, _, w]| [x, y, w]);
+    let (ab, ac) = (sub(b, a), sub(c, a));
+    let lengths = (dot(a, a) * dot(ab, ab) * dot(ac, ac)).sqrt();
+    dot(cross(ab, ac), a) < TURNED_AWAY * lengths
+}
+
+/// The map from the camera's clip space to the points of `viewport`, whose `y` goes down.
+fn from_clip(viewport: Rect<f64>) -> Matrix4 {
+    let (half_width, half_height) = (viewport.width() * 0.5, viewport.height() * 0.5);
+    Matrix4::translation(
+        viewport.left() + half_width,
+        viewport.top() + half_height,
+        0.0,
+    ) * Matrix4::scaling(half_width, -half_height, 1.0)
+}
+
+/// The map from a surface of `size` to the plane `mesh` lies in, if the position of each of its
+/// vertices follows from its texture coordinates by one map of the plane.
+fn plane_of(mesh: &Mesh3d, size: Size) -> Option<Matrix4> {
+    let vertices = mesh.vertices();
+    let [a, b, c] = (mesh.indices().first_chunk::<3>()?)
+        .map(|index| &vertices[index as usize])
+        .map(|vertex| (vertex.uv.map(f64::from), vertex.position.map(f64::from)));
+    let [bu, bv] = [b.0[0] - a.0[0], b.0[1] - a.0[1]];
+    let [cu, cv] = [c.0[0] - a.0[0], c.0[1] - a.0[1]];
+    let area = bu * cv - bv * cu;
+    if area == 0.0 {
+        return None;
+    }
+    let (ab, ac) = (sub(b.1, a.1), sub(c.1, a.1));
+    // What a step of one in `u` and in `v` moves the position by, and where `uv` is zero.
+    let along_u = [0, 1, 2].map(|axis| (ab[axis] * cv - ac[axis] * bv) / area);
+    let along_v = [0, 1, 2].map(|axis| (ac[axis] * bu - ab[axis] * cu) / area);
+    let at = |[u, v]: [f64; 2], origin: [f64; 3]| {
+        [0, 1, 2].map(|axis| origin[axis] + along_u[axis] * u + along_v[axis] * v)
+    };
+    let origin = at([-a.0[0], -a.0[1]], a.1);
+    let (low, high) = mesh.bounds();
+    let side = [0, 1, 2]
+        .map(|axis| f64::from(high[axis]) - f64::from(low[axis]))
+        .into_iter()
+        .fold(0.0, f64::max);
+    let is_flat = vertices.iter().all(|vertex| {
+        let off = sub(
+            at(vertex.uv.map(f64::from), origin),
+            vertex.position.map(f64::from),
+        );
+        dot(off, off).sqrt() <= FLATNESS * side
+    });
+    let normal = cross(along_u, along_v);
+    is_flat.then(|| {
+        let mut plane = Matrix4::IDENTITY;
+        for axis in 0..3 {
+            plane.m[axis] = along_u[axis] / size.width;
+            plane.m[4 + axis] = along_v[axis] / size.height;
+            plane.m[8 + axis] = normal[axis];
+            plane.m[12 + axis] = origin[axis];
+        }
+        plane
+    })
+}
+
+/// The box in the view around the corners of the bounds of `mesh`, no larger than `viewport`; all of
+/// `viewport` where a corner is behind the camera.
+fn box_of(mesh: &Mesh3d, to_viewport: &Matrix4, viewport: Rect<f64>) -> Rect<f64> {
+    let (low, high) = mesh.bounds();
+    let mut around: Option<Rect<f64>> = None;
+    for corner in 0..8_usize {
+        let [x, y, z] = [0, 1, 2].map(|axis| {
+            f64::from(if corner >> axis & 1 == 0 {
+                low[axis]
+            } else {
+                high[axis]
+            })
+        });
+        let [x, y, _, w] = transform(to_viewport, [x, y, z, 1.0]);
+        if w <= 0.0 {
+            return viewport;
+        }
+        let at = Rect::from_ltrb(x / w, y / w, x / w, y / w);
+        around = Some(around.map_or(at, |around| around.union(&at)));
+    }
+    let around = around.unwrap_or(viewport);
+    around.intersect(&viewport).unwrap_or(around)
+}
+
+/// The map that stretches a surface of `size` over `shown`.
+fn onto_box(size: Size, shown: Rect<f64>) -> Matrix4 {
+    Matrix4::translation(shown.left(), shown.top(), 0.0)
+        * Matrix4::scaling(
+            shown.width() / size.width,
+            shown.height() / size.height,
+            1.0,
+        )
+}
+
+/// `point` by `matrix`, without the division by the last.
+fn transform(matrix: &Matrix4, point: [f64; 4]) -> [f64; 4] {
+    [0, 1, 2, 3].map(|row| {
+        (0..4)
+            .map(|column| matrix.m[column * 4 + row] * point[column])
+            .sum()
+    })
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::PI;
+
+    use flui_foundation::geometry::Point;
+
+    use super::*;
+    use crate::{
+        scene3d::{Camera3d, LayerSurface, MeshSurfaceId, PbrMaterial},
+        styling::Color,
+    };
+
+    /// Whether each of `faces`, quads a unit wide, may be shown to `camera`.
+    fn seen(camera: Camera3d, faces: &[(PbrMaterial, Matrix4)]) -> Vec<bool> {
+        let quad = Mesh3d::quad(1.0, 1.0);
+        let scene = faces
+            .iter()
+            .fold(Scene3d::new(camera), |scene, (material, transform)| {
+                scene.with_instance(MeshInstance3d::new(
+                    quad.clone(),
+                    material.clone(),
+                    *transform,
+                ))
+            });
+        (0..faces.len())
+            .map(|instance| scene.may_show(instance, 1.0))
+            .collect()
+    }
+
+    /// A face is seen but where it is turned away and culled or stands beside the view, with a
+    /// camera of either projection.
+    ///
+    /// Red-check: answer `false` from `is_behind`, or leave `beyond` false.
+    #[test]
+    fn a_face_turned_away_or_beside_the_view_is_not_seen() {
+        let plain = || PbrMaterial::from_color(Color::WHITE, 0.5);
+        let away = Matrix4::rotation_y(PI);
+        let beside = |x, y| Matrix4::translation(x, y, 0.0);
+        let faces = [
+            (plain(), Matrix4::IDENTITY, true),
+            (plain(), Matrix4::rotation_y(1.0), true),
+            (plain(), away, false),
+            (plain().double_sided(true), away, true),
+            (plain().alpha_blend(true), away, true),
+            // A mirror turns the winding, so the face that is drawn is the other one.
+            (plain(), away * Matrix4::scaling(-1.0, 1.0, 1.0), true),
+            (plain(), Matrix4::scaling(-1.0, 1.0, 1.0), false),
+            (plain(), beside(5.0, 0.0), false),
+            (plain(), beside(-5.0, 0.0), false),
+            (plain(), beside(0.0, 5.0), false),
+            (plain(), beside(0.0, -5.0), false),
+            // Partly in the view.
+            (plain(), beside(1.2, 0.0), true),
+            (plain(), Matrix4::scaling(f64::NAN, 1.0, 1.0), true),
+        ];
+        let expected: Vec<bool> = faces.iter().map(|(_, _, seen)| *seen).collect();
+        let faces: Vec<_> = faces
+            .into_iter()
+            .map(|(material, transform, _)| (material, transform))
+            .collect();
+        for camera in [
+            Camera3d::perspective([0.0, 0.0, 3.0], [0.0; 3], 0.6),
+            Camera3d::orthographic([0.0, 0.0, 3.0], [0.0; 3], 1.0),
+        ] {
+            assert_eq!(seen(camera, &faces), expected);
+        }
+    }
+
+    /// The side a face shows is judged where it stands: turned most of the way about its middle, it
+    /// shows its front to a camera that looks along parallels and its back to one it stands beside.
+    /// A transform with a perspective of its own may turn it over.
+    #[test]
+    fn a_face_beside_the_axis_is_judged_by_its_projection() {
+        let plain = || PbrMaterial::from_color(Color::WHITE, 0.5);
+        let turned = Matrix4::translation(0.6, 0.0, 0.0) * Matrix4::rotation_y(1.45);
+        let mut perspective = Matrix4::IDENTITY;
+        // `x` goes to `(x + 2) / (x + 1)`, which falls as `x` grows.
+        perspective.m[3] = 1.0;
+        perspective.m[12] = 2.0;
+        let faces = [
+            (plain(), turned),
+            (plain(), perspective),
+            (plain(), perspective * Matrix4::rotation_y(PI)),
+        ];
+        let parallel = Camera3d::orthographic([0.0, 0.0, 3.0], [0.0; 3], 4.0);
+        assert_eq!(seen(parallel, &faces), [true, false, true]);
+        let converging = Camera3d::perspective([0.0, 0.0, 3.0], [0.0; 3], 1.5);
+        assert_eq!(seen(converging, &faces[..1]), [false]);
+    }
+
+    /// `mesh` turned and moved, with a surface on it, in a view that does not start at zero.
+    fn tilted(mesh: Mesh3d, camera: Camera3d) -> (Scene3d, Size, Rect<f64>) {
+        let size = Size::new(120.0, 60.0);
+        let material = PbrMaterial::from_color(Color::WHITE, 0.5);
+        let turned = Matrix4::translation(0.3, -0.2, 0.4)
+            * Matrix4::rotation_y(0.7)
+            * Matrix4::rotation_x(-0.4);
+        let scene = Scene3d::new(camera)
+            .with_instance(MeshInstance3d::new(mesh, material, turned))
+            .with_layer_surface(0, LayerSurface::new(MeshSurfaceId::mint(), size));
+        (scene, size, Rect::from_ltrb(10.0, 20.0, 330.0, 220.0))
+    }
+
+    /// Each point of `viewport`, five apart, over the mesh of `scene`, with that of its surface.
+    fn hits(scene: &Scene3d, viewport: Rect<f64>) -> Vec<(Point<f64>, Point<f64>)> {
+        let steps = |from: f64, to: f64| {
+            std::iter::successors(Some(from), |at| Some(at + 5.0)).take_while(move |at| *at < to)
+        };
+        steps(viewport.left(), viewport.right())
+            .flat_map(|x| steps(viewport.top(), viewport.bottom()).map(move |y| Point::new(x, y)))
+            .filter_map(|at| Some((at, scene.raycast(at, viewport)?.surface_2d_point?)))
+            .collect()
+    }
+
+    /// The surface of a flat mesh lands where the raycast meets each of its points, under a camera
+    /// of either projection.
+    ///
+    /// Red-check: leave the flip of `y` out of `from_clip`, or the origin out of `plane_of`.
+    #[test]
+    fn a_flat_surface_lands_where_the_raycast_meets_it() {
+        for camera in [
+            Camera3d::perspective([0.0, 0.0, 3.0], [0.0; 3], 0.8),
+            Camera3d::orthographic([0.5, 0.0, 3.0], [0.0; 3], 1.5),
+        ] {
+            let (scene, size, viewport) = tilted(Mesh3d::quad(1.6, 0.8), camera);
+            let placed = scene
+                .surface_transform(0, size, viewport)
+                .expect("the quad shows a surface");
+            let hits = hits(&scene, viewport);
+            assert!(hits.len() > 50, "{} points are over the quad", hits.len());
+            for (at, on_surface) in hits {
+                let (x, y) = placed.transform_point(on_surface.x, on_surface.y);
+                assert!(
+                    (x - at.x).abs() < 1e-2 && (y - at.y).abs() < 1e-2,
+                    "{on_surface:?} is shown at {at:?} and not at ({x}, {y})"
+                );
+            }
+        }
+    }
+
+    /// The surface of a mesh that no plane holds takes a box in the view around every point of it,
+    /// and all of the view where the mesh reaches behind the camera.
+    #[test]
+    fn a_curved_surface_takes_the_box_around_its_mesh() {
+        let camera = || Camera3d::perspective([0.0, 0.0, 3.0], [0.0; 3], 0.8);
+        for mesh in [Mesh3d::uv_sphere(0.6, 24, 12), Mesh3d::cube(0.8)] {
+            let (scene, size, viewport) = tilted(mesh, camera());
+            let whole = Rect::from_origin_size(Point::ZERO, size);
+            let shown = scene
+                .surface_transform(0, size, viewport)
+                .expect("the mesh shows a surface")
+                .transform_rect(&whole);
+            let hits = hits(&scene, viewport);
+            assert!(hits.len() > 50, "{} points are over the mesh", hits.len());
+            assert!(hits.iter().all(|(at, _)| shown.contains(*at)), "{shown:?}");
+            assert!(shown.width() < viewport.width() && shown.height() < viewport.height());
+
+            let inside = Camera3d::perspective([0.3, 0.0, 0.3], [0.0; 3], 0.8);
+            assert_eq!(
+                (scene
+                    .with_camera(inside)
+                    .surface_transform(0, size, viewport))
+                .map(|placed| placed.transform_rect(&whole)),
+                Some(viewport)
+            );
+        }
+    }
+
+    /// No surface is placed where there is none, or on a view of no area.
+    #[test]
+    fn nothing_is_placed_without_an_instance_or_an_area() {
+        let camera = Camera3d::perspective([0.0, 0.0, 3.0], [0.0; 3], 0.8);
+        let (scene, size, viewport) = tilted(Mesh3d::quad(1.0, 1.0), camera);
+        let empty = Rect::from_ltrb(5.0, 5.0, 5.0, 50.0);
+        assert_eq!(scene.surface_transform(1, size, viewport), None);
+        assert_eq!(scene.surface_transform(0, Size::ZERO, viewport), None);
+        assert_eq!(scene.surface_transform(0, size, empty), None);
+        assert!(!scene.may_show(1, 1.0));
+    }
+
+    /// The back of a translucent face is drawn, so a ray meets it; that of an opaque one is not.
+    #[test]
+    fn the_back_of_a_translucent_face_is_hit() {
+        let hit = |material: PbrMaterial| {
+            let instance =
+                MeshInstance3d::new(Mesh3d::quad(1.0, 1.0), material, Matrix4::rotation_y(PI));
+            Scene3d::new(Camera3d::perspective([0.0, 0.0, 3.0], [0.0; 3], 0.8))
+                .with_instance(instance)
+                .raycast(
+                    Point::new(50.0, 50.0),
+                    Rect::from_ltrb(0.0, 0.0, 100.0, 100.0),
+                )
+                .is_some()
+        };
+        let plain = || PbrMaterial::from_color(Color::WHITE, 0.5);
+        assert!(!hit(plain()));
+        assert!(hit(plain().alpha_blend(true)));
+        assert!(hit(PbrMaterial::from_color(
+            Color::rgba(255, 255, 255, 128),
+            0.5
+        )));
+        assert!(hit(plain().double_sided(true)));
+    }
+}

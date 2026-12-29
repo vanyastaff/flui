@@ -2,7 +2,7 @@
 //! shows its children on meshes (ADR-0436 §2, §3; ADR-0438).
 
 use flui_foundation::Variable;
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_painting::scene3d::{LayerSurface, MeshSurfaceId, Scene3d, SceneHit};
 use flui_rendering::{
@@ -105,18 +105,23 @@ impl RenderScene3dView {
         &self.scene
     }
 
-    /// Paints another scene. Paint-only: an equal scene changes nothing.
+    /// Paints another scene, and tells semantics where the children are shown now. An equal scene
+    /// changes nothing.
     pub fn set_scene(&mut self, scene: Scene3d) -> RenderUpdateImpact {
         if self.scene == scene {
             return RenderUpdateImpact::NONE;
         }
         self.scene = scene;
         self.show();
-        RenderUpdateImpact::PAINT
+        if self.surfaces.is_empty() {
+            RenderUpdateImpact::PAINT
+        } else {
+            RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
+        }
     }
 
     /// Shows the children on other instances, or at other sizes. A new size lays the children
-    /// out again; a new instance only repaints.
+    /// out again; a new instance repaints and tells semantics where the child is shown.
     pub fn set_surfaces(&mut self, bindings: &[SurfaceBinding]) -> RenderUpdateImpact {
         if self.bindings().eq(bindings.iter().copied()) {
             return RenderUpdateImpact::NONE;
@@ -127,9 +132,9 @@ impl RenderScene3dView {
             .eq(bindings.iter().map(|binding| binding.size));
         self.bind(bindings);
         if resized {
-            RenderUpdateImpact::LAYOUT
+            RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS
         } else {
-            RenderUpdateImpact::PAINT
+            RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
         }
     }
 
@@ -160,6 +165,16 @@ impl RenderScene3dView {
             .take(self.child_count)
             .enumerate()
             .filter(|(_, surface)| surface.binding.covers_area())
+    }
+
+    /// The binding of the child at `child` where its instance shows it, and not that of another
+    /// child bound to it later.
+    fn shown_binding(&self, child: usize) -> Option<SurfaceBinding> {
+        let (_, surface) = self.live_surfaces().find(|(index, _)| *index == child)?;
+        let binding = surface.binding;
+        let later = (self.live_surfaces())
+            .any(|(index, other)| index > child && other.binding.instance == binding.instance);
+        (!later).then_some(binding)
     }
 
     /// Restates the scene shown from the scene given and the live surfaces.
@@ -281,6 +296,34 @@ impl RenderBox for RenderScene3dView {
             Rect::from_origin_size(Point::ZERO, size),
             self.shown.clone(),
         );
+    }
+
+    /// Where the child is drawn: on the plane of its mesh, or in the box around a mesh that no plane
+    /// holds. A child no mesh shows stays at its flat layout.
+    fn apply_paint_transform(
+        &self,
+        child: usize,
+        child_offset: Offset,
+        size: Size,
+        transform: &mut Matrix4,
+    ) {
+        let placed = self.shown_binding(child).and_then(|binding| {
+            let viewport = Rect::from_origin_size(Point::ZERO, size);
+            (self.shown).surface_transform(binding.instance, binding.size, viewport)
+        });
+        if let Some(placed) = placed {
+            *transform *= placed;
+        }
+        *transform *= Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
+    }
+
+    /// A child on a mesh turned away from the camera, or beside the view, is not there for
+    /// assistive technology, as it is not there to be seen; one behind another mesh is.
+    fn visits_child_for_semantics(&self, child: usize, size: Size) -> bool {
+        self.shown_binding(child).is_some_and(|binding| {
+            self.shown
+                .may_show(binding.instance, size.width / size.height)
+        })
     }
 
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Variable, BoxParentData>) -> bool {

@@ -12,7 +12,7 @@ use crate::resources::{GpuResources, image_range::ImageRangeBinding, texture_poo
 use super::{
     batches::{BatchKey, InstanceBatcher},
     frame_data::FrameData,
-    materials::{MaterialViews, is_translucent, mesh_instance, resolve_materials},
+    materials::{MaterialViews, mesh_instance, resolve_materials},
     resources::FallbackTextures,
     uniforms::{MESH_INSTANCE_SIZE, MeshInstance, SCENE_UNIFORMS_STRIDE, Scene3dUniforms},
 };
@@ -79,7 +79,7 @@ impl SceneInstances {
                 self.batcher.skip();
                 continue;
             }
-            let translucent = is_translucent(&inst.material);
+            let translucent = inst.material.is_translucent();
             let distance = material
                 .may_be_translucent()
                 .then(|| distance_from_camera(view, inst));
