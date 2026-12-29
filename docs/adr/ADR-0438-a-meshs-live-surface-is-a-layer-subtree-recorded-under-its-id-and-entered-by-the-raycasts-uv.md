@@ -251,7 +251,7 @@ Scene3dView::new(scene)
   removed.
 - `flui-objects`: `harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface` (the
   child's size is the binding's, one `MeshSurface` layer and no `DrawOp::Rect` in the window, the
-  child's hit transform localizes the pointer within 1e-6 of `uv * size`, the corner hits nothing).
+  child's hit transform localizes the pointer within 1e-4 of `uv * size`, the corner hits nothing).
 - Several surfaces: `flui-objects`' `harness_scene3d_view_enters_the_child_of_the_nearest_mesh`, `flui-widgets`'
   `scene3d_view::a_tap_enters_the_nearer_of_two_crossed_cards_and_each_keeps_its_state`, and `flui-engine`'s
   `two_surfaces_of_a_scene_cross_by_depth` (a readback of two quads that cross, each seen where it is the

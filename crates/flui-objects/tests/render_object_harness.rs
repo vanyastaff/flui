@@ -2221,8 +2221,9 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
         y,
     )
     .expect("an invertible transform");
+    // The raycast answers `uv` in single precision: seven digits of the 120 pixels.
     assert!(
-        (local.dx - expected.x).abs() < 1e-6 && (local.dy - expected.y).abs() < 1e-6,
+        (local.dx - expected.x).abs() < 1e-4 && (local.dy - expected.y).abs() < 1e-4,
         "the child receives the pointer at its surface point: {local:?} vs {expected:?}"
     );
     assert!(
