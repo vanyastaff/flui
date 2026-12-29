@@ -76,7 +76,8 @@ use crate::shape::MaterialShape;
 ///   constructor on each button type; nothing consumes them yet.
 /// - **`animation_duration` / `enable_feedback` / `splash_factory`** — no
 ///   implicit shape/elevation animation (`material.rs`'s own named
-///   deferral), no acoustic/haptic feedback support, and one ripple
+///   deferral), the platform's sound and haptic switched off for a subtree
+///   ([`PressFeedbackMode`](flui_sdk::widgets::PressFeedbackMode)) rather than by a style, and one ripple
 ///   (`InkWell`'s own, configured through `RippleScope`) rather than a
 ///   splash factory to select.
 /// - **`visual_density` / `tap_target_size`** — FLUI has no `VisualDensity`

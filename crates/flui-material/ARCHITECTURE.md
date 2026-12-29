@@ -55,10 +55,15 @@ when no wave runs (reduced motion). An idle well attaches no painter, so it
 records nothing.
 
 A press is also answered as the platform's own controls answer it: `PressFeedback`
-(`flui-widgets`) plays the system's click for a tap, a key or an assistive action
-under the Android conventions, vibrates for a long press on both phones, and does
-nothing on a desktop. `InkWell::enable_feedback(false)` turns it off
-(`a_well_answers_a_press_with_the_click_of_its_platform`).
+(`flui-widgets`) plays the system's click for a tap, or the key or the assistive
+press the well takes for one, under the Android conventions, and answers a long
+press there with a vibration and on iOS with the click and a heavy impact; a desktop
+gets neither. It answers the press, whether or not the handler does something. The
+checkbox, the switch and the radio are wells and click too, as Android's own do;
+Flutter's are silent. `PressFeedbackMode` switches it off for a subtree, where
+Flutter has an `enableFeedback` on each control and style
+(`a_well_answers_a_press_with_the_click_of_its_platform`,
+`press_feedback_vibrates_for_a_long_press_as_its_platform_does`).
 
 The `ink_feedback_contracts` table pins the tokens, the wave's radius and fade
 timing (a release waits out the 75 ms fade-in; a cancel or a drag past the

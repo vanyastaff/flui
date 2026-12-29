@@ -82,7 +82,7 @@ pub use offstage::Offstage;
 pub(crate) use operation::Asker;
 pub use pan_claim_region::PanClaimRegion;
 pub use press::{BoundPress, Press};
-pub use press_feedback::PressFeedback;
+pub use press_feedback::{PressFeedback, PressFeedbackMode};
 pub use raw_button::RawButton;
 pub use raw_gesture_detector::{
     ContactAdmission, GestureRecognizerFactory, RawGestureDetector, RawGestureDetectorState,

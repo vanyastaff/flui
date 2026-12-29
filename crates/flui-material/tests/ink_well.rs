@@ -33,8 +33,8 @@ use flui_sdk::rendering::objects::FocusRingStyle;
 use flui_sdk::view::SignalWriteExt;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Center, GestureDetector, Semantics, SizedBox, Text, WidgetState, WidgetStates,
-    WidgetStatesController,
+    Center, GestureDetector, PressFeedbackMode, Semantics, SizedBox, Text, WidgetState,
+    WidgetStates, WidgetStatesController,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::tree::nodes_below_window;
@@ -1393,14 +1393,21 @@ impl ViewState<PressesProbe> for PressesProbeState {
 }
 
 /// What a well plays on `platform` for a tap, for Enter and for a long press.
-fn clicks_of(platform: TargetPlatform, well: InkWell) -> [Vec<SystemSound>; 3] {
+/// `modes` are the switches around the well, the innermost first.
+fn clicks_of(platform: TargetPlatform, modes: &[bool]) -> [Vec<SystemSound>; 3] {
     let system = RecordedSounds::default();
     let provided = system.clone();
     let mut t = Tester::mount_in(
-        Center::new().child(
-            well.on_tap(|_| ())
-                .on_long_press(|_| ())
-                .child(labelled(60.0, 40.0)),
+        modes.iter().fold(
+            Center::new()
+                .child(
+                    InkWell::new()
+                        .on_tap(|_| ())
+                        .on_long_press(|_| ())
+                        .child(labelled(60.0, 40.0)),
+                )
+                .boxed(),
+            |inner, enabled| PressFeedbackMode::new(inner).enabled(*enabled).boxed(),
         ),
         TestWindow::new(WindowSpec::new(200, 200).platform(platform))
             .capability::<SoundCapability>(move |_: &ProviderContext<'_>| {
@@ -1418,7 +1425,8 @@ fn clicks_of(platform: TargetPlatform, well: InkWell) -> [Vec<SystemSound>; 3] {
 }
 
 /// Android clicks for a tap and for the key that stands for one, iOS for a long press, a desktop
-/// for neither, and a well told to give no feedback stays silent (Flutter's `Feedback`).
+/// for neither (Flutter's `Feedback`), and nothing plays under a mode that switches it off,
+/// whatever a mode inside says.
 #[test]
 fn a_well_answers_a_press_with_the_click_of_its_platform() {
     let click = || vec![SystemSound::Click];
@@ -1427,23 +1435,22 @@ fn a_well_answers_a_press_with_the_click_of_its_platform() {
         (TargetPlatform::iOS, [vec![], vec![], click()]),
         (TargetPlatform::Windows, [vec![], vec![], vec![]]),
     ] {
-        assert_eq!(
-            clicks_of(platform, InkWell::new()),
-            expected,
-            "{platform:?}"
-        );
-        assert_eq!(
-            clicks_of(platform, InkWell::new().enable_feedback(false)),
-            [vec![], vec![], vec![]],
-            "{platform:?}, no feedback"
-        );
-        assert_eq!(
-            clicks_of(
-                platform,
-                InkWell::new().enable_feedback(false).enable_feedback(true)
-            ),
-            expected,
-            "{platform:?}, feedback on again"
-        );
+        for (modes, enabled) in [
+            (&[][..], true),
+            (&[true], true),
+            (&[false], false),
+            (&[true, false], false),
+            (&[false, true], false),
+        ] {
+            assert_eq!(
+                clicks_of(platform, modes),
+                if enabled {
+                    expected.clone()
+                } else {
+                    [vec![], vec![], vec![]]
+                },
+                "{platform:?} under the modes {modes:?}, the innermost first"
+            );
+        }
     }
 }

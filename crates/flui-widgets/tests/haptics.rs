@@ -17,7 +17,7 @@ use flui_view::element::ElementKind;
 use flui_view::{
     BuildContext, IntoView, LifecycleContext, StatefulView, View, ViewExt as _, ViewState,
 };
-use flui_widgets::{Column, GestureDetector, PressFeedback, SizedBox};
+use flui_widgets::{Column, GestureDetector, PressFeedback, PressFeedbackMode, SizedBox};
 
 use crate::common::harness::{mount, mount_on};
 
@@ -360,7 +360,7 @@ impl ViewState<FeedbackProbe> for FeedbackProbeState {
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        *self.slot.borrow_mut() = PressFeedback::of(ctx);
+        self.slot.borrow_mut().update(ctx);
     }
 
     fn build(&self, _view: &FeedbackProbe, _ctx: &dyn BuildContext) -> impl IntoView {
@@ -375,7 +375,8 @@ impl View for FeedbackProbe {
 }
 
 /// A long press vibrates on a phone, as its own controls do, and a tap and a desktop's long press
-/// do not; under a `HapticsMode` that is off nothing plays.
+/// do not. A `HapticsMode` or a `PressFeedbackMode` that is switched off and on again around the
+/// control is followed.
 #[test]
 fn press_feedback_vibrates_for_a_long_press_as_its_platform_does() {
     for (platform, expected) in [
@@ -383,20 +384,30 @@ fn press_feedback_vibrates_for_a_long_press_as_its_platform_does() {
         (TargetPlatform::iOS, vec![HapticFeedback::HeavyImpact]),
         (TargetPlatform::MacOS, vec![]),
     ] {
-        for enabled in [true, false] {
-            let slot = FeedbackSlot::default();
-            let probe = FeedbackProbe {
-                slot: Rc::clone(&slot),
-            };
-            let harness = mount_on(HapticsMode::new(probe).enabled(enabled), platform);
-            let feedback = slot.borrow().clone();
-            feedback.tap();
-            assert_eq!(harness.window().haptic_actuator().feedback(), []);
-            feedback.long_press();
+        let slot = FeedbackSlot::default();
+        let under = |haptics, feedback| {
+            HapticsMode::new(
+                PressFeedbackMode::new(FeedbackProbe {
+                    slot: Rc::clone(&slot),
+                })
+                .enabled(feedback),
+            )
+            .enabled(haptics)
+        };
+        let mut harness = mount_on(under(true, true), platform);
+        let mut played = Vec::new();
+        for (haptics, feedback) in [(true, true), (false, true), (true, true), (true, false)] {
+            harness.swap_root(under(haptics, feedback));
+            let answer = slot.borrow().clone();
+            answer.tap();
+            answer.long_press();
+            if haptics && feedback {
+                played.extend(expected.iter().copied());
+            }
             assert_eq!(
                 harness.window().haptic_actuator().feedback(),
-                if enabled { expected.clone() } else { vec![] },
-                "{platform:?}, haptics enabled: {enabled}"
+                played,
+                "{platform:?}, haptics {haptics}, press feedback {feedback}"
             );
         }
     }
