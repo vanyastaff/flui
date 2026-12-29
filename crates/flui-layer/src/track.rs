@@ -156,7 +156,7 @@ pub enum TrackError {
     #[error("the meshes a track goes between have the same columns and rows")]
     Grid,
     /// The weight an old mesh or lens fades out by goes from one, as the new one is sent for, to zero.
-    #[error("what is sent elsewhere fades out by a track from one, then, that rests at zero")]
+    #[error("a fade is at one when the new value is sent, and rests at zero")]
     Fade,
     /// The track comes to rest past the end of the timeline.
     #[error("the track rests past the end of the timeline")]

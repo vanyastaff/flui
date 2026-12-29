@@ -1384,6 +1384,7 @@ mod lens {
             .expect("a run");
         assert!(numbers(&sent, 500).iter().all(|number| number.is_finite()));
         assert!(numbers(&sent, 500)[3] > 1e17);
+        assert_eq!(sent, sent.clone(), "no way that is no number");
 
         let wide = Corners::all(Radius::elliptical(f64::INFINITY, 10.0));
         let corner = over(GlassLens::with_corners(wide)).corners.top_left;

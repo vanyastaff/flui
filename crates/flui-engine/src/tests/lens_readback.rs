@@ -487,6 +487,39 @@ fn the_rim_that_faces_the_light_is_lit() {
     }
 }
 
+/// A light wider than the pane falls off by its own width, not by that of the pane.
+///
+/// Red-check: hold the width of the light to the pane in `PaneLens::over`.
+#[test]
+fn a_light_wider_than_the_pane_falls_off_slowly() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let lens = GlassLens::new(0.0)
+        .bevel(FilterLength::ZERO)
+        .depth(FilterLength::ZERO);
+    let light = RimLight::DEFAULT
+        .from_angle(-std::f64::consts::FRAC_PI_2)
+        .strength(UnitAmount::ONE)
+        .width(FilterLength::new(400.0));
+    let [lit, plain] = [light, RimLight::NONE]
+        .map(|light| shown(&renderer, [Layer::from(pane(Some(lens.light(light))))]));
+    // How far towards white the light takes the page.
+    let share = |x: u32, y: u32| {
+        let at = (y * PAGE.0 + x) as usize;
+        let short = |pixel: [u8; 4]| {
+            pixel
+                .map(|part| 255.0 - f64::from(part))
+                .iter()
+                .sum::<f64>()
+        };
+        1.0 - short(lit[at]) / short(plain[at]).max(1.0)
+    };
+    let mean = |y| (70..90).map(|x| share(x, y)).sum::<f64>() / 20.0;
+    // Smoothstep of 20 in 400 is 0.007, and of 20 in the 84 of the pane 0.14.
+    assert!(mean(38) > 0.96, "{} well inside", mean(38));
+}
+
 /// The width of the light is not that of the bevel: on sharp corners too it leaves the bend alone.
 ///
 /// Red-check: take the direction of the bend from the rim the light lies on.
