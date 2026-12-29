@@ -8,7 +8,7 @@
 //!
 //! # Not implemented
 //!
-//! * Soft wrap: `Text::wrap` is the run's own. Text width basis and text height behavior: `Text` has
+//! * Soft wrap and hyphens: `Text::wrap` and `Text::hyphens` are the run's own. Text width basis and text height behavior: `Text` has
 //!   no counterpart properties yet; they join when it grows them.
 //! * A `merge` wrapper that layers a partial style over the enclosing scope's —
 //!   a convenience over a plain `depend_on` read; add it when a caller exists.

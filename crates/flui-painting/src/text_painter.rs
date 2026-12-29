@@ -11,6 +11,7 @@
 //! selection, line metrics, hit-testing and word boundaries read that same
 //! layout (flui-painting `ARCHITECTURE.md`, mapping decision 15).
 
+use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock};
 
 use crate::typography::{Hyphens, InlineSpan, TextAlign, TextBaseline, TextOverflow, TextStyle};
@@ -104,7 +105,7 @@ pub struct TextPainter {
     pub(super) font_weight_adjustment: i32,
 
     /// Maximum number of lines before truncation.
-    pub(super) max_lines: Option<u32>,
+    pub(super) max_lines: Option<NonZeroU32>,
 
     /// Whether lines break where the box is too narrow for them.
     pub(super) wrap: bool,
@@ -355,7 +356,7 @@ impl TextPainter {
     #[inline]
     #[must_use]
     pub fn max_lines(&self) -> Option<u32> {
-        self.max_lines
+        self.max_lines.map(NonZeroU32::get)
     }
 
     /// Whether lines break where the box is too narrow for them, and not at hard
@@ -486,7 +487,7 @@ impl TextPainter {
     /// paragraph that kept no line would measure empty while painting every
     /// line, so zero never reaches either shaper.
     pub fn set_max_lines(&mut self, max_lines: Option<u32>) {
-        let max_lines = max_lines.filter(|&lines| lines > 0);
+        let max_lines = max_lines.and_then(NonZeroU32::new);
         if self.max_lines != max_lines {
             self.max_lines = max_lines;
             self.mark_needs_layout();

@@ -118,7 +118,7 @@ impl TextPainter {
             text_align: self.text_align,
             line_height: None,
             direction: self.text_direction.unwrap_or(TextDirection::Ltr),
-            max_lines: self.max_lines.map(|lines| lines as usize),
+            max_lines: self.max_lines.map(|lines| lines.get() as usize),
             wrap: self.wrap,
             overflow: self.overflow,
             hyphens: self.hyphens,
