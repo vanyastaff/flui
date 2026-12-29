@@ -10,9 +10,10 @@ use smallvec::SmallVec;
 use super::cutting::PAST_THE_BOX;
 use super::kept_line::{KeptLine, KeptRun};
 use super::{ParagraphLayout, SpanEnds, Unpainted};
-use crate::display_list::{FontBlob, FontFace, OwnFill, RunData, ShapedGlyph, ShapedParagraph};
+use crate::display_list::{FontBlob, FontFace, InkBox, InkReach, OwnFill, RunData};
 use crate::display_list::{
-    INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS, SpanDescription,
+    INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS, ShapedGlyph,
+    ShapedParagraph, SpanDescription,
 };
 use crate::glyphs::{FaceKey, Synthesis};
 use crate::parley_text::glyph_fills::GlyphFills;
@@ -230,7 +231,10 @@ impl ParagraphLayout {
             text: Arc::clone(&self.shaping.text),
             size: self.painted_size(),
             lines: self.kept(),
-            ink: ink.map(InkBox::rect),
+            ink,
+            lead: 0.0,
+            reach: painting.rows.reach().filter(|_| ink.is_some()),
+            largest_font_size: painting.rows.largest_font_size,
             faces: painting.faces,
             runs: painting.runs,
             glyphs: painting.glyphs,
@@ -272,6 +276,7 @@ struct Painting {
     glyphs: SmallVec<[ShapedGlyph; INLINE_GLYPHS]>,
     coords: SmallVec<[i16; INLINE_COORDS]>,
     ink: InkBounds,
+    rows: RunRows,
 }
 
 impl Painting {
@@ -346,16 +351,63 @@ impl Painting {
             pens.add(x, glyph.y + down);
             self.glyphs.push(ShapedGlyph { id, x, dy });
         }
-        self.ink.add(traits.em_bounds, pens, font_size, synthesis);
+        let baseline = glyph_run.baseline() + down;
+        let inked = self.ink.add(traits.em_bounds, pens, font_size, synthesis);
+        self.rows.add(baseline, font_size, inked);
         self.runs.push(RunData {
             face: u32::try_from(position).unwrap_or(u32::MAX),
             font_size,
             coords: range32(coords_start, self.coords.len()),
             synthesis,
             fill,
-            baseline: glyph_run.baseline() + down,
+            baseline,
             glyphs: range32(glyph_start, self.glyphs.len()),
         });
+    }
+}
+
+/// What a paragraph's painting knows of the rows its runs ink, found as they are collected.
+#[derive(Default)]
+struct RunRows {
+    reach: InkReach,
+    /// The lowest baseline met.
+    lowest: Option<f32>,
+    /// The most a run was let stand above the one before it.
+    rounding: f32,
+    /// A run stands on a line above one before it, or inks nobody knows where.
+    unknown: bool,
+    largest_font_size: f32,
+}
+
+impl RunRows {
+    /// How far above the run before it a run of the line on `baseline` may stand, in logical
+    /// pixels: the runs of an ellipsis are moved onto the line they end, and the sum rounds.
+    fn rounding(baseline: f32) -> f32 {
+        const STEPS: f32 = 4.0;
+        (baseline.abs() * f32::EPSILON * STEPS).max(1.0 / 64.0)
+    }
+
+    /// Adds a run on `baseline` set at `font_size` that inks between `rows`; `None` for one with
+    /// no glyph.
+    fn add(&mut self, baseline: f32, font_size: f32, rows: Option<(f64, f64)>) {
+        let lowest = self.lowest.map_or(baseline, |lowest| lowest.max(baseline));
+        let rounding = Self::rounding(lowest);
+        self.unknown |= !baseline.is_finite() || lowest - baseline > rounding;
+        self.rounding = self.rounding.max(rounding);
+        self.lowest = Some(lowest);
+        if font_size.is_finite() {
+            self.largest_font_size = self.largest_font_size.max(font_size);
+        }
+        if let Some((top, bottom)) = rows {
+            self.unknown |= !top.is_finite() || !bottom.is_finite();
+            self.reach.add(baseline, top, bottom);
+        }
+    }
+
+    /// How far any run inks from its baseline, where the runs can be searched by it. A search over
+    /// baselines out of order by a rounding ends that far from where it would, so it is added.
+    fn reach(&self) -> Option<InkReach> {
+        (!self.unknown).then_some(self.reach.widened(self.rounding))
     }
 }
 
@@ -580,13 +632,22 @@ impl InkBounds {
     /// and every glyph grows by [`GLYPH_INK_MARGIN`] plus a twentieth of an
     /// em for a variable face's instance reaching past its default one's
     /// bounds.
-    fn add(&mut self, em: Option<[f32; 4]>, pens: Pens, size: f32, synthesis: Synthesis) {
+    ///
+    /// Answers the top and bottom of the run's box, `None` when it has no glyph or its face no
+    /// bounds.
+    fn add(
+        &mut self,
+        em: Option<[f32; 4]>,
+        pens: Pens,
+        size: f32,
+        synthesis: Synthesis,
+    ) -> Option<(f64, f64)> {
         if pens.min_x > pens.max_x {
-            return;
+            return None;
         }
         let Some([x_min, y_min, x_max, y_max]) = em else {
             self.unbounded = true;
-            return;
+            return None;
         };
         // Logical ink geometry is f64. Widen before arithmetic: finite
         // backend coordinates can overflow when adding an aligned pen and
@@ -608,6 +669,7 @@ impl InkBounds {
             f64::from(pens.max_y) - y_min * logical_size + margin,
         );
         self.rect = Some(self.rect.map_or(rect, |ink| ink.union(&rect)));
+        Some((rect.min.y, rect.max.y))
     }
 
     /// The box, `None` when a face gave no bounds; a paragraph with no glyph
@@ -620,43 +682,32 @@ impl InkBounds {
     }
 }
 
-/// The box a paragraph inks within, held in the 16 bytes every laid-out
-/// paragraph has room for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(in crate::parley_text) struct InkBox([f32; 4]);
+#[cfg(test)]
+mod tests {
+    use super::RunRows;
 
-impl InkBox {
-    /// The box of a paragraph without a glyph.
-    const NOTHING: Self = Self([0.0; 4]);
-
-    /// The narrowest box of `f32`s that holds `rect`. A side past their range stands at its
-    /// end: a glyph is placed in `f32`, so nothing is drawn past it.
-    fn around(rect: Rect<f64>) -> Self {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "stepped to the `f32` below when the nearest one is above"
-        )]
-        let below = |value: f64| {
-            let near = value as f32;
-            if f64::from(near) > value {
-                near.next_down()
-            } else {
-                near
+    /// Runs whose baselines fall down the paragraph can be searched by them, one a rounding above
+    /// the run before it among them; runs that do not, or one that inks nobody knows where, cannot.
+    #[test]
+    fn runs_are_searched_only_where_their_baselines_fall() {
+        let reach = |runs: &[(f32, Option<(f64, f64)>)]| {
+            let mut rows = RunRows::default();
+            for &(baseline, inked) in runs {
+                rows.add(baseline, 10.0, inked);
             }
+            rows.reach()
         };
-        Self(
-            [
-                below(rect.min.x),
-                below(rect.min.y),
-                -below(-rect.max.x),
-                -below(-rect.max.y),
-            ]
-            .map(|side: f32| side.clamp(f32::MIN, f32::MAX)),
-        )
-    }
-
-    pub(super) fn rect(self) -> Rect<f64> {
-        let [min_x, min_y, max_x, max_y] = self.0.map(f64::from);
-        Rect::from_ltrb(min_x, min_y, max_x, max_y)
+        let inked = |baseline: f32| Some((f64::from(baseline) - 8.0, f64::from(baseline) + 2.0));
+        let fallen = [10.0, 20.0, 20.0, 30.0].map(|down: f32| (down, inked(down)));
+        assert!(reach(&fallen).is_some());
+        for down in [30_000.0_f32, 1e6] {
+            let rounded = [down, down.next_down()].map(|down| (down, inked(down)));
+            let widened = reach(&rounded).expect("a rounding is no order");
+            assert!(widened.above > 8.0 + (down - down.next_down()));
+        }
+        let raised = [10.0, 30.0, 20.0].map(|down| (down, inked(down)));
+        assert_eq!(reach(&raised), None);
+        assert_eq!(reach(&[(f32::NAN, None)]), None);
+        assert_eq!(reach(&[(10.0, Some((f64::NEG_INFINITY, 0.0)))]), None);
     }
 }

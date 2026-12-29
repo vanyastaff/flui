@@ -20,7 +20,7 @@ use super::{
     ExecutorSlot, FrameStatus, PresentOutcome, RESET, RasterBackend, RasterCounters, RedrawOwed,
     SlotFailure, SlotId, SurfaceLoss,
     shared::SharedState,
-    verdict::{Escalation, FAULT_REBUILDS, FaultRebuilds, fault_of, status_of},
+    verdict::{Escalation, FaultRebuilds, fault_of, status_of},
 };
 use crate::error::Error;
 
@@ -101,7 +101,7 @@ impl Drawn {
 /// before this returns, so an owner that reads a settlement written after it reads the reset
 /// too. A status of [`FrameStatus::DeviceLost`] marks the backend's device lost here, whatever
 /// error gave it, so the executor's next look at the device starts its rebuild. A fault past
-/// the context's [`FAULT_REBUILDS`] fails its frame and holds
+/// the rebuilds the context allows ([`FaultRebuilds`]) fails its frame and holds
 /// [`Error::GpuFaultPersists`] as the slot's failure, once.
 ///
 /// The panic of a display list or an effect layer the draw left out and answered all the same is
@@ -230,7 +230,7 @@ pub(super) fn escalate(
                     .lock()
                     .hold_failure(SlotFailure::Refused(Error::GpuFaultPersists {
                         fault,
-                        rebuilds: FAULT_REBUILDS,
+                        rebuilds: rebuilds.allowed(),
                     }));
             FrameStatus::Failed
         }
