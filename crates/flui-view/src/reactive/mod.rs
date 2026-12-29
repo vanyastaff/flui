@@ -789,7 +789,13 @@ impl Reactive {
 
     /// Gives back the room the ledger grew beyond what it holds (`BuildOwner::reclaim`).
     pub(crate) fn release_room(&self) {
-        let found_open = self.inner.borrow_mut().ledger.release_room();
+        let found_open = {
+            let mut inner = self.inner.borrow_mut();
+            inner.free.shrink_to_fit();
+            inner.generations.shrink_to_fit();
+            inner.retiring.shrink_to_fit();
+            inner.ledger.release_room()
+        };
         if found_open {
             report_half_left_open("the ledger gave back its room");
         }
@@ -888,6 +894,16 @@ impl Reactive {
                 }
             })
             .collect()
+    }
+
+    /// The edges of released sources that no reader has passed yet (test/diagnostic probe):
+    /// each is freed by its reader's next completed build, deactivation or unmount, or by
+    /// `BuildOwner::reclaim` (ADR-0549 §1).
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn tombstones(&self) -> usize {
+        self.inner.borrow().ledger.tombstones()
     }
 
     /// Number of live slots (test/diagnostic probe).
@@ -1540,7 +1556,10 @@ mod tests {
             owned.peek(&r, |v| *v),
             Err(SignalError::Released { .. })
         ));
-        assert_eq!(r.readers_of(shared.slot()), [] as [flui_foundation::ElementId; 0]);
+        assert_eq!(
+            r.readers_of(shared.slot()),
+            [] as [flui_foundation::ElementId; 0]
+        );
         shared.set(&w(&r), 1).unwrap();
         assert_eq!(woken(&r), [] as [ElementId; 0]);
 

@@ -1079,7 +1079,10 @@ pub(crate) fn a_signal_read_in_a_lifecycle_hook_subscribes_nothing() {
             hooks.iter().filter(|hook| **hook == "apply_view").count() >= 2,
             "{hooks:?}"
         );
-        assert_eq!(graph.readers_of(sig.slot()), [] as [flui_foundation::ElementId; 0]);
+        assert_eq!(
+            graph.readers_of(sig.slot()),
+            [] as [flui_foundation::ElementId; 0]
+        );
         let builds = reader.builds.borrow().len();
         writer.write(|ctx| sig.set(ctx, 7)).expect("live");
         laid.pump_for(FRAME);
@@ -1168,7 +1171,10 @@ pub(crate) fn a_write_after_the_last_reader_left_asks_for_no_frame() {
             .expect("live");
     }
     laid.pump_for(FRAME);
-    assert_eq!(graph.readers_of(signals[0].slot()), [] as [flui_foundation::ElementId; 0]);
+    assert_eq!(
+        graph.readers_of(signals[0].slot()),
+        [] as [flui_foundation::ElementId; 0]
+    );
     let counted = count_frames(&mut laid);
     let premise = laid.with_build_owner_mut(|owner| owner.build_premise());
     writer.write(|ctx| signals[0].set(ctx, 1)).expect("live");

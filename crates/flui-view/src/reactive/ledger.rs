@@ -990,6 +990,31 @@ impl Ledger {
     /// of no list changes. Returns whether a half was found open, which it ends first.
     pub(super) fn release_room(&mut self) -> bool {
         let found_open = self.end_left_open();
+        // The tombstones go first: they are on no source's list, so a reader's list is all
+        // there is to take them off.
+        for slot in 0..self.elements.len() {
+            let mut before = EdgeAt::END;
+            let mut at = self.elements[slot].first_edge;
+            if !at.position().is_some_and(|position| {
+                let edge = &self.edges[position];
+                edge.source != SourceAt::FREE && edge.reader.slot() == slot
+            }) {
+                continue;
+            }
+            while let Some(position) = at.position() {
+                let next = self.edges[position].next_of_reader;
+                if self.edges[position].source == SourceAt::RELEASED {
+                    match before.position() {
+                        Some(before) => self.edges[before].next_of_reader = next,
+                        None => self.elements[slot].first_edge = next,
+                    }
+                    self.free_edge(position);
+                } else {
+                    before = at;
+                }
+                at = next;
+            }
+        }
         let free = std::iter::successors(self.free.position(), |&place| {
             self.edges[place].next_of_reader.position()
         });
@@ -1025,6 +1050,9 @@ impl Ledger {
             .map_or(0, |last| last + 1);
         self.elements.truncate(listed_up_to);
         self.edges.shrink_to_fit();
+        // A source keeps its slot, so the arenas of sources give back only their spare room.
+        self.sources.shrink_to_fit();
+        self.owned.shrink_to_fit();
         self.elements.shrink_to_fit();
         self.dirty.shrink_to_fit();
         self.touched.shrink_to_fit();
@@ -1161,6 +1189,15 @@ impl Ledger {
             at = edge.next_of_reader;
         }
         sources
+    }
+
+    /// The tombstones the ledger holds: edges of released sources no reader has passed yet.
+    #[cfg(any(test, feature = "testing"))]
+    pub(super) fn tombstones(&self) -> usize {
+        self.edges
+            .iter()
+            .filter(|edge| edge.source == SourceAt::RELEASED)
+            .count()
     }
 
     /// The tombstones `reader` holds.
@@ -1441,7 +1478,7 @@ mod tests {
 
     #[test]
     fn an_edge_place_is_taken_again_only_after_its_reader_dropped_it() {
-        for departure in 0..3 {
+        for departure in 0..4 {
             let mut ledger = with_sources(6);
             let reader = element(1);
             build(&mut ledger, reader, &[0, 1, 2]);
@@ -1458,7 +1495,8 @@ mod tests {
             match departure {
                 0 => build(&mut ledger, reader, &[2]),
                 1 => drop(ledger.deactivate(reader)),
-                _ => drop(ledger.unmount(reader)),
+                2 => drop(ledger.unmount(reader)),
+                _ => drop(ledger.release_room()),
             }
             assert_eq!(ledger.tombstones_of(reader), 0, "departure {departure}");
             build(&mut ledger, element(4), &[5]);
@@ -1470,7 +1508,7 @@ mod tests {
                 );
                 assert_eq!(ledger.readers_of(source), [element(raw)]);
             }
-            if departure < 2 {
+            if departure != 2 {
                 assert_eq!(list(&ledger, reader), [2], "departure {departure}");
             }
         }
