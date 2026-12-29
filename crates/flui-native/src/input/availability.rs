@@ -63,6 +63,7 @@ pub const fn macos() -> InputCapabilities {
         .window_move(Native)
         .first_click(Native)
         .outgoing_drag(Native)
+        .native_views(Native)
         .build()
 }
 
@@ -74,6 +75,7 @@ pub const fn ios() -> InputCapabilities {
     InputCapabilities::builder()
         .pen(Native)
         .system_gesture_exclusion(Native)
+        .native_views(Native)
         .build()
 }
 
@@ -125,6 +127,7 @@ pub const fn web(gesture_events: bool) -> InputCapabilities {
         .pen(Native)
         .trackpad_gestures(if gesture_events { Native } else { Emulated })
         .outgoing_drag(Native)
+        .native_views(Native)
         .build()
 }
 

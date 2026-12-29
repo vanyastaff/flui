@@ -2,7 +2,10 @@
 //! samples, the group its batch binds and its per-instance vertex data.
 
 use flui_foundation::geometry::Matrix4;
-use flui_painting::scene3d::{MeshInstance3d, SurfaceContent};
+use flui_painting::{
+    paint::Image,
+    scene3d::{AlphaMode, MeshInstance3d, SurfaceContent},
+};
 
 use crate::resources::{GpuResources, image_range::ImageRangeBinding, texture_pool::PooledTexture};
 
@@ -45,6 +48,8 @@ pub(super) struct MaterialViews {
     base_texels: BaseTexels,
     metallic_roughness: Option<wgpu::TextureView>,
     normal: Option<wgpu::TextureView>,
+    emissive: Option<wgpu::TextureView>,
+    occlusion: Option<wgpu::TextureView>,
 }
 
 impl MaterialViews {
@@ -69,6 +74,8 @@ impl MaterialViews {
             range: self.base_range.as_ref().unwrap_or(sdr_range).clone(),
             metallic_roughness: or(&self.metallic_roughness, &fallbacks.metallic_roughness),
             normal: or(&self.normal, &fallbacks.flat_normal),
+            emissive: or(&self.emissive, &fallbacks.white),
+            occlusion: or(&self.occlusion, &fallbacks.white),
         }
     }
 }
@@ -88,7 +95,8 @@ pub(super) fn resolve_materials(
     for (idx, inst) in instances.iter().enumerate() {
         let (base_view, base_range, base_texels) = match &inst.material.base_color_texture {
             Some(SurfaceContent::Image(img)) => {
-                let loaded = load_color_texture(resources, img);
+                let loaded =
+                    load_color_texture(resources, img, hides_colour(inst.material.alpha_mode));
                 complete &= loaded.is_some();
                 match loaded {
                     Some(texture) if texture.is_premultiplied => (
@@ -111,24 +119,22 @@ pub(super) fn resolve_materials(
             ),
             None | Some(_) => (None, None, BaseTexels::White),
         };
-        let mr_view = inst
-            .material
-            .metallic_roughness_texture
-            .as_ref()
-            .and_then(|img| load_data_texture(resources, img));
-        let nrm_view = inst
-            .material
-            .normal_texture
-            .as_ref()
-            .and_then(|img| load_data_texture(resources, img));
-        complete &= inst.material.metallic_roughness_texture.is_none() || mr_view.is_some();
-        complete &= inst.material.normal_texture.is_none() || nrm_view.is_some();
+        let mut data = |image: &Option<Image>| {
+            let view = image
+                .as_ref()
+                .and_then(|image| load_data_texture(resources, image));
+            complete &= image.is_none() || view.is_some();
+            view
+        };
+        let material = &inst.material;
         views.push(MaterialViews {
             base: base_view,
             base_range,
             base_texels,
-            metallic_roughness: mr_view,
-            normal: nrm_view,
+            metallic_roughness: data(&material.metallic_roughness_texture),
+            normal: data(&material.normal_texture),
+            emissive: data(&material.emissive_texture),
+            occlusion: data(&material.occlusion_texture),
         });
     }
     complete
@@ -140,7 +146,11 @@ pub(super) fn mesh_instance(
     views: &MaterialViews,
     surface_samples_linear: bool,
 ) -> MeshInstance {
-    let normal_cols = normal_matrix_cols(&inst.transform);
+    let mut normal_cols = normal_matrix_cols(&inst.transform);
+    normal_cols[0][3] = inst.material.occlusion_strength.clamp(0.0, 1.0);
+    let [reading, cutoff] = alpha_reading(inst.material.alpha_mode);
+    normal_cols[1][3] = reading;
+    normal_cols[2][3] = cutoff;
     MeshInstance {
         model: inst.transform.to_cols_array_f32(),
         normal_col0: normal_cols[0],
@@ -150,7 +160,11 @@ pub(super) fn mesh_instance(
         pbr_params: [
             inst.material.metallic,
             inst.material.roughness,
-            if views.normal.is_some() { 1.0 } else { 0.0 },
+            if views.normal.is_some() {
+                inst.material.normal_scale
+            } else {
+                0.0
+            },
             views.base_texels.mode(surface_samples_linear),
         ],
         emissive: [
@@ -163,6 +177,27 @@ pub(super) fn mesh_instance(
                 0.0
             },
         ],
+    }
+}
+
+/// Whether a texel of no alpha is never seen, so that its colour must not bleed into its neighbours'.
+/// Where it is seen, the texture keeps the colour it stores.
+fn hides_colour(mode: AlphaMode) -> bool {
+    match mode {
+        AlphaMode::Opaque => false,
+        AlphaMode::Cutout { cutoff } => cutoff > 0.0,
+        _ => true,
+    }
+}
+
+/// How `pbr.wgsl` reads the alpha of a material, and the cutoff of a cut-out: `0` as it is, `1`
+/// compared with the cutoff, `2` compared so while the colour of a texel is taken without it.
+fn alpha_reading(mode: AlphaMode) -> [f32; 2] {
+    match mode {
+        AlphaMode::Cutout { cutoff } if hides_colour(mode) => [1.0, cutoff],
+        AlphaMode::Cutout { cutoff } => [2.0, cutoff],
+        AlphaMode::Opaque => [2.0, 0.0],
+        _ => [0.0, 0.0],
     }
 }
 

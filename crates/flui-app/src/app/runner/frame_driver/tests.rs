@@ -1882,9 +1882,12 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
         let window = crate::app::window_test_support::headless_test_window();
         let asked = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
         let reassembled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mut config = crate::app::AppConfig::new().dev_reload(OneVersion {
-            reassembled: Arc::clone(&reassembled),
-            loaded: false,
+        let mut config = crate::app::AppConfig::new().dev_reload({
+            let reassembled = Arc::clone(&reassembled);
+            move || OneVersion {
+                reassembled: Arc::clone(&reassembled),
+                loaded: false,
+            }
         });
         if answer != Answer::NotInstalled {
             let asked = Arc::clone(&asked);

@@ -800,11 +800,12 @@ crate's tests for a type that keeps a record without running the shared row.
 ### A transform states whether it is moving
 
 **Rule:** a transform states its motion with its matrix (ADR-0425 §2): `Moving`
-while a run or a gesture holds it, `AtRest` otherwise. `transform_owns_layer`
-(`layout/transform.rs`) is the one owner of the fork between a layer and a
-plain child offset, and `RenderTransform` and `RenderContainer`
-answer through it. A child shown by a `present` hook (ADR-0521 §6) is at rest and follows the
-same rule. A translation at rest is a child offset,
+while a run or a gesture holds it, `AtRest` otherwise. `PaintTransform::needs_layer`
+(`crates/flui-rendering/src/traits/paint_effects.rs`) is the one owner of the fork between a layer
+and a plain move, which `RenderObject::own_move` reports to the paint walk: `RenderTransform` and
+the hook `transform` of `RenderContainer` (ADR-0521 §6) answer through it, and
+`RenderAnimatedTransform` keeps a layer for a translation at rest too. A child shown by a `present`
+hook is at rest and follows the same rule. A translation at rest is a child offset,
 with no layer, so a static `Transform.translate` costs nothing. A moving
 translation keeps a layer, because without one each frame repaints the moved
 subtree. Neither a collapsed matrix nor the identity is ever a layer.
@@ -865,7 +866,7 @@ of the motion, so the enclosing boundary is painted once as a motion starts and 
 step of that reach differs, and never between
 (`harness_animated_blur_states_its_sample_and_its_track`).
 `RenderAnimatedBackdropBlur` reads its strength alike and records a backdrop scope in its paint, so it is stated and settled by a
-paint of the boundary, and at zero reads no backdrop (`harness_animated_backdrop_blur_states_its_sample_and_its_track`).
+paint of the boundary, and with no lens reads no backdrop at zero (`harness_animated_backdrop_blur_states_its_sample_and_its_track`).
 `RenderAnimatedClip` does it for the sides and the corners it cuts its child to (`InsetClip`), by arcs or by a superellipse; both blurs
 and it keep the value, the track and its settling in a `Tracked` field (`harness_animated_clip_states_its_sample_and_its_track`).
 

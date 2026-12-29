@@ -113,12 +113,12 @@ impl PipelineOwner {
         let root = self.root_id?;
         self.popups.iter().rev().find_map(|&page| {
             let node = self.render_tree.get(page)?;
+            let size = node.laid_out_size()?;
             // A page not placed yet is laid out and not painted.
-            if node.skip_paint() || !self.shows(page) {
+            if self.skips_paint(page, node) || !self.shows(page) {
                 return None;
             }
             let corner = corner_of(&self.transform_to(page, root)?)?;
-            let size = node.laid_out_size()?;
             let at = position - corner;
             let inside = (0.0..size.width).contains(&at.dx) && (0.0..size.height).contains(&at.dy);
             inside.then_some((page, corner))

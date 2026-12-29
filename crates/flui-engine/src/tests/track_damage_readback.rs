@@ -12,12 +12,14 @@ use flui_foundation::geometry::{
 use flui_layer::{
     BackdropFilterLayer, BlurTrack, BoundaryContent, Chunk, ClipMotion, ClipRRectLayer,
     ClipSuperellipseLayer, ClipTrack, ColorFilterLayer, ColorTrack, ContentBuilder, CubicBezier,
-    CubicBezierTrack, DamageRegion, Effect, FullReason, ImageFilterLayer, LayerClip,
-    MeshMotionLayer, MeshTrack, MotionTrack, OpacityLayer, RoundedShape, Scene, SceneNodeId,
-    SceneOp, SceneOwner, SceneWriter, Spring, SpringTrack, SurfaceKey, TrackTime, TransformLayer,
-    TransformTrack,
+    CubicBezierTrack, DamageRegion, Effect, FullReason, ImageFilterLayer, LayerClip, LayerFilter,
+    LensTrack, MeshMotionLayer, MeshTrack, MotionTrack, OpacityLayer, RoundedShape, Scene,
+    SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring, SpringTrack, SurfaceKey, TrackTime,
+    TransformLayer, TransformTrack,
 };
-use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, TileMode};
+use flui_painting::paint::{
+    BlendMode, Clip, FilterLength, GlassLens, ImageFilter, Paint, TileMode,
+};
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{
     Canvas,
@@ -571,6 +573,38 @@ fn a_tick_of_glass_draws_what_a_full_frame_does() {
             let blur = BlurTrack::with_tile_mode(curve(from, to), TileMode::Mirror);
             let pane = Rect::from_xywh(x, 410.0, 50.0, 40.0);
             let glass = BackdropFilterLayer::new(blur, BlendMode::SrcOver, pane);
+            content.push_effect(Effect::from(glass), RenderId::new(1), 0);
+            content.pop_effect();
+        });
+    }
+}
+
+/// A pane whose corners, bevel and light move, over a blur that stands still and over one that moves
+/// and settles before it.
+///
+/// Red-check: leave the lens out of `BackdropFilterLayer::moves_between`, or show `rest` in `lens_at`.
+#[test]
+fn a_tick_of_a_lens_draws_what_a_full_frame_does() {
+    let still = GlassLens::new(4.0).bevel(FilterLength::new(4.0));
+    let lens = LensTrack::still(still)
+        .try_sent(GlassLens::new(f64::INFINITY), START, curve(1.0, 0.0))
+        .expect("a run");
+    let clear = LayerFilter::from(ImageFilter::blur(FilterLength::ZERO));
+    let brief = Duration::from_millis(40);
+    let brief = CubicBezierTrack::try_new(CubicBezier::LINEAR, START, brief, 6.0, 0.0)
+        .expect("a curve track");
+    for filter in [
+        clear,
+        BlurTrack::with_tile_mode(brief.into(), TileMode::Mirror).into(),
+    ] {
+        tick_to_rest(1, |content, writer| {
+            for bar in 0..6 {
+                let bar = Rect::from_xywh(300.0 + 20.0 * f64::from(bar), 400.0, 10.0, 80.0);
+                content.chunk(fill(11, writer, bar, Color::WHITE));
+            }
+            let pane = Rect::from_xywh(300.0, 410.0, 110.0, 60.0);
+            let glass = BackdropFilterLayer::new(filter.clone(), BlendMode::SrcOver, pane)
+                .with_lens(Some(lens.clone()));
             content.push_effect(Effect::from(glass), RenderId::new(1), 0);
             content.pop_effect();
         });

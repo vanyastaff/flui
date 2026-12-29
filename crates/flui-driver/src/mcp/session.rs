@@ -352,9 +352,14 @@ impl<H: Host> Session<H> {
     /// Has the host start the app, once none answers, and connects to it: what `app.launch` asks.
     /// A person's own run is never replaced, and an app launched before ends by `session.close`.
     fn launch(&mut self, arguments: &Arguments) -> (Outcome, News) {
+        let asked = Instant::now();
         let params = self.launchable(arguments);
         let let_go = params.is_ok();
         let launched = params.and_then(|params| self.start_the_app(&params));
+        for role in ROLES {
+            // `call` adds the time since.
+            self.seats.of(role).last_call = asked;
+        }
         if let_go {
             // The handles of a run before went with it, and the model asked for the new one.
             self.news.lost = None;
@@ -374,7 +379,12 @@ impl<H: Host> Session<H> {
             let why = format!("the parameters of `app.launch` were not read: {why}");
             ErrorObject::new(ErrorCode::InvalidArgument, why)
         })?;
-        if self.answers() {
+        let answers = self.answers();
+        if self.interrupt.is_raised() {
+            // A try that was given up says nothing of the app.
+            return Err(crate::connection::not_sent(AppLaunch::NAME).to_wire());
+        }
+        if answers {
             let why = "an app of this project runs already, and the other tools reach it: \
                        `session_close` ends one that `app_launch` started, and one that a person \
                        started is theirs to end";

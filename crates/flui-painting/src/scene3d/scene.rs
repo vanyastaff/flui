@@ -22,6 +22,7 @@ use crate::{
 };
 
 use super::{
+    alpha::AlphaMode,
     bvh::{CardHit, SceneHit, moller_trumbore},
     camera::{Camera3d, Projection3d},
     environment_map::EnvironmentMap,
@@ -157,7 +158,7 @@ pub struct PbrMaterial {
     pub metallic: f32,
     /// Perceptual roughness (`0.04..=1.0`).
     pub roughness: f32,
-    /// Linear emissive radiance `[r, g, b]`.
+    /// Linear emissive radiance `[r, g, b]`, which [`Self::emissive_texture`] multiplies.
     pub emissive: [f32; 3],
     /// Optional albedo / live 2D UI surface multiplied by `base_color`.
     pub base_color_texture: Option<SurfaceContent>,
@@ -168,10 +169,18 @@ pub struct PbrMaterial {
     pub metallic_roughness_texture: Option<Image>,
     /// Optional tangent-space normal map (`RGB`).
     pub normal_texture: Option<Image>,
-    /// Whether this material is translucent: its instances composite over the
-    /// opaque geometry through weighted blended order-independent
-    /// transparency, so their order in the scene does not change the frame.
-    pub alpha_blend: bool,
+    /// How far the normal map tilts a normal: a factor of its `x` and `y` (`1.0` by default).
+    pub normal_scale: f32,
+    /// Optional sRGB map (`RGB`) of the light the surface gives off, a factor of `emissive`.
+    pub emissive_texture: Option<Image>,
+    /// Optional map (`R`) of how much of its surroundings each point of the surface sees: `0` for
+    /// the bottom of a crease, `1` for the open. It darkens the light of the environment alone,
+    /// not that of a lamp.
+    pub occlusion_texture: Option<Image>,
+    /// How much of `occlusion_texture` is applied (`0.0..=1.0`, `1.0` by default).
+    pub occlusion_strength: f32,
+    /// What the alpha of the base colour means.
+    pub alpha_mode: AlphaMode,
     /// Whether back-facing triangles are rendered (`true`) or culled (`false`). Those of a
     /// translucent material ([`Self::is_translucent`]) are always rendered.
     pub double_sided: bool,
@@ -188,7 +197,11 @@ impl Default for PbrMaterial {
             surface_size: (256, 256),
             metallic_roughness_texture: None,
             normal_texture: None,
-            alpha_blend: false,
+            normal_scale: 1.0,
+            emissive_texture: None,
+            occlusion_texture: None,
+            occlusion_strength: 1.0,
+            alpha_mode: AlphaMode::Painted,
             double_sided: false,
         }
     }
@@ -256,6 +269,37 @@ impl PbrMaterial {
         self
     }
 
+    /// Sets how far the normal map tilts a normal: `0.0` for not at all, `1.0` for as it is.
+    /// Any finite scale is taken: more than one tilts farther than the map says, and a negative one the
+    /// other way.
+    #[must_use]
+    pub const fn normal_scale(mut self, scale: f32) -> Self {
+        self.normal_scale = scale;
+        self
+    }
+
+    /// Attaches an sRGB map of the light the surface gives off. It multiplies
+    /// [`emissive`](Self::emissive), which is black until it is set.
+    #[must_use]
+    pub fn emissive_map(mut self, image: Image) -> Self {
+        self.emissive_texture = Some(image);
+        self
+    }
+
+    /// Attaches a map, in its red channel, of how much of its surroundings each point sees.
+    #[must_use]
+    pub fn occlusion_map(mut self, image: Image) -> Self {
+        self.occlusion_texture = Some(image);
+        self
+    }
+
+    /// Sets how much of the occlusion map is applied (`0.0..=1.0`).
+    #[must_use]
+    pub const fn occlusion_strength(mut self, strength: f32) -> Self {
+        self.occlusion_strength = strength.clamp(0.0, 1.0);
+        self
+    }
+
     /// Attaches a glTF metallic-roughness [`Image`].
     #[must_use]
     pub fn metallic_roughness_map(mut self, image: Image) -> Self {
@@ -263,10 +307,10 @@ impl PbrMaterial {
         self
     }
 
-    /// Enables or disables translucent alpha blending.
+    /// Says what the alpha of the base colour means.
     #[must_use]
-    pub const fn alpha_blend(mut self, enabled: bool) -> Self {
-        self.alpha_blend = enabled;
+    pub const fn alpha_mode(mut self, mode: AlphaMode) -> Self {
+        self.alpha_mode = mode;
         self
     }
 
@@ -277,11 +321,17 @@ impl PbrMaterial {
         self
     }
 
-    /// Whether an instance of the material is blended over the opaque geometry: by
-    /// [`Self::alpha_blend`], or because its base color is not opaque.
+    /// Whether the instances of the material composite over the opaque geometry through weighted
+    /// blended order-independent transparency, so that their order in the scene does not change the
+    /// frame: those of [`AlphaMode::Blend`], and of [`AlphaMode::Painted`] with a base colour that
+    /// is not opaque.
     #[must_use]
     pub const fn is_translucent(&self) -> bool {
-        self.alpha_blend || self.base_color[3] < 0.999
+        match self.alpha_mode {
+            AlphaMode::Blend => true,
+            AlphaMode::Painted => self.base_color[3] < 0.999,
+            AlphaMode::Opaque | AlphaMode::Cutout { .. } => false,
+        }
     }
 
     /// Whether the back of a triangle is neither drawn nor hit. A translucent one is drawn from
@@ -307,6 +357,9 @@ impl PbrMaterial {
             && self.metallic.is_finite()
             && self.roughness.is_finite()
             && self.emissive.iter().all(|v| v.is_finite())
+            && self.normal_scale.is_finite()
+            && self.occlusion_strength.is_finite()
+            && !matches!(self.alpha_mode, AlphaMode::Cutout { cutoff } if !cutoff.is_finite())
     }
 }
 
@@ -902,25 +955,57 @@ impl ContentHasher {
         for &value in &instance.transform.m {
             self.f64(value);
         }
-        let material = &instance.material;
-        self.f32s(&material.base_color);
-        self.f32(material.metallic);
-        self.f32(material.roughness);
-        self.f32s(&material.emissive);
-        self.surface(material.base_color_texture.as_ref());
-        self.0.write_u32(material.surface_size.0);
-        self.0.write_u32(material.surface_size.1);
+        // Every field by name, so that a new one does not compile until it is hashed.
+        let PbrMaterial {
+            base_color,
+            metallic,
+            roughness,
+            emissive,
+            base_color_texture,
+            surface_size,
+            metallic_roughness_texture,
+            normal_texture,
+            normal_scale,
+            emissive_texture,
+            occlusion_texture,
+            occlusion_strength,
+            alpha_mode,
+            double_sided,
+        } = &instance.material;
+        self.f32s(base_color);
+        self.f32(*metallic);
+        self.f32(*roughness);
+        self.f32s(emissive);
+        self.surface(base_color_texture.as_ref());
+        self.0.write_u32(surface_size.0);
+        self.0.write_u32(surface_size.1);
         for image in [
-            &material.metallic_roughness_texture,
-            &material.normal_texture,
+            metallic_roughness_texture,
+            normal_texture,
+            emissive_texture,
+            occlusion_texture,
         ] {
             self.0.write_u8(u8::from(image.is_some()));
             if let Some(image) = image {
                 self.image(image);
             }
         }
-        self.0.write_u8(u8::from(material.alpha_blend));
-        self.0.write_u8(u8::from(material.double_sided));
+        self.f32(*normal_scale);
+        self.f32(*occlusion_strength);
+        self.alpha_mode(*alpha_mode);
+        self.0.write_u8(u8::from(*double_sided));
+    }
+
+    fn alpha_mode(&mut self, mode: AlphaMode) {
+        self.0.write_u8(match mode {
+            AlphaMode::Painted => 0,
+            AlphaMode::Opaque => 1,
+            AlphaMode::Cutout { .. } => 2,
+            AlphaMode::Blend => 3,
+        });
+        if let AlphaMode::Cutout { cutoff } = mode {
+            self.f32(cutoff);
+        }
     }
 
     fn scene(&mut self, scene: &Scene3d) {

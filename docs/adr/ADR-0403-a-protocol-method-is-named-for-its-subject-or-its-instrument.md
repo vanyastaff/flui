@@ -39,6 +39,7 @@
   (a restart composes the application again);
   [ADR-0402](ADR-0402-a-binary-links-the-development-agent-only-where-a-hook-is-installed.md)
   (how a new read reaches the runtime)
+- **Revised:** 2026-12-29 (§1: the group `layout` of [ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md))
 - **Revised:** 2026-12-28 (§1, §5: the group `dialog`, `window.dialog` and two events of [ADR-0558](ADR-0558-a-windows-dialog-is-a-question-its-development-client-may-answer-in-the-systems-place.md))
 - **Revised:** 2026-12-23 (§4: a tree is one list whose nodes say their depth, where its nodes held
   their children, and an entry of `app.trail` is named by a handle; §6: where the preference mapping
@@ -168,6 +169,7 @@ pub const GROUPS: &[(&str, GroupKind)];
 | `recording` | instrument | the input recording of ADR-0215: what a runtime applied, row by row | `start`, `stop` |
 | `inspect` | examination (`InspectReading`) | the framework's own trees | `widget_tree`, `render_tree`, `layer_tree` |
 | `audit` | examination (`AuditReport`) | rule checks that answer findings | `screen`; the spec's `text_scale` and `alternatives`, which act |
+| `layout` | examination (`LayoutReading`) | where an element stands and by whose doing ([ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md)) | `explain` |
 | `wait` | examination (`WaitOutcome`) | a request held until a condition answers | `until`, `settled`, `frames` |
 
 Names reserved for groups that have no row yet. Each joins `GROUPS`, with its kind, in the
@@ -178,7 +180,7 @@ record that lands its first row:
 | `os`, `device` | the lane's rows: `os.snapshot`, `os.screenshot`, `os.perform_actions`, `os.compare_projection`; `device.list` and the device's lifecycle |
 | `emulation` | overrides of what the platform reports, `emulation.set_preferences` first |
 | `navigation`, `log`, `clipboard`, `storage`, `display`, `assets`, `permission`, `network` | a window's route stack; the app's own log; the device's clipboard, documents and displays |
-| `layout`, `pixels`, `baseline`, `trace`, `explore`, `report` | the driver spec's facilities |
+| `pixels`, `baseline`, `trace`, `explore`, `report` | the driver spec's facilities |
 
 A contributor places a new method by these steps, taking the first that applies:
 

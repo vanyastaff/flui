@@ -205,9 +205,29 @@ pub enum FocusCause {
     Programmatic,
     /// Keyboard traversal (Tab, arrows, a list's own navigation keys).
     Traversal,
+    /// Keyboard traversal that goes back (Shift+Tab, the arrows up and left): it comes to a node
+    /// from its end, which matters to one whose parts take the focus by themselves, as a view of
+    /// the system does.
+    TraversalBack,
     /// Assistive technology moved focus (UI Automation `SetFocus`, an
     /// accessibility focus action).
     Assistive,
+}
+
+impl FocusCause {
+    /// The keyboard went through the page, either way.
+    #[must_use]
+    pub const fn is_traversal(self) -> bool {
+        matches!(self, Self::Traversal | Self::TraversalBack)
+    }
+
+    /// What a step `direction` through the page causes.
+    const fn of_a_step(direction: TraversalDirection) -> Self {
+        match direction {
+            TraversalDirection::Forward => Self::Traversal,
+            TraversalDirection::Backward => Self::TraversalBack,
+        }
+    }
 }
 
 /// Where Tab entering a traversal unit puts the focus ([`TraversalEntry`]).
@@ -1457,6 +1477,13 @@ impl FocusNode {
         {
             manager.unfocus();
         }
+    }
+
+    /// What brought the primary focus to this node, while it has it.
+    #[must_use]
+    pub fn focus_cause(&self) -> Option<FocusCause> {
+        let manager = self.manager()?;
+        self.has_primary_focus().then(|| manager.primary_cause())
     }
 
     /// Whether this node has primary focus and the presentation is in
@@ -2742,12 +2769,12 @@ impl FocusScopeNode {
                 return false;
             };
             let step = super::traversal::linear_step(&manager, cursor.as_ref(), &scope, direction);
-            return Self::perform_with_manager(&manager, step);
+            return Self::perform_with_manager(&manager, step, direction);
         }
         let Ok(cursor) = self.cursor_for(current) else {
             return false;
         };
-        self.perform(self.step(cursor.as_ref(), direction))
+        self.perform(self.step(cursor.as_ref(), direction), direction)
     }
 
     /// Resolve a step, following parent-scope edge behavior.
@@ -2775,10 +2802,10 @@ impl FocusScopeNode {
         }
     }
 
-    fn perform(&self, step: ResolvedStep) -> bool {
+    fn perform(&self, step: ResolvedStep, direction: TraversalDirection) -> bool {
         match step {
             ResolvedStep::Focus(node) => matches!(
-                enter(&node, FocusCause::Traversal),
+                enter(&node, FocusCause::of_a_step(direction)),
                 FocusRequestOutcome::Focused | FocusRequestOutcome::Queued
             ),
             ResolvedStep::Unfocus => {
@@ -2791,14 +2818,18 @@ impl FocusScopeNode {
         }
     }
 
-    pub(crate) fn perform_with_manager(manager: &FocusManager, step: ResolvedStep) -> bool {
+    pub(crate) fn perform_with_manager(
+        manager: &FocusManager,
+        step: ResolvedStep,
+        direction: TraversalDirection,
+    ) -> bool {
         match step {
             ResolvedStep::Focus(node) => {
                 let mut failure = FocusClosePanic::for_rejection(node.close_mode());
                 let target = node.entry_target(&mut failure);
                 let guard = manager.notification_failure_scope(failure.preserving());
                 let accepted = failure
-                    .invoke(|| manager.request_focus(&target, FocusCause::Traversal))
+                    .invoke(|| manager.request_focus(&target, FocusCause::of_a_step(direction)))
                     .unwrap_or(false);
                 guard.preserve(failure.preserving());
                 failure.retire(target);
@@ -2813,6 +2844,17 @@ impl FocusScopeNode {
                 false
             }
             ResolvedStep::None | ResolvedStep::RetryInParent => false,
+        }
+    }
+
+    /// Makes `node`, a descendant, the one [`set_first_focus`](Self::set_first_focus) goes to while
+    /// nothing in this scope had the focus: the wish of an `autofocus` that a scope closed to the
+    /// focus refused.
+    pub fn prefer_first_focus(&self, node: &Rc<FocusNode>) {
+        if self.focused_child().is_none() && self.inner.has_descendant_node(node) {
+            self.focus_history
+                .borrow_mut()
+                .push_front(Rc::downgrade(node));
         }
     }
 

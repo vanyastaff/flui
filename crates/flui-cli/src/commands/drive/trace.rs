@@ -167,7 +167,7 @@ pub(in crate::commands) fn open(dir: &Path) -> CliResult<Trace> {
 
 /// `text` with each character a terminal acts on written out, as in `\u{1b}`: a trace may come from
 /// elsewhere, and what it holds is in most of what is said of it.
-pub(super) fn printable(text: &impl Display) -> String {
+pub(in crate::commands) fn printable(text: &impl Display) -> String {
     let text = text.to_string();
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {

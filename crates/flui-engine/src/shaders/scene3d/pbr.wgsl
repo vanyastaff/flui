@@ -80,6 +80,12 @@ var mr_tex: texture_2d<f32>;
 // of `base_color_tex` (`include/image_sample.wgsl`).
 @group(1) @binding(5)
 var normal_tex: texture_2d<f32>;
+// sRGB-encoded, a factor of the emissive radiance.
+@group(1) @binding(6)
+var emissive_tex: texture_2d<f32>;
+// r = how much of its surroundings the point sees.
+@group(1) @binding(7)
+var occlusion_tex: texture_2d<f32>;
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
@@ -94,18 +100,22 @@ struct InstanceIn {
     @location(5) model_col1: vec4<f32>,
     @location(6) model_col2: vec4<f32>,
     @location(7) model_col3: vec4<f32>,
+    // w = how much of `occlusion_tex` is applied
     @location(8) normal_col0: vec4<f32>,
+    // w = how alpha is read: 0 as it is, 1 against the cutoff, 2 not at all
     @location(9) normal_col1: vec4<f32>,
+    // w = the cutoff
     @location(10) normal_col2: vec4<f32>,
     @location(11) base_color: vec4<f32>,
-    // x = metallic, y = roughness, z = has_normal_map, w = base texture mode (0 none, 1 sRGB image, 2 premultiplied live surface)
+    // x = metallic, y = roughness, z = normal map scale (0 = no map), w = base texture mode (0 none, 1 sRGB image, 2 premultiplied live surface)
     @location(12) pbr_params: vec4<f32>,
     // xyz = linear emissive, w = has_mr_map
     @location(13) emissive: vec4<f32>,
 }
 
 struct VertexOut {
-    @builtin(position) clip_pos: vec4<f32>,
+    // The light of a cut-out is drawn where its depth is the one its coverage was drawn with.
+    @builtin(position) @invariant clip_pos: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) world_tangent: vec4<f32>,
@@ -113,6 +123,8 @@ struct VertexOut {
     @location(4) @interpolate(flat) base_color: vec4<f32>,
     @location(5) @interpolate(flat) pbr_params: vec4<f32>,
     @location(6) @interpolate(flat) emissive: vec4<f32>,
+    // x = how much of `occlusion_tex` is applied, y = how alpha is read, z = the cutoff
+    @location(7) @interpolate(flat) factors: vec3<f32>,
 }
 
 fn srgbToLinear(rgb: vec3<f32>) -> vec3<f32> {
@@ -145,6 +157,13 @@ fn fSchlick(u: f32, f0: vec3<f32>) -> vec3<f32> {
     let m = clamp(1.0 - u, 0.0, 1.0);
     let m2 = m * m;
     return f0 + (vec3<f32>(1.0) - f0) * (m2 * m2 * m);
+}
+
+// How much of the reflection reaches a point that sees `open` of its surroundings, by Lagarde's fit
+// ("Physically Based Rendering in Filament", specular occlusion): a rough surface loses as much of it
+// as of its diffuse light, a smooth one less head-on and more at a grazing view.
+fn openToReflection(nDotV: f32, open: f32, alpha_roughness: f32) -> f32 {
+    return clamp(pow(nDotV + open, exp2(-16.0 * alpha_roughness - 1.0)) - 1.0 + open, 0.0, 1.0);
 }
 
 fn safeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -291,17 +310,21 @@ fn vs_main(in: VertexIn, instance: InstanceIn) -> VertexOut {
     out.base_color = instance.base_color;
     out.pbr_params = instance.pbr_params;
     out.emissive = instance.emissive;
+    out.factors = vec3<f32>(instance.normal_col0.w, instance.normal_col1.w, instance.normal_col2.w);
     return out;
 }
 
 // Shades a fragment and answers its premultiplied, output-encoded colour.
-// The three texture samples come first, before any branch on a per-fragment
+// The five texture samples come first, before any branch on a per-fragment
 // value, so their implicit derivatives are taken in uniform control flow.
 fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
-    let raw_base = textureSample(base_color_tex, mat_sampler, in.uv);
+    let base_sample = textureSample(base_color_tex, mat_sampler, in.uv);
     let mr_sample = textureSample(mr_tex, mat_sampler, in.uv);
     let nrm_sample = textureSample(normal_tex, mat_sampler, in.uv);
+    let glow_sample = textureSample(emissive_tex, mat_sampler, in.uv);
+    let open_sample = textureSample(occlusion_tex, mat_sampler, in.uv);
 
+    let raw_base = vec4<f32>(base_sample.rgb, select(base_sample.a, 1.0, in.factors.y > 1.5));
     // `pbr_params.w` encodes base texture format:
     //   0.0 = no base texture (white 1.0 linear)
     //   1.0 = straight sRGB image texture (interpolated with its hidden colours; decode sRGB)
@@ -313,7 +336,8 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     let needs_srgb_decode = in.pbr_params.w > 0.5 && in.pbr_params.w < 2.5;
     let tex_linear = select(straight_tex, srgbToLinear(straight_tex), needs_srgb_decode);
     let base_linear = srgbToLinear(in.base_color.rgb) * tex_linear;
-    let alpha = clamp(in.base_color.a * raw_tex.a, 0.0, 1.0);
+    // A cut-out covers a sample or does not, and its shape is drawn by who calls.
+    let alpha = select(clamp(in.base_color.a * raw_tex.a, 0.0, 1.0), 1.0, in.factors.y > 0.5);
     if (alpha <= 1e-4) {
         discard;
     }
@@ -331,12 +355,13 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
         n = -n;
     }
     let surface_n = n;
-    if (in.pbr_params.z > 0.5) {
+    if (in.pbr_params.z != 0.0) {
         let ortho_fallback = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.9);
         let t = safeNormalize(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz), ortho_fallback);
         let b = cross(n, t) * in.world_tangent.w;
         let tsn = nrm_sample.xyz * 2.0 - vec3<f32>(1.0);
-        n = safeNormalize(t * tsn.x + b * tsn.y + n * tsn.z, n);
+        let tilt = tsn.xy * in.pbr_params.z;
+        n = safeNormalize(t * tilt.x + b * tilt.y + n * tsn.z, n);
     }
 
     let v = safeNormalize(scene_u.camera_pos.xyz - in.world_pos, vec3<f32>(0.0, 0.0, 1.0));
@@ -345,7 +370,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     let f0 = mix(vec3<f32>(0.04), base_linear, metallic);
     let diffuse_color = base_linear * (1.0 - metallic);
 
-    var radiance = in.emissive.xyz;
+    var radiance = in.emissive.xyz * srgbToLinear(glow_sample.rgb);
     // The DFG table is read at an explicit level, so the read needs no
     // derivative and may follow the branches above.
     let dfg = textureSampleLevel(dfg_table, clamped_sampler, vec2<f32>(nDotV, perceptual_roughness), 0.0).rg;
@@ -410,7 +435,9 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     }
     let env_spec = env_reflected * fr;
     let env_diff = env_irradiance * diffuse_color * (vec3<f32>(1.0) - fr);
-    radiance = radiance + env_diff + env_spec;
+    // A point in a crease sees less of the surroundings, and of a lamp as much as any.
+    let open = 1.0 + in.factors.x * (open_sample.r - 1.0);
+    radiance = radiance + env_diff * open + env_spec * openToReflection(nDotV, open, alpha_roughness);
 
     let out_mode = scene_u.camera_pos.w;
     var encoded: vec3<f32>;
@@ -430,6 +457,56 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     return shadePremultiplied(in, is_front);
+}
+
+// The share of the pixel a cut-out covers, one where its alpha is at least the cutoff: a ramp a
+// pixel wide about the place where it is. Where the alpha changes by more in a pixel than from the
+// cutoff to nothing or to that of a full texel, `whole`, the ramp ends there, so an empty texel
+// covers nothing and a full one all of a pixel. It takes derivatives, so it is called before any
+// branch.
+fn cutoutCoverage(alpha: f32, cutoff: f32, whole: f32) -> f32 {
+    let change = length(vec2<f32>(dpdx(alpha), dpdy(alpha)));
+    let ramp = min(change, 2.0 * min(cutoff, whole - cutoff));
+    let there = select(0.0, 1.0, alpha >= cutoff);
+    return select(there, clamp((alpha - cutoff) / ramp + 0.5, 0.0, 1.0), ramp > 1e-4);
+}
+
+// The alpha of a cut-out before it is compared.
+fn cutoutAlpha(in: VertexOut) -> f32 {
+    return in.base_color.a * textureSample(base_color_tex, mat_sampler, in.uv).a;
+}
+
+// The samples of a pixel a cut-out covers, as the alpha the device turns into them.
+@fragment
+fn fs_cutout_coverage(in: VertexOut) -> @location(0) vec4<f32> {
+    let coverage = cutoutCoverage(cutoutAlpha(in), in.factors.z, in.base_color.a);
+    if (coverage <= 0.0) {
+        discard;
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, coverage);
+}
+
+// The light of a cut-out, where its depth stands. Another surface may lie at that depth in its
+// holes, which the coverage tells apart.
+@fragment
+fn fs_cutout_light(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    let coverage = cutoutCoverage(cutoutAlpha(in), in.factors.z, in.base_color.a);
+    let shaded = shadePremultiplied(in, is_front);
+    if (coverage <= 0.0) {
+        discard;
+    }
+    return shaded;
+}
+
+// A cut-out at one sample: a pixel is covered or not.
+@fragment
+fn fs_cutout(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    let alpha = cutoutAlpha(in);
+    let shaded = shadePremultiplied(in, is_front);
+    if (alpha < in.factors.z) {
+        discard;
+    }
+    return shaded;
 }
 
 // Both targets blend alike: `rgb` adds, `a` multiplies by what the source leaves

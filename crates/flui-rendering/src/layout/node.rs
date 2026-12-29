@@ -77,7 +77,7 @@ impl<T: Render> Mounted<T> {
         let size = self.configuration().layout(
             room,
             T::Children::lend(walk, count),
-            &mut Cx::new(self.memory(), draft),
+            &mut Cx::new(self.memory(), draft, walk),
         )?;
         // Out of the picture the child is laid out as it would be shown, and takes no room.
         if self.is_offstage() {
@@ -115,6 +115,25 @@ impl<T: Render> Mounted<T> {
             Some(presented) if !presented.is_collapsed() => Seen::Under(presented),
             _ => Seen::Nowhere,
         }
+    }
+
+    /// The matrix the box is drawn under, its child included, whether that is a layer, a plain
+    /// move or leaves no area.
+    fn matrix_of_whole(&self, size: Size) -> Option<Matrix4>
+    where
+        Self: RenderObject<BoxProtocol>,
+    {
+        match T::HOOKS.transform {
+            Some(_) => (self.shown_through(size)).map(|through| *through.matrix()),
+            None => RenderObject::<BoxProtocol>::paint_effects(self, size).matrix_at_rest(),
+        }
+    }
+
+    /// What the whole box is shown through.
+    fn shown_through(&self, size: Size) -> Option<PaintTransform> {
+        T::HOOKS
+            .transform
+            .and_then(|transform| transform(&self.shown(size)))
     }
 
     /// Draws the node and its children in a box of `size`.
@@ -242,10 +261,13 @@ macro_rules! answers_of_both_protocols {
             }
         }
 
-        fn skip_paint(&self) -> bool {
+        fn skip_paint(&self, size: Size) -> bool {
             T::HOOKS
                 .skip_paint
                 .is_some_and(|skip_paint| skip_paint(self.configuration()))
+                || self
+                    .shown_through(size)
+                    .is_some_and(|through| through.is_collapsed())
         }
 
         fn paint_effects(&self, size: Size) -> PaintEffects {
@@ -257,6 +279,13 @@ macro_rules! answers_of_both_protocols {
             let effects = T::HOOKS
                 .effects
                 .map_or(PaintEffects::NONE, |effects| effects(&shown));
+            let effects = match self.shown_through(size) {
+                // A plain move is `own_move`.
+                Some(through) if through.move_without_layer().is_none() => {
+                    effects.with_transform(through)
+                }
+                _ => effects,
+            };
             let effects = match self.seen(size) {
                 Seen::Under(presented) if presented.as_move().is_none() => {
                     effects.with_transform(PaintTransform::at_rest(*presented.matrix()))
@@ -387,11 +416,15 @@ macro_rules! answers_of_both_protocols {
 impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
     answers_of_both_protocols!();
 
+    fn own_move(&self, size: Size) -> Option<Offset> {
+        self.shown_through(size)?.move_without_layer()
+    }
+
     /// The matrix the child is seen through moves the child alone, not the box itself.
     fn drawn_transform(&self, size: Size) -> Option<Matrix4> {
         match T::HOOKS.present {
             Some(_) => None,
-            None => RenderObject::<BoxProtocol>::paint_effects(self, size).matrix_at_rest(),
+            None => self.matrix_of_whole(size),
         }
     }
 
@@ -406,7 +439,7 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
     ) {
         let seen = match T::HOOKS.present {
             Some(present) => present(&self.shown(size)).map(|seen| *seen.matrix()),
-            None => RenderObject::<BoxProtocol>::paint_effects(self, size).matrix_at_rest(),
+            None => self.matrix_of_whole(size),
         };
         if let Some(seen) = seen {
             *transform *= seen;
@@ -429,7 +462,7 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         let walk = Commit::new(ctx, self.configuration().kind());
         let mut draft = Draft::new();
         let size = self.size_in(room, &walk, count, &mut draft)?;
-        let rect = walk.placed();
+        let placed = walk.placed();
 
         if (T::Children::KNOWS_PLACE || T::Recall::KEEPS_DRAFTS)
             && BoxProtocol::validate_layout_output("Mounted", &constraints, &size).is_ok()
@@ -437,7 +470,11 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
             // Over a stand-in for a failed descendant the child is shown where it was placed, and
             // what it really takes is not known.
             let is_sound = !ctx.descendant_layout_degraded();
-            self.end_layout(ChildPlace { rect, is_sound });
+            self.end_layout(ChildPlace {
+                rect: placed.map(|placed| placed.rect),
+                area: placed.and_then(|placed| placed.area),
+                is_sound,
+            });
             self.leave(draft);
         }
         Ok(size)
@@ -473,6 +510,23 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
                  the one shown, and no `clip_in_paint` hook, since the matrix would move the clip"
             );
         }
+        const {
+            assert!(
+                T::HOOKS.transform.is_none()
+                    || (T::HOOKS.present.is_none()
+                        && matches!(T::HOOKS.cut, Cut::Nothing)
+                        && T::HOOKS.popup.is_none()
+                        && T::HOOKS.hit_area.is_none()
+                        && T::HOOKS.semantics.is_none()
+                        && T::HOOKS.adds_regions.is_none()
+                        && T::HOOKS.claims_presses.is_none()
+                        && T::HOOKS.passes_presses.is_none()),
+                "a render object with a `transform` hook has no `present`, `clip`, `clip_in_paint`, \
+                 `popup`, `hit_area`, `semantics`, `adds_regions`, `claims_presses` or \
+                 `passes_presses` hook: those are read where the box lies, not where the matrix \
+                 shows it"
+            );
+        }
         let in_size = ctx.is_within_own_size();
         if (!in_size && matches!(T::HOOKS.outside, Outside::Misses))
             || self
@@ -481,7 +535,12 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         {
             return HitTestOutcome::miss();
         }
-        let mut hit_child = || self.hit_children_as_seen(size, &mut ctx);
+        let mut hit_child = || {
+            T::HOOKS
+                .hit_child
+                .is_none_or(|hit_child| hit_child(&self.shown(size), position))
+                && self.hit_children_as_seen(size, &mut ctx)
+        };
         if !in_size {
             return HitTestOutcome::from_hit(self.hit().asks_child && hit_child());
         }
@@ -499,15 +558,22 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
     }
 
     /// The hit test misses outside the size but for the hooks that reach past it (ADR-0440):
-    /// [`Hooks::hit_area`](super::Hooks::hit_area),
+    /// [`Hooks::hit_area`](super::Hooks::hit_area), [`Hooks::transform`](super::Hooks::transform),
     /// [`Hooks::bounds_no_hits`](super::Hooks::bounds_no_hits) and
     /// [`Hooks::asks_child_outside_size`](super::Hooks::asks_child_outside_size).
     fn hit_test_stays_in_size(&self) -> bool {
-        T::HOOKS.hit_area.is_none() && matches!(T::HOOKS.outside, Outside::Misses)
+        T::HOOKS.hit_area.is_none()
+            && T::HOOKS.transform.is_none()
+            && matches!(T::HOOKS.outside, Outside::Misses)
     }
 
     fn describe_approximate_paint_clip(&self, _child_slot: usize, size: Size) -> Option<Rect> {
         self.cut(size).map(|clip| clip.approximate_bounds(size))
+    }
+
+    /// The walk refuses a collapsed matrix, which has no inverse.
+    fn hit_test_transform(&self, size: Size, _: TrackTime) -> Option<Matrix4> {
+        self.shown_through(size).map(|through| *through.matrix())
     }
 
     fn hit_slop_area(&self, size: Size, kind: PointerKind) -> Option<Rect> {
@@ -679,6 +745,14 @@ impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> 
                 T::HOOKS.present.is_none(),
                 "a render object with a `present` hook stands in a box tree alone: a sliver states a \
                  transform where it places a child"
+            );
+        }
+        const {
+            assert!(
+                T::HOOKS.transform.is_none() && T::HOOKS.hit_child.is_none(),
+                "a render object with a `transform` or a `hit_child` hook stands in a box tree \
+                 alone: a sliver states a transform where it places a child, and is hit in its hit \
+                 test extent"
             );
         }
         let mut ctx = SliverHitTestContext::<Single, SliverPhysicalParentData>::new(

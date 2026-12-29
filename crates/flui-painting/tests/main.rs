@@ -382,6 +382,8 @@ mod image_placement;
 mod image_profile;
 #[path = "ktx2_decode.rs"]
 mod ktx2_decode;
+#[path = "logical_anchors.rs"]
+mod logical_anchors;
 #[path = "long_text.rs"]
 mod long_text;
 #[path = "mesh_gradient.rs"]
@@ -408,6 +410,8 @@ mod scene3d_contract;
 mod scene3d_environment_map;
 #[path = "scene3d_glb_lights.rs"]
 mod scene3d_glb_lights;
+#[path = "scene3d_glb_maps.rs"]
+mod scene3d_glb_maps;
 
 #[test]
 fn scene3d_contract() {
@@ -644,6 +648,10 @@ fn text_overflow_contract() {
             (
                 "a_drag_of_a_cut_label_shapes_nothing",
                 to::a_drag_of_a_cut_label_shapes_nothing,
+            ),
+            (
+                "a_drag_over_letters_set_back_hides_what_a_fresh_label_does",
+                to::a_drag_over_letters_set_back_hides_what_a_fresh_label_does,
             ),
         ],
     );
@@ -2965,6 +2973,28 @@ fn text_language_contract() {
     );
 }
 
+/// Gradients and decoration images whose anchors follow the text direction (ADR-0579 §2).
+#[test]
+fn logical_anchors_contract() {
+    run_cases(
+        "logical_anchors",
+        &[
+            (
+                "a_gradient_resolves_the_anchors_that_follow_the_text",
+                logical_anchors::a_gradient_resolves_the_anchors_that_follow_the_text,
+            ),
+            (
+                "a_gradient_of_either_kind_of_anchor_becomes_one_of_both",
+                logical_anchors::a_gradient_of_either_kind_of_anchor_becomes_one_of_both,
+            ),
+            (
+                "a_decoration_image_resolves_its_alignment",
+                logical_anchors::a_decoration_image_resolves_its_alignment,
+            ),
+        ],
+    );
+}
+
 #[path = "baseline_shift.rs"]
 mod baseline_shift;
 
@@ -2992,6 +3022,10 @@ fn baseline_shift_contract() {
                 bs::a_script_asks_the_font_it_is_drawn_in,
             ),
             (
+                "a_script_asks_the_face_of_its_weight",
+                bs::a_script_asks_the_face_of_its_weight,
+            ),
+            (
                 "a_cut_line_is_as_high_as_the_whole",
                 bs::a_cut_line_is_as_high_as_the_whole,
             ),
@@ -3006,6 +3040,55 @@ fn baseline_shift_contract() {
             (
                 "a_shift_that_is_no_number_is_refused",
                 bs::a_shift_that_is_no_number_is_refused,
+            ),
+        ],
+    );
+}
+#[path = "text_wrap.rs"]
+mod text_wrap;
+
+/// The lines of a balanced text are about as long as each other (ADR-0581).
+#[test]
+fn text_wrap_contract() {
+    use text_wrap as tw;
+    run_cases(
+        "text_wrap",
+        &[
+            (
+                "balanced_lines_are_as_many_and_as_short_as_they_can_be",
+                tw::balanced_lines_are_as_many_and_as_short_as_they_can_be,
+            ),
+            (
+                "balanced_lines_stay_while_the_box_has_as_many",
+                tw::balanced_lines_stay_while_the_box_has_as_many,
+            ),
+            (
+                "some_lines_are_not_balanced",
+                tw::some_lines_are_not_balanced,
+            ),
+            (
+                "balanced_lines_are_no_higher",
+                tw::balanced_lines_are_no_higher,
+            ),
+            (
+                "a_lower_box_balances_as_a_fresh_layout_does",
+                tw::a_lower_box_balances_as_a_fresh_layout_does,
+            ),
+            (
+                "a_text_an_ellipsis_leaves_whole_is_balanced",
+                tw::a_text_an_ellipsis_leaves_whole_is_balanced,
+            ),
+            (
+                "balanced_lines_are_aligned_in_their_box",
+                tw::balanced_lines_are_aligned_in_their_box,
+            ),
+            (
+                "a_dragged_heading_is_balanced_by_sums",
+                tw::a_dragged_heading_is_balanced_by_sums,
+            ),
+            (
+                "a_dragged_balanced_text_is_what_a_fresh_one_is",
+                tw::a_dragged_balanced_text_is_what_a_fresh_one_is,
             ),
         ],
     );

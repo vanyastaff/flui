@@ -584,7 +584,7 @@ mod tests {
 
     use crate::parley_text::ParagraphSpec;
     use crate::text_layout::{FontCollection, TextContext};
-    use crate::typography::{Hyphens, SharedText, TextOverflow, TextStyle};
+    use crate::typography::{Hyphens, SharedText, TextOverflow, TextStyle, TextWrap};
     use flui_foundation::TextDirection;
 
     use crate::text_boundaries::word_segments;
@@ -622,7 +622,7 @@ mod tests {
                     language: None,
                     direction: TextDirection::Ltr,
                     max_lines: None,
-                    wrap: true,
+                    wrap: TextWrap::Wrap,
                     overflow: TextOverflow::Visible,
                     hyphens: Hyphens::Manual,
                     max_height: None,

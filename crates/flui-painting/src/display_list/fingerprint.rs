@@ -867,21 +867,40 @@ impl<S: Sink> Fingerprint<S> {
                 self.0.write_u64(inst.mesh.content_hash());
             }
             self.matrix(&inst.transform);
-            let mat = &inst.material;
-            for v in mat.base_color {
+            // Every field by its name, so that a new one does not compile until it is written.
+            let crate::scene3d::PbrMaterial {
+                base_color,
+                metallic,
+                roughness,
+                emissive,
+                base_color_texture,
+                surface_size,
+                metallic_roughness_texture,
+                normal_texture,
+                normal_scale,
+                emissive_texture,
+                occlusion_texture,
+                occlusion_strength,
+                alpha_mode,
+                double_sided,
+            } = &inst.material;
+            for &v in base_color {
                 self.f32(v);
             }
-            self.f32(mat.metallic);
-            self.f32(mat.roughness);
-            for v in mat.emissive {
+            self.f32(*metallic);
+            self.f32(*roughness);
+            for &v in emissive {
                 self.f32(v);
             }
-            self.bool(mat.alpha_blend);
-            self.bool(mat.double_sided);
-            self.0.write_u32(mat.surface_size.0);
-            self.0.write_u32(mat.surface_size.1);
-            self.tag(&mat.base_color_texture);
-            match &mat.base_color_texture {
+            self.tag(alpha_mode);
+            if let crate::scene3d::AlphaMode::Cutout { cutoff } = alpha_mode {
+                self.f32(*cutoff);
+            }
+            self.bool(*double_sided);
+            self.0.write_u32(surface_size.0);
+            self.0.write_u32(surface_size.1);
+            self.tag(base_color_texture);
+            match base_color_texture {
                 Some(crate::scene3d::SurfaceContent::Image(img)) => self.image(img),
                 Some(crate::scene3d::SurfaceContent::Picture { list, background }) => {
                     self.picture(list);
@@ -890,14 +909,24 @@ impl<S: Sink> Fingerprint<S> {
                 Some(crate::scene3d::SurfaceContent::Layer(surface)) => self.layer_surface(surface),
                 None => {}
             }
-            self.tag(&mat.metallic_roughness_texture);
-            if let Some(img) = &mat.metallic_roughness_texture {
+            self.tag(metallic_roughness_texture);
+            if let Some(img) = metallic_roughness_texture {
                 self.image(img);
             }
-            self.tag(&mat.normal_texture);
-            if let Some(img) = &mat.normal_texture {
+            self.tag(normal_texture);
+            if let Some(img) = normal_texture {
                 self.image(img);
             }
+            self.f32(*normal_scale);
+            self.tag(emissive_texture);
+            if let Some(img) = emissive_texture {
+                self.image(img);
+            }
+            self.tag(occlusion_texture);
+            if let Some(img) = occlusion_texture {
+                self.image(img);
+            }
+            self.f32(*occlusion_strength);
         }
     }
 
@@ -1083,6 +1112,10 @@ impl<S: Sink> Fingerprint<S> {
                 placement: _,
             } => {
                 self.u64(texture_id.get());
+            }
+            DrawOp::NativeView { view, dst } => {
+                self.u64(view.get());
+                self.rect(dst);
             }
             DrawOp::Shadow {
                 path: _,

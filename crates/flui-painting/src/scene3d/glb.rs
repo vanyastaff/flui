@@ -14,6 +14,7 @@ use crate::paint::Image;
 use crate::styling::{linear_to_srgb, srgb_to_linear};
 
 use super::{
+    alpha::AlphaMode,
     camera::Camera3d,
     mesh::{MAX_MESH_INDICES, MAX_MESH_VERTICES, Mesh3d, Vertex3d, compute_normals_and_tangents},
     scene::{MeshInstance3d, PbrMaterial, Scene3d},
@@ -131,7 +132,7 @@ impl Scene3d {
         let accessors = parse_accessors(root_obj)?;
         let images = parse_embedded_images(root_obj, &views, bin_slice);
         let textures = parse_textures(root_obj);
-        let materials = parse_materials(root_obj, &textures, &images);
+        let materials = parse_materials(root_obj, &textures, &images)?;
         let parsed_meshes = parse_meshes(root_obj, &accessors, &views, bin_slice, &materials)?;
 
         let mut scene = Scene3d::new(Camera3d::default());
@@ -253,6 +254,13 @@ impl Scene3d {
             alpha,
         ];
         let em = material.emissive.map(sanitize_f32);
+        let alpha_mode = match material.alpha_mode {
+            _ if material.is_translucent() => r#""BLEND""#.to_owned(),
+            AlphaMode::Cutout { cutoff } => {
+                format!(r#""MASK","alphaCutoff":{}"#, sanitize_f32(cutoff).max(0.0))
+            }
+            AlphaMode::Painted | AlphaMode::Opaque | AlphaMode::Blend => r#""OPAQUE""#.to_owned(),
+        };
         let met = sanitize_f32(material.metallic).clamp(0.0, 1.0);
         let rgh = sanitize_f32(material.roughness).clamp(0.04, 1.0);
         let m = if transform.m.iter().all(|v| v.is_finite()) {
@@ -285,7 +293,7 @@ impl Scene3d {
              \"nodes\":[{{\"mesh\":0,\"matrix\":{mat_str}}}],\
              \"materials\":[{{\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{},{},{},{}],\
              \"metallicFactor\":{},\"roughnessFactor\":{}}},\
-             \"emissiveFactor\":[{},{},{}],\"doubleSided\":{}}}],\
+             \"emissiveFactor\":[{},{},{}],\"doubleSided\":{},\"alphaMode\":{alpha_mode}}}],\
              \"meshes\":[{{\"primitives\":[{{\"attributes\":{{\"POSITION\":0,\"NORMAL\":1,\"TANGENT\":2,\"TEXCOORD_0\":3}},\"indices\":4,\"material\":0}}]}}],\
              \"buffers\":[{{\"byteLength\":{}}}],\
              \"bufferViews\":[\
@@ -489,10 +497,7 @@ fn parse_textures(root: &JsonObject) -> Vec<Option<usize>> {
         .map(|item| {
             let obj = item.as_obj()?;
             obj.get("source").and_then(JsonValue::as_usize).or_else(|| {
-                obj.get("extensions")
-                    .and_then(JsonValue::as_obj)
-                    .and_then(|ext| ext.get("KHR_texture_basisu"))
-                    .and_then(JsonValue::as_obj)
+                extension(obj, "KHR_texture_basisu")
                     .and_then(|khr| khr.get("source"))
                     .and_then(JsonValue::as_usize)
             })
@@ -513,20 +518,38 @@ fn resolve_tex_image(
     images.get(img_idx)?.clone()
 }
 
-/// What glTF 2.0 gives a material that states nothing, and a primitive without a material: both
-/// factors 1, where [`PbrMaterial`]'s own default is a half-glossy dielectric. An exporter leaves
-/// out a factor that equals this default.
-fn gltf_default_material() -> PbrMaterial {
-    PbrMaterial::default().metallic(1.0).roughness(1.0)
+/// The factor `name` beside the texture of `info`, `1` where it states none.
+fn tex_factor(info: Option<&JsonValue>, name: &str) -> f32 {
+    info.and_then(JsonValue::as_obj)
+        .and_then(|info| info.get(name))
+        .and_then(JsonValue::as_f32)
+        .unwrap_or(1.0)
 }
 
+/// The extension `name` of `of`.
+fn extension<'a>(of: &'a JsonObject, name: &str) -> Option<&'a JsonObject> {
+    of.get("extensions")?.as_obj()?.get(name)?.as_obj()
+}
+
+/// What glTF 2.0 gives a material that states nothing, and a primitive without a material: both
+/// factors 1 and an alpha that is ignored, where [`PbrMaterial`]'s own default is a half-glossy
+/// dielectric whose texture may have soft edges. An exporter leaves out what equals this default.
+fn gltf_default_material() -> PbrMaterial {
+    PbrMaterial::default()
+        .metallic(1.0)
+        .roughness(1.0)
+        .alpha_mode(AlphaMode::Opaque)
+}
+
+/// The materials a file lists. One whose factors no material can have, a number past what an `f32`
+/// holds, a glow or a cutoff below nothing, refuses the file, as a light with such values does.
 fn parse_materials(
     root: &JsonObject,
     textures: &[Option<usize>],
     images: &[Option<Image>],
-) -> Vec<PbrMaterial> {
+) -> Result<Vec<PbrMaterial>, GlbError> {
     let Some(arr) = root.get("materials").and_then(JsonValue::as_arr) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
@@ -559,19 +582,46 @@ fn parse_materials(
             if let Some(em) = obj.get("emissiveFactor").and_then(JsonValue::as_f32_n::<3>) {
                 mat.emissive = em;
             }
-            if let Some(nrm) = resolve_tex_image(obj.get("normalTexture"), textures, images) {
-                mat = mat.normal_map(nrm);
+            if let Some(strength) = extension(obj, "KHR_materials_emissive_strength")
+                .and_then(|glow| glow.get("emissiveStrength"))
+                .and_then(JsonValue::as_f32)
+            {
+                mat.emissive = mat.emissive.map(|v| v * strength);
             }
-            if obj.get("alphaMode").and_then(JsonValue::as_str) == Some("BLEND") {
-                mat.alpha_blend = true;
+            if let Some(glow) = resolve_tex_image(obj.get("emissiveTexture"), textures, images) {
+                mat = mat.emissive_map(glow);
+            }
+            if let Some(nrm) = resolve_tex_image(obj.get("normalTexture"), textures, images) {
+                let scale = tex_factor(obj.get("normalTexture"), "scale");
+                mat = mat.normal_map(nrm).normal_scale(scale);
+            }
+            if let Some(open) = resolve_tex_image(obj.get("occlusionTexture"), textures, images) {
+                let strength = tex_factor(obj.get("occlusionTexture"), "strength");
+                mat = mat.occlusion_map(open).occlusion_strength(strength);
+            }
+            match obj.get("alphaMode").and_then(JsonValue::as_str) {
+                Some("BLEND") => mat.alpha_mode = AlphaMode::Blend,
+                Some("MASK") => {
+                    let cutoff = obj.get("alphaCutoff").and_then(JsonValue::as_f32);
+                    mat.alpha_mode = AlphaMode::Cutout {
+                        cutoff: cutoff.unwrap_or(0.5),
+                    };
+                }
+                _ => {}
             }
             if obj.get("doubleSided").and_then(JsonValue::as_bool) == Some(true) {
                 mat.double_sided = true;
             }
         }
+        let cuts_below_nothing =
+            matches!(mat.alpha_mode, AlphaMode::Cutout { cutoff } if cutoff < 0.0);
+        let glows_below_nothing = mat.emissive.iter().any(|&glow| glow < 0.0);
+        if !mat.is_finite() || cuts_below_nothing || glows_below_nothing {
+            return Err(GlbError::MalformedChunk);
+        }
         out.push(mat);
     }
-    out
+    Ok(out)
 }
 
 fn parse_meshes(

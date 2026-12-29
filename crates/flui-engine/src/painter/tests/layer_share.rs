@@ -9,14 +9,15 @@ use super::{
 use crate::{
     record::{
         clip_table::MAX_SEGMENT_CLIPS,
-        command_ir::{DrawItem, ExternalImage, ExternalSource},
+        command_ir::{DrawItem, ExternalImage, ExternalSource, LayerFilter},
     },
+    shaders::keys::BlendSources,
     tests::support::Numbers,
 };
 use flui_foundation::geometry::{Point, RRect, Vec2};
 use flui_layer::BackdropGroupKey;
 use flui_painting::{
-    paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, Path},
+    paint::{BlendMode, Clip, ColorMatrix, FilterLength, ImageFilter, Paint, Path},
     styling::Color,
 };
 
@@ -540,4 +541,154 @@ fn a_layer_is_under_the_pane_after_it_that_captures() {
         "segment with 0",
     ];
     assert_eq!(items, read);
+}
+
+/// A layer under a mode the blender mixes is drawn in the pass around it, whole, faded and cut to a
+/// rounded box, on a device with one blend source and with two, and looks as one composited by a pass of
+/// its own.
+///
+/// Red-check: draw the quad by the pipeline of `SrcOver`, leave its mode out of its read, or place a
+/// smoothly cut one without asking `BlendSources::needs_portable`.
+#[test]
+fn a_blended_layer_is_drawn_in_the_pass_around_it() {
+    for (two, sources) in [(false, BlendSources::One), (true, BlendSources::Two)] {
+        let Some(mut stage) = Stage::with_two_blend_sources(two, SIZE) else {
+            continue;
+        };
+        let area = Rect::from_xywh(12.0, 10.0, 52.0, 44.0);
+        for &mode in flui_painting::testing::EVERY_BLEND_MODE {
+            for (opacity, is_round) in [(1.0, false), (0.6, false), (0.6, true)] {
+                let mut frame = |apart: bool| {
+                    let drawn = stage.frame(|painter| {
+                        painter
+                            .replay_resources
+                            .frame_graph_mut()
+                            .keeps_composites_apart = apart;
+                        // Pixels of every kind under it: opaque, translucent and clear.
+                        let ground = Rect::from_xywh(0.0, 0.0, 40.0, 40.0);
+                        painter.draw_rect(ground, &Paint::fill(Color::rgb(90, 160, 220)));
+                        let half = Rect::from_xywh(30.0, 20.0, 60.0, 14.0);
+                        painter.draw_rect(half, &Paint::fill(Color::rgba(220, 180, 20, 120)));
+                        painter.save();
+                        if is_round {
+                            let round = RRect::from_rect_circular(area.inflate(-2.5, -2.5), 11.0);
+                            painter.clip_rrect(round, Clip::AntiAlias);
+                        }
+                        let paint = Paint::fill(Color::BLACK)
+                            .with_opacity(opacity)
+                            .with_blend_mode(mode);
+                        painter.save_layer(Some(area), &paint);
+                        let content = area.inflate(-6.0, -6.0);
+                        painter.draw_rect(content, &Paint::fill(Color::rgb(200, 90, 40)));
+                        let inner = RRect::from_rect_circular(content.inflate(-4.0, -4.0), 5.0);
+                        painter.draw_rrect(inner, &Paint::fill(Color::rgba(30, 60, 220, 130)));
+                        painter.restore_layer();
+                        painter.restore();
+                        label(painter, Rect::from_xywh(4.0, 40.0, 40.0, 6.0));
+                    });
+                    drawn.expect("the frame renders")
+                };
+                let (own, shared) = (frame(true), frame(false));
+                let about = format!("{mode:?} at {opacity}, round {is_round}, {sources:?}");
+                let worst = farthest(&own.pixels, &shared.pixels);
+                assert!(worst.0 <= 1, "{about}: {worst:?} levels off, x, y");
+                let is_shown_there =
+                    sources.draws_in_place(mode) && !(is_round && sources.needs_portable(mode));
+                assert_eq!(
+                    shared.work.render_passes < own.work.render_passes,
+                    is_shown_there,
+                    "{about}"
+                );
+            }
+        }
+    }
+}
+
+/// A page of layers of other modes is one target and one pass over the page.
+#[test]
+fn a_page_of_blended_layers_takes_two_passes() {
+    let Some(mut stage) = Stage::with_two_blend_sources(true, SIZE) else {
+        return;
+    };
+    let modes = [
+        BlendMode::Multiply,
+        BlendMode::Screen,
+        BlendMode::SrcOver,
+        BlendMode::Plus,
+        BlendMode::Xor,
+        BlendMode::DstOut,
+    ];
+    let page = stage.frame(|painter| {
+        let ground = Rect::from_xywh(0.0, 0.0, 80.0, 60.0);
+        painter.draw_rect(ground, &Paint::fill(Color::rgb(90, 160, 220)));
+        for (at, mode) in modes.into_iter().enumerate() {
+            let (column, row) = ((at % 3) as f64, (at / 3) as f64);
+            let area = Rect::from_xywh(2.0 + column * 26.0, 2.0 + row * 26.0, 22.0, 22.0);
+            let paint = Paint::fill(Color::BLACK).with_blend_mode(mode);
+            painter.save_layer(Some(area), &paint.with_opacity(0.8));
+            painter.draw_rect(area, &Paint::fill(Color::rgb(200, 90, 40)));
+            label(painter, area.inflate(-4.0, -4.0));
+            painter.restore_layer();
+        }
+    });
+    let work = page.expect("the frame renders").work;
+    assert_eq!((work.render_passes, work.texture_copies), (2, 0));
+}
+
+/// A layer that takes a composite pass of its own shares its target with none: the one beside it keeps
+/// its filter and is drawn in the pass of the page.
+///
+/// Red-check: have `layer_share::may_share` ask for the mode and the mask alone.
+#[test]
+fn a_layer_composited_apart_takes_no_neighbour_along() {
+    let mut stage = Stage::new(SIZE);
+    let [one, other] = [6.0, 46.0].map(|left| Rect::from_xywh(left, 8.0, 36.0, 40.0));
+    let gray = LayerFilter::ColorMatrix(ColorMatrix::grayscale());
+    let filtered = |painter: &mut FramePainter| {
+        painter.save_layer_with_filter_stages(Some(one), smallvec::smallvec![gray]);
+        painter.draw_rect(one, &Paint::fill(Color::rgb(200, 90, 40)));
+        label(painter, one.inflate(-6.0, -6.0));
+        painter.restore_layer();
+    };
+    let added = |painter: &mut FramePainter| {
+        painter.save();
+        let round = RRect::from_rect_circular(other.inflate(-2.5, -2.5), 11.0);
+        painter.clip_rrect(round, Clip::AntiAlias);
+        let paint = Paint::fill(Color::BLACK).with_blend_mode(BlendMode::Plus);
+        painter.save_layer(Some(other), &paint);
+        // Within the pixels the clip leaves the layer, so that it could share.
+        painter.draw_rect(
+            other.inflate(-4.0, -4.0),
+            &Paint::fill(Color::rgb(30, 60, 90)),
+        );
+        label(painter, other.inflate(-6.0, -6.0));
+        painter.restore_layer();
+        painter.restore();
+    };
+    for filtered_first in [true, false] {
+        let mut frame = |apart: bool| {
+            let drawn = stage.frame(|painter| {
+                painter
+                    .replay_resources
+                    .frame_graph_mut()
+                    .keeps_composites_apart = apart;
+                let ground = Rect::from_xywh(0.0, 0.0, 90.0, 60.0);
+                painter.draw_rect(ground, &Paint::fill(Color::rgb(90, 160, 220)));
+                if filtered_first {
+                    filtered(painter);
+                    added(painter);
+                } else {
+                    added(painter);
+                    filtered(painter);
+                }
+            });
+            drawn.expect("the frame renders")
+        };
+        let (own, shared) = (frame(true), frame(false));
+        let worst = farthest(&own.pixels, &shared.pixels);
+        assert!(
+            worst.0 <= 1,
+            "filtered first {filtered_first}: {worst:?} levels off, x, y"
+        );
+    }
 }

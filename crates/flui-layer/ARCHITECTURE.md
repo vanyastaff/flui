@@ -29,7 +29,7 @@ Citations below name symbols, not line numbers.
 | Retained scene | [`src/scene/`](src/scene/) `SceneOwner`, `SceneVersion`, `BoundaryContent`, `SceneOp`, `WatchedLeaders` | A persistent version changed by typed patches (decision 9), which `flui-rendering`'s paint writes; what ADR-0304 still owes is its item of [`docs/gaps.md`](../../docs/gaps.md). |
 | Retained layers across frames | the retained scene (decision 9) | A clean repaint boundary keeps its `BoundaryContent` in the next version and costs no operation; the engine walks the version in place and steps over each boundary, effect and chunk a partial frame's damage cannot reach (`SceneVersion::subtree_cull`). Cross-frame damage is the footprint of the patch (decision 9), not a comparison of frames. |
 | Composition callbacks | none | They would fire after a scene-add step this architecture does not have. |
-| `TextureLayer`, `PlatformViewLayer` | none | A texture is a `DrawOp::Texture` in a picture (ADR-0233), so it sits under the clips and transforms of its chunk and in its recording; a native view inside the UI has no scene form yet ([`docs/gaps.md`](../../docs/gaps.md), "No native views inside the UI"). |
+| `TextureLayer`, `PlatformViewLayer` | none | A texture is a `DrawOp::Texture` in a picture (ADR-0233), so it sits under the clips and transforms of its chunk and in its recording; a view of the system is a `DrawOp::NativeView` there (ADR-0577), and `SceneVersion::native_views` finds where each stands. |
 
 ---
 
@@ -498,7 +498,7 @@ overlay, by `flui-runtime`:
 
 An external texture is not a layer: `RenderTexture` (`flui-objects`) records a `DrawOp::Texture`
 into its picture (ADR-0233), the version indexes each chunk's texture draws, and a texture frame
-damages those users (`SceneVersion::texture_damage`), while the host hands each frame's
+damages those users (`RasterBase::damage_for`, the one place a host asks for a frame's damage), while the host hands each frame's
 `TextureRegistry` updates to the backend before it renders. A frame is an `Image` or an
 `ExternalSurface` the producer lends (`external_surface.rs`, ADR-0444): the registry begins its
 `SurfaceAccess` when it takes the surface, each holder keeps a clone, and the producer's `ended`

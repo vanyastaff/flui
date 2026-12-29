@@ -24,6 +24,40 @@ path = "tests/main.rs"
 # `images` decodes the `Image::memory` stories' bytes.
 flui = { path = "../..", features = ["material", "cupertino", "images"] }
 
+# The page of `NativeView` brings an `iframe` of its own.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = [
+    "Document",
+    "Element",
+    "EventTarget",
+    "HtmlElement",
+    "HtmlIFrameElement",
+    "Node",
+] }
+
+# The same page in `WebKit`'s view.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["std", "NSObject", "NSString", "NSURL"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { workspace = true, features = [
+    "std",
+    "objc2-core-foundation",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-ui-kit = { workspace = true, features = [
+    "std",
+    "objc2-core-foundation",
+    "UIResponder",
+    "UIView",
+] }
+
 [dev-dependencies]
 flui = { path = "../..", features = ["material", "cupertino", "images", "testing"] }
 # `tests/coverage.rs` reads `coverage.toml`.

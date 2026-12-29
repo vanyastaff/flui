@@ -12,18 +12,17 @@ use smallvec::SmallVec;
 use super::{
     batches::SegmentPool,
     command_ir::{
-        BackdropOp, DrawItem, DrawSegment, FilterOp, PathShadowOp, PendingOpacityLayer,
+        BackdropOp, DrawItem, DrawSegment, FilterOp, Onto, PathShadowOp, PendingOpacityLayer,
         PlacedQuads, SealedSegment, ShownContent, ShownQuads, ShownShadow,
     },
-    ink::PixelBox,
     layer_share::pixels_of,
     shadow_sheet::{self, SheetTile},
     stage_geometry::ShadowTile,
 };
 
 /// Puts the layers, filters and path shadows of `items` in the range `held` before the segment that draws their quads, and
-/// answers where the range ends then. `tail` is the segment drawn after `items`, and `pixels` those the
-/// attachment holds. The contents are numbered from `next`.
+/// answers where the range ends then. `tail` is the segment drawn after `items`, and `on` the
+/// attachment. The contents are numbered from `next`.
 ///
 /// The textures of the contents one segment draws are held until it does. They are as many texels as the
 /// attachment has pixels at the most, or those of one content; of shadows the tiles are counted, whose
@@ -32,7 +31,7 @@ pub(crate) fn place_contents(
     items: &mut Vec<DrawItem>,
     held: Range<usize>,
     tail: Option<&mut SealedSegment>,
-    pixels: PixelBox,
+    on: Onto,
     pool: &mut SegmentPool,
     next: &mut u32,
 ) -> usize {
@@ -61,7 +60,7 @@ pub(crate) fn place_contents(
         open: None,
         waiting: SmallVec::new(),
         texels: 0.0,
-        attachment: pixels,
+        on,
         pool,
         next,
         sheet: None,
@@ -121,7 +120,7 @@ struct Order<'a> {
     waiting: SmallVec<[ShownQuads; 1]>,
     /// How many texels the contents hold whose quads the open segment, or the next, draws.
     texels: f64,
-    attachment: PixelBox,
+    on: Onto,
     pool: &'a mut SegmentPool,
     next: &'a mut u32,
     /// The content of the first path shadow among what the open segment, or the next, draws.
@@ -153,8 +152,11 @@ impl Order<'_> {
     }
 
     fn layer(&mut self, mut layer: PendingOpacityLayer) {
-        let held = pixels_of(layer.target()).cut_to(self.attachment);
-        let Some(quads) = layer.placed_quads(held) else {
+        let held = pixels_of(layer.target()).cut_to(self.on.pixels);
+        let Some(quads) = layer.placed_quads(Onto {
+            pixels: held,
+            ..self.on
+        }) else {
             self.apart(DrawItem::OpacityLayer(layer));
             return;
         };
@@ -164,10 +166,11 @@ impl Order<'_> {
     }
 
     fn filter(&mut self, mut filter: Box<FilterOp>) {
-        let Some(quads) = filter.placed_quads(self.attachment) else {
+        let Some(mut quads) = filter.placed_quads(self.on) else {
             self.apart(DrawItem::Filter(filter));
             return;
         };
+        filter.color_in_its_quad(&mut quads);
         let content = self.number();
         filter.shown_as = Some(content);
         let (width, height) = filter.makes().size();
@@ -178,7 +181,7 @@ impl Order<'_> {
     /// The shadows whose textures are held together share their passes: the first of them stands before
     /// all that show one.
     fn shadow(&mut self, mut shadow: PathShadowOp) {
-        let Some(quads) = shadow.placed_quads(self.attachment) else {
+        let Some(quads) = shadow.placed_quads(self.on) else {
             self.apart(DrawItem::PathShadow(shadow));
             return;
         };
@@ -228,7 +231,7 @@ impl Order<'_> {
     /// hold.
     fn make_room(&mut self, texels: f64) {
         // What takes no texels is a tile that is held already.
-        if texels > 0.0 && self.texels > 0.0 && self.texels + texels > self.attachment.area() {
+        if texels > 0.0 && self.texels > 0.0 && self.texels + texels > self.on.pixels.area() {
             self.settle();
             self.open = None;
             self.hold_none();
@@ -303,7 +306,7 @@ impl Order<'_> {
             (waiting.quads.iter())
                 .any(|quad| written.is_some_and(|pane| pane.meets(pixels_of(quad.output))))
         };
-        let shown = self.attachment.rect();
+        let shown = self.on.pixels.rect();
         let captures = |item: &DrawItem| {
             matches!(item, DrawItem::Backdrop(earlier)
                 if pane.is_in_the_group_of(earlier) && shown.is_some_and(|shown| earlier.captures_in(shown)))

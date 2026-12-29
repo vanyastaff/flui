@@ -18,14 +18,9 @@ use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec};
 use crate::{
     device::RenderTarget,
     error::Result,
-    filters::color_matrix::apply_color_matrix,
-    filters::gamma::apply_gamma,
-    filters::mode::apply_mode,
     graph::PassTarget,
     pixel_space::AttachmentOrigin,
-    record::command_ir::{
-        DrawItem, DrawSegment, LayerFilter, LayerFilterChain, PendingOpacityLayer,
-    },
+    record::command_ir::{DrawItem, DrawSegment, LayerFilterChain, PendingOpacityLayer},
     record::stage_geometry::tight_attachment_bounds,
 };
 
@@ -94,6 +89,7 @@ impl GpuReplay {
                 clip: None,
                 scissor: None,
                 foreground_is_coverage: false,
+                never_clamps: false,
             },
             ctx,
             target,
@@ -216,6 +212,10 @@ impl GpuReplay {
             f64::from(vp_h),
         );
         for quad in layer.quads() {
+            debug_assert!(
+                quad.coloring.is_none(),
+                "BUG: a quad that applies a filter is drawn by a segment"
+            );
             // A layer that shares the target may miss the attachment that another meets.
             let Some(bounds) = quad.bounds.intersect(&att_rect) else {
                 continue;
@@ -235,10 +235,11 @@ impl GpuReplay {
                     foreground_sampling: wgpu::FilterMode::Nearest,
                     opacity: quad.opacity,
                     tint: [1.0; 3],
-                    mode: layer.blend,
+                    mode: quad.blend,
                     clip: quad.clip,
                     scissor: None,
                     foreground_is_coverage: false,
+                    never_clamps: layer.half.is_some(),
                 },
                 ctx,
                 main_target,
@@ -250,18 +251,13 @@ impl GpuReplay {
 
 // ─── Color-filter chain fold ──────────────────────────────────────────────────
 
-/// Folds a [`LayerFilterChain`] over `content` left to right, each single
-/// filter or fused chunk into the target the frame graph bound to its step of
-/// the layer lowered as `stage`, and returns the last target: `content` itself
-/// for an empty chain.
+/// Folds a [`LayerFilterChain`] over `content` left to right, up to
+/// [`crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS`] filters a pass, each pass into the
+/// target the frame graph bound to its step of the layer lowered as `stage`, and returns the last
+/// target: `content` itself for an empty chain.
 ///
-/// Chains of two or more stages execute in chunks of up to
-/// [`crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS`] stages per pass.
 /// The frame graph aliases the steps, so a chain of any length binds at most
 /// two textures of the layer's size beside the content.
-///
-/// No `_ =>` catch-all arm: a new `LayerFilter` variant fails to compile until
-/// it has an arm.
 fn fold_layer_filter_chain(
     filters: &LayerFilterChain,
     stage: Option<crate::graph::frame::StageId>,
@@ -277,59 +273,21 @@ fn fold_layer_filter_chain(
         ..
     } = ctx.reborrow();
     let mut acc = content;
-    if filters.len() > 1 {
-        for (index, chunk) in filters
-            .chunks(crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS)
-            .enumerate()
-        {
-            let frame_graph = replay_resources.frame_graph();
-            let next = frame_graph.target(frame_graph.layer(stage).1[index]);
-            crate::filters::color_chain::apply_color_chain(
-                chunk,
-                &acc.view,
-                &next,
-                pipelines.filters(device).color_chain(),
-                resources.uniform_pool_mut(),
-                device,
-                encoder,
-            );
-            acc = next;
-        }
-        return acc;
-    }
-    for (index, filter) in filters.iter().enumerate() {
+    for (index, chunk) in filters
+        .chunks(crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS)
+        .enumerate()
+    {
         let frame_graph = replay_resources.frame_graph();
         let next = frame_graph.target(frame_graph.layer(stage).1[index]);
-        match filter {
-            LayerFilter::ColorMatrix(matrix) => apply_color_matrix(
-                matrix,
-                &acc.view,
-                &next,
-                pipelines.filters(device).color_matrix(),
-                resources.uniform_pool_mut(),
-                device,
-                encoder,
-            ),
-            LayerFilter::Mode { color, blend_mode } => apply_mode(
-                *color,
-                *blend_mode,
-                &acc.view,
-                &next,
-                pipelines.filters(device).mode(),
-                resources.uniform_pool_mut(),
-                device,
-                encoder,
-            ),
-            LayerFilter::Gamma(direction) => apply_gamma(
-                *direction,
-                &acc.view,
-                &next,
-                pipelines.filters(device).gamma(),
-                resources.uniform_pool_mut(),
-                device,
-                encoder,
-            ),
-        }
+        crate::filters::color_chain::apply_color_chain(
+            chunk,
+            &acc.view,
+            &next,
+            pipelines.filters(device).color_chain(),
+            resources.uniform_pool_mut(),
+            device,
+            encoder,
+        );
         acc = next;
     }
     acc

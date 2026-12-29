@@ -26,7 +26,7 @@ mod explore;
 mod flag;
 mod notation;
 mod row;
-pub(super) mod trace;
+pub(in crate::commands) mod trace;
 
 pub(crate) use command::DriveArgs;
 

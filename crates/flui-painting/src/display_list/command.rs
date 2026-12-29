@@ -13,6 +13,7 @@ use crate::{
     paint::{Image, Path},
     styling::{Color, MeshGradient},
 };
+use flui_foundation::NativeViewId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Rect};
 
 use super::payload::{
@@ -380,6 +381,16 @@ pub enum DrawOp {
         placement: PayloadId<TexturePlacement>,
     },
 
+    /// Leave a hole where a view of the system shows through (ADR-0577): the pixels under
+    /// `dst` go, alpha included, with the coverage of the clip and at the opacity of what holds
+    /// the op. A frame that does not place the view draws nothing here.
+    NativeView {
+        /// The view.
+        view: NativeViewId,
+        /// Its box: the view's own space begins at its top left corner.
+        dst: Rect<f64>,
+    },
+
     // === Effects ===
     /// Draw a shadow.
     Shadow {
@@ -575,6 +586,7 @@ impl DrawOp {
             | Self::Paragraph { .. }
             | Self::ParagraphShadow { .. }
             | Self::Image { .. }
+            | Self::NativeView { .. }
             | Self::ImageRepeat { .. }
             | Self::Arc { .. }
             | Self::Points { .. }
@@ -627,6 +639,7 @@ impl DrawOp {
             | Self::Paragraph { .. }
             | Self::ParagraphShadow { .. }
             | Self::Image { .. }
+            | Self::NativeView { .. }
             | Self::ImageRepeat { .. }
             | Self::Arc { .. }
             | Self::Points { .. }

@@ -898,14 +898,18 @@ Two things this costs, both deliberate:
    `FragmentOp::PushTransform` inside `paint`**: only the field is patchable. A box whose
    clip lies outside its matrix has both fields, since the fixed nesting puts the transform
    innermost: `RenderFittedBox` states them by the hooks `clip` and `present`.
-2. **A translation at rest keeps the no-layer fast path** (`paint_effects`
-   reports no transform, `paint` applies a plain child offset), so the fork
+2. **A translation at rest keeps the no-layer fast path**: `paint_effects`
+   reports no transform and `RenderObject::own_move` says how far the whole node is shown from
+   where it lies, which the paint walk adds to the node's place. `drawn_transform` and
+   `apply_paint_transform` compose it by default, so no render object adds it to a draw call or a
+   child's offset. The move is the innermost of the node's own effects, as a transform is: a clip or
+   a group of the node stays where the node lies. So the fork
    between a layer and an offset is a layer-count change and the setters report
    `PAINT` across it, as they do across singular and non-singular. A transform
    states its motion with its matrix (`PaintTransform`, `Motion`, ADR-0425 §2),
    and a moving translation keeps its layer, because patching it on every frame
-   is cheaper than repainting the moved subtree; `flui-objects`'
-   `transform_owns_layer` owns the fork. This is what keeps a static
+   is cheaper than repainting the moved subtree; `PaintTransform::needs_layer`,
+   `move_without_layer` and `is_collapsed` own the fork. This is what keeps a static
    `Transform.translate` from paying for a layer.
 
 **Tests:** pixel equivalence against a forced repaint,
@@ -1674,6 +1678,18 @@ the glyphs. The walk keeps its own stack.
 
 **Test.** `text_contrast.rs` in `tests/`.
 
+### Where an element stands is measured on what is drawn, and taken apart by who placed it
+
+**Rule.** `PipelineOwner::standing` (ADR-0582) takes its boxes from the last frame's commands, each
+given to the render object that recorded it (`audit::backdrop::drawn_by_each`, the walk of the
+contrast audit), and its causes from the laid-out boxes as the window shows them
+(`presented_nodes`). A distance between two centres is the sum, over the steps up the tree, of a
+child's centre from its parent's, so the terms add up whatever paints or transforms in between and a
+render object an application writes needs no code for it.
+
+**Test.** `scenario_layout` in `flui-testing`: `the_terms_add_up_however_the_wrappers_nest`,
+`an_odd_gap_names_what_keeps_it`.
+
 ### Multi-source design references in this crate
 
 The structural shape of individual components in this crate is designed for Rust and informed by several Rust-side references:
@@ -2265,8 +2281,8 @@ restoration.
 At the node hook the walk inverts `hit_test_transform` once: the inverse goes
 onto the result (`HitTestResult::with_inverse_transform`) and maps the
 position, so the node's `hit_test` receives its position in the transformed
-space. `RenderTransform`, `RenderContainer` and
-`RenderAnimatedTransform` hit-test that position directly and invert nothing;
+space. `RenderTransform`, `RenderAnimatedTransform` and a configuration shown through a matrix (the
+hook `transform`, as `RenderContainer` has) hit-test that position directly and invert nothing;
 an animated transform reads its sample once per visit, in `hit_test_transform`.
 
 The default `RenderBox::hit_test` follows the arity: a leaf is hit inside its

@@ -2,7 +2,7 @@ use flui::foundation::TextDirection;
 use flui::painting::styling::LinearGradient;
 use flui::painting::typography::{
     BaselineShift, FontStyle, FontWeight, Hyphens, TextAlign, TextDecoration, TextOverflow,
-    TextSpan, TextStyle,
+    TextSpan, TextStyle, TextWrap,
 };
 use flui::prelude::*;
 
@@ -150,8 +150,28 @@ pub(super) const PAGE: Page = Page {
             name: "A line with no room, under each overflow",
             build: || {
                 stage::cases(240.0, &OVERFLOWS, |overflow| {
-                    Text::new(PARAGRAPH).wrap(false).overflow(overflow).boxed()
+                    Text::new(PARAGRAPH)
+                        .wrap(TextWrap::NoWrap)
+                        .overflow(overflow)
+                        .boxed()
                 })
+            },
+        },
+        Story {
+            name: "A heading, wrapped and balanced",
+            build: || {
+                stage::cases(
+                    240.0,
+                    &[
+                        ("TextWrap::Wrap", TextWrap::Wrap),
+                        ("TextWrap::Balance", TextWrap::Balance),
+                    ],
+                    |wrap| {
+                        Text::new("Every line is about as long as the others are")
+                            .wrap(wrap)
+                            .boxed()
+                    },
+                )
             },
         },
         Story {

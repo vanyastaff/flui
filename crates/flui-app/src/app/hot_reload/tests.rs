@@ -1,9 +1,13 @@
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::geometry::Size;
 use flui_rendering::constraints::BoxConstraints;
 use flui_view::dev_reload::{CodeVersion, LayoutEpoch, ReloadEvent, Revision};
+
+#[cfg(not(target_os = "ios"))]
+use flui_foundation::sync::CrossThreadMutex;
 
 use super::*;
 
@@ -26,7 +30,7 @@ struct Script {
     wake: Option<ReloadWake>,
     /// Run inside the next `poll`, standing in for a hook that re-enters the
     /// host while it is lent.
-    during_poll: Option<Box<dyn FnOnce() + Send>>,
+    during_poll: Option<Box<dyn FnOnce()>>,
     /// The versions `image_code` was asked for.
     images_asked: Vec<CodeVersion>,
     /// How many elements the lent images were asked about.
@@ -45,7 +49,7 @@ struct Script {
 }
 
 #[derive(Clone, Default)]
-struct Scripted(Arc<CrossThreadMutex<Script>>);
+struct Scripted(Rc<RefCell<Script>>);
 
 /// An image whose code every element runs already, counting the elements it is asked about; or,
 /// when it refuses, one that every element is behind and whose adopters refuse each; when stale,
@@ -79,34 +83,34 @@ impl flui_view::dev_reload::ImageCode for ConsultedImage {
 
 impl Scripted {
     fn then(&self, event: ReloadEvent) {
-        self.0.lock().events.push_back(event);
+        self.0.borrow_mut().events.push_back(event);
     }
 
     fn polls(&self) -> usize {
-        self.0.lock().polls
+        self.0.borrow_mut().polls
     }
 
     fn applied(&self) -> Vec<Applied> {
-        std::mem::take(&mut self.0.lock().applied)
+        std::mem::take(&mut self.0.borrow_mut().applied)
     }
 }
 
 impl DevReloadHook for Scripted {
     fn attach(&mut self, wake: ReloadWake) {
-        let mut script = self.0.lock();
+        let mut script = self.0.borrow_mut();
         script.attaches += 1;
         script.wake = Some(wake);
     }
 
     fn detach(&mut self) {
-        let mut script = self.0.lock();
+        let mut script = self.0.borrow_mut();
         script.detaches += 1;
         script.wake = None;
     }
 
     fn poll(&mut self) -> ReloadEvent {
         let (event, during) = {
-            let mut script = self.0.lock();
+            let mut script = self.0.borrow_mut();
             script.polls += 1;
             (
                 script.events.pop_front().unwrap_or(ReloadEvent::Unchanged),
@@ -123,7 +127,7 @@ impl DevReloadHook for Scripted {
         &self,
         version: CodeVersion,
     ) -> Option<std::rc::Rc<dyn flui_view::dev_reload::ImageCode>> {
-        let mut script = self.0.lock();
+        let mut script = self.0.borrow_mut();
         script.images_asked.push(version);
         Some(std::rc::Rc::new(ConsultedImage {
             consulted: Arc::clone(&script.consulted),
@@ -138,13 +142,13 @@ impl DevReloadHook for Scripted {
             ReloadOutcome::Reassembled {
                 version, behind, ..
             } => {
-                self.0.lock().behind.push(behind.to_vec());
+                self.0.borrow_mut().behind.push(behind.to_vec());
                 Applied::Reassembled(version)
             }
             ReloadOutcome::Restarted {
                 version, raised, ..
             } => {
-                self.0.lock().raised.push(raised);
+                self.0.borrow_mut().raised.push(raised);
                 Applied::Restarted(version)
             }
             ReloadOutcome::RestartFailed {
@@ -160,7 +164,7 @@ impl DevReloadHook for Scripted {
             }
             _ => unreachable!("a test host reports no other outcome"),
         };
-        self.0.lock().applied.push(applied);
+        self.0.borrow_mut().applied.push(applied);
     }
 }
 
@@ -170,6 +174,7 @@ struct Panics {
     in_attach: bool,
     in_poll: bool,
     in_applied: bool,
+    in_detach: bool,
     in_drop: bool,
     calls: Arc<AtomicUsize>,
     drops: Arc<AtomicUsize>,
@@ -179,6 +184,11 @@ impl DevReloadHook for Panics {
     fn attach(&mut self, _wake: ReloadWake) {
         self.calls.fetch_add(1, Ordering::SeqCst);
         assert!(!self.in_attach, "attach panics");
+    }
+
+    fn detach(&mut self) {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        assert!(!self.in_detach, "detach panics");
     }
 
     fn poll(&mut self) -> ReloadEvent {
@@ -255,8 +265,14 @@ fn no_wake() -> Arc<dyn Fn() + Send + Sync> {
     Arc::new(|| {})
 }
 
+/// A configuration whose loops each get a handle on `hook`.
+fn installing(hook: &Scripted) -> AppConfig {
+    let hook = hook.clone();
+    AppConfig::new().dev_reload(move || hook.clone())
+}
+
 fn installed(hook: &Scripted) -> CodeReload {
-    CodeReload::from_config(&AppConfig::new().dev_reload(hook.clone()))
+    CodeReload::from_config(&installing(hook))
 }
 
 fn a_version_polled_through_the_hook_reassembles_the_ui_runtime() {
@@ -296,11 +312,11 @@ fn a_reassemble_asks_the_hook_for_the_code_of_its_version() {
     frame_boundary(&handle, &ui_runtime);
 
     assert_eq!(
-        std::mem::take(&mut hook.0.lock().images_asked),
+        std::mem::take(&mut hook.0.borrow_mut().images_asked),
         [version(1, 1), version(1, 2)]
     );
     assert!(
-        hook.0.lock().consulted.load(Ordering::Relaxed) > 0,
+        hook.0.borrow_mut().consulted.load(Ordering::Relaxed) > 0,
         "the reassemble asked the lent image about the tree's elements"
     );
 }
@@ -323,7 +339,7 @@ fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
         "an adopting image raises nothing"
     );
 
-    hook.0.lock().refuse.store(true, Ordering::Relaxed);
+    hook.0.borrow_mut().refuse.store(true, Ordering::Relaxed);
     hook.then(ReloadEvent::Loaded(version(1, 2)));
     frame_boundary(&handle, &ui_runtime);
     drain(&ui_runtime);
@@ -334,7 +350,7 @@ fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
             Applied::Reassembled(version(1, 2)),
         ]
     );
-    let behind = std::mem::take(&mut hook.0.lock().behind);
+    let behind = std::mem::take(&mut hook.0.borrow_mut().behind);
     assert!(
         behind[0].is_empty() && !behind[1].is_empty(),
         "the refused elements are behind: {behind:?}"
@@ -382,7 +398,7 @@ fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
             Applied::RestartFailed(version(2, 5)),
         ]
     );
-    let raised = std::mem::take(&mut hook.0.lock().raised);
+    let raised = std::mem::take(&mut hook.0.borrow_mut().raised);
     assert!(
         matches!(
             raised.as_slice(),
@@ -410,7 +426,7 @@ fn a_refusal_after_a_reassemble_raises_at_the_next_boundary() {
         "the kept image adopts every element"
     );
 
-    hook.0.lock().refuse.store(true, Ordering::Relaxed);
+    hook.0.borrow_mut().refuse.store(true, Ordering::Relaxed);
     ui_runtime
         .command_sender()
         .request_reassemble()
@@ -434,7 +450,7 @@ fn a_panicking_reassemble_is_recorded_before_it_is_raised() {
     let hook = Scripted::default();
     let reload = installed(&hook);
     let (ui_runtime, handle) = registered(&reload);
-    hook.0.lock().panics.store(true, Ordering::Relaxed);
+    hook.0.borrow_mut().panics.store(true, Ordering::Relaxed);
     hook.then(ReloadEvent::Loaded(version(1, 1)));
     let mut first = flui_foundation::panic::FirstPanic::new();
     first.contain(|| ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime)));
@@ -462,24 +478,24 @@ fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
     let hook = Scripted::default();
     let reload = installed(&hook);
     let (ui_runtime, handle) = registered(&reload);
-    hook.0.lock().stale.store(true, Ordering::Relaxed);
+    hook.0.borrow_mut().stale.store(true, Ordering::Relaxed);
     hook.then(ReloadEvent::Loaded(version(1, 1)));
     ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
     assert_eq!(hook.applied(), [], "the outcome waits for the turn's end");
     // The frame adopts every element: the image now answers each as its own.
-    hook.0.lock().stale.store(false, Ordering::Relaxed);
+    hook.0.borrow_mut().stale.store(false, Ordering::Relaxed);
     drain(&ui_runtime);
     ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
     assert_eq!(hook.applied(), [Applied::Reassembled(version(1, 1))]);
     assert_eq!(
-        std::mem::take(&mut hook.0.lock().behind),
+        std::mem::take(&mut hook.0.borrow_mut().behind),
         [Vec::<&'static str>::new()],
         "nothing is behind once the frame ended"
     );
 
     // A turn whose gate deferred the frame keeps the outcome owed, past the next boundary that
     // reassembles nothing; a later reassemble reports it first, with what is behind then.
-    hook.0.lock().stale.store(true, Ordering::Relaxed);
+    hook.0.borrow_mut().stale.store(true, Ordering::Relaxed);
     hook.then(ReloadEvent::Loaded(version(1, 2)));
     ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
     ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
@@ -487,7 +503,7 @@ fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
     hook.then(ReloadEvent::Loaded(version(1, 3)));
     ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
     assert_eq!(hook.applied(), [Applied::Reassembled(version(1, 2))]);
-    let behind = std::mem::take(&mut hook.0.lock().behind);
+    let behind = std::mem::take(&mut hook.0.borrow_mut().behind);
     assert!(
         !behind[0].is_empty(),
         "the stale tree is behind: {behind:?}"
@@ -515,7 +531,7 @@ fn the_outcome_of_a_version_names_what_every_window_left_behind() {
     ));
     let handle_b = reload.register_ui_runtime(&b);
     // Every element stays behind: the images adopt none.
-    hook.0.lock().stale.store(true, Ordering::Relaxed);
+    hook.0.borrow_mut().stale.store(true, Ordering::Relaxed);
     hook.then(ReloadEvent::Loaded(version(1, 1)));
 
     frame_boundary(&handle_a, &a);
@@ -527,7 +543,7 @@ fn the_outcome_of_a_version_names_what_every_window_left_behind() {
     frame_boundary(&handle_b, &b);
     assert_eq!(hook.applied(), [Applied::Reassembled(version(1, 1))]);
 
-    let behind = std::mem::take(&mut hook.0.lock().behind);
+    let behind = std::mem::take(&mut hook.0.borrow_mut().behind);
     let [named] = behind.as_slice() else {
         panic!("one outcome names what is behind: {behind:?}");
     };
@@ -581,7 +597,7 @@ fn a_window_that_closes_is_not_waited_for() {
     frame_boundary(&handle_c, &c);
     a.enter(|ui_runtime| handle_a.poll_and_apply(ui_runtime));
     drain(&a);
-    hook.0.lock().panics.store(true, Ordering::Relaxed);
+    hook.0.borrow_mut().panics.store(true, Ordering::Relaxed);
     let mut first = flui_foundation::panic::FirstPanic::new();
     first.contain(|| a.enter(|ui_runtime| handle_a.report_owed(ui_runtime)));
     assert!(first.held().is_some(), "the walk panicked");
@@ -672,13 +688,13 @@ fn a_restart_reports_the_outcome_a_deferred_frame_owed_first() {
 fn a_raise_whose_turn_panics_keeps_the_restart_it_raised() {
     let hook = Scripted::default();
     let looped = LoopReload::attach(
-        &AppConfig::new().dev_reload(hook.clone()),
+        &installing(&hook),
         no_wake(),
         Arc::new(|| panic!("the turn wake panicked")),
     );
     let reload = looped.reload();
     let (ui_runtime, handle) = registered(&reload);
-    hook.0.lock().refuse.store(true, Ordering::Relaxed);
+    hook.0.borrow_mut().refuse.store(true, Ordering::Relaxed);
     hook.then(ReloadEvent::Loaded(version(1, 1)));
 
     let mut first = flui_foundation::panic::FirstPanic::new();
@@ -707,7 +723,7 @@ fn a_raise_whose_turn_panics_keeps_the_restart_it_raised() {
         [Applied::Reassembled(version(1, 1))],
         "the reassemble's outcome is still reported"
     );
-    let behind = std::mem::take(&mut hook.0.lock().behind);
+    let behind = std::mem::take(&mut hook.0.borrow_mut().behind);
     assert!(
         !behind[0].is_empty(),
         "the refused elements are behind: {behind:?}"
@@ -727,7 +743,7 @@ fn an_outcome_whose_walk_panics_is_not_owed_again() {
     hook.then(ReloadEvent::Loaded(version(1, 1)));
     ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
     drain(&ui_runtime);
-    hook.0.lock().panics.store(true, Ordering::Relaxed);
+    hook.0.borrow_mut().panics.store(true, Ordering::Relaxed);
 
     let mut first = flui_foundation::panic::FirstPanic::new();
     first.contain(|| ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime)));
@@ -781,13 +797,9 @@ fn without_a_hook_the_frame_is_unchanged() {
 
 fn one_version_reaches_every_ui_runtime_exactly_once() {
     let hook = Scripted::default();
-    let config = AppConfig::new().dev_reload(hook.clone());
-    // Two windows opened from clones of one configuration, as the runners do.
-    let (reload_a, reload_b) = (
-        CodeReload::from_config(&config.clone()),
-        CodeReload::from_config(&config),
-    );
-    let ((a, handle_a), (b, handle_b)) = (registered(&reload_a), registered(&reload_b));
+    let reload = installed(&hook);
+    // Two windows of one loop.
+    let ((a, handle_a), (b, handle_b)) = (registered(&reload), registered(&reload));
     assert_ne!(a.id(), b.id());
 
     hook.then(ReloadEvent::Loaded(version(1, 1)));
@@ -835,18 +847,14 @@ fn a_ui_runtime_mounted_after_a_version_does_not_replay_it() {
 
 fn a_ui_runtime_mounted_before_a_version_applies_it_at_its_first_boundary() {
     let hook = Scripted::default();
-    let config = AppConfig::new().dev_reload(hook.clone());
-    let (reload_main, reload_second) = (
-        CodeReload::from_config(&config.clone()),
-        CodeReload::from_config(&config),
-    );
-    let (main, main_handle) = registered(&reload_main);
+    let reload = installed(&hook);
+    let (main, main_handle) = registered(&reload);
     hook.then(ReloadEvent::Loaded(version(1, 1)));
     frame_boundary(&main_handle, &main);
     drain(&main);
 
     // A secondary window mounts its tree from the code loaded now...
-    let (second, second_handle) = registered(&reload_second);
+    let (second, second_handle) = registered(&reload);
     // ...and the main window's next boundary takes a version before the
     // secondary window has produced a frame.
     hook.then(ReloadEvent::Loaded(version(1, 2)));
@@ -907,7 +915,7 @@ fn a_window_that_draws_late_reassembles_to_the_latest_revision() {
         "to the latest revision, reported once both windows run it"
     );
     assert_eq!(
-        hook.0.lock().images_asked[2..],
+        hook.0.borrow_mut().images_asked[2..],
         [version(1, 2), version(1, 3), version(1, 3)],
         "the idle window asks for the latest image, not the one it missed"
     );
@@ -922,7 +930,7 @@ fn two_versions_before_a_boundary_apply_once() {
     hook.then(ReloadEvent::Loaded(version(1, 3)));
     frame_boundary(&handle_a, &a);
 
-    let asked = hook.0.lock().images_asked.len();
+    let asked = hook.0.borrow_mut().images_asked.len();
     frame_boundary(&handle_b, &b);
     drain(&b);
     frame_boundary(&handle_b, &b);
@@ -931,7 +939,7 @@ fn two_versions_before_a_boundary_apply_once() {
         "the second version the window missed is no second reassemble"
     );
     assert_eq!(
-        hook.0.lock().images_asked[asked..],
+        hook.0.borrow_mut().images_asked[asked..],
         [version(1, 3)],
         "one reassemble for both versions"
     );
@@ -1063,8 +1071,8 @@ fn a_retired_ui_runtime_leaves_the_record() {
             .reload
             .as_ref()
             .expect("the hook is installed")
-            .0
-            .lock()
+            .state
+            .borrow()
             .record
             .holds(id)
     };
@@ -1073,32 +1081,16 @@ fn a_retired_ui_runtime_leaves_the_record() {
     assert!(!record_holds(ui_runtime.id()), "the window closed");
 }
 
-fn a_window_kept_across_loops_reassembles_to_the_next_loops_first_version() {
-    let hook = Scripted::default();
-    let reload = installed(&hook);
-    let (ui_runtime, handle) = registered(&reload);
-    let first_loop = reload.attach(no_wake()).expect("attaches");
-    hook.then(ReloadEvent::Loaded(version(1, 1)));
-    frame_boundary(&handle, &ui_runtime);
-    drain(&ui_runtime);
-    drop(first_loop);
-
-    let _second_loop = reload.attach(no_wake()).expect("attaches again");
-    hook.then(ReloadEvent::Loaded(version(1, 2)));
-    frame_boundary(&handle, &ui_runtime);
-    assert!(
-        ui_runtime.widgets().has_pending_builds(),
-        "the window was built from code older than the new loop's first version"
-    );
-}
-
 fn a_panicking_applied_retires_the_hook() {
     let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let reload = CodeReload::from_config(&AppConfig::new().dev_reload(Panics {
-        in_applied: true,
-        calls: Arc::clone(&calls),
-        drops: Arc::clone(&drops),
-        ..Panics::default()
+    let reload = CodeReload::from_config(&AppConfig::new().dev_reload({
+        let (calls, drops) = (Arc::clone(&calls), Arc::clone(&drops));
+        move || Panics {
+            in_applied: true,
+            calls: Arc::clone(&calls),
+            drops: Arc::clone(&drops),
+            ..Panics::default()
+        }
     }));
     let (ui_runtime, handle) = registered(&reload);
 
@@ -1117,12 +1109,15 @@ fn a_panicking_applied_retires_the_hook() {
 
 fn a_panicking_poll_disables_the_hook_and_the_frame_continues() {
     let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let reload = CodeReload::from_config(&AppConfig::new().dev_reload(Panics {
-        in_poll: true,
-        in_drop: true,
-        calls: Arc::clone(&calls),
-        drops: Arc::clone(&drops),
-        ..Panics::default()
+    let reload = CodeReload::from_config(&AppConfig::new().dev_reload({
+        let (calls, drops) = (Arc::clone(&calls), Arc::clone(&drops));
+        move || Panics {
+            in_poll: true,
+            in_drop: true,
+            calls: Arc::clone(&calls),
+            drops: Arc::clone(&drops),
+            ..Panics::default()
+        }
     }));
     let (ui_runtime, handle) = registered(&reload);
 
@@ -1148,9 +1143,18 @@ fn a_panicking_poll_disables_the_hook_and_the_frame_continues() {
     drain(&ui_runtime);
 }
 
-fn attach_and_detach_pair_once_per_loop_and_a_second_attach_is_refused() {
-    let hook = Scripted::default();
-    let reload = CodeReload::from_config(&AppConfig::new().dev_reload(hook.clone()));
+/// A loop attaches the hook it built once, and its end detaches and destroys it; a loop started
+/// from a clone of the configuration while the first runs attaches one of its own.
+fn each_loop_attaches_and_detaches_a_hook_of_its_own() {
+    let (first, second) = (Scripted::default(), Scripted::default());
+    let hooks = RefCell::new(VecDeque::from([first.clone(), second.clone()]));
+    let config = AppConfig::new().dev_reload(move || {
+        hooks
+            .borrow_mut()
+            .pop_front()
+            .expect("one hook for each loop")
+    });
+    let reload = CodeReload::from_config(&config);
     let wakes = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&wakes);
     let guard = reload
@@ -1158,64 +1162,87 @@ fn attach_and_detach_pair_once_per_loop_and_a_second_attach_is_refused() {
             counted.fetch_add(1, Ordering::SeqCst);
         }))
         .expect("the installed hook attaches");
-    assert_eq!(hook.0.lock().attaches, 1);
+    let calls = |hook: &Scripted| {
+        let script = hook.0.borrow_mut();
+        (script.attaches, script.detaches)
+    };
+    assert_eq!((calls(&first), calls(&second)), ((1, 0), (0, 0)));
 
-    let wake = hook.0.lock().wake.clone().expect("the hook kept its wake");
+    let wake = first
+        .0
+        .borrow_mut()
+        .wake
+        .clone()
+        .expect("the hook kept its wake");
     wake.wake();
     assert_eq!(wakes.load(Ordering::SeqCst), 1, "the wake reaches the host");
 
-    assert!(
-        reload.attach(no_wake()).is_none(),
-        "a second attach while the first loop runs is refused"
-    );
-    assert_eq!(hook.0.lock().attaches, 1, "the hook saw one attach");
-    assert_eq!(hook.0.lock().detaches, 0);
+    let other = CodeReload::from_config(&config);
+    let other_guard = other
+        .attach(no_wake())
+        .expect("another loop attaches a hook of its own");
+    assert_eq!((calls(&first), calls(&second)), ((1, 0), (1, 0)));
 
     drop(guard);
-    assert_eq!(hook.0.lock().detaches, 1, "dropping the guard detaches");
-
-    let next_loop = reload.attach(no_wake()).expect("a later loop attaches");
-    assert_eq!(hook.0.lock().attaches, 2);
-    drop(next_loop);
-    assert_eq!(hook.0.lock().detaches, 2);
+    assert_eq!((calls(&first), calls(&second)), ((1, 1), (1, 0)));
+    assert_eq!(
+        Rc::strong_count(&first.0),
+        1,
+        "the hook is destroyed with its loop, though a window's driver still holds `reload`"
+    );
+    assert!(
+        reload.attach(no_wake()).is_none(),
+        "a loop that ended has no hook"
+    );
+    drop(other_guard);
+    assert_eq!((calls(&first), calls(&second)), ((1, 1), (1, 1)));
 }
 
 fn a_detach_that_arrives_during_a_hook_call_runs_when_the_call_returns() {
     let hook = Scripted::default();
-    let reload = CodeReload::from_config(&AppConfig::new().dev_reload(hook.clone()));
-    let guard = Arc::new(CrossThreadMutex::new(Some(
+    let reload = installed(&hook);
+    let held = Rc::strong_count(&hook.0);
+    let guard = Rc::new(RefCell::new(Some(
         reload.attach(no_wake()).expect("attaches"),
     )));
-    let dropped_inside = Arc::clone(&guard);
-    hook.0.lock().during_poll = Some(Box::new(move || {
-        let guard = dropped_inside.lock().take();
-        drop(guard);
+    let dropped_inside = Rc::clone(&guard);
+    let inside = Rc::new(Cell::new(None));
+    let (seen, script) = (Rc::clone(&inside), Rc::downgrade(&hook.0));
+    hook.0.borrow_mut().during_poll = Some(Box::new(move || {
+        drop(dropped_inside.take());
+        let script = script.upgrade().expect("the test holds the script");
+        let detaches = script.borrow().detaches;
+        seen.set(Some(detaches));
     }));
     let (ui_runtime, handle) = registered(&reload);
 
     frame_boundary(&handle, &ui_runtime);
+    assert_eq!(inside.get(), Some(0), "not while the poll has the hook");
     assert_eq!(
-        hook.0.lock().detaches,
+        hook.0.borrow_mut().detaches,
         1,
         "the owed detach ran after the poll"
     );
-    assert!(guard.lock().is_none());
+    assert_eq!(
+        Rc::strong_count(&hook.0),
+        held - 1,
+        "and the hook was destroyed after it"
+    );
 
     frame_boundary(&handle, &ui_runtime);
-    assert_eq!(hook.polls(), 2, "the hook went back into its slot");
-    assert!(
-        reload.attach(no_wake()).is_some(),
-        "and can be attached by the next loop"
-    );
+    assert_eq!(hook.polls(), 1, "a loop that ended polls nothing");
 }
 
 fn a_panicking_attach_leaves_the_loop_without_reload() {
     let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let reload = CodeReload::from_config(&AppConfig::new().dev_reload(Panics {
-        in_attach: true,
-        calls: Arc::clone(&calls),
-        drops: Arc::clone(&drops),
-        ..Panics::default()
+    let reload = CodeReload::from_config(&AppConfig::new().dev_reload({
+        let (calls, drops) = (Arc::clone(&calls), Arc::clone(&drops));
+        move || Panics {
+            in_attach: true,
+            calls: Arc::clone(&calls),
+            drops: Arc::clone(&drops),
+            ..Panics::default()
+        }
     }));
 
     assert!(reload.attach(no_wake()).is_none(), "the panic is contained");
@@ -1227,6 +1254,82 @@ fn a_panicking_attach_leaves_the_loop_without_reload() {
     assert_eq!(calls.load(Ordering::SeqCst), 1, "never polled");
     assert!(!ui_runtime.widgets().has_pending_builds());
     assert!(reload.attach(no_wake()).is_none());
+}
+
+/// The end of a loop is contained whichever part of the hook's end panics (ADR-0311 §5): its
+/// `detach`, its `Drop`, or both. The hook is destroyed once each time.
+fn a_hook_that_panics_as_its_loop_ends_is_destroyed_with_it() {
+    for (in_detach, in_drop) in [(true, false), (false, true), (true, true)] {
+        let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let reload = CodeReload::from_config(&AppConfig::new().dev_reload({
+            let (calls, drops) = (Arc::clone(&calls), Arc::clone(&drops));
+            move || Panics {
+                in_detach,
+                in_drop,
+                calls: Arc::clone(&calls),
+                drops: Arc::clone(&drops),
+                ..Panics::default()
+            }
+        }));
+        let guard = reload.attach(no_wake()).expect("attaches");
+        let mut ended = FirstPanic::new();
+        ended.contain(|| drop(guard));
+        let case = format!("detach panics: {in_detach}, drop panics: {in_drop}");
+        assert!(ended.held().is_none(), "{case}: the loop ends as any other");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "{case}: attach, detach");
+        assert_eq!(drops.load(Ordering::SeqCst), 1, "{case}");
+    }
+}
+
+/// Ends its loop inside its first poll, which then panics.
+struct EndsItsLoop {
+    end: Box<dyn Fn()>,
+    panics: Panics,
+}
+
+impl DevReloadHook for EndsItsLoop {
+    fn attach(&mut self, wake: ReloadWake) {
+        self.panics.attach(wake);
+    }
+
+    fn detach(&mut self) {
+        self.panics.detach();
+    }
+
+    fn poll(&mut self) -> ReloadEvent {
+        (self.end)();
+        self.panics.poll()
+    }
+}
+
+/// A poll that ends its loop and then panics retires the hook as any panic does, with no
+/// `detach`.
+fn a_poll_that_panics_after_its_loop_ended_gets_no_detach() {
+    let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let guard = Rc::new(RefCell::new(None));
+    let reload = CodeReload::from_config(&AppConfig::new().dev_reload({
+        let (calls, drops) = (Arc::clone(&calls), Arc::clone(&drops));
+        let guard = Rc::clone(&guard);
+        move || {
+            let guard = Rc::clone(&guard);
+            EndsItsLoop {
+                end: Box::new(move || drop(guard.take())),
+                panics: Panics {
+                    in_poll: true,
+                    calls: Arc::clone(&calls),
+                    drops: Arc::clone(&drops),
+                    ..Panics::default()
+                },
+            }
+        }
+    }));
+    guard.replace(Some(reload.attach(no_wake()).expect("attaches")));
+    let (ui_runtime, handle) = registered(&reload);
+
+    frame_boundary(&handle, &ui_runtime);
+    assert!(guard.borrow().is_none(), "the poll ended the loop");
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "attach, poll, no detach");
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 
 /// A development agent that records what the loop told it of each reload.
@@ -1291,7 +1394,7 @@ fn each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it() {
         "the agents are told what the hook is"
     );
 
-    let panics = CodeReload::from_config(&AppConfig::new().dev_reload(Panics {
+    let panics = CodeReload::from_config(&AppConfig::new().dev_reload(move || Panics {
         in_applied: true,
         calls: Arc::default(),
         drops: Arc::default(),
@@ -1353,10 +1456,6 @@ fn dev_reload_hook_matrix() {
                 a_retired_ui_runtime_leaves_the_record as fn(),
             ),
             (
-                "a_window_kept_across_loops_reassembles_to_the_next_loops_first_version",
-                a_window_kept_across_loops_reassembles_to_the_next_loops_first_version as fn(),
-            ),
-            (
                 "a_panicking_applied_retires_the_hook",
                 a_panicking_applied_retires_the_hook as fn(),
             ),
@@ -1365,8 +1464,8 @@ fn dev_reload_hook_matrix() {
                 a_panicking_poll_disables_the_hook_and_the_frame_continues as fn(),
             ),
             (
-                "attach_and_detach_pair_once_per_loop_and_a_second_attach_is_refused",
-                attach_and_detach_pair_once_per_loop_and_a_second_attach_is_refused as fn(),
+                "each_loop_attaches_and_detaches_a_hook_of_its_own",
+                each_loop_attaches_and_detaches_a_hook_of_its_own as fn(),
             ),
             (
                 "a_detach_that_arrives_during_a_hook_call_runs_when_the_call_returns",
@@ -1375,6 +1474,14 @@ fn dev_reload_hook_matrix() {
             (
                 "a_panicking_attach_leaves_the_loop_without_reload",
                 a_panicking_attach_leaves_the_loop_without_reload as fn(),
+            ),
+            (
+                "a_hook_that_panics_as_its_loop_ends_is_destroyed_with_it",
+                a_hook_that_panics_as_its_loop_ends_is_destroyed_with_it as fn(),
+            ),
+            (
+                "a_poll_that_panics_after_its_loop_ended_gets_no_detach",
+                a_poll_that_panics_after_its_loop_ended_gets_no_detach as fn(),
             ),
         ],
     );
