@@ -10,7 +10,7 @@
 use std::ops::Range;
 
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::{FilterQuality, FragmentShader, ImageShader};
+use flui_painting::paint::{FragmentShader, ImageShader};
 use smallvec::SmallVec;
 
 use super::{

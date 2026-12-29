@@ -475,8 +475,8 @@ struct FragmentProgramInner {
 /// for a table. All of them may be called under a branch and in a loop. A slot of
 /// [`FilterQuality::None`] answers each texel as the image gives it, whatever its alpha.
 ///
-/// rounded-box analytic coverage and the coverage of its clip, validates it
-/// through `naga`, and caches compiled GPU pipelines by `id()`.
+/// The engine wraps the function with rounded-box analytic coverage and the coverage of its clip,
+/// validates it through `naga`, and caches compiled GPU pipelines by `id()`.
 #[derive(Clone)]
 pub struct FragmentProgram {
     inner: Arc<FragmentProgramInner>,
