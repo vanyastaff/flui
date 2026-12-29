@@ -350,13 +350,14 @@ impl Default for PassRecorder {
 }
 
 impl ComposerScratch {
-    /// Keeps the lists of `record`, which another replaced or nothing shows any longer, for the
+    /// Takes the lists of `record`, which another replaced or nothing shows any longer, for the
     /// next records.
-    pub(super) fn reuse(&mut self, record: BoundaryRecord) {
-        if let Some(slots) = record.effect_slots {
+    pub(super) fn reuse_lists(&mut self, record: &mut BoundaryRecord) {
+        if let Some(slots) = record.effect_slots.take() {
             self.effect_slot_vecs.give_back(slots);
         }
-        self.child_lists.give_back(record.children);
+        self.child_lists
+            .give_back(std::mem::take(&mut record.children));
     }
 
     /// Gives back what room past twice the length of the runs that recur `emptied` holds, before

@@ -415,11 +415,11 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
                 self.work.retaken.insert(id);
             }
             match self.staged.records.remove(&id) {
-                Some(Some(Refreshed::Repainted(record))) => {
+                Some(Some(Refreshed::Repainted(mut record))) => {
                     for (_, node) in &record.children {
                         self.work.slotted.remove(node);
                     }
-                    self.work.reuse(record);
+                    self.work.reuse_lists(&mut record);
                 }
                 // A patched content slots what its committed record does.
                 Some(Some(Refreshed::Patched { .. })) => {

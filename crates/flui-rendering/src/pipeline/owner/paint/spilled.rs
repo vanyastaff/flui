@@ -8,10 +8,11 @@ use super::scratch::KEPT_CAPACITY;
 const KEPT_LISTS: usize = 256;
 
 /// Emptied lists with room on the heap, for the next lists that outgrow their `N` inline entries:
-/// at most [`KEPT_LISTS`] of them, none with room past [`KEPT_CAPACITY`].
+/// at most [`KEPT_LISTS`] of them, none with room past [`KEPT_CAPACITY`], for the owner's life.
 ///
 /// A repaint replaces a node's list by a new one, so a list of more than `N` entries that is
-/// painted every frame hands the room of the frame before last to this frame's.
+/// painted every frame hands the room of the frame before last to this frame's. Lists of several
+/// lengths stop allocating once the rooms that go round have grown to them.
 #[derive(Debug)]
 pub(super) struct SpilledPool<T, const N: usize>(Vec<SmallVec<[T; N]>>);
 
@@ -34,9 +35,21 @@ impl<T, const N: usize> SpilledPool<T, N> {
         list.push(value);
     }
 
-    /// An empty list, with a kept room if there is one.
-    pub(super) fn take(&mut self) -> SmallVec<[T; N]> {
-        self.0.pop().unwrap_or_default()
+    /// An empty list for about `len` values: with the least kept room that holds them, else with
+    /// any, which it grows. One that fits inline or past [`KEPT_CAPACITY`], whose room would not be
+    /// kept, takes none.
+    pub(super) fn take(&mut self, len: usize) -> SmallVec<[T; N]> {
+        if len <= N || len > KEPT_CAPACITY {
+            return SmallVec::new();
+        }
+        let fits = |list: &SmallVec<[T; N]>| list.capacity() >= len;
+        let least = (0..self.0.len())
+            .filter(|&at| fits(&self.0[at]))
+            .min_by_key(|&at| self.0[at].capacity());
+        match least {
+            Some(at) => self.0.swap_remove(at),
+            None => self.0.pop().unwrap_or_default(),
+        }
     }
 
     /// Keeps the room of `list`, emptied, if it has one on the heap and the pool has a place.
@@ -74,6 +87,24 @@ mod tests {
         let second = filled(&mut pool, 13);
         assert_eq!(second.as_ptr(), room);
         assert!(second.iter().copied().eq(0..13));
+    }
+
+    /// A list takes the least room that holds it, so a short one leaves a long one its own; one
+    /// that needs no room, or more than is kept, takes none.
+    #[test]
+    fn a_list_takes_the_least_room_that_holds_it() {
+        let mut pool = SpilledPool::<usize, 4>::default();
+        for room in [16, 100, 8] {
+            pool.give_back(SmallVec::with_capacity(room));
+        }
+        assert!(!pool.take(4).spilled());
+        assert!(!pool.take(KEPT_CAPACITY + 1).spilled());
+        assert_eq!(pool.0.len(), 3);
+        assert_eq!(pool.take(5).capacity(), 8);
+        assert_eq!(pool.take(5).capacity(), 16);
+        // Nothing left holds 200, so it takes what there is and grows it.
+        assert_eq!(pool.take(200).capacity(), 100);
+        assert!(!pool.take(5).spilled());
     }
 
     /// The pool keeps no inline list, none past the bound on room, and no more than its share.

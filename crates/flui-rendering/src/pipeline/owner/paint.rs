@@ -1119,16 +1119,17 @@ impl PipelineOwner {
         composer.work.reach.keep(child_id, origin, painted)
     }
 
-    /// Room for the list of children `node_id` paints, if its last one needed any on the heap.
+    /// Room for the list of children `node_id` paints, as long as its last one.
     fn room_for_order(
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
         node_id: RenderId,
     ) -> ChildPaintOrder {
-        match self.last_child_paint_orders.get(&node_id) {
-            Some(last) if last.spilled() => composer.work.order_lists.take(),
-            _ => ChildPaintOrder::new(),
-        }
+        let last = self.last_child_paint_orders.get(&node_id);
+        composer
+            .work
+            .order_lists
+            .take(last.map_or(0, ChildPaintOrder::len))
     }
 
     /// Keeps the children `node_id` painted, in the order they lie over each other and at the
