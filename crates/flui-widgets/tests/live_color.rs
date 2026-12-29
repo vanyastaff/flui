@@ -10,7 +10,7 @@ use flui_foundation::geometry::Size;
 use flui_objects::MainAxisSize;
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
-use flui_painting::typography::{TextSpan, TextStyle};
+use flui_painting::typography::{TextOverflow, TextSpan, TextStyle};
 use flui_painting::{PaintRecord, PaintSource, PaintValue, RecordField};
 use flui_testing::scenario::Tester;
 use flui_view::prelude::*;
@@ -219,6 +219,7 @@ pub(crate) fn a_merged_scope_keeps_what_its_style_leaves_unset() {
         DefaultTextStyle::new(TextStyle::new(), child)
             .live_color(ink.clone())
             .max_lines(1)
+            .overflow(TextOverflow::Ellipsis)
             .boxed()
     };
     let [before, after] = repainted(|ink| {
@@ -229,7 +230,7 @@ pub(crate) fn a_merged_scope_keeps_what_its_style_leaves_unset() {
         ])
         .boxed()
     });
-    // One line each, as the scope above caps them: a run more would be a line more.
-    assert_eq!(before, [INK, Color::RED]);
-    assert_eq!(after, [NEXT, Color::RED]);
+    // One line each and its ellipsis, as the scope above caps them.
+    assert_eq!(before, [INK, INK, Color::RED, Color::RED]);
+    assert_eq!(after, [NEXT, NEXT, Color::RED, Color::RED]);
 }
