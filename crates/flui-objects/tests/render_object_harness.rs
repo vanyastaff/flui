@@ -3214,7 +3214,7 @@ fn harness_editable_lays_out_and_paints_collapsed_caret() {
 /// src/text/editable.rs
 /// -        self.paint_selection(ctx);
 /// @@
-///              .paint(ctx.canvas(), -scroll, shown, composing.as_slice());
+///          self.text.paint(ctx.canvas(), -scroll, shown, &underlined);
 /// +        self.paint_selection(ctx);
 /// ```
 fn harness_editable_paints_the_selection_behind_the_glyphs() {
