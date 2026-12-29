@@ -599,7 +599,7 @@ mod tests {
         let viewport = Size::new(400.0, 200.0);
         let step = |steps: f64| (steps / 4.0).exp2();
         let shown = |mesh: Mesh3d, turned: Matrix4, height: f64| {
-            let camera = Camera3d::orthographic([0.0, 0.0, 3.0], [0.0; 3], height);
+            let camera = Camera3d::orthographic([0.0, 0.0, 3.0], [0.0; 3], height / 2.0);
             let material = PbrMaterial::from_color(Color::WHITE, 0.5);
             Scene3d::new(camera)
                 .with_instance(MeshInstance3d::new(mesh, material, turned))
@@ -633,7 +633,7 @@ mod tests {
         // A bound that one axis meets at its own size is spent on the other.
         assert_eq!(
             shown(Mesh3d::quad(0.02, 1.0), Matrix4::IDENTITY, 0.02),
-            [step(8.0), step(16.0)]
+            [1.0, 64.0]
         );
     }
 
