@@ -1,8 +1,7 @@
 //! A traversal policy boundary carried by a plain focus-tree node.
 
 use super::Focus;
-use crate::localization::Directionality;
-use flui_foundation::{CreationSite, TextDirection};
+use flui_foundation::CreationSite;
 use flui_interaction::focus::{
     FocusNode, FocusNodeRegistration, FocusTraversalPolicy, ReadingOrderPolicy,
     TraversalEdgeBehavior,
@@ -12,7 +11,7 @@ use std::rc::Rc;
 
 /// Orders descendants as one traversal block without creating a focus scope.
 ///
-/// The default reading-order policy uses inherited text direction. By default
+/// The default policy is the order the screen is read in. By default
 /// an edge continues in the containing group or scope; other edge behaviors
 /// loop inside the group, stop, or release presentation focus.
 #[derive(Clone, Debug, StatefulView)]
@@ -57,7 +56,6 @@ pub struct FocusTraversalGroupState {
     registration: Option<FocusNodeRegistration>,
     policy: Rc<dyn FocusTraversalPolicy>,
     edge: TraversalEdgeBehavior,
-    direction: TextDirection,
 }
 
 impl StatefulView for FocusTraversalGroup {
@@ -71,28 +69,21 @@ impl StatefulView for FocusTraversalGroup {
             registration: None,
             policy: Rc::clone(&self.policy),
             edge: self.edge,
-            direction: TextDirection::Ltr,
         }
     }
 }
 
 impl FocusTraversalGroupState {
     fn register(&mut self) {
-        self.registration = Some(self.node.register_traversal_group(
-            Rc::clone(&self.policy),
-            self.direction,
-            self.edge,
-        ));
+        self.registration = Some(
+            self.node
+                .register_traversal_group(Rc::clone(&self.policy), self.edge),
+        );
     }
 }
 
 impl ViewState<FocusTraversalGroup> for FocusTraversalGroupState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.direction = Directionality::maybe_of(ctx).unwrap_or_default();
-        self.register();
-    }
-    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.direction = Directionality::maybe_of(ctx).unwrap_or_default();
+    fn init_state(&mut self, _ctx: &dyn LifecycleContext) {
         self.register();
     }
     fn did_update_view(&mut self, _old: &FocusTraversalGroup, new: &FocusTraversalGroup) {

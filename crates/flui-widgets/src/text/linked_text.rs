@@ -27,11 +27,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::geometry::Rect;
-use flui_foundation::{CreationSite, Subscription, ValueKey};
+use flui_foundation::{CreationSite, ReadingPlace, RenderId, Subscription, ValueKey};
 use flui_interaction::events::PointerEvent;
-use flui_interaction::focus::FocusNode;
+use flui_interaction::focus::{FocusNode, FocusPosition};
 use flui_interaction::{
-    focus::RectProvider,
     gesture::{GestureRecognizer, RecognizerSet, TapGestureRecognizer, cancel_all},
     pointer::{
         InteractionDispatchError, LocalPayloadTarget, PointerDispatch, PointerTarget,
@@ -44,7 +43,7 @@ use flui_objects::{
 };
 use flui_painting::typography::TextLink;
 use flui_platform::input::keyboard::NamedKey;
-use flui_rendering::pipeline::PipelineCell;
+use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_semantics::{ActionCall, ActionOutcome, SemanticsAction, SemanticsActionHandler};
 use flui_view::element::ElementKind;
 use flui_view::prelude::StatelessView;
@@ -55,6 +54,7 @@ use flui_view::{
 };
 
 use super::text::{ReachedLinks, Text};
+use crate::interaction::focus::{box_bounds, in_root};
 use crate::interaction::focus_as_asked;
 use crate::{
     Action, Actions, ActivateIntent, ActivateLinkIntent, ActivationPressIntent,
@@ -221,12 +221,12 @@ struct Mount {
 struct LinkSlot {
     identity: LinkIdentity,
     key: TextLinkKey,
-    /// The link's current place in the text, which its rect provider and
+    /// The link's current place in the text, which its focus position and
     /// the paragraph address it by.
     position: Rc<Cell<usize>>,
     tap: Rc<TapGestureRecognizer>,
     node: Rc<FocusNode>,
-    rect: RectProvider,
+    measured: Rc<dyn FocusPosition>,
     /// Whether the paragraph's last layout showed the link; a new link
     /// counts as shown until a layout says otherwise.
     shown: Rc<Cell<bool>>,
@@ -338,7 +338,11 @@ fn new_slot(
     let position = Rc::new(Cell::new(0));
     LinkSlot {
         tap: tap(live, mount, identity.link.clone()),
-        rect: link_rect(mount.pipeline.clone(), anchor.clone(), Rc::clone(&position)),
+        measured: Rc::new(LinkPosition {
+            pipeline: mount.pipeline.clone(),
+            anchor: anchor.clone(),
+            position: Rc::clone(&position),
+        }),
         identity,
         key,
         position,
@@ -364,46 +368,72 @@ fn shown_links_listener(live: &Rc<LiveLinks>, rebuild: RebuildHandle) -> ShownLi
     })
 }
 
-/// Measures the link at `position` by its glyphs in the paragraph `anchor`
-/// publishes, in the render root's coordinates, from the committed layout.
-/// A link with no glyphs is measured by the paragraph. `None` while the
-/// paragraph is unmounted or the pipeline is busy.
-fn link_rect(
+/// Where the link at `position` is in the paragraph `anchor` publishes: measured by its glyphs, or
+/// by the paragraph for a link with no glyphs, and read among the paragraph's children where its
+/// text stands. Unknown (`None`) while the paragraph is unmounted or the pipeline is busy.
+struct LinkPosition {
     pipeline: Option<PipelineCell>,
     anchor: SubtreeAnchor,
     position: Rc<Cell<usize>>,
-) -> RectProvider {
-    Rc::new(move || {
-        let pipeline = pipeline.as_ref()?;
-        let paragraph_id = anchor.get()?;
-        pipeline
+}
+
+impl LinkPosition {
+    /// Asks about the paragraph in `owner`.
+    fn read<R>(
+        &self,
+        owner: &PipelineOwner,
+        question: impl FnOnce(RenderId, &RenderParagraph) -> Option<R>,
+    ) -> Option<R> {
+        let id = self.anchor.get()?;
+        // The render object of the `Text` the anchor was handed to, through the storage layer's
+        // erasure.
+        let paragraph = owner
+            .render_tree()
+            .get(id)?
+            .as_box()?
+            .render_object()
+            .downcast_ref::<RenderParagraph>()?;
+        question(id, paragraph)
+    }
+}
+
+impl FocusPosition for LinkPosition {
+    fn rect(&self) -> Option<Rect<f64>> {
+        self.pipeline
+            .as_ref()?
             .try_with_layout(|owner| {
-                let root = owner.root_id()?;
-                // The render object of the `Text` the anchor was handed to,
-                // through the storage layer's erasure.
-                let paragraph = owner
-                    .render_tree()
-                    .get(paragraph_id)?
-                    .as_box()?
-                    .render_object()
-                    .downcast_ref::<RenderParagraph>()?;
-                let size = owner.box_size(paragraph_id)?;
-                let own = Rect::from_ltwh(0.0, 0.0, size.width, size.height);
-                // Within the paragraph's box: a last line's glyph box can end
-                // a rounding error past it, which would put the link in one
-                // reading-order row with whatever touches the paragraph.
-                let bounds = paragraph
-                    .link_bounds(position.get(), size)
-                    .and_then(|glyphs| glyphs.intersect(&own))
-                    .unwrap_or(own);
-                Some(
-                    owner
-                        .transform_to(paragraph_id, root)?
-                        .transform_rect(&bounds),
-                )
+                self.read(owner, |id, paragraph| {
+                    let own = box_bounds(owner, id)?;
+                    // Within the paragraph's box: a last line's glyph box can end a rounding error past it.
+                    let bounds = paragraph
+                        .link_bounds(self.position.get(), own.size())
+                        .and_then(|glyphs| glyphs.intersect(&own))
+                        .unwrap_or(own);
+                    in_root(owner, id, &bounds)
+                })
             })
             .flatten()
-    })
+    }
+
+    /// Known while the layout is withdrawn too, as every other control's is: the link then stands
+    /// where its whole text would put it.
+    fn reading_place(&self) -> Option<ReadingPlace> {
+        let pipeline = self.pipeline.as_ref()?;
+        let shown = pipeline
+            .try_with_layout(|owner| self.read(owner, |id, _| Some(box_bounds(owner, id)?.size())))
+            .flatten();
+        pipeline
+            .try_with(|owner| {
+                self.read(owner, |id, paragraph| {
+                    let mut place = owner.reading_place(id)?;
+                    if let Some((slot, nth)) = paragraph.link_place(self.position.get(), shown) {
+                        place.enter_content_before(slot, nth);
+                    }
+                    Some(place)
+                })
+            })
+            .flatten()
+    }
 }
 
 fn cancel<'a>(slots: impl IntoIterator<Item = &'a LinkSlot>) {
@@ -488,7 +518,7 @@ impl ViewState<LinkedText> for LinkedTextState {
                 live: Rc::clone(&self.live),
                 link: slot.identity.link.clone(),
                 node: Rc::clone(&slot.node),
-                rect: Rc::clone(&slot.rect),
+                measured: Rc::clone(&slot.measured),
                 shown: slot.shown.get(),
             }
             .boxed()
@@ -519,7 +549,7 @@ struct LinkFocusStop {
     live: Rc<LiveLinks>,
     link: TextLink,
     node: Rc<FocusNode>,
-    rect: RectProvider,
+    measured: Rc<dyn FocusPosition>,
     shown: bool,
 }
 
@@ -528,7 +558,7 @@ impl StatelessView for LinkFocusStop {
         let stop = Actions::new(
             Focus::new(SizedBox::shrink())
                 .focus_node(Rc::clone(&self.node))
-                .rect_provider(Rc::clone(&self.rect))
+                .position(Rc::clone(&self.measured))
                 .can_request_focus(self.shown)
                 .include_semantics(false),
         )
@@ -719,11 +749,14 @@ impl LinkRouting {
                 let handler: SemanticsActionHandler = SemanticsActionHandler::new(move |call| {
                     run_link_action(handler_target.clone(), &call)
                 });
-                Some(TextLinkRoute::new(
-                    routed.key,
-                    pointer,
-                    SemanticsActionRoute::new(target, handler),
-                ))
+                Some(
+                    TextLinkRoute::new(
+                        routed.key,
+                        pointer,
+                        SemanticsActionRoute::new(target, handler),
+                    )
+                    .with_focus_node(routed.node.id()),
+                )
             }
             (pointer, activation) => {
                 tracing::debug!(

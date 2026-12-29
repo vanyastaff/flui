@@ -11,9 +11,9 @@
 //! accessibility id, no anchor, no dirty flag.
 //!
 //! Not described yet, so a change to one alone moves no record: relations, the collection and
-//! its collection and index origins, table shape and cell position, the size of a set, the sort
-//! key and sort direction, the numeric range, the scroll direction, text content, the document
-//! selection and the hosted runs.
+//! its collection and index origins, table shape and cell position, the size of a set, the
+//! sort direction, the numeric range, the scroll direction, text content, the document
+//! selection, the hosted runs and the focus node.
 
 use std::num::{NonZeroU32, NonZeroUsize};
 

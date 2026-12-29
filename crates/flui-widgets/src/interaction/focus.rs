@@ -30,16 +30,16 @@
 use std::{cell::Cell, rc::Rc};
 
 use crate::anchored_box::{AnchoredBox, AnchoredSliver};
-use crate::localization::Directionality;
 use crate::semantics::{Semantics, SliverSemantics};
 use flui_foundation::geometry::{Axis, Rect};
-use flui_foundation::{CreationSite, Subscription};
+use flui_foundation::{CreationSite, ReadingPlace, RenderId, Subscription};
 use flui_interaction::focus::{
-    FocusAttachment, FocusManager, FocusNode, FocusNodeRegistration, FocusScopeNode,
-    FocusTraversalOverrides, FocusTreeError, KeyEventResult, RectProvider, TraversalEdgeBehavior,
+    FocusAttachment, FocusManager, FocusNode, FocusNodeRegistration, FocusPosition, FocusScopeNode,
+    FocusTraversalOverrides, FocusTreeError, KeyEventResult, TraversalEdgeBehavior,
 };
 use flui_objects::SubtreeAnchor;
 use flui_platform::input::keyboard::KeyEvent;
+use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_semantics::SemanticsConfiguration;
 use flui_view::element::ElementKind;
 use flui_view::environment::FocusTreeRoot;
@@ -153,7 +153,7 @@ pub struct Focus {
     child: BoxedView,
     config: FocusConfig,
     include_semantics: bool,
-    rect_provider: Option<RectProvider>,
+    position: Option<Rc<dyn FocusPosition>>,
     sliver: bool,
     site: CreationSite,
 }
@@ -166,7 +166,7 @@ impl Focus {
             child: BoxedView::new(child.into_view()),
             config: FocusConfig::new(),
             include_semantics: true,
-            rect_provider: None,
+            position: None,
             sliver: false,
             site: CreationSite::here(),
         }
@@ -174,11 +174,11 @@ impl Focus {
 
     /// Measure the node with `provider` instead of the child's box: for a
     /// focusable part of a render object, such as a link in a paragraph.
-    /// Traversal order and the reveal on focus read it. Taken when the
+    /// Traversal and the reveal on focus read it. Taken when the
     /// widget mounts; a later view's provider is not installed.
     #[must_use]
-    pub(crate) fn rect_provider(mut self, provider: RectProvider) -> Self {
-        self.rect_provider = Some(provider);
+    pub(crate) fn position(mut self, provider: Rc<dyn FocusPosition>) -> Self {
+        self.position = Some(provider);
         self
     }
 
@@ -408,7 +408,7 @@ impl StatefulView for Focus {
         FocusState {
             host: FocusHost::new(&self.config, self.config.edges(), ctx),
             anchor: SubtreeAnchor::new(),
-            rect_provider: self.rect_provider.clone(),
+            position: self.position.clone(),
             sliver: self.sliver,
         }
     }
@@ -421,12 +421,12 @@ pub struct FocusState {
     /// The node and its place in the focus tree (`focus_host.rs`).
     host: FocusHost,
     /// Publishes the child's `RenderId` while mounted, so the node's
-    /// [`RectProvider`] can measure it —
-    /// reading-order traversal sorts by this geometry (ADR-0026).
+    /// [`FocusPosition`] can answer for it:
+    /// arrow keys and the reveal read its rectangle, Tab its reading place (ADR-0575).
     anchor: SubtreeAnchor,
     /// The view's own geometry source, if it named one. Taken in
     /// `init_state`, where the host receives it or the anchor's.
-    rect_provider: Option<RectProvider>,
+    position: Option<Rc<dyn FocusPosition>>,
     /// The child is a sliver: anchored and annotated with the sliver
     /// protocol, measured from its committed sliver geometry.
     sliver: bool,
@@ -505,15 +505,15 @@ pub(super) fn record_focus_context(
 
 impl ViewState<Focus> for FocusState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        let rect_provider = match self.rect_provider.take() {
+        let position = match self.position.take() {
             Some(provider) => provider,
-            None if self.sliver => sliver_rect_provider(&self.anchor, ctx),
-            None => box_rect_provider(&self.anchor, ctx),
+            None if self.sliver => sliver_position(&self.anchor, ctx),
+            None => box_position(&self.anchor, ctx),
         };
         let anchor = self.anchor.clone();
         self.host.init(
             ctx,
-            rect_provider,
+            position,
             Rc::new(move || anchor.get()),
             ambient_focus_record(ctx),
         );
@@ -532,7 +532,7 @@ impl ViewState<Focus> for FocusState {
         self.host.dispose();
     }
 
-    /// Anchors the child so the node's rect provider has a render node to
+    /// Anchors the child so the node's position has a render node to
     /// measure.
     ///
     /// The subtree publishes whether its node can take focus (`focusable`)
@@ -555,6 +555,7 @@ impl ViewState<Focus> for FocusState {
             let mut configuration = SemanticsConfiguration::default();
             if view.include_semantics && self.host.node().can_request_focus() {
                 configuration.set_focusable(true);
+                configuration.set_focus_node(self.host.node().id());
                 configuration.set_focused(self.host.node().has_primary_focus());
             }
             let child = SliverSemantics::from_configuration(configuration)
@@ -566,6 +567,7 @@ impl ViewState<Focus> for FocusState {
         let semantics = if view.include_semantics && self.host.node().can_request_focus() {
             let semantics = Semantics::new()
                 .focusable(true)
+                .stands_for(self.host.node())
                 .focused(self.host.node().has_primary_focus());
             // Absent once another owner adopted the node (`FocusHost`).
             match self.host.assistive_focus_request() {
@@ -585,69 +587,103 @@ impl ViewState<Focus> for FocusState {
     }
 }
 
-/// The rect of `anchor`'s render node.
-fn box_rect_provider(anchor: &SubtreeAnchor, ctx: &dyn LifecycleContext) -> RectProvider {
-    let anchor = anchor.clone();
-    render_box_rect_provider(move || anchor.get(), ctx)
+/// Where a mounted render node is: its rectangle and its place in the reading order, both asked
+/// of the pipeline as they are needed.
+///
+/// Neither is known (`None`) while the node is unmounted, the pipeline is busy or layout is
+/// incomplete.
+struct RenderedPosition<Id> {
+    pipeline: Option<PipelineCell>,
+    /// The render node, once it is mounted.
+    id: Id,
+    /// What the node shows, in its own space.
+    bounds: fn(&PipelineOwner, RenderId) -> Option<Rect<f64>>,
 }
 
-/// The rect of the box render node `render_id` names: measured lazily at
-/// traversal time against committed layout — `box_size` + `transform_to` the
-/// render root, the `HeroHandle::bounding_box_in` shape. `None` (fall back to
-/// the stored rect) while unmounted, checked out, or awaiting complete
-/// layout.
-pub(super) fn render_box_rect_provider(
-    render_id: impl Fn() -> Option<flui_foundation::RenderId> + 'static,
-    ctx: &dyn LifecycleContext,
-) -> RectProvider {
-    let owner = ctx.pipeline_owner();
-    Rc::new(move || {
-        let render_id = render_id()?;
-        let owner = owner.as_ref()?;
-        owner
-            .try_with_layout(|owner| {
-                let size = owner.box_size(render_id)?;
-                let root = owner.root_id()?;
-                let transform = owner.transform_to(render_id, root)?;
-                Some(transform.transform_rect(&Rect::from_ltwh(0.0, 0.0, size.width, size.height)))
-            })
+impl<Id: Fn() -> Option<RenderId>> FocusPosition for RenderedPosition<Id> {
+    fn rect(&self) -> Option<Rect<f64>> {
+        let id = (self.id)()?;
+        self.pipeline
+            .as_ref()?
+            .try_with_layout(|owner| in_root(owner, id, &(self.bounds)(owner, id)?))
             .flatten()
+    }
+
+    fn reading_place(&self) -> Option<ReadingPlace> {
+        let id = (self.id)()?;
+        self.pipeline
+            .as_ref()?
+            .try_with(|owner| owner.reading_place(id))
+            .flatten()
+    }
+}
+
+/// `bounds`, in the space of the render node `id`, in the space of the root.
+pub(crate) fn in_root(
+    owner: &PipelineOwner,
+    id: RenderId,
+    bounds: &Rect<f64>,
+) -> Option<Rect<f64>> {
+    Some(
+        owner
+            .transform_to(id, owner.root_id()?)?
+            .transform_rect(bounds),
+    )
+}
+
+/// The whole box of the render node `id`.
+pub(crate) fn box_bounds(owner: &PipelineOwner, id: RenderId) -> Option<Rect<f64>> {
+    let size = owner.box_size(id)?;
+    Some(Rect::from_ltwh(0.0, 0.0, size.width, size.height))
+}
+
+/// What the sliver `id` paints: `paint_extent` along its axis by its cross-axis extent.
+fn sliver_bounds(owner: &PipelineOwner, id: RenderId) -> Option<Rect<f64>> {
+    let (constraints, geometry) = owner.sliver_layout(id)?;
+    let (width, height) = match constraints.axis() {
+        Axis::Vertical => (constraints.cross_axis_extent, geometry.paint_extent),
+        Axis::Horizontal => (geometry.paint_extent, constraints.cross_axis_extent),
+    };
+    Some(Rect::from_ltwh(0.0, 0.0, width, height))
+}
+
+/// The position of `anchor`'s render node.
+fn box_position(anchor: &SubtreeAnchor, ctx: &dyn LifecycleContext) -> Rc<dyn FocusPosition> {
+    let anchor = anchor.clone();
+    render_box_position(move || anchor.get(), ctx)
+}
+
+/// The position of the box render node `id` names.
+pub(super) fn render_box_position(
+    id: impl Fn() -> Option<RenderId> + 'static,
+    ctx: &dyn LifecycleContext,
+) -> Rc<dyn FocusPosition> {
+    Rc::new(RenderedPosition {
+        pipeline: ctx.pipeline_owner(),
+        id,
+        bounds: box_bounds,
     })
 }
 
 /// Wire `node`'s rect to `anchor`'s render node, for a widget that hosts its
 /// node without a [`Focus`].
-pub fn install_rect_provider(
+pub fn install_position(
     node: &Rc<FocusNode>,
     anchor: &SubtreeAnchor,
     ctx: &dyn LifecycleContext,
-) -> (RectProvider, FocusNodeRegistration) {
-    let provider = box_rect_provider(anchor, ctx);
-    let registration = node.register_rect_provider(Rc::clone(&provider));
+) -> (Rc<dyn FocusPosition>, FocusNodeRegistration) {
+    let provider = box_position(anchor, ctx);
+    let registration = node.register_position(Rc::clone(&provider));
     (provider, registration)
 }
 
-/// The rect of a sliver anchor: the sliver's painted region, `paint_extent`
-/// along its axis by its cross-axis extent, mapped to the render root. `None`
-/// while unmounted or not laid out.
-fn sliver_rect_provider(anchor: &SubtreeAnchor, ctx: &dyn LifecycleContext) -> RectProvider {
+/// The position of a sliver anchor's render node.
+fn sliver_position(anchor: &SubtreeAnchor, ctx: &dyn LifecycleContext) -> Rc<dyn FocusPosition> {
     let anchor = anchor.clone();
-    let owner = ctx.pipeline_owner();
-    Rc::new(move || {
-        let render_id = anchor.get()?;
-        let owner = owner.as_ref()?;
-        owner
-            .try_with_layout(|owner| {
-                let (constraints, geometry) = owner.sliver_layout(render_id)?;
-                let root = owner.root_id()?;
-                let transform = owner.transform_to(render_id, root)?;
-                let (width, height) = match constraints.axis() {
-                    Axis::Vertical => (constraints.cross_axis_extent, geometry.paint_extent),
-                    Axis::Horizontal => (geometry.paint_extent, constraints.cross_axis_extent),
-                };
-                Some(transform.transform_rect(&Rect::from_ltwh(0.0, 0.0, width, height)))
-            })
-            .flatten()
+    Rc::new(RenderedPosition {
+        pipeline: ctx.pipeline_owner(),
+        id: move || anchor.get(),
+        bounds: sliver_bounds,
     })
 }
 
@@ -829,8 +865,6 @@ impl FocusScopeState {
 
 impl ViewState<FocusScope> for FocusScopeState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.scope
-            .set_text_direction(Directionality::maybe_of(ctx).unwrap_or_default());
         self.focus_subscription = Some(self.add_focus_listener(self.scope.as_focus_node()));
         let parent = enclosing_focus_parent(ctx);
         self.attachment = Some(
@@ -848,8 +882,6 @@ impl ViewState<FocusScope> for FocusScopeState {
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.scope
-            .set_text_direction(Directionality::maybe_of(ctx).unwrap_or_default());
         // An enclosing provider changed: move this scope — subtree, focus and
         // all — under the new parent (ADR-0026).
         let parent = enclosing_focus_parent(ctx);
@@ -894,7 +926,6 @@ impl ViewState<FocusScope> for FocusScopeState {
             .external_scope
             .clone()
             .unwrap_or_else(widget_owned_scope);
-        replacement.set_text_direction(self.scope.text_direction());
         if let Some(edge) = new_view.edge_behavior {
             replacement.set_traversal_edge_behavior(edge);
         }

@@ -529,7 +529,7 @@ impl SelectionModel {
     /// The texts in the order a reader takes them, so the text reported for a selection
     /// is the text an adapter selected and the text the pointer selects. While semantics is on,
     /// that is the last publication's order: the assembly orders a document's
-    /// texts by [`reading_order`](flui_semantics::reading_order) after any sort keys, and a
+    /// texts by [`reading_order`](flui_semantics::reading_order), and a
     /// text it does not publish (offstage, excluded, silenced) is left out.
     /// Without it, the same function orders the texts' laid-out boxes, and
     /// texts that are silenced or that something above them does not present are

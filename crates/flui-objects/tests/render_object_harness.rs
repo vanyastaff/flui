@@ -22198,6 +22198,10 @@ fn family_paragraph_overflow() {
                 paragraph_overflow::harness_paragraph_clips_the_blanks_that_show,
             ),
             (
+                "paragraph_places_a_cut_link_by_what_is_shown",
+                paragraph_overflow::harness_paragraph_places_a_cut_link_by_what_is_shown,
+            ),
+            (
                 "paragraph_opens_a_link_by_its_glyphs_alone",
                 paragraph_overflow::harness_paragraph_opens_a_link_by_its_glyphs_alone,
             ),

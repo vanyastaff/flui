@@ -501,3 +501,43 @@ pub(crate) fn swipe_actions_refuse_rows_without_distinct_actions() {
     );
     assert!(matches!(twice, Err(SwipeActionsError::Alternatives(_))));
 }
+
+/// The actions stand under the row in the paint order. A revealed one is read where it is seen:
+/// a leading one before the content, a trailing one after it.
+#[test]
+fn a_revealed_action_is_read_on_its_side_of_the_content() {
+    let device = DEVICES[0];
+    for (to, order) in [(120.0, ["Message", "Delete"]), (350.0, ["Pin", "Message"])] {
+        let row = SwipeActions::try_new(
+            SizedBox::new(300.0, 60.0).child(Text::new("Message")),
+            [SwipeAction::new(
+                GestureCommand::new("Pin Alice", Pin),
+                Text::new("Pin"),
+            )],
+            [SwipeAction::new(
+                GestureCommand::new("Delete Alice", Delete),
+                Text::new("Delete"),
+            )],
+            SwipeAlternative::PresentedMenu(MenuPresenter::new(|_ctx, _request| {})),
+        )
+        .expect("two labelled actions");
+        let mut t = mount(
+            Actions::new(Column::new(vec![row.boxed()]))
+                .action(CallbackAction::new(|_ctx, _: &Pin| {}))
+                .action(CallbackAction::new(|_ctx, _: &Delete| {})),
+        );
+        t.perform(&seq::slow(device, at(235.0, 30.0), at(to, 30.0)));
+        t.settle();
+        let tree = t.snapshot();
+        let read: Vec<_> = flui_testing::scenario::tree::nodes_below_window(&tree)
+            .into_iter()
+            .filter_map(|node| node.name.as_deref())
+            .filter_map(|name| {
+                ["Message", "Pin", "Delete"]
+                    .into_iter()
+                    .find(|label| name.starts_with(label))
+            })
+            .collect();
+        assert_eq!(read, order, "swiped to {to}");
+    }
+}
