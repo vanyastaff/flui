@@ -58,7 +58,7 @@ use flui_rendering::{
     },
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
-    traits::{RenderBox, TextBaseline},
+    traits::{ContentFit, RenderBox, TextBaseline, UnfitPart, UnfitText},
 };
 use flui_semantics::{SemanticsAnchor, SemanticsConfiguration, SemanticsRegions, TextContent};
 
@@ -1106,6 +1106,53 @@ impl RenderBox for RenderParagraph {
         self.leaders_moved();
         self.publish_shown_links(size);
         Ok(size)
+    }
+
+    /// A text whose lines stand past the box, or past the most it may keep, has no room, unless an
+    /// ellipsis stands for the rest: then whoever reads it sees that there is more.
+    ///
+    /// A line may lose a tenth of its height below and still be shown: the room under a line's
+    /// glyphs is its leading and the empty part of its descent, so a style of 16.8 px lines in a
+    /// row 16 px high loses nothing anyone reads.
+    fn content_fit(&self, size: Size) -> ContentFit {
+        /// The part of a line's height it may lose.
+        const EMPTY_BELOW: f64 = 0.1;
+        /// How far past a side a line may stand, in logical pixels: less than anyone sees.
+        const BESIDE: f64 = 0.5;
+        if !self.painter.has_layout() {
+            return ContentFit::AwaitsLayout;
+        }
+        let drops_lines =
+            self.painter.did_exceed_max_lines() && !self.painter.overflow().is_ellipsis();
+        if !drops_lines && !self.painter.overflows(size) {
+            return ContentFit::Unjudged;
+        }
+        let mut lines = Rect::ZERO;
+        let mut loses_a_line = false;
+        for line in self.painter.line_metrics() {
+            let bottom = line.baseline + line.descent;
+            lines.min.x = lines.min.x.min(line.left);
+            lines.max.x = lines.max.x.max(line.left + line.width);
+            lines.max.y = lines.max.y.max(bottom);
+            loses_a_line |= bottom - size.height > line.height * EMPTY_BELOW;
+        }
+        let stands_past_a_side = lines.min.x < -BESIDE || lines.max.x > size.width + BESIDE;
+        if !drops_lines && !loses_a_line && !stands_past_a_side {
+            return ContentFit::Unjudged;
+        }
+        let text = self.plain_text();
+        if text.trim().is_empty() {
+            return ContentFit::Unjudged;
+        }
+        let spills = loses_a_line || stands_past_a_side;
+        let rest = if spills && self.keeps_within(size).is_none() {
+            UnfitPart::PaintedPast
+        } else if drops_lines {
+            UnfitPart::LeftOut
+        } else {
+            UnfitPart::Clipped
+        };
+        ContentFit::Text(UnfitText::new(text, lines.size(), rest))
     }
 
     fn compute_dry_layout(

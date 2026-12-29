@@ -33,6 +33,7 @@
 //! drop(load); // the last waiter left: the load is cancelled
 //! ```
 
+#![forbid(unsafe_code)]
 #![cfg_attr(
     test,
     allow(

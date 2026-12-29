@@ -31,6 +31,7 @@ use flui_painting::typography::TextStyle;
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::input::pointer::PointerButton;
+use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::geometry::LogicalRect;
 use flui_protocol::input::PointerButton as WireButton;
@@ -521,6 +522,9 @@ pub(crate) fn an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selectio
     rebuild.notify();
     scene.settle();
     stands_at(&mut scene, 250.0);
+    scene
+        .t
+        .expect_finding(AuditRule::TextCut, "the text is cut on purpose");
     scene.t.finish();
 }
 

@@ -90,6 +90,7 @@
 //!    (requires `testing` feature). Gesture scripting and replay live in
 //!    `flui-testing`, which owns the virtual clock.
 
+#![forbid(unsafe_code)]
 #![cfg_attr(
     test,
     allow(

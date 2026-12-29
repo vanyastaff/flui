@@ -225,6 +225,9 @@ fn a_popup_page_is_published_whole_past_the_window() {
         let (rect, node) = published(&run, name);
         assert_eq!((rect, node.config().is_hidden()), (PAGE, false), "{name}");
     }
+    for (name, on_popup) in [("page", true), ("popup", true), ("holder", false)] {
+        assert_eq!(run.owner().is_on_popup(run.id(name)), on_popup, "{name}");
+    }
     for name in ["route", "holder"] {
         assert!(!published(&run, name).1.clips_children(), "{name}");
     }
