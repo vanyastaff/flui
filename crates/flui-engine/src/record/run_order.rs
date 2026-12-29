@@ -380,8 +380,8 @@ fn cut_alike(last: &RecordedRun, next: &RecordedRun) -> bool {
 }
 
 /// Whether four samples smooth the edges of a draw of `runs`. Shapes that share an edge leave no seam where
-/// one pass smooths both, and the image a copy is taken of holds none of its samples: such draws stay on
-/// the side of each copy they were recorded on.
+/// one pass smooths both, and the image a copy is taken of holds none of its samples: those with no quad that
+/// reads recorded between them stay in one pass, and none moves over a copy.
 fn are_smoothed(segment: &DrawSegment, runs: [&RecordedRun; 2]) -> bool {
     (runs.iter()).any(|run| segment.run_draws_tessellated_edges(&run.kind))
 }

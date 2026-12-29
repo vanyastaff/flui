@@ -133,7 +133,7 @@ impl CopyLevels {
         let range = run.kind.range();
         let reads = reads(&run.kind);
         let whole = run.ink.unwrap_or_else(|| segment.ink_of(&run.kind));
-        // Draws that four samples smooth stay on the side of each copy they were recorded on (`are_smoothed`).
+        // One pass smooths what four samples do between two quads that read (`are_smoothed`).
         if segment.run_draws_tessellated_edges(&run.kind) {
             run.ink = Some(whole);
             self.push(run, self.top);
@@ -184,9 +184,10 @@ impl CopyLevels {
         }
         self.drawn = drawn;
         if !reads && self.pieces.len() - before > MAX_PIECES {
-            self.pieces.truncate(before);
+            let levels = self.pieces.drain(before..).map(|piece| piece.place.0);
+            let highest = levels.fold(0, usize::max);
             run.ink = Some(whole);
-            self.push(run, self.raised.level_under(whole));
+            self.push(run, highest);
         }
     }
 

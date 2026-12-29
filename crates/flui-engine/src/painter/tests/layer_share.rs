@@ -650,7 +650,7 @@ fn a_page_of_blended_layers_takes_two_passes() {
 /// A layer that takes a composite pass of its own shares its target with none: the one beside it keeps
 /// its filter and is drawn in the pass of the page.
 ///
-/// Red-check: have `layer_share::may_share` ask for the mode and the mask alone.
+/// Red-check: leave `placed_quads` out of `layer_share::may_share`.
 #[test]
 fn a_layer_composited_apart_takes_no_neighbour_along() {
     let mut stage = Stage::new(SIZE);
@@ -664,7 +664,7 @@ fn a_layer_composited_apart_takes_no_neighbour_along() {
     };
     let added = |painter: &mut FramePainter| {
         painter.save();
-        // Its corners are cut off, by a path: that takes a mask.
+        // A path cuts one of its corners off: that takes a mask.
         let mut cut = Path::new();
         for (x, y) in [
             (48.5, 21.5),
