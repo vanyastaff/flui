@@ -1,4 +1,4 @@
-//! AppKit drops (ADR-0211, ADR-0312): what `NSDraggingDestination` asks of a window's content view
+//! Apple drops (ADR-0211, ADR-0312): what `NSDraggingDestination` asks of an AppKit window's content view
 //! and of the views of its popups.
 //!
 //! The pasteboard of a drag names its types while the drag hovers, so an offer is minted as the
@@ -21,8 +21,15 @@
 //! source and not from the pasteboard, a move is permitted, and the source hears of the end once the
 //! target has the data.
 //!
-//! What a drag offers and where it stands is [`drops`], and what a drag of the application holds and how
-//! it ends is [`session`], with no AppKit call, so every host checks them.
+//! UIKit asks the same of the delegate of a window's `UIDropInteraction`. Its items are loaded, not read: a load
+//! begins only while the drop is performed and answers later on a thread of UIKit's, so every representation
+//! offered is loaded as the drop is taken, since a target may ask after it heard of the drop, and those
+//! still loading are cancelled once the target concludes it. A copy alone is permitted there. A file comes as its
+//! contents under its media type: a path names nothing outside the sandbox of its application.
+//!
+//! What a drag offers and where it stands is [`drops`], what a drag of the application holds and how
+//! it ends is `session`, and what the items of a UIKit drag hold and how they arrive is `items`, with no
+//! AppKit or UIKit call, so every host checks them.
 
 #[forbid(unsafe_code)]
 mod drops;

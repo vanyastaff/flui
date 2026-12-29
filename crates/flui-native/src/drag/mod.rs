@@ -9,13 +9,13 @@
 //! data offer give and what their bytes are read as (`offers::Kind`), which
 //! the X11 and Wayland files share. `reads` holds the reads of a drop's data
 //! that another application serves on threads of their own, which the Android,
-//! Windows and AppKit files share. Beside them, one file per platform holds the
+//! Windows and Apple files share. Beside them, one file per platform holds the
 //! host's one `DragTransport` (the drag position of its table) and what
 //! a window needs to take and start drags:
 //!
 //! - `windows`: OLE;
-//! - `apple`: drops on AppKit windows and their popups (`NSDraggingDestination`), and the sessions
-//!   they start (`NSDraggingSource`);
+//! - `apple`: drops on AppKit windows and their popups (`NSDraggingDestination`), the sessions
+//!   they start (`NSDraggingSource`), and drops on UIKit windows (`UIDropInteraction`);
 //! - `android`: `FluiView`'s drag events and system drags;
 //! - `web`: HTML drag and drop;
 //! - `linux::wayland`: drops on the native Wayland host's windows through the seats'
@@ -33,7 +33,7 @@
 //! feature on every target, for the fuzz target of its parser of foreign
 //! bytes (`testing::foreign_bytes`).
 //!
-//! iOS has no drag and drop yet: its table names `Absent<Drag>`.
+//! iOS starts no drags yet: `outgoing_drag` of its windows is `Unavailable`.
 
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android;

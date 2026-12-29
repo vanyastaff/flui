@@ -47,12 +47,12 @@ pub(super) fn offered(items: &[Vec<String>]) -> Vec<Offered> {
                         links.parts.push(part);
                     }
                 }
-                Some(_) => {}
+
                 None if offered.len() < MAX_OFFERED_TYPES => offered.push(Offered {
                     format,
                     parts: vec![part],
                 }),
-                None => {}
+                Some(_) | None => {}
             }
         }
     }
@@ -68,8 +68,7 @@ pub(super) fn parts_of(formats: &[TransferFormat], items: &[Vec<String>]) -> Vec
         .map(|format| {
             now.iter_mut()
                 .find(|one| one.format == *format)
-                .map(|one| std::mem::take(&mut one.parts))
-                .unwrap_or_default()
+                .map_or_default(|one| std::mem::take(&mut one.parts))
         })
         .collect()
 }
@@ -88,7 +87,7 @@ struct Load {
 
 #[derive(Debug)]
 struct Loads {
-    loads: Vec<Load>,
+    representations: Vec<Load>,
     /// What the representations nobody asked for yet may still hold together.
     spare: u64,
     /// The target concluded the drop: nothing more is kept.
@@ -120,7 +119,7 @@ impl Arrivals {
             .collect();
         Self {
             loads: CrossThreadMutex::new(Loads {
-                loads,
+                representations: loads,
                 spare: TransferLimits::default().max_bytes,
                 closed: false,
             }),
@@ -130,7 +129,7 @@ impl Arrivals {
 
     /// A request for representation `index` within `limits` was made.
     pub(super) fn ask(&self, index: usize, limits: TransferLimits) {
-        if let Some(load) = self.loads.lock().loads.get_mut(index) {
+        if let Some(load) = self.loads.lock().representations.get_mut(index) {
             load.asked = load.asked.max(Some(limits.max_bytes));
         }
     }
@@ -146,7 +145,7 @@ impl Arrivals {
         let copy = {
             let mut loads = self.loads.lock();
             let Loads {
-                loads,
+                representations: loads,
                 spare,
                 closed,
             } = &mut *loads;
@@ -187,7 +186,7 @@ impl Arrivals {
             let bytes = copy();
             let mut loads = self.loads.lock();
             if !loads.closed
-                && let Some(slot) = (loads.loads.get_mut(index))
+                && let Some(slot) = (loads.representations.get_mut(index))
                     .filter(|load| load.failed.is_none())
                     .and_then(|load| load.parts.get_mut(part))
             {
@@ -214,14 +213,14 @@ impl Arrivals {
             &mut loads,
             |loads| {
                 !loads.closed
-                    && loads.loads.get(index).is_some_and(|load| {
+                    && loads.representations.get(index).is_some_and(|load| {
                         load.failed.is_none() && load.parts.iter().any(Option::is_none)
                     })
             },
             deadline,
         );
         let load = (!loads.closed)
-            .then(|| loads.loads.get(index))
+            .then(|| loads.representations.get(index))
             .flatten()
             .ok_or(TransferError::SourceGone)?;
         if let Some(failed) = &load.failed {
@@ -238,7 +237,7 @@ impl Arrivals {
     pub(super) fn close(&self) {
         let mut loads = self.loads.lock();
         loads.closed = true;
-        let gone = std::mem::take(&mut loads.loads);
+        let gone = std::mem::take(&mut loads.representations);
         drop(loads);
         drop(gone);
         self.changed.notify_all();
@@ -262,7 +261,7 @@ pub(super) fn payload(
     let undecoded = || TransferError::Decode {
         format: format.clone(),
     };
-    let whole = || parts.first().map(Arc::clone).unwrap_or_default();
+    let whole = || parts.first().map_or_default(Arc::clone);
     let text = |bytes: &[u8]| {
         std::str::from_utf8(bytes)
             .map(str::to_owned)

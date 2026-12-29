@@ -12,16 +12,17 @@ use flui_platform::transfer::data::{
 };
 use rustc_hash::FxHashMap;
 
-use crate::clipboard::apple::media_type_of;
-use crate::drag::offers::{OfferTable, format_of, offered_types};
+use crate::drag::offers::OfferTable;
 
 /// The formats a drag whose pasteboard names `types` offers, in the source's order, each once. A
 /// type that is neither an identifier the pasteboard table knows nor a media type is left out: the
 /// names AppKit keeps for older applications beside the identifiers, and a source's private ones.
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn offered<'a>(types: impl IntoIterator<Item = &'a str>) -> Vec<TransferFormat> {
     let mut offered: Vec<TransferFormat> = Vec::new();
-    for name in offered_types(types) {
-        if let Some(format) = format_of(&media_type_of(name))
+    for name in crate::drag::offers::offered_types(types) {
+        if let Some(format) =
+            crate::drag::offers::format_of(&crate::clipboard::apple::media_type_of(name))
             && !offered.contains(&format)
         {
             offered.push(format);

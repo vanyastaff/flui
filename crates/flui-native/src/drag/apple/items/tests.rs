@@ -18,8 +18,8 @@ fn names(types: &[&str]) -> Vec<String> {
     types.iter().map(|name| (*name).to_owned()).collect()
 }
 
-fn some(bytes: &'static [u8]) -> Option<(u64, impl FnOnce() -> Arc<[u8]>)> {
-    Some((bytes.len() as u64, move || Arc::from(bytes)))
+fn data(bytes: &'static [u8]) -> (u64, impl FnOnce() -> Arc<[u8]>) {
+    (bytes.len() as u64, move || Arc::from(bytes))
 }
 
 fn now() -> Instant {
@@ -53,7 +53,7 @@ fn the_items_offer_each_format_once_and_every_link() {
                 parts: vec![(0, "public.utf8-plain-text".to_owned())],
             },
             Offered {
-                format: png.clone(),
+                format: png,
                 parts: vec![(1, "public.png".to_owned())],
             },
         ],
@@ -75,14 +75,14 @@ fn the_items_offer_each_format_once_and_every_link() {
 fn a_representation_is_answered_once_all_its_parts_arrived() {
     let arrivals = Arrivals::new([2, 0]);
     let limits = TransferLimits::default();
-    arrivals.arrive(0, 1, some(b"https://b.example/"));
+    arrivals.arrive(0, 1, Some(data(b"https://b.example/")));
     assert_told(
         arrivals.wait(0, limits, now()),
         Err(TransferError::TimedOut),
     );
     std::thread::scope(|scope| {
         let read = scope.spawn(|| arrivals.wait(0, limits, now() + Duration::from_secs(60)));
-        arrivals.arrive(0, 0, some(b"https://a.example/"));
+        arrivals.arrive(0, 0, Some(data(b"https://a.example/")));
         let parts = read.join().expect("the read ends").expect("both arrived");
         assert_told(
             payload(&TransferFormat::UriList, &parts),
@@ -127,7 +127,7 @@ fn a_failed_load_and_a_concluded_drop_answer_that_the_source_is_gone() {
     let late = now() + Duration::from_secs(60);
     let limits = TransferLimits::default();
     arrivals.arrive(0, 0, None::<(u64, fn() -> Arc<[u8]>)>);
-    arrivals.arrive(0, 1, some(b"https://b.example/"));
+    arrivals.arrive(0, 1, Some(data(b"https://b.example/")));
     assert_told(
         arrivals.wait(0, limits, late),
         Err(TransferError::SourceGone),
@@ -140,7 +140,7 @@ fn a_failed_load_and_a_concluded_drop_answer_that_the_source_is_gone() {
             Err(TransferError::SourceGone),
         );
     });
-    arrivals.arrive(1, 0, some(b"late"));
+    arrivals.arrive(1, 0, Some(data(b"late")));
     assert_told(
         arrivals.wait(1, limits, late),
         Err(TransferError::SourceGone),
