@@ -1,10 +1,7 @@
 //! Lines: an oriented instance of the rect batch, or a path of one segment.
 
 use flui_foundation::geometry::{Point, Rect};
-use flui_painting::{
-    EdgePlacement,
-    paint::{BlendMode, Paint, PaintStyle, Path},
-};
+use flui_painting::paint::{BlendMode, Paint, PaintStyle, Path};
 
 use super::{
     super::state_stack::{GpuStateStack, NotSnapped},

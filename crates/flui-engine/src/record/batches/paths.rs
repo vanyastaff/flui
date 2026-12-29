@@ -5,7 +5,7 @@ use crate::{
     resources::{generation::Generation, recency::EntryId},
     shaders::keys::PipelineKey,
 };
-use flui_foundation::geometry::Rect;
+use flui_foundation::geometry::{Point, Rect};
 use flui_painting::paint::{BlendMode, Paint, PaintStyle};
 use flui_painting::{paint::Path, paint::Shader, styling::Color};
 
@@ -140,13 +140,6 @@ fn place_in_gradient(
         header: placed.header,
         origin: [-left as f32, -top as f32],
     })
-}
-
-struct ShadowAffineFrame {
-    bounds: [f32; 4],
-    outer_center: [f32; 2],
-    local_size: [f32; 2],
-    inv_linear: [f32; 4],
 }
 
 // GPU rendering routinely converts between f32/u8/u32 for pixel coordinates,
@@ -601,8 +594,7 @@ pub(super) fn tessellate_outline<'t>(
 mod tests {
     use super::super::SegmentPool;
     use super::*;
-    use flui_foundation::geometry::{Offset, Point};
-    use flui_painting::{BoxShadowSide, EdgePlacement};
+    use flui_foundation::geometry::Offset;
 
     #[test]
     fn draw_line_rejects_non_finite_inputs_even_on_tessellation_path() {

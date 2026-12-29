@@ -13,7 +13,8 @@ use super::{
         command_ir::{DrawItem, DrawSegment, GroupClip, PathShadowOp, Silhouette, TilePlacement},
         path_tiles::TileScale,
         stage_geometry::ShadowTile,
-        state_stack::{GpuStateStack, NotSnapped},
+        state_stack::GpuStateStack,
+        vertex::Vertex,
     },
     DrawBatcher, RecordTarget,
     paths::tessellate_outline,
@@ -29,6 +30,13 @@ struct PathShadowStyle {
     color: [f32; 4],
     blur_style: flui_painting::paint::BlurStyle,
     blend_mode: BlendMode,
+}
+
+struct ShadowAffineFrame {
+    bounds: [f32; 4],
+    outer_center: [f32; 2],
+    local_size: [f32; 2],
+    inv_linear: [f32; 4],
 }
 
 impl DrawBatcher {
