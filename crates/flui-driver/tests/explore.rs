@@ -1,7 +1,7 @@
 //! `Explore`: what a run nobody wrote finds in an app with one planted defect, and in the same app
 //! without it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -1379,4 +1379,73 @@ fn a_keyboard_alone_finds_what_it_reaches() {
     let steps = &found(&explored).steps;
     let is_key = |step: &Step| matches!(step.act, Act::Press(_));
     assert!(steps.iter().all(is_key), "{explored}");
+}
+
+/// A caller that measures is shown the app as each run opens it and after every step the run goes on
+/// from, numbered as the search counts them, and may ask the app by any method: here a span of frames
+/// that is closed only once the app was waited for. The runs that shorten the failure show it nothing,
+/// or it would see far more steps than the search took.
+#[test]
+fn a_caller_sees_each_step_of_the_search_and_none_of_the_shortening() {
+    use flui_driver::protocol::method::{PerfStart, PerfStop};
+    use flui_driver::protocol::perf::PerfStartParams;
+    use flui_driver::protocol::session::WindowParams;
+
+    let opened = Cell::new(0_u32);
+    let numbers = RefCell::new(Vec::new());
+    let hurried = Cell::new(0_u32);
+    let frames = Cell::new(0_u64);
+    let explored = shop(Defect::EmptyingThree)
+        .steps(250)
+        .seed(1)
+        .see_each_step(|sight, driver| {
+            let window = sight.window;
+            match &sight.after {
+                None => opened.set(opened.get() + 1),
+                Some(tried) => {
+                    numbers.borrow_mut().push(tried.number);
+                    if !tried.is_awaited {
+                        assert!(
+                            tried.step.is_some_and(|step| step.hurried),
+                            "only a hurried step is not waited for: {tried:?}"
+                        );
+                        hurried.set(hurried.get() + 1);
+                        return;
+                    }
+                    let cost = driver.call::<PerfStop>(WindowParams::new(window));
+                    frames.set(frames.get() + cost.expect("the span is open").frames);
+                }
+            }
+            driver
+                .call::<PerfStart>(PerfStartParams::new(window))
+                .expect("a span opens");
+        })
+        .run()
+        .expect("the shop is explored");
+    let found = found(&explored);
+    assert!(found.runs > 1, "the failure was shortened: {explored}");
+    assert_eq!(opened.get(), explored.launches, "{explored}");
+    let numbers = numbers.into_inner();
+    assert!(
+        numbers.windows(2).all(|pair| pair[0] < pair[1]),
+        "each step once, in the order of the search: {numbers:?}"
+    );
+    assert!(
+        numbers.last().is_some_and(|last| *last <= explored.steps),
+        "{numbers:?}: {explored}"
+    );
+    // A run of the app hides one step at most, the one it ends with.
+    let seen = u32::try_from(numbers.len()).expect("a count of steps");
+    assert!(
+        seen + explored.launches >= explored.steps,
+        "{seen} of {} steps seen in {} runs",
+        explored.steps,
+        explored.launches
+    );
+    assert!(
+        hurried.get() > 0,
+        "the search hurries some steps: {numbers:?} of {}",
+        explored.steps
+    );
+    assert!(frames.get() > 0, "the spans count frames");
 }
