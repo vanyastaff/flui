@@ -11,13 +11,15 @@ use std::sync::Arc;
 
 use flui_foundation::generation::Generation;
 use flui_foundation::{DragSessionId, UiRuntimeId};
-use flui_platform::UnsupportedReason;
+use flui_platform::input::pointer::PointerEvent;
 use flui_platform::transfer::data::{
     Mime, RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
 };
 use flui_platform::transfer::drag::{
     DragError, DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
 };
+use flui_platform::{PlatformInput, UnsupportedReason};
+use flui_testing::window_handler::HandlerCall;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSEventType, NSPasteboard, NSPasteboardNameDrag};
 use objc2_foundation::{NSPoint, NSString};
@@ -91,23 +93,34 @@ pub(super) fn a_drag_out_of_a_window_starts_from_its_press_and_ends_once() {
     let (first, texts, ends) = request();
     source.start(first).expect("AppKit starts the drag");
     refused("while a drag runs");
-    let main = MainThreadMarker::new().expect("the cases run on the main thread");
-    let release = mouse(NSEventType::LeftMouseUp, window, at);
-    NSApplication::sharedApplication(main).postEvent_atStart(&release, false);
-    assert!(run_until(|| !ends.borrow().is_empty()), "the drag ends");
-    assert_eq!(*ends.borrow(), [OsDragEnd::Cancelled], "nobody took it");
-    assert_eq!(texts.get(), 0, "a text nobody read was not asked for");
-
     // SAFETY: AppKit's immutable pasteboard-name constant.
     #[expect(unsafe_code, reason = "a constant of AppKit is an extern static")]
     let name = unsafe { NSPasteboardNameDrag };
     let items = NSPasteboard::pasteboardWithName(name)
         .pasteboardItems()
         .expect("the drag's items");
-    let files: Vec<_> = items
-        .iter()
-        .filter_map(|item| item.stringForType(&NSString::from_str("public.file-url")))
-        .map(|uri| uri.to_string())
-        .collect();
-    assert_eq!(files, ["file:///tmp/a%20b", "file:///tmp/c"]);
+    let held = |kind: &str| -> Vec<String> {
+        let kind = NSString::from_str(kind);
+        let held = items.iter().filter_map(|item| item.stringForType(&kind));
+        held.map(|value| value.to_string()).collect()
+    };
+    let files = ["file:///tmp/a%20b", "file:///tmp/c"];
+    assert_eq!(held("public.file-url"), files);
+    assert_eq!(texts.get(), 0, "a text nobody read was not asked for");
+    assert_eq!(held("public.utf8-plain-text"), ["dragged"]);
+    assert_eq!(texts.get(), 1);
+
+    shown.0.handler.take_calls();
+    let main = MainThreadMarker::new().expect("the cases run on the main thread");
+    let release = mouse(NSEventType::LeftMouseUp, window, at);
+    NSApplication::sharedApplication(main).postEvent_atStart(&release, false);
+    assert!(run_until(|| !ends.borrow().is_empty()), "the drag ends");
+    assert_eq!(*ends.borrow(), [OsDragEnd::Cancelled], "nobody took it");
+    let cancelled = shown.0.handler.take_calls().into_iter().any(|call| {
+        matches!(
+            call,
+            HandlerCall::Input(PlatformInput::Pointer(PointerEvent::Cancel(_)))
+        )
+    });
+    assert!(cancelled, "the session took the press");
 }

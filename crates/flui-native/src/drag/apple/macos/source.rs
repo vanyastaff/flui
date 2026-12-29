@@ -30,9 +30,10 @@ use objc2_foundation::{NSArray, NSData, NSObject, NSPoint, NSRect, NSSize, NSStr
 
 use super::super::session::{Ending, Told, items};
 use super::MARK;
+use crate::owner::apple::NativeOwner;
 use crate::owner::apple::macos::bitmap;
 use crate::owner::apple::macos::content_view::FluiContentView;
-use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, contain_owner_callback, os_entry};
+use crate::owner::panic_boundary::{AfterPanic, contain_owner_callback, os_entry};
 
 /// The side of the frame a drag without a picture is measured by, in points.
 const NO_PICTURE: f64 = 32.0;
@@ -68,11 +69,18 @@ impl OwnDrag {
         Ok(payload)
     }
 
+    /// Nobody asks for the data any more.
+    fn let_go(&self) {
+        let provider = self.provider.take();
+        contain_owner_callback(|| drop(provider));
+    }
+
     pub(super) fn dropped_here(&self, action: TransferActions) {
         self.ending.borrow_mut().dropped_here(action);
     }
 
     pub(super) fn concluded(&self, conclusion: DropConclusion) {
+        self.let_go();
         let told = self.ending.borrow_mut().concluded(conclusion);
         tell(told);
     }
@@ -80,8 +88,7 @@ impl OwnDrag {
     fn session_ended(&self, action: Option<TransferActions>) {
         if action.is_none() {
             // No target asks for the data of a drag that dropped on nothing.
-            let provider = self.provider.take();
-            contain_owner_callback(|| drop(provider));
+            self.let_go();
         }
         let told = self.ending.borrow_mut().session_ended(action);
         tell(told);
@@ -97,6 +104,22 @@ impl Drop for OwnDrag {
     }
 }
 
+/// The place of the one drag AppKit runs for the loop, given back however the drag goes.
+struct Running(Rc<Cell<bool>>);
+
+impl Running {
+    /// `None` while another drag runs.
+    fn take(place: &Rc<Cell<bool>>) -> Option<Self> {
+        (!place.replace(true)).then(|| Self(Rc::clone(place)))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 /// The hook is the runtime's, told with no borrow held.
 fn tell(told: Told) {
     if let Some((hook, end)) = told {
@@ -108,17 +131,17 @@ pub(super) struct SessionIvars {
     drag: Rc<OwnDrag>,
     /// The view of the window the drag began in.
     view: Weak<FluiContentView>,
-    /// Whether AppKit runs a session of the loop.
-    running: Rc<Cell<bool>>,
+    /// Held while AppKit runs the session.
+    running: RefCell<Option<Running>>,
 }
 
 define_class!(
-    // SAFETY: `NSObject` may be subclassed; the ivars are Rust values the class drops in its
-    // `dealloc` (`ContainedIvars`).
+    // SAFETY: `NSObject` may be subclassed; a pasteboard may let go of it on any
+    // thread, from which `NativeOwner` hands the ivars to the main one.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "FLUIDragSession"]
-    #[ivars = ContainedIvars<SessionIvars>]
+    #[ivars = NativeOwner<SessionIvars>]
     /// AppKit's side of one drag of the application, which its session and the items on its
     /// pasteboard hold.
     pub(super) struct DragSession;
@@ -141,7 +164,7 @@ define_class!(
         #[unsafe(method(draggingSession:willBeginAtPoint:))]
         fn begins(&self, _session: &NSDraggingSession, _at: NSPoint) {
             os_entry("draggingSession:willBeginAtPoint:", (), AfterPanic::Answer(|()| ()), || {
-                if let Some(view) = self.ivars().view.load() {
+                if let Some(view) = self.parts().view.load() {
                     view.press_taken();
                 }
             });
@@ -150,13 +173,13 @@ define_class!(
         #[unsafe(method(draggingSession:endedAtPoint:operation:))]
         fn ended(&self, _session: &NSDraggingSession, _at: NSPoint, answer: NSDragOperation) {
             os_entry("draggingSession:endedAtPoint:operation:", (), AfterPanic::Answer(|()| ()), || {
-                self.ivars().running.set(false);
+                self.parts().running.take();
                 self.drag().session_ended(action_of(answer));
             });
         }
     }
 
-    // SAFETY: the method has the signature `NSPasteboardItemDataProvider` declares for its selector.
+    // SAFETY: each method has the signature `NSPasteboardItemDataProvider` declares for its selector.
     unsafe impl NSPasteboardItemDataProvider for DragSession {
         #[unsafe(method(pasteboard:item:provideDataForType:))]
         fn provide(
@@ -176,18 +199,33 @@ define_class!(
                 }
             });
         }
+
+        /// The pasteboard asks for nothing more: another drag took it, or it has everything.
+        #[unsafe(method(pasteboardFinishedWithDataProvider:))]
+        fn finished(&self, _pasteboard: &NSPasteboard) {
+            if MainThreadMarker::new().is_none() {
+                return;
+            }
+            os_entry("pasteboardFinishedWithDataProvider:", (), AfterPanic::Answer(|()| ()), || {
+                self.drag().let_go();
+            });
+        }
     }
 );
 
 impl DragSession {
     fn new(ivars: SessionIvars, main: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(main).set_ivars(ContainedIvars::new(ivars));
+        let this = Self::alloc(main).set_ivars(NativeOwner::new(ivars, main));
         // SAFETY: `NSObject`'s initializer, sent once to the instance just allocated.
         unsafe { msg_send![super(this), init] }
     }
 
+    fn parts(&self) -> &SessionIvars {
+        self.ivars().get(self.mtm())
+    }
+
     pub(super) fn drag(&self) -> &Rc<OwnDrag> {
-        &self.ivars().drag
+        &self.parts().drag
     }
 
     fn data_of(&self, name: &str) -> Option<Retained<NSData>> {
@@ -206,7 +244,11 @@ impl DragSession {
 
 fn mask_of(actions: TransferActions) -> NSDragOperation {
     [
-        (TransferActions::COPY, NSDragOperation::Copy),
+        // With Command held AppKit asks for `Generic` alone, which a target makes a copy of.
+        (
+            TransferActions::COPY,
+            NSDragOperation::Copy.union(NSDragOperation::Generic),
+        ),
         (TransferActions::MOVE, NSDragOperation::Move),
         (TransferActions::LINK, NSDragOperation::Link),
     ]
@@ -295,10 +337,10 @@ fn start(
         contain_owner_callback(|| tracing::error!("a drag's provider panicked"));
     }
     // Another drag began while the source served its list.
-    if running.replace(true) {
+    let Some(running) = Running::take(running) else {
         contain_owner_callback(|| drop((provider, on_end)));
         return Err(unavailable());
-    }
+    };
     let items = items(&terms, list.as_ref());
     let session = DragSession::new(
         SessionIvars {
@@ -312,7 +354,7 @@ fn start(
                 ending: RefCell::new(Ending::new(terms.allowed(), on_end)),
             }),
             view: Weak::from_retained(view),
-            running: Rc::clone(running),
+            running: RefCell::new(Some(running)),
         },
         main,
     );
