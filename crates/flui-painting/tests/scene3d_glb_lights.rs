@@ -178,9 +178,9 @@ fn a_file_that_places_no_light_keeps_the_scenes_own() {
 ///
 /// Red-check: a light past the bound let in
 /// ```diff
-/// src/scene3d/glb.rs
-/// -        if found.lights.len() >= MAX_SCENE_LIGHTS {
-/// +        if found.lights.len() > MAX_SCENE_LIGHTS {
+/// src/scene3d/glb/nodes.rs
+/// -            if self.placed_lights.len() >= MAX_SCENE_LIGHTS {
+/// +            if self.placed_lights.len() > MAX_SCENE_LIGHTS {
 /// ```
 ///
 /// Red-check: a light handed on unchecked

@@ -58,16 +58,16 @@ fn load(material: &str) -> PbrMaterial {
 ///
 /// Red-check: the strength read beside the wrong map
 /// ```diff
-/// src/scene3d/glb.rs
-/// -                let strength = tex_factor(obj.get("occlusionTexture"), "strength");
-/// +                let strength = tex_factor(obj.get("normalTexture"), "strength");
+/// src/scene3d/glb/materials.rs
+/// -        let strength = part("occlusionTexture", "strength");
+/// +        let strength = part("normalTexture", "strength");
 /// ```
 ///
 /// Red-check: the strength of the glow dropped
 /// ```diff
-/// src/scene3d/glb.rs
-/// -                mat.emissive = mat.emissive.map(|v| v * strength);
-/// +                mat.emissive = mat.emissive.map(|v| v * strength.min(1.0));
+/// src/scene3d/glb/materials.rs
+/// -        material.emissive = material.emissive.map(|glow| glow * strength);
+/// +        material.emissive = material.emissive.map(|glow| glow * strength.min(1.0));
 /// ```
 #[test]
 fn a_material_takes_its_maps_and_their_factors() {
@@ -107,14 +107,14 @@ fn a_material_takes_its_maps_and_their_factors() {
 ///
 /// Red-check: a file's cutoff not read
 /// ```diff
-/// src/scene3d/glb.rs
-/// -                        cutoff: cutoff.unwrap_or(0.5),
-/// +                        cutoff: 0.5,
+/// src/scene3d/glb/materials.rs
+/// -                cutoff: cutoff.unwrap_or(0.5),
+/// +                cutoff: 0.5,
 /// ```
 ///
 /// Red-check: a material that states nothing is painted
 /// ```diff
-/// src/scene3d/glb.rs
+/// src/scene3d/glb/materials.rs
 /// -        .alpha_mode(AlphaMode::Opaque)
 /// +        .alpha_mode(AlphaMode::Painted)
 /// ```
@@ -148,9 +148,9 @@ fn a_material_takes_the_meaning_of_its_alpha() {
 ///
 /// Red-check: the file says nothing of the alpha
 /// ```diff
-/// src/scene3d/glb.rs
-/// -             \"emissiveFactor\":[{},{},{}],\"doubleSided\":{},\"alphaMode\":{alpha_mode}}}],\
-/// +             \"emissiveFactor\":[{},{},{}],\"doubleSided\":{},\"was\":{alpha_mode}}}],\
+/// src/scene3d/glb/writer.rs
+/// -            r#""alphaMode":{alpha_mode}}}"#,
+/// +            r#""was":{alpha_mode}}}"#,
 /// ```
 #[test]
 fn a_written_material_keeps_the_meaning_of_its_alpha() {
@@ -181,16 +181,16 @@ fn a_written_material_keeps_the_meaning_of_its_alpha() {
 ///
 /// Red-check: the factors of a file taken as they are
 /// ```diff
-/// src/scene3d/glb.rs
-/// -        if !mat.is_finite() || cuts_below_nothing || glows_below_nothing {
-/// +        if cuts_below_nothing || glows_below_nothing {
+/// src/scene3d/glb/materials.rs
+/// -            if !material.is_finite() || cuts_below_nothing || glows_below_nothing {
+/// +            if cuts_below_nothing || glows_below_nothing {
 /// ```
 ///
 /// Red-check: a glow below nothing taken
 /// ```diff
-/// src/scene3d/glb.rs
-/// -        if !mat.is_finite() || cuts_below_nothing || glows_below_nothing {
-/// +        if !mat.is_finite() || cuts_below_nothing {
+/// src/scene3d/glb/materials.rs
+/// -            if !material.is_finite() || cuts_below_nothing || glows_below_nothing {
+/// +            if !material.is_finite() || cuts_below_nothing {
 /// ```
 #[test]
 fn a_material_with_factors_none_can_have_refuses_the_file() {
