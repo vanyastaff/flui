@@ -138,12 +138,14 @@ fn footprintOf(
     dpx_dy: vec2<f32>,
     img_size: vec2<f32>,
 ) -> Footprint {
-    let is_cubic = (image.bits & TILED_BICUBIC) != 0u && magnifies_for_cubic(dpx_dx, dpx_dy);
     let levels = (image.bits >> TILED_LEVELS_SHIFT) & 255u;
     let across = length(dpx_dx);
     let down = length(dpx_dy);
     let longer = max(across, down);
-    if (levels <= 1u || !(longer > 1.0 && longer < 1e9)) {
+    // Each on its own: the larger of a number and none may be the number.
+    let is_bounded = across < 1e9 && down < 1e9;
+    let is_cubic = (image.bits & TILED_BICUBIC) != 0u && is_bounded && magnifies_for_cubic(dpx_dx, dpx_dy);
+    if (levels <= 1u || !is_bounded || longer <= 1.0) {
         return Footprint(uv, vec2<f32>(0.0), 1u, 0, 0.0, is_cubic);
     }
     let shorter = max(min(across, down), 1e-6);

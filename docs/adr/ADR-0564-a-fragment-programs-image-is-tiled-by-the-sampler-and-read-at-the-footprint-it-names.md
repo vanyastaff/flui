@@ -76,7 +76,8 @@ other can be made right, and the sampler's work leaves the shader.
   a straight one is multiplied as it is weighed.
 - A slot of `FilterQuality::None` loads `TextureKey::as_given(image, false)` and is answered texel by texel, so
   a table, a noise or a displacement map whose alpha is a channel of its own keeps its bytes. Any other
-  quality weighs a colour by its alpha, as it always has, which is no use to such data.
+  quality weighs a colour by its alpha, and is no use to such data: a texel of a byte a channel comes back
+  as precise as its product with the alpha was, 77 as 64 at an alpha of 8.
 - It is bound with the sampler `samplers::Tiling::of` gives its `ImageShader`: `Clamp`, `Repeat` and `Mirror`
   are address modes. A decal is clamped and the share of the read past its edge taken away.
 - `FragmentProgramSlot` loses its atlas rectangle, 48 bytes for 64: the texture answers its own size.
@@ -103,12 +104,13 @@ fn flui_uv_dy() -> vec2<f32>;
   the edge has the footprint of its neighbours. `flui_uv_dx()` and `flui_uv_dy()` answer them.
 - It is exact for `uv` and for `uv` moved by a constant. A coordinate that is scaled, bent or unrelated to `uv`
   states its own steps across and down to `flui_image_grad`, whose name and arguments are those of WGSL's
-  `textureSampleGrad`: `flui_image_grad(0u, uv * 8.0, flui_uv_dx() * 8.0, flui_uv_dy() * 8.0)`, and steps of
-  zero for a table, which read level zero.
+  `textureSampleGrad`: `flui_image_grad(0u, uv * 8.0, flui_uv_dx() * 8.0, flui_uv_dy() * 8.0)`. Steps of zero
+  read level zero, through the cubic at `High`; a table read by a value wants `None`, or `Low` for a smooth
+  one.
 - Steps and coordinate go through the slot's transform alike.
 - Either reads levels at `Medium` and `High` alone, and at `High` takes the cubic where the footprint
   magnifies. At `None` and `Low` the footprint changes nothing.
-- A step that is not finite reads level zero.
+- Where either step is not finite the read is of level zero.
 
 ### §4. What a slot still does not do
 
@@ -124,6 +126,8 @@ a slot, thirteen of the sixteen a stage may bind, and `image_rendition` in every
   table by a value, takes a coarser level than it needs until it names its steps. It read level zero before.
 - **Bad:** a program that scales or bends `uv` and does not say so aliases where it compresses, as it did.
 - **Bad:** a slot at `None` and an image shader at `None` hold a texture each.
+- **Bad:** a slot of no quality named, the default, answers a translucent texel with the precision of its
+  product with the alpha, where it answered the texel's own bytes.
 - **Bad:** a program that reads four images compiles the read for each. One that reads none calls none of it.
 - **Neutral:** a point between two texels is weighed with the eight bits a sampler keeps.
 

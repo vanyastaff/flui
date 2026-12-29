@@ -19,13 +19,14 @@ use crate::headless::HeadlessRenderer;
 const FRAME: u32 = 72;
 const SIDE: f64 = 48.0;
 
-/// The texels of a picture of `side` a side with a detail of one texel and an alpha of its own.
+/// The texels of a picture of `side` a side with a detail of one texel, opaque and translucent in
+/// turns.
 fn texels(side: u32) -> Vec<u8> {
     (0..side * side)
         .flat_map(|at| {
             let (x, y) = (at % side, at / side);
             let checker = if (x + y).is_multiple_of(2) { 240 } else { 20 };
-            let alpha = if (x / 7 + y / 5).is_multiple_of(2) {
+            let alpha = if (x * 9 / side + y * 7 / side).is_multiple_of(2) {
                 255
             } else {
                 90
@@ -276,7 +277,7 @@ fn a_program_names_the_steps_of_its_own_coordinate() {
 
 /// Steps of zero, and those that are not finite, read level zero, which a table asks for.
 ///
-/// Red-check: leave the bound of the longer step out of `footprintOf`.
+/// Red-check: answer `true` for `is_bounded` in `footprintOf`.
 #[test]
 fn steps_of_zero_and_not_finite_read_level_zero() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -297,14 +298,25 @@ fn steps_of_zero_and_not_finite_read_level_zero() {
     );
     let image = image.with_filter_quality(FilterQuality::Medium);
     // A row past the program's own is zero, which no compiler folds.
-    for (case, step) in [
-        ("zero", "0.0"),
-        ("infinite", "1.0 / flui_uniform(9u).x"),
-        ("no number", "flui_uniform(9u).x / flui_uniform(9u).x"),
+    let infinite = "vec2<f32>(0.0, 1.0 / flui_uniform(9u).x)";
+    let no_number = "vec2<f32>(flui_uniform(9u).x / flui_uniform(9u).x)";
+    for (across, down) in [
+        ("vec2<f32>(0.0)", "vec2<f32>(0.0)"),
+        (infinite, infinite),
+        (no_number, no_number),
+        ("flui_uv_dx()", infinite),
+        ("flui_uv_dx()", no_number),
+        (infinite, "flui_uv_dy()"),
+        (no_number, "flui_uv_dy()"),
     ] {
-        let body = format!("let s = vec2<f32>({step}); return flui_image_grad(0u, uv, s, s);");
+        let body = format!("return flui_image_grad(0u, uv, {across}, {down});");
         let read = with_image(&program(&body, 0), image.clone());
-        assert_close(case, &frame(&renderer, Shape::Box, read), &level_zero, 2);
+        assert_close(
+            &format!("{across} across and {down} down"),
+            &frame(&renderer, Shape::Box, read),
+            &level_zero,
+            2,
+        );
     }
 }
 

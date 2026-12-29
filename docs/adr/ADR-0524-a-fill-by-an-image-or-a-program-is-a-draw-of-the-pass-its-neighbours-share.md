@@ -98,8 +98,8 @@ what it is told (`DrawSegment::record_fills`).
 - Good, because a page of cards filled by an image or a program is one pass, with no mask under a rounded
   clip and no object made in a warm frame.
 - Good, because the modes that keep coverage apart leave the corners of a box as they stood.
-- Bad, because each fill is still a draw, with a block of the ring: 224 bytes for an image, and for a
-  program 464 and the uniforms it was given.
+- Bad, because each fill is still a draw, with a block of the ring: 240 bytes for an image, and for a
+  program 416 and the uniforms it was given.
 - Bad, because the triangles of a path that is not tiles, one that shares its edges or that the tiles refuse,
   have no smoothed edge at one sample ([gaps](../gaps.md#a-path-as-tiles-what-is-left)).
 - Bad, because a program's edges in a stretch of paths in triangles part that stretch's four-sample pass.

@@ -10,6 +10,7 @@
 // is bound at group 1, bindings 3 and 4, and `include/coverage_premultiplied.wgsl`, followed by
 // the entry points of `include/fragment_folded.wgsl` and `include/fragment_isolated.wgsl`, and
 // beside `image_shader_shape.wgsl` or `image_shader_tiles.wgsl`, which give the vertices and the
+// coverage.
 struct Viewport {
     size: vec2<f32>,
     root_origin: vec2<f32>,

@@ -9,6 +9,9 @@
 - **`flui-engine`**: `flui_image` reads an image of `FilterQuality::Medium` or `High` as an `ImageShader`
   paint does, averaged over the pixel where it is minified. It took the texels of the full image, which
   shimmered. A program that enlarges a part of an image or reads a table by a value at those qualities
-  names its steps by `flui_image_grad`.
+  names its steps by `flui_image_grad`, or asks for `FilterQuality::None`.
+- **`flui-engine`**: a program's image of any quality but `FilterQuality::None`, the default included, is a
+  colour multiplied by its alpha as it is uploaded, so the colour of a nearly clear texel is less precise. An
+  image whose alpha is a channel of its own data needs `FilterQuality::None`, which answers its bytes.
 - **`flui-engine`**: a fragment program and an image shader hold one texture for an image they read at one
   quality, where they held two.
