@@ -68,12 +68,14 @@ pub(crate) use text::COLOR_MAX_DEVICE_SIZE;
 pub(crate) use text::{GlyphDraw, GlyphInk, ParagraphDrawn, field_quad_bounds, outside_scissor};
 mod images;
 pub(crate) use images::ExternalTexturePlacement;
+mod lines;
 mod paths;
 #[cfg(test)]
 mod pixel_edges;
 mod rings;
 pub(crate) use rings::stroked_or_blurred_ring;
 mod shader_fills;
+mod shadows;
 mod shapes;
 pub(crate) use shapes::{arc_draws, arc_path};
 mod text;
@@ -288,16 +290,40 @@ impl RecordTarget<'_> {
     /// Seals the open segment into the order and opens its successor from the
     /// pool, on the same budget.
     ///
-    /// A segment that records nothing stays open, since an empty segment in
-    /// the order would cost an empty GPU pass; its clip table starts over,
-    /// because no draw names an entry of it, so a seal always leaves a table
-    /// with room. A segment that holds only a recording error is not empty:
-    /// it is pushed, and replay reports its error.
+    /// A segment that records nothing stays open, since the order has no use for
+    /// an empty one; its clip table starts over, because no draw names an entry
+    /// of it, so a seal always leaves a table with room. A segment that holds only
+    /// a recording error is not empty: it is pushed, and replay reports its error.
     pub(crate) fn seal(&mut self) {
         if self.segment.is_empty() {
             self.segment.clip_table.clear();
-            return;
+        } else {
+            self.push_open_segment();
         }
+    }
+
+    /// Adds `item`, which draws in passes of its own, to the order, after what is recorded so far.
+    pub(crate) fn push_apart(&mut self, item: DrawItem) {
+        self.close();
+        self.order.push(item);
+    }
+
+    /// Seals the open segment where no draw of the order can follow in its pass: before an item that
+    /// draws in passes of its own, and at the end of the order or of a rect of a partial frame.
+    ///
+    /// An empty one is pushed too where the order ends in several panes of one
+    /// [`BackdropGroupKey`](flui_layer::BackdropGroupKey), which the lowering has it draw in one pass.
+    pub(crate) fn close(&mut self) {
+        self.seal();
+        if let [.., DrawItem::Backdrop(one), DrawItem::Backdrop(next)] = self.order.as_slice()
+            && next.group.is_some()
+            && next.is_in_the_group_of(one)
+        {
+            self.push_open_segment();
+        }
+    }
+
+    fn push_open_segment(&mut self) {
         let successor = self.pool.successor(self.segment.budget.clone());
         let completed = std::mem::replace(self.segment, successor);
         self.order.push(DrawItem::Segment(completed.seal_boxed()));
@@ -599,7 +625,7 @@ impl DrawBatcher {
                 return;
             };
 
-            target.order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
+            target.push_apart(DrawItem::AdvancedShape(AdvancedShapeOp {
                 segment: shape_segment.seal(),
                 mode: key.blend_mode(),
                 device_bounds,

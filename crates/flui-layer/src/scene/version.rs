@@ -621,6 +621,19 @@ impl SceneVersion {
             .max()
     }
 
+    /// When the last track that comes to rest does (ADR-0439 §6), whatever moves without end beside
+    /// it; `None` for a scene with no other track than such. Reads each layer that states a track and
+    /// allocates nothing.
+    #[must_use]
+    pub fn tracks_rest_at(&self) -> Option<TrackTime> {
+        (self.0.holders.of(Feature::Track))
+            .filter_map(|key| Some(self.0.record(key)?.content()))
+            .flat_map(|content| content.tracked_layers())
+            .filter_map(|(_, layer)| layer.track_settles_at())
+            .filter(|settles| *settles < TrackTime::REST)
+            .max()
+    }
+
     /// A reader of what can reach `rect`, in surface pixels: what the raster
     /// side asks to skip an entry of a boundary outside a partial frame's
     /// damage (ADR-0304 §9). See [`SubtreeCull`].

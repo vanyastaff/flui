@@ -816,7 +816,8 @@ motion and take only the builder.
 `AnimatedSize` moves during layout, so its owner lives in the view state, not
 the render object (ADR-0190): the state binds the `SizeMotion` to the
 ambient `VsyncScope` in `did_change_dependencies`, and the render object holds
-a non-owning `SizeMotionHandle` it retargets from `perform_layout`. It moves on
+a non-owning `SizeMotionHandle`, by which its layout proposes a run and the end of the
+frame's layout starts it (ADR-0521 §5). It moves on
 a critically damped spring unless told otherwise.
 
 `changing_only_the_duration_preserves_motion_and_sets_a_new_deadline` pins the
@@ -914,16 +915,19 @@ translation, so no new render object is needed.
 `motion::target_reverses_mid_flight_without_a_jump` and
 `motion::a_scale_effect_keeps_its_alignment_fixed` pin the three.
 
-### A shimmer publishes its phase; each skeleton paints its share
+### A shimmer publishes its sweep; each skeleton paints its share
 
-`Shimmer` owns one sweep and publishes its phase to the subtree; a `Skeleton`
+`Shimmer` owns one sweep, a `RepeatingMotion`, and publishes it to the subtree: a track the raster side
+moves the band by with no frame of the tree, or a phase to repaint by where the motion clock is not at
+its own rate (ADR-0439 §2). A shimmer that stands still has neither, and its skeletons are flat; a `Skeleton`
 paints its own slice of the one band, offset by its position under the
 shimmer's paint anchor, so every placeholder in a shimmer shares a band
 without an offscreen group. The shimmer effect over arbitrary content is a
 `ShaderMask` layer instead, which the engine already applies. The render-side choice is recorded in
 `flui-objects`' `ARCHITECTURE.md` ("Skeletons paint their own share of one
-shimmer band"). `skeletons_share_one_band` and
-`a_shimmer_effect_masks_the_child_mid_sweep` pin the two.
+shimmer band"). `skeletons_share_one_band`, `a_shimmer_sweeps_with_no_frame_of_the_tree`,
+`a_shimmer_keeps_its_place_as_the_clock_changes_pace` and
+`a_shimmer_effect_masks_the_child_mid_sweep` pin them.
 
 ### Particles step on the frame clock and stop when idle
 
@@ -1190,13 +1194,13 @@ around the row's `Focus`, the control's press and the menu item's
 offers them with its custom action; it reads what a call gives into a copy of the
 intent and performs that, and one filled with a value out of its own bounds is
 offered to nobody and does nothing on any path. A command's key that the platform reserves (traversal,
-Escape, Back, closing a window or tab, typing and text editing, including the
+Escape, Back, the context menu, closing a window or tab, typing and text editing, including the
 Cocoa Control-letter bindings) is dropped with a `flui.a11y` warning;
 `ShowContextMenuIntent`'s keys are root bindings of `DefaultFocusTraversal`
-(Menu and Shift+F10, none on Apple platforms), and the in-crate
+(Menu and Shift+F10, Control+Enter on Apple platforms), and the in-crate
 `gesture_key_collision_table` checks every platform's defaults against the
 reserved table, which only the running platform's mounted tree could reach:
-the menu keys and `RefreshIntent`'s keys take nothing reserved, and the keys
+the menu keys open the menu and nothing else, `RefreshIntent`'s keys take nothing reserved, and the keys
 `InteractiveViewer` and `AnchoredDrag` bind themselves (zoom, the anchor
 arrows) take at most what a focused field keeps first, never traversal,
 Escape, Back or closing.

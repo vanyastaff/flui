@@ -1054,7 +1054,7 @@ found by its own locator and by no other. Debug builds resolve each answer befor
 
 ### Accessibility rules read the published tree and name its elements
 
-**Rule.** `SemanticsOwner::audit_unnamed`, `audit_target_size` and `audit_unreachable` walk the nodes an agent reads
+**Rule.** `SemanticsOwner::audit_unnamed`, `audit_target_size`, `audit_unreachable` and `audit_no_keyboard` walk the nodes an agent reads
 (the agent filter, past a scroll view's edge included) and answer the protocol's `AuditFinding`s
 with each element's `ElementRef`. An element is interactive when it advertises `invoke`,
 `toggle`, `set_value`, `select`, `expand` or `collapse`, not `show_context_menu`, which a
@@ -1064,14 +1064,17 @@ an element once every scrollable above it has revealed as much of it as it can. 
 a scroll position is known where the clips are, so the caller answers that size
 (`PipelineOwner::revealed_size` in `flui-rendering`) for the element's whole bounds
 (`window_reveal_rect`). The slider that stands for a scroll view's position (role `slider`, publishing
-a scroll) is no target: it covers the view, and a pointer in it reaches the content, so it is neither
+a scroll, or the child of a scroll view, for one that loops has no end to publish) is no target: it covers the view, and a pointer in it reaches the content, so it is neither
 judged nor what a missed target lands on. An element that neither the window nor its popup shows now
 is not judged, nor is a `link` beside a named sibling that operates nothing (a link inline in the
 regions a paragraph publishes), nor a target inside an interactive ancestor of which a pointer
 reaches the minimum. A target a fixed clip cuts is judged by what the clip leaves, and its finding
-names the bounds it was cut from. An element laid out with no size, or wholly outside the window with no
-node above it that publishes a scroll and not on a popup, is `unreachable`; a scrollable itself never is (a closed
+names the bounds it was cut from. An element laid out with no size, or wholly outside the window, or the page of its popup, with no
+node above it there that publishes a scroll, is `unreachable`; a scrollable itself never is (a closed
 panel), nor is one a clip hides whole, which is published hidden and no agent reads.
+An enabled element that takes no focus is `no_keyboard`, unless it publishes the keys that do the same, as a modal
+barrier names Escape, or a node above it publishes a menu and the key that opens it, as a selection toolbar does. A
+tab, an option or a check box with no handler is not judged.
 
 **Why.** WCAG 2.5.8 exempts a target set in a sentence or held to the line-height of the text
 around it, which is what a paragraph's link region is: no change to the link fixes a height the
@@ -1092,7 +1095,8 @@ records for `MinimumTapTargetGuideline`, which fails a row partly scrolled under
 (flutter/flutter#144121). A clip that never moves (a clip rect, the window's edge) leaves a
 sliver for good, so that sliver is judged. The published bounds answer neither: the assembly has
 narrowed them to what shows, by every clip. Nor is this the region `visible` reads
-(`shown_bounds`): a pointer cannot reach what a viewport hides now. The minimum belongs to the
+(`shown_bounds`, cut by the window or by the page of the popup a node stands in): a pointer cannot reach
+what a viewport hides now. The minimum belongs to the
 presentation's gesture settings in `flui-interaction`, a crate above this one, so it is a
 parameter, finite and positive by construction, and the caller picks the pointer it judges for:
 the agent the platform's primary pointer, the testing kit's gesture-alternatives check a finger

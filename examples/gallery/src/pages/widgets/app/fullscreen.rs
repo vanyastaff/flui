@@ -1,4 +1,5 @@
 use flui::prelude::*;
+use flui::widgets::RawButton;
 
 use crate::page::{Page, Story};
 use crate::pages::stage;
@@ -31,9 +32,12 @@ impl ViewState<Film> for Large {
         };
         Column::new((
             Fullscreen::new(
-                GestureDetector::new()
-                    .on_tap(move |ctx| large.update(ctx, |on| *on = !*on))
-                    .child(stage::subject()),
+                RawButton::new(
+                    Semantics::new()
+                        .label("Fill the screen")
+                        .child(stage::subject()),
+                )
+                .on_pressed(move |ctx| large.update(ctx, |on| *on = !*on)),
             )
             .enabled(is_large)
             .on_leave(move |ctx| large.set(ctx, false)),

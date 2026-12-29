@@ -20,8 +20,8 @@ use flui_rendering::RenderResult;
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::{
-    BoxLayout, Hooks, KidsOf, Mounted, One, Reading, Render, RenderConfig, Room, Sampling, Through,
-    Tracked,
+    BoxLayout, Cx, Hooks, KidsOf, Mounted, One, Reading, Render, RenderConfig, Room, Sampling,
+    Through, Tracked,
 };
 use flui_rendering::pipeline::{NotedLayouts, PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
@@ -293,7 +293,12 @@ impl Render for Bar {
 }
 
 impl BoxLayout for Bar {
-    fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+    fn layout(
+        &self,
+        room: Room,
+        child: KidsOf<'_, Self>,
+        _: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size> {
         let size = room.clamp(Size::new(*self.width.value(), 10.0));
         if let Some(child) = child {
             child.overlay(room, |_| Offset::ZERO)?;
@@ -381,6 +386,11 @@ fn a_fallback_stands_until_the_first_usable_value() {
     width.turn(3.0);
     owner.drain_pending_dirty();
     assert_eq!(shown(&owner, node), 3.0);
+    assert_eq!(
+        *bar(f64::NAN).width.value(),
+        0.0,
+        "a fallback that is none leaves the default"
+    );
 }
 
 /// A tick whose wake failed keeps the read it asked for, and the next one wakes again.

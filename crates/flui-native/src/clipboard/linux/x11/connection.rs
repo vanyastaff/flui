@@ -13,7 +13,8 @@
 //! never move:
 //!
 //! - a reply's, [`REPLY_TIMEOUT`] from the request ([`reply_within`], the
-//!   one way the thread waits for a reply or for a request's error). Past it
+//!   one way the thread waits for a reply or for a request's error, but for
+//!   the reply an event says came before it, [`due_reply`]). Past it
 //!   the request counts as failed, its answer discarded by sequence, and the
 //!   server as held: no further reply is waited for in the thread's step
 //!   until an event read shows the server carried out the late request
@@ -421,11 +422,21 @@ pub(super) fn serving_reply_within<R: TryParse>(
     connection: &Connection,
     cookie: Cookie<'_, Connection, R>,
 ) -> Result<Option<R>, ReplyError> {
-    let stream = connection.stream();
-    if matches!(stream.step.get(), Step::Held(_)) {
+    if matches!(connection.stream().step.get(), Step::Held(_)) {
         cookie.discard_reply_and_errors();
         return Ok(None);
     }
+    due_reply(connection, cookie)
+}
+
+/// The reply to `cookie`, which an event read says is here: read whatever the
+/// step knows of the server. `None` when it is late after all, waited for as
+/// any other is: another client can make the event that announced it.
+pub(super) fn due_reply<R: TryParse>(
+    connection: &Connection,
+    cookie: Cookie<'_, Connection, R>,
+) -> Result<Option<R>, ReplyError> {
+    let stream = connection.stream();
     let sequence = cookie.sequence_number();
     stream.reply_by.set(Some(Instant::now() + REPLY_TIMEOUT));
     stream.looked.set(false);

@@ -7,7 +7,7 @@ use flui_foundation::panic::{FailureClass, PanicRecovery, RecoveryScope};
 use crate::RenderUpdateImpact;
 use crate::layout::Sampling;
 use crate::pipeline::handle::DirtyKind;
-use crate::pipeline::local_invalidation::{SAMPLE, bit, bits};
+use crate::pipeline::local_invalidation::{RERUN, SAMPLE, bit, bits};
 
 use super::PipelineOwner;
 
@@ -117,6 +117,7 @@ impl PipelineOwner {
         }
         let mut local = std::mem::take(&mut self.local_drained);
         self.local_dirty.drain_into(&mut local);
+        let mut reruns = Vec::new();
         for queued in local.drain(..) {
             if !self
                 .render_tree
@@ -127,6 +128,9 @@ impl PipelineOwner {
             }
             let sampling = Sampling::before_layout();
             let marks = self.read_animations(queued.id, queued.marks, sampling, recovery);
+            if marks & RERUN != 0 {
+                reruns.push(queued.id);
+            }
             for kind in [
                 DirtyKind::Layout,
                 DirtyKind::Paint,
@@ -141,8 +145,21 @@ impl PipelineOwner {
             }
         }
         self.local_drained = local;
+        drained += self.apply_reruns(reruns, recovery);
         self.apply_font_change_with_recovery(recovery);
         drained
+    }
+
+    /// Marks the nodes that asked for another layout of themselves, none of which counts as asked from
+    /// outside.
+    fn apply_reruns(&mut self, nodes: Vec<RenderId>, recovery: &mut RecoveryScope<'_>) -> usize {
+        let is_asked = self.scheduler.take_asked_from_outside();
+        let count = nodes.len();
+        for id in nodes {
+            self.apply_pending_mark(id, DirtyKind::Layout, recovery);
+        }
+        self.scheduler.restore_asked_from_outside(is_asked);
+        count
     }
 
     /// Takes the marks of `kinds` raised in the local dirty inbox by an earlier phase of this

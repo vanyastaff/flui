@@ -2,7 +2,7 @@
 //!
 //! Implementation notes: the item row is a tab list, and each item one tab
 //! node carrying the selection, the label's text and, while the bar has
-//! `on_tap`, the click.
+//! `on_tap`, the click and the focus.
 
 use std::rc::Rc;
 
@@ -15,10 +15,12 @@ use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::__private::node::{ControlTap, Description, InteractiveNode};
+use flui_sdk::widgets::__private::node::{
+    ActionBinding, ActionBindings, ControlTap, Description, InteractiveNode,
+};
 use flui_sdk::widgets::{
-    Column, DefaultTextStyle, Expanded, IconTheme, IconThemeData, Padding, PreferredSizeView, Row,
-    Semantics, SizedBox, Text,
+    Action, ActionOutcome, ActivateIntent, ButtonActivateIntent, Column, DefaultTextStyle,
+    Expanded, IconTheme, IconThemeData, Padding, PreferredSizeView, Row, Semantics, SizedBox, Text,
 };
 
 use crate::bar_background::{BarBorder, bar_background, hairline_width};
@@ -29,6 +31,26 @@ use flui_sdk::view::handler::value_callback;
 
 /// The standard iOS 10 tab bar height (`_kTabBarHeight`).
 pub(crate) const TAB_BAR_HEIGHT: f64 = 50.0;
+
+/// A tab's Enter and Space: they select it, as its tap does.
+struct SelectTab {
+    on_tap: TabTapCallback,
+    index: usize,
+}
+
+impl Action<ActivateIntent> for SelectTab {
+    fn invoke(&self, ctx: &mut EventContext<'_>, _intent: &ActivateIntent) -> ActionOutcome {
+        (self.on_tap)(ctx, self.index);
+        ActionOutcome::Performed
+    }
+}
+
+impl Action<ButtonActivateIntent> for SelectTab {
+    fn invoke(&self, ctx: &mut EventContext<'_>, _intent: &ButtonActivateIntent) -> ActionOutcome {
+        (self.on_tap)(ctx, self.index);
+        ActionOutcome::Performed
+    }
+}
 
 /// The default border color, `0x4D000000` light / `0x29000000` dark: unlike the
 /// navigation bar's border color it depends on brightness, so it is resolved in
@@ -131,7 +153,8 @@ type TabTapCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>, usize)>;
 ///
 /// The item row is a `SemanticsRole::TabList` and each item a
 /// `SemanticsRole::Tab` carrying its selected state and its label's text,
-/// whose screen-reader activation runs [`on_tap`](Self::on_tap). Flutter's
+/// whose screen-reader activation runs [`on_tap`](Self::on_tap). With it, Tab
+/// stops at each item and Enter or Space selects the one it stands on. Flutter's
 /// cupertino item has no role; the tab role is the one material's
 /// `NavigationBar` gives its destinations.
 ///
@@ -375,7 +398,20 @@ impl StatelessView for CupertinoTabBar {
                     .behavior(HitTestBehavior::Opaque)
                     .semantics(Description::new(SemanticsRole::Tab).selected(is_active));
                 if let Some(on_tap) = self.on_tap.clone() {
-                    node = node.tap(ControlTap::new().on_tap(move |ctx| on_tap(ctx, index)));
+                    let select = Rc::new(SelectTab {
+                        on_tap: on_tap.clone(),
+                        index,
+                    });
+                    // Tab reaches an item that switches, which Flutter's bar does not offer: Enter
+                    // and Space select it, as a tap does.
+                    node = node
+                        .tap(ControlTap::new().on_tap(move |ctx| on_tap(ctx, index)))
+                        .focusable("CupertinoTabBar item")
+                        .bindings(&ActionBindings::new([
+                            ActionBinding::shared::<ActivateIntent, SelectTab>(&select),
+                            ActionBinding::shared::<ButtonActivateIntent, SelectTab>(&select),
+                        ]))
+                        .focus_ring();
                 }
 
                 // No localized `hint` (tab index and count): the package has no

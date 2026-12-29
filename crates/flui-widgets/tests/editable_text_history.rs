@@ -257,5 +257,9 @@ pub(crate) fn a_field_disabled_by_the_commit_keeps_it() {
     assert_eq!(scene.controller.text(), "ni");
     assert!(!scene.controller.is_composing());
     assert!(scene.controller.can_undo(), "the undo itself was refused");
+    scene.t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "the owner takes the focus from the field for good",
+    );
     scene.t.finish();
 }

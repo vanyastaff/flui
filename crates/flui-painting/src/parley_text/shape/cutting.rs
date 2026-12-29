@@ -201,7 +201,7 @@ impl Cutting {
         let mut units = Vec::new();
         let mut limit = self.line_limit(layout, max_lines);
         loop {
-            break_above(layout, width, limit - 1, None);
+            break_above(layout, text, width, limit - 1, None);
             let mut lines = Lines::NONE;
             self.lines.clear();
             // A text that ends before the last line it may have is shown whole.

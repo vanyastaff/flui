@@ -133,6 +133,15 @@ impl<'runtime> PresentationSampling<'runtime> {
         self.retained_sample = retained_sample;
         if prepared {
             self.run(SamplingStage::Animation, |recovery| {
+                let enabled =
+                    runtime.scheduler.frames_enabled() && !presentation.clock().is_hidden();
+                if enabled {
+                    // A motion the raster side draws may have to come back to the tree, or leave
+                    // it, in a frame that ticks nothing too.
+                    presentation
+                        .vsync_driver()
+                        .tell_pace_with_recovery(recovery);
+                }
                 if let Some(tick) = retained_tick {
                     presentation.sampled_motion_tick.set(Some(tick));
                     return;
@@ -140,8 +149,6 @@ impl<'runtime> PresentationSampling<'runtime> {
                 let driver = presentation.vsync_driver();
                 let tick = presentation.motion_tick(raw);
                 presentation.sampled_motion_tick.set(Some(tick));
-                let enabled =
-                    runtime.scheduler.frames_enabled() && !presentation.clock().is_hidden();
                 let was_running =
                     presentation.animation_running(runtime.scheduler.frames_enabled());
                 if was_running {

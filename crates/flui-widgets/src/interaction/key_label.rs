@@ -78,6 +78,30 @@ impl SingleActivator {
         let modifiers = held.fold(Modifiers::NONE, |all, (_, one)| all | one);
         MenuKey::new(self.trigger.clone(), modifiers)
     }
+
+    /// The key in the `aria-keyshortcuts` grammar, the same on every platform: `Control+Shift+S`.
+    pub(crate) fn aria(&self) -> String {
+        let trigger = match &self.trigger {
+            Key::Named(key) => key.as_str().to_owned(),
+            Key::Character(text) => match text.as_str() {
+                " " => "Space".to_owned(),
+                "+" => "Plus".to_owned(),
+                text => text.to_uppercase(),
+            },
+            _ => return String::new(),
+        };
+        let held = [
+            (self.control, "Control+"),
+            (self.alt, "Alt+"),
+            (self.shift == Some(true), "Shift+"),
+            (self.meta, "Meta+"),
+        ];
+        held.into_iter()
+            .filter(|(held, _)| *held)
+            .map(|(_, name)| name)
+            .chain([trigger.as_str()])
+            .collect()
+    }
 }
 
 /// The name of `key`: a sign on Apple's systems where they have one, the

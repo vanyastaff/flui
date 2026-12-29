@@ -15,6 +15,7 @@ use flui_painting::paint::Clip;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::BoxLayoutContext;
+use flui_rendering::layout::{BoxLayout, Cx, KidsOf, One, Render, RenderConfig, Room};
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::pipeline::{LocalRenderInvalidationHandle, PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
@@ -444,4 +445,114 @@ fn an_animation_that_ticks_in_a_layout_is_shown_by_its_frame() {
     ask(&link.leader);
     assert_eq!(settle(&mut trees), Vec::<String>::new());
     assert_eq!(built_for.get(), 25.0, "the leader alone was laid out anew");
+}
+
+/// How often a [`Restless`] was laid out.
+#[derive(Debug, Default)]
+struct Layouts(Cell<usize>);
+
+/// Whether a [`Restless`] gives its child the narrower room next.
+#[derive(Debug, Default, PartialEq, Inspect)]
+struct IsNarrow(bool);
+
+/// Gives its child another room in every layout, and asks for the next one.
+#[derive(Debug, RenderConfig, Inspect)]
+#[remembers(IsNarrow)]
+struct Restless {
+    #[affects(by = marks_nothing)]
+    #[inspect(skip)]
+    layouts: Rc<Layouts>,
+}
+
+fn marks_nothing(_: &Rc<Layouts>, _: &Rc<Layouts>) -> RenderUpdateImpact {
+    RenderUpdateImpact::NONE
+}
+
+impl Render for Restless {
+    type Children = One<BoxProtocol>;
+}
+
+impl BoxLayout for Restless {
+    fn layout(
+        &self,
+        room: Room,
+        child: KidsOf<'_, Self>,
+        cx: &mut Cx<'_, Self>,
+    ) -> flui_rendering::RenderResult<Size> {
+        self.layouts.0.set(self.layouts.0.get() + 1);
+        let is_narrow = cx.memory().0;
+        cx.remember(IsNarrow(!is_narrow));
+        let side = if is_narrow { 40.0 } else { 50.0 };
+        if let Some(child) = child {
+            child
+                .layout(Room::tight(Size::new(side, side)))?
+                .place(Offset::ZERO);
+        }
+        Ok(room.clamp(Size::new(50.0, 50.0)))
+    }
+}
+
+/// [`Restless`] over `child`.
+#[derive(Clone)]
+struct Moved {
+    layouts: Rc<Layouts>,
+    child: BoxedView,
+}
+
+impl ConfiguredView for Moved {
+    type Protocol = BoxProtocol;
+    type Render = Restless;
+
+    fn configure(&self, _: &RenderObjectContext<'_>, _: Option<&Restless>) -> Restless {
+        Restless {
+            layouts: Rc::clone(&self.layouts),
+        }
+    }
+
+    fn has_children(&self) -> bool {
+        true
+    }
+
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+        visitor(&self.child);
+    }
+}
+
+impl_render_view!(Moved);
+
+/// What a builder below builds for the room a node gave it is that node's own doing, and a build
+/// that waited for the frame is not.
+#[test]
+fn a_node_that_asks_for_itself_over_a_builder_stops_unless_builds_are_asked_from_outside() {
+    for is_built_each_frame in [false, true] {
+        let layouts = Rc::new(Layouts::default());
+        let built_for = Rc::new(Cell::new(f64::NAN));
+        let page = Moved {
+            layouts: Rc::clone(&layouts),
+            child: records_width(&built_for),
+        };
+        let mut trees = declared(&page.boxed());
+        let builder = trees
+            .tree
+            .iter_nodes()
+            .max_by_key(|(_, node)| node.depth())
+            .map(|(id, node)| (id, node.depth()));
+        let mut scene = flui_rendering::testing::SceneHost::new();
+        for _ in 0..20 {
+            assert_eq!(settle(&mut trees), Vec::<String>::new());
+            (trees.pipeline)
+                .with_mut(|owner| scene.run_frame(owner))
+                .expect("the frame is painted");
+            if is_built_each_frame {
+                let (id, depth) = builder.expect("a builder");
+                (trees.owner).schedule_build_for(id, depth, RebuildReason::StateChange);
+            }
+        }
+        let expected = if is_built_each_frame { 20 } else { 9 };
+        assert_eq!(
+            layouts.0.get(),
+            expected,
+            "built each frame: {is_built_each_frame}"
+        );
+    }
 }

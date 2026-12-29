@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 use crate::parley_text::inline_box::{self, InlineBoxSpec};
 use crate::text_boundaries::is_line_break;
 use crate::text_layout::TextLayoutError;
-use crate::typography::{TextAlign, TextOverflow, TextStyle};
+use crate::typography::{SharedText, TextAlign, TextOverflow, TextStyle};
 
 /// What one paragraph is shaped from.
 #[derive(Clone, Copy, Debug)]
@@ -15,7 +15,7 @@ use crate::typography::{TextAlign, TextOverflow, TextStyle};
 pub struct ParagraphSpec<'a> {
     /// The styled spans, in order; their texts concatenate to the paragraph.
     /// Each span's style is already merged over its ancestors'.
-    pub spans: &'a [(String, Option<TextStyle>)],
+    pub spans: &'a [(SharedText, Option<TextStyle>)],
     /// The boxes the text holds, in text order: each stands at a U+FFFC of a span, which has the
     /// style it is aligned against.
     pub inline_boxes: &'a [InlineBoxSpec],
@@ -57,7 +57,7 @@ impl<'a> ParagraphSpec<'a> {
     /// limits: every line is kept, and starts at the side `direction` says.
     #[must_use]
     pub const fn new(
-        spans: &'a [(String, Option<TextStyle>)],
+        spans: &'a [(SharedText, Option<TextStyle>)],
         font_size: f32,
         direction: TextDirection,
     ) -> Self {

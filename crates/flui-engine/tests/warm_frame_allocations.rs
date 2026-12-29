@@ -81,7 +81,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
         (800, 600),
     );
 
-    let spans = [("Hello, flui zero-alloc frame!".to_owned(), None)];
+    let spans = [("Hello, flui zero-alloc frame!".into(), None)];
     let label = Arc::new(
         TextContext::new(&FontCollection::new())
             .shape(&ParagraphSpec::new(&spans, 20.0, TextDirection::Ltr))

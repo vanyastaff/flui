@@ -9,7 +9,7 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::Alignment;
 use flui_rendering::RenderResult;
 use flui_rendering::layout::{
-    BoxLayout, KidsOf, One, Render, RenderConfig, Room, Sampled, Tracked,
+    BoxLayout, Cx, KidsOf, One, Render, RenderConfig, Room, Sampled, Tracked,
 };
 use flui_rendering::protocol::BoxProtocol;
 
@@ -85,7 +85,12 @@ impl Render for RenderAnimatedSizeFactor {
 }
 
 impl BoxLayout for RenderAnimatedSizeFactor {
-    fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+    fn layout(
+        &self,
+        room: Room,
+        child: KidsOf<'_, Self>,
+        _: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size> {
         let along = Some(self.factor());
         let (width_factor, height_factor) = match self.axis {
             Axis::Horizontal => (along, self.cross_factor),

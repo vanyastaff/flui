@@ -262,6 +262,7 @@ fn paragraphs(t: &mut UnobservedTester) -> Vec<(Rect, String)> {
                 .painter()
                 .text()
                 .map_or_default(InlineSpan::to_plain_text)
+                .to_string()
         })
         .into_iter()
         .filter_map(|(geometry, text)| Some((geometry.rect()?, text)))

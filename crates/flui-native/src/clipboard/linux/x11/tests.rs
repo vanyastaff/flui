@@ -32,6 +32,7 @@ use crate::testing::clipboard::{a_concealed_write_stays_out_of_history, write_un
 
 mod hand_over;
 mod multiple;
+mod rich;
 
 /// How long a read may take before the case fails.
 const STEP: Duration = Duration::from_secs(10);
@@ -1951,12 +1952,16 @@ enum Written {
     Bytes(&'static str, &'static [u8]),
     /// 32-bit words, typed as the atom this names.
     Words(&'static str, &'static [u32]),
+    /// The atoms these name, as `TARGETS` is answered.
+    Atoms(&'static [&'static str]),
 }
 
 /// A client that owns `CLIPBOARD` and answers each target it is asked with
 /// what stands beside it, refusing every other, until it is dropped.
 struct AnsweringOwner {
     stop: Arc<std::sync::atomic::AtomicBool>,
+    /// The targets asked for so far.
+    asked: Arc<CrossThreadMutex<Vec<xproto::Atom>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -1969,10 +1974,23 @@ impl AnsweringOwner {
         let answers: Vec<(xproto::Atom, xproto::Atom, Written)> = answers
             .iter()
             .map(|(target, written)| {
-                let (Written::Bytes(kind, _) | Written::Words(kind, _)) = written;
-                (atom(target), atom(kind), written.clone())
+                let written = match written {
+                    Written::Atoms(names) => {
+                        let atoms: Vec<xproto::Atom> =
+                            names.iter().map(|name| atom(name)).collect();
+                        Written::Words("ATOM", atoms.leak())
+                    }
+                    Written::Bytes(..) | Written::Words(..) => written.clone(),
+                };
+                let kind = match &written {
+                    Written::Bytes(kind, _) | Written::Words(kind, _) => kind,
+                    Written::Atoms(_) => unreachable!("BUG: atoms are words by now"),
+                };
+                (atom(target), atom(kind), written)
             })
             .collect();
+        let asked = Arc::new(CrossThreadMutex::new(Vec::new()));
+        let asks = Arc::clone(&asked);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let thread = std::thread::spawn(move || {
@@ -1983,6 +2001,7 @@ impl AnsweringOwner {
                     std::thread::sleep(Duration::from_millis(2));
                     continue;
                 };
+                asks.lock().push(request.target);
                 let written = answers
                     .iter()
                     .find(|(target, _, _)| *target == request.target);
@@ -2006,7 +2025,7 @@ impl AnsweringOwner {
                             words,
                         )
                         .map(|_| property),
-                    None => Ok(x11rb::NONE),
+                    Some((_, _, Written::Atoms(_))) | None => Ok(x11rb::NONE),
                 }
                 .expect("the request is sent");
                 owner
@@ -2026,13 +2045,49 @@ impl AnsweringOwner {
                     )
                     .expect("the request is sent");
                 owner.flush().expect("the request is sent");
+                if let Some((_, _, Written::Words("INCR", _))) = written {
+                    end_transfer(&owner, requestor, property, &stopped);
+                }
             }
         });
         Self {
             stop,
+            asked,
             thread: Some(thread),
         }
     }
+}
+
+/// Once `requestor` took the `INCR` header out of `property`, write the
+/// zero-length chunk that ends the transfer.
+fn end_transfer(
+    owner: &RustConnection,
+    requestor: xproto::Window,
+    property: xproto::Atom,
+    stopped: &std::sync::atomic::AtomicBool,
+) {
+    use x11rb::wrapper::ConnectionExt as _;
+    while !stopped.load(std::sync::atomic::Ordering::Acquire) {
+        let header = owner
+            .get_property(false, requestor, property, xproto::AtomEnum::ANY, 0, 0)
+            .expect("the request is sent")
+            .reply()
+            .expect("the server answers");
+        if header.type_ == x11rb::NONE {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    owner
+        .change_property8(
+            xproto::PropMode::REPLACE,
+            requestor,
+            property,
+            xproto::AtomEnum::ATOM,
+            &[],
+        )
+        .expect("the request is sent");
+    owner.flush().expect("the request is sent");
 }
 
 impl Drop for AnsweringOwner {

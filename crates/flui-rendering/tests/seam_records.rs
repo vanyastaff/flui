@@ -952,7 +952,7 @@ fn the_semantics_record_says_what_a_node_announces() {
     // A blocked node offers none of the actions its configuration declares.
     let expected = [
         concat!(
-            "SemanticsNode  rect=0,0 20x600  reveal_rect=0,0 20x600  clips_children=false",
+            "SemanticsNode  rect=0,0 20x600  reveal_rect=0,0 20x600  clips_children=false  popup_page=false",
             "  role=none  label=none  value=none  hint=none  tooltip=none",
             "  fallback_label=none  placeholder=none",
             "  heading_level=none  toggled=none  selected=none  expanded=none  enabled=none",
@@ -967,7 +967,7 @@ fn the_semantics_record_says_what_a_node_announces() {
             "  custom_actions=[]",
         ),
         concat!(
-            "  SemanticsNode  rect=0,0 20x10  reveal_rect=0,0 20x10  clips_children=false",
+            "  SemanticsNode  rect=0,0 20x10  reveal_rect=0,0 20x10  clips_children=false  popup_page=false",
             "  role=button  label=\"Save\"  value=\"draft\"  hint=\"stores the draft\"",
             "  tooltip=\"Save the draft\"  fallback_label=none  placeholder=\"untitled\"  heading_level=none",
             "  toggled=On  selected=true  expanded=false  enabled=none  read_only=none",
@@ -983,7 +983,7 @@ fn the_semantics_record_says_what_a_node_announces() {
             "  custom_actions=[\"Archive\"]",
         ),
         concat!(
-            "  SemanticsNode  rect=0,10 20x10  reveal_rect=0,10 20x10  clips_children=false",
+            "  SemanticsNode  rect=0,10 20x10  reveal_rect=0,10 20x10  clips_children=false  popup_page=false",
             "  role=none  label=\"Blocked\"  value=none  hint=none  tooltip=none",
             "  fallback_label=none  placeholder=none  heading_level=none  toggled=none  selected=none",
             "  expanded=none  enabled=none  read_only=none  focusable=none  focused=none",

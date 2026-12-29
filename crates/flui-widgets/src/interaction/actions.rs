@@ -829,8 +829,8 @@ impl Intent for BackIntent {}
 pub struct DismissIntent;
 impl Intent for DismissIntent {}
 
-/// "Show the focused item's context menu" — the Menu key and Shift+F10
-/// outside Apple platforms, which have no menu key.
+/// "Show the focused item's context menu": the Menu key and Shift+F10,
+/// Control+Enter on Apple platforms.
 ///
 /// A [`GestureAlternatives`](crate::GestureAlternatives) whose single-pointer
 /// alternative is a context menu answers it by opening that menu; with

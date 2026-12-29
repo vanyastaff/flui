@@ -1212,10 +1212,10 @@ pub(super) fn actionability(
         let mut result = state.gestures().hit_paths().path();
         // No physical contact: the check asks about the element, not
         // about the reach of a finger or a stylus.
-        match state.renderer().hit_test(
+        match state.renderer().hit_test_with_popups(
             &mut result,
             flui_foundation::geometry::Offset::new(point.x, point.y),
-            flui_interaction::events::PointerKind::Virtual,
+            flui_interaction::events::PointerKind::Virtual.into(),
         ) {
             ViewHitTest::Answered {
                 panic: Some(payload),
