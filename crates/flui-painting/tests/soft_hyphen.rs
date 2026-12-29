@@ -354,11 +354,12 @@ fn a_hidden_hyphen_shows_nothing_and_takes_no_room() {
 /// Two texts that differ in their hyphens alone are laid out apart, by one context and by one
 /// painter that changes.
 ///
-/// Red-check: find the text by all but its hyphens.
+/// Red-check: set the hyphens and keep the layout.
 /// ```diff
-/// src/parley_text/shape_cache.rs
-/// -            && *hyphens == spec.hyphens
-/// +            && (*hyphens == spec.hyphens || true)
+/// src/text_painter.rs
+/// -        self.hyphens = hyphens;
+/// -        self.mark_needs_layout();
+/// +        self.hyphens = hyphens;
 /// ```
 #[test]
 fn a_text_is_kept_apart_from_the_same_one_with_other_hyphens() {
