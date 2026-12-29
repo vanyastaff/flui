@@ -522,6 +522,57 @@ fn a_lost_host_device_is_replaced_by_the_application_alone() {
     assert_eq!(application.errors(), 0, "its errors are the engine's still");
 }
 
+/// A standing slot (ADR-0554 §5) larger than the next device takes is named as the device is
+/// replaced, and draws once it has a size the device does take.
+///
+/// Red-check: answer `Ok(true)` of a standing slot in `GpuContext`'s rebuild.
+#[test]
+fn a_standing_slot_past_the_next_devices_limit_is_named() {
+    use flui_foundation::geometry::DeviceSize;
+
+    use crate::executor::{SlotConfig, SlotTarget};
+
+    let made = Made::new();
+    let watch = Application::default().installs(&made.device);
+    let mut context = GpuContext::try_on_host_device(made.lent(&watch)).expect("a context");
+    let slot = SlotMint::default().mint().expect("a slot");
+    context
+        .attach(
+            slot,
+            SlotTarget::Standing {
+                size: DeviceSize::new(4096, 16),
+                format: wgpu::TextureFormat::Rgba8Unorm,
+            },
+            SlotConfig::default(),
+        )
+        .expect("attached");
+    made.lose();
+
+    let next = Made::with_limits(wgpu::Limits {
+        max_texture_dimension_2d: 2048,
+        ..wgpu::Limits::default()
+    });
+    let watch = Application::default().installs(&next.device);
+    let refused = context
+        .replace_host_device(next.lent(&watch))
+        .expect("the next device");
+    assert!(
+        matches!(refused[..], [(of, Error::InvalidTargetSize { .. })] if of == slot),
+        "{refused:?}"
+    );
+    assert!(context.standing_image(slot).is_none());
+    RasterBackend::resize(&mut context, slot, DeviceSize::new(16, 16)).expect("a size it takes");
+    let drawn = context.render(
+        slot,
+        super::tests::drawn_frame(),
+        &filled(Color::GREEN),
+        flui_layer::DamageRegion::Unchanged,
+        flui_layer::TrackTime::REST,
+    );
+    drawn.expect("a frame on the next device");
+    assert!(context.standing_image(slot).is_some());
+}
+
 /// A device that lacks what the engine draws with is refused by name.
 #[test]
 fn a_device_below_the_engines_limits_is_refused_by_name() {
@@ -666,6 +717,42 @@ fn a_wake_that_panics_as_it_drops_loses_no_other_contexts_loss() {
     assert!(last.is_device_lost());
     assert_eq!(woken.load(Ordering::SeqCst), 1);
     assert_eq!(application.losses(), 1);
+}
+
+/// The wakes of contexts already gone leave the watch as another context asks to hear of the loss,
+/// and what they captured may panic as it is dropped: the one that asks is told all the same.
+///
+/// Red-check: drop the entries that leave the list outside `release` in
+/// `DeviceWatch::tell_of_loss`.
+#[test]
+fn the_wakes_of_contexts_gone_panic_past_the_one_that_asks() {
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("a capture of the owner's");
+        }
+    }
+    let made = Made::new();
+    let watch = Application::default().installs(&made.device);
+    let leaves_a_wake = || {
+        let (mut gone, _) = drawn_on(made.lent(&watch));
+        let held = PanicsOnDrop;
+        gone.on_device_lost(Arc::new(move || {
+            let _held = &held;
+        }));
+        gone.loss_wake = None;
+    };
+    let (mut context, _slot) = drawn_on(made.lent(&watch));
+    leaves_a_wake();
+    leaves_a_wake();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let wakes = Arc::clone(&woken);
+    context.on_device_lost(Arc::new(move || {
+        wakes.fetch_add(1, Ordering::SeqCst);
+    }));
+    made.lose();
+    assert!(context.is_device_lost());
+    assert_eq!(woken.load(Ordering::SeqCst), 1);
 }
 
 /// A device lost before its owner asked to hear of it wakes the owner as it

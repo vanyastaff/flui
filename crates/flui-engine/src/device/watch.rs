@@ -241,7 +241,7 @@ impl DeviceWatch {
                 if domain.is_some() {
                     contain_os_entry("wgpu device lost wake", || wake());
                 }
-                contain_os_entry("wgpu device lost wake release", move || drop(wake));
+                release(wake);
             }
             // This may be the last reference to the domain, whose `Drop`
             // polls the device once more.
@@ -284,10 +284,19 @@ impl DeviceWatch {
             domain.mark_lost();
             if let Some(wake) = wake {
                 contain_os_entry("wgpu device lost wake", || wake());
+                release(wake);
             }
         }
-        drop(left);
+        left.into_iter()
+            .filter_map(|(_, wake)| wake)
+            .for_each(release);
     }
+}
+
+/// Lets a wake go. What it captured is its owner's, and the owner may be another context than
+/// the one that calls, so a panic of its `Drop` ends here.
+fn release(wake: LossWake) {
+    contain_os_entry("wgpu device lost wake release", move || drop(wake));
 }
 
 /// Which engine call a thread runs: the watch of the device it calls and the

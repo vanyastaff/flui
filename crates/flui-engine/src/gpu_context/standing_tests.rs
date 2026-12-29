@@ -88,6 +88,14 @@ impl Standing {
         (drawn, self.context.take_last_counters(self.slot))
     }
 
+    /// A frame that ends in a panic before its submission.
+    fn unwinds(&mut self, scene: &Scene) {
+        self.context.panic_in_next_frame();
+        let unwound =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.draw(scene, WHOLE).0));
+        assert!(!matches!(unwound, Ok(Ok(PresentOutcome::Presented))));
+    }
+
     fn resize(&mut self, side: u32) {
         RasterBackend::resize(&mut self.context, self.slot, size_of(side))
             .expect("a size the device takes");
@@ -178,7 +186,13 @@ fn a_fault_is_drawn_over_whole_and_the_image_stays_lent() {
     assert_eq!(fault_of(&drawn), Some(GpuFault::Validation));
     assert!(standing.image().is_none(), "no frame drew into it");
 
-    standing.draw(&scene, WHOLE).0.expect("a frame");
+    let (drawn, counters) = standing.draw(&scene, WHOLE);
+    drawn.expect("a frame");
+    let creations = counters
+        .expect("the frame's counters")
+        .gpu
+        .texture_creations;
+    assert_eq!(creations, 1, "the refused image went");
     let image = standing.image();
     assert!(image.is_some());
     for fault in [GpuFault::Validation, GpuFault::OutOfMemory] {
@@ -215,11 +229,7 @@ fn a_resize_that_faults_keeps_the_old_image() {
     assert_eq!(standing.image(), first);
 
     // A frame that never reaches its submission, and then the size of before.
-    standing.context.panic_in_next_frame();
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        standing.draw(&scene, WHOLE).0
-    }));
-    assert!(!matches!(unwound, Ok(Ok(PresentOutcome::Presented))));
+    standing.unwinds(&scene);
     assert_eq!(standing.image(), first);
     standing.resize(SIDE);
     let (drawn, counters) = standing.draw(&scene, DamageRegion::Unchanged);
@@ -258,6 +268,16 @@ fn a_fault_told_late_has_the_next_frame_drawn_into_another_image() {
     assert_eq!(drawn.expect("drawn whole"), PresentOutcome::Presented);
     assert!(standing.image().is_some());
     assert_ne!(standing.image(), first);
+
+    // Told while a frame of another size is under way, it may name either image.
+    let second = standing.image();
+    standing.resize(SIDE * 2);
+    standing.unwinds(&scene);
+    assert_eq!(standing.image(), second);
+    (standing.context).apply_slot_late_fault(slot, GpuFault::OutOfMemory);
+    standing.resize(SIDE);
+    standing.draw(&scene, WHOLE).0.expect("drawn whole");
+    assert_ne!(standing.image(), second);
 }
 
 /// What the ledger counts for a standing slot is its image, both of them
@@ -283,6 +303,10 @@ fn a_standing_image_is_counted_until_it_goes() {
     standing.draw(&scene, WHOLE).0.expect("a frame");
     standing.draw(&scene, WHOLE).0.expect("the next sweeps");
     assert_eq!(retained(&mut standing), bytes(SIDE * 2));
+
+    standing.resize(SIDE * 3);
+    standing.unwinds(&scene);
+    assert_eq!(retained(&mut standing), bytes(SIDE * 2) + bytes(SIDE * 3));
 
     assert!(standing.context.detach(slot));
     assert_eq!(retained(&mut standing), 0);
@@ -323,4 +347,116 @@ fn a_standing_image_is_drawn_by_its_frames_alone() {
         .draw(&scene, WHOLE)
         .0
         .expect("a hidden frame draws");
+}
+
+/// A slot attached hidden takes no share of the memory budget until it is shown, and its image
+/// stays through a critical shortage while it is hidden, since the application may sample it.
+#[test]
+fn a_hidden_standing_image_has_no_budget_and_stays() {
+    let (mut context, _factory) = noop_context();
+    let slots = SlotMint::default();
+    let (shown, hidden) = (slots.mint().expect("a slot"), slots.mint().expect("a slot"));
+    let target = || SlotTarget::Standing {
+        size: size_of(SIDE),
+        format: FORMAT,
+    };
+    context
+        .attach(shown, target(), SlotConfig::default())
+        .expect("attached");
+    let frame = drawn_frame();
+    let scene = columns(&[(0.0, 4.0, Color::RED)]);
+    context
+        .render(shown, frame, &scene, WHOLE, TrackTime::REST)
+        .expect("a frame");
+    let window_budget = |context: &mut GpuContext| {
+        let painter = context.painter.as_mut().expect("a frame built the painter");
+        painter.memory_mut().window_budget()
+    };
+    let of_one = window_budget(&mut context);
+    assert!(of_one > 0);
+
+    context
+        .attach(
+            hidden,
+            target(),
+            SlotConfig::default().visibility(SlotVisibility::Hidden),
+        )
+        .expect("attached");
+    assert_eq!(window_budget(&mut context), of_one);
+    context.set_visibility(hidden, SlotVisibility::Shown);
+    assert_eq!(window_budget(&mut context), of_one * 2);
+
+    context.set_visibility(shown, SlotVisibility::Hidden);
+    let image = context.standing_image(shown).cloned();
+    assert!(image.is_some());
+    context.reclaim(flui_foundation::MemoryPressureLevel::Critical);
+    assert_eq!(context.standing_image(shown).cloned(), image);
+}
+
+/// A size past the device's limit is refused, and the slot draws at the size it has.
+#[test]
+fn a_size_past_the_devices_limit_leaves_the_slot_as_it_is() {
+    let mut standing = Standing::checked();
+    let scene = columns(&[(0.0, 4.0, Color::RED)]);
+    let past = standing.context.max_texture_dimension() + 1;
+    let slot = standing.slot;
+    let refused = RasterBackend::resize(&mut standing.context, slot, size_of(past));
+    assert!(
+        matches!(refused, Err(Error::InvalidTargetSize { .. })),
+        "{refused:?}"
+    );
+    standing.draw(&scene, WHOLE).0.expect("a frame");
+    assert_eq!(standing.side(), Some(SIDE));
+}
+
+/// A frame of nothing new at a later time draws what its tracks moved, and that alone.
+#[test]
+fn a_track_moves_in_a_standing_image_with_no_other_change() {
+    use flui_layer::{CubicBezier, CubicBezierTrack, MotionTrack, TransformLayer, TransformTrack};
+
+    let mut standing = Standing::checked();
+    let start = TrackTime::from_nanos(5_000_000_000);
+    let axis = |to: f64| {
+        MotionTrack::from(
+            CubicBezierTrack::try_new(
+                CubicBezier::LINEAR,
+                start,
+                std::time::Duration::from_millis(100),
+                0.0,
+                to,
+            )
+            .expect("a track"),
+        )
+    };
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_ltrb(0.0, 0.0, 4.0, 4.0),
+        &Paint::fill(Color::RED),
+    );
+    let mut builder = SceneBuilder::new();
+    builder.push_transform(TransformLayer::tracked(
+        flui_foundation::geometry::Matrix4::IDENTITY,
+        TransformTrack::translation(axis(8.0), axis(0.0)),
+    ));
+    builder.add_picture(canvas.finish());
+    let scene = builder.build();
+    let mut at = |nanos: u64, damage| {
+        standing.frame = frame_after(standing.frame);
+        let slot = standing.slot;
+        let time = TrackTime::from_nanos(5_000_000_000 + nanos);
+        let drawn = standing
+            .context
+            .render(slot, standing.frame, &scene, damage, time)
+            .expect("the frame draws");
+        let counters = standing.context.take_last_counters(slot);
+        (drawn, counters.map(|counters| counters.region_passes))
+    };
+    assert_eq!(at(0, WHOLE).0, PresentOutcome::Presented);
+    let (drawn, passes) = at(50_000_000, DamageRegion::Unchanged);
+    assert_eq!(drawn, PresentOutcome::Presented);
+    assert!(passes.is_some_and(|passes| passes > 0), "{passes:?}");
+    assert_eq!(
+        at(50_000_000, DamageRegion::Unchanged).0,
+        PresentOutcome::NoDamage
+    );
 }

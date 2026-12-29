@@ -131,7 +131,7 @@ mod tests {
         missing.iter().map(|missing| missing.limit).collect()
     }
 
-    /// The defaults of wgpu are enough everywhere, WebGL2's off Direct3D 12,
+    /// The defaults of wgpu are enough everywhere, and so are WebGL2's,
     /// and each limit short of what the engine needs is named.
     #[test]
     fn every_limit_a_host_device_lacks_is_named() {

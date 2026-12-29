@@ -226,10 +226,16 @@ with the first frame of the new size that is drawn without a fault; until then `
 one, so the painter keeps both while it draws.
 
 **After a fault** `texture()` is still the image the frame was drawn into, and what the fault left in it
-may show until the next frame, which draws it whole. A window never shows such an image, because it
-presents a copy of the retained one (ADR-0464), and lets the retained one go. The painter lends the
-retained one itself: a copy would double the memory of every interface to hide what a fault, already a
-defect or an exhausted device, shows for one frame.
+may show until the next frame, which draws it whole. A fault of the first frame of a new size leaves the
+old one, and takes the new one with it. A window never shows such an image, because it presents a copy of
+the retained one (ADR-0464), and lets the retained one go. The painter lends the retained one itself: a
+copy would double the memory of every interface to hide what a fault, already a defect or an exhausted
+device, shows for one frame. A browser tells of a fault only after the frame settled. The old image has
+gone by then, so what the fault left is what shows, and the next frame is drawn into another image, since
+the fault may name this one itself.
+
+A hidden interface keeps its texture, also when the system is short of memory: the application may still
+sample it. The application frees it by dropping the painter.
 
 ### 6. A borrowed device keeps its owner's handlers, and the engine hears through them
 

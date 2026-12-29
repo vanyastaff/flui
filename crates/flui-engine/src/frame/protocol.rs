@@ -443,7 +443,8 @@ impl FrameProtocol {
         self.retained.release();
     }
 
-    /// Invalidates and releases any retained target after a late browser
+    /// Invalidates the retained image, and lets it go unless it is itself what is shown
+    /// (`RetainedTarget::late_fault`), after a late browser
     /// WebGPU error-scope answer reports a fault for an already settled frame,
     /// settles its charge into `ledger` when present, and marks a full repaint
     /// owed (ADR-0460 §1, §3; ADR-0464 §2).
@@ -698,8 +699,9 @@ impl FrameProtocol {
     /// The content pass's failure; [`Error::Gpu`]
     /// when the device refused the frame's work, read after its last submit
     /// and before anything commits (ADR-0460 §1): the frame is not
-    /// committed, and the retained target, where an object wgpu returned
-    /// invalid may live, is dropped.
+    /// committed, and the retained image, where an object wgpu returned
+    /// invalid may live, is dropped; one that is itself what is shown stays, and the next frame
+    /// draws it whole (ADR-0554 §5).
     pub(crate) fn run(
         &mut self,
         plan: FramePlan,
@@ -715,7 +717,9 @@ impl FrameProtocol {
         // validation, clearing `retained.valid` immediately before submission
         // and restoring it only after the error-scope verdict holds no fault
         // guarantees a half-written retained image is never presented again
-        // before a full redraw replaces it. No other submission may write a
+        // before a full redraw replaces it. An image that is itself what is shown
+        // may be seen as the fault left it until then (ADR-0554 §5). No other
+        // submission may write a
         // window's image inside this frame path: the one the glyph pages make
         // of a page's copies runs ahead of the frame's (ADR-0511 §3).
         let mut owed = self.damage.take_owed();
@@ -1126,14 +1130,13 @@ fn encode_frame(
             )?),
         ),
     };
-    let (view, texture, retained_permit) = match retained_target {
-        Some((view, texture, permit)) => (view, texture, Some(permit)),
-        None => {
-            let output = target.output.ok_or(Error::InvalidRenderTarget {
-                reason: "a frame past the retained image needs an image to be shown by",
-            })?;
-            (output.view, output.texture, None)
-        }
+    let (view, texture, retained_permit) = if let Some((view, texture, permit)) = retained_target {
+        (view, texture, Some(permit))
+    } else {
+        let output = target.output.ok_or(Error::InvalidRenderTarget {
+            reason: "a frame past the retained image needs an image to be shown by",
+        })?;
+        (output.view, output.texture, None)
     };
     let content_started = web_time::Instant::now();
     let recorded = steps.content(

@@ -191,7 +191,8 @@ impl GpuContext {
     /// Resets the context and `slot`'s retained state after a browser WebGPU
     /// error scope reports `fault` late for an already settled frame
     /// (ADR-0460 §1, §2; ADR-0464 §2): lets the shared painter go,
-    /// drops `slot`'s retained target, marks a full repaint owed
+    /// drops `slot`'s retained image, or keeps a standing one shown and has the next
+    /// frame drawn into another (ADR-0554 §5), marks a full repaint owed
     /// in `slot`'s damage tracker, lets `slot`'s external textures leave the
     /// device, and under `OutOfMemory` reclaims as under `Critical` pressure.
     pub(super) fn apply_slot_late_fault(&mut self, slot: SlotId, fault: GpuFault) {
