@@ -8849,12 +8849,15 @@ fn harness_merge_semantics_collapses_descendant_boundaries() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderMergeSemantics::default()))
             .label("merge")
-            .child(annotated(RenderSemanticsAnnotations::from_configuration(
-                alpha,
-            )))
-            .child(annotated(
-                RenderSemanticsAnnotations::from_configuration(beta).with_container(true),
-            )),
+            .child(
+                box_node(RenderStack::new())
+                    .child(annotated(RenderSemanticsAnnotations::from_configuration(
+                        alpha,
+                    )))
+                    .child(annotated(
+                        RenderSemanticsAnnotations::from_configuration(beta).with_container(true),
+                    )),
+            ),
     )
     .with_constraints(loose(200.0))
     .with_semantics_enabled()

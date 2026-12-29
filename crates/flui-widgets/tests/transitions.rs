@@ -774,7 +774,7 @@ pub(crate) fn swapping_the_decoration_keeps_the_render_object() {
             DrawOp::Rect { paint, .. } => Some(paint.color),
             _ => None,
         })
-        .last();
+        .next_back();
     assert_eq!(last, Some(Color::GREEN), "drawn over the child now");
     assert_eq!(decoration_fill(&mut t), Color::GREEN);
 
