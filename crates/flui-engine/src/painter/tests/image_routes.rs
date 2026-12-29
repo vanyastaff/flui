@@ -708,11 +708,7 @@ fn a_turned_image_costs_what_a_level_one_does() {
 /// Red-check: load `TextureKey::as_given` for every slot in `resolve_program_slots`.
 #[test]
 fn a_program_and_an_image_shader_share_a_texture() {
-    use flui_foundation::geometry::Rect;
-    use flui_painting::{
-        paint::{FilterQuality, FragmentProgram, ImageShader, ImageSlot, Paint, Shader, TileMode},
-        styling::Color,
-    };
+    use flui_painting::paint::{FragmentProgram, ImageShader, ImageSlot, Shader, TileMode};
 
     let program = FragmentProgram::try_new(
         "shows its image",
@@ -736,10 +732,10 @@ fn a_program_and_an_image_shader_share_a_texture() {
             .shader()
             .try_image(ImageSlot::SLOT_0, shader())
             .expect("the first slot is there");
-        let mut painter = super::image_sampling::painter(&device, &queue);
+        let mut painter = painter(&device, &queue);
         let mut fill = |shader| {
             let paint = Paint::fill(Color::WHITE).with_shader(shader);
-            super::image_sampling::render(
+            render(
                 &mut painter,
                 &device,
                 &queue,
