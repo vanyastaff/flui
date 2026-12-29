@@ -3,10 +3,11 @@
 
 use std::time::Duration;
 
-use flui_animation::__runtime::{Turn, Underway, take_turn, underway};
+use flui_animation::__runtime::{Underway, underway};
 use flui_animation::Curve;
 use flui_animation::{
-    Animatable, AnimatedValue, AnimatedValueView, MotionSpec, MotionValue, SpringDescription, Tween,
+    Animatable, AnimatedValue, AnimatedValueView, MotionSpec, MotionValue, SpringDescription,
+    Tween, Vsync,
 };
 use flui_foundation::geometry::Matrix4;
 use flui_view::prelude::LifecycleContext;
@@ -96,7 +97,12 @@ impl<T: MotionValue + 'static> ImplicitMotion<T> {
     /// Follow the ambient clock: call from `init_state` and
     /// `did_change_dependencies`.
     pub(crate) fn bind(&mut self, ctx: &dyn LifecycleContext) {
-        if let Err(error) = self.owner.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
+        self.bind_to(VsyncScope::maybe_of(ctx).as_ref());
+    }
+
+    /// Follow `vsync`, the ambient clock of the widget.
+    pub(crate) fn bind_to(&mut self, vsync: Option<&Vsync>) {
+        if let Err(error) = self.owner.rebind(vsync) {
             tracing::error!(%error, label = self.label, "implicit animation has no clock");
         }
     }
@@ -182,41 +188,13 @@ impl<T: MotionValue + 'static> ImplicitMotion<T> {
         underway(&self.owner)
     }
 
-    /// Move to `target` from `turn`, where a run the raster side drew leaves off; returns
-    /// whether the motion admitted it.
-    pub(crate) fn take_turn(
-        &mut self,
-        turn: Turn<T::Vector>,
-        target: T,
-        motion: &MotionSpec,
-    ) -> bool {
-        match take_turn(&mut self.owner, turn, target, motion.clone()) {
-            Ok(_run) => true,
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    label = self.label,
-                    "implicit motion refused; retaining the published run"
-                );
-                false
-            }
-        }
+    pub(crate) fn label(&self) -> &'static str {
+        self.label
     }
 
-    /// Hold `value` at once, ending the run: for a widget whose motion the raster side
-    /// draws from a track over the held value. Returns whether the value was admitted.
-    pub(crate) fn snap(&mut self, value: T) -> bool {
-        match self.owner.snap_to(value) {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    label = self.label,
-                    "implicit snap refused; retaining the published run"
-                );
-                false
-            }
-        }
+    /// The owner of the value, for an update that stages several.
+    pub(crate) fn owner_mut(&mut self) -> &mut AnimatedValue<T> {
+        &mut self.owner
     }
 
     /// The target the current run moves toward.

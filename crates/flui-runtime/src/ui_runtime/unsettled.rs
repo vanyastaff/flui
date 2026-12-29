@@ -189,6 +189,8 @@ impl UiRuntime {
     /// serves it (`PresentationState::retry_served_at`), since the runtime attempts no frame of
     /// it sooner, and at the next turn otherwise. A retry holds only its own presentation's
     /// causes: another window's frames, and the application's own work, run at the next turn.
+    /// A cause of a presentation whose frame a report's callback asked for names where that
+    /// report was created ([`PostFrameHandle::asking_for`](flui_scheduler::PostFrameHandle::asking_for)).
     /// The one rule for the runtime's half and its host's, which lists its own causes of a
     /// window, and of the whole application, through it.
     pub fn list_for_next_turn(
@@ -199,13 +201,20 @@ impl UiRuntime {
     ) {
         let now = into.at();
         let window = presentation.map(super::agent::window_of);
+        let presentation = presentation.and_then(|id| self.presentations.get(id));
         let retry = presentation
-            .and_then(|id| self.presentations.get(id))
             .and_then(PresentationState::retry_served_at)
             .filter(|retry| *retry > now);
         match retry {
             Some(retry) => into.deadline(reason, window, retry),
             None => into.next_frame(reason, window),
+        }
+        // A ticker asks for its frames itself. For another reason the site is what first asked for
+        // a frame since the last one, which may serve more than this reason.
+        if reason != UnsettledReason::Ticker
+            && let Some(presentation) = presentation
+        {
+            into.asked_by(presentation.frame_asked_by());
         }
     }
 

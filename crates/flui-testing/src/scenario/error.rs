@@ -519,6 +519,9 @@ impl fmt::Display for Diagnosis {
                 if let Some(due) = cause.due_in_ms {
                     write!(f, ", due in {due} ms")?;
                 }
+                if let Some(site) = &cause.site {
+                    write!(f, ", asked for at {}:{}", site.file, site.line)?;
+                }
             }
         }
         if !self.journal.is_empty() {

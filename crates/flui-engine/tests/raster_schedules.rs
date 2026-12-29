@@ -250,20 +250,22 @@ fn every_frame_settles_in_order_and_the_last_is_shown() {
     for through_the_platform in [false, true] {
         let goals = Goals::new();
         let taken_over = goals.must("a frame was taken over by a later one");
-        let overtaken = goals.must("a frame settled before the last was sent");
+        let overtaken = goals.must("a frame was drawn before the last was sent");
         is_varied(Schedules::new(ORDERS).run(move || {
             let wait =
                 through_the_platform.then(|| Arc::new(Event::default()) as Arc<dyn OwnerWait>);
             let mut owner = Owner::start(wait);
             let mut window = owner.open(1);
             for n in 1..=4 {
+                if n == 4 {
+                    let is_drawn = |call: &SlotCall| matches!(call, SlotCall::Render(..));
+                    overtaken.reach_if(owner.calls(window.at.slot).iter().any(is_drawn));
+                }
                 owner.draw(&mut window, n);
                 if n == 3 && through_the_platform {
                     owner.drain(&mut window);
                 }
             }
-            owner.drain(&mut window);
-            overtaken.reach_if(!window.settled.is_empty());
             owner.settle(&mut window);
             taken_over.reach_if(window.settled.len() < 4);
             assert!(

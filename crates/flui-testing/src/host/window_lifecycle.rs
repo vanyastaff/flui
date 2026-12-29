@@ -616,10 +616,31 @@ impl HeadlessHost {
     /// window it is stamped for, and the window that held focus loses it. A
     /// window that closed hears nothing, as on a real host.
     pub fn focus_window(&self, window: HeadlessWindowId) {
+        self.report_focus(window.0, true);
+    }
+
+    /// Say in the states of the windows that the user came to `window` or left
+    /// it, then report it.
+    fn report_focus(&self, window: PresentationId, focused: bool) {
+        let mut changed = Vec::new();
+        for open in &self.open {
+            let has_it = if open.id == window {
+                focused
+            } else {
+                open.window.focused.get() && !focused
+            };
+            if open.window.focused.replace(has_it) != has_it {
+                open.window.advance_revision();
+                changed.push(open.id);
+            }
+        }
         self.observe(
-            window.0,
-            flui_runtime::owner::WindowObservation::Focus(true),
+            window,
+            flui_runtime::owner::WindowObservation::Focus(focused),
         );
+        for id in changed {
+            self.observe(id, flui_runtime::owner::WindowObservation::State);
+        }
     }
 
     /// The accessibility tree `window` last published to its platform
@@ -664,10 +685,7 @@ impl HeadlessHost {
     /// its tree stays where it was. [`focus_window`](Self::focus_window)
     /// moves the OS focus between windows this host opened.
     pub fn set_window_focused(&self, focused: bool) {
-        self.observe(
-            self.primary.id,
-            flui_runtime::owner::WindowObservation::Focus(focused),
-        );
+        self.report_focus(self.primary.id, focused);
     }
 
     /// Report whether the platform lets `window` run, as a phone's host

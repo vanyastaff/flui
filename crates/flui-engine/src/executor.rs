@@ -299,6 +299,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         shared: Arc<SharedState>,
         lifecycle: Receiver<Lifecycle>,
     ) -> Self {
+        let fault_rebuilds = verdict::FaultRebuilds::of(backend.device_request_refusal());
         Self {
             backend,
             shared,
@@ -307,7 +308,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             read_at: std::cell::Cell::new(read_at),
             clock,
             rebuilds: DeviceRebuilds::default(),
-            fault_rebuilds: verdict::FaultRebuilds::default(),
+            fault_rebuilds,
             device_answered,
             request_ids: IdMint::new(),
             idle: idle::Idle::Released,

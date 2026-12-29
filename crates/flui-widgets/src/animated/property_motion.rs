@@ -6,7 +6,7 @@ use flui_animation::{
     AnimatedValue, AnimatedValueView, AnimationError, MotionSpec, MotionUpdate, MotionValue, Vsync,
     VsyncUpdate,
 };
-use flui_foundation::{ChangeNotifier, Listenable};
+use flui_foundation::{ChangeNotifier, Listenable, Subscription};
 
 /// An owner named `label` in animation diagnostics whose changes notify
 /// `notifications`.
@@ -20,15 +20,21 @@ pub(super) fn observed_property<T: MotionValue + 'static>(
     let owner = AnimatedValue::builder(initial, motion)
         .debug_label(label)
         .build_on(vsync)?;
-    let weak = Rc::downgrade(notifications);
-    let relay = owner
-        .animation()
-        .listen_with_recovery(Rc::new(move |recovery| {
-            if let Some(notifications) = weak.upgrade() {
-                notifications.notify_listeners_with_recovery(recovery);
-            }
-        }));
+    let relay = relay_to(notifications, &owner.animation());
     Ok((owner, relay))
+}
+
+/// Hands each notification of `value` on to `notifications`, until the subscription is dropped.
+pub(super) fn relay_to<T: MotionValue + 'static>(
+    notifications: &Rc<ChangeNotifier>,
+    value: &AnimatedValueView<T>,
+) -> Subscription {
+    let weak = Rc::downgrade(notifications);
+    value.listen_with_recovery(Rc::new(move |recovery| {
+        if let Some(notifications) = weak.upgrade() {
+            notifications.notify_listeners_with_recovery(recovery);
+        }
+    }))
 }
 
 #[derive(Debug)]

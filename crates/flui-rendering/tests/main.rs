@@ -63,6 +63,7 @@ mod leader_watch;
 mod child_geometry;
 #[path = "child_parent_data.rs"]
 mod child_parent_data;
+mod child_transforms;
 #[path = "layout_poison.rs"]
 mod layout_poison;
 mod lazy_demand;

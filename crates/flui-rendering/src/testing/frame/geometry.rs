@@ -23,7 +23,8 @@ pub struct RenderGeometry {
     pub size: Option<Size>,
     /// A sliver's committed geometry; `None` for a box, and for a sliver not yet laid out.
     pub sliver: Option<SliverGeometry>,
-    /// The paint offset its parent placed it at, in the parent's space.
+    /// The paint offset its parent placed it at, in the parent's space. A transform a sliver placed
+    /// it under is in [`to_window`](Self::to_window) alone.
     pub offset: Offset,
     /// The matrix from its own space into the render root's, the window's logical pixels:
     /// `None` when a render object on the way has not been laid out, never "no transform".

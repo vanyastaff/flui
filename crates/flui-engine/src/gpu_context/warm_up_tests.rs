@@ -275,7 +275,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         // The tiles of the path, then its triangles.
         let shaded = fill.clone().with_shader(shader());
         canvas.draw_path(&path, &shaded);
-        canvas.draw_path(&path, &shaded.with_anti_alias(false));
+        canvas.draw_path(&path, &shaded.with_shared_edges(true));
         canvas.draw_vertices(
             VertexMesh::new(
                 VertexMode::Triangles,
@@ -425,9 +425,9 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         canvas.draw_path(&path, &translucent_stroke);
         canvas.draw_path(&path, &edge);
         canvas.draw_path(&path, &fill);
-        // Without anti-aliasing a fill draws from triangles under every mode (ADR-0512 §4).
+        // A fill that shares its edges draws from triangles under every mode (ADR-0512 §5).
         canvas.draw_path(&path, &translucent_stroke);
-        canvas.draw_path(&path, &fill.clone().with_anti_alias(false));
+        canvas.draw_path(&path, &fill.clone().with_shared_edges(true));
         canvas.draw_path(&path, &stroke);
         for gradient in gradients() {
             canvas.draw_path(&path, &translucent_stroke);

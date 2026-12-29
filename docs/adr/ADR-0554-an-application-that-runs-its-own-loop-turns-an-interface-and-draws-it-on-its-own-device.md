@@ -294,6 +294,12 @@ again, `draw` answers `DeviceLost`. Accepted, the frame is a fault: nothing of i
 next one draws whole. A frame that is drawn pays nothing for this, an interface at rest submits
 nothing, and a loss while it rests is found by its next frame or by the watch.
 
+**A fault that repeats does not lose the device.** On a device of its own the engine answers the third
+fault in a row with a rebuild, twice at most (ADR-0460 §2). A lent device it cannot rebuild: it would
+only declare lost a device that works, the application would replace it and make its own scene again,
+and the next one would be refused the same work. So on a lent device the third fault fails its frame,
+as one past the rebuilds does, and the frames wait on the backoff until one is drawn.
+
 **In a browser** the errors of a frame arrive after it, on no thread of it, so the engine reads them
 from error scopes there, as it does on its own device (ADR-0460), and `takes` answers `false`.
 Submissions always answer `None` there and are not asked. A loss is a promise any number may wait on, so

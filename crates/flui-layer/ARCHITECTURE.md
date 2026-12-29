@@ -411,6 +411,9 @@ A `ClipRRectLayer` or a `ClipSuperellipseLayer` is made of a shape or of a `Clip
 each side over the motion. A tick damages strips along the sides that moved and the boxes of the other corners that did
 (`track::difference`), not what the clip holds, but where the renderer may cut the whole edge otherwise at one of the two times: a
 round corner under two device pixels, radii that fill a side or reach past each other, or an uneven map (`sides_damage_strips_along_their_way`, `corners_damage_their_boxes_alone`).
+A `ColorFilterLayer` made by `tint` carries a `ColorTrack`, four `MotionTrack`s of a colour in premultiplied Oklab: `color_filter()`
+is the tint at rest and `color_filter_at(at)` the one drawn, `BlendMode::SrcIn` at every time, so its ink keeps its coverage and
+the damage of a tick is the ink's footprint.
 `Geometry::at` answers for one time, and `SceneVersion::track_damage` is the difference of two
 ([ADR-0530](../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md), `tests/track_damage.rs`).
 `SceneVersion::tracks_settle_at` is the latest settle time of the version's tracks, kept by the

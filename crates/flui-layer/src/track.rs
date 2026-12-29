@@ -8,6 +8,7 @@
 mod bezier;
 mod blur;
 mod clip;
+mod color;
 mod spring;
 mod transform;
 
@@ -20,6 +21,7 @@ pub use bezier::{CubicBezier, CubicBezierTrack};
 pub use blur::BlurTrack;
 pub(crate) use clip::difference;
 pub use clip::{ClipMotion, ClipTrack, inset_shape};
+pub use color::ColorTrack;
 pub use spring::{Spring, SpringTrack};
 pub use transform::TransformTrack;
 pub(crate) use transform::{Moves, scaled_about};
