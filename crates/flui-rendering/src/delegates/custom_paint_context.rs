@@ -70,7 +70,7 @@ impl<'a> CustomPaintContext<'a> {
     /// canvas and in a save of its own: the transform and the clips the painter leaves end with it.
     ///
     /// A track that rests by `settled` was drawn to its end, and is not stated again
-    /// ([`Self::draw_in_moving_color`]).
+    /// ([`Self::draw_in_moving_color`], [`Self::draw_in_motion`]).
     ///
     /// The save is made when the painter first asks for the canvas, so one that bounds all it
     /// draws ([`Self::draw_within`]) costs a paint out of view no canvas.

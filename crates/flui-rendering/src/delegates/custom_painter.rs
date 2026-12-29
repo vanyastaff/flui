@@ -120,9 +120,12 @@ pub trait CustomPainter: Any + Debug {
     }
 
     /// The raster side drew each motion track the painter stated
-    /// ([`CustomPaintContext::draw_in_moving_color`]) that rests by `at`; the host paints again
-    /// after it. A painter that keeps its motion drops the run here, and a run stated since may
-    /// still be under way, so it compares with `at`.
+    /// ([`CustomPaintContext::draw_in_moving_color`], [`CustomPaintContext::draw_in_motion`]) that
+    /// rests by `at`; the host paints again after it. A painter that keeps its motion drops the
+    /// run here, and a run stated since may still be under way, so it compares with `at`.
+    ///
+    /// A motion that the painter's last paint left out, or that is out of view as it ends, gets no
+    /// report: a painter that has to act at the end keeps a timer of its own.
     fn motion_settled(&self, at: TrackTime) {
         let _ = at;
     }

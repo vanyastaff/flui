@@ -746,7 +746,7 @@ pub fn a_hover_fades_with_no_frame_of_the_tree() {
 }
 
 /// A press grows its wave, holds it at its last radius and fades it at the release, each with no
-/// frame from the tree; the painter comes off once the fade ends.
+/// frame from the tree on the way; the painter comes off once the fade ends.
 pub fn a_wave_grows_and_fades_with_no_frame_of_the_tree() {
     let mut t = mount(tinted(well()));
     let still = |t: &mut Tester| {
@@ -797,10 +797,7 @@ pub fn a_wave_grows_and_fades_with_no_frame_of_the_tree() {
 /// the wave by the same curves, stretched, a paint of the well at a frame.
 pub fn a_slowed_clock_animates_the_wave_in_the_tree() {
     let mut t = mount(tinted(well()));
-    let slowed = MotionPreference::from_duration_scale(4.0).expect("a valid scale");
-    t.platform()
-        .set_system_preferences(SystemPreferences::default().with_motion(slowed));
-    t.pump_for(ms(16));
+    slow_down(&mut t);
     down(&mut t, 50.0, 20.0);
     t.pump_for(ms(100));
     let (_, early, faint) = waves(&mut t)[0];
@@ -812,6 +809,99 @@ pub fn a_slowed_clock_animates_the_wave_in_the_tree() {
     t.pump_for(ms(1200));
     assert!(waves(&mut t).is_empty(), "the wave ran out");
     t.finish();
+}
+
+/// Whether a painter is attached.
+fn attached(t: &mut Tester) -> bool {
+    let painters = (t.frame()).read_all::<RenderCustomPaint, bool>(|node| node.painter().is_some());
+    painters.into_iter().any(|(_, painted)| painted)
+}
+
+/// A wave the scene does not show as it ends gets no report from the raster side, and ends all the
+/// same: motion reduced while it fades, a box too large for a wave.
+pub fn a_wave_the_scene_does_not_show_ends_too() {
+    for reduced in [true, false] {
+        let huge = OverflowBox::new()
+            .alignment(Alignment::TOP_LEFT)
+            .max_width(1.5e308)
+            .max_height(1.5e308)
+            .child(
+                InkWell::new()
+                    .child(
+                        SizedBox::new(1.5e308, 1.5e308).child(
+                            Align::new(Alignment::TOP_LEFT)
+                                .child(SizedBox::new(40.0, 20.0).child(Text::new("Ink"))),
+                        ),
+                    )
+                    .on_tap(|_| {}),
+            );
+        let mut t = if reduced {
+            mount(tinted(well()))
+        } else {
+            mount(tinted(huge))
+        };
+        assert!(!attached(&mut t));
+        down(&mut t, 10.0, 10.0);
+        t.pump_for(ms(300));
+        assert!(attached(&mut t));
+        lift(&mut t);
+        if reduced {
+            t.platform().set_motion(MotionOverride::Reduce);
+        }
+        t.pump_for(ms(400));
+        t.pump_for(ms(16));
+        assert!(!attached(&mut t), "reduced: {reduced}");
+        t.finish();
+    }
+}
+
+/// A press that outlives the wave that carried it goes to the state layer as the wave ends.
+pub fn the_state_layer_takes_up_a_press_that_outlives_its_wave() {
+    let states = WidgetStatesController::default();
+    let mut t = mount(tinted(well().states_controller(states.clone())));
+    down(&mut t, 50.0, 20.0);
+    t.pump_for(ms(100));
+    let held = states.hold_pressed();
+    lift(&mut t);
+    t.pump_for(ms(100));
+    assert_eq!(waves(&mut t).len(), 1, "the wave fades");
+    t.pump_for(ms(400));
+    t.pump_for(ms(16));
+    assert!(waves(&mut t).is_empty(), "the wave ran out");
+    let layers = layers(&mut t);
+    assert_eq!(layers.len(), 1, "one state layer: {:?}", ink(&mut t));
+    assert_close(layers[0], 0.10, "the press on the state layer");
+    drop(held);
+    t.finish();
+}
+
+/// A wave held as the clock slows is let go by an animation at the slower pace, from where it is.
+pub fn a_wave_held_as_the_clock_slows_fades_at_the_slower_pace() {
+    let mut t = mount(tinted(well()));
+    down(&mut t, 50.0, 20.0);
+    t.pump_for(ms(300));
+    let (_, grown, _) = waves(&mut t)[0];
+    slow_down(&mut t);
+    lift(&mut t);
+    t.pump_for(ms(200));
+    let fading = waves(&mut t);
+    assert_eq!(fading.len(), 1, "a third of the way out: {fading:?}");
+    assert_close(fading[0].1, grown, "the wave stands at its last radius");
+    assert!(
+        0.05 < fading[0].2 && fading[0].2 < 0.09,
+        "part of the way out: {fading:?}"
+    );
+    t.pump_for(ms(600));
+    assert!(waves(&mut t).is_empty(), "the wave ran out");
+    t.finish();
+}
+
+/// Durations take four times as long from here on.
+fn slow_down(t: &mut Tester) {
+    let slowed = MotionPreference::from_duration_scale(4.0).expect("a valid scale");
+    t.platform()
+        .set_system_preferences(SystemPreferences::default().with_motion(slowed));
+    t.pump_for(ms(16));
 }
 
 /// The state layer at rest, `None` while it moves.

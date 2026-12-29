@@ -19,6 +19,7 @@ use flui_sdk::painting::{
     CubicBezier, CubicBezierTrack, CustomPaintContext, CustomPainter, InkMotion, TrackError,
     TrackTime, TransformTrack,
 };
+use flui_sdk::scheduler::{AsyncDriver, TaskToken, TimerHandle};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, InheritedView, RebuildHandle, impl_inherited_view};
 use flui_sdk::widgets::{
@@ -341,6 +342,12 @@ struct StatedExit {
     fade_in_cap: Option<f64>,
 }
 
+impl StatedExit {
+    fn ends(&self) -> TrackTime {
+        self.begins.saturating_add(WAVE_FADE_OUT)
+    }
+}
+
 impl StatedRun {
     /// The fade-in at `now`.
     fn fade_in(&self, now: TrackTime) -> f64 {
@@ -364,7 +371,7 @@ impl StatedRun {
     }
 
     fn finished(&self, now: TrackTime) -> bool {
-        (self.exit).is_some_and(|exit| exit.begins.saturating_add(WAVE_FADE_OUT) <= now)
+        (self.exit).is_some_and(|exit| exit.ends() <= now)
     }
 
     /// The motion of a disc of the wave's last radius, `growth` times as large at the press, about
@@ -516,7 +523,7 @@ fn duration_ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
-/// A unit run over `duration` on `vsync`, repainting through `repaint`.
+/// A unit run over `duration` on `vsync` from `progress`, repainting through `repaint`.
 /// When it settles forward, `settled` re-syncs the state layer. Returns the
 /// run and the repaint listener's subscription beside it: hold both, drop
 /// both.
@@ -526,6 +533,7 @@ fn start_run(
     vsync: Option<&Vsync>,
     repaint: &Rc<ChangeNotifier>,
     settled: Option<Weak<Indication>>,
+    progress: f64,
 ) -> (DrivenController, Subscription) {
     let owner = AnimationController::builder(duration)
         .debug_label(label)
@@ -547,10 +555,17 @@ fn start_run(
             }))
             .forget();
     }
-    if let Err(error) = owner.controller().forward_from(0.0) {
+    if let Err(error) = owner.controller().forward_from(progress) {
         tracing::debug!(?error, label, "InkWell ripple run failed to start");
     }
     (owner, listening)
+}
+
+/// The tasks and the clock of the UI runtime.
+#[derive(Clone)]
+pub(crate) struct Alarm {
+    pub(crate) driver: AsyncDriver,
+    pub(crate) timer: TimerHandle,
 }
 
 /// An [`InkWell`](crate::InkWell)'s state layer and ripple, shared by its
@@ -569,6 +584,12 @@ pub(crate) struct Indication {
     /// wave carries the press.
     contacts: RefCell<Vec<NonZeroU64>>,
     scope: RefCell<MotionScope>,
+    /// What ends the waves the raster side draws; `None` in a tree bound to no UI runtime.
+    alarm: Option<Alarm>,
+    /// The timer that ends the waves the raster side draws. Its report that their tracks rest may
+    /// come first, and never comes for a wave the scene does not show: one out of view, in a box
+    /// too large for it, or under motion reduced since.
+    ending: RefCell<Option<TaskToken>>,
     /// Notified on every animation tick and style change.
     repaint: Rc<ChangeNotifier>,
     /// Rebuilds the well, so a press attaches the painter.
@@ -596,6 +617,7 @@ impl Indication {
         states: WidgetStatesController,
         style: IndicationStyle,
         rebuild: RebuildHandle,
+        alarm: Option<Alarm>,
     ) -> Rc<Self> {
         Rc::new_cyclic(|this: &Weak<Self>| Self {
             states: RefCell::new(states),
@@ -606,6 +628,8 @@ impl Indication {
             layer_listening: RefCell::new(None),
             contacts: RefCell::new(Vec::new()),
             scope: RefCell::default(),
+            alarm,
+            ending: RefCell::new(None),
             repaint: Rc::new(ChangeNotifier::new()),
             rebuild,
             painted: Cell::new(false),
@@ -803,26 +827,12 @@ impl Indication {
             self.contacts.borrow_mut().push(pointer);
         }
         if ripples {
-            let stated = self.scope.borrow().track_start();
-            let run = if let Some(pressed) = stated {
-                WaveRun::Stated(StatedRun {
+            let run = match self.track_start() {
+                Some(pressed) => WaveRun::Stated(StatedRun {
                     pressed,
                     exit: None,
-                })
-            } else {
-                let (enter, listening) = start_run(
-                    "InkWell.ripple",
-                    WAVE_RADIUS,
-                    self.vsync().as_ref(),
-                    &self.repaint,
-                    None,
-                );
-                WaveRun::Animated(AnimatedRun {
-                    enter,
-                    listening,
-                    exit: None,
-                    fade_in_cap: 1.0,
-                })
+                }),
+                None => WaveRun::Animated(self.animate(0.0)),
             };
             let wave = Wave {
                 origin,
@@ -860,12 +870,82 @@ impl Indication {
         self.end(|held| held == pointer, true);
     }
 
+    /// When a wave stated now starts, `None` where an animation has to run it.
+    fn track_start(&self) -> Option<TrackTime> {
+        self.alarm.as_ref()?;
+        self.scope.borrow().track_start()
+    }
+
+    /// The animation of a wave from `progress` of its growth on.
+    fn animate(&self, progress: f64) -> AnimatedRun {
+        let (enter, listening) = start_run(
+            "InkWell.ripple",
+            WAVE_RADIUS,
+            self.vsync().as_ref(),
+            &self.repaint,
+            None,
+            progress,
+        );
+        AnimatedRun {
+            enter,
+            listening,
+            exit: None,
+            fade_in_cap: 1.0,
+        }
+    }
+
+    /// Has an animation take over each wave `matches` selects that is still held, from where it
+    /// is: a wave stated while runs moved with the clock is let go where they no longer do.
+    fn animate_held(&self, matches: impl Fn(Option<NonZeroU64>) -> bool, now: TrackTime) {
+        let held: Vec<(usize, f64)> = (self.waves.borrow().iter().enumerate())
+            .filter(|(_, wave)| matches(wave.pointer))
+            .filter_map(|(index, wave)| match &wave.run {
+                WaveRun::Stated(run) if run.exit.is_none() => {
+                    let elapsed = now.saturating_duration_since(run.pressed);
+                    let progress = duration_ms(elapsed) / duration_ms(WAVE_RADIUS);
+                    Some((index, progress.min(1.0)))
+                }
+                WaveRun::Stated(_) | WaveRun::Animated(_) => None,
+            })
+            .collect();
+        for (index, progress) in held {
+            let run = WaveRun::Animated(self.animate(progress));
+            if let Some(wave) = self.waves.borrow_mut().get_mut(index) {
+                wave.run = run;
+            }
+        }
+    }
+
+    /// Has a timer end the waves let go, once the fade-out of the last has run.
+    fn arm_ending(&self, now: TrackTime) {
+        let ends = |wave: &Wave| match &wave.run {
+            WaveRun::Stated(run) => run.exit.as_ref().map(StatedExit::ends),
+            WaveRun::Animated(_) => None,
+        };
+        let last = self.waves.borrow().iter().filter_map(ends).max();
+        let Some((last, alarm)) = last.zip(self.alarm.as_ref()) else {
+            return;
+        };
+        let sleep = alarm.timer.sleep(last.saturating_duration_since(now));
+        let indication = Weak::clone(&self.this);
+        let task = alarm.driver.spawn_local(Box::pin(async move {
+            sleep.await;
+            if let Some(indication) = indication.upgrade() {
+                indication.end_stated_waves(indication.now());
+            }
+        }));
+        drop(self.ending.replace(Some(task)));
+    }
+
     fn end(&self, matches: impl Fn(Option<NonZeroU64>) -> bool, cancelled: bool) {
         self.contacts
             .borrow_mut()
             .retain(|&held| !matches(Some(held)));
         let vsync = self.vsync();
         let now = self.now();
+        if self.track_start().is_none() {
+            self.animate_held(&matches, now);
+        }
         let mut ending = Vec::new();
         for (index, wave) in self.waves.borrow_mut().iter_mut().enumerate() {
             if !matches(wave.pointer) {
@@ -886,6 +966,7 @@ impl Indication {
                 WaveRun::Stated(_) | WaveRun::Animated(_) => {}
             }
         }
+        self.arm_ending(now);
         for (index, delay_ms, fade_in) in ending {
             let total_ms = delay_ms + duration_ms(WAVE_FADE_OUT);
             let (run, listening) = start_run(
@@ -894,6 +975,7 @@ impl Indication {
                 vsync.as_ref(),
                 &self.repaint,
                 Some(Weak::clone(&self.this)),
+                0.0,
             );
             let mut waves = self.waves.borrow_mut();
             if let Some(Wave {
@@ -921,6 +1003,7 @@ impl Indication {
         self.disposed.set(true);
         let waves = std::mem::take(&mut *self.waves.borrow_mut());
         drop(waves);
+        drop(self.ending.take());
         self.release_layer();
     }
 
@@ -929,17 +1012,25 @@ impl Indication {
         if let Some(layer) = self.layer.borrow_mut().as_mut() {
             layer.settle(at);
         }
-        // Stated waves only: an animated one is let go by the next press.
+        if !self.end_stated_waves(at) {
+            self.detach_when_idle();
+        }
+    }
+
+    /// Lets the waves go that the raster side has drawn to their end by `at`, and answers whether
+    /// there was one. An animated wave is let go by the next press.
+    fn end_stated_waves(&self, at: TrackTime) -> bool {
         let stated = |wave: &Wave| matches!(wave.run, WaveRun::Stated(_));
         let gone: Vec<Wave> = (self.waves.borrow_mut())
             .extract_if(.., |wave| stated(wave) && wave.finished(at))
             .collect();
-        if gone.is_empty() {
-            self.detach_when_idle();
-        } else {
+        let ended = !gone.is_empty();
+        if ended {
             // A press the wave carried may still hold: the state layer takes it up.
             self.sync();
+            self.detach_when_idle();
         }
+        ended
     }
 
     /// Draws the waves inside `shape`, the well's of `size`.

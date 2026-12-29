@@ -34,8 +34,10 @@ and a short queue of waves, painted by a background `CustomPaint` under the
 child and clipped to the well's shape. A wave is recorded once, as the disc of its last
 radius, and states its growth as a scale track and its fades as alpha tracks (an
 `InkMotion`) from the times of the press and of the release, so a press costs a paint at
-its start, one at its release and one at its end; where the raster side may not run it
-(`MotionScope::track_start`), two animations drive the same formulas. There is no registry on an ancestor
+its start, one at its release, one at its end and, held past its growth, one as it rests.
+A timer ends the wave, since the raster side reports no motion that the scene does not
+show. Where the raster side may not run it (`MotionScope::track_start`), two animations
+drive the same formulas, from where the wave is if that changes while it is held. There is no registry on an ancestor
 `Material`, so ink never bleeds into a neighbour. While ripples run, the wave
 carries the pressed alpha and the state layer leaves `Pressed` out; reduced
 motion keeps the state layer (with `Pressed`) and grows no wave. Colours come

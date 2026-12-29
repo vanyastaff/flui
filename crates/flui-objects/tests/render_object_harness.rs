@@ -5364,9 +5364,13 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
 /// at once in a bounded drawing, it is drawn as it rests, and ink that rests at no alpha not at
 /// all.
 ///
-/// Red-check: draw the ink of a motion that rests at no alpha, and a circle stays.
-/// Red-check: multiply one fade alone, and the alpha halfway is a half.
+/// The clip stands inside the fades, where the engine multiplies their alpha into the ink and takes
+/// no target.
+///
+/// Red-check: draw the ink that rests at no alpha in `CustomPaintContext::draw_in_motion`, and a
+/// circle stays; put its clip outside the fades there, and the order of the layers is another.
 fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
+    use flui_layer::testing::inspect::structure;
     use flui_layer::{CubicBezier, CubicBezierTrack, SceneVersion, TrackTime, TransformTrack};
     use flui_rendering::delegates::InkMotion;
     use flui_rendering::testing::frame::shown_commands;
@@ -5451,6 +5455,11 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
         let faded = 0.5 * f64::midpoint(1.0, alpha);
         assert_eq!(shown(&run, start), [(circle(4.0), 0.0, Some(BOX))]);
         assert_eq!(shown(&run, half), [(circle(6.0), faded, Some(BOX))]);
+        let order: Vec<_> = structure(run.layer_tree().expect("a painted frame"))
+            .into_iter()
+            .filter(|kind| ["Opacity", "ClipRRect", "Transform"].contains(kind))
+            .collect();
+        assert_eq!(order, ["Opacity", "Opacity", "ClipRRect", "Transform"]);
         assert_eq!(run.owner_mut().settle_tracks(end), 1);
         run.pump();
         // At rest the clip is a command of the painter's own chunk.

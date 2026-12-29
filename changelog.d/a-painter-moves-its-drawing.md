@@ -11,5 +11,6 @@
 
 ### Changed
 
-- **`flui-material`**: the waves of an `InkWell` grow and fade with no frame of the tree between the press, the release and the end.
+- **`flui-material`**: the waves of an `InkWell` grow and fade with no frame of the tree on the way: one at the press, at the release and
+  at the end, and one as a held wave comes to rest.
 - **`flui-engine`**: an opacity group whose only content is another one that needs no target needs none either.

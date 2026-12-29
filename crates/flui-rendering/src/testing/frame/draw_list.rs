@@ -194,6 +194,7 @@ impl<'a> IntoIterator for &'a DrawList {
 
 /// A draw command as the raster side shows it at a time: what [`shown_commands`] reads.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ShownCommand {
     /// The command, its transform to the window's space, moving transforms where they stand.
     pub command: DrawCommandBuf,

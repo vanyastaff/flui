@@ -453,6 +453,18 @@ fn ink_feedback_contracts() {
             ink_ripple::a_hover_fades_with_no_frame_of_the_tree,
         ),
         (
+            "ink_ripple::a wave the scene does not show ends too",
+            ink_ripple::a_wave_the_scene_does_not_show_ends_too,
+        ),
+        (
+            "ink_ripple::the state layer takes up a press that outlives its wave",
+            ink_ripple::the_state_layer_takes_up_a_press_that_outlives_its_wave,
+        ),
+        (
+            "ink_ripple::a wave held as the clock slows fades at the slower pace",
+            ink_ripple::a_wave_held_as_the_clock_slows_fades_at_the_slower_pace,
+        ),
+        (
             "ink_ripple::a slowed clock animates the wave in the tree",
             ink_ripple::a_slowed_clock_animates_the_wave_in_the_tree,
         ),
