@@ -13,6 +13,7 @@ mod ahead;
 mod batches;
 mod bindings;
 mod dfg;
+mod environments;
 #[cfg(all(test, feature = "testing"))]
 pub(crate) use dfg::sample_dfg;
 mod cards;

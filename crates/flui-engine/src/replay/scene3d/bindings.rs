@@ -19,6 +19,9 @@ const MAX_IDLE_FRAMES: u64 = 60;
 /// end drops every group that frame did not bind.
 const MAX_CACHED_MATERIALS: usize = 256;
 
+/// Scene groups kept: two environments, each with a shadow map and without.
+const MAX_SCENE_GROUPS: usize = 4;
+
 /// The views a material binds; instances that bind the same views and image
 /// range share one bind group, and their batches one material index.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -27,6 +30,16 @@ pub(super) struct MaterialBinding {
     pub(super) range: crate::resources::image_range::ImageRangeBinding,
     pub(super) metallic_roughness: wgpu::TextureView,
     pub(super) normal: wgpu::TextureView,
+}
+
+/// What the scene group names that may change between scenes and frames.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct SceneBinding {
+    pub(super) buffer: wgpu::Buffer,
+    /// The shadow map or its stand-in.
+    pub(super) shadow: wgpu::TextureView,
+    /// The environment map or its stand-in.
+    pub(super) environment: wgpu::TextureView,
 }
 
 /// How many times longer than wide a pixel of a face may be on its texture and still be read at the
@@ -40,8 +53,8 @@ pub(super) struct SceneSamplers {
     /// Trilinear, repeating and anisotropic: a material's textures, on faces that turn from the
     /// camera.
     material: wgpu::Sampler,
-    /// Bilinear and clamped to the edge: the DFG table.
-    dfg: wgpu::Sampler,
+    /// Trilinear and clamped to the edge: the DFG table and the environment map.
+    clamped: wgpu::Sampler,
 }
 
 impl SceneSamplers {
@@ -66,8 +79,8 @@ impl SceneSamplers {
                 anisotropy_clamp: MATERIAL_ANISOTROPY,
                 ..Default::default()
             }),
-            dfg: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("FLUI Scene3d Bilinear Clamp Sampler"),
+            clamped: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("FLUI Scene3d Trilinear Clamp Sampler"),
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
@@ -94,9 +107,8 @@ struct CachedMaterial {
 pub(super) struct BindGroupCache {
     /// The shadow pass's group over the frame buffer.
     shadow: Option<(wgpu::Buffer, wgpu::BindGroup)>,
-    /// The PBR scene group over the frame buffer and a shadow view: at most
-    /// one per shadow view a scene binds (the shadow map and its stand-in).
-    scene: SmallVec<[(wgpu::Buffer, wgpu::TextureView, wgpu::BindGroup); 2]>,
+    /// The PBR scene groups over the frame buffer, the most recently made last.
+    scene: SmallVec<[(SceneBinding, wgpu::BindGroup); MAX_SCENE_GROUPS]>,
     materials: FxHashMap<MaterialBinding, CachedMaterial>,
     /// The WBOIT resolve group over the accumulation and weight views.
     wboit_resolve: Option<(wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
@@ -149,21 +161,16 @@ impl BindGroupCache {
     }
 
     /// The PBR scene group: a region's scene uniforms at a dynamic offset,
-    /// the shadow view and its comparison sampler, and the DFG table, which
-    /// lives as long as the resources and so is no part of the key.
+    /// the shadow view and its comparison sampler, the environment map, and the
+    /// DFG table, which lives as long as the resources and so is no part of the key.
     pub(super) fn scene(
         &mut self,
         device: &wgpu::Device,
         layouts: &GroupLayouts<'_>,
-        buffer: &wgpu::Buffer,
-        shadow_view: &wgpu::TextureView,
+        binding: &SceneBinding,
         dfg: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
-        if let Some((_, _, group)) = self
-            .scene
-            .iter()
-            .find(|(cached, view, _)| cached == buffer && view == shadow_view)
-        {
+        if let Some((_, group)) = self.scene.iter().find(|(cached, _)| cached == binding) {
             return group.clone();
         }
         let group = self.create(
@@ -175,13 +182,13 @@ impl BindGroupCache {
                     wgpu::BindGroupEntry {
                         binding: 0,
                         resource: region_binding(
-                            buffer,
+                            &binding.buffer,
                             std::mem::size_of::<super::uniforms::Scene3dUniforms>() as u64,
                         ),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(shadow_view),
+                        resource: wgpu::BindingResource::TextureView(&binding.shadow),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
@@ -193,16 +200,21 @@ impl BindGroupCache {
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,
-                        resource: wgpu::BindingResource::Sampler(&layouts.samplers.dfg),
+                        resource: wgpu::BindingResource::Sampler(&layouts.samplers.clamped),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&binding.environment),
                     },
                 ],
             },
         );
         // A group over a replaced buffer is never bound again, and would
-        // hold that buffer alive; a third shadow view replaces the oldest
-        // entry. Every scene asks for its scene group, so no group outlives
-        // the frame its buffer was replaced in.
-        self.scene.retain(|(cached, _, _)| cached == buffer);
+        // hold that buffer alive; one more than the cache keeps replaces the
+        // oldest entry. Every scene asks for its scene group, so no group
+        // outlives the frame its buffer was replaced in.
+        let buffer = &binding.buffer;
+        self.scene.retain(|(cached, _)| cached.buffer == *buffer);
         if self
             .shadow
             .as_ref()
@@ -210,11 +222,10 @@ impl BindGroupCache {
         {
             self.shadow = None;
         }
-        if self.scene.len() >= 2 {
+        if self.scene.len() >= MAX_SCENE_GROUPS {
             self.scene.remove(0);
         }
-        self.scene
-            .push((buffer.clone(), shadow_view.clone(), group.clone()));
+        self.scene.push((binding.clone(), group.clone()));
         group
     }
 
@@ -316,7 +327,7 @@ impl BindGroupCache {
         }
     }
 
-    /// Drops the scene groups, so a shadow map evicted as idle is freed.
+    /// Drops the scene groups, so an evicted shadow map or environment map is freed.
     pub(super) fn forget_scene_groups(&mut self) {
         self.scene.clear();
     }

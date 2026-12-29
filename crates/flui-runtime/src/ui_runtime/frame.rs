@@ -1684,6 +1684,7 @@ impl UiRuntime {
             memory_glyphs_bytes = held(MemoryHolderKind::Glyphs),
             memory_color_luts_bytes = held(MemoryHolderKind::ColorLuts),
             memory_scene_meshes_bytes = held(MemoryHolderKind::SceneMeshes),
+            memory_scene_environments_bytes = held(MemoryHolderKind::SceneEnvironments),
             memory_offscreen_targets_bytes = held(MemoryHolderKind::OffscreenTargets),
             memory_scene_images_bytes = held(MemoryHolderKind::SceneImages),
             memory_pass_attachments_bytes = held(MemoryHolderKind::PassAttachments),
