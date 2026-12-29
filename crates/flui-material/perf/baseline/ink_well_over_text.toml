@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [ink_well_over_text]
-allocations = 47
-bytes = 6094
-elements = 3
+allocations = 44
+bytes = 5429
+elements = 2
 reallocations = 1
-render_nodes = 2
+render_nodes = 1
