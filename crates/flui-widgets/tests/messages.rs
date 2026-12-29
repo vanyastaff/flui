@@ -828,7 +828,7 @@ impl flui_widgets::LocalizationsDelegate for GreetingDelegate {
 struct Delegated {
     second: flui_testing::widgets::SharedSignal<bool>,
     delegates: [flui_widgets::BoxedLocalizationsDelegate; 2],
-    seen: Rc<RefCell<Option<Option<&'static str>>>>,
+    seen: Rc<RefCell<Option<&'static str>>>,
 }
 
 struct DelegatedState {
@@ -850,7 +850,8 @@ impl ViewState<Delegated> for DelegatedState {
         let delegate = view.delegates[usize::from(self.second.get(ctx))].clone();
         let reader = Probe {
             read: Rc::new(|ctx: &dyn BuildContext| {
-                Localizations::maybe_of::<Greeting>(ctx).map(|greeting| greeting.0)
+                Localizations::maybe_of::<Greeting>(ctx)
+                    .map_or("no greeting", |greeting| greeting.0)
             }),
             captured: Rc::clone(&view.seen),
         };
@@ -877,12 +878,12 @@ fn a_new_delegate_list_in_the_same_locale_loads_its_resources() {
         flui_testing::scenario::TestWindow::default(),
     );
     t.pump();
-    assert_eq!(view.seen.borrow_mut().take(), Some(Some("first")));
+    assert_eq!(view.seen.borrow_mut().take(), Some("first"));
     view.second.set(true);
     t.pump();
     assert_eq!(
         view.seen.borrow_mut().take(),
-        Some(Some("second")),
+        Some("second"),
         "the scope loaded the new delegate"
     );
     t.finish();
