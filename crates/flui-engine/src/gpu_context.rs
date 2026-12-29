@@ -1399,8 +1399,7 @@ impl RasterBackend for GpuContext {
             Some(ContextSlot::Window(window)) => window.snapshot_source(),
             Some(ContextSlot::Offscreen(entry)) => entry.snapshot_source(),
             // Lent to the application, which has it to copy.
-            Some(ContextSlot::Standing(_)) => None,
-            None => None,
+            Some(ContextSlot::Standing(_)) | None => None,
         };
         let Some((texture, format, size, frame)) = source else {
             return Some(crate::executor::SnapshotAnswer::Refused(

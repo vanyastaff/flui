@@ -1126,14 +1126,13 @@ fn encode_frame(
             )?),
         ),
     };
-    let (view, texture, retained_permit) = match retained_target {
-        Some((view, texture, permit)) => (view, texture, Some(permit)),
-        None => {
-            let output = target.output.ok_or(Error::InvalidRenderTarget {
-                reason: "a frame past the retained image needs an image to be shown by",
-            })?;
-            (output.view, output.texture, None)
-        }
+    let (view, texture, retained_permit) = if let Some((view, texture, permit)) = retained_target {
+        (view, texture, Some(permit))
+    } else {
+        let output = target.output.ok_or(Error::InvalidRenderTarget {
+            reason: "a frame past the retained image needs an image to be shown by",
+        })?;
+        (output.view, output.texture, None)
     };
     let content_started = web_time::Instant::now();
     let recorded = steps.content(
