@@ -39,7 +39,7 @@ use flui_protocol::input::{
     SwipeParams, TapParams, TypeMode, TypeTextParams,
 };
 use flui_protocol::locator::{LocateParams, Locator, Matches, Pick, Target};
-use flui_protocol::method::{self, Addressed, Method};
+use flui_protocol::method::{self, Addressed, Authority, Method};
 use flui_protocol::session::{Empty, Platform, WindowParams};
 use flui_protocol::snapshot::Snapshot;
 use flui_protocol::tree::{ElementRef, WindowId};
@@ -539,7 +539,7 @@ fn choose_path(
             format!(
                 "the target takes no {} input{}",
                 policy.prefer.name(),
-                if policy.prefer == InputPath::Os && forms.os {
+                if policy.prefer == InputPath::Os && forms.os && driver.allows(Authority::Os) {
                     "; attach an OS lane"
                 } else {
                     ""

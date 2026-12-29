@@ -15,6 +15,13 @@ pub struct Break {
     pub site: Site,
     /// The file it changes, from the root of the test's package.
     pub file: PathBuf,
+    /// The places of the file it changes, all at once: two guards that answer alike fall together.
+    hunks: Vec<Hunk>,
+}
+
+/// One place of a file, as it is and as a break leaves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Hunk {
     /// The lines the code has, without their indentation.
     before: Vec<String>,
     /// The lines the break puts there.
@@ -43,7 +50,7 @@ impl Break {
         let mut breaks = Vec::new();
         let mut at = 0;
         while at < lines.len() {
-            let is_named = comment(lines[at]).is_some_and(|said| said.starts_with(RED_CHECK));
+            let is_named = comment(lines[at]).is_some_and(|said| said.contains(RED_CHECK));
             if !is_named {
                 at += 1;
                 continue;
@@ -76,7 +83,7 @@ impl Break {
     }
 
     fn of(diff: &[&str], site: Site) -> Result<Self> {
-        let (file, hunk) = diff
+        let (file, hunks) = diff
             .split_first()
             .filter(|(file, _)| {
                 Path::new(file)
@@ -84,14 +91,6 @@ impl Break {
                     .is_some_and(|kind| kind == "rs" || kind == "wgsl")
             })
             .context("the first line of a break's diff is the file it changes")?;
-        let side = |own: char, other: char| -> Vec<String> {
-            hunk.iter()
-                .filter(|line| !line.starts_with(other))
-                .map(|line| line.strip_prefix(own).unwrap_or(line).trim().to_owned())
-                .filter(|line| !line.is_empty())
-                .collect()
-        };
-        let (before, after) = (side('-', '+'), side('+', '-'));
         let file = PathBuf::from(file.trim());
         // Only a file of the package is written, and only in the worktree.
         ensure!(
@@ -100,14 +99,11 @@ impl Break {
             "a break changes a file of its package, not {}",
             file.display()
         );
-        ensure!(!before.is_empty(), "a break's diff has a line of the code");
-        ensure!(before != after, "a break's diff changes something");
-        Ok(Self {
-            site,
-            file,
-            before,
-            after,
-        })
+        let hunks = hunks
+            .split(|line| line.starts_with("@@"))
+            .map(Hunk::of)
+            .collect::<Result<_>>()?;
+        Ok(Self { site, file, hunks })
     }
 
     /// `text`, the file it changes, broken.
@@ -116,19 +112,41 @@ impl Break {
     ///
     /// The lines it changes are not in `text`, or are there more than once.
     pub fn apply(&self, text: &str) -> Result<String> {
+        self.hunks.iter().try_fold(text.to_owned(), |text, hunk| {
+            hunk.apply(&text)
+                .with_context(|| self.file.display().to_string())
+        })
+    }
+}
+
+impl Hunk {
+    fn of(lines: &[&str]) -> Result<Self> {
+        let side = |own: char, other: char| -> Vec<String> {
+            lines
+                .iter()
+                .filter(|line| !line.starts_with(other))
+                .map(|line| line.strip_prefix(own).unwrap_or(line).trim().to_owned())
+                .filter(|line| !line.is_empty())
+                .collect()
+        };
+        let (before, after) = (side('-', '+'), side('+', '-'));
+        ensure!(!before.is_empty(), "a break's diff has a line of the code");
+        ensure!(before != after, "a break's diff changes something");
+        Ok(Self { before, after })
+    }
+
+    fn apply(&self, text: &str) -> Result<String> {
         let lines: Vec<&str> = text.lines().collect();
         let mut found = (0..lines.len()).filter_map(|start| self.stands_at(&lines, start));
         let Some(place) = found.next() else {
             bail!(
-                "{} no longer has the lines:\n{}",
-                self.file.display(),
+                "the file no longer has the lines:\n{}",
                 self.before.join("\n")
             );
         };
         ensure!(
             found.next().is_none(),
-            "{} has these lines more than once; a line around them tells which:\n{}",
-            self.file.display(),
+            "the file has these lines more than once; a line around them tells which:\n{}",
             self.before.join("\n")
         );
         let broken = lines[..place.start]

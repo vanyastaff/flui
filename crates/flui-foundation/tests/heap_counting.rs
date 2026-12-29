@@ -4,6 +4,7 @@
 
 use std::hint::black_box;
 
+use flui_foundation::Retired;
 use flui_foundation::testing::heap::{
     CountingAllocator, HeapCounts, largest_allocation_during, peak_live_bytes_during,
 };
@@ -164,4 +165,31 @@ fn a_seal_lease_asks_nothing_of_the_heap() {
         counts.allocations, 0,
         "a lease and its return allocate nothing"
     );
+}
+
+/// Fails where the values that left a tree wait in one buffer that doubles, or where an emptied
+/// queue keeps the room of the removal that filled it.
+#[test]
+fn a_queue_of_retired_values_asks_for_what_waits_and_gives_it_back() {
+    const VALUES: u64 = 5_000;
+    type Value = [u64; 32];
+    let size = size_of::<Value>() as u64;
+
+    let mut retired = Retired::new();
+    let (filled, ()) = HeapCounts::during(|| {
+        for at in 0..VALUES {
+            retired.push([at; 32]);
+        }
+    });
+    assert!(
+        filled.allocated_bytes < VALUES * size * 6 / 5,
+        "{VALUES} values of {size} bytes asked for {} bytes",
+        filled.allocated_bytes
+    );
+
+    let (emptied, ()) = HeapCounts::during(|| while retired.take_newest().is_some() {});
+    assert_eq!(emptied.allocations, 0, "taking a value asks for nothing");
+    let kept = filled.live_bytes.wrapping_add(emptied.live_bytes);
+    // The first page, and the list of pages.
+    assert!(kept < 260 * size, "an empty queue keeps {kept} bytes");
 }
