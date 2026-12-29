@@ -468,7 +468,9 @@ impl GpuContext {
     /// The text of the draw [`Self::print_next_draw`] asked for; `None` for one that unwound.
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
     pub(crate) fn take_printed(&mut self) -> Option<String> {
-        self.printed.take().map(|printed| printed.into_text())
+        self.printed
+            .take()
+            .map(super::record::command_ir::printed::PrintedIr::into_text)
     }
 
     /// The pixels of the image [`Self::attach_window_image`] attached under `slot`, tightly
