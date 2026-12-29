@@ -24,8 +24,10 @@ const PICTURE: Rect<f64> = Rect::from_ltrb(-20.0, -13.0, 20.0, 13.0);
 
 /// The most levels of 255 the coverage of a pixel is from the area of the picture in it. A side is
 /// told by its distance from the pixel's middle, which is the area where the side runs along the
-/// pixel; at 45 degrees the two are 0.043 of a pixel apart, and at a corner of the picture more.
-const FAR: f64 = 21.0;
+/// pixel; at 45 degrees the two are 0.043 of a pixel apart, and at a corner of the picture more: 20.4
+/// levels at the sheared one, whose pixel comes to 45.8 for 66. Lavapipe draws it at 46, Metal and
+/// Direct3D at 45.
+const FAR: f64 = 21.5;
 
 /// A map from the picture to the surface: its two rows of `x`, `y` and offset.
 type Map = [[f64; 3]; 2];

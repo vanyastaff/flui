@@ -31,6 +31,7 @@ mod focusable_sliver;
 mod grid_view;
 mod header_frame;
 mod interactive_viewer;
+mod item_step;
 mod list_focus;
 mod list_view;
 mod nested;
@@ -104,7 +105,7 @@ pub use list_view::ListView;
 pub use nested::{
     AnchorSnap, AnchorSnapError, FlingHandoff, FlingStep, InvalidViewportFraction, NestedScroll,
     NestedScrollConnection, NestedScrollState, OverscrollBehavior, PageSnap, ScrollCause,
-    ScrollDevice, ScrollEndReason, ScrollStep, SnapPolicy, ViewportFraction,
+    ScrollDevice, ScrollEndReason, ScrollStep, SnapPolicy, SnapTravel, ViewportFraction,
 };
 pub use page_indicator::{
     PageIndicator, PageIndicatorState, PageIndicatorStyle, PageIndicatorStyleError,
