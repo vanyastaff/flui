@@ -313,12 +313,23 @@ mod gpu_tests {
     /// A box under a skew, or stretched along one axis, covers of no pixel more than either pair
     /// of its sides leaves of it: beside a corner the side nearest in the box's own units may lie
     /// farther on the screen than the other, and a pixel measured to it alone is drawn whole.
+    /// Away from its corners it covers what the one side there leaves.
     ///
     /// Red-check: take `side_coverage` out of `subpixelCoverage` (`include/sdf.wgsl`).
     #[test]
     fn a_skewed_or_stretched_box_keeps_the_edge_of_both_sides_at_its_corners() {
-        use flui_foundation::geometry::{Matrix4, Offset, RRect, Radius};
+        use flui_foundation::geometry::{Matrix4, Offset, RRect, RSuperellipse, Radius};
         use flui_painting::paint::{Shader, TileMode};
+
+        /// Of half a unit, where they are not square.
+        enum Corners {
+            Square,
+            Round,
+            Squircle,
+        }
+        /// Beside a side the oracle counts whole rows of its samples, an eighth of the pixel
+        /// each, so what a pixel lacks is held to twice the tolerance.
+        const LACK_TOLERANCE_U8: u8 = 2 * CALIBRATION_TOLERANCE_U8;
 
         let (device, queue) = acquire_test_device_and_queue();
         let half = (12.0_f32, 10.0_f32);
@@ -354,19 +365,21 @@ mod gpu_tests {
                 let down = (a * y - b * x) / determinant;
                 inside_rect(across, down, sides.0, sides.1)
             };
-            let bounds: Vec<u8> = (0..SURFACE_WIDTH * SURFACE_HEIGHT)
+            let bounds: Vec<(u8, bool)> = (0..SURFACE_WIDTH * SURFACE_HEIGHT)
                 .map(|index| {
                     let x = (index % SURFACE_WIDTH) as f32 + 0.5;
                     let y = (index / SURFACE_WIDTH) as f32 + 0.5;
                     let across = analytic_coverage(x, y, |x, y| between(x, y, (half.0, f32::MAX)));
                     let down = analytic_coverage(x, y, |x, y| between(x, y, (f32::MAX, half.1)));
-                    (across.min(down) * 255.0).round() as u8
+                    let is_beside_a_corner = across < 1.0 && down < 1.0;
+                    ((across.min(down) * 255.0).round() as u8, is_beside_a_corner)
                 })
                 .collect();
-            for (kind, paint, radius) in [
-                ("a colour", &white, 0.0),
-                ("a gradient", &gradient, 0.0),
-                ("small round corners", &white, 0.5),
+            for (kind, paint, corners) in [
+                ("a colour", &white, Corners::Square),
+                ("a gradient", &gradient, Corners::Square),
+                ("small round corners", &white, Corners::Round),
+                ("a squircle", &white, Corners::Squircle),
             ] {
                 let (surface, view) = create_render_surface(&device);
                 clear_surface(&device, &queue, &view);
@@ -381,13 +394,14 @@ mod gpu_tests {
                     f64::from(half.0),
                     f64::from(half.1),
                 );
-                if radius > 0.0 {
-                    painter.draw_rrect(
-                        RRect::from_rect_and_radius(rect, Radius::circular(radius)),
+                match corners {
+                    Corners::Square => painter.draw_rect(rect, paint),
+                    Corners::Round => painter.draw_rrect(
+                        RRect::from_rect_and_radius(rect, Radius::circular(0.5)),
                         paint,
-                    );
-                } else {
-                    painter.draw_rect(rect, paint);
+                    ),
+                    Corners::Squircle => painter
+                        .draw_rsuperellipse(RSuperellipse::from_rect_circular(rect, 0.5), paint),
                 }
                 let mut encoder =
                     crate::device::encoder::FrameEncoder::new(&device, Some("Mapped Box"));
@@ -402,11 +416,21 @@ mod gpu_tests {
                 let pixels = readback_pixels(&device, &queue, &surface);
                 let middle = (cy as u32 * SURFACE_WIDTH + cx as u32) as usize;
                 assert_eq!(pixels[middle][3], 255, "{kind} under a {map} is drawn");
-                for (index, (pixel, bound)) in pixels.iter().zip(&bounds).enumerate() {
+                for (index, (pixel, &(bound, is_beside_a_corner))) in
+                    pixels.iter().zip(&bounds).enumerate()
+                {
                     let drawn = pixel[3];
                     assert!(
                         drawn <= bound.saturating_add(CALIBRATION_TOLERANCE_U8),
                         "{kind} under a {map}, pixel ({}, {}): {drawn} of 255 drawn, {bound} at most",
+                        index % SURFACE_WIDTH as usize,
+                        index / SURFACE_WIDTH as usize,
+                    );
+                    assert!(
+                        !matches!(corners, Corners::Square)
+                            || is_beside_a_corner
+                            || drawn >= bound.saturating_sub(LACK_TOLERANCE_U8),
+                        "{kind} under a {map}, pixel ({}, {}): {drawn} of 255 drawn, {bound} covered",
                         index % SURFACE_WIDTH as usize,
                         index / SURFACE_WIDTH as usize,
                     );

@@ -443,19 +443,28 @@ mod tests {
         assert_eq!(*scoped.draw(), *ctm.draw());
     }
 
-    /// The end of one chunk and the top of the next are one boundary, the first fitted within its
+    /// A translation past the lattice stays where it is, on the device grid and off it.
+    ///
     /// Red-check: settle every offset, and the farthest one overflows to infinity.
     #[test]
     fn an_offset_past_the_lattice_settles_on_itself() {
         for far in [ON_THE_LATTICE, -1e30, f64::MAX] {
-            let mut ctm = Ctm::IDENTITY;
-            ctm.concat(&translation(far, 0.0), Motion::Moving);
-            let placed = ctm.draw().w_axis.x;
-            assert!(placed.is_finite(), "{far}: a finite place to settle");
-            assert_eq!(ctm.settled().draw().w_axis.x, placed, "{far}");
+            for angle in [0.0, 0.5] {
+                let mut ctm = Ctm::IDENTITY;
+                ctm.concat(&glam::DMat4::from_rotation_z(angle), Motion::AtRest);
+                ctm.concat(&translation(far, 0.0), Motion::AtRest);
+                let placed = ctm.draw().w_axis.x;
+                assert!(placed.is_finite(), "{far}: a finite place to settle");
+                assert_eq!(
+                    ctm.settled().draw().w_axis.x,
+                    placed,
+                    "{far}, turned by {angle}"
+                );
+            }
         }
     }
 
+    /// The end of one chunk and the top of the next are one boundary, the first fitted within its
     /// chunk and the second from a translation that settled, just below the point a fit turns at too.
     #[test]
     fn a_settled_chunk_meets_the_one_above_it() {
