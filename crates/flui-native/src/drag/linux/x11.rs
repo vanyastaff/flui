@@ -759,6 +759,8 @@ enum Phase {
 struct Hover {
     source: xproto::Window,
     window: WindowRef,
+    /// The X window the source named, which answers it: the window's own, or that of a popup of it.
+    over: xproto::Window,
     /// The XDND version the source speaks.
     version: u32,
     /// The type each representation is converted to, by index.
@@ -842,6 +844,9 @@ enum Read {
 struct State {
     table: OfferTable,
     windows: FxHashMap<xproto::Window, InputTarget>,
+    /// The windows whose popups are on the screen, by the X window of each popup: a drag over one is
+    /// the window's (ADR-0536 §6).
+    popups: FxHashMap<xproto::Window, WindowRef>,
     hover: Option<Hover>,
     offers: FxHashMap<DataTransferId, Offer>,
     /// The fetches converting, at most [`MAX_TRANSFERS`].
@@ -1055,6 +1060,12 @@ impl State {
             self.end_requests(id, wire, after);
         }
         self.released.retain(|&source| source != window);
+    }
+
+    /// The window that hears a drag over `over`: its own X window or that of a popup of it.
+    fn shown_on(&self, over: xproto::Window) -> Option<xproto::Window> {
+        let window = self.popups.get(&over).map_or(over, |window| window.xid);
+        self.windows.contains_key(&window).then_some(window)
     }
 
     /// End the drag over a window: its offer, if minted and not dropped, is
@@ -1324,10 +1335,10 @@ impl X11Drag {
         ))
     }
 
-    /// A drag entered `window`; one that never left is left first.
+    /// A drag entered `over`, `window`'s own or a popup of it; one that never left is left first.
     fn enter(
         &self,
-        window: xproto::Window,
+        (window, over): (xproto::Window, xproto::Window),
         source: xproto::Window,
         version: u32,
         listed: bool,
@@ -1343,6 +1354,7 @@ impl X11Drag {
                     state.hover = Some(Hover {
                         source,
                         window: target,
+                        over,
                         version,
                         types: Arc::from([]),
                         phase: Phase::Entered,
@@ -1501,11 +1513,11 @@ impl X11Drag {
         }
     }
 
-    /// The pointer moved over `window`: the window hears it, then the
+    /// The pointer moved over `over`: the window it is of hears it, then the
     /// source is answered from the feedback cached after.
     fn position(
         &self,
-        window: xproto::Window,
+        over: xproto::Window,
         source: xproto::Window,
         root: (i16, i16),
         time: xproto::Timestamp,
@@ -1514,18 +1526,16 @@ impl X11Drag {
         let ask = self.atoms.actions.is_ask(action);
         let entered = {
             let state = self.state.borrow();
-            match (&state.hover, state.windows.get(&window)) {
-                (Some(hover), Some(target))
-                    if hover.source == source && hover.window.xid == window =>
-                {
-                    Some((target.clone(), ask && hover.listed.is_none()))
-                }
-                _ => None,
-            }
+            let hover =
+                (state.hover.as_ref()).filter(|hover| hover.source == source && hover.over == over);
+            hover.and_then(|hover| {
+                let target = state.windows.get(&hover.window.xid)?;
+                Some((target.clone(), ask && hover.listed.is_none()))
+            })
         };
         let Some((target, read_list)) = entered else {
             // A position from a source that did not enter: refused.
-            self.refuse(source, window);
+            self.refuse(source, over);
             return;
         };
         let listed = read_list.then(|| {
@@ -1571,7 +1581,7 @@ impl X11Drag {
                                 id,
                                 Offer {
                                     source: Some(source),
-                                    window,
+                                    window: over,
                                     types: Arc::clone(&hover.types),
                                     feedback: DropFeedback::default(),
                                     allowed,
@@ -1633,10 +1643,23 @@ impl X11Drag {
             offer.feedback.resolve(offer.allowed)
         });
         let action = answer.map(|action| self.atoms.actions.atom_of(action));
-        self.send(source, self.atoms.status, model::status(window, action));
+        self.send(source, self.atoms.status, model::status(over, action));
         self.flush();
         if let Err(failure) = dispatched {
             failure.raise();
+        }
+    }
+
+    /// Marks `xid` as an XDND target.
+    fn mark_aware(&self, xid: xproto::Window) {
+        if let Err(error) = self.connection.xcb().change_property32(
+            PropMode::REPLACE,
+            xid,
+            self.atoms.aware,
+            AtomEnum::ATOM,
+            &[model::VERSION],
+        ) {
+            tracing::debug!(%error, "cannot mark an X11 window as an XDND target");
         }
     }
 
@@ -1687,7 +1710,7 @@ impl X11Drag {
             let Some(hover) = state.hover.as_ref().filter(|hover| hover.source == source) else {
                 return;
             };
-            let window = hover.window.xid;
+            let (window, over) = (hover.window.xid, hover.over);
             let accepted = match hover.phase {
                 Phase::Over(id) => state
                     .offers
@@ -1719,7 +1742,7 @@ impl X11Drag {
                 (None, Some(id))
             } else {
                 state.end_hover(&self.wire(), &mut after);
-                (Some(window), None)
+                (Some(over), None)
             }
         };
         if let Some(window) = refused {
@@ -1927,18 +1950,32 @@ impl LoopDrag for X11Drag {
 
     fn window_opened(&self, target: InputTarget) {
         let xid = target.window.xid;
-        if let Err(error) = self.connection.xcb().change_property32(
-            PropMode::REPLACE,
-            xid,
-            self.atoms.aware,
-            AtomEnum::ATOM,
-            &[model::VERSION],
-        ) {
-            tracing::debug!(%error, "cannot mark an X11 window as an XDND target");
-        }
+        self.mark_aware(xid);
         let replaced = self.state.borrow_mut().windows.insert(xid, target);
         // The entry a window with the same X id left goes with no lock held.
         drop(replaced);
+    }
+
+    fn popup_opened(&self, popup: xproto::Window, window: WindowRef) {
+        self.mark_aware(popup);
+        self.state.borrow_mut().popups.insert(popup, window);
+    }
+
+    fn popup_closed(&self, popup: xproto::Window) {
+        let mut after = After::default();
+        {
+            let mut state = self.state.borrow_mut();
+            state.popups.remove(&popup);
+            // The source goes on to what is under the pointer now, and enters it.
+            if state
+                .hover
+                .as_ref()
+                .is_some_and(|hover| hover.over == popup)
+            {
+                state.end_hover(&self.wire(), &mut after);
+            }
+        }
+        self.finish(after);
     }
 
     fn window_closed(&self, window: WindowRef) {
@@ -1954,6 +1991,7 @@ impl LoopDrag for X11Drag {
                 return;
             }
             let removed = state.windows.remove(&window.xid);
+            state.popups.retain(|_, of| of.id != window.id);
             // The drag over it ends with nothing to tell; a drop the window
             // took stays until its target concludes it.
             if state
@@ -1982,23 +2020,24 @@ impl LoopDrag for X11Drag {
                 ) else {
                     return false;
                 };
-                if !self.state.borrow().windows.contains_key(&message.window) {
+                let over = message.window;
+                let Some(window) = self.state.borrow().shown_on(over) else {
                     return false;
-                }
-                let window = message.window;
+                };
+
                 match read {
                     Message::Enter {
                         source,
                         version,
                         listed,
                         types,
-                    } => self.enter(window, source, version, listed, types),
+                    } => self.enter((window, over), source, version, listed, types),
                     Message::Position {
                         source,
                         root,
                         time,
                         action,
-                    } => self.position(window, source, root, time, action),
+                    } => self.position(over, source, root, time, action),
                     Message::Leave { source } => self.leave(source),
                     Message::Drop { source, time } => self.drop_on(source, time),
                 }
