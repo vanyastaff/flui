@@ -15,6 +15,7 @@ mod decorated_box;
 mod ignore_pointer;
 mod image_filtered;
 mod mask;
+mod mesh_gradient_box;
 mod opacity;
 mod physical_model;
 mod physical_shape;
@@ -41,6 +42,7 @@ const PAGES: &[&Page] = &[
     &ignore_pointer::PAGE,
     &image_filtered::PAGE,
     &mask::PAGE,
+    &mesh_gradient_box::PAGE,
     &opacity::PAGE,
     &physical_model::PAGE,
     &physical_shape::PAGE,

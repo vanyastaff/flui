@@ -1276,6 +1276,20 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `android-activity` 0.6.1 (`native_activity/mod.rs:225`) logs "Spurious ALOOPER_POLL_CALLBACK" about sixty times a second on a Galaxy S21 (Android 15, 2026-11-16), enough to wrap the logcat buffer; nothing else was seen to go wrong.
 - The entry closes when the loop no longer leaves a callback the looper reports as spurious, or the crate no longer logs it at that rate, checked in logcat on a device.
 
+### A mesh gradient: what is left
+
+> **Environments:** all · **Who it hurts:** An application with a moving mesh gradient behind its content · **Parity:** [Displays and metrics](platform-parity.md#displays-and-metrics)
+
+A gradient over a grid of points is evaluated by the vertex stage
+([ADR-0571](adr/ADR-0571-a-mesh-gradient-is-its-points-on-the-gpu-and-the-vertex-stage-places-its-patches.md)). Left:
+
+- its points move by a frame of the tree at each refresh (`AnimatedLerp`), not as a motion track
+  ([ADR-0439](adr/ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md));
+- it fills a box: it is no `Shader`, so a text, a path or a `BoxDecoration` cannot be filled with one but through
+  a mask;
+- `mesh_gradient_readback.rs` has run on lavapipe only: Direct3D 12, Metal, a mobile Vulkan driver and
+  WebGL2 in a browser are owed, and the GPU time of a window-sized one.
+
 ### A path as tiles: what is left
 
 > **Environments:** all · **Who it hurts:** An application that draws many paths: icons, charts, illustrations · **Parity:** [Displays and metrics](platform-parity.md#displays-and-metrics)

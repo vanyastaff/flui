@@ -13,6 +13,7 @@ mod decorated_box;
 mod ignore_pointer;
 mod image_filtered;
 mod mask;
+mod mesh_gradient_box;
 mod opacity;
 pub(crate) mod repaint_boundary;
 
@@ -26,5 +27,6 @@ pub use decorated_box::DecoratedBox;
 pub use ignore_pointer::IgnorePointer;
 pub use image_filtered::ImageFiltered;
 pub use mask::Mask;
+pub use mesh_gradient_box::MeshGradientBox;
 pub use opacity::Opacity;
 pub use repaint_boundary::RepaintBoundary;
