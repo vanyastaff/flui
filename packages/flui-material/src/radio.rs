@@ -243,7 +243,7 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
 }
 
 /// Persistent state behind every `Radio<T>` — owns the
-/// [`SelectionControl`] whose states are shared with the [`InkWell`] this view builds.
+/// states shared with the [`InkWell`] this view builds.
 /// Deliberately non-generic: it holds no `T`-typed data (`value`/
 /// `group_value` live on the view, re-read fresh each `build`) — see the
 /// [`Radio`]'s "Generics" section for why this avoids a `PhantomData<T>`

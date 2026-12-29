@@ -249,8 +249,8 @@ impl Switch {
     }
 }
 
-/// Persistent state behind [`Switch`] — owns the [`SelectionControl`]
-/// whose states are shared with the [`InkWell`] this view builds. See [`crate::checkbox::CheckboxState`]'s
+/// Persistent state behind [`Switch`]: owns the states
+/// shared with the [`InkWell`] this view builds. See [`crate::checkbox::CheckboxState`]'s
 /// doc comment for why `Selected` lives here while
 /// `Hovered`/`Focused`/`Pressed`/`Disabled` are `InkWell`'s to manage.
 /// It also owns the animated toggle position (see [`Switch`]'s docs).
@@ -608,7 +608,7 @@ struct SwitchEnds {
 
 /// Paints the switch's track (fill + border) and thumb at the animated
 /// toggle position, both read at paint with the colours, with no
-/// radial-reaction paint (the overlay comes from [`InkWell`] instead — see
+/// radial-reaction paint (the overlay comes from [`InkWell`] instead: see
 /// [`Switch`]'s "Overlay shape" section).
 #[derive(Debug)]
 struct SwitchPainter {

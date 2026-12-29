@@ -353,8 +353,8 @@ impl ControlColors for CheckboxColors {
     }
 }
 
-/// Persistent state behind [`Checkbox`] — owns the [`SelectionControl`]
-/// whose states are shared with the [`InkWell`] this view builds. See [`Checkbox`]'s
+/// Persistent state behind [`Checkbox`]: owns the states
+/// shared with the [`InkWell`] this view builds. See [`Checkbox`]'s
 /// "Composition" section for why `Selected` lives here while
 /// `Hovered`/`Focused`/`Pressed`/`Disabled` are `InkWell`'s to manage.
 pub struct CheckboxState {
