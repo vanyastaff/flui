@@ -456,11 +456,11 @@ fn a_lazy_list_that_left_the_tree_is_not_served() {
 }
 
 /// Two rows show one place, and the frame ends before its last step, which would report them. The
-/// next frame reports them as it begins, and once.
+/// next frame that reaches its end reports them, once.
 #[test]
 fn a_duplicate_of_a_frame_that_failed_is_reported_by_the_next() {
     let place = Place::over(Row::default());
-    let one = row(vec![place.clone().boxed()]);
+    let one = row(vec![place.boxed()]);
     let builder = LayoutBuilder::new(|_ctx, _constraints| Row::default());
     let window = Window::showing(row(vec![one.clone(), builder.clone().boxed()]));
     window.show(row(vec![one.clone(), builder.boxed(), one]));

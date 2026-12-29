@@ -641,7 +641,8 @@ impl BuildOwner {
     /// destructor fails, which ends the frame here.
     ///
     /// A pass that waits for text to be prepared ends nothing: the frame goes
-    /// on from it later, and what it let go may be claimed then.
+    /// on from it later, and what it let go may be claimed then. If it is
+    /// given up instead, the next frame's layout unmounts that.
     fn settle_and_unmount(
         &mut self,
         tree: &mut ElementTree,

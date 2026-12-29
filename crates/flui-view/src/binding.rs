@@ -949,16 +949,6 @@ impl WidgetsBinding {
             }
         }
 
-        if pass == BuildPass::FrameEntry {
-            // Left by a frame that failed before its last step: their verdict is that frame's.
-            let WidgetsBindingInner {
-                ref mut build_owner,
-                ref mut element_tree,
-                ..
-            } = *inner;
-            build_owner.verify_what_a_failed_frame_declared(element_tree);
-        }
-
         inner.build_scheduled = false;
 
         // Build phase: rebuild all dirty elements

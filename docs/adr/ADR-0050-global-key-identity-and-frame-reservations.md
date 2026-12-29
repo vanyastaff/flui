@@ -74,7 +74,7 @@ A key claimed twice is a duplicate. A parent that declares the same child again 
 
 Repair runs **before** the report is recorded: any parent still listing the contested child that is not its real parent has that edge dropped. A dangling child edge makes teardown cascade secondary failures on top of the real one, which is the same reason Flutter calls `forgetChild` there. Today the production graft already unlinks before it relinks, so the repair is usually a no-op — it is there so a report never leaves the tree worse than it found it.
 
-A frame with a layout builder or a lazy host, whose children are built during its layout, has this boundary at its end, in the service of the lazy hosts after the paint. An element the build let go is unmounted before that, once the layout settled, since a child built there may claim it.
+A frame with a layout builder or a lazy host, whose children are built during its layout, has this boundary at its end, in the service of the lazy hosts after the paint. An element the build let go is unmounted before that, once the layout settled, since a child built there may claim it. A layout that waits for text to be prepared has not settled, and what waits for it stays claimable. A frame that fails after its layout, before that service, leaves its declarations to the next frame that ends: a verdict before the parents rebuild would call a legal move a duplicate.
 
 Reservations are cleared by the same pass. A key legally moving from parent A in one frame to parent B in the next therefore sees a single claimant per frame and is never reported.
 
