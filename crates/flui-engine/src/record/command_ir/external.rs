@@ -20,6 +20,7 @@ use crate::{
         texel_read::TexelRead,
     },
     resources::external_textures::{ExternalAllocationLease, ExternalSampling},
+    shaders::keys::{BlendSources, coverage_must_not_fold},
 };
 
 /// A quad that shows a texture made outside its segment.
@@ -29,6 +30,8 @@ pub(crate) struct ExternalImage {
     /// Without the texels it reads where the frame graph makes the texture: replay knows them then.
     pub(crate) instance: TextureInstance,
     pub(crate) scissor: ScissorRect,
+    /// How it is mixed with what is under it.
+    pub(crate) blend: BlendMode,
     /// The filter its texels pass through before the tint of its instance.
     pub(crate) filter: Option<ImageSourceFilter>,
 }
@@ -61,11 +64,21 @@ pub(crate) struct ShownBackdrop {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ShownContent(pub(crate) u32);
 
+/// The attachment a segment draws quads into.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Onto {
+    /// The root pixels it holds, or those of them that may change.
+    pub(crate) pixels: PixelBox,
+    /// What the device blends from.
+    pub(crate) sources: BlendSources,
+}
+
 /// A quad of a content as a segment is to draw it.
 #[derive(Debug)]
 pub(crate) struct PlacedQuad {
     /// The root pixels it writes, whole ones.
     pub(crate) output: Rect<f64>,
+    blend: BlendMode,
     /// What becomes of the texels it shows.
     coloring: ImageColoring,
     /// The one shape that cuts it, and the chain it is of.
@@ -116,6 +129,7 @@ impl SealedSegment {
             let quad = Quad {
                 texture: ExternalSource::Backdrop(shown),
                 output: shown.output,
+                blend: BlendMode::SrcOver,
                 coloring: ImageColoring::PLAIN,
                 clip: slot.map(|slot| (slot, chain)),
                 lens: op.lens.as_ref(),
@@ -143,9 +157,9 @@ impl SealedSegment {
 }
 
 impl PendingOpacityLayer {
-    /// The quads that composite the layer from a target that holds the root pixels `held`, without
+    /// The quads that composite the layer placed `on` an attachment, without
     /// those that write none; `None` where one takes a pass of its own.
-    pub(crate) fn placed_quads(&self, held: PixelBox) -> Option<PlacedQuads> {
+    pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
         let mut placed = PlacedQuads::new();
         for quad in self.quads() {
             let coloring = quad
@@ -154,9 +168,9 @@ impl PendingOpacityLayer {
                 .faded(quad.opacity);
             placed.extend(PlacedQuad::of(
                 quad.bounds,
-                (self.blend, quad.clip),
+                (quad.blend, quad.clip),
                 coloring,
-                held,
+                on,
             )?);
         }
         Some(placed)
@@ -166,19 +180,19 @@ impl PendingOpacityLayer {
 impl PendingOpacityLayer {
     /// Leaves the last filters of the layer to the quad that shows it, where a segment draws that quad
     /// over an attachment that holds `pixels`.
-    pub(crate) fn color_in_its_quad(&mut self, pixels: PixelBox) {
-        if !self.filters.is_empty() && self.placed_quads(pixels).is_some() {
+    pub(crate) fn color_in_its_quad(&mut self, on: Onto) {
+        if !self.filters.is_empty() && self.placed_quads(on).is_some() {
             self.coloring = Some(Box::new(ImageColoring::take_last_of(&mut self.filters)));
         }
     }
 }
 
 impl FilterOp {
-    /// The quad that composites what the filter makes, cut to the root pixels `held`; `None` where it
+    /// The quad that composites what the filter makes, cut to the pixels it is placed `on`; `None` where it
     /// takes a pass of its own.
-    pub(crate) fn placed_quads(&self, held: PixelBox) -> Option<PlacedQuads> {
+    pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
         let over = (BlendMode::SrcOver, self.composite_clip.as_ref());
-        PlacedQuad::of(self.output_support, over, ImageColoring::PLAIN, held)
+        PlacedQuad::of(self.output_support, over, ImageColoring::PLAIN, on)
     }
 
     /// Leaves the last step of the chain to `quads`, the ones that show what it makes, where it is a
@@ -201,51 +215,66 @@ impl FilterOp {
 }
 
 impl PathShadowOp {
-    /// The quad that composites the shadow, cut to the root pixels `held`; `None` where it takes a pass
-    /// of its own.
-    pub(crate) fn placed_quads(&self, held: PixelBox) -> Option<PlacedQuads> {
+    /// The quad that composites the shadow, cut to the pixels it is placed `on`; `None` where it takes a pass
+    /// of its own: its texture is coverage, which not every mode mixes as a colour.
+    pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
+        if coverage_must_not_fold(self.blend_mode) {
+            return None;
+        }
         let [red, green, blue, alpha] = self.color;
         let alpha = alpha.clamp(0.0, 1.0);
         let tint = [red * alpha, green * alpha, blue * alpha, alpha];
-        let held = held.within(self.scissor);
+        let on = Onto {
+            pixels: on.pixels.within(self.scissor),
+            ..on
+        };
         let reached = ShadowTile::reached(self.device_bounds, self.blur, self.offset);
         let over = (self.blend_mode, self.clip.as_ref());
         match reached {
-            Some(reached) => PlacedQuad::of(reached, over, ImageColoring::tinted(tint), held),
+            Some(reached) => PlacedQuad::of(reached, over, ImageColoring::tinted(tint), on),
             None => Some(PlacedQuads::new()),
         }
     }
 }
 
 impl PlacedQuad {
-    /// The quad over `bounds` of a content mixed and cut as `over` says, cut to `held`: none where it
-    /// writes no pixel. `None` where it takes a pass of its own: a mask cuts it, or it is mixed otherwise
-    /// than over what is there.
+    /// The quad over `bounds` of a content mixed and cut as `over` says, cut to the pixels of `on`: none where it
+    /// writes no pixel. `None` where it takes a pass of its own: a mask cuts it, or the blender does not mix it
+    /// with what is there by its mode.
     fn of(
         bounds: Rect<f64>,
         (blend, clip): (BlendMode, Option<&GroupClip>),
         coloring: ImageColoring,
-        held: PixelBox,
+        on: Onto,
     ) -> Option<PlacedQuads> {
-        if blend != BlendMode::SrcOver {
+        if !on.sources.draws_in_place(blend) {
             return None;
         }
         let chain = clip.map(|clip| &clip.chain);
         // Replay is to report a clip whose bounds are refused.
         let cut = chain.map_or(Ok(None), ClipChain::root_pixels).ok()?;
         let shown = (cut.iter()).try_fold(bounds, |shown, cut| shown.intersect(cut));
-        let output =
-            shown.and_then(|shown| PixelBox::of(pixels_centred_in(shown)).cut_to(held).rect());
+        let output = shown.and_then(|shown| {
+            PixelBox::of(pixels_centred_in(shown))
+                .cut_to(on.pixels)
+                .rect()
+        });
         let Some(output) = output else {
             return Some(PlacedQuads::new());
         };
         let clip = match chain.map(|chain| (chain, chain.cut_over(output))) {
             Some((_, (ClipForm::Mask, _))) => return None,
+            Some((chain, (ClipForm::Slot, _)))
+                if chain.has_antialias() && on.sources.needs_portable(blend) =>
+            {
+                return None;
+            }
             Some((chain, (_, Some(slot)))) => Some((slot, chain.clone())),
             _ => None,
         };
         Some(PlacedQuads::from_iter([Self {
             output,
+            blend,
             coloring,
             clip,
         }]))
@@ -263,6 +292,7 @@ impl LayerQuad<'_> {
 struct Quad<'a> {
     texture: ExternalSource,
     output: Rect<f64>,
+    blend: BlendMode,
     /// What becomes of the texels it shows.
     coloring: ImageColoring,
     clip: Option<(ClipSlot, &'a ClipChain)>,
@@ -285,6 +315,7 @@ impl DrawSegment {
                 let quad = Quad {
                     texture: ExternalSource::Content(*content, placed.output),
                     output: placed.output,
+                    blend: placed.blend,
                     coloring: placed.coloring,
                     clip: (placed.clip.as_ref()).map(|(slot, chain)| (*slot, chain)),
                     lens: None,
@@ -331,7 +362,7 @@ impl DrawSegment {
         let mut instance = TextureInstance::new(quad.output, [0.0; 4], quad.coloring.tint)
             .with_read(
                 TexelRead::WHOLE
-                    .blended(BlendMode::SrcOver)
+                    .blended(quad.blend)
                     .of_alpha(quad.coloring.alpha_only),
             )
             .with_clip_id(clip);
@@ -345,6 +376,7 @@ impl DrawSegment {
             texture: quad.texture,
             instance,
             scissor: quad.scissor,
+            blend: quad.blend,
             filter: quad.coloring.filter,
         });
         run.kind = DrawRun::ExternalImage(run.kind.range().start..self.external_images.len());

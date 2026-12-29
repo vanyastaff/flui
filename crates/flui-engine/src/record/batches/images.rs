@@ -939,6 +939,7 @@ impl DrawBatcher {
                 instance,
                 scissor: state.current_scissor(),
                 filter: None,
+                blend: BlendMode::SrcOver,
             },
         );
         target.segment.record_run(

@@ -12,6 +12,7 @@
 mod ahead;
 mod batches;
 mod bindings;
+mod cutouts;
 mod dfg;
 mod environments;
 #[cfg(all(test, feature = "testing"))]
@@ -375,17 +376,22 @@ pub(super) struct ColorTexture {
 }
 
 /// The texture of `image` as a colour, `None` where it did not load: the one an image shader
-/// tiles, premultiplied but where the texels cannot be (ADR-0501 §1).
+/// tiles, premultiplied but where the texels cannot be (ADR-0501 §1), or with its texels as the image
+/// gives them where the reader ignores their alpha.
 pub(super) fn load_color_texture(
     resources: &mut GpuResources,
     image: &Image,
+    reads_alpha: bool,
 ) -> Option<ColorTexture> {
-    load_whole(resources, TextureKey::standalone(image, true), |cached| {
-        ColorTexture {
-            view: cached.view.clone(),
-            range: cached.range.clone(),
-            is_premultiplied: cached.route() == TexelRoute::Sampled,
-        }
+    let key = if reads_alpha {
+        TextureKey::standalone(image, true)
+    } else {
+        TextureKey::as_given(image, true)
+    };
+    load_whole(resources, key, |cached| ColorTexture {
+        view: cached.view.clone(),
+        range: cached.range.clone(),
+        is_premultiplied: cached.route() == TexelRoute::Sampled,
     })
 }
 

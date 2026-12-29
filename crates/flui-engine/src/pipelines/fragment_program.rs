@@ -12,9 +12,7 @@ use smallvec::{SmallVec, smallvec};
 
 use super::registered::ProgramTable;
 use super::samplers::Tiling;
-use super::variants::{
-    blend_state_for, coverage_must_not_fold, folded_entry_point, isolation_targets,
-};
+use super::variants::{blend_state_for, folded_entry_point, isolation_targets};
 use crate::device::{
     built_once::Found,
     pipeline_descriptor::{PipelineDescriptor, Stage},
@@ -547,7 +545,7 @@ pub(crate) enum FillOutput {
 impl FillOutput {
     /// What a fill of `mode` leaves.
     pub(crate) fn of(mode: BlendMode) -> Self {
-        if coverage_must_not_fold(mode) {
+        if crate::shaders::keys::coverage_must_not_fold(mode) {
             Self::Isolated
         } else {
             Self::of_whole_pixels(mode)

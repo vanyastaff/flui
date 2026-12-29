@@ -853,6 +853,7 @@ impl GpuReplay {
             }
         };
         let (vp_w, vp_h) = *size;
+        let sources = BlendSources::of(device);
         let mut active_shader = None;
         let mut active_binding: Option<&wgpu::BindGroup> = None;
         let mut active_scissor: Option<TexelRect> = None;
@@ -861,14 +862,22 @@ impl GpuReplay {
         let mut idx = range.start;
         while idx < range.end {
             let ExternalImage {
-                scissor, filter, ..
+                scissor,
+                filter,
+                blend,
+                ..
             } = &segment.external_images[idx];
             let read = read_through(idx);
+            let key = BlendKey::of_mode(*blend, sources);
 
             let mut end = idx + 1;
             while end < range.end {
                 let next = &segment.external_images[end];
-                if read_through(end) == read && next.scissor == *scissor && next.filter == *filter {
+                if read_through(end) == read
+                    && next.scissor == *scissor
+                    && next.filter == *filter
+                    && BlendKey::of_mode(next.blend, sources) == key
+                {
                     end += 1;
                 } else {
                     break;
@@ -877,13 +886,13 @@ impl GpuReplay {
 
             let clamped = scissor_texels(*scissor, (vp_w, vp_h), self.attachment_origin);
             if let (Some(rect), Some((shader, binding))) = (clamped, read) {
-                if active_shader != Some((shader, filter.is_some())) {
+                if active_shader != Some((shader, filter.is_some(), key)) {
                     let (samples, depth_use) = (render_pass.samples(), render_pass.depth_use());
                     render_pass.set_pipeline(match shader {
                         QuadShader::Texels(route) => pipelines.texture_composite(
                             device,
                             TextureCompositeKey {
-                                blend: BlendKey::Fixed(BlendMode::SrcOver),
+                                blend: key,
                                 route,
                                 filtered: filter.is_some(),
                                 samples,
@@ -893,7 +902,7 @@ impl GpuReplay {
                         QuadShader::Yuv => pipelines.external_yuv(device, samples, depth_use),
                         QuadShader::Lens => pipelines.lens(device, samples, depth_use),
                     });
-                    active_shader = Some((shader, filter.is_some()));
+                    active_shader = Some((shader, filter.is_some(), key));
                 }
                 if filter.is_some()
                     && active_filter != *filter

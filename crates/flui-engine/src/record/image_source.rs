@@ -266,7 +266,7 @@ impl ImageColoring {
     }
 
     /// Takes from the end of `filters`, those of a whole layer, what one quad does to the texels it
-    /// shows: the last, and with a matrix a blend before it. The rest take a pass each.
+    /// shows: the last, and with a matrix a blend before it. The rest run in passes.
     pub(crate) fn take_last_of(filters: &mut LayerFilterChain) -> Self {
         let (product, filter) = match filters.pop() {
             None => return Self::PLAIN,
