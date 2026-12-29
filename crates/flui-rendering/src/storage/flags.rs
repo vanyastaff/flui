@@ -206,13 +206,14 @@ bitflags! {
         /// tested by every reader of the placement before it asks the tree.
         const PLACED_UNDER_TRANSFORM = 1 << 19;
 
-        /// The last layout this sliver committed holds, in it or below it, a layout builder whose
+        /// The last layout this node committed holds, in it or below it, a layout builder whose
         /// child was not built yet (`LayoutContext::note_provisional_layout`).
         ///
         /// Its viewport publishes no range over such a pass, and learns of it from the pass alone. So
         /// the geometry is not served in place of a layout while the flag stands: a viewport laid out
         /// again before the builder ran would publish the range of an empty builder. The first layout
-        /// with the child built clears it. Boxes do not carry it.
+        /// with the child built clears it, on every node that carries it: a relayout boundary, where
+        /// the mark of the build stops, carries none and passes none to the nodes above it.
         const LAYOUT_PROVISIONAL = 1 << 20;
     }
 }
@@ -749,7 +750,7 @@ impl RenderFlagsCell {
         }
     }
 
-    /// Records whether the layout a sliver commits is provisional
+    /// Records whether the layout a node commits is provisional
     /// ([`RenderFlags::LAYOUT_PROVISIONAL`]).
     #[inline]
     pub(crate) fn record_provisional_layout(&self, provisional: bool) {

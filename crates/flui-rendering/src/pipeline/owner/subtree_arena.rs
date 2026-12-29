@@ -528,11 +528,6 @@ impl<'tree> SubtreeArena<'tree> {
         LazyHostRecord::new(self.lazy_hosts, id)
     }
 
-    fn note_provisional(&self) {
-        self.provisional_events
-            .set(self.provisional_events.get().saturating_add(1));
-    }
-
     /// Drains how many nodes this walk entered — see [`Self::acquired_count`].
     pub(super) fn take_acquired_count(&self) -> u64 {
         self.acquired_count.replace(0)
@@ -1143,8 +1138,11 @@ fn layout_subtree_borrowed_impl(
                 constraints_protocol: "Box",
             });
         };
-        // Neither a marked node nor one whose last layout did not commit may serve what it holds.
-        let owes_layout = entry.needs_layout() || entry.state().layout_uncommitted();
+        // None may serve what it holds: a marked node, one whose last layout did not commit, and one
+        // around a builder that was not built then, whose viewport has to hear of it again.
+        let owes_layout = entry.needs_layout()
+            || entry.state().layout_uncommitted()
+            || entry.state().layout_provisional();
         // Snapshot the cached geometry for the short-circuit check below;
         // no allocation — `Size` is `Copy`.
         // Split deliberately, not folded into one `Option`: a clean node
@@ -1290,8 +1288,12 @@ fn layout_subtree_borrowed_impl(
             if dry_invalidated {
                 arena.record_dry_cache_invalidation(id);
             }
+            let unbuilt = ProvisionalProbe::new(&arena.provisional_events);
             if provisional {
-                arena.note_provisional();
+                unbuilt.note();
+            }
+            if result.is_ok() {
+                unbuilt.settle(entry.state());
             }
             return result;
         }
@@ -1407,6 +1409,7 @@ fn layout_subtree_borrowed_impl(
                 )
             };
 
+        let unbuilt_below = ProvisionalProbe::new(&arena.provisional_events);
         let mut ctx = crate::protocol::DriverBoxLayoutContext {
             constraints,
             children: &mut child_states,
@@ -1472,6 +1475,7 @@ fn layout_subtree_borrowed_impl(
         // Bootstrap the relayout boundary now that constraints are populated.
         let has_parent = arena.lease.parent(id).is_some();
         BoxProtocol::bootstrap_relayout_boundary(entry.state(), has_parent);
+        unbuilt_below.settle(entry.state());
 
         // Only clear NEEDS_LAYOUT if the recursive callback observed no
         // descendant failure.  Preserves retry-next-frame semantics.
@@ -1899,14 +1903,12 @@ fn layout_sliver_subtree_borrowed_impl(
         entry
             .state()
             .record_committed_layout(arena.degradation_count() > events_before);
-        entry
-            .state()
-            .record_provisional_layout(unbuilt_below.provisional());
         entry.state_mut().set_geometry(geometry);
         entry.state_mut().set_constraints(constraints);
 
         let has_parent = arena.lease.parent(id).is_some();
         SliverProtocol::bootstrap_relayout_boundary(entry.state(), has_parent);
+        unbuilt_below.settle(entry.state());
 
         if descendant_error_flag.get() {
             entry.state().mark_layout_unsettled();

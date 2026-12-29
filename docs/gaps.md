@@ -1045,13 +1045,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A lazy sliver keeps in place the row its own scroll offset names (`AnswerSettlement::begin`, `crates/flui-objects/src/sliver/answer_settlement.rs`, ADR-0417 §1), and that offset is the viewport's less the extents of the slivers above it. When one of them changes its extent (a header that grows), the sliver is handed an offset that names another row, and `RenderViewport` (`crates/flui-objects/src/sliver/viewport/viewport.rs`) moves nothing to compensate: `harness_tree_sliver_a_change_in_a_frame_that_moves_the_offset_keeps_the_top_row` holds the row the new offset names, not the one shown before. Holding the row that was shown is scroll anchoring across slivers, a rule of the viewport that no ADR decides yet.
 - The entry closes when the viewport keeps a row in place across a change of extent of the slivers above it, with a harness row for a sliver above a list that changes its extent.
 
-### A restored offset can be clamped while a box builder in the page was not built
-
-> **Environments:** all · **Who it hurts:** Apps that restore a scroll offset into a page with a `LayoutBuilder` in it and a text whose preparation is not ready in the first frame: the page opens nearer to its start than it was left · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- A layout builder with no child yet marks the pass that lays it out as provisional, and a viewport publishes no range over such a pass. The mark is of the pass alone for a box: when the pass fails elsewhere and the viewport is laid out again before the build, the box serves its empty size from its settled layout (`layout_subtree_borrowed_impl`, `crates/flui-rendering/src/pipeline/owner/subtree_arena.rs`) without the mark, and the viewport clamps the offset to a range without it. A sliver keeps the mark (`RenderFlags::LAYOUT_PROVISIONAL`). Read in the code, not reproduced.
-- The entry closes when a box keeps the mark too, dropped above it when the builder below a relayout boundary was built, with a harness row beside `sliver_layout_builder_unbuilt_holds_the_range_over_every_pass`.
-
 ### A floating header hears a nested scroll only once the nested scrollable reaches its start
 
 > **Environments:** all · **Who it hurts:** Apps whose `SliverFloatingHeader` sits above a box holding a scrollable list: a drag toward the start on the list scrolls the list back to its top before the header returns, where Flutter's `NestedScrollView` with `floatHeaderSlivers` returns the header first · **Parity:** [Quality bar](platform-parity.md#quality-bar)

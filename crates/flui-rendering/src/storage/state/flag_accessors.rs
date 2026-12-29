@@ -160,14 +160,14 @@ impl<P: Protocol> RenderState<P> {
         self.flags.record_committed_layout(degraded);
     }
 
-    /// Records whether the layout a sliver commits is provisional
+    /// Records whether the layout a node commits is provisional
     /// (see [`RenderFlags::LAYOUT_PROVISIONAL`]).
     #[inline]
     pub(crate) fn record_provisional_layout(&self, provisional: bool) {
         self.flags.record_provisional_layout(provisional);
     }
 
-    /// Whether the last layout this sliver committed is provisional
+    /// Whether the last layout this node committed is provisional
     /// (see [`RenderFlags::LAYOUT_PROVISIONAL`]).
     #[inline]
     pub(crate) fn layout_provisional(&self) -> bool {
