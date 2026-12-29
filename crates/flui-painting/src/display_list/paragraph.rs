@@ -20,7 +20,7 @@ use crate::glyphs::{FaceKey, FontBytes, GlyphKey, PlacedGlyph, RunKey, SubpixelB
 
 use crate::typography::FontFamilyName;
 
-use super::{GlyphFill, OwnFill, PlacedFills};
+use super::{GlyphFill, InkBox, InkReach, OwnFill, PlacedFills};
 
 /// A font file's bytes and the id that names them in a [`FaceKey`].
 ///
@@ -222,7 +222,15 @@ pub struct ShapedParagraph {
     pub(crate) size: Size<f64>,
     /// How many lines are kept. Where each stands is in the runs on it.
     pub(crate) lines: usize,
-    pub(crate) ink: Option<Rect<f64>>,
+    /// The box its glyphs ink within, before its lines were lowered by `lead`.
+    pub(crate) ink: Option<InkBox>,
+    /// How far down its box its lines were lowered ([`lowered`](Self::lowered)).
+    pub(crate) lead: f32,
+    /// How far any run inks from its baseline; `None` when a face gives no bounds, or when the
+    /// runs do not stand in the order of their baselines.
+    pub(crate) reach: Option<InkReach>,
+    /// The largest size a run is set at, in logical pixels.
+    pub(crate) largest_font_size: f32,
     pub(crate) faces: SmallVec<[FontFace; INLINE_FACES]>,
     pub(crate) runs: SmallVec<[RunData; INLINE_RUNS]>,
     pub(crate) glyphs: SmallVec<[ShapedGlyph; INLINE_GLYPHS]>,
@@ -284,7 +292,8 @@ impl ShapedParagraph {
     /// that misses a glyph's pixel leaves it stale on a partial repaint.
     #[must_use]
     pub fn ink_bounds(&self) -> Option<Rect<f64>> {
-        self.ink
+        let lead = Offset::new(0.0, f64::from(self.lead));
+        self.ink.map(|ink| ink.rect().translate_offset(lead))
     }
 
     /// One line per span naming what reached the shaper (family, weight,
@@ -315,14 +324,42 @@ impl ShapedParagraph {
         })
     }
 
+    /// The runs whose glyphs can ink between `top` and `bottom`, logical pixels down from the
+    /// paragraph's top, in the order of [`runs`](Self::runs): a run left out inks nothing there,
+    /// and one given may not either. Every run where a face gives no bounds to tell by.
+    ///
+    /// They are found by a binary search, so drawing the part of a long paragraph that shows costs
+    /// what that part holds.
+    pub fn runs_between(
+        &self,
+        top: f64,
+        bottom: f64,
+    ) -> impl ExactSizeIterator<Item = ShapedRun<'_>> + '_ {
+        let runs = self.reach.as_ref().map_or(&self.runs[..], |reach| {
+            let (above, below) = (f64::from(reach.above), f64::from(reach.below));
+            let first = self
+                .runs
+                .partition_point(|run| f64::from(run.baseline) + below < top);
+            let shown = &self.runs[first..];
+            &shown[..shown.partition_point(|run| f64::from(run.baseline) - above <= bottom)]
+        });
+        runs.iter().map(move |data| ShapedRun {
+            paragraph: self,
+            data,
+        })
+    }
+
+    /// The largest size a run of the paragraph is set at, in logical pixels; zero without a run.
+    #[must_use]
+    pub fn largest_font_size(&self) -> f32 {
+        self.largest_font_size
+    }
+
     /// The paragraph with its lines `by` further down its box, which is that much
     /// taller.
     pub(crate) fn lowered(mut self, by: f32) -> Self {
-        let far = f64::from(by);
-        self.size.height += far;
-        self.ink = self
-            .ink
-            .map(|ink| ink.translate_offset(Offset::new(0.0, far)));
+        self.size.height += f64::from(by);
+        self.lead += by;
         for run in &mut self.runs {
             run.baseline += by;
         }
@@ -548,5 +585,55 @@ fn device_coordinate(value: f64) -> Option<i32> {
         Some(value as i32)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::TextDirection;
+
+    use super::ShapedParagraph;
+    use crate::parley_text::ParagraphSpec;
+    use crate::text_layout::{FontCollection, TextContext};
+    use crate::typography::{TextAlign, TextOverflow};
+
+    /// Lines moved down their box are found where they were moved to, and ink there.
+    #[test]
+    fn a_lowered_paragraph_is_searched_where_its_lines_moved() {
+        let still = TextContext::new(&FontCollection::new())
+            .shape(&ParagraphSpec {
+                font_weight_adjustment: 0,
+                spans: &[("line\n".repeat(50), None)],
+                inline_boxes: &[],
+                default_style: None,
+                font_size: 16.0,
+                max_width: None,
+                min_width: 0.0,
+                text_align: TextAlign::Start,
+                line_height: None,
+                direction: TextDirection::Ltr,
+                max_lines: None,
+                wrap: true,
+                overflow: TextOverflow::Visible,
+                max_height: None,
+            })
+            .expect("the lines shape")
+            .to_shaped();
+        let ink = still.ink_bounds().expect("the fallback face has bounds");
+        let lowered = still.clone().lowered(300.0);
+        let moved = lowered.ink_bounds().expect("the same face");
+        assert_eq!(moved.min_y(), ink.min_y() + 300.0);
+        assert_eq!(moved.max_y(), ink.max_y() + 300.0);
+
+        let between = |paragraph: &ShapedParagraph, top: f64| {
+            let runs = paragraph.runs_between(top, top + 30.0);
+            runs.map(|run| run.data.glyphs.clone()).collect::<Vec<_>>()
+        };
+        for top in [0.0, 200.0, 410.0] {
+            let found = between(&still, top);
+            assert!((1..10).contains(&found.len()), "{} runs", found.len());
+            assert_eq!(between(&lowered, top + 300.0), found, "from {top}");
+        }
+        assert_eq!(lowered.runs_between(0.0, 200.0).len(), 0);
     }
 }

@@ -291,7 +291,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // `|d| <= w / 2`, the band of `bandCoverage` half the width out.
     let fill = subpixelCoverage(shape, sdfToAlpha(field.x, derivatives, field.yz));
     let hole_coverage = subpixelCoverage(hole_shape, sdfToAlpha(hole.x, derivatives, hole.yz));
-    let stroke = bandCoverage(field.x - half_stroke, in.stroke_width, derivatives, field.yz);
+    let stroke = bandCoverage(
+        field.x - half_stroke,
+        in.stroke_width,
+        p,
+        in.rect_size * 0.5,
+        derivatives,
+        field.yz,
+        isUneven(derivatives),
+    );
     let antialiased = select(select(fill, stroke, stroked), max(fill - hole_coverage, 0.0), ring);
     let hard_edged = select(
         select(step(field.x, 0.0), step(abs(field.x) - half_stroke, 0.0), stroked),
