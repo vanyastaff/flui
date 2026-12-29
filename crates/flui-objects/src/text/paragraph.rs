@@ -41,7 +41,7 @@ use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{
     Hyphens, InlineSpan, LineMetrics, PlaceholderSpan, SharedText, TextAffinity, TextAlign,
-    TextBox, TextLanguage, TextOverflow, TextPosition, TextSpan, TextWrap,
+    TextBox, TextIndent, TextLanguage, TextOverflow, TextPosition, TextSpan, TextWrap,
 };
 use flui_painting::{
     Canvas, Invalidation, PaintValue, TextConstraints, TextPainter, paint::Paint,
@@ -616,6 +616,13 @@ impl RenderParagraph {
         self
     }
 
+    /// Sets which lines stand in from the side they start at, and how far (builder form).
+    #[must_use]
+    pub fn with_indent(mut self, indent: TextIndent) -> Self {
+        self.painter.set_indent(indent);
+        self
+    }
+
     /// Sets where lines end beside the hard breaks (builder form).
     #[must_use]
     pub fn with_wrap(mut self, wrap: TextWrap) -> Self {
@@ -800,6 +807,11 @@ impl RenderParagraph {
         text_invalidation_impact(self.painter.set_hyphens(hyphens), true)
     }
 
+    /// Sets which lines stand in from the side they start at, and how far.
+    pub fn set_indent(&mut self, indent: TextIndent) -> flui_rendering::RenderUpdateImpact {
+        text_invalidation_impact(self.painter.set_indent(indent), true)
+    }
+
     /// Sets where lines end beside the hard breaks.
     pub fn set_wrap(&mut self, wrap: TextWrap) -> flui_rendering::RenderUpdateImpact {
         text_invalidation_impact(self.painter.set_wrap(wrap), true)
@@ -969,6 +981,8 @@ impl Inspect for RenderParagraph {
         out.field("max_lines", &self.painter.max_lines());
         out.field("overflow", &self.painter.overflow());
         out.field("hyphens", &self.painter.hyphens());
+        out.field("indent", &self.painter.indent());
+        out.field("indent_em", &self.painter.indent().em());
         // The plain text lets a test find a paragraph by its content without walking the
         // `InlineSpan` tree, and the style lets it read a resolved text color back out. The text
         // is borrowed from the span: one run is the `text` field, several are the `text_runs`

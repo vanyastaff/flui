@@ -14,6 +14,7 @@ use smallvec::SmallVec;
 use super::breaking::longest_line;
 use super::display::{FaceTraits, synthesis_of};
 use super::{ParagraphLayout, Unpainted};
+use crate::parley_text::indent::{After, Indent, box_for};
 use crate::text_boundaries::line_segmenter;
 use crate::typography::Hyphens;
 
@@ -123,7 +124,8 @@ pub(super) fn fit_hyphens(
     for line in layout.lines().take(above) {
         if let Some(hyphen) = Hyphen::ending(&line, of) {
             hyphenated = true;
-            leaves |= line.metrics().advance + hyphen.advance > width;
+            let metrics = line.metrics();
+            leaves |= metrics.advance + hyphen.advance > width - metrics.indent;
         }
     }
     if leaves || (hyphenated && aligned.is_some()) {
@@ -239,9 +241,9 @@ impl ClusterEnds {
                 };
                 let end = self.end_of(broken, before, &line);
                 let hyphen = self.hyphen_at(end, &line);
-                let advance = line.metrics.advance;
+                let (advance, indent) = (line.metrics.advance, line.metrics.indent);
                 // A line that is as wide shaped again at its new end has no place before.
-                if advance + hyphen <= width
+                if advance + hyphen <= width - indent
                     || hyphen == 0.0
                     || advance >= reach
                     || !breaker.revert()
@@ -249,7 +251,7 @@ impl ClusterEnds {
                     break Some((broken, end, hyphen, advance));
                 }
                 reach = advance;
-                most = advance.next_down();
+                most = box_for(advance, indent).next_down();
             };
             let Some((broken, end, hyphen, advance)) = line else {
                 break;
@@ -339,18 +341,27 @@ impl ClusterEnds {
 pub(in crate::parley_text) fn narrowest_with_hyphens(
     layout: &mut Layout<Unpainted>,
     of: Hyphenated<'_>,
+    indent: Indent,
     (narrowest, widest): (f32, f32),
 ) -> f32 {
     if of.hyphens == Hyphens::Hidden || !of.text.contains(SOFT_HYPHEN) {
         return narrowest;
     }
     let (mut word, mut with_hyphens) = (0.0, narrowest);
+    let mut before = After::Nothing;
     for end in ClusterEnds::of(layout, of.text).ends {
         word += end.advance;
         if end.is_place {
             // Added up as the breaker does, so that a box as wide has room for the line.
-            with_hyphens = with_hyphens.max(end.hyphen.map_or(0.0, |hyphen| word + hyphen));
+            let indent = indent.of_line(before);
+            let with_hyphen = |hyphen| box_for(word + hyphen, indent);
+            with_hyphens = with_hyphens.max(end.hyphen.map_or(0.0, with_hyphen));
             word = 0.0;
+            before = if end.is_hard_break {
+                After::HardBreak
+            } else {
+                After::WrappedLine
+            };
         }
     }
     with_hyphens.min(widest.max(narrowest))
