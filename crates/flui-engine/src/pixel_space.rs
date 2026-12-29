@@ -96,12 +96,15 @@ impl RootRect {
 
     /// It with `x` more columns on either side and `y` more rows above and below.
     pub(crate) fn grown(self, x: u32, y: u32) -> Self {
-        let (left, top) = (self.x - i64::from(x), self.y - i64::from(y));
+        let (left, top) = (
+            self.x.saturating_sub(i64::from(x)),
+            self.y.saturating_sub(i64::from(y)),
+        );
         Self {
             x: left,
             y: top,
-            width: extent(left, self.right() + i64::from(x)),
-            height: extent(top, self.bottom() + i64::from(y)),
+            width: extent(left, self.right().saturating_add(i64::from(x))),
+            height: extent(top, self.bottom().saturating_add(i64::from(y))),
         }
     }
 

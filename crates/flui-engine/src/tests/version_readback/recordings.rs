@@ -2073,12 +2073,22 @@ fn a_chunk_under_two_clips_draws_each_from_one_recording() {
     );
 }
 
+/// What fills a chunk.
+type Painting = fn(&mut Canvas);
+
+/// Three hundred lines, each its number and `rest`.
+fn numbered_lines(rest: &str) -> String {
+    use std::fmt::Write;
+
+    (0..300).fold(String::new(), |mut lines, line| {
+        writeln!(lines, "{line}{rest}").expect("a string takes every line");
+        lines
+    })
+}
+
 /// Three hundred numbered lines, far taller than the target.
 fn paint_long_text(canvas: &mut Canvas) {
-    let lines = (0..300)
-        .map(|line| format!("{line} long\n"))
-        .collect::<String>();
-    paint_text(canvas, &lines, Offset::ZERO);
+    paint_text(canvas, &numbered_lines(" long"), Offset::ZERO);
 }
 
 /// [`paint_long_text`] in a colour under a shadow of another, so far to its right that the two do
@@ -2087,12 +2097,11 @@ fn paint_long_shadowed_text(canvas: &mut Canvas) {
     use flui_painting::styling::Shadow;
     use flui_painting::typography::{TextSpan, TextStyle};
 
-    let lines = (0..300).map(|line| format!("{line}\n")).collect::<String>();
     let shadow = Shadow::new(Color::RED, Offset::new(60.0, 0.0), 0.0);
     let style = TextStyle::new()
         .with_font_size(14.0)
         .with_color(Color::BLUE);
-    let text = TextSpan::styled(lines, style.with_shadow(shadow));
+    let text = TextSpan::styled(numbered_lines(""), style.with_shadow(shadow));
     paint_span(canvas, text, Offset::ZERO);
 }
 
@@ -2213,7 +2222,7 @@ fn a_long_text_is_kept_where_it_shows() {
         ("in a layer in place", -2900.0, Within::Opacity, (0, 1)),
         ("far away, kept whole", -200.0, clip, (0, 1)),
     ];
-    let paintings: [(&str, fn(&mut Canvas)); 2] = [
+    let paintings: [(&str, Painting); 2] = [
         ("a text", paint_long_text),
         ("a text and its shadow", paint_long_shadowed_text),
     ];
@@ -2276,7 +2285,7 @@ fn a_text_outside_the_window_shows_once_scrolled_to() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let paintings: [(&str, fn(&mut Canvas), &[f64]); 2] = [
+    let paintings: [(&str, Painting, &[f64]); 2] = [
         ("texts", paint_scattered_texts, &[0.0, 1.0, 2.0, 0.0]),
         ("a shadow", paint_text_over_a_far_shadow, &[0.0, 1.0, 0.0]),
     ];

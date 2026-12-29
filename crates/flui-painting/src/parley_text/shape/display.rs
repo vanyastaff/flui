@@ -372,6 +372,8 @@ struct RunRows {
     reach: InkReach,
     /// The lowest baseline met.
     lowest: Option<f32>,
+    /// The most a run was let stand above the one before it.
+    rounding: f32,
     /// A run stands on a line above one before it, or inks nobody knows where.
     unknown: bool,
     largest_font_size: f32,
@@ -389,7 +391,9 @@ impl RunRows {
     /// no glyph.
     fn add(&mut self, baseline: f32, font_size: f32, rows: Option<(f64, f64)>) {
         let lowest = self.lowest.map_or(baseline, |lowest| lowest.max(baseline));
-        self.unknown |= !baseline.is_finite() || lowest - baseline > Self::rounding(lowest);
+        let rounding = Self::rounding(lowest);
+        self.unknown |= !baseline.is_finite() || lowest - baseline > rounding;
+        self.rounding = self.rounding.max(rounding);
         self.lowest = Some(lowest);
         if font_size.is_finite() {
             self.largest_font_size = self.largest_font_size.max(font_size);
@@ -403,8 +407,7 @@ impl RunRows {
     /// How far any run inks from its baseline, where the runs can be searched by it. A search over
     /// baselines out of order by a rounding ends that far from where it would, so it is added.
     fn reach(&self) -> Option<InkReach> {
-        let rounding = Self::rounding(self.lowest.unwrap_or_default());
-        (!self.unknown).then_some(self.reach.widened(rounding))
+        (!self.unknown).then_some(self.reach.widened(self.rounding))
     }
 }
 

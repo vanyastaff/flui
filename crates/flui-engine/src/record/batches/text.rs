@@ -663,6 +663,9 @@ impl Shown {
         cull: RootRect,
     ) -> Self {
         const EVERY_ROW: Shown = Shown::Rows(f64::NEG_INFINITY, f64::INFINITY);
+        if cull.is_empty() {
+            return Self::Nothing;
+        }
         let finite = |rect: Rect<f64>| {
             [rect.min_x(), rect.min_y(), rect.max_x(), rect.max_y()]
                 .iter()
@@ -750,6 +753,14 @@ mod tests {
         let paragraph = shaped_lines(1);
         let inside = Shown::of(&paragraph, Point::new(40.0, 240.0), &upright, cull);
         assert_eq!(inside, Shown::Whole);
+
+        let empty = Shown::of(
+            &paragraph,
+            Point::new(40.0, 240.0),
+            &upright,
+            RootRect::new(45, 245, 0, 9),
+        );
+        assert_eq!(empty, Shown::Nothing);
 
         let mut flat = GpuStateStack::new();
         flat.translate(Offset::new(0.0, 250.0));
