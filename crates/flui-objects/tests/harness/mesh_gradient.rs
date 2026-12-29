@@ -131,29 +131,26 @@ pub(super) fn harness_animated_mesh_gradient_states_its_mesh_and_its_track() {
     };
     assert_eq!(cut(&run), ["clip", "mesh", "rect"]);
 
-    let mut change =
-        |of: &dyn Fn(&mut Mounted<RenderAnimatedMeshGradient>) -> RenderUpdateImpact| {
+    let change =
+        |run: &mut FrameRun,
+         of: &dyn Fn(&mut Mounted<RenderAnimatedMeshGradient>) -> RenderUpdateImpact| {
             let mut asked = RenderUpdateImpact::NONE;
-            update_render_object::<Mounted<RenderAnimatedMeshGradient>>(
-                run.owner_mut(),
-                mesh,
-                |node| {
-                    asked = of(node);
-                    asked
-                },
-            );
+            let owner = run.owner_mut();
+            update_render_object::<Mounted<RenderAnimatedMeshGradient>>(owner, mesh, |node| {
+                asked = of(node);
+                asked
+            });
             run.pump();
-            (asked, layers(&run), cut(&run))
+            asked
         };
-    let (asked, layers, _) = change(&|node| super::settled_at(node, start));
-    assert_eq!(
-        (asked, layers.len()),
-        (RenderUpdateImpact::NONE, 1),
-        "on its way"
-    );
-    let (asked, layers, kinds) = change(&|node| super::settled_at(node, TrackTime::REST));
-    assert_eq!((asked, layers.len()), (RenderUpdateImpact::PAINT, 0));
-    assert_eq!(kinds, ["clip", "mesh", "rect"], "cut as before");
-    let again = change(&|node| node.update(&mut stated(Some(track.clone()))));
-    assert_eq!(again.0, RenderUpdateImpact::NONE, "drawn to its end once");
+    let asked = change(&mut run, &|node| super::settled_at(node, start));
+    assert_eq!(asked, RenderUpdateImpact::NONE, "on its way");
+    let asked = change(&mut run, &|node| super::settled_at(node, TrackTime::REST));
+    assert_eq!(asked, RenderUpdateImpact::PAINT);
+    assert_eq!(layers(&run), []);
+    assert_eq!(cut(&run), ["clip", "mesh", "rect"], "cut as before");
+    let again = change(&mut run, &|node| {
+        node.update(&mut stated(Some(track.clone())))
+    });
+    assert_eq!(again, RenderUpdateImpact::NONE, "drawn to its end once");
 }

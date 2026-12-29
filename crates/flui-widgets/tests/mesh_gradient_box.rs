@@ -225,7 +225,7 @@ fn a_drifting_mesh_gradient_keeps_its_place_and_its_child_as_the_clock_changes_p
     let view = VsyncScope::new(driver.vsync().clone(), Center::new().child(drifting));
     let mut t = Tester::mount(view);
     let child = |t: &mut Tester| {
-        let boxes = t.frame().read_all::<RenderDecoratedBox, _>(|_| ());
+        let boxes = t.frame().read_all::<Mounted<RenderDecoratedBox>, _>(|_| ());
         assert_eq!(boxes.len(), 1, "one child");
         boxes[0].0.render
     };
