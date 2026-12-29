@@ -755,7 +755,7 @@ mod tests {
                     language: None,
                     direction: TextDirection::Ltr,
                     max_lines: None,
-                    wrap: true,
+                    wrap: TextWrap::Wrap,
                     overflow: TextOverflow::Visible,
                     hyphens: Hyphens::Manual,
                     max_height: None,

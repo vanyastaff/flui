@@ -873,7 +873,7 @@ impl Walk<'_> {
                 DrawOp::Border { band } => {
                     let band = command.payload(*band);
                     if self.reads == Reads::Drawings
-                        && band.colors.iter().all(|color| color.is_transparent())
+                        && band.colors.iter().all(Color::is_transparent)
                     {
                         continue;
                     }
