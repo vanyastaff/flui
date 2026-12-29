@@ -10,7 +10,7 @@ use crate::scene3d_contract::build_glb;
 /// A file of one triangle with the nodes, lights and animations a test gives it.
 struct File {
     nodes: String,
-    animations: String,
+    animations: Vec<String>,
     binary: Vec<u8>,
     accessors: Vec<String>,
 }
@@ -25,7 +25,7 @@ impl File {
     fn new(nodes: &str) -> Self {
         let mut file = Self {
             nodes: nodes.to_owned(),
-            animations: String::new(),
+            animations: Vec::new(),
             binary: Vec::new(),
             accessors: Vec::new(),
         };
@@ -60,14 +60,11 @@ impl File {
         let channels = channels
             .map(|(at, (target, ..))| format!(r#"{{"sampler":{at},"target":{{{target}}}}}"#));
         let channels: Vec<String> = channels.collect();
-        if !self.animations.is_empty() {
-            self.animations.push(',');
-        }
-        self.animations += &format!(
+        self.animations.push(format!(
             r#"{{"name":"{name}","samplers":[{}],"channels":[{}]}}"#,
             samplers.join(","),
             channels.join(",")
-        );
+        ));
     }
 
     fn bytes(&self) -> Vec<u8> {
@@ -78,7 +75,7 @@ impl File {
             "buffers":[{{"byteLength":{length}}}],"bufferViews":[{{"buffer":0,"byteLength":{length}}}],
             "accessors":[{}]}}"#,
             self.nodes,
-            self.animations,
+            self.animations.join(","),
             self.accessors.join(","),
             length = self.binary.len(),
         );
@@ -541,5 +538,7 @@ fn a_moment_allocates_the_same_for_any_number_of_nodes() {
         assert_eq!(scene.instances().len(), children);
         counts.allocations
     };
-    assert_eq!(counted(1_000), counted(1));
+    let of_one = counted(1);
+    assert!(of_one > 0, "the allocator counts");
+    assert_eq!(counted(1_000), of_one);
 }
