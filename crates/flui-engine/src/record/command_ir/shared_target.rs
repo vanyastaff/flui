@@ -3,6 +3,7 @@
 use flui_foundation::geometry::Rect;
 
 use super::{GroupClip, PendingOpacityLayer};
+use crate::record::image_source::ImageColoring;
 
 /// The target of layers that share one ([`crate::record::layer_share`]).
 #[derive(Debug, Clone)]
@@ -18,6 +19,8 @@ pub(crate) struct SharedTarget {
 pub(crate) struct OwnedQuad {
     pub(crate) bounds: Rect<f64>,
     pub(crate) opacity: f32,
+    /// What becomes of its texels before that.
+    pub(crate) coloring: Option<Box<ImageColoring>>,
     pub(crate) clip: Option<GroupClip>,
 }
 
@@ -26,6 +29,8 @@ pub(crate) struct OwnedQuad {
 pub(crate) struct LayerQuad<'a> {
     pub(crate) bounds: Rect<f64>,
     pub(crate) opacity: f32,
+    /// What becomes of its texels before that.
+    pub(crate) coloring: Option<&'a ImageColoring>,
     pub(crate) clip: Option<&'a GroupClip>,
 }
 
@@ -42,12 +47,14 @@ impl PendingOpacityLayer {
         let own = LayerQuad {
             bounds: self.bounds,
             opacity: self.opacity,
+            coloring: self.coloring.as_deref(),
             clip: self.composite_clip.as_ref(),
         };
         let others = self.shared.iter().flat_map(|shared| &shared.others);
         std::iter::once(own).chain(others.map(|other| LayerQuad {
             bounds: other.bounds,
             opacity: other.opacity,
+            coloring: other.coloring.as_deref(),
             clip: other.clip.as_ref(),
         }))
     }
