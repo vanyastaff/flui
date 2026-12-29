@@ -7,8 +7,9 @@ use flui_painting::{paint::Paint, styling::Color};
 
 const SIZE: u32 = 128;
 
-/// The frame `draw` records, read back, and the opaque rectangles its early-Z pass drew.
-fn render(draw: impl FnOnce(&mut FramePainter)) -> (Vec<u8>, Option<usize>) {
+/// The frame `draw` records, read back, and the depths of its boxes in an early-Z pass
+/// (`EarlyZState::box_depths`).
+fn render(draw: impl FnOnce(&mut FramePainter)) -> (Vec<u8>, Option<Vec<(f32, bool)>>) {
     let (device, queue) = test_device_and_queue();
     let (target, _view) = crate::tests::support::create_target(
         &device,
@@ -33,7 +34,7 @@ fn render(draw: impl FnOnce(&mut FramePainter)) -> (Vec<u8>, Option<usize>) {
     painter.submit_encoder(encoder).expect("frame submits");
     painter.finish_frame();
     let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, SIZE, SIZE);
-    (pixels, painter.replay.opaque_rects_drawn())
+    (pixels, painter.replay.early_z_box_depths())
 }
 
 /// Boxes, circles and bands of every opacity that lie on each other, some cut by a rectangle.
@@ -69,10 +70,11 @@ fn stack(painter: &mut FramePainter) {
 /// The stack draws alike in the early-Z pass, where a box hides what is under its solid part, and
 /// in the ordered one, where a path at the corner sends it and nothing is hidden.
 ///
-/// Red-check: leave the corners out of `solid_part`, and the pixels past an arc take its colour.
+/// Red-check: leave the corners out of `solid_part`, and the pixels past an arc take its colour;
+/// give a part its box's own depth, and two stand at one.
 #[test]
 fn a_solid_part_hides_what_is_under_it_and_changes_no_pixel() {
-    let (hidden, solid) = render(stack);
+    let (hidden, depths) = render(stack);
     let (ordered, none) = render(|painter| {
         stack(painter);
         let mut path = flui_painting::paint::Path::new();
@@ -83,11 +85,21 @@ fn a_solid_part_hides_what_is_under_it_and_changes_no_pixel() {
         painter.draw_path(&path, &Paint::fill(Color::WHITE));
     });
     assert_eq!(none, None, "a path takes the ordered route");
-    // The page, and the solid parts of the red box, the green circle, the yellow box and the grey
-    // one.
+    // The page; then each box, and right before it the solid part of an opaque one, in front of
+    // the box and behind whatever is painted next.
+    let depths = depths.expect("boxes alone take the early-Z route");
+    let opaque: Vec<bool> = depths.iter().map(|&(_, is_opaque)| is_opaque).collect();
+    let (part, whole) = (true, false);
+    assert_eq!(
+        opaque,
+        [
+            part, whole, part, whole, part, whole, whole, part, whole, whole, part
+        ]
+    );
     assert!(
-        solid.is_some_and(|solid| solid >= 5),
-        "{solid:?} opaque rectangles"
+        depths.iter().all(|&(depth, _)| depth > 0.0 && depth < 1.0)
+            && depths.windows(2).all(|pair| pair[1].0 < pair[0].0),
+        "each stands before the last and within the target: {depths:?}"
     );
     let differing: Vec<_> = (0..SIZE * SIZE)
         .map(|at| (at % SIZE, at / SIZE))

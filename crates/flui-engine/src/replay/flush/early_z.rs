@@ -100,11 +100,15 @@ impl EarlyZState {
         self.passes
     }
 
-    /// The opaque rectangles of the last early-Z pass, those of solid parts among them, `None`
-    /// where no pass was drawn.
+    /// The depths of the last early-Z pass in the order its boxes were painted in, each with
+    /// whether an opaque rectangle has it: `None` where no pass was drawn.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn opaque_rects_drawn(&self) -> Option<usize> {
-        (self.passes > 0).then_some(self.opaque_rects.len())
+    pub(crate) fn box_depths(&self) -> Option<Vec<(f32, bool)>> {
+        let opaque = self.opaque_rects.iter().map(|rect| (rect.depth_z, true));
+        let boxes = self.rounded_rects.iter().map(|rect| (rect.depth_z, false));
+        let mut depths: Vec<_> = opaque.chain(boxes).collect();
+        depths.sort_by(|one, other| other.0.total_cmp(&one.0));
+        (self.passes > 0).then_some(depths)
     }
 
     /// Whether an early-Z pass since this state was made, or since a critical
@@ -158,8 +162,8 @@ fn is_compact_rounded_rect(inst: &RectInstance) -> bool {
         && inst.shape_flags == 0
 }
 
-/// The least area of [`solid_part`] worth a rectangle of its own, in device pixels: a smaller one
-/// hides less than its vertices cost.
+/// The least area of a [`solid_part`], cut by its scissor, worth a rectangle of its own, in
+/// device pixels: a smaller one hides less than its vertices cost.
 const LEAST_SOLID_AREA: f32 = 1024.0;
 
 /// The whole pixels a compact rounded box covers with its opaque colour, as one rectangle
@@ -167,8 +171,7 @@ const LEAST_SOLID_AREA: f32 = 1024.0;
 /// `r (1 - 1/√2)`, where a square between two arcs touches both. The centre of a pixel within it
 /// lies half a pixel or more inside every side and arc, which is where coverage is whole.
 ///
-/// `None` for a box that hides nothing: a translucent one, a band, one its clip may cut, and one
-/// under [`LEAST_SOLID_AREA`].
+/// `None` for a box that hides nothing: a translucent one, a band, or one its clip may cut.
 fn solid_part(inst: &RectInstance) -> Option<[f32; 4]> {
     const CORNER: f32 = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
     if inst.color[3] < 1.0 || inst.stroke_width != 0.0 || inst.clip_id != 0 {
@@ -181,8 +184,7 @@ fn solid_part(inst: &RectInstance) -> Option<[f32; 4]> {
     let right = (x + width - top_right.max(bottom_right) * CORNER).floor();
     let bottom = (y + height - bottom_right.max(bottom_left) * CORNER).floor();
     let (width, height) = (right - left, bottom - top);
-    (width > 0.0 && height > 0.0 && width * height >= LEAST_SOLID_AREA)
-        .then_some([left, top, width, height])
+    (width > 0.0 && height > 0.0).then_some([left, top, width, height])
 }
 
 /// Whether the compact glyph shader draws `glyph`: an axis-aligned quad, and
@@ -318,10 +320,11 @@ impl EarlyZState {
         // Decreasing depths in (0.0, 1.0) in the order the runs are drawn in.
         // A box takes two, its own and one before it for its solid part.
         let steps = 2 * segment.rect_batch.len() + segment.runs.len();
+        let depth_of = |step: usize| 1.0 - (step as f32) / ((steps + 2) as f32);
         let mut step = 0_usize;
         let mut next_depth = || {
             step += 1;
-            1.0 - (step as f32) / ((steps + 2) as f32)
+            depth_of(step)
         };
         for recorded in &segment.runs {
             let slots = clip_of(recorded) == ClipForm::Slot;
@@ -346,10 +349,16 @@ impl EarlyZState {
                                 }
                                 continue;
                             }
-                            // Nearer than the box itself, so the box draws its edge alone, and
-                            // farther than whatever stands on it.
-                            let solid = solid_part(rect)
-                                .and_then(|part| cut_by_scissor(part, scissor, origin));
+                            // Nearer than the box itself, so it is not shaded twice, and
+                            // farther than whatever stands on it. The first box painted has
+                            // nothing beneath it to hide.
+                            let solid = (depth_z < depth_of(1))
+                                .then(|| solid_part(rect))
+                                .flatten()
+                                .and_then(|part| cut_by_scissor(part, scissor, origin))
+                                .filter(|&[_, _, width, height]| {
+                                    width * height >= LEAST_SOLID_AREA
+                                });
                             if let Some(bounds) = solid {
                                 self.opaque_rects.push(CompactOpaqueRectInstance {
                                     bounds,
@@ -809,13 +818,10 @@ mod tests {
         band.stroke_width = 2.0;
         let mut cut = opaque;
         cut.clip_id = 1;
-        let mut small = opaque;
-        small.bounds = [0.0, 0.0, 34.0, 34.0];
         for (name, inst) in [
             ("translucent", translucent),
             ("a band", band),
             ("under a clip", cut),
-            ("small", small),
         ] {
             assert_eq!(solid_part(&inst), None, "{name}");
         }

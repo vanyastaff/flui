@@ -341,11 +341,11 @@ impl GpuReplay {
         self.early_z.compact_box_drawn()
     }
 
-    /// The opaque rectangles the last early-Z pass drew
-    /// ([`flush::early_z::EarlyZState::opaque_rects_drawn`]).
+    /// The depths of the boxes of the last early-Z pass
+    /// ([`flush::early_z::EarlyZState::box_depths`]).
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn opaque_rects_drawn(&self) -> Option<usize> {
-        self.early_z.opaque_rects_drawn()
+    pub(crate) fn early_z_box_depths(&self) -> Option<Vec<(f32, bool)>> {
+        self.early_z.box_depths()
     }
 
     /// Whether an early-Z pass drew a glyph through the compact glyph shader
