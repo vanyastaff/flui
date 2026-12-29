@@ -31,9 +31,9 @@
 | LV6. Золотой набор примитивов движка | сделана: 13 листов `matrix_*` в `crates/flui-engine/tests/golden/matrix.rs`; ошибка, подложенная в `arc_instanced.wgsl`, сдвигает лист дуги один, а в общий шейдер (прямоугольник, тень, заливка пути, глиф) листы тех примитивов, что им рисуются | TP20 |
 | LV7. Контракт предсказаний бокса в ките | сделана: функция кита, её `Coverage` и строки каталога; бокс без сухого layout пока не может об этом сказать (`NO_DRY_LAYOUT` в `crates/flui-objects/tests/harness/predictions.rs`) | нет |
 | LV8. Корпус чисел Flutter | частично: 77 случаев, генератор и чтение; сравнение ждёт `layout.json` (X5: SDK Flutter в контейнере треда не запускается, файл порождается на машине владельца) | `every_corpus_case_builds_its_boxes`; `every_corpus_case_lays_out_as_flutter_does` под `#[ignore]` до файла |
-| LV9. Счётчики растра в отчёте и группировка сдвинувшихся ключей | группировка сделана (`a_hold_names_the_section_of_each_moved_key`, файлы базы не тронуты); раздел `raster` не начат | LV5 для раздела `raster` |
+| LV9. Счётчики растра в отчёте и группировка сдвинувшихся ключей | сделана: `FrameReport::counters` отдаёт ключи растра окна с рендерером после ключей кадра (`a_report_s_raster_section_covers_the_frames_of_its_move`, `a_chunk_recorded_twice_moves_only_the_raster_keys`), отказ называет сдвинувшиеся по разделу (`a_hold_names_the_section_of_each_moved_key`); файлы базы не тронуты | LV5 для раздела `raster` |
 | LV10. `flui test --capture` и документы | частично: флаг, корень по коммиту, раздел «Поиск слоя», строка «Current forms», ADR-0406 §2 под фильтр; снятие пункта `docs/gaps.md` и `Implemented` ждут остальных задач | LV1, LV2 |
-| LV11. Цель `perf` движка | не начата | LV5; опыт X6 |
+| LV11. Цель `perf` движка | сделана: `crates/flui-engine/tests/perf/window_frames.rs`, четыре сценария над сценой из 1 000 кусков; подложенный промах кэша записей сдвигает в `window_panel_under_chunks` `chunks_recorded`, `recording_cache_hits` и `recording_cache_evictions`; X6 снят | LV5; опыт X6 |
 
 Разделы и подтверждения сделанных частей лежат в этом файле на коммите [`0afed8f`](https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87/docs/plans/specs/layer-verification/tasks.md).
 

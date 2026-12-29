@@ -198,10 +198,9 @@ API, a CLI and MCP.
       a type over the methods and no method of a running app; the steps reproduce what it found, not the
       seed. `flui drive explore` runs it over a project's application, and `flui run --agent` serves it as
       `app.explore`, a method of the run as `app.reload` is (ADR-0401), over processes of its own.
-    - `layout.*`: exact geometry facts from the render tree and text layout
-      (boxes, clips, ink bounds, baselines, colours), a
-      layout-snapshot golden diffed in numbers, and annotated captures as evidence. Findings come
-      from facts, never from looking at an image.
+    - `layout.*`: exact facts of what a frame draws and by whose doing it stands there (ADR-0582); a
+      whole layout is kept and compared from the semantics tree (ADR-0589). Findings come from facts,
+      never from looking at an image.
     - Scenarios declare the parity rows they prove, and `cargo xtask parity` refuses a ✅ cell in
       `docs/platform-parity.md` that cites no scenario run.
 11. **OS-lane determinism is a rule.**

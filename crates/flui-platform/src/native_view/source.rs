@@ -5,9 +5,9 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flui_foundation::geometry::Size;
+use flui_foundation::geometry::{Point, Size};
 
-use super::FocusSide;
+use super::{FocusSide, NativeViewMessage};
 use crate::Unsupported;
 
 /// Why a native view is not in its window.
@@ -126,8 +126,22 @@ pub trait MountedNativeView: 'static {
     /// view that fills its container by the system's own layout has nothing to do.
     fn resized(&mut self, _size: Size<f64>, _scale: f64) {}
 
+    /// The frame on the screen has the view's top left corner at `origin` of the window's content,
+    /// in logical pixels: told once it is placed, at each frame that moves it, and on Windows after
+    /// the window itself moved. The host moves what the view shows. A view with something to do
+    /// opens the system's windows beside itself (a menu, an input method's list) and cannot ask
+    /// the system where it is.
+    fn moved(&mut self, _origin: Point<f64>) {}
+
     /// The keyboard comes to the view, from this side of it.
     fn focus(&mut self, _from: FocusSide) {}
+
+    /// What the user does over the view, or began in it, on a system that finds FLUI's window there
+    /// and not the view (Windows). The system gets the answer; `None` leaves it to the system's own
+    /// handling, and the turn of a wheel to the page.
+    fn message(&mut self, _message: &NativeViewMessage) -> Option<isize> {
+        None
+    }
 }
 
 /// The host's own parent for a native view, moved, sized, cut and hidden by the host.
@@ -140,6 +154,7 @@ pub trait MountedNativeView: 'static {
 /// | the Web | `web_sys::HtmlElement`, which holds the view's element |
 /// | macOS | `objc2::rc::Retained<objc2_app_kit::NSView>`, whose `subviews` the view is one of; it counts from its top left. Tab leaves it past the first and the last of what accepts the keyboard in it, unless the source gives those neighbours of its own |
 /// | iOS | `objc2::rc::Retained<objc2_ui_kit::UIView>`, whose `subviews` the view is one of. The source tells that Tab leaves it ([`NativeViewEvents::leaves`]) |
+/// | Windows | `(HWND, IDCompositionDevice, IDCompositionVisual)` of the `windows` crate: the view goes on the visual, which counts in logical pixels, so one that draws device pixels scales it by `1.0 / scale`. The host commits the device after each call of the source; what changes between is the source's to commit, and so is a device of its own whose visual it adds, once that is added. FLUI's window is the parent of whatever window the view has for the keyboard, and the source tells when that gets it ([`NativeViewEvents::focused`]) |
 /// | headless | nothing |
 #[derive(Clone)]
 pub struct NativeContainer(Rc<dyn Any>);
