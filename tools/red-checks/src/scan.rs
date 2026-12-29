@@ -194,7 +194,10 @@ impl Site {
         let length = if is_one_line {
             0
         } else {
-            lines[start..].iter().position(|line| *line == close)?
+            lines[start..].iter().position(|line| {
+                let after = line.strip_prefix(&close).map(str::trim);
+                after.is_some_and(|after| after.is_empty() || after.starts_with("//"))
+            })?
         };
         Some(Self {
             file: file.to_owned(),

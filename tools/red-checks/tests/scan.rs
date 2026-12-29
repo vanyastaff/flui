@@ -119,7 +119,7 @@ fn a_test_names_the_cases_it_runs() {
 #[test]
 fn a_test_is_found_under_any_attribute_and_on_one_line() {
     let text = "#[test]\nfn short() {}\n\n#[test]\n#[should_panic(expected = \"a (\")]\n\
-                // Slow.\nfn long() {\n    run();\n}\n";
+                // Slow.\nfn long() {\n    run();\n} // long\n\nfn other() {\n}\n";
     let tests = Site::tests_in(Path::new("a.rs"), text);
     let found: Vec<_> = tests
         .iter()
