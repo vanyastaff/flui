@@ -7,7 +7,7 @@ use std::cell::Cell;
 
 use flui_foundation::geometry::Offset;
 
-use super::RenderState;
+use super::{LayoutRecord as _, RenderState};
 use crate::protocol::Protocol;
 
 // ============================================================================
@@ -119,7 +119,7 @@ impl<P: Protocol> RenderState<P> {
     /// this node, and stamped onto the children it lays out.
     #[inline]
     pub fn layout_generation(&self) -> u32 {
-        self.layout_generation.get()
+        self.layout.generation().get()
     }
 
     /// Advance to a fresh generation and return it.
@@ -137,8 +137,8 @@ impl<P: Protocol> RenderState<P> {
     /// child untouched for exactly 2³² of its parent's layouts, more than a year of one at every refresh of 120 Hz.
     #[inline]
     pub(crate) fn advance_layout_generation(&self) -> u32 {
-        let next = self.layout_generation.get().wrapping_add(1);
-        self.layout_generation.set(next);
+        let next = self.layout.generation().get().wrapping_add(1);
+        self.layout.generation().set(next);
         next
     }
 

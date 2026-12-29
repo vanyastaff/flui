@@ -130,7 +130,7 @@ impl InlineSpan {
     pub fn links(&self) -> Vec<&TextLink> {
         DocumentOrder::of(self)
             .filter_map(|span| match span {
-                Self::Text(span) if span.link_covers_content() => span.link.as_ref(),
+                Self::Text(span) if span.link_covers_content() => span.link(),
                 Self::Text(_) | Self::Placeholder(_) => None,
             })
             .collect()
@@ -236,7 +236,7 @@ fn plain_piece(span: &InlineSpan) -> &str {
 /// authored label, or else its text, before its children's, and nothing for a placeholder.
 fn semantics_pieces(span: &InlineSpan) -> impl Iterator<Item = &str> {
     DocumentOrder::of(span).filter_map(|span| match span {
-        InlineSpan::Text(span) => span.semantics_label.as_deref().or(span.text.as_deref()),
+        InlineSpan::Text(span) => span.semantics_label().or(span.text.as_deref()),
         InlineSpan::Placeholder(_) => None,
     })
 }
@@ -322,14 +322,21 @@ pub struct TextSpan {
     pub style: Option<TextStyle>,
     /// Child spans.
     pub children: Vec<InlineSpan>,
-    /// Semantic label for accessibility.
-    pub semantics_label: Option<String>,
-    /// Mouse cursor over this span's text. Unset, a link that something
-    /// handles shows [`CursorIcon::Pointer`] and other text defers to what
-    /// is under it.
-    pub mouse_cursor: Option<CursorIcon>,
-    /// Where this span's text links to.
-    pub link: Option<TextLink>,
+    /// What few spans have: a label for accessibility, a mouse cursor, a link.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    rare: Option<Box<RareParts>>,
+}
+
+/// What few spans have, out of line: a page holds a span for every text on it.
+#[derive(Debug, Default, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+struct RareParts {
+    semantics_label: Option<String>,
+    mouse_cursor: Option<CursorIcon>,
+    link: Option<TextLink>,
 }
 
 impl TextSpan {
@@ -347,9 +354,7 @@ impl TextSpan {
             children,
             // Neither shaping nor paint reads these; `RenderParagraph::set_text`
             // diffs them through its span runs and the semantics text.
-            semantics_label: _,
-            mouse_cursor: _,
-            link: _,
+            rare: _,
         } = self;
         if *text != other.text || children.len() != other.children.len() {
             return false;
@@ -416,11 +421,31 @@ impl TextSpan {
         self
     }
 
+    /// The label an accessibility reader says in place of the span's own text.
+    #[must_use]
+    pub fn semantics_label(&self) -> Option<&str> {
+        self.rare.as_ref()?.semantics_label.as_deref()
+    }
+
+    /// The mouse cursor over this span's text. Unset, a link that something
+    /// handles shows [`CursorIcon::Pointer`] and other text defers to what
+    /// is under it.
+    #[must_use]
+    pub fn mouse_cursor(&self) -> Option<CursorIcon> {
+        self.rare.as_ref()?.mouse_cursor
+    }
+
+    /// Where this span's text links to.
+    #[must_use]
+    pub fn link(&self) -> Option<&TextLink> {
+        self.rare.as_ref()?.link.as_ref()
+    }
+
     /// Adds a semantic label for accessibility.
     #[must_use]
     #[inline]
     pub fn with_semantics_label(mut self, label: impl Into<String>) -> Self {
-        self.semantics_label = Some(label.into());
+        self.rare.get_or_insert_default().semantics_label = Some(label.into());
         self
     }
 
@@ -428,7 +453,7 @@ impl TextSpan {
     #[must_use]
     #[inline]
     pub fn with_mouse_cursor(mut self, cursor: CursorIcon) -> Self {
-        self.mouse_cursor = Some(cursor);
+        self.rare.get_or_insert_default().mouse_cursor = Some(cursor);
         self
     }
 
@@ -436,7 +461,7 @@ impl TextSpan {
     #[must_use]
     #[inline]
     pub fn with_link(mut self, link: impl Into<TextLink>) -> Self {
-        self.link = Some(link.into());
+        self.rare.get_or_insert_default().link = Some(link.into());
         self
     }
 
@@ -449,11 +474,13 @@ impl TextSpan {
         fn has_unlinked_content(span: &TextSpan) -> bool {
             span.text.as_deref().is_some_and(|text| !text.is_empty())
                 || span.children.iter().any(|child| match child {
-                    InlineSpan::Text(child) => child.link.is_none() && has_unlinked_content(child),
+                    InlineSpan::Text(child) => {
+                        child.link().is_none() && has_unlinked_content(child)
+                    }
                     InlineSpan::Placeholder(_) => true,
                 })
         }
-        self.link.is_some() && has_unlinked_content(self)
+        self.link().is_some() && has_unlinked_content(self)
     }
 
     /// Returns the plain text content of this span and all children.
@@ -503,7 +530,7 @@ impl TextSpan {
     #[must_use]
     #[inline]
     pub fn has_semantics(&self) -> bool {
-        self.semantics_label.is_some()
+        self.semantics_label().is_some()
     }
 
     /// Returns the text content, if any.

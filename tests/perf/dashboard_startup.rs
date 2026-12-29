@@ -168,3 +168,26 @@ fn perf_memory_pressure_frees_the_settled_dashboards_caches_at_300_orders() {
 fn perf_memory_pressure_frees_the_settled_dashboards_caches_at_3000_orders() {
     hold_reclaim("dashboard_reclaim_3000", 3_000);
 }
+
+/// The bytes an order row keeps live, at most: what Iced keeps for one in the dashboard of
+/// gui-bench. Raise it for nothing: the rows are the memory of a long table.
+const ROW_BYTES: u64 = 22_000;
+
+/// The files hold what the scenarios count, so the share of a row is read from the two of them.
+#[test]
+fn an_order_row_keeps_no_more_than_the_bar() {
+    fn live_bytes(file: &str) -> u64 {
+        file.lines()
+            .find_map(|line| line.strip_prefix("live_bytes = "))
+            .and_then(|count| count.parse().ok())
+            .expect("the file of a startup holds its `live_bytes`")
+    }
+    let few = live_bytes(include_str!(
+        "../../perf/baseline/dashboard_startup_300.toml"
+    ));
+    let many = live_bytes(include_str!(
+        "../../perf/baseline/dashboard_startup_3000.toml"
+    ));
+    let row = (many - few) / (3_000 - 300);
+    assert!(row <= ROW_BYTES, "a row keeps {row} bytes");
+}

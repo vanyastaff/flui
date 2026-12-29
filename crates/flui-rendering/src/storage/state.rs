@@ -45,7 +45,7 @@ pub type SliverRenderState = RenderState<SliverProtocol>;
 /// Every node of the tree holds one. What few nodes have, such as the transform a sliver placed a
 /// child under, is a bit here and a record beside the slab.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<BoxRenderState>() == 120 && size_of::<SliverRenderState>() == 64);
+const _: () = assert!(size_of::<BoxRenderState>() == 112 && size_of::<SliverRenderState>() == 64);
 
 /// The state the pipeline keeps for one render object of protocol `P`.
 ///
@@ -73,22 +73,6 @@ pub struct RenderState<P: Protocol> {
     ///
     /// Set by parent during layout, read during paint and hit testing.
     offset: OffsetCell,
-
-    /// Bumped every time this node is laid out for real — past the
-    /// short-circuit, so a node whose cached geometry was reused does not
-    /// advance.
-    ///
-    /// Paired with [`placed_generation`](Self::placed_generation) on this
-    /// node's children: a child is part of this pass's layout exactly when its
-    /// `placed_generation` equals this value. **Paint and hit-test** read that
-    /// comparison and skip the rest.
-    ///
-    /// Starts at 1, the same value [`placed_generation`](Self::placed_generation)
-    /// starts at, so an untouched parent and its untouched children agree —
-    /// see that field for why "no evidence" has to mean "placed". The first
-    /// real layout advances this to 2 and stamps the children it laid out,
-    /// which is the first moment the two can differ.
-    layout_generation: Cell<u32>,
 
     /// The parent's [`layout_generation`](Self::layout_generation) at the last
     /// pass that laid this node out as one of its children.
@@ -182,7 +166,6 @@ impl<P: Protocol> RenderState<P> {
             flags: RenderFlagsCell::new(RenderFlags::NEEDS_LAYOUT | RenderFlags::NEEDS_PAINT),
             layout: P::LayoutRecord::default(),
             offset: OffsetCell::new(flui_foundation::geometry::Offset::ZERO),
-            layout_generation: Cell::new(1),
             placed_generation: Cell::new(1),
             placed_by: Cell::new(None),
             layout_cache: P::LayoutCache::default(),
@@ -211,7 +194,6 @@ impl<P: Protocol> RenderState<P> {
             flags: RenderFlagsCell::new(flags),
             layout: P::LayoutRecord::default(),
             offset: OffsetCell::new(flui_foundation::geometry::Offset::ZERO),
-            layout_generation: Cell::new(1),
             placed_generation: Cell::new(1),
             placed_by: Cell::new(None),
             layout_cache: P::LayoutCache::default(),
@@ -320,7 +302,6 @@ where
             ),
             layout: self.layout.clone(),
             offset: OffsetCell::new(self.offset.load()),
-            layout_generation: Cell::new(self.layout_generation.get()),
             placed_generation: Cell::new(self.placed_generation.get()),
             placed_by: Cell::new(self.placed_by.get()),
             // Memoized results are node-local; a cloned state starts cold.
