@@ -2055,6 +2055,38 @@ fn a_slot_that_is_not_shown_settles_not_shown_and_redraws_in_full_when_shown() {
     assert_eq!(rig.backend.renders().last(), Some(&(at.slot, RESET)));
 }
 
+/// A window hidden and shown again with no frame between is painted in full:
+/// what its system kept of it while it was hidden is not known.
+///
+/// Red-check: with the shown window owing nothing, its frame paints its damage
+/// alone.
+#[test]
+fn a_window_shown_again_with_no_frame_between_redraws_in_full() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let _ = rig.sender.send(frame(at, 1)).expect("accepted");
+    let _ = rig.executor.step();
+    for visibility in [SlotVisibility::Hidden, SlotVisibility::Shown] {
+        let _ = rig
+            .sender
+            .send(RasterCommand::Configure {
+                slot: at.slot,
+                change: SlotChange::Visibility(visibility),
+            })
+            .expect("accepted");
+        let _ = rig.executor.step();
+    }
+    let _ = rig
+        .sender
+        .send(RasterCommand::Frame {
+            slot: at.slot,
+            snapshot: snapshot(at, 2, partial(0.0, 0.0, 2.0, 2.0), scene()),
+        })
+        .expect("accepted");
+    let _ = rig.executor.step();
+    assert_eq!(rig.backend.renders().last(), Some(&(at.slot, RESET)));
+}
+
 /// The host is woken once per turn that settled a frame, and a wake that
 /// panics is resumed after the turn committed: the settlement is there and
 /// the next turn runs.

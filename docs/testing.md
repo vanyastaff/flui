@@ -1534,6 +1534,10 @@ the threads met in an order that fails (`Schedules::only(22)`): no thread can go
   the state in question passes as well. Then run it once with some ten thousand orders.
 
 The raster executor against its owner is explored in `crates/flui-engine/tests/raster_schedules.rs`.
+Beside the named races, `crates/flui-engine/tests/raster_model.rs` sends the executor random commands and
+checks what its owner reads against a model of the promise. The owner cannot see the thread's steps, so the
+model keeps every state the thread may be in, lets each of them step, and drops those a reading contradicts;
+a run fails when none is left. `proptest` cuts the commands down to the few that matter.
 
 ### Where random cases have to get
 
