@@ -381,7 +381,7 @@ where
     ///   child managers, listeners, or other owner-backed resources while
     ///   child reconciliation remains centralized in `BuildOwner::build_scope`.
     #[inline]
-    pub fn mount(
+    pub(crate) fn mount(
         &mut self,
         _parent: Option<ElementId>,
         _slot: usize,
