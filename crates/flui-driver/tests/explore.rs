@@ -10,6 +10,7 @@ use std::time::Duration;
 use flui_driver::explore::{
     Act, Exploration, Explore, Found, Gesture, Mix, Progress, Step, Violation,
 };
+use flui_driver::protocol::audit::AuditRule;
 use flui_driver::protocol::error::{ErrorCode, ErrorObject};
 use flui_driver::protocol::input::Direction;
 use flui_driver::protocol::log::LogEntryKind;
@@ -37,7 +38,7 @@ const NOTHING: Mix = Mix {
 };
 
 /// What is wrong with a [`Shop`].
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Defect {
     Nothing,
     /// Emptying a basket of three panics: five steps from the start.
@@ -48,6 +49,11 @@ enum Defect {
     HelpOutOfReach,
     /// The basket of three and the help, both.
     Two,
+    /// The help has no name while the settings are the advanced ones, two steps from the start.
+    HelpUnnamed,
+    /// A button of the first page has no size once the settings are the advanced ones, which nothing in the tree of
+    /// that page tells.
+    Shrinks,
     /// It panics as its window closes.
     WillNotGo,
     /// The first page panics as it is built.
@@ -114,6 +120,15 @@ impl ViewState<Shop> for ShopState {
                     leads(page, "basket", Page::Basket),
                     leads(page, "search", Page::Search),
                     leads(page, "settings", Page::Settings),
+                    if defect == Defect::Shrinks {
+                        let side = if advanced.get(ctx) { 0.0 } else { 40.0 };
+                        RawButton::new(SizedBox::new(side, side))
+                            .identifier("dot")
+                            .on_pressed(|_| ())
+                            .boxed()
+                    } else {
+                        SizedBox::shrink().boxed()
+                    },
                     RawButton::new(Text::new("Quit"))
                         .identifier("quit")
                         .on_pressed(move |_| {
@@ -160,7 +175,12 @@ impl ViewState<Shop> for ShopState {
             .boxed(),
             Page::Settings => {
                 let on = advanced.get(ctx);
-                let help = Semantics::new().identifier("help").label("Help");
+                let help = Semantics::new().identifier("help");
+                let help = if on && defect == Defect::HelpUnnamed {
+                    help.on_click(|_| ())
+                } else {
+                    help.label("Help")
+                };
                 let help = help.role(SemanticsRole::Button);
                 let drawn = SizedBox::new(120.0, 40.0);
                 let help = if matches!(defect, Defect::HelpOutOfReach | Defect::Two) {
@@ -1448,4 +1468,106 @@ fn a_caller_sees_each_step_of_the_search_and_none_of_the_shortening() {
         explored.steps
     );
     assert!(frames.get() > 0, "the spans count frames");
+}
+
+/// Each screen is audited where the exploration is asked to, and a kind of defect is told once, with the
+/// element and the way to it: a tap on `settings` and one on `advanced`. It is no failure.
+#[test]
+fn a_defect_of_a_screen_is_told_once_with_the_way_to_it() {
+    let explored = |defect| {
+        shop(defect)
+            .steps(120)
+            .audits([AuditRule::Unnamed])
+            .run()
+            .expect("the shop is explored")
+    };
+    let of_unnamed = explored(Defect::HelpUnnamed);
+    // The field of the search has no name in any shop.
+    let mut defects = of_unnamed.defects.clone();
+    defects.sort_by_key(flui_driver::explore::Defect::named);
+    let [defect, query] = defects.as_slice() else {
+        panic!("a defect of each: {of_unnamed}");
+    };
+    assert_eq!(query.named().as_deref(), Some("element #query"));
+    assert_eq!(defect.named().as_deref(), Some("element #help"));
+    assert_eq!(defect.rule, AuditRule::Unnamed);
+    assert_eq!(defect.elements, 1);
+    assert_eq!(
+        told(&defect.steps),
+        ["tap element #settings", "tap element #advanced"]
+    );
+    assert!(of_unnamed.is_clean(), "{of_unnamed}");
+    assert!(
+        of_unnamed
+            .to_string()
+            .contains("defect: unnamed: element #help: ")
+    );
+
+    let clean = explored(Defect::Nothing);
+    assert_eq!(clean.defects.len(), 1, "{clean}");
+    assert!(clean.audits > clean.launches, "{clean}");
+    let unasked = shop(Defect::HelpUnnamed).steps(20).run().expect("explored");
+    assert_eq!((unasked.audits, unasked.defects.len()), (0, 0));
+}
+
+/// What a screen looks like is not all in its tree: the first page without its dot reads as the page the app opens
+/// with. The way told is one that was walked, by way of the settings, and not the shorter one to a
+/// screen that reads alike.
+#[test]
+fn the_way_to_a_defect_was_walked() {
+    let explored = shop(Defect::Shrinks)
+        .steps(120)
+        .audits([AuditRule::Unreachable])
+        .run()
+        .expect("the shop is explored");
+    let [defect] = explored.defects.as_slice() else {
+        panic!("one defect: {explored}");
+    };
+    assert_eq!(defect.named().as_deref(), Some("element #dot"));
+    let steps = told(&defect.steps);
+    assert_eq!(
+        steps,
+        [
+            "tap element #settings",
+            "tap element #advanced",
+            "tap element #home"
+        ]
+    );
+}
+
+/// The starts of the app that shorten the way to a defect are starts like any other. One in which the shop fails has
+/// found a failure, and a way that did not lead to the defect again is told as that.
+#[test]
+fn what_the_shortening_of_a_way_comes_upon_is_told() {
+    let explored = |later| {
+        let is_over = Cell::new(false);
+        let launch = || {
+            let defect = if is_over.get() {
+                later
+            } else {
+                Defect::Shrinks
+            };
+            Driver::launch(Launch::headless(move || broken(defect)))
+        };
+        Explore::new(launch)
+            .steps(120)
+            .audits([AuditRule::Unreachable])
+            .watch(|progress| is_over.set(progress.ways.is_some()))
+            .run()
+            .expect("the shop is explored")
+    };
+    for (later, is_seen_again, failures) in [
+        (Defect::Shrinks, true, 0),
+        (Defect::Nothing, false, 0),
+        (Defect::AtOnce, false, 1),
+    ] {
+        let explored = explored(later);
+        let [defect] = explored.defects.as_slice() else {
+            panic!("one defect: {explored}");
+        };
+        assert_eq!(defect.is_seen_again, is_seen_again, "{later:?}: {explored}");
+        assert_eq!(explored.found.len(), failures, "{later:?}: {explored}");
+        let is_told = explored.to_string().contains("not confirmed");
+        assert_eq!(is_told, !is_seen_again, "{later:?}: {explored}");
+    }
 }

@@ -14,6 +14,7 @@ use std::fmt;
 use std::time::Duration;
 
 use flui_driver::explore::{Exploration, Growth, Repeated};
+use flui_protocol::audit::without_measures;
 use flui_protocol::perf::{BuildCause, PerfReport, ViewCost};
 use serde::{Deserialize, Serialize};
 
@@ -113,52 +114,6 @@ impl DefectKind {
     pub(super) fn is_like(&self, other: &Self) -> bool {
         self.rule == other.rule && without_measures(&self.detail) == without_measures(&other.detail)
     }
-}
-
-/// `detail` without what a control's place and size change: `#` stands for each number, its sign and its
-/// fraction included, and for each colour, `…` for the sides a content stands past, and that a target is
-/// clipped is left out. The texts a finding quotes stay, since they say which control it is.
-pub(super) fn without_measures(detail: &str) -> String {
-    // The words of `audit.screen`, which nothing but the finding's text carries.
-    let mut detail = detail.to_owned();
-    if let Some(from) = detail.find(", clipped from its ")
-        && let Some(lasts) = detail[from..].find(" bounds")
-    {
-        detail.replace_range(from..from + lasts + " bounds".len(), "");
-    }
-    const PAST: &str = " standing up to ";
-    if let Some(from) = detail.find(PAST)
-        && let Some(lasts) = detail[from..].find(" edge, child ")
-    {
-        detail.replace_range(from + PAST.len()..from + lasts, "…");
-    }
-    let mut plain = String::with_capacity(detail.len());
-    let mut rest = detail.chars().peekable();
-    while let Some(c) = rest.next() {
-        if c == '#' && rest.clone().take(6).filter(char::is_ascii_hexdigit).count() == 6 {
-            plain.push('#');
-            rest.nth(5);
-            continue;
-        }
-        let is_a_sign = c == '-'
-            && !plain.ends_with(char::is_alphanumeric)
-            && rest.peek().is_some_and(char::is_ascii_digit);
-        if !c.is_ascii_digit() && !is_a_sign {
-            plain.push(c);
-            continue;
-        }
-        plain.push('#');
-        loop {
-            while rest.next_if(char::is_ascii_digit).is_some() {}
-            // A point ends a sentence where no digit follows it.
-            let mut ahead = rest.clone();
-            if ahead.next() != Some('.') || !ahead.next().is_some_and(|c| c.is_ascii_digit()) {
-                break;
-            }
-            rest.next();
-        }
-    }
-    plain
 }
 
 /// What became of the audits of the screens.
@@ -1197,48 +1152,6 @@ pub(super) mod tests {
         let own_crate = view("flui_checked::CounterView", parent, 9, Some("enum"));
         assert_eq!(told(&own_crate), Some(9));
         assert_eq!(told(&view("fluid::Wave", parent, 9, Some("enum"))), Some(9));
-    }
-
-    /// A kind of defect is told as `audit.screen` words it, whatever the control's place, size and
-    /// colour; what a finding quotes tells two controls apart.
-    #[test]
-    fn a_kind_of_defect_is_told_without_its_measures() {
-        let target = "under the platform's 24 px minimum target";
-        let content = "its content does not fit: a Row of 90 × 20 px made at src/shop.rs:14 holds 3 \
-                       child(ren) standing up to";
-        for (one, other) in [
-            (
-                format!("this button's hit region is 62.92 × 16.8 logical px, {target}"),
-                format!(
-                    "this button's hit region is 40 × 8 logical px, clipped from its 40 × 16.8 \
-                     bounds, {target}"
-                ),
-            ),
-            (
-                "the text \"Total\" shows #888888 on #ffffff, a contrast of 3.54:1".to_owned(),
-                "the text \"Total\" shows #7a7a7a on #fff0ff, a contrast of 4.2:1".to_owned(),
-            ),
-            (
-                format!("{content} 4 px past its right edge, child 1 (from 0) the first of them"),
-                format!(
-                    "{content} 9.5 px past its right edge and 2 px past its bottom edge, child 0 \
-                     (from 0) the first of them"
-                ),
-            ),
-            (
-                "at (-5, 3), under 24.".to_owned(),
-                "at (5, 3.5), under 9.".to_owned(),
-            ),
-        ] {
-            assert_eq!(without_measures(&one), without_measures(&other), "{one}");
-        }
-        for (one, other) in [
-            ("the text \"Total\" shows", "the text \"Name\" shows"),
-            ("this button has no name", "this link has no name"),
-            ("made at src/shop.rs:14", "made at src/cart.rs:14"),
-        ] {
-            assert_ne!(without_measures(one), without_measures(other), "{one}");
-        }
     }
 
     /// The report a person reads: every list with its heaviest line first, and the command that takes
