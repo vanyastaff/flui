@@ -1,6 +1,5 @@
-//! Compositing-layer lifecycle (`save_layer`, `save_layer_clipped`,
-//! `save_layer_with_filter`, `save_layer_with_image_filter`)
-//! for [`FramePainter`]; [`restore`] closes them.
+//! Opening a compositing layer (`save_layer`, `save_layer_clipped`, `save_layer_with_filter`,
+//! `save_layer_with_image_filter`) for [`FramePainter`]; [`restore`] closes it.
 //!
 //! Bounds-growing image-filter demand propagation lives in
 //! [`super::image_filter`], shader-mask recording in [`super::shader_mask`],

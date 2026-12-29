@@ -101,9 +101,8 @@ impl FramePainter {
         self.current_segment.budget.adopt_error_from(&budget);
     }
 
-    /// Counts a restore, and answers whether it closes a layer the painter opened, and not one it
-    /// suppressed, whose count it takes back, or one
-    /// that is open around what records now.
+    /// Counts a restore, and answers whether it closes a layer the painter opened: not one it
+    /// suppressed, whose count it takes back, nor one that is open around what records now.
     fn count_restore(&mut self) -> bool {
         let floor = self.compositor.floor();
         if self.suppressed_layer_depth > floor.suppressed {
