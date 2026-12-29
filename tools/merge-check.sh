@@ -5,7 +5,7 @@
 #   - main moved after the pull request's CI began, and the two together do not build or break a
 #     check one of them brought;
 #   - code the pull request's Linux lane does not build: without the features the dev-dependencies
-XX
+#     turn on, for the web, and for flui-native's other hosts.
 #
 # It merges main into a detached HEAD, runs every check there, names the ones that failed and goes
 # back to the branch, which it never moves. A pull request pays no runner for it.
