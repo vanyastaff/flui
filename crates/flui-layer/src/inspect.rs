@@ -160,6 +160,10 @@ impl Inspect for Layer {
                 out.field("rows", &rest.rows());
                 out.field("moving", &!layer.track().is_still());
             }
+            Layer::DecorationMotion(layer) => {
+                out.field("rect", &layer.rect()).unit(Unit::LogicalPx);
+                out.field("moving", &!layer.track().is_still());
+            }
             Layer::OverPopups(_) => {}
             Layer::Popup(layer) => {
                 out.field("popup", &layer.id().get());

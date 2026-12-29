@@ -851,6 +851,9 @@ speed and arrives with the new run
 (`mesh_gradient_box::an_animated_mesh_gradient_states_its_motion_once`,
 `animated_lens::a_lens_states_its_motion_once`). Where the tree has to move the value, it goes from
 the one shown to the new one, as `AnimatedLerp` does.
+`AnimatedDecoratedBox` owns one too, over a `DecorationTrack`, which blends whole decorations by the same
+`BoxDecoration::lerp` the tree uses
+(`moving_decoration::an_animated_decorated_box_states_its_motion_once`).
 
 ### Implicit retarget captures the displayed sample before changing easing
 
