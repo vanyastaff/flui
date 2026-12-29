@@ -36,6 +36,7 @@ pub(crate) mod stream_builder;
 mod arity;
 mod behavior;
 pub(crate) mod behavior_commons;
+mod component_build;
 // `dispatch` is the only View-update routing path:
 // `ElementCore::update_view` unconditionally routes through
 // `dispatch_view_update`, which downcasts only after a concrete

@@ -6,7 +6,7 @@
 
 ### Changed
 
-- `perf.yml`, a workflow run on request, checks the perf baseline files of flui-rendering,
+- `perf.yml`, a workflow run nightly over main and on request, checks the perf baseline files of flui-rendering,
   flui-view, flui-widgets, flui-material, flui-cupertino and the facade (the acceptance
   application's start, idle frame and the steps a user takes from Home): `perf-counts` their
   work and heap lines (`FLUI_PERF_BASELINE=check`), `perf-gates` their `instructions` lines,

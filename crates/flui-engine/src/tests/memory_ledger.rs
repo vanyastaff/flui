@@ -11,7 +11,8 @@ use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
     paint::{
-        FragmentProgram, Image, ImagePixels, ImageShader, ImageSlot, Paint, Path, Shader, TileMode,
+        BlendMode, BlurStyle, FragmentProgram, Image, ImagePixels, ImageShader, ImageSlot,
+        MaskFilter, Paint, Path, Shader, TileMode,
     },
     scene3d::{Card3d, CardScene3d},
     styling::Color,
@@ -381,7 +382,7 @@ fn two_shapes(painter: &mut crate::painter::FramePainter) {
 /// Red-check: leave `reserve_prepared` out of `GpuReplay::prepare_image_fill`, of
 /// `GpuReplay::prepare_program_fill`, of
 /// `GpuReplay::flush_texture_batch_with_filter_binding`, of the filters of `flush_opacity_layer`
-/// or the shadow of `render_path_shadow` at depth 0, or of
+/// or the shadows of `replay_path_shadows`, or of
 /// `GpuReplay::render_card_scene3d_to_transient`, and the larger frame of its row is drawn.
 #[test]
 fn a_frame_admits_what_its_draws_bind() {
@@ -435,8 +436,13 @@ fn a_frame_admits_what_its_draws_bind() {
             triangle.line_to(Point::new(56.0, 16.0));
             triangle.line_to(Point::new(24.0, 56.0));
             triangle.close();
+            // Under a mode of its own each takes the passes that others share.
+            let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a finite sigma");
+            let paint = Paint::fill(Color::BLACK)
+                .with_mask_filter(blur)
+                .with_blend_mode(BlendMode::Multiply);
             for _ in 0..shadows {
-                painter.draw_shadow(&triangle, Color::BLACK, 4.0);
+                painter.draw_path(&triangle, &paint);
             }
         }),
         ("cards of a 3D scene", 8, 40, |painter, cards| {
