@@ -219,11 +219,7 @@ impl ViewState<PlacedToolbar> for PlacedToolbarState {
         let look = view.look.toolbar(&view.items, &self.watch, ctx);
         // The keys stay with the text, so no item takes the focus: the menu key pressed there opens
         // the same items as a popup whose rows do.
-        let keys = ShowContextMenuIntent::default_keys(view.platform)
-            .iter()
-            .map(SingleActivator::aria)
-            .collect::<Vec<String>>()
-            .join(" ");
+        let keys = SingleActivator::aria_list(&ShowContextMenuIntent::default_keys(view.platform));
         let keyed = Semantics::new()
             .container(true)
             .explicit_child_nodes(true)
