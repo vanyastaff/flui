@@ -99,11 +99,15 @@ impl Gradient {
         }
     }
 
-    /// Whether it colours every point, however far out: a cone between two circles may not.
+    /// Whether it colours every point, however far out. A cone, between two circles of which neither
+    /// holds the other, does not; whether an off-centre focal circle lies inside depends on the shape of
+    /// the box, so one that is off-centre counts as outside.
     pub(crate) fn covers_the_plane(&self) -> bool {
         let is_cone = matches!(
             self,
-            Self::Radial(radial) if radial.focal.is_some() || radial.focal_radius.is_some()
+            Self::Radial(radial) if
+                radial.focal.is_some_and(|focal| focal != radial.center)
+                    || radial.focal_radius.is_some_and(|inner| inner >= radial.radius)
         );
         self.tiling() != TileMode::Decal && !is_cone
     }

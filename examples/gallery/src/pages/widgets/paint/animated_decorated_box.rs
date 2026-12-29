@@ -26,17 +26,17 @@ fn look(lifted: bool) -> BoxDecoration {
         lift * 1.6,
         0.0,
     );
-    let plain = BoxDecoration::with_color(Color::rgb(244, 245, 250));
-    let fill = if lifted {
-        let sunset = [
+    // A gradient lying down too: decorations with the same parts keep their speed when turned midway.
+    let sunset = if lifted {
+        [
             Color::rgb(255, 190, 110),
             Color::rgb(240, 96, 140),
             Color::rgb(90, 50, 170),
-        ];
-        BoxDecoration::with_gradient(Gradient::Linear(LinearGradient::diagonal(sunset)))
+        ]
     } else {
-        plain
+        [Color::rgb(244, 245, 250); 3]
     };
+    let fill = BoxDecoration::with_gradient(Gradient::Linear(LinearGradient::diagonal(sunset)));
     fill.set_border(Some(Border::all(BorderSide::new(
         edge,
         1.0,

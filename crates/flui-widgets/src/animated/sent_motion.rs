@@ -160,7 +160,8 @@ impl<T: SentTrack> Animatable for Ends<T> {
 ///
 /// A new end is stated as a track, with the animation held at that end, when the motion has a form the
 /// raster side evaluates and the clock runs in real time ([`Vsync::runs_in_real_time`]): each part of
-/// the value goes on from where it is, at its speed. Otherwise the tree moves it from the value shown,
+/// the value goes on from where it is, at its speed, but a decoration sent to one of other parts is held
+/// as it stands ([`DecorationTrack::try_sent`]). Otherwise the tree moves it from the value shown,
 /// at rest.
 pub(crate) struct SentMotion<T: SentTrack> {
     /// The two ends of a run the tree moves; the same one twice where a track draws the motion.

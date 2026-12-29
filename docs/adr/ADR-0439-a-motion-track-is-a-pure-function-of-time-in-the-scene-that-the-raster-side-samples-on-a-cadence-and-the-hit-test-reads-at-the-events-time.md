@@ -181,7 +181,7 @@ A `DecorationMotionLayer` draws the decoration a `DecorationTrack` has, the fill
 box at once, in place of its subtree, whose one command draws nothing and tells how far any decoration of the motion
 reaches: a tick repaints that. A track sent on blends what it shows into the new decoration by a weight that goes from one to
 zero. What it shows goes on moving under that, so a box turned midway goes on at the speed it had, where all the decorations
-blend evenly (`BoxDecoration::blends_evenly_with`): the same fields set, in one shape, with gradients of one kind. Among others
+blend evenly (`BoxDecoration::blends_evenly_with`): the same parts, in one shape, with gradients of one kind. Among others
 it is held as it stood: a blend of unlike ones switches at its half, and under another blend that would show as a flash of a
 decoration that was called off. Each blend is `BoxDecoration::lerp`, the one the
 tree animates by, so a motion looks the same whichever side draws it, with images, stops that differ and

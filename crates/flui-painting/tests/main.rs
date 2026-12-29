@@ -2048,6 +2048,10 @@ fn decoration_contract() {
                 "a_fill_becomes_a_gradient_without_going_out",
                 decoration_unit::a_fill_becomes_a_gradient_without_going_out,
             ),
+            (
+                "decorations_of_the_same_parts_blend_evenly",
+                decoration_unit::decorations_of_the_same_parts_blend_evenly,
+            ),
         ],
     );
 }

@@ -1636,12 +1636,15 @@ mod decoration {
         for first in 0..all.len() {
             for second in 0..all.len() {
                 for third in 0..all.len() {
-                    let track = DecorationTrack::still(all[first].clone())
+                    let called_off = DecorationTrack::still(all[first].clone())
                         .try_sent(all[second].clone(), after(0), fade(after(0), line))
-                        .and_then(|sent| {
-                            sent.try_sent(all[third].clone(), after(300), fade(after(300), line))
-                        })
-                        .expect("fades");
+                        .expect("a fade");
+                    let track = called_off
+                        .try_sent(all[third].clone(), after(300), fade(after(300), line))
+                        .expect("a fade");
+                    let [was, is] =
+                        [&called_off, &track].map(|track| look(&track.decoration_at(after(300))));
+                    assert_eq!(was, is, "{first} {second} {third} as it turns");
                     // The half of the motion called off is at 500 and its end at 1000, the half of the
                     // other at 800.
                     for span in [300..790, 810..1298] {
