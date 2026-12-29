@@ -542,6 +542,10 @@ impl SceneOwner {
         }
         // The lineage tells the old ids apart, so the slots start empty.
         self.slots = Slots::default();
+        #[cfg(feature = "testing")]
+        {
+            self.stale = false;
+        }
         // The renewed version keeps the background: it is the window's, not
         // the lineage's, and a frame that publishes the renewal clears to it.
         let background = self.current.background();
@@ -677,7 +681,8 @@ impl SceneOwner {
 
     /// Makes the next apply leave each node its version holds with the content it had, though the
     /// patch publishes another: the stale scene node a comparison with a scene painted whole must
-    /// name (ADR-0406 §3). A node the patch creates is published.
+    /// name (ADR-0406 §3). The patch's other operations stand, so it is planted under a repaint
+    /// that adds and removes no boundary.
     #[cfg(feature = "testing")]
     pub fn plant_stale_nodes(&mut self) {
         self.stale = true;

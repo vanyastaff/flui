@@ -203,7 +203,8 @@ mod tests {
     use crate::scenario::{TestError, Tester};
 
     /// A scene that lost what a patch published is the frame before it under a tree that has
-    /// moved on: the recomputation blames `Scene` alone, by the line of the layer's draw record
+    /// moved on: its records are those of a window mounted with the new tree but `Scene`, and the
+    /// recomputation blames `Scene` alone, by the line of the layer's draw record
     /// that kept the earlier colour, and mends it.
     ///
     /// Fails if a capture's `Scene` is read from the tree instead of the scene the window was
@@ -215,6 +216,13 @@ mod tests {
         let host = t.connection().host().expect("the window is open");
         host.plant_stale_scene(host.primary_window());
         t.replace_root(shaded(255));
+        drop(t.settle());
+
+        let whole = Tester::mount(shaded(255)).frame().capture();
+        let stale = t.frame().capture();
+        let moved = whole.seams().iter();
+        let moved = moved.filter(|seam| whole.record(**seam) != stale.record(**seam));
+        assert_eq!(moved.collect::<Vec<&Seam>>(), [&Seam::Scene]);
 
         let error = t.try_recompute();
         let Err(TestError::Stale { divergences, .. }) = &error else {
