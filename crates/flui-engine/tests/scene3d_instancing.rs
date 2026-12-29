@@ -305,7 +305,7 @@ fn a_face_turned_away_from_the_camera_draws_no_surface() {
     assert_eq!(cube(6, false), one, "one face is towards the camera");
     assert_eq!(
         cube(6, true),
-        none + 6 * (one - none),
-        "every face is drawn"
+        one + 5 * 6,
+        "each further face adds its six levels"
     );
 }
