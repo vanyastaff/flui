@@ -604,6 +604,9 @@ impl Connection for Headless<Observed> {
                 waited => waited,
             });
             unpassed.extend(waited.as_ref().and_then(EndChecks::judge_settle));
+            if !first.is_held() {
+                self.probe_recompute();
+            }
         }
         if !self.window_closed() {
             unpassed.extend(checks.audited(self));
@@ -673,6 +676,9 @@ impl Ends for Headless<Unobserved> {
         if checks.settle {
             let waited = first.contain(|| self.settle(SETTLE_LIMIT));
             unpassed.extend(waited.as_ref().and_then(EndChecks::judge_settle));
+            if !first.is_held() {
+                self.probe_recompute();
+            }
         }
         // A paint or destructor panic the test did not take fails its end, the settle's frames included, once
         // the settle and the audit ran.
@@ -898,5 +904,54 @@ mod tests {
                 && counts.scene_nodes > 0,
             "{counts:?}"
         );
+    }
+}
+
+impl<S> Headless<S> {
+    /// PROBE: appends a line per tester to `FLUI_PROBE_RECOMPUTE`.
+    fn probe_recompute(&mut self) {
+        use std::io::Write as _;
+        let Ok(path) = std::env::var("FLUI_PROBE_RECOMPUTE") else {
+            return;
+        };
+        let name = std::thread::current().name().unwrap_or("?").to_owned();
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if !self.host.as_ref()?.unsettled().is_empty() {
+                return Some("unsettled".to_owned());
+            }
+            let settled = self.capture(0);
+            let sent = {
+                let host = self.host.as_mut()?;
+                host.primary_presents()
+                    && host
+                        .try_ui_runtime()
+                        .is_some_and(|ui| ui.command_sender().request_reassemble().is_ok())
+            };
+            if !sent {
+                return Some("refused".to_owned());
+            }
+            if self.settle_on_host(SETTLE_LIMIT).is_err() {
+                return Some("closed".to_owned());
+            }
+            let again = self.capture(0);
+            Some(match settled.divergence(&again) {
+                Err(_) => "resized".to_owned(),
+                Ok(parted) if parted.blamed.is_empty() => "held".to_owned(),
+                Ok(parted) => {
+                    let trace = std::backtrace::Backtrace::force_capture().to_string();
+                    let from: Vec<&str> = trace.lines().filter(|line| line.contains("tests/") && !line.contains("common")).take(2).collect();
+                    let write = |name: &str, seam, capture: &crate::frame::FrameCapture| format!("{name}:\n{}", capture.record(seam).unwrap_or(""));
+                    let seam = parted.blamed[0].seam;
+                    format!("STALE {from:?}\n{}\n{}", write("kept", seam, &settled), write("whole", seam, &again))
+                }
+            })
+        }))
+        .unwrap_or_else(|_| Some("PANIC".to_owned()));
+        if let (Some(answer), Ok(mut file)) = (
+            answer,
+            std::fs::OpenOptions::new().create(true).append(true).open(path),
+        ) {
+            let _ = writeln!(file, "{}\t{name}\t{answer}", std::process::id());
+        }
     }
 }
