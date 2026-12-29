@@ -58,6 +58,7 @@ pub struct InputCapabilities {
     window_resize: Availability,
     caption_buttons: Availability,
     first_click: Availability,
+    native_views: Availability,
     outgoing_drag: Availability,
     present: PointerKindSet,
 }
@@ -76,6 +77,7 @@ impl InputCapabilities {
         window_resize: Availability::Unavailable,
         caption_buttons: Availability::Unavailable,
         first_click: Availability::Unavailable,
+        native_views: Availability::Unavailable,
         outgoing_drag: Availability::Unavailable,
         present: PointerKindSet::empty(),
     };
@@ -126,6 +128,13 @@ impl InputCapabilities {
         self.touchpad_swipe
     }
 
+    /// Whether the presses on a native view's own part of the window go to the view
+    /// ([`InputRegionKind::NativeView`]), of any view.
+    #[must_use]
+    pub const fn native_views(&self) -> Availability {
+        self.native_views
+    }
+
     /// Whether the OS honours `kind` regions: [`PlatformWindow::set_input_regions`](crate::PlatformWindow::set_input_regions)
     /// hands it the regions of the kinds available here and drops the rest. A
     /// [`WindowContent`](InputRegionKind::WindowContent) region takes its availability from
@@ -138,6 +147,7 @@ impl InputCapabilities {
     pub const fn input_region(&self, kind: InputRegionKind) -> Availability {
         match kind {
             InputRegionKind::FirstClick => self.first_click,
+            InputRegionKind::NativeView(_) => self.native_views,
             InputRegionKind::SystemGestureExclusion => self.system_gesture_exclusion,
             InputRegionKind::WindowMove => self.window_move,
             InputRegionKind::WindowResize(_) => self.window_resize,
@@ -162,6 +172,7 @@ impl InputCapabilities {
             || self.window_resize.is_available()
             || self.caption_buttons.is_available()
             || self.first_click.is_available()
+            || self.native_views.is_available()
     }
 
     /// Starting a drag that leaves the application for the OS. This is the one authoritative
@@ -277,6 +288,14 @@ impl InputCapabilitiesBuilder {
     pub const fn first_click(self, availability: Availability) -> Self {
         Self(InputCapabilities {
             first_click: availability,
+            ..self.0
+        })
+    }
+
+    /// [`InputRegionKind::NativeView`] regions, of every view.
+    pub const fn native_views(self, availability: Availability) -> Self {
+        Self(InputCapabilities {
+            native_views: availability,
             ..self.0
         })
     }

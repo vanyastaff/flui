@@ -124,8 +124,8 @@ pub(super) struct PreparedSegment<'a> {
     /// A pass that leaves the edges of triangles to its rects drops that
     /// field and keeps this one, since a fill's tiles have no such edge.
     pub(super) path_tiles: Option<&'a PreparedResidentMeshes<'a>>,
-    cached_images: Option<&'a super::PreparedCachedImages>,
-    external_images_buffer: Option<&'a wgpu::Buffer>,
+    cached_images: Option<&'a super::PreparedImages>,
+    external_images: Option<&'a super::PreparedImages>,
     pub(super) buffers: &'a [Option<wgpu::Buffer>; 9],
     pub(super) gradient_mesh: Option<&'a MeshBuffers>,
     pub(super) textured_mesh: Option<&'a MeshBuffers>,
@@ -149,7 +149,7 @@ impl PreparedSegment<'_> {
             DrawRun::ResidentMesh(_) => self.resident_meshes.is_some(),
             DrawRun::PathTiles(_) => self.path_tiles.is_some(),
             DrawRun::CachedImage(_) => self.cached_images.is_some(),
-            DrawRun::ExternalImage(_) => self.external_images_buffer.is_some(),
+            DrawRun::ExternalImage(_) => self.external_images.is_some(),
             _ => true,
         }
     }
@@ -975,7 +975,7 @@ impl GpuReplay {
             self.prepare_resident_meshes(segment, (stop_binding.as_ref(), base_stop), ctx)?;
         let gradient_mesh = MeshBuffers::of_gradients(segment, ctx);
         let textured_mesh = MeshBuffers::textured(segment, ctx);
-        let external_images_buffer = self.prepare_segment_external_images(segment, ctx)?;
+        let external_images = self.prepare_segment_external_images(segment, ctx)?;
         let draws_images_in_a_pass = segment.runs.iter().any(|run| {
             matches!(run.kind, DrawRun::CachedImage(_))
                 && !run_needs_portable(ctx.device, segment, run)
@@ -1003,7 +1003,7 @@ impl GpuReplay {
             resident_meshes: resident_meshes.as_ref(),
             path_tiles: resident_meshes.as_ref(),
             cached_images: cached_images.as_ref(),
-            external_images_buffer: external_images_buffer.as_ref(),
+            external_images: external_images.as_ref(),
             buffers: &buffers,
             gradient_mesh: gradient_mesh.as_ref(),
             textured_mesh: textured_mesh.as_ref(),
@@ -1181,7 +1181,7 @@ impl GpuReplay {
                 continue;
             }
             match &run.kind {
-                DrawRun::ExternalImage(_) if inputs.external_images_buffer.is_none() => {
+                DrawRun::ExternalImage(_) if inputs.external_images.is_none() => {
                     cursor += 1;
                 }
                 _ => {
@@ -1633,7 +1633,7 @@ impl GpuReplay {
             resident_meshes,
             path_tiles,
             cached_images,
-            external_images_buffer,
+            external_images,
             buffers,
             effective_clip_table,
             ..
@@ -1683,9 +1683,15 @@ impl GpuReplay {
                 }
             }
             DrawRun::ExternalImage(range) => {
-                if let Some(instances) = external_images_buffer {
-                    self.bind_images(9, instances, effective_clip_table, &mut open.pass, state);
-                    self.replay_external_images_in_pass(segment, range.clone(), open);
+                if let Some(images) = external_images {
+                    self.bind_images(
+                        9,
+                        &images.instance_buffer,
+                        effective_clip_table,
+                        &mut open.pass,
+                        state,
+                    );
+                    self.replay_external_images_in_pass(segment, images, range.clone(), open);
                 }
             }
             DrawRun::Rect(_)

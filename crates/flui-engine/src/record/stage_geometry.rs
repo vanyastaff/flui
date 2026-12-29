@@ -19,13 +19,8 @@ pub(crate) const MAX_LINE_SIGMA_TEXELS: f64 = 24.0;
 
 /// Number of render passes `layer_chain` / `fold_layer_filter_chain` emits for
 /// `filter_count` consecutive `LayerFilter`s.
-#[inline]
 pub(crate) const fn fused_pass_count(filter_count: usize) -> usize {
-    if filter_count <= 1 {
-        filter_count
-    } else {
-        filter_count.div_ceil(MAX_FUSED_COLOR_FILTERS)
-    }
+    filter_count.div_ceil(MAX_FUSED_COLOR_FILTERS)
 }
 
 /// One pass of a path shadow's blur: a Gaussian over texels one `step` apart.

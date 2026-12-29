@@ -10,7 +10,7 @@ use flui_interaction::focus::{FocusNode, FocusTraversalPolicy, ReadingOrderPolic
 use flui_objects::{TrackSize, VerticalDirection};
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
-use flui_painting::typography::TextOverflow;
+use flui_painting::typography::{TextOverflow, TextWrap};
 use flui_protocol::audit::AuditRule::{self, ContentOverflow, TargetSize, TextCut, Unreachable};
 use flui_protocol::client::{Connection as _, EndChecks};
 use flui_testing::scenario::{TestError, TestWindow, Tester, WindowSpec};
@@ -163,7 +163,7 @@ fn a_screen_is_judged_by_the_room_its_content_has() {
                 48.0,
                 Row::new((
                     button("Wide", 100.0, 48.0),
-                    Expanded::new(Text::new("Lost").wrap(false)),
+                    Expanded::new(Text::new("Lost").wrap(TextWrap::NoWrap)),
                 )),
             ),
             Some((ContentOverflow, &["Lost", "painted past it"])),
@@ -173,7 +173,9 @@ fn a_screen_is_judged_by_the_room_its_content_has() {
             within(
                 40.0,
                 48.0,
-                Text::new("A wide first line\ntwo").wrap(false).max_lines(1),
+                Text::new("A wide first line\ntwo")
+                    .wrap(TextWrap::NoWrap)
+                    .max_lines(1),
             ),
             Some((ContentOverflow, &["A wide first line", "painted past it"])),
         ),
@@ -285,7 +287,11 @@ fn a_screen_is_judged_by_the_room_its_content_has() {
         ),
         (
             "a word wider than its box",
-            within(40.0, 48.0, Text::new("Incomprehensibilities").wrap(false)),
+            within(
+                40.0,
+                48.0,
+                Text::new("Incomprehensibilities").wrap(TextWrap::NoWrap),
+            ),
             Some((
                 ContentOverflow,
                 &["in a box of 40 × 48, and are painted past it"],

@@ -41,7 +41,7 @@ use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{
     Hyphens, InlineSpan, LineMetrics, PlaceholderSpan, SharedText, TextAffinity, TextAlign,
-    TextBox, TextLanguage, TextOverflow, TextPosition, TextSpan,
+    TextBox, TextLanguage, TextOverflow, TextPosition, TextSpan, TextWrap,
 };
 use flui_painting::{
     Canvas, Invalidation, PaintValue, TextConstraints, TextPainter, paint::Paint,
@@ -616,10 +616,9 @@ impl RenderParagraph {
         self
     }
 
-    /// Sets whether lines break where the box is too narrow for them, and not
-    /// at hard breaks alone (builder form).
+    /// Sets where lines end beside the hard breaks (builder form).
     #[must_use]
-    pub fn with_wrap(mut self, wrap: bool) -> Self {
+    pub fn with_wrap(mut self, wrap: TextWrap) -> Self {
         self.painter.set_wrap(wrap);
         self
     }
@@ -801,9 +800,8 @@ impl RenderParagraph {
         text_invalidation_impact(self.painter.set_hyphens(hyphens), true)
     }
 
-    /// Sets whether lines break where the box is too narrow for them, and not
-    /// at hard breaks alone.
-    pub fn set_wrap(&mut self, wrap: bool) -> flui_rendering::RenderUpdateImpact {
+    /// Sets where lines end beside the hard breaks.
+    pub fn set_wrap(&mut self, wrap: TextWrap) -> flui_rendering::RenderUpdateImpact {
         text_invalidation_impact(self.painter.set_wrap(wrap), true)
     }
 

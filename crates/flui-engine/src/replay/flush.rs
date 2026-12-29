@@ -25,6 +25,7 @@ use crate::{
         CachedImageDraw, DrawRun, DrawSegment, ExternalImage, ExternalSource, ScissorRect,
         ShownBackdrop,
     },
+    record::image_source::ImageSourceFilter,
     record::texel_map::TexelMap,
     replay::pipeline_set::PipelineSet,
     resources::texture_cache::{TexelRoute, TextureKey},
@@ -262,18 +263,43 @@ impl ImageBindGroupCache {
     }
 }
 
-pub(super) struct PreparedCachedImages {
+/// The images of a segment, drawn from a texture of the cache or from one made outside it, as its pass
+/// binds them.
+pub(super) struct PreparedImages {
     pub(super) instance_buffer: wgpu::Buffer,
-    /// The filters of the segment's images, each with the first image it is of; the filtered
-    /// images from there to the next entry share it.
-    filters: Vec<(usize, DynamicUniformBinding)>,
+    filters: ImageFilters,
 }
 
-impl PreparedCachedImages {
-    /// The filter of image `index` of the segment, which has one.
-    fn filter_of(&self, index: usize) -> Option<&DynamicUniformBinding> {
-        let after = self.filters.partition_point(|(first, _)| *first <= index);
-        self.filters[..after].last().map(|(_, binding)| binding)
+/// The colour filters of a segment's images, each with the first image it is of: the filtered images
+/// from there to the next entry share it.
+#[derive(Default)]
+struct ImageFilters(Vec<(usize, DynamicUniformBinding)>);
+
+impl ImageFilters {
+    /// Uploads `filters`, those of the images in their order.
+    fn upload(
+        filters: impl Iterator<Item = Option<ImageSourceFilter>>,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        resources: &mut GpuResources,
+    ) -> crate::error::Result<Self> {
+        let mut uploaded = Vec::new();
+        let mut last = None;
+        for (index, filter) in filters.enumerate() {
+            if let Some(filter) = filter
+                && last != Some(filter)
+            {
+                uploaded.push((index, filter.upload(device, layout, resources)?));
+                last = Some(filter);
+            }
+        }
+        Ok(Self(uploaded))
+    }
+
+    /// The filter of image `index`, which has one.
+    fn of(&self, index: usize) -> Option<&DynamicUniformBinding> {
+        let after = self.0.partition_point(|(first, _)| *first <= index);
+        self.0[..after].last().map(|(_, binding)| binding)
     }
 }
 
@@ -400,7 +426,7 @@ impl GpuReplay {
         &mut self,
         segment: &DrawSegment,
         ctx: &mut ReplayContext<'_>,
-    ) -> crate::error::Result<Option<PreparedCachedImages>> {
+    ) -> crate::error::Result<Option<PreparedImages>> {
         let ReplayContext {
             device,
             pipelines,
@@ -413,18 +439,12 @@ impl GpuReplay {
         }
         self.texture_batch.clear();
 
-        let mut filters: Vec<(usize, DynamicUniformBinding)> = Vec::new();
-        let mut last_filter = None;
-        for (index, draw) in segment.cached_images.iter().enumerate() {
-            if let Some(filter) = draw.filter
-                && last_filter != Some(filter)
-            {
-                let layout = &pipelines.image_filter_layout;
-                let binding = filter.upload(device, layout, resources)?;
-                filters.push((index, binding));
-                last_filter = Some(filter);
-            }
-        }
+        let filters = ImageFilters::upload(
+            segment.cached_images.iter().map(|draw| draw.filter),
+            device,
+            &pipelines.image_filter_layout,
+            resources,
+        )?;
         let sdr = resources.texture_cache().sdr_range().clone();
         for draw in &segment.cached_images {
             // A draw recorded against another placement of its image binds
@@ -463,7 +483,7 @@ impl GpuReplay {
             .clone();
         self.texture_batch.clear();
 
-        Ok(Some(PreparedCachedImages {
+        Ok(Some(PreparedImages {
             instance_buffer,
             filters,
         }))
@@ -472,7 +492,7 @@ impl GpuReplay {
     fn replay_cached_images_in_pass(
         &self,
         segment: &DrawSegment,
-        prepared: &PreparedCachedImages,
+        prepared: &PreparedImages,
         range: std::ops::Range<usize>,
         open: &mut OpenPass<'_, '_>,
     ) {
@@ -545,7 +565,7 @@ impl GpuReplay {
                 }
                 if first.filter.is_some()
                     && active_filter != first.filter
-                    && let Some(binding) = prepared.filter_of(idx)
+                    && let Some(binding) = prepared.filters.of(idx)
                 {
                     binding.bind(3, render_pass);
                     active_filter = first.filter;
@@ -587,7 +607,7 @@ impl GpuReplay {
         &mut self,
         segment: &DrawSegment,
         ctx: &mut ReplayContext<'_>,
-    ) -> crate::error::Result<Option<wgpu::Buffer>> {
+    ) -> crate::error::Result<Option<PreparedImages>> {
         let ReplayContext {
             device,
             pipelines,
@@ -741,6 +761,13 @@ impl GpuReplay {
             }
         }
 
+        let filters = ImageFilters::upload(
+            draws.iter().map(|image| image.filter),
+            device,
+            &pipelines.image_filter_layout,
+            resources,
+        )?;
+
         // Pass 2: all enrollments succeeded; pack instances into one vertex buffer.
         self.texture_batch.clear();
         for (image, shown) in draws.iter().zip(&self.shown_images) {
@@ -775,7 +802,10 @@ impl GpuReplay {
             )
             .clone();
         self.texture_batch.clear();
-        Ok(Some(instance_buffer))
+        Ok(Some(PreparedImages {
+            instance_buffer,
+            filters,
+        }))
     }
 
     /// Where the binding of `shown` stands, or is to, among those of the segment, which are in order.
@@ -787,6 +817,7 @@ impl GpuReplay {
     fn replay_external_images_in_pass(
         &self,
         segment: &DrawSegment,
+        prepared: &PreparedImages,
         range: std::ops::Range<usize>,
         open: &mut OpenPass<'_, '_>,
     ) {
@@ -825,16 +856,19 @@ impl GpuReplay {
         let mut active_shader = None;
         let mut active_binding: Option<&wgpu::BindGroup> = None;
         let mut active_scissor: Option<TexelRect> = None;
+        let mut active_filter = None;
 
         let mut idx = range.start;
         while idx < range.end {
-            let ExternalImage { scissor, .. } = &segment.external_images[idx];
+            let ExternalImage {
+                scissor, filter, ..
+            } = &segment.external_images[idx];
             let read = read_through(idx);
 
             let mut end = idx + 1;
             while end < range.end {
                 let next = &segment.external_images[end];
-                if read_through(end) == read && next.scissor == *scissor {
+                if read_through(end) == read && next.scissor == *scissor && next.filter == *filter {
                     end += 1;
                 } else {
                     break;
@@ -843,7 +877,7 @@ impl GpuReplay {
 
             let clamped = scissor_texels(*scissor, (vp_w, vp_h), self.attachment_origin);
             if let (Some(rect), Some((shader, binding))) = (clamped, read) {
-                if active_shader != Some(shader) {
+                if active_shader != Some((shader, filter.is_some())) {
                     let (samples, depth_use) = (render_pass.samples(), render_pass.depth_use());
                     render_pass.set_pipeline(match shader {
                         QuadShader::Texels(route) => pipelines.texture_composite(
@@ -851,7 +885,7 @@ impl GpuReplay {
                             TextureCompositeKey {
                                 blend: BlendKey::Fixed(BlendMode::SrcOver),
                                 route,
-                                filtered: false,
+                                filtered: filter.is_some(),
                                 samples,
                                 depth_use,
                             },
@@ -859,7 +893,14 @@ impl GpuReplay {
                         QuadShader::Yuv => pipelines.external_yuv(device, samples, depth_use),
                         QuadShader::Lens => pipelines.lens(device, samples, depth_use),
                     });
-                    active_shader = Some(shader);
+                    active_shader = Some((shader, filter.is_some()));
+                }
+                if filter.is_some()
+                    && active_filter != *filter
+                    && let Some(binding) = prepared.filters.of(idx)
+                {
+                    binding.bind(3, render_pass);
+                    active_filter = *filter;
                 }
                 if active_binding != Some(binding) {
                     render_pass.set_bind_group(1, binding, &[]);

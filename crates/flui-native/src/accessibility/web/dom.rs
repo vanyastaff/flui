@@ -248,7 +248,9 @@ impl Page {
             field: Rc::clone(&window.field),
             stage: RefCell::new(Stage::Retired),
             tree: RefCell::new(Tree {
-                mirror: Mirror::new(ElementIds::new(scope())),
+                mirror: Mirror::new(
+                    ElementIds::new(scope("flui-a11y")).with_views(Rc::clone(&window.views)),
+                ),
                 elements: FxHashMap::default(),
             }),
             work: RefCell::default(),
@@ -1626,15 +1628,15 @@ impl Drop for StyleObserver {
 }
 
 /// A scope for one host's element `id`s that no other host on the page
-/// shares: random, as two canvases' hosts never learn of each other.
-fn scope() -> String {
+/// shares: `kind` and a random number, as two canvases' hosts never learn of each other.
+pub(crate) fn scope(kind: &str) -> String {
     // 53 random bits, the most a JS number holds exactly.
     let bits = (js_sys::Math::random() * 9_007_199_254_740_992.0) as u64;
-    format!("flui-a11y-{bits:x}")
+    format!("{kind}-{bits:x}")
 }
 
 /// Focus that leaves the page where it is scrolled.
-fn unscrolled() -> web_sys::FocusOptions {
+pub(crate) fn unscrolled() -> web_sys::FocusOptions {
     let options = web_sys::FocusOptions::new();
     options.set_prevent_scroll(true);
     options

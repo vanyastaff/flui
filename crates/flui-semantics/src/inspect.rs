@@ -18,11 +18,11 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use flui_foundation::SemanticsId;
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
 use flui_foundation::inspect::{
     Fields, Inspect, InspectId, InspectTree, Link, Links, NodeView, ToValue, Value,
 };
+use flui_foundation::{NativeViewId, TextDirection};
 
 use crate::properties::HeadingLevel;
 use crate::states::{AutoComplete, Current, HasPopup, Invalid, Toggled};
@@ -108,6 +108,8 @@ impl Inspect for SemanticsConfiguration {
         out.field("language", &self.language())
             .default(&None::<&str>);
         out.field("url", &self.url()).default(&None::<&str>);
+        out.field("native_view", &self.native_view().map(NativeViewId::get))
+            .default(&None::<u64>);
         let direction = self.text_direction().map(|direction| Value::Variant {
             ty: "TextDirection",
             name: match direction {

@@ -6,6 +6,7 @@ use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::{AnchoredText, RenderParagraph, SubtreeAnchor, TextLeader, TextLinkFocus};
 use flui_painting::typography::{
     Hyphens, InlineSpan, SharedText, TextAlign, TextLink, TextOverflow, TextSpan, TextStyle,
+    TextWrap,
 };
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
@@ -85,7 +86,7 @@ pub struct Text {
     align: Option<TextAlign>,
     direction: Option<TextDirection>,
     max_lines: Option<u32>,
-    wrap: bool,
+    wrap: TextWrap,
     overflow: Option<TextOverflow>,
     hyphens: Hyphens,
     links: Option<Rc<ReachedLinks>>,
@@ -154,7 +155,7 @@ impl Text {
             align: None,
             direction: None,
             max_lines: None,
-            wrap: true,
+            wrap: TextWrap::Wrap,
             overflow: None,
             hyphens: Hyphens::Manual,
             links: None,
@@ -195,10 +196,11 @@ impl Text {
         self
     }
 
-    /// Break lines where the box is too narrow for them, as it does unset, or
-    /// with `false` at the hard breaks of the text alone.
+    /// Where lines end beside the hard breaks of the text; unset, where the box has no room for
+    /// one more word ([`TextWrap::Wrap`]). A heading is broken into lines of about one length with
+    /// [`TextWrap::Balance`].
     #[must_use]
-    pub fn wrap(mut self, wrap: bool) -> Self {
+    pub fn wrap(mut self, wrap: TextWrap) -> Self {
         self.wrap = wrap;
         self
     }
@@ -217,7 +219,7 @@ impl Text {
     ///
     /// // A path in a table keeps its folder and its file.
     /// let _ = Text::new("/home/user/projects/flui/README.md")
-    ///     .wrap(false)
+    ///     .wrap(TextWrap::NoWrap)
     ///     .overflow(TextOverflow::MiddleEllipsis);
     /// ```
     #[must_use]

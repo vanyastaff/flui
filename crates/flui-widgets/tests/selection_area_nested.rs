@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use flui_foundation::geometry::EdgeInsets;
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
-use flui_painting::typography::{TextOverflow, TextSpan};
+use flui_painting::typography::{TextOverflow, TextSpan, TextWrap};
 use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role as WireRole;
@@ -1071,10 +1071,10 @@ fn a_toolbar_stands_over_the_shown_part_of_a_chip_the_paragraph_clips() {
     let text = Text::rich(
         InlineContentBuilder::new()
             .text("To ")
-            .widget(Text::new("alphabetagammadeltaepsilonzetaeta").wrap(false))
+            .widget(Text::new("alphabetagammadeltaepsilonzetaeta").wrap(TextWrap::NoWrap))
             .build(),
     )
-    .wrap(false)
+    .wrap(TextWrap::NoWrap)
     .overflow(TextOverflow::Clip);
     let row = Row::new((
         SizedBox::new(150.0, 20.0),

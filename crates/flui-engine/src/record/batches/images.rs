@@ -938,6 +938,7 @@ impl DrawBatcher {
                 texture: ExternalSource::Application(lease, sampling),
                 instance,
                 scissor: state.current_scissor(),
+                filter: None,
             },
         );
         target.segment.record_run(

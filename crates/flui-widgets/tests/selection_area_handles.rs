@@ -1117,7 +1117,7 @@ pub(crate) fn a_handle_scrolled_out_of_view_takes_no_touch() {
 /// +                    self.paint_leaders(ctx);
 /// ```
 pub(crate) fn a_handle_past_the_edge_of_a_clipped_text_takes_no_touch() {
-    use flui_painting::typography::TextOverflow;
+    use flui_painting::typography::{TextOverflow, TextWrap};
 
     let mut measured = Tester::mount_in(
         WidgetsApp::new(Column::new((Text::new("alpha be"),))),
@@ -1128,7 +1128,9 @@ pub(crate) fn a_handle_past_the_edge_of_a_clipped_text_takes_no_touch() {
 
     let heard: Heard = Rc::default();
     let recorded = Rc::clone(&heard);
-    let text = Text::new(WORDS).wrap(false).overflow(TextOverflow::Clip);
+    let text = Text::new(WORDS)
+        .wrap(TextWrap::NoWrap)
+        .overflow(TextOverflow::Clip);
     let area = menuless(Column::new((SizedBox::new(
         shown.width().floor(),
         shown.height(),

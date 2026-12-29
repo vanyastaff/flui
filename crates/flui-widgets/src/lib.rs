@@ -117,6 +117,7 @@ mod magnifier;
 mod menu_anchor;
 mod menu_bar;
 mod motion;
+mod native_view;
 // The route stack beneath `Navigator` (ADR-0019, ADR-0330 §4): the pages,
 // routes and heroes an application names are re-exported below, and the stack,
 // its lifecycle and the result channel are not public.
@@ -156,6 +157,7 @@ pub use app::{
 pub use magnifier::{
     InvalidMagnifierScale, MagnifierDecoration, MagnifierScale, MagnifierShape, RawMagnifier,
 };
+pub use native_view::{NativeView, NativeViewState};
 pub use scene3d_view::Scene3dView;
 // Ambient direction + localized-resource infrastructure — see
 // `localization`'s module docs for the sync-only-v1 limits.
@@ -429,15 +431,15 @@ pub mod prelude {
         ImageProvider, IndexedSemantics, IndexedStack, InheritedTheme, InlineContent,
         InlineContentBuilder, Intent, IntrinsicHeight, IntrinsicWidth, KeepScreenOn, LayoutBuilder,
         LayoutId, LeaderPart, LimitedBox, LinkedText, ListBody, ListView, Listener, Localizations,
-        LocalizationsDelegate, Mask, MergeSemantics, MeshGradientBox, MouseRegion, Nested,
-        NextFocusAction, NextFocusIntent, Offstage, Opacity, Outlet, OverflowBar, OverflowBox,
-        Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController, PageHandle,
-        PageRoute, PageView, PanClaimRegion, PasteTextIntent, PhysicalModel, PhysicalShape,
-        PopScope, PopupRoute, Positioned, PreferredSize, PreferredSizeView, PreviousFocusAction,
-        PreviousFocusIntent, RawButton, RawTextField, RawTextFieldState, RawTextFormField,
-        RepaintBoundary, RichText, RotatedBox, Routable, Router, RouterHandle, Row, SafeArea,
-        Scene3dView, ScrollController, ScrollListener, ScrollView, Scrollable, Scrollbar,
-        SelectAllTextIntent, SelectionArea, SelectionContainer, SelectionController,
+        LocalizationsDelegate, Mask, MergeSemantics, MeshGradientBox, MouseRegion, NativeView,
+        Nested, NextFocusAction, NextFocusIntent, Offstage, Opacity, Outlet, OverflowBar,
+        OverflowBox, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController,
+        PageHandle, PageRoute, PageView, PanClaimRegion, PasteTextIntent, PhysicalModel,
+        PhysicalShape, PopScope, PopupRoute, Positioned, PreferredSize, PreferredSizeView,
+        PreviousFocusAction, PreviousFocusIntent, RawButton, RawTextField, RawTextFieldState,
+        RawTextFormField, RepaintBoundary, RichText, RotatedBox, Routable, Router, RouterHandle,
+        Row, SafeArea, Scene3dView, ScrollController, ScrollListener, ScrollView, Scrollable,
+        Scrollbar, SelectAllTextIntent, SelectionArea, SelectionContainer, SelectionController,
         SelectionHandles, SelectionStyle, Semantics, Shortcuts, ShrinkWrappingViewport,
         SingleActivator, SingleChildScrollView, SizedBox, SizedOverflowBox, Slider, SliderState,
         SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect, SliverFadeTransition,

@@ -30,13 +30,14 @@
 //! Each route is called with no borrow of the routes held, so it may set
 //! another route, close the window or open one.
 
-use flui_foundation::PopupId;
 use flui_foundation::panic::catch;
+use flui_foundation::{NativeViewId, PopupId};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
 use flui_platform::menu::{MenuBarEvent, MenuEntryId};
+use flui_platform::native_view::NativeViewEvent;
 use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, PlatformWindow,
@@ -147,6 +148,8 @@ struct Held {
     /// since a popup is shown by what the presentation mounts. What bounds them
     /// is how long the route is out: the one call it is running.
     popups: VecDeque<(PopupId, PopupEvent)>,
+    /// Reports of native views, held as `popups` is.
+    native_views: VecDeque<(NativeViewId, NativeViewEvent)>,
     /// What the user did in the system's menu bar, held as `popups` is.
     menu_bar: VecDeque<MenuBarEvent>,
 }
@@ -188,6 +191,7 @@ pub(crate) struct WindowRoutes {
     /// Shared, not taken out for a call: a popup may lose its surface from inside the call that
     /// gives another one its own, and is destroyed as this returns.
     popup_surface: RefCell<Option<PopupSurfaceRoute>>,
+    native_view: Slot<(NativeViewId, NativeViewEvent), ()>,
     menu_bar: Slot<MenuBarEvent, ()>,
     menu_entry: Slot<MenuEntryId, bool>,
     held: RefCell<Held>,
@@ -444,6 +448,24 @@ impl WindowRoutes {
         }
     }
 
+    /// Route what becomes of the window's native views.
+    pub(crate) fn route_native_view(
+        &self,
+        mut route: impl FnMut(NativeViewId, NativeViewEvent) + 'static,
+    ) {
+        self.native_view
+            .set(Box::new(move |(id, event)| route(id, event)));
+        self.deliver_held_native_views();
+    }
+
+    fn deliver_held_native_views(&self) {
+        while self.native_view.is_set() {
+            let next = self.held.borrow_mut().native_views.pop_front();
+            let Some(report) = next else { break };
+            let _ = self.native_view.call(report);
+        }
+    }
+
     /// Route the system's menu bar: what the user does there to `event`, and
     /// the question whether an entry can be chosen to `is_enabled`.
     pub(crate) fn route_menu_bar(
@@ -554,6 +576,13 @@ impl WindowHandler for WindowRoutes {
         contained((), "window popup", || {
             self.held.borrow_mut().popups.push_back((id, event));
             self.deliver_held_popups();
+        });
+    }
+
+    fn native_view(&self, id: NativeViewId, event: NativeViewEvent) {
+        contained((), "window native view", || {
+            self.held.borrow_mut().native_views.push_back((id, event));
+            self.deliver_held_native_views();
         });
     }
 
@@ -681,6 +710,7 @@ pub(crate) struct Jammed<'a> {
     _location_requested: std::cell::RefMut<'a, Option<Route<String, ()>>>,
     _back_gesture: std::cell::RefMut<'a, Option<Route<flui_platform::BackGestureEvent, ()>>>,
     _popup: std::cell::RefMut<'a, Option<Route<(PopupId, PopupEvent), ()>>>,
+    _native_view: std::cell::RefMut<'a, Option<Route<(NativeViewId, NativeViewEvent), ()>>>,
     _menu_bar: std::cell::RefMut<'a, Option<Route<MenuBarEvent, ()>>>,
     _menu_entry: std::cell::RefMut<'a, Option<Route<MenuEntryId, bool>>>,
     _held: std::cell::RefMut<'a, Held>,
@@ -701,6 +731,7 @@ impl WindowRoutes {
             _location_requested: self.location_requested.0.borrow_mut(),
             _back_gesture: self.back_gesture.0.borrow_mut(),
             _popup: self.popup.0.borrow_mut(),
+            _native_view: self.native_view.0.borrow_mut(),
             _menu_bar: self.menu_bar.0.borrow_mut(),
             _menu_entry: self.menu_entry.0.borrow_mut(),
             _held: self.held.borrow_mut(),
