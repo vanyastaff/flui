@@ -160,7 +160,7 @@ pub enum SlotTarget {
     },
     /// An image the engine keeps between frames and lends to the application, which shows it
     /// itself ([`GpuContext::standing_image`](crate::GpuContext::standing_image)). A frame
-    /// draws into it what the scene changed.
+    /// draws into it what the scene changed, and what no frame draws is clear.
     Standing {
         /// The image's size in device pixels.
         size: DeviceSize,
