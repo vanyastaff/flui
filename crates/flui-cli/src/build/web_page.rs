@@ -340,6 +340,8 @@ pub(crate) struct WebPage {
     /// The language the application falls back to, the first of
     /// `[app] languages`; English when it declares none.
     pub(crate) language: Option<crate::languages::Language>,
+    /// `[app] orientation`, which an installed page keeps to on a phone.
+    pub(crate) orientation: Option<crate::orientation::AppOrientation>,
     /// `[web] description`.
     pub(crate) description: Option<String>,
     /// `[web] theme_color`.
@@ -558,6 +560,9 @@ pub(crate) fn manifest(name: &str, page: &WebPage) -> String {
     }
     if let Some(language) = &page.language {
         manifest["lang"] = serde_json::Value::from(language.as_str());
+    }
+    if let Some(orientation) = page.orientation {
+        manifest["orientation"] = serde_json::Value::from(orientation.web());
     }
     let mut text = serde_json::to_string_pretty(&manifest).expect("BUG: a JSON value serializes");
     text.push('\n');
@@ -793,5 +798,22 @@ mod tests {
         assert_eq!(manifest["theme_color"], "#123456");
         assert_eq!(manifest["lang"], "pt-BR");
         assert_eq!(manifest["start_url"], ".");
+        assert_eq!(manifest.get("orientation"), None, "it turns freely");
+    }
+
+    #[test]
+    fn the_manifest_names_the_way_up_an_installed_page_keeps() {
+        use crate::orientation::AppOrientation;
+
+        for (orientation, word) in [
+            (AppOrientation::Portrait, "portrait"),
+            (AppOrientation::Landscape, "landscape"),
+        ] {
+            let mut turned = page("/");
+            turned.orientation = Some(orientation);
+            let manifest: serde_json::Value =
+                serde_json::from_str(&manifest("Demo", &turned)).expect("JSON");
+            assert_eq!(manifest["orientation"], word);
+        }
     }
 }

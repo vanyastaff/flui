@@ -52,6 +52,9 @@ mod page;
 #[path = "web_browser/accessibility.rs"]
 mod accessibility;
 
+#[path = "web_browser/screen.rs"]
+mod screen;
+
 #[path = "web_browser/text_scale.rs"]
 mod text_scale;
 

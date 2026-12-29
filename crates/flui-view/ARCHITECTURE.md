@@ -1183,6 +1183,24 @@ state is delivered to the application, and one the window did not take is sent a
 state. One it took and could not carry out, as where the system has no power request left, is told
 in the log and tried again once the window was out of sight or its last hold was dropped.
 
+### Fullscreen and the way up of the screen end with who asked for them
+
+`WindowHandle::enter_fullscreen` and `WindowHandle::hold_orientation` return holds, so that a page left by
+Back, by an error or by a page that covers it leaves no bars hidden and no screen sideways
+([ADR-0567](../../docs/adr/ADR-0567-a-page-asks-for-the-phones-screen-while-it-is-shown-and-fullscreen-is-one-word-everywhere.md) §1, §2).
+
+`window_handle::fullscreen_hold` keeps one record of the holds of a window. Fullscreen counts: the last hold
+dropped asks for the mode the window had. A window system answers inside the request, later or never, so the
+record goes by what the window was seen in and not by what was asked: only a window seen fullscreen can leave
+it, and a hold dropped before the answer withdraws the request. After `WindowHandle::set_mode` the mode is the
+caller's. `window_handle::orientation_hold` does not count: the newest hold decides, and one that is dropped
+gives its place to the one before it. What a hold asked for and what the window is asked for it are two facts:
+as the screen is turned for one hold, every other one that keeps it as it is remembers the way up its page had
+and asks for that from then on, so no order in which holds go and pages are rebuilt locks a page the way
+another left it. A page that is covered keeps its hold, covered too, for the same memory. Unlike a
+lit screen, an orientation held by a window nobody sees stays asked for: a request made on its return would
+turn the screen under the user's eyes.
+
 ### A presentation's URL owner is a slot below the catalog
 
 `navigation` holds `RoutePath`, `NavigationIntent` and the `UrlOwner` trait

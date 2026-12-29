@@ -672,6 +672,499 @@ fn a_window_that_keeps_no_screen_on_refuses_the_hold() {
     assert_eq!(*submitted.borrow(), []);
 }
 
+const FULL: WindowCommand = WindowCommand::SetMode(WindowMode::Fullscreen);
+const NORMAL: WindowCommand = WindowCommand::SetMode(WindowMode::Normal);
+const MAXIMIZED: WindowCommand = WindowCommand::SetMode(WindowMode::Maximized);
+
+/// A window whose mode the test sets, and what it was asked.
+struct Moded {
+    control: StubControl,
+    source: WindowSource,
+    handle: WindowHandle,
+}
+
+impl Moded {
+    fn new(mode: WindowMode) -> Self {
+        let control = StubControl::default();
+        let source = WindowSource::new(control.clone());
+        let window = Self {
+            handle: source.handle(),
+            control,
+            source,
+        };
+        window.stands(mode);
+        window
+    }
+
+    fn stands(&self, mode: WindowMode) {
+        let state = self.control.state().with_mode(mode);
+        *self.control.stands.borrow_mut() = Some(state);
+    }
+
+    /// The system reports `mode`.
+    fn is(&self, mode: WindowMode) {
+        self.stands(mode);
+        self.source.publish(self.control.state());
+        self.source.drain();
+    }
+
+    fn enter(&self) -> flui_view::FullscreenHold {
+        self.handle.enter_fullscreen().expect("accepted")
+    }
+
+    /// What the window was asked since the last look.
+    fn asked(&self) -> Vec<WindowCommand> {
+        std::mem::take(&mut self.control.submitted.borrow_mut())
+    }
+}
+
+/// The last hold dropped gives the window the mode it had before the first, also
+/// before the system answered; one that was fullscreen already stays so.
+#[test]
+fn the_last_hold_gives_the_window_its_mode_back() {
+    for (before, asked) in [
+        (WindowMode::Normal, NORMAL),
+        (WindowMode::Maximized, MAXIMIZED),
+    ] {
+        let window = Moded::new(before);
+        let film = window.enter();
+        assert_eq!(window.asked(), [FULL]);
+        window.is(WindowMode::Fullscreen);
+        let captions = window.enter();
+        drop(film);
+        assert_eq!(window.asked(), [], "the other hold still stands");
+        drop(captions);
+        assert_eq!(window.asked(), std::slice::from_ref(&asked));
+
+        let window = Moded::new(before);
+        drop(window.enter());
+        assert_eq!(window.asked(), [FULL, asked], "not there yet");
+    }
+
+    let window = Moded::new(WindowMode::Fullscreen);
+    drop(window.enter());
+    assert_eq!(window.asked(), [], "it was fullscreen without a hold");
+    let film = window.enter();
+    window.is(WindowMode::Normal);
+    assert!(film.has_left(), "the user took it out all the same");
+    drop(film);
+    assert_eq!(window.asked(), []);
+    window.is(WindowMode::Fullscreen);
+
+    let hold = window.enter();
+    window.source.close();
+    drop(hold);
+    assert_eq!(window.asked(), []);
+    let closed = window.handle.enter_fullscreen().map(drop);
+    assert_eq!(closed, Err(SubmitError::Closed));
+}
+
+/// Only a window that was there can leave: not one on its way in, which another
+/// change may publish, nor a minimized one. One that left takes no mode away,
+/// and a new hold enters again.
+#[test]
+fn a_window_the_user_took_out_of_fullscreen_is_left_alone() {
+    let window = Moded::new(WindowMode::Normal);
+    let film = window.enter();
+    window.is(WindowMode::Normal);
+    assert!(!film.has_left(), "it is on its way");
+    window.is(WindowMode::Fullscreen);
+    window.is(WindowMode::Minimized);
+    assert!(!film.has_left(), "it is minimized");
+    window.is(WindowMode::Fullscreen);
+    assert_eq!(window.asked(), [FULL]);
+
+    window.is(WindowMode::Maximized);
+    assert!(film.has_left());
+    drop(film);
+    assert_eq!(window.asked(), [], "the user's mode stands");
+
+    let film = window.enter();
+    window.is(WindowMode::Fullscreen);
+    window.is(WindowMode::Normal);
+    let again = window.enter();
+    assert_eq!(window.asked(), [FULL, FULL]);
+    assert!(!again.has_left(), "it is on its way");
+    window.is(WindowMode::Fullscreen);
+    assert!(film.has_left(), "it is fullscreen for the other hold");
+    window.is(WindowMode::Normal);
+    assert!(again.has_left());
+    window.is(WindowMode::Fullscreen);
+    assert!(!film.has_left() && !again.has_left(), "the user came back");
+    window.is(WindowMode::Normal);
+    drop((film, again));
+    assert_eq!(
+        window.asked(),
+        [NORMAL],
+        "a split screen hears that nobody asks"
+    );
+}
+
+/// A page that takes the place of another keeps the window fullscreen, whichever
+/// of them is first to take or to let go.
+#[test]
+fn a_page_after_another_keeps_the_window_fullscreen() {
+    let window = Moded::new(WindowMode::Maximized);
+    let first = window.enter();
+    window.is(WindowMode::Fullscreen);
+    drop(first);
+    let second = window.enter();
+    assert_eq!(window.asked(), [FULL, MAXIMIZED, FULL]);
+    window.is(WindowMode::Fullscreen);
+    drop(second);
+    assert_eq!(window.asked(), [MAXIMIZED]);
+    window.is(WindowMode::Maximized);
+    drop(window.enter());
+    assert_eq!(window.asked(), [FULL, MAXIMIZED]);
+}
+
+/// A minimized window is not brought up by the hold that goes: it is asked out
+/// of fullscreen as it comes back, unless a new hold came before.
+#[test]
+fn a_minimized_window_leaves_fullscreen_as_it_comes_back() {
+    let window = Moded::new(WindowMode::Normal);
+    let film = window.enter();
+    window.is(WindowMode::Fullscreen);
+    window.is(WindowMode::Minimized);
+    window.asked();
+    drop(film);
+    assert_eq!(window.asked(), []);
+    window.is(WindowMode::Fullscreen);
+    assert_eq!(window.asked(), [NORMAL]);
+    window.is(WindowMode::Fullscreen);
+    assert_eq!(window.asked(), [], "asked once");
+    window.is(WindowMode::Normal);
+
+    let film = window.enter();
+    window.is(WindowMode::Fullscreen);
+    window.is(WindowMode::Minimized);
+    drop(film);
+    let next = window.enter();
+    window.is(WindowMode::Fullscreen);
+    assert_eq!(window.asked(), [FULL]);
+    drop(next);
+    assert_eq!(window.asked(), [NORMAL]);
+}
+
+/// The mode stays the application's after the user or a split screen took the
+/// window out and it came back.
+#[test]
+fn a_mode_the_application_set_stays_its_own_through_a_leave() {
+    let set_full = |window: &Moded| {
+        let set = window.handle.set_mode(WindowMode::Fullscreen);
+        set.expect("accepted");
+    };
+    for back_again in [true, false] {
+        let window = Moded::new(WindowMode::Normal);
+        let film = window.enter();
+        window.is(WindowMode::Fullscreen);
+        window.is(WindowMode::Normal);
+        set_full(&window);
+        if back_again {
+            window.is(WindowMode::Fullscreen);
+        }
+        window.asked();
+        drop(film);
+        assert_eq!(window.asked(), [], "set after the user left");
+
+        let window = Moded::new(WindowMode::Normal);
+        let film = window.enter();
+        window.is(WindowMode::Fullscreen);
+        set_full(&window);
+        window.is(WindowMode::Normal);
+        if back_again {
+            window.is(WindowMode::Fullscreen);
+        }
+        window.asked();
+        drop(film);
+        assert_eq!(window.asked(), [], "set before the split screen");
+    }
+
+    let window = Moded::new(WindowMode::Maximized);
+    let film = window.enter();
+    for mode in [
+        WindowMode::Fullscreen,
+        WindowMode::Maximized,
+        WindowMode::Fullscreen,
+    ] {
+        window.is(mode);
+    }
+    window.asked();
+    drop(film);
+    assert_eq!(window.asked(), [MAXIMIZED], "the mode it had");
+}
+
+/// A mode the application set as the window was on its way in, or there, ends
+/// what the holds asked, and a hold taken after it has the window to itself.
+#[test]
+fn a_hold_after_a_mode_the_application_set_gives_the_window_back() {
+    for arrived in [false, true] {
+        let window = Moded::new(WindowMode::Normal);
+        let film = window.enter();
+        if arrived {
+            window.is(WindowMode::Fullscreen);
+        }
+        window
+            .handle
+            .set_mode(WindowMode::Normal)
+            .expect("accepted");
+        assert!(film.has_left(), "arrived: {arrived}");
+        assert_eq!(window.asked(), [FULL, NORMAL]);
+        let next = window.enter();
+        assert_eq!(window.asked(), [FULL], "arrived: {arrived}");
+        window.is(WindowMode::Fullscreen);
+        drop(film);
+        assert_eq!(window.asked(), []);
+        drop(next);
+        assert_eq!(window.asked(), [NORMAL], "arrived: {arrived}");
+    }
+}
+
+/// A fullscreen state after the application set another mode answers what was
+/// asked before: it is no return, and a new hold asks all the same.
+#[test]
+fn a_late_answer_is_not_taken_for_the_users_return() {
+    let window = Moded::new(WindowMode::Normal);
+    let film = window.enter();
+    let set = |mode| window.handle.set_mode(mode).expect("accepted");
+    set(WindowMode::Normal);
+    window.is(WindowMode::Fullscreen);
+    assert!(film.has_left(), "granted late");
+    window.asked();
+    let next = window.enter();
+    assert_eq!(window.asked(), [FULL], "though it still is fullscreen");
+    window.is(WindowMode::Normal);
+    assert!(!next.has_left(), "it is on its way");
+    drop(next);
+
+    set(WindowMode::Normal);
+    set(WindowMode::Fullscreen);
+    window.is(WindowMode::Fullscreen);
+    assert!(!film.has_left(), "the application brought it back");
+    window.asked();
+    drop(film);
+    assert_eq!(window.asked(), [], "and it is the application's");
+}
+
+/// A mode the application set is not set back; a window it minimized is no such
+/// one.
+#[test]
+fn a_mode_the_application_set_is_not_set_back() {
+    let window = Moded::new(WindowMode::Normal);
+    let film = window.enter();
+    window.is(WindowMode::Fullscreen);
+    window
+        .handle
+        .set_mode(WindowMode::Fullscreen)
+        .expect("accepted");
+    window.asked();
+    drop(film);
+    assert_eq!(window.asked(), []);
+
+    let window = Moded::new(WindowMode::Normal);
+    let film = window.enter();
+    window.is(WindowMode::Fullscreen);
+    window
+        .handle
+        .set_mode(WindowMode::Minimized)
+        .expect("accepted");
+    window.is(WindowMode::Minimized);
+    window.is(WindowMode::Fullscreen);
+    window.asked();
+    drop(film);
+    assert_eq!(window.asked(), [NORMAL]);
+}
+
+/// The newest hold decides, one that is changed keeps its place, and the last
+/// one gone lets the screen turn.
+#[test]
+fn the_newest_hold_decides_the_orientation() {
+    use flui_platform::ScreenOrientation::{Current, Landscape, Portrait};
+    let hold = |orientation| WindowCommand::HoldOrientation(orientation);
+
+    let window = Moded::new(WindowMode::Normal);
+    let take = |orientation| {
+        window
+            .handle
+            .hold_orientation(orientation)
+            .expect("accepted")
+    };
+    let app = take(Portrait);
+    let film = take(Landscape);
+    assert_eq!(
+        window.asked(),
+        [hold(Some(Portrait)), hold(Some(Landscape))]
+    );
+    app.set(Current).expect("accepted");
+    assert_eq!(window.asked(), [], "the film is newer");
+    drop(film);
+    assert_eq!(
+        window.asked(),
+        [hold(Some(Portrait))],
+        "as the page had it, not as the film left it"
+    );
+    app.set(Current).expect("accepted");
+    assert_eq!(
+        window.asked(),
+        [],
+        "asked again before the screen turned back"
+    );
+    drop(app);
+    assert_eq!(window.asked(), [hold(None)]);
+    let app = take(Current);
+    drop(take(Current));
+    assert_eq!(
+        window.asked(),
+        [hold(Some(Current))],
+        "nothing turned the screen"
+    );
+    drop(app);
+    window.asked();
+
+    for (width, height, stood) in [(400.0, 800.0, Portrait), (800.0, 400.0, Landscape)] {
+        let content = Size::new(width, height);
+        let mut state = window.control.state();
+        state.content_size = flui_platform::WindowExtent::try_new(content).expect("an extent");
+        *window.control.stands.borrow_mut() = Some(state);
+        let game = take(Current);
+        let film = take(if stood == Portrait {
+            Landscape
+        } else {
+            Portrait
+        });
+        let caption = take(Current);
+        window.asked();
+        drop(film);
+        assert_eq!(window.asked(), [], "the caption is newer");
+        drop(caption);
+        assert_eq!(window.asked(), [hold(Some(stood))], "in either order");
+        drop(game);
+        window.asked();
+    }
+
+    let late = take(Landscape);
+    window.source.close();
+    window.asked();
+    assert_eq!(late.set(Portrait), Err(SubmitError::Closed));
+    drop(late);
+    assert_eq!(window.asked(), []);
+}
+
+/// A covered hold asks for nothing and keeps the way up its page had, which it
+/// asks for where another one turned the screen; it comes back as the newest.
+#[test]
+fn a_covered_hold_keeps_the_way_up_its_page_had() {
+    use flui_platform::ScreenOrientation::{Current, Landscape, Portrait};
+    let hold = |orientation| WindowCommand::HoldOrientation(orientation);
+    let window = Moded::new(WindowMode::Normal);
+    let content = |width, height| {
+        let mut state = window.control.state();
+        let content = Size::new(width, height);
+        state.content_size = flui_platform::WindowExtent::try_new(content).expect("an extent");
+        *window.control.stands.borrow_mut() = Some(state);
+    };
+    let take = |orientation| {
+        let held = window.handle.hold_orientation(orientation);
+        held.expect("accepted")
+    };
+
+    for covered_first in [true, false] {
+        content(400.0, 800.0);
+        let game = take(Current);
+        if covered_first {
+            game.cover();
+            game.cover();
+            assert_eq!(window.asked(), [hold(Some(Current)), hold(None)]);
+        }
+        let film = take(Landscape);
+        game.cover();
+        content(800.0, 400.0);
+        window.asked();
+        drop(film);
+        assert_eq!(window.asked(), [hold(None)], "a covered page holds nothing");
+        game.set(Current).expect("accepted");
+        game.uncover().expect("accepted");
+        assert_eq!(window.asked(), [hold(Some(Portrait))]);
+        game.uncover().expect("accepted");
+        assert_eq!(window.asked(), []);
+        drop(game);
+        window.asked();
+    }
+
+    content(400.0, 800.0);
+    let game = take(Current);
+    game.cover();
+    content(800.0, 400.0);
+    window.asked();
+    game.uncover().expect("accepted");
+    assert_eq!(window.asked(), [hold(Some(Current))], "the user turned it");
+    let film = take(Portrait);
+    window.asked();
+    drop(film);
+    assert_eq!(
+        window.asked(),
+        [hold(Some(Landscape))],
+        "as it stands since"
+    );
+    drop(game);
+    window.asked();
+
+    content(400.0, 800.0);
+    let page = take(Portrait);
+    page.cover();
+    let film = take(Landscape);
+    content(800.0, 400.0);
+    drop(film);
+    window.asked();
+    page.set(Current).expect("accepted");
+    page.uncover().expect("accepted");
+    assert_eq!(
+        window.asked(),
+        [hold(Some(Portrait))],
+        "changed behind the film, before the screen turned back"
+    );
+    drop(page);
+    window.asked();
+
+    let first = take(Portrait);
+    let second = take(Landscape);
+    first.cover();
+    first.set(Current).expect("accepted");
+    assert_eq!(window.asked().len(), 2, "covered, it stays so");
+    first.uncover().expect("accepted");
+    assert_eq!(window.asked(), [hold(Some(Portrait))], "it is the newest");
+    drop(second);
+    assert_eq!(window.asked(), []);
+    window.source.close();
+    assert_eq!(first.uncover(), Err(SubmitError::Closed));
+}
+
+/// What the window cannot do is refused to the caller and leaves what stands.
+#[test]
+fn an_orientation_the_window_cannot_hold_is_refused() {
+    use flui_platform::ScreenOrientation::{Current, Landscape};
+    let mut parts = WindowCapabilities::ALL.into_parts();
+    parts.turns_screen = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    parts.enters_fullscreen = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let control = StubControl {
+        capabilities: parts
+            .into_capabilities()
+            .publish()
+            .expect("the process has publications left"),
+        ..StubControl::default()
+    };
+    let submitted = Rc::clone(&control.submitted);
+    let source = WindowSource::new(control);
+    let handle = source.handle();
+    let held = handle.hold_orientation(Current).expect("accepted");
+    assert!(handle.hold_orientation(Landscape).is_err());
+    assert!(held.set(Landscape).is_err());
+    assert!(handle.enter_fullscreen().is_err());
+    assert_eq!(
+        *submitted.borrow(),
+        [WindowCommand::HoldOrientation(Some(Current))]
+    );
+}
 /// A page of 120 by 80 under an anchor.
 fn page() -> PopupPage {
     PopupPage::new(

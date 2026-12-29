@@ -70,7 +70,7 @@ use flui_platform::capability::{DockMenu, WayBack};
 use flui_platform::haptics::{HapticCapabilities, HapticOutcome, HapticPattern, HapticRequest};
 use flui_platform::transfer::data::{DragTransport, NullDragTransport};
 use flui_platform::{
-    AppDataDir, DisplaySnapshot, HapticFeedback, LaunchKey, PlatformSystemChrome,
+    AppDataDir, DisplaySnapshot, HapticFeedback, LaunchKey, PlatformSystemChrome, SystemBar,
     SystemPreferences, SystemUiOverlayStyle, Unsupported, UnsupportedReason, WindowCapabilities,
     WindowHandler, WindowOptions, haptics::PlatformHaptics, input::pointer::DeviceId,
 };
@@ -791,7 +791,7 @@ impl<O> Lifecycle<O> for Absent<position::Lifecycle> {
 }
 
 impl PlatformSystemChrome for Absent<position::Chrome> {
-    fn set_overlay_style(&self, _: SystemUiOverlayStyle) {}
+    fn set_overlay_style(&self, _: SystemBar, _: SystemUiOverlayStyle) {}
 }
 
 /// Every window styles system bars that are not there.

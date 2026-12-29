@@ -1048,6 +1048,8 @@ mod tests {
                 requests_attention: Emulated,
                 excludes_from_capture: WindowCapability::NOT_ON_THIS_PLATFORM,
                 keeps_screen_on: WindowCapability::NOT_ON_THIS_PLATFORM,
+                turns_screen: WindowCapability::NOT_ON_THIS_PLATFORM,
+                locks_orientation: WindowCapability::NOT_ON_THIS_PLATFORM,
                 popups: WindowCapability::Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE),
                 menu_bar: WindowCapability::NOT_ON_THIS_PLATFORM,
                 reports_presentation: WindowCapability::NOT_ON_THIS_PLATFORM,
