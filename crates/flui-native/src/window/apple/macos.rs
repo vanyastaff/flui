@@ -1214,7 +1214,7 @@ impl host::Window<MacOSLoop> for MacOSWindow {
                 .window_delivery(handler, crate::input::availability::macos()),
             Rc::clone(&owner.windows),
             windows,
-            owner.view_hooks,
+            owner.view_hooks.clone(),
         )?;
         Ok(window.show(owner))
     }

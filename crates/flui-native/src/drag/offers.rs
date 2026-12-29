@@ -10,7 +10,7 @@ use std::sync::Arc;
 use flui_foundation::DataTransferId;
 use flui_foundation::generation::Generation;
 use flui_platform::transfer::data::RepresentationDescriptor;
-#[cfg(any(media_types, test))]
+#[cfg(any(media_types, target_os = "macos", test))]
 use flui_platform::transfer::data::{Mime, TransferFormat, TransferPayload};
 
 // ============================================================================
@@ -350,14 +350,26 @@ mod uri_list {
 
 // The Wayland offers read them through `host`, which their transfer objects
 // share with the clipboard.
-#[cfg(any(windows, target_os = "android", target_arch = "wasm32", x11_host, test))]
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    target_os = "android",
+    target_arch = "wasm32",
+    x11_host,
+    test
+))]
 pub(crate) use crate::host::{MAX_OFFERED_TYPES, MAX_TYPE_LEN};
 
 /// The type names of `names`, in their order, an offer is read from: the
 /// first [`MAX_OFFERED_TYPES`], less those longer than [`MAX_TYPE_LEN`]
 /// bytes: the rule above, for the hosts that are handed their source's types
 /// as a list of names (Android, the Web).
-#[cfg(any(target_os = "android", target_arch = "wasm32", test))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "android",
+    target_arch = "wasm32",
+    test
+))]
 pub(crate) fn offered_types<'a>(
     names: impl IntoIterator<Item = &'a str>,
 ) -> impl Iterator<Item = &'a str> {
@@ -371,7 +383,7 @@ pub(crate) fn offered_types<'a>(
 /// (the browser's `Files`, a browser's private types, names that are not
 /// media types). FLUI's identity reads as itself: a custom type with its
 /// parameters.
-#[cfg(any(media_types, test))]
+#[cfg(any(media_types, target_os = "macos", test))]
 #[must_use]
 pub(crate) fn format_of(media_type: &str) -> Option<TransferFormat> {
     match media_type {
@@ -404,7 +416,7 @@ pub(crate) fn format_of(media_type: &str) -> Option<TransferFormat> {
 /// for `format`: the bytes of an image's container, as announced, and of the
 /// type's essence otherwise (`application/octet-stream` for a format a file
 /// never announces).
-#[cfg(any(media_types, test))]
+#[cfg(any(media_types, target_os = "macos", test))]
 #[must_use]
 pub(crate) fn payload_of_bytes(format: &TransferFormat, bytes: Vec<u8>) -> TransferPayload {
     let mime = match format {

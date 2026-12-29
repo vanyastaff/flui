@@ -16,12 +16,14 @@ use std::time::Duration;
 
 use flui_platform::{
     ClipboardAsk, ClipboardError, ClipboardFormat, ClipboardPayloadRead, ClipboardRead,
-    ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing, capability::Resolver,
-    transfer::data::TransferPayload,
+    ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
+    capability::Resolver,
+    transfer::data::{Mime, TransferLimits, TransferPayload},
 };
+use objc2::ClassType;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSPasteboard, NSPasteboardContentsOptions, NSPasteboardType};
-use objc2_foundation::{NSData, NSString};
+use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 
 use crate::clipboard::lane::ServedClipboard;
 use crate::host::{
@@ -65,6 +67,8 @@ fn resolve(name: Option<&str>) -> Retained<NSPasteboard> {
 
 struct MacOSPasteboard {
     board: Option<String>,
+    /// Read only while the pasteboard holds what it held at this change count (a drag's).
+    held: Option<isize>,
     expiring: ExpiringRecord<isize>,
 }
 
@@ -93,53 +97,16 @@ impl ServedClipboard for MacOSPasteboard {
     }
 
     fn read(&mut self, ask: &ClipboardAsk) -> ClipboardPayloadRead {
-        self.with_pasteboard(|pasteboard| {
-            let Some(types) = pasteboard.types() else {
+        let (board, held) = (self.board.as_deref(), self.held);
+        objc2::rc::autoreleasepool(|_pool| {
+            let pasteboard = resolve(board);
+            let replaced = || held.is_some_and(|held| pasteboard.changeCount() != held);
+            if replaced() {
                 return Ok(None);
-            };
-            for fmt in ask.formats() {
-                let uti_str = uti_for_format(fmt);
-                if uti_str.is_empty() {
-                    continue;
-                }
-                let uti = NSPasteboardType::from_str(uti_str);
-                if !types.iter().any(|t| *t == *uti) {
-                    continue;
-                }
-                match fmt {
-                    ClipboardFormat::Text => {
-                        let Some(ns_string) = pasteboard.stringForType(&uti) else {
-                            continue;
-                        };
-                        admit_payload_bytes(ns_string.length() as u64, ask.limits())?;
-                        let text = ns_string.to_string();
-                        admit_payload_bytes(text.len() as u64, ask.limits())?;
-                        return Ok(Some(TransferPayload::Text(text)));
-                    }
-                    ClipboardFormat::Html => {
-                        let Some(ns_string) = pasteboard.stringForType(&uti) else {
-                            continue;
-                        };
-                        admit_payload_bytes(ns_string.length() as u64, ask.limits())?;
-                        let html = ns_string.to_string();
-                        admit_payload_bytes(html.len() as u64, ask.limits())?;
-                        return Ok(Some(TransferPayload::Html(html)));
-                    }
-                    ClipboardFormat::Media(mime) => {
-                        let Some(data) = pasteboard.dataForType(&uti) else {
-                            continue;
-                        };
-                        admit_payload_bytes(data.len() as u64, ask.limits())?;
-                        let bytes = Arc::<[u8]>::from(data.to_vec());
-                        return Ok(Some(TransferPayload::Custom {
-                            mime: mime.clone(),
-                            bytes,
-                        }));
-                    }
-                    _ => {}
-                }
             }
-            Ok(None)
+            let read = read_payload(&pasteboard, ask)?;
+            // Another drag may have begun while its owner rendered this.
+            Ok(read.filter(|_| !replaced()))
         })
     }
 
@@ -223,6 +190,130 @@ impl ServedClipboard for MacOSPasteboard {
     }
 }
 
+/// The first of the formats of `ask` that `pasteboard` holds.
+fn read_payload(pasteboard: &NSPasteboard, ask: &ClipboardAsk) -> ClipboardPayloadRead {
+    let Some(types) = pasteboard.types() else {
+        return Ok(None);
+    };
+    for fmt in ask.formats() {
+        if let ClipboardFormat::Media(mime) = fmt
+            && mime.essence() == "text/uri-list"
+        {
+            match read_urls(pasteboard, mime, ask.limits())? {
+                None => continue,
+                read => return Ok(read),
+            }
+        }
+        let uti_str = uti_for_format(fmt);
+        if uti_str.is_empty() {
+            continue;
+        }
+        let uti = NSPasteboardType::from_str(uti_str);
+        if !types.iter().any(|t| *t == *uti) {
+            continue;
+        }
+        match fmt {
+            ClipboardFormat::Text => {
+                let Some(ns_string) = pasteboard.stringForType(&uti) else {
+                    continue;
+                };
+                admit_payload_bytes(ns_string.length() as u64, ask.limits())?;
+                let text = ns_string.to_string();
+                admit_payload_bytes(text.len() as u64, ask.limits())?;
+                return Ok(Some(TransferPayload::Text(text)));
+            }
+            ClipboardFormat::Html => {
+                let Some(ns_string) = pasteboard.stringForType(&uti) else {
+                    continue;
+                };
+                admit_payload_bytes(ns_string.length() as u64, ask.limits())?;
+                let html = ns_string.to_string();
+                admit_payload_bytes(html.len() as u64, ask.limits())?;
+                return Ok(Some(TransferPayload::Html(html)));
+            }
+            ClipboardFormat::Media(mime) => {
+                let Some(data) = pasteboard.dataForType(&uti) else {
+                    continue;
+                };
+                admit_payload_bytes(data.len() as u64, ask.limits())?;
+                let bytes = Arc::<[u8]>::from(data.to_vec());
+                return Ok(Some(TransferPayload::Custom {
+                    mime: mime.clone(),
+                    bytes,
+                }));
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+/// The files and links `pasteboard` holds, one for each of its items, as a URI list
+/// (`text/uri-list`, RFC 2483). A file is named by its path: Finder writes its reference, which
+/// means nothing to anyone else.
+fn read_urls(
+    pasteboard: &NSPasteboard,
+    mime: &Mime,
+    limits: TransferLimits,
+) -> ClipboardPayloadRead {
+    let classes = NSArray::from_slice(&[NSURL::class()]);
+    #[expect(
+        unsafe_code,
+        reason = "`objc2` cannot check that a class of the list reads itself from a pasteboard"
+    )]
+    // SAFETY: `NSURL` reads itself from a pasteboard (`NSPasteboardReading`), and no options are
+    // passed.
+    let read = unsafe { pasteboard.readObjectsForClasses_options(&classes, None) };
+    let mut list = String::new();
+    for item in read.iter().flatten() {
+        let Ok(url) = item.downcast::<NSURL>() else {
+            continue;
+        };
+        let path = url.isFileURL().then(|| url.filePathURL()).flatten();
+        let Some(uri) = path.unwrap_or(url).absoluteString() else {
+            continue;
+        };
+        list.push_str(&uri.to_string());
+        list.push_str("\r\n");
+        admit_payload_bytes(list.len() as u64, limits)?;
+    }
+    Ok((!list.is_empty()).then(|| TransferPayload::Custom {
+        mime: mime.clone(),
+        bytes: Arc::from(list.into_bytes()),
+    }))
+}
+
+/// What one drop left on the drag's pasteboard.
+pub(crate) struct DroppedBoard {
+    pasteboard: Pasteboard,
+}
+
+impl DroppedBoard {
+    /// What the pasteboard `name` holds at its change count `held`.
+    pub(crate) fn new(name: String, held: isize) -> Self {
+        Self {
+            pasteboard: Pasteboard::new(MacOSPasteboard {
+                board: Some(name),
+                held: Some(held),
+                expiring: ExpiringRecord::default(),
+            }),
+        }
+    }
+
+    /// The payload of `format`, read on the pasteboard thread while this one waits: `None` where
+    /// the drop does not hold it, or another drag took the pasteboard.
+    ///
+    /// Its source renders it when it is asked, and may hang, so this never runs on the main thread.
+    pub(crate) fn wait_for(
+        &self,
+        format: ClipboardFormat,
+        limits: TransferLimits,
+    ) -> ClipboardPayloadRead {
+        self.pasteboard
+            .wait_for(ClipboardAsk::new(vec![format], limits))
+    }
+}
+
 impl MacOSClipboard {
     /// Create a new clipboard instance backed by the general pasteboard on the
     /// process's pasteboard thread.
@@ -231,6 +322,7 @@ impl MacOSClipboard {
         Self {
             pasteboard: Pasteboard::new(MacOSPasteboard {
                 board: None,
+                held: None,
                 expiring: ExpiringRecord::default(),
             }),
             #[cfg(test)]
@@ -244,6 +336,7 @@ impl MacOSClipboard {
         Self {
             pasteboard: Pasteboard::new(MacOSPasteboard {
                 board: Some(name.clone()),
+                held: None,
                 expiring: ExpiringRecord::default(),
             }),
             board: Some(name),

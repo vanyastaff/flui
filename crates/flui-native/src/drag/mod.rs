@@ -14,6 +14,7 @@
 //! a window needs to take and start drags:
 //!
 //! - `windows`: OLE;
+//! - `apple`: drops on AppKit windows and their popups (`NSDraggingDestination`);
 //! - `android`: `FluiView`'s drag events and system drags;
 //! - `web`: HTML drag and drop;
 //! - `linux::wayland`: drops on the native Wayland host's windows through the seats'
@@ -30,11 +31,13 @@
 //! feature on every target, for the fuzz target of its parser of foreign
 //! bytes (`testing::foreign_bytes`).
 //!
-//! macOS and iOS have no drag and drop yet: their
-//! table names `Absent<Drag>`.
+//! iOS has no drag and drop yet, and macOS starts no drags: the iOS
+//! table names `Absent<Drag>`, and a macOS window has no drag source.
 
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod apple;
 pub(crate) mod headless;
 #[cfg(linux_host)]
 pub(crate) mod linux {
@@ -47,7 +50,7 @@ pub(crate) mod linux {
     pub(crate) mod x11;
 }
 pub(crate) mod offers;
-#[cfg(any(windows, target_os = "android", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "android", test))]
 mod reads;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod web;
