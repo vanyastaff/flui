@@ -217,7 +217,11 @@ impl Doc {
             *composed = moved(composed.start)..moved(composed.end);
         }
         (self.anchor, self.caret) = (anchor, caret);
-        since.record(&(start..end), kept.len());
+        // From the first break to the last: what is alike on either side was not written over, and
+        // may be the field's own.
+        let head = common_prefix(written.chars(), kept.chars());
+        let tail = common_prefix(written[head..].chars().rev(), kept[head..].chars().rev());
+        since.record(&(start + head..end - tail), kept.len() - head - tail);
         // A replace of all that was written could take out a placeholder between two breaks.
         self.text.rewrite(start..end, |text| admitted(text, lines));
     }

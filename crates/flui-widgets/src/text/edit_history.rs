@@ -1,9 +1,10 @@
 //! What a field's undo and redo put back.
 //!
 //! The history follows the committed value. The controller tells it of a write at the two places a
-//! write is stored, so a key, a paste, an input method and assistive technology are undone alike
-//! and none of them records anything itself. While an input method composes, nothing is told: what
-//! the composition leaves when it ends is one step.
+//! write is stored, with how much was put in place of how much, which every write of the text records
+//! in `ControllerInner::since`: a key, a paste, an input method and assistive technology are undone
+//! alike. While an input method composes, nothing is told: what the composition leaves when it ends is
+//! one step.
 //!
 //! A step holds the placeholders of the text it took out and put in, with their ids and their
 //! contents, so an undo brings back the placeholder that was removed and not one like it.

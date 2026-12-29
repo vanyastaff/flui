@@ -1761,7 +1761,8 @@ taken back. The placeholders of the two are in the step with their ids and conte
 back the one that was there, and a step that holds one joins no other. Letters typed up to the next
 word join into one step, as do characters deleted one after another: each write says how much it put
 in place of how much, so a word put in place of a word joins neither, though one letter tells them
-apart. A thousand steps are kept, and about a mebibyte of their text. `set_text`, `set_value` and
+apart, where the host tells what was written ([gaps](../../docs/gaps.md#no-text-input-on-mobile-and-the-web)).
+A thousand steps are kept, and about a mebibyte of their text. `set_text`, `set_value` and
 `clear` put another value in the field and begin another history.
 
 `DefaultFocusTraversal` binds `TextHistoryIntent` as it binds select all, and the field answers it as

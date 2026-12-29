@@ -1015,6 +1015,15 @@ fn a_platforms_replacement_is_a_step_of_its_own() {
             &["we", ""],
         ),
         (
+            "the same before an equal letter",
+            "lo",
+            |field| {
+                put(field, 0..0, "a");
+                put(field, 1..1, "l\n");
+            },
+            &["allo", "lo"],
+        ),
+        (
             "set by assistive technology",
             "",
             |field| {
