@@ -3,7 +3,7 @@
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
 - **Revised:** 2026-12-28: an anti-aliased path is covered by its tiles (ADR-0555), and the triangles are
-  what is left
+  what is left; 2026-12-29: the blocks of a draw are counted again (ADR-0564)
 - **Supersedes:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
   §1 only, and only its rule that a shader fill is a composite with a pass of its own
 - **Related:** [ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)
@@ -98,8 +98,8 @@ what it is told (`DrawSegment::record_fills`).
 - Good, because a page of cards filled by an image or a program is one pass, with no mask under a rounded
   clip and no object made in a warm frame.
 - Good, because the modes that keep coverage apart leave the corners of a box as they stood.
-- Bad, because each fill is still a draw, with a block of the ring: 224 bytes for an image, and for a
-  program 464 and the uniforms it was given.
+- Bad, because each fill is still a draw, with a block of the ring: 240 bytes for an image, and for a
+  program 416 and the uniforms it was given.
 - Bad, because the triangles of a path that is not tiles, one that shares its edges or that the tiles refuse,
   have no smoothed edge at one sample ([gaps](../gaps.md#a-path-as-tiles-what-is-left)).
 - Bad, because a program's edges in a stretch of paths in triangles part that stretch's four-sample pass.

@@ -9,14 +9,17 @@
 use std::fmt::Write;
 
 use flui_foundation::Leaf;
-use flui_foundation::geometry::{EdgeInsets, Size};
+use flui_foundation::geometry::{Axis, EdgeInsets, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_objects::{
-    AspectRatioFactor, FractionFactor, RenderAlign, RenderAspectRatio, RenderConstrainedBox,
+    AspectRatioFactor, FractionFactor, OverflowBoxFit, RenderAlign, RenderAspectRatio,
+    RenderBaseline, RenderConstrainedBox, RenderConstrainedOverflowBox,
+    RenderConstraintsTransformBox, RenderFittedBox, RenderFractionalTranslation,
     RenderFractionallySizedBox, RenderIntrinsicHeight, RenderIntrinsicWidth, RenderLimitedBox,
-    RenderPadding,
+    RenderPadding, RenderRotatedBox, RenderSizedOverflowBox, TranslationFraction,
 };
-use flui_painting::Alignment;
+use flui_painting::paint::Clip;
+use flui_painting::{Alignment, BoxFit};
 use flui_rendering::RenderResult;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{
@@ -239,6 +242,78 @@ fn the_content_sizes_of_a_family_are_pinned() {
         answers("its height", || {
             box_node(Mounted::new(RenderIntrinsicHeight::new()))
         }),
+        answers("a line at 30", || {
+            box_node(Mounted::new(RenderBaseline::new(
+                TextBaseline::Alphabetic,
+                30.0,
+            )))
+        }),
+        answers("overflow of 80 at the most", || {
+            box_node(Mounted::new(RenderConstrainedOverflowBox::new(
+                Alignment::CENTER,
+                None,
+                Some(80.0),
+                None,
+                None,
+                OverflowBoxFit::DeferToChild,
+            )))
+        }),
+        answers("overflow of 40 that fills", || {
+            box_node(Mounted::new(RenderConstrainedOverflowBox::new(
+                Alignment::CENTER,
+                Some(40.0),
+                Some(40.0),
+                None,
+                None,
+                OverflowBoxFit::Max,
+            )))
+        }),
+        answers("overflow from 120", || {
+            box_node(Mounted::new(RenderConstrainedOverflowBox::new(
+                Alignment::CENTER,
+                Some(120.0),
+                None,
+                None,
+                None,
+                OverflowBoxFit::DeferToChild,
+            )))
+        }),
+        answers("a size of 70 by 30", || {
+            box_node(Mounted::new(RenderSizedOverflowBox::centered(70.0, 30.0)))
+        }),
+        answers("free along both", || {
+            box_node(Mounted::new(RenderConstraintsTransformBox::new(
+                Alignment::CENTER,
+                None,
+                Clip::None,
+            )))
+        }),
+        answers("free in height", || {
+            box_node(Mounted::new(RenderConstraintsTransformBox::new(
+                Alignment::CENTER,
+                Some(Axis::Horizontal),
+                Clip::None,
+            )))
+        }),
+        answers("turned by a quarter", || {
+            box_node(Mounted::new(RenderRotatedBox::new(1)))
+        }),
+        answers("turned by a half", || {
+            box_node(Mounted::new(RenderRotatedBox::new(2)))
+        }),
+        answers("fitted", || {
+            box_node(Mounted::new(RenderFittedBox::default()))
+        }),
+        answers("scaled down", || {
+            box_node(Mounted::new(
+                RenderFittedBox::default().with_fit(BoxFit::ScaleDown),
+            ))
+        }),
+        answers("moved by a half", || {
+            box_node(Mounted::new(RenderFractionalTranslation::translated(
+                TranslationFraction::new(0.5, 0.5),
+            )))
+        }),
     ]
     .concat();
     assert_eq!(answers, ANSWERS, "the answers now:\n{answers}");
@@ -319,4 +394,28 @@ its width in steps over words: w 120 120 h 14 14 ; w 120 120 h 21 21 | 120x14 8 
 its width in steps over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
 its height over words: w 20 100 h 10 10 ; w 20 100 h 20 20 | 100x10 8 ; 50x20 8 ; 100x10 8 ; 150x10 8 ; 60x60 8
 its height over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
+a line at 30 over words: w 20 100 h 32 32 ; w 20 100 h 42 42 | 100x32 30 ; 50x42 30 ; 100x32 30 ; 150x32 30 ; 60x60 30
+a line at 30 over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
+overflow of 80 at the most over words: w 20 80 h 20 20 ; w 20 80 h 20 20 | 80x20 8 ; 50x20 8 ; 80x20 8 ; 150x20 8 ; 60x60 8
+overflow of 80 at the most over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
+overflow of 40 that fills over words: w 40 40 h 30 30 ; w 40 40 h 30 30 | 40x30 8 ; 50x30 8 ; 300x200 93 ; 150x200 93 ; 60x60 8
+overflow of 40 that fills over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 50x0 - ; 300x200 - ; 150x200 - ; 60x60 -
+overflow from 120 over words: w 120 120 h 10 10 ; w 120 120 h 10 10 | 120x10 8 ; 50x10 8 ; 120x10 8 ; 150x10 8 ; 60x60 8
+overflow from 120 over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
+a size of 70 by 30 over words: w 70 70 h 30 30 ; w 70 70 h 30 30 | 70x30 18 ; 50x30 13 ; 70x30 18 ; 150x30 18 ; 60x60 8
+a size of 70 by 30 over nothing: w 70 70 h 30 30 ; w 70 70 h 30 30 | 70x30 - ; 50x30 - ; 70x30 - ; 150x30 - ; 60x60 -
+free along both over words: w 20 100 h 10 10 ; w 20 100 h 10 10 | 100x10 8 ; 50x10 8 ; 100x10 8 ; 150x10 8 ; 60x60 33
+free along both over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
+free in height over words: w 20 100 h 10 10 ; w 20 100 h 20 20 | 100x10 8 ; 50x20 8 ; 100x10 8 ; 150x10 8 ; 60x60 28
+free in height over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
+turned by a quarter over words: w 10 10 h 20 100 ; w 20 20 h 20 100 | 10x100 - ; 10x100 - ; 10x100 - ; 150x100 - ; 60x60 -
+turned by a quarter over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
+turned by a half over words: w 20 100 h 10 10 ; w 20 100 h 20 20 | 100x10 8 ; 50x20 8 ; 100x10 8 ; 150x10 8 ; 60x60 8
+turned by a half over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
+fitted over words: w 100 100 h 10 10 ; w 500 500 h 5 5 | 100x10 8 ; 50x5 8 ; 100x10 8 ; 150x15 8 ; 60x60 8
+fitted over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
+scaled down over words: w 100 100 h 10 10 ; w 100 100 h 5 5 | 100x10 8 ; 50x5 8 ; 100x10 8 ; 150x10 8 ; 60x60 8
+scaled down over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
+moved by a half over words: w 20 100 h 10 10 ; w 20 100 h 20 20 | 100x10 8 ; 50x20 8 ; 100x10 8 ; 150x10 8 ; 60x60 8
+moved by a half over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
 ";

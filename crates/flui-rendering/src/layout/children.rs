@@ -3,6 +3,7 @@
 use std::marker::PhantomData;
 
 use super::box_layout::{Kid, Walk};
+use super::shown::{ChildPlace, ChildRecord};
 use crate::protocol::{BoxProtocol, Protocol};
 
 mod sealed {
@@ -17,7 +18,15 @@ mod sealed {
             node's own constraints at its origin, or `One<BoxProtocol>`, for one the node's \
             `BoxLayout` lays out"
 )]
-pub trait Children: sealed::Sealed + 'static {}
+pub trait Children: sealed::Sealed + 'static {
+    /// What the node keeps of where its layout placed the child.
+    #[doc(hidden)]
+    type Record: ChildRecord;
+
+    /// Whether the hooks know where the child lies.
+    #[doc(hidden)]
+    const KNOWS_PLACE: bool;
+}
 
 /// The kinds of children a box may have.
 #[diagnostic::on_unimplemented(message = "a box has no children of the kind `{Self}`")]
@@ -49,7 +58,11 @@ pub trait InBox: Children {
 pub enum Through {}
 
 impl sealed::Sealed for Through {}
-impl Children for Through {}
+impl Children for Through {
+    type Record = ();
+    // At the origin of the node.
+    const KNOWS_PLACE: bool = true;
+}
 impl InBox for Through {
     type Kids<'p> = Option<Kid<'p>>;
     const PASSES_QUESTIONS_ON: bool = true;
@@ -61,12 +74,39 @@ impl InBox for Through {
 }
 
 /// At most one child of the protocol `P`, which the node's layout lays out and places.
+///
+/// With [`Kept`] the node keeps where it placed the child, and its hooks read it
+/// ([`Shown::child_rect`](super::Shown::child_rect)): for a box that cuts a child that leaves it, or
+/// shows it through a matrix that depends on its size. Every other box keeps nothing.
 #[derive(Debug)]
-pub struct One<P>(PhantomData<P>);
+pub struct One<P, K = Forgotten>(PhantomData<(P, K)>);
 
-impl<P: Protocol> sealed::Sealed for One<P> {}
-impl<P: Protocol> Children for One<P> {}
-impl InBox for One<BoxProtocol> {
+/// The hooks of a box of [`One`] child do not ask where it lies.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Forgotten {}
+
+/// The hooks of a box of [`One`] child read where it lies.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Kept {}
+
+impl<P: Protocol> sealed::Sealed for One<P, Forgotten> {}
+impl<P: Protocol> Children for One<P, Forgotten> {
+    type Record = ();
+    const KNOWS_PLACE: bool = false;
+}
+
+impl<P: Protocol> sealed::Sealed for One<P, Kept> {}
+impl<P: Protocol> Children for One<P, Kept> {
+    type Record = ChildPlace;
+    const KNOWS_PLACE: bool = true;
+}
+
+impl<K> InBox for One<BoxProtocol, K>
+where
+    Self: Children,
+{
     type Kids<'p> = Option<Kid<'p>>;
     const PASSES_QUESTIONS_ON: bool = false;
 

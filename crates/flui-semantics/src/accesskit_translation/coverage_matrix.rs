@@ -5,6 +5,8 @@
 //! A new attribute or state does not compile until this module names it,
 //! either with a row or with the reason it is not published.
 
+use std::rc::Rc;
+
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
@@ -179,11 +181,11 @@ fn every_published_attribute_reads_through_the_consumer() {
         // `tests/text_runs.rs`.
         text: _,
         collection: _,
+        numeric_range: _,
         // Destructured below.
         rare: _,
     } = SemanticsAttributes::default();
     let RareAttributes {
-        numeric_range: _,
         tooltip: _,
         placeholder: _,
         // What names a group that nothing else does, decided by `to_published_node` once the relations are
@@ -275,7 +277,7 @@ fn every_published_attribute_reads_through_the_consumer() {
         Row::new(
             "numeric range",
             R::Slider,
-            |a| a.rare_mut().numeric_range = Some(range()),
+            |a| a.numeric_range = Some(Rc::new(range())),
             |n| {
                 n.numeric_value() == Some(4.0)
                     && n.min_numeric_value() == Some(0.0)
@@ -704,7 +706,7 @@ fn every_published_attribute_reads_through_the_consumer() {
             "large step",
             R::Slider,
             |a| {
-                a.rare_mut().numeric_range = Some(range().with_jump(5.0).expect("positive jump"));
+                a.numeric_range = Some(Rc::new(range().with_jump(5.0).expect("positive jump")));
             },
             |n| n.data().numeric_value_jump() == Some(5.0),
         ),
@@ -869,7 +871,7 @@ fn an_inapplicable_attribute_is_not_published() {
         Row::new(
             "a range on a button",
             R::Button,
-            |a| a.rare_mut().numeric_range = Some(range()),
+            |a| a.numeric_range = Some(Rc::new(range())),
             |n| n.numeric_value().is_none(),
         ),
         Row::new(

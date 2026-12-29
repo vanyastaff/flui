@@ -508,6 +508,14 @@ fn scene_patch_damage() {
                 d::an_unattached_leader_never_shadows_the_attached_one,
             ),
             (
+                "a_follower_whose_leader_leaves_damages_both_places",
+                d::a_follower_whose_leader_leaves_damages_both_places,
+            ),
+            (
+                "a_patch_off_every_chain_resolves_no_follower",
+                d::a_patch_off_every_chain_resolves_no_follower,
+            ),
+            (
                 "damage_under_one_backdrop_group_member_takes_every_member",
                 d::damage_under_one_backdrop_group_member_takes_every_member,
             ),

@@ -44,7 +44,12 @@ pub enum SemanticsClip {
     Bounds(flui_foundation::geometry::Rect<f64>),
     /// A viewport's materialization cache, rather than author exclusion.
     /// Laid-out descendants remain addressable when a reveal ancestor exists.
-    ScrollCache(flui_foundation::geometry::Rect<f64>),
+    ScrollCache {
+        /// What the viewport keeps laid out: its own bounds and the cache past them.
+        bounds: flui_foundation::geometry::Rect<f64>,
+        /// The axis the viewport scrolls: its clip cuts nothing along it that a scroll does not show.
+        along: flui_foundation::geometry::Axis,
+    },
 }
 
 use flui_foundation::PopupId;
@@ -452,7 +457,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// [`RenderBox::forwards_baseline_to_only_child`](crate::traits::RenderBox::forwards_baseline_to_only_child),
     /// which `forward_single_child_box_queries!` sets alongside the dry-baseline
     /// forward so the two answers cannot drift apart.
-    fn forwards_baseline_to_only_child(&self) -> bool {
+    fn forwards_baseline_to_only_child(&self, _baseline: crate::traits::TextBaseline) -> bool {
         false
     }
 
@@ -633,7 +638,8 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// Override only when paint *deviates*: an object that calls
     /// `PaintContext::paint_child_at` (an `offset_override`, so the committed offset is
     /// not what paints) or that pushes a per-child transform scope. In this
-    /// repository that is `RenderFractionalTranslation` and `RenderFlow`.
+    /// repository that is `RenderFlow`, and a configuration with a `present` hook that moves its child
+    /// (`Presented::moved_by`), whose node answers here.
     ///
     /// A sliver takes the default for its children and states a transform of one child where it
     /// places it, by [`place_child_under`](crate::context::SliverLayoutContext::place_child_under);

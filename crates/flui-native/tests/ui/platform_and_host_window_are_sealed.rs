@@ -94,6 +94,7 @@ impl Platform for OutsidePlatform {
     }
 
     fn keep_way_back(&self, _: flui_platform::capability::WayBack) {}
+    fn keep_dock_menu(&self, _: flui_platform::capability::DockMenu) {}
 }
 
 struct OutsideWindow;

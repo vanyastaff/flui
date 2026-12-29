@@ -99,7 +99,7 @@ fn painted(t: &mut Tester, color: Color, elevation: f64) -> bool {
 }
 
 /// The builds `step` ran, over every frame it played.
-fn builds(t: &mut Tester, step: impl FnOnce(&mut Tester)) -> usize {
+pub fn builds(t: &mut Tester, step: impl FnOnce(&mut Tester)) -> usize {
     t.measure(step)
         .report()
         .expect("the window is open")
@@ -109,7 +109,7 @@ fn builds(t: &mut Tester, step: impl FnOnce(&mut Tester)) -> usize {
 
 /// The builds a bare well runs when a hover first attaches its painter, and
 /// when it comes to rest after the pointer left and lets the painter go.
-fn well_painter_builds() -> (usize, usize) {
+pub fn well_painter_builds() -> (usize, usize) {
     let mut t = Tester::mount_in(
         Theme::new(
             ThemeData::light(),

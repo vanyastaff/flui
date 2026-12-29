@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use flui_driver::explore::{Exploration, Explore, Mix, Violation};
+use flui_driver::explore::{Exploration, Explore, Gesture, Mix, Step, Violation};
 use flui_driver::protocol::act::{ActOutcome, ActionabilityCheck, Effect, EffectKind};
 use flui_driver::protocol::dialog::{
     Answerer, DialogId, DialogReading, OpenDialog, OpenQuestion, Question,
@@ -468,6 +468,34 @@ fn a_dialog_is_charged_to_the_step_that_opened_it() {
     let explored = explore(&["Open", "quick", "other"], opens);
     explored.assert_clean();
     assert_eq!(explored.launches, 2, "{explored}");
+}
+
+/// A step is charged with its dialog though it is not waited for, or its answer never came: the step
+/// after it is not taken under the dialog.
+#[test]
+fn a_dialog_is_charged_to_the_step_that_opened_it_unanswered_or_in_haste() {
+    let opens: Press = |app, name| {
+        app.asks = name == "Open";
+        None
+    };
+    let late: Press = |app, name| {
+        app.asks = name == "Open";
+        let late = refusal(ErrorCode::Timeout, "no frame came for the input");
+        app.asks.then_some(Reply::Error(late))
+    };
+    let tap = |name: &str| Step::on(Locator::identifier(name), Gesture::Tap);
+    for (press, open) in [(opens, tap("Open").hurried()), (late, tap("Open"))] {
+        let agents = RefCell::new(Vec::new());
+        let mut app = Explore::new(|| {
+            let (agent, driver) = start(&["Open", "other"], false, press)?;
+            agents.borrow_mut().push(agent);
+            Ok(driver)
+        });
+        let steps = [open, tap("other")];
+        let replayed = app.replay(&steps).expect("the app runs");
+        assert_eq!(replayed.taken, steps[..1]);
+        assert_eq!(replayed.violation, None);
+    }
 }
 
 /// What a step broke is told though it opened a dialog too.

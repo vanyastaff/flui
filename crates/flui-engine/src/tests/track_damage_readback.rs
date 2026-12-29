@@ -231,7 +231,11 @@ fn alike(ticked: &RetainedCapture, whole: &RetainedCapture, at: u64) -> Vec<u8> 
         .iter()
         .zip(full.as_chunks::<4>().0)
         .position(|(part, full)| part != full)
-        .map(|at| (at % SIDE as usize, at / SIDE as usize));
+        .map(|at| {
+            let pixel = |bytes: &[u8]| bytes.as_chunks::<4>().0[at];
+            let (x, y) = (at % SIDE as usize, at / SIDE as usize);
+            (x, y, pixel(&part), pixel(&full))
+        });
     assert_eq!(unlike, None, "at {at} ms: a pixel unlike the full frame's");
     part
 }

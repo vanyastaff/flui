@@ -732,3 +732,63 @@ fn a_room_of_disordered_bounds_is_ordered() {
     let own = room.within(Axis::Horizontal, f64::NAN..=80.0);
     assert_eq!(width(own), (50.0, Limit::At(80.0)), "limits within a room");
 }
+
+/// A child laid over a box does not decide its size, so a question about the size does not reach
+/// it, and one about the line does. The layout shows it where it is put by its own size.
+#[test]
+fn an_overlay_is_left_out_of_a_question_about_the_size() {
+    let body: Body = |room, child| {
+        let size = room.clamp(Size::new(40.0, 40.0));
+        child.overlay(room.loosen(), |own| {
+            Offset::new(size.width - own.width, 5.0)
+        })?;
+        Ok(size)
+    };
+    let calls: Rc<Calls> = Rc::default();
+    let line = Rc::default();
+    let mut run = RenderTester::mount(
+        box_node(ReadsLine(Rc::clone(&line))).child(runs(body).label("runs").child(words(&calls))),
+    )
+    .with_constraints(tight(60.0, 60.0))
+    .run_layout();
+    let runs_id = run.id("runs");
+    assert_eq!(line.get(), Some(13.0));
+    assert_eq!(run.offset(run.id("words")), Offset::new(0.0, 5.0));
+
+    assert_eq!(run.max_intrinsic_width(runs_id, INF), 40.0);
+    assert_eq!(
+        run.dry_layout(runs_id, loose(30.0, 60.0)),
+        Size::new(30.0, 40.0)
+    );
+    assert_eq!(calls.questions.get(), 0, "no question about the size");
+    assert_eq!(
+        run.dry_baseline(runs_id, loose(30.0, 60.0), TextBaseline::Alphabetic),
+        Some(13.0)
+    );
+    assert!(calls.questions.get() > 0, "one about the line reaches it");
+}
+
+/// A body places its child by the child's own line, which it is told in a layout, in a question
+/// about the size and in one about the content alike.
+#[test]
+fn a_body_reads_the_line_of_its_child_everywhere() {
+    let body: Body = |room, child| {
+        let child = child.layout(room.loosen())?;
+        let line = child.line(TextBaseline::Alphabetic)?.unwrap_or(0.0);
+        let size = child.size();
+        child.place(Offset::new(0.0, line));
+        Ok(room.clamp(Size::new(size.width, size.height + line)))
+    };
+    let mut run = RenderTester::mount(runs(body).child(words(&Rc::default())))
+        .with_constraints(loose(100.0, 100.0))
+        .run_layout();
+    let root = run.root();
+    assert_eq!(run.box_geometry(root), Size::new(100.0, 18.0));
+    assert_eq!(run.offset(run.id("words")), Offset::new(0.0, 8.0));
+    assert_eq!(
+        run.dry_layout(root, loose(50.0, 100.0)),
+        Size::new(50.0, 28.0)
+    );
+    assert_eq!(run.max_intrinsic_height(root, 50.0), 28.0);
+    assert_eq!(run.max_intrinsic_width(root, INF), 100.0);
+}

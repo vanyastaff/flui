@@ -4,8 +4,9 @@
 //!
 //! [`OverflowClip`] is the answer of a box that clips its children to its own size only while
 //! one of them lies outside it (`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`,
-//! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
-//! `RenderAnimatedInset`, `RenderSingleChildViewport`). [`SliverParts`] is the answer of a sliver
+//! `RenderAnimatedSize`, `RenderAnimatedInset`, `RenderSingleChildViewport`). A box written as its
+//! configuration (ADR-0521) keeps none: its node keeps where the child lies (`Kept`), and its hook
+//! `clip` answers from that through [`clip_to_box`]. [`SliverParts`] is the answer of a sliver
 //! that shows some of the children it lays out, whole or each under a clip of its own
 //! (`RenderSliverList`, `RenderSliverVariedExtentList`, `RenderSliverFixedExtentList`,
 //! `RenderSliverGrid`, `RenderSliverCarousel`, `RenderSliverWheel`, `RenderSliverResizingHeader`). [`InlineParts`] is
@@ -42,10 +43,7 @@
 //! - **The answer is the geometry.** A box that places children by offset answers whether a
 //!   child's rectangle leaves its own ([`OverflowClip::leaves`]), every child it shows, not a
 //!   proxy such as a target size or whether the child is positioned, which disagree with where
-//!   the child lies on the exits that do not reach them. The fitted box is the one box that does
-//!   not place its child by offset: it answers whether its fit crops the child, and its
-//!   alignment, a paint property, can still carry the fitted child outside the box unclipped
-//!   when it lies beyond -1..=1.
+//!   the child lies on the exits that do not reach them.
 //! - **Readers delegate.** `paint` pushes a clip only when [`OverflowClip::clip`] is `Some`, and
 //!   `describe_approximate_paint_clip` returns that same value for every child, so the semantics
 //!   walk and the input-region walk cut a child where paint cuts it. Hit testing needs no read:
@@ -143,8 +141,10 @@ use flui_rendering::constraints::{
 };
 use flui_rendering::context::{PaintContext, SliverHitTestContext};
 use flui_rendering::parent_data::BoxParentData;
-use flui_rendering::traits::PaintOpacity;
-use flui_rendering::{BoxLayoutContext, BoxProtocol, ParentData, Protocol, RenderResult};
+use flui_rendering::traits::{PaintClip, PaintOpacity};
+use flui_rendering::{
+    BoxLayoutContext, BoxProtocol, ParentData, Protocol, RenderResult, RenderUpdateImpact,
+};
 
 /// Whether a box must clip its children to its size: `true` until a layout that returned `Ok`,
 /// from a pass with no stand-in and with a size the walk accepts, says no child lies outside it.
@@ -255,6 +255,25 @@ impl Default for OverflowClip {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The impact of a change of what shows a child elsewhere, by a matrix that may be a plain move,
+/// which has no layer: the picture and what assistive technology is told.
+pub(crate) fn seen_elsewhere<T: PartialEq>(shown: &T, next: &T) -> RenderUpdateImpact {
+    if shown == next {
+        RenderUpdateImpact::NONE
+    } else {
+        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
+    }
+}
+
+/// The clip of a box of `size` that cuts what leaves it: by `behavior` where something `leaves`,
+/// and no clip at all, so no layer for one, where nothing does.
+pub(crate) fn clip_to_box(size: Size, behavior: Clip, leaves: bool) -> Option<PaintClip> {
+    (leaves && behavior != Clip::None).then(|| PaintClip::Rect {
+        rect: Rect::from_origin_size(Point::ZERO, size),
+        behavior,
+    })
 }
 
 /// What a sliver's hit test needs to read a hit position in the sliver's paint coordinates: the

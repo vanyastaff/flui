@@ -9,6 +9,7 @@ use crate::element::ElementKind;
 use crate::view::ElementBase;
 
 use super::InheritedScope;
+use super::last_build::LastBuild;
 
 /// A node in the Element tree.
 ///
@@ -39,8 +40,10 @@ pub struct ElementNode {
     /// ([`Self::release_child`]). Read only while the list holds a child: an
     /// element without one has every child mounted by its next build.
     child_slots: u32,
-    /// Slot index within parent's children.
-    pub(crate) slot: usize,
+    /// Slot index within the parent's children. Read through [`Self::slot`].
+    slot: u32,
+    /// The build pass this element last built in.
+    pub(crate) last_build: LastBuild,
     /// The `GlobalKey` registered for this element, if any.
     ///
     /// Set at mount time by `ElementTree::insert` /
@@ -57,7 +60,10 @@ pub struct ElementNode {
     /// Kept as a side channel on the node because the `View` value is owned by
     /// `ElementCore` and not available at the dispatch boundary used for
     /// finalization.
-    pub(crate) registered_global_key: Option<Box<dyn ViewKey>>,
+    ///
+    /// Boxed twice: few elements have one, and the pointer to a trait object is two words in every
+    /// node.
+    pub(crate) registered_global_key: Option<Box<Box<dyn ViewKey>>>,
     /// This node's slab-id-based child list — the single, authoritative
     /// element child graph.
     ///
@@ -103,6 +109,10 @@ pub struct ElementNode {
     pub(crate) inherited: InheritedScope,
 }
 
+fn narrow_slot(slot: usize) -> u32 {
+    u32::try_from(slot).expect("BUG: an element has fewer than 2^32 children")
+}
+
 impl ElementNode {
     /// Create a new ElementNode.
     pub fn new(kind: ElementKind, parent: Option<ElementId>, slot: usize) -> Self {
@@ -111,7 +121,8 @@ impl ElementNode {
             parent,
             depth: 0,
             child_slots: 0,
-            slot,
+            slot: narrow_slot(slot),
+            last_build: LastBuild::default(),
             registered_global_key: None,
             child_ids: SmallVec::new(),
             // Empty until the tree sets the real scope against the parent's
@@ -204,7 +215,12 @@ impl ElementNode {
 
     /// Get the slot index.
     pub fn slot(&self) -> usize {
-        self.slot
+        self.slot as usize
+    }
+
+    /// Moves this node to another slot of its parent.
+    pub(crate) fn set_slot(&mut self, slot: usize) {
+        self.slot = narrow_slot(slot);
     }
 
     /// The key of the view this element holds, or `None` for a keyless view
@@ -224,7 +240,7 @@ impl ElementNode {
 
     /// The `GlobalKey` registered for this element (if any).
     pub fn registered_global_key(&self) -> Option<&dyn ViewKey> {
-        self.registered_global_key.as_deref()
+        self.registered_global_key.as_deref().map(|key| &**key)
     }
 
     /// Hash of the `GlobalKey` registered for this element (if any).
