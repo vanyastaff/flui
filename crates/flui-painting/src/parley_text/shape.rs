@@ -47,7 +47,7 @@ use breaking::{allocated, break_above, break_width, trim_hard_breaks};
 use cutting::Cutting;
 use decoration::SpanEnds;
 pub(crate) use decoration::{ClusterSite, DecoratedStretch, DecorationMetrics, LinePlacement};
-pub(super) use hyphen::{Hyphen, narrowest_with_hyphens};
+pub(super) use hyphen::{Hyphen, Hyphenated, narrowest_with_hyphens};
 
 #[cfg(test)]
 pub(crate) use family::holds_exactly;

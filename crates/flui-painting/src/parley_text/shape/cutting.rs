@@ -14,7 +14,7 @@ use parley::Layout;
 use smallvec::SmallVec;
 
 use super::line_boxes::{LineBox, LineBoxes};
-use super::{ParagraphSpec, Unpainted, break_above, trim_hard_breaks};
+use super::{Hyphenated, ParagraphSpec, Unpainted, break_above, trim_hard_breaks};
 use crate::parley_text::cut::{Unit, fit, hard_lines, units_of};
 use crate::parley_text::line_ends::{LineEnds, Lines, hangs, lines_reach};
 use crate::parley_text::shape_cache::Shaping;
@@ -189,11 +189,11 @@ impl Cutting {
         }
     }
 
-    /// Breaks `layout`, a layout of `text`, into the lines a box `width` wide keeps.
+    /// Breaks `layout`, a layout of the text `of`, into the lines a box `width` wide keeps.
     pub(super) fn break_lines(
         &mut self,
         layout: &mut Layout<Unpainted>,
-        text: &str,
+        of: Hyphenated<'_>,
         width: f32,
         max_lines: Option<NonZeroUsize>,
         justified: bool,
@@ -201,12 +201,12 @@ impl Cutting {
         let mut units = Vec::new();
         let mut limit = self.line_limit(layout, max_lines);
         loop {
-            break_above(layout, text, width, limit - 1, None);
+            break_above(layout, of, width, limit - 1, None);
             let mut lines = Lines::NONE;
             self.lines.clear();
             // A text that ends before the last line it may have is shown whole.
             let above = layout.len().min(limit - 1);
-            let reach = lines_reach(layout, text, above, width, justified);
+            let reach = lines_reach(layout, of, above, width, justified);
             lines.reach = reach.width;
             lines.hang = layout
                 .lines()
@@ -217,9 +217,9 @@ impl Cutting {
             if let Some(line) = layout.get(above) {
                 let end = line.text_range().end;
                 units.clear();
-                units_of(&line, text, &mut units);
-                let below = above + 1 < layout.len() && goes_on(text, end);
-                self.keep(&units, text, end, width, below, &mut lines);
+                units_of(&line, of.text, &mut units);
+                let below = above + 1 < layout.len() && goes_on(of.text, end);
+                self.keep(&units, of.text, end, width, below, &mut lines);
             }
             lines.total = layout.len();
             lines.fits = width;

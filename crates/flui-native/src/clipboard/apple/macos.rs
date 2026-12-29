@@ -3,7 +3,7 @@
 //! # Thread model
 //!
 //! Every `NSPasteboard` IPC operation runs serially on the process's one background
-//! pasteboard thread ([`Pasteboard`]) rather than on the owner or main
+//! pasteboard thread ([`QueuedClipboard`]) rather than on the owner or main
 //! thread. A lazy `NSPasteboardItemDataProvider` or Universal Clipboard handoff
 //! from another process therefore never blocks the UI loop, while reads,
 //! writes, and conditional clears stay strictly FIFO-ordered.
@@ -23,20 +23,20 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSPasteboard, NSPasteboardContentsOptions, NSPasteboardType};
 use objc2_foundation::{NSData, NSString};
 
-use crate::clipboard::lane::ServedClipboard;
+use crate::clipboard::lane::{PayloadRead, ServedClipboard};
 use crate::host::{
     ClearDecision, ExpiredClear, ExpiredEntry, ExpiringRecord, NativeClipboard,
     admit_payload_bytes, admit_text, host_text,
 };
 use crate::owner::apple::MacOSLoop;
 
-use super::lane::Pasteboard;
 use super::uti::{uti_for_format, uti_for_mime};
+use crate::clipboard::lane::thread::QueuedClipboard;
 
 /// macOS `NSPasteboard`-backed clipboard driven on the process's
 /// pasteboard thread.
 pub struct MacOSClipboard {
-    pasteboard: Pasteboard,
+    pasteboard: QueuedClipboard,
     #[cfg(test)]
     board: Option<String>,
 }
@@ -92,8 +92,8 @@ impl ServedClipboard for MacOSPasteboard {
         })
     }
 
-    fn read(&mut self, ask: &ClipboardAsk) -> ClipboardPayloadRead {
-        self.with_pasteboard(|pasteboard| {
+    fn read(&mut self, ask: &ClipboardAsk) -> PayloadRead {
+        let read: ClipboardPayloadRead = self.with_pasteboard(|pasteboard| {
             let Some(types) = pasteboard.types() else {
                 return Ok(None);
             };
@@ -140,7 +140,8 @@ impl ServedClipboard for MacOSPasteboard {
                 }
             }
             Ok(None)
-        })
+        });
+        read.into()
     }
 
     fn write(&mut self, write: ClipboardWrite) -> ClipboardWritten {
@@ -229,7 +230,7 @@ impl MacOSClipboard {
     pub fn new() -> Self {
         tracing::debug!("Created macOS clipboard");
         Self {
-            pasteboard: Pasteboard::new(MacOSPasteboard {
+            pasteboard: QueuedClipboard::new(MacOSPasteboard {
                 board: None,
                 expiring: ExpiringRecord::default(),
             }),
@@ -242,7 +243,7 @@ impl MacOSClipboard {
     fn for_test(name: impl Into<String>) -> Self {
         let name = name.into();
         Self {
-            pasteboard: Pasteboard::new(MacOSPasteboard {
+            pasteboard: QueuedClipboard::new(MacOSPasteboard {
                 board: Some(name.clone()),
                 expiring: ExpiringRecord::default(),
             }),

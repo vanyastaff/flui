@@ -14,8 +14,8 @@ use flui_rendering::context::{
     BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext,
 };
 use flui_rendering::layout::{
-    BoxLayout, Cx, End, Hooks, Kid, KidsOf, Limit, Line, Mounted, One, Render, RenderConfig, Room,
-    Through,
+    BoxLayout, Cx, End, Hooks, Kid, KidsOf, Limit, Line, Many, Mounted, One, Render, RenderConfig,
+    Room, Through,
 };
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::protocol::BoxProtocol;
@@ -836,4 +836,114 @@ fn a_line_that_is_no_number_is_not_the_line_of_the_child() {
         run.dry_baseline(id, tight(60.0, 60.0), TextBaseline::Alphabetic),
         None
     );
+}
+
+/// Lays its children over each other from the last to the first, each a step further down, and
+/// leaves out the one in `hides`. With `HAS_LINE` the line of its first child is its own, and its last
+/// child is a part of the picture alone.
+#[derive(Debug, RenderConfig, Inspect)]
+struct Pile<const HAS_LINE: bool> {
+    #[affects(layout)]
+    hides: Option<usize>,
+}
+
+impl<const HAS_LINE: bool> Render for Pile<HAS_LINE> {
+    type Children = Many<BoxProtocol>;
+    const HOOKS: Hooks<Self> = if HAS_LINE {
+        Hooks::<Self>::NONE
+            .line(|_, _| Line::Child)
+            .only_drawn(|_, slot| slot == 2)
+    } else {
+        Hooks::<Self>::NONE
+    };
+}
+
+impl<const HAS_LINE: bool> BoxLayout for Pile<HAS_LINE> {
+    fn layout(
+        &self,
+        room: Room,
+        children: KidsOf<'_, Self>,
+        _: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size> {
+        assert_eq!(children.len(), 3, "each child is given");
+        let children: Vec<_> = children.enumerate().collect();
+        let mut size = Size::ZERO;
+        for (slot, child) in children.into_iter().rev() {
+            if self.hides == Some(slot) {
+                continue;
+            }
+            let child = child.layout(room.loosen())?;
+            size = size.max(child.size());
+            child.place(Offset::new(0.0, 5.0 * slot as f64));
+        }
+        Ok(room.clamp(size))
+    }
+}
+
+/// Children are painted in their order and hit from the last, whatever order the body placed them in,
+/// and one it left out is neither.
+#[test]
+fn children_keep_their_order_whatever_the_body_does() {
+    let pile = |hides| {
+        let red = box_node(RenderColoredBox::red(50.0, 50.0)).label("0");
+        let green = box_node(RenderColoredBox::green(50.0, 50.0)).label("1");
+        let blue = box_node(RenderColoredBox::blue(50.0, 50.0)).label("2");
+        RenderTester::mount(
+            box_node(Mounted::new(Pile::<false> { hides }))
+                .child(red)
+                .child(green)
+                .child(blue),
+        )
+        .with_constraints(loose(80.0, 80.0))
+        .run_frame()
+    };
+    let all = pile(None).draw_list().colors();
+    let [red, green, blue] = [all[0], all[1], all[2]];
+
+    for (color, one) in [
+        (red, RenderColoredBox::red(5.0, 5.0)),
+        (green, RenderColoredBox::green(5.0, 5.0)),
+        (blue, RenderColoredBox::blue(5.0, 5.0)),
+    ] {
+        let alone = RenderTester::mount(box_node(one)).run_frame();
+        assert_eq!(alone.draw_list().colors(), [color], "in child order");
+    }
+    for (hides, drawn, hit) in [
+        (None, vec![red, green, blue], "2"),
+        (Some(1), vec![red, blue], "2"),
+        (Some(2), vec![red, green], "1"),
+    ] {
+        let run = pile(hides);
+        assert_eq!(run.draw_list().colors(), drawn, "{hides:?}");
+        assert_eq!(run.hit_first(5.0, 20.0), Some(run.id(hit)), "{hides:?}");
+    }
+}
+
+/// A box of several children has no line of its own accord, and by the hook that of the first, told of
+/// a layout as of a question; a child that is a part of the picture alone is not hit.
+#[test]
+fn a_box_of_several_children_says_which_line_and_which_hits_are_its_own() {
+    fn check<const HAS_LINE: bool>(expected: Option<f64>, hit: &str) {
+        let line = Rc::default();
+        let pile = box_node(Mounted::new(Pile::<HAS_LINE> { hides: None })).label("pile");
+        let mut run = RenderTester::mount(
+            box_node(ReadsLine(Rc::clone(&line))).child(
+                pile.child(words(&Rc::default()))
+                    .child(box_node(RenderColoredBox::red(50.0, 50.0)).label("under"))
+                    .child(box_node(RenderColoredBox::blue(50.0, 50.0)).label("over")),
+            ),
+        )
+        .with_constraints(loose(100.0, 100.0))
+        .run_layout();
+        let pile = run.id("pile");
+        assert_eq!(line.get(), expected, "of the layout");
+        assert_eq!(
+            run.dry_baseline(pile, loose(100.0, 100.0), TextBaseline::Alphabetic),
+            expected,
+            "of the question"
+        );
+        assert_eq!(run.hit_first(5.0, 20.0), Some(run.id(hit)));
+    }
+    check::<false>(None, "over");
+    check::<true>(Some(8.0), "under");
 }

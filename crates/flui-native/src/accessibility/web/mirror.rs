@@ -5,6 +5,7 @@
 //! with [`Op`]s, which the DOM side runs in order after the mirror's borrow
 //! is released, so no DOM listener runs while the tree is being changed.
 
+use flui_foundation::ShortSort as _;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use accesskit::{Action, Node, NodeId, Role, TextPosition, TextSelection, TreeId, TreeUpdate};
@@ -469,7 +470,7 @@ impl Mirror {
                     .any(|&(name, _)| name == "aria-label")
             {
                 spec.attributes.push(("aria-label", text));
-                spec.attributes.sort_by_key(|&(name, _)| name);
+                spec.attributes.sort_short_by_key(|&(name, _)| name);
             }
         }
         let entry = self

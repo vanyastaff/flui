@@ -275,8 +275,7 @@ impl SizeMotion {
         drop(previous);
     }
 
-    /// Moves the registration to `vsync`, keeping the run in flight. A box made or updated since
-    /// knows whether its resizes are ticked.
+    /// Moves the registration to `vsync`, keeping the run in flight. The next resize goes by it.
     ///
     /// # Errors
     /// Returns registration exhaustion after releasing the old seat. Returns
@@ -391,6 +390,8 @@ pub struct RenderAnimatedSize {
     size: Tracked<Size>,
     #[affects(none)]
     handle: SizeMotionHandle,
+    /// As it was when the box was made, so that an update to another lays it out. A layout asks the
+    /// handle.
     #[affects(layout)]
     reach: Reach,
     #[affects(layout)]
@@ -500,7 +501,7 @@ impl RenderAnimatedSize {
             motion: self.motion.clone(),
         };
         cx.propose(&self.handle.0, resize)?;
-        if self.reach == Reach::Lands || self.motion.is_immediate() {
+        if self.handle.reach() == Reach::Lands || self.motion.is_immediate() {
             cx.remember_settled(Following {
                 state: Phase::Stable,
                 target: to,

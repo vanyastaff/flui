@@ -1459,3 +1459,952 @@ fn public_linear_traversal_uses_linear_step_for_groups_overrides_and_units() {
         }
     }
 }
+
+type OrderHook = Box<dyn Fn(&mut [Rc<FocusNode>])>;
+
+struct CallbackPolicy {
+    on_order: RefCell<Option<OrderHook>>,
+}
+
+impl std::fmt::Debug for CallbackPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallbackPolicy").finish_non_exhaustive()
+    }
+}
+
+impl CallbackPolicy {
+    fn new(hook: impl Fn(&mut [Rc<FocusNode>]) + 'static) -> Rc<Self> {
+        Rc::new(Self {
+            on_order: RefCell::new(Some(Box::new(hook))),
+        })
+    }
+}
+
+impl FocusTraversalPolicy for CallbackPolicy {
+    fn order(&self, nodes: &mut [Rc<FocusNode>], _direction: TextDirection) {
+        if let Some(hook) = self.on_order.borrow().as_ref() {
+            hook(nodes);
+        }
+    }
+}
+
+fn rect_at(x: f64, y: f64) -> Rect<f64> {
+    Rect::from_xywh(x, y, 40.0, 40.0)
+}
+
+#[test]
+fn directional_step_discards_stale_step_on_reparent_detach_withdraw_and_leave_view() {
+    // Subcase A: `RectProvider` reparents `current` OR an ancestor container of `current`
+    // into sibling `scope_b`. Reparenting the ancestor keeps `current.attachment_generation()`
+    // unchanged, pinning the `selected_boundary` ancestor check directly.
+    for reparent_ancestor in [false, true] {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        scope_a.set_traversal_edge_behavior(TraversalEdgeBehavior::ClosedLoop);
+        let scope_b = FocusScopeNode::with_debug_label("scope_b");
+        scope_b.set_traversal_edge_behavior(TraversalEdgeBehavior::ClosedLoop);
+        let _att_a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("a");
+        let _att_b = manager
+            .root_scope()
+            .attach_node(scope_b.as_focus_node())
+            .expect("b");
+
+        let holder = FocusNode::with_debug_label("holder");
+        holder.set_can_request_focus(false);
+        let _att_holder = scope_a.attach_node(&holder).expect("holder");
+        let a1 = FocusNode::with_debug_label("a1");
+        let a2 = FocusNode::with_debug_label("a2");
+        let _att_a1 = holder.attach_node(&a1).expect("a1");
+        let _att_a2 = scope_a.attach_node(&a2).expect("a2");
+        let _r1 = a1.register_rect_provider(Rc::new(|| Some(rect_at(0.0, 0.0))));
+        let to_move = if reparent_ancestor {
+            Rc::clone(&holder)
+        } else {
+            Rc::clone(&a1)
+        };
+        let scope_b_cb = Rc::clone(&scope_b);
+        let reparented = Rc::new(RefCell::new(None));
+        let reparented_cb = Rc::clone(&reparented);
+        let _r2 = a2.register_rect_provider(Rc::new(move || {
+            if reparented_cb.borrow().is_none() {
+                let moved = scope_b_cb.adopt_node(&to_move).expect("adopt into scope_b");
+                *reparented_cb.borrow_mut() = Some(moved);
+            }
+            Some(rect_at(100.0, 0.0))
+        }));
+
+        let _ = a1.request_focus();
+        assert!(a1.has_primary_focus());
+        let moved = manager.focus_in_direction(FocusDirection::Right);
+        assert!(
+            !moved,
+            "reparent_ancestor={reparent_ancestor}: directional_step must discard step once current left scope_a"
+        );
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|focused| Rc::ptr_eq(&focused, &a1)),
+            "reparent_ancestor={reparent_ancestor}: focus must stay on a1 in scope_b"
+        );
+    }
+
+    // Subcase B: `RectProvider` detaches `current` (leaving an OrphanMarker and
+    // `primary_focus == Some(a1)`). `focus_in_direction` must return `false`.
+    {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        let _att_a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("a");
+
+        let a1 = FocusNode::with_debug_label("a1");
+        let a2 = FocusNode::with_debug_label("a2");
+        let att_a1 = Rc::new(RefCell::new(Some(scope_a.attach_node(&a1).expect("a1"))));
+        let _att_a2 = scope_a.attach_node(&a2).expect("a2");
+        let _r1 = a1.register_rect_provider(Rc::new(|| Some(rect_at(0.0, 0.0))));
+        let att_a1_cb = Rc::clone(&att_a1);
+        let _r2 = a2.register_rect_provider(Rc::new(move || {
+            if let Some(att) = att_a1_cb.borrow_mut().take() {
+                let _ = att.detach();
+            }
+            Some(rect_at(100.0, 0.0))
+        }));
+
+        let _ = a1.request_focus();
+        assert!(a1.has_primary_focus());
+        let moved = manager.focus_in_direction(FocusDirection::Right);
+        assert!(
+            !moved,
+            "directional_step must discard step after RectProvider detached current"
+        );
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|focused| Rc::ptr_eq(&focused, &a1)),
+            "detached current must remain orphaned for settlement instead of jumping to a2"
+        );
+    }
+
+    // Subcase C: `LeaveView` boundary escape (both direct node reparent and ancestor
+    // container reparent, pinning `selected_boundary` on `LeaveView`).
+    for reparent_ancestor in [false, true] {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        scope_a.set_traversal_edge_behavior(TraversalEdgeBehavior::LeaveView);
+        let scope_b = FocusScopeNode::with_debug_label("scope_b");
+        scope_b.set_traversal_edge_behavior(TraversalEdgeBehavior::Stop);
+        let _att_a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("a");
+        let _att_b = manager
+            .root_scope()
+            .attach_node(scope_b.as_focus_node())
+            .expect("b");
+
+        let holder = FocusNode::with_debug_label("holder");
+        holder.set_can_request_focus(false);
+        let _att_holder = scope_a.attach_node(&holder).expect("holder");
+        let a1 = FocusNode::with_debug_label("a1");
+        let _att_a1 = holder.attach_node(&a1).expect("a1");
+        let to_move = if reparent_ancestor {
+            Rc::clone(&holder)
+        } else {
+            Rc::clone(&a1)
+        };
+        let scope_b_cb = Rc::clone(&scope_b);
+        let reparented = Rc::new(RefCell::new(None));
+        let reparented_cb = Rc::clone(&reparented);
+        let _r1 = a1.register_rect_provider(Rc::new(move || {
+            if reparented_cb.borrow().is_none() {
+                let moved = scope_b_cb.adopt_node(&to_move).expect("adopt into scope_b");
+                *reparented_cb.borrow_mut() = Some(moved);
+            }
+            Some(rect_at(0.0, 0.0))
+        }));
+
+        let _ = a1.request_focus();
+        assert!(a1.has_primary_focus());
+        let moved = manager.focus_in_direction(FocusDirection::Right);
+        assert!(
+            !moved,
+            "reparent_ancestor={reparent_ancestor}: LeaveView step must be discarded once current left scope_a"
+        );
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|focused| Rc::ptr_eq(&focused, &a1)),
+            "reparent_ancestor={reparent_ancestor}: a1 inside Stop scope_b must remain focused"
+        );
+    }
+
+    // Subcase D: `RectProvider` withdraws the manager; `target`'s `TraversalEntry`
+    // must never run on a withdrawn manager.
+    {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        let _att_a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("a");
+
+        let a1 = FocusNode::with_debug_label("a1");
+        let a2 = FocusNode::with_debug_label("a2");
+        let _att_a1 = scope_a.attach_node(&a1).expect("a1");
+        let _att_a2 = scope_a.attach_node(&a2).expect("a2");
+        let entry_calls = Rc::new(Cell::new(0_u32));
+        let entry_calls_cb = Rc::clone(&entry_calls);
+        let a2_entry = Rc::clone(&a2);
+        let _entry_reg = a2.register_traversal_entry(Rc::new(move || {
+            entry_calls_cb.set(entry_calls_cb.get() + 1);
+            EntryTarget::Node(Rc::clone(&a2_entry))
+        }));
+        let _r1 = a1.register_rect_provider(Rc::new(|| Some(rect_at(0.0, 0.0))));
+        let mgr_cb = Rc::clone(&manager);
+        let _r2 = a2.register_rect_provider(Rc::new(move || {
+            withdraw_focus(&mgr_cb);
+            Some(rect_at(100.0, 0.0))
+        }));
+
+        let _ = a1.request_focus();
+        assert!(a1.has_primary_focus());
+        let moved = manager.focus_in_direction(FocusDirection::Right);
+        assert!(
+            !moved,
+            "directional_step must abort after manager withdrawal"
+        );
+        assert_eq!(
+            entry_calls.get(),
+            0,
+            "TraversalEntry must not be invoked on a withdrawn FocusManager"
+        );
+    }
+
+    // Subcase E: `RectProvider` bounces focus away and back (`a1 -> b1 -> a1`),
+    // advancing `manager.transitions()`. `directional_step` must discard the stale step.
+    {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        let _att_a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("a");
+
+        let a1 = FocusNode::with_debug_label("a1");
+        let a2 = FocusNode::with_debug_label("a2");
+        let b1 = FocusNode::with_debug_label("b1");
+        let _att_a1 = scope_a.attach_node(&a1).expect("a1");
+        let _att_a2 = scope_a.attach_node(&a2).expect("a2");
+        let _att_b1 = manager.root_scope().attach_node(&b1).expect("b1");
+        let _r1 = a1.register_rect_provider(Rc::new(|| Some(rect_at(0.0, 0.0))));
+        let a1_cb = Rc::clone(&a1);
+        let b1_cb = Rc::clone(&b1);
+        let bounced = Cell::new(false);
+        let _r2 = a2.register_rect_provider(Rc::new(move || {
+            if !bounced.replace(true) {
+                let _ = b1_cb.request_focus();
+                let _ = a1_cb.request_focus();
+            }
+            Some(rect_at(100.0, 0.0))
+        }));
+
+        let _ = a1.request_focus();
+        assert!(a1.has_primary_focus());
+        let moved = manager.focus_in_direction(FocusDirection::Right);
+        assert!(
+            !moved,
+            "directional_step must discard step after intervening focus transitions"
+        );
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|focused| Rc::ptr_eq(&focused, &a1))
+        );
+    }
+
+    // Subcase F: Inside an already-preserving context (a `Drop` guard during an active
+    // unwind), `directional_step` must stop before searching boundaries even when static
+    // rects are present (`if failure.preserving() { break; }`).
+    {
+        let manager = FocusManager::new();
+        let inner = FocusScopeNode::with_debug_label("inner");
+        inner.set_traversal_edge_behavior(TraversalEdgeBehavior::ParentScope);
+        let _att_inner = manager
+            .root_scope()
+            .attach_node(inner.as_focus_node())
+            .expect("inner");
+
+        let a1 = FocusNode::with_debug_label("a1");
+        let outer_node = FocusNode::with_debug_label("outer_node");
+        let _att_a1 = inner.attach_node(&a1).expect("a1");
+        let _att_outer = manager
+            .root_scope()
+            .attach_node(&outer_node)
+            .expect("outer");
+        a1.set_rect(rect_at(0.0, 0.0));
+        outer_node.set_rect(rect_at(100.0, 0.0));
+
+        let _ = a1.request_focus();
+        assert!(a1.has_primary_focus());
+
+        struct UnwindDirectionalStep {
+            manager: Rc<FocusManager>,
+            moved: Rc<Cell<Option<bool>>>,
+        }
+        impl Drop for UnwindDirectionalStep {
+            fn drop(&mut self) {
+                self.moved
+                    .set(Some(self.manager.focus_in_direction(FocusDirection::Right)));
+            }
+        }
+
+        let moved = Rc::new(Cell::new(None));
+        let moved_cb = Rc::clone(&moved);
+        let mgr_cb = Rc::clone(&manager);
+        let failed = catch_unwind(AssertUnwindSafe(move || {
+            let _guard = UnwindDirectionalStep {
+                manager: mgr_cb,
+                moved: moved_cb,
+            };
+            panic!("outer-unwind");
+        }));
+        assert_eq!(
+            payload_text(failed.expect_err("outer panic").as_ref()),
+            Some("outer-unwind")
+        );
+        assert_eq!(
+            moved.get(),
+            Some(false),
+            "directional_step must break out of boundary search while preserving an unwind"
+        );
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|focused| Rc::ptr_eq(&focused, &a1)),
+            "focus must stay on a1 instead of moving to outer_node during an unwind"
+        );
+    }
+}
+
+#[test]
+fn linear_step_none_validates_post_callback_and_group_skips_ineligible() {
+    // Subcase A: `current == None` with `root_scope`'s policy explicitly focusing `b1`
+    // in `scope_b`. `manager.focus_next()` must NOT overwrite `b1` with `a1`.
+    {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        let scope_b = FocusScopeNode::with_debug_label("scope_b");
+        let _att_a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("a");
+        let _att_b = manager
+            .root_scope()
+            .attach_node(scope_b.as_focus_node())
+            .expect("b");
+
+        let a1 = FocusNode::with_debug_label("a1");
+        let b1 = FocusNode::with_debug_label("b1");
+        let _att_a1 = scope_a.attach_node(&a1).expect("a1");
+        let _att_b1 = scope_b.attach_node(&b1).expect("b1");
+
+        let b1_cb = Rc::clone(&b1);
+        manager
+            .root_scope()
+            .set_traversal_policy(CallbackPolicy::new(move |_| {
+                let _ = b1_cb.request_focus();
+            }));
+
+        assert!(manager.primary_focus().is_none());
+        let moved = manager.focus_next();
+        assert!(
+            !moved,
+            "linear_step(None) must discard step once policy moved focus to b1"
+        );
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|focused| Rc::ptr_eq(&focused, &b1)),
+            "focus set by policy must not be overwritten by stale first-candidate step"
+        );
+    }
+
+    // Subcase B: `scope_a`'s policy moves `a1` into `scope_b` while `a2` stays in `scope_a`.
+    // `resolve_traversal_with_cache`'s `in_scope` skips `a1` and focuses `a2`.
+    {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        scope_a.set_traversal_edge_behavior(TraversalEdgeBehavior::Stop);
+        let scope_b = FocusScopeNode::with_debug_label("scope_b");
+        let _att_a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("a");
+        let _att_b = manager
+            .root_scope()
+            .attach_node(scope_b.as_focus_node())
+            .expect("b");
+
+        let a1 = FocusNode::with_debug_label("a1");
+        let a2 = FocusNode::with_debug_label("a2");
+        let _att_a1 = scope_a.attach_node(&a1).expect("a1");
+        let _att_a2 = scope_a.attach_node(&a2).expect("a2");
+
+        let a1_cb = Rc::clone(&a1);
+        let scope_b_cb = Rc::clone(&scope_b);
+        let moved_att = Rc::new(RefCell::new(None));
+        let moved_att_cb = Rc::clone(&moved_att);
+        scope_a.set_traversal_policy(CallbackPolicy::new(move |_| {
+            if moved_att_cb.borrow().is_none() {
+                let att = scope_b_cb.adopt_node(&a1_cb).expect("adopt a1");
+                *moved_att_cb.borrow_mut() = Some(att);
+            }
+        }));
+
+        let moved = scope_a.focus_next_in_scope(scope_a.as_focus_node());
+        assert!(moved, "scope_a must advance to remaining in-scope node a2");
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|focused| Rc::ptr_eq(&focused, &a2)),
+            "scope_a must skip reparented a1 and focus a2"
+        );
+    }
+
+    // Subcase B2: Direct `resolve_traversal` skips reparented candidate on `current == Some`
+    // (Forward, Backward, and ClosedLoop wrap).
+    for (forward, wrap) in [(true, false), (false, false), (true, true), (false, true)] {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        scope_a.set_traversal_edge_behavior(TraversalEdgeBehavior::ClosedLoop);
+        let scope_b = FocusScopeNode::with_debug_label("scope_b");
+        let _att_a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("a");
+        let _att_b = manager
+            .root_scope()
+            .attach_node(scope_b.as_focus_node())
+            .expect("b");
+
+        let n0 = FocusNode::with_debug_label("n0");
+        let n1 = FocusNode::with_debug_label("n1");
+        let n2 = FocusNode::with_debug_label("n2");
+        let _att_0 = scope_a.attach_node(&n0).expect("n0");
+        let _att_1 = scope_a.attach_node(&n1).expect("n1");
+        let _att_2 = scope_a.attach_node(&n2).expect("n2");
+
+        let (start, victim, expected) = match (forward, wrap) {
+            (true, false) => (&n0, &n1, &n2),
+            (false, false) => (&n2, &n1, &n0),
+            (true, true) => (&n2, &n0, &n1),
+            (false, true) => (&n0, &n2, &n1),
+        };
+        let victim_cb = Rc::clone(victim);
+        let scope_b_cb = Rc::clone(&scope_b);
+        let moved_att = Rc::new(RefCell::new(None));
+        let moved_att_cb = Rc::clone(&moved_att);
+        scope_a.set_traversal_policy(CallbackPolicy::new(move |_| {
+            if moved_att_cb.borrow().is_none() {
+                let att = scope_b_cb.adopt_node(&victim_cb).expect("adopt victim");
+                *moved_att_cb.borrow_mut() = Some(att);
+            }
+        }));
+
+        let _ = start.request_focus();
+        let moved = if forward {
+            manager.focus_next()
+        } else {
+            manager.focus_previous()
+        };
+        assert!(
+            moved,
+            "forward={forward} wrap={wrap}: scope must skip reparented candidate"
+        );
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|focused| Rc::ptr_eq(&focused, expected)),
+            "forward={forward} wrap={wrap}: focus must land on expected in-scope node"
+        );
+    }
+
+    // Subcase B3: `linear_step(None)` with empty `ParentScope` child reparented into
+    // `branch_b` during `child_scope`'s policy (or detached during `branch_a`'s policy).
+    for detach_in_parent in [false, true] {
+        let manager = FocusManager::new();
+        let branch_a = FocusScopeNode::with_debug_label("branch_a");
+        let branch_b = FocusScopeNode::with_debug_label("branch_b");
+        let child = FocusScopeNode::with_debug_label("child");
+        child.set_traversal_edge_behavior(TraversalEdgeBehavior::ParentScope);
+        let _att_a = manager
+            .root_scope()
+            .attach_node(branch_a.as_focus_node())
+            .expect("a");
+        let _att_b = manager
+            .root_scope()
+            .attach_node(branch_b.as_focus_node())
+            .expect("b");
+        let att_child = Rc::new(RefCell::new(Some(
+            branch_a.attach_node(child.as_focus_node()).expect("child"),
+        )));
+
+        let target_a = FocusNode::with_debug_label("target_a");
+        let target_b = FocusNode::with_debug_label("target_b");
+        let _att_ta = branch_a.attach_node(&target_a).expect("ta");
+        let _att_tb = branch_b.attach_node(&target_b).expect("tb");
+
+        if detach_in_parent {
+            let att_child_cb = Rc::clone(&att_child);
+            branch_a.set_traversal_policy(CallbackPolicy::new(move |_| {
+                if let Some(att) = att_child_cb.borrow_mut().take() {
+                    let _ = att.detach();
+                }
+            }));
+        } else {
+            let child_node = Rc::clone(child.as_focus_node());
+            let branch_b_cb = Rc::clone(&branch_b);
+            let moved_att = Rc::new(RefCell::new(None));
+            let moved_att_cb = Rc::clone(&moved_att);
+            child.set_traversal_policy(CallbackPolicy::new(move |_| {
+                if moved_att_cb.borrow().is_none() {
+                    let att = branch_b_cb.adopt_node(&child_node).expect("adopt child");
+                    *moved_att_cb.borrow_mut() = Some(att);
+                }
+            }));
+        }
+
+        let moved = child.focus_next_in_scope(child.as_focus_node());
+        assert!(
+            !moved,
+            "detach_in_parent={detach_in_parent}: linear_step(None) must abort once origin scope moved or detached"
+        );
+        assert!(manager.primary_focus().is_none());
+    }
+
+    // Subcase B4: `linear_step(None)` after policy withdraws manager must not invoke `TraversalEntry`.
+    {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        let _att_a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("a");
+
+        let a1 = FocusNode::with_debug_label("a1");
+        let _att_a1 = scope_a.attach_node(&a1).expect("a1");
+        let entry_calls = Rc::new(Cell::new(0_u32));
+        let entry_calls_cb = Rc::clone(&entry_calls);
+        let a1_entry = Rc::clone(&a1);
+        let _entry_reg = a1.register_traversal_entry(Rc::new(move || {
+            entry_calls_cb.set(entry_calls_cb.get() + 1);
+            EntryTarget::Node(Rc::clone(&a1_entry))
+        }));
+        let mgr_cb = Rc::clone(&manager);
+        scope_a.set_traversal_policy(CallbackPolicy::new(move |_| {
+            withdraw_focus(&mgr_cb);
+        }));
+
+        let moved = scope_a.focus_next_in_scope(scope_a.as_focus_node());
+        assert!(!moved);
+        assert_eq!(
+            entry_calls.get(),
+            0,
+            "linear_step(None) must not invoke TraversalEntry after policy withdrew manager"
+        );
+    }
+
+    // Subcase C: `Boundary::Group` skips ineligible or reparented-out-of-group candidates
+    // across Forward, Backward, and ClosedLoop wrap directions.
+    #[derive(Clone, Copy)]
+    enum Mutation {
+        SkipTraversal,
+        Detach,
+        ReparentOut,
+    }
+    for (forward, wrap, mutation) in [
+        (true, false, Mutation::SkipTraversal),
+        (true, false, Mutation::Detach),
+        (true, false, Mutation::ReparentOut),
+        (false, false, Mutation::SkipTraversal),
+        (false, false, Mutation::ReparentOut),
+        (true, true, Mutation::ReparentOut),
+        (false, true, Mutation::ReparentOut),
+    ] {
+        let manager = FocusManager::new();
+        let group = FocusNode::with_debug_label("group");
+        let _att_g = manager.root_scope().attach_node(&group).expect("group");
+
+        let n0 = FocusNode::with_debug_label("n0");
+        let n1 = FocusNode::with_debug_label("n1");
+        let n2 = FocusNode::with_debug_label("n2");
+        let att_0 = Rc::new(RefCell::new(Some(group.attach_node(&n0).expect("n0"))));
+        let att_1 = Rc::new(RefCell::new(Some(group.attach_node(&n1).expect("n1"))));
+        let att_2 = Rc::new(RefCell::new(Some(group.attach_node(&n2).expect("n2"))));
+
+        let (start, victim, victim_att, expected) = match (forward, wrap) {
+            (true, false) => (&n0, &n1, &att_1, &n2),
+            (false, false) => (&n2, &n1, &att_1, &n0),
+            (true, true) => (&n2, &n0, &att_0, &n1),
+            (false, true) => (&n0, &n2, &att_2, &n1),
+        };
+        let victim_cb = Rc::clone(victim);
+        let victim_att_cb = Rc::clone(victim_att);
+        let root_cb = Rc::clone(manager.root_scope());
+        let reparented = Rc::new(RefCell::new(None));
+        let reparented_cb = Rc::clone(&reparented);
+        let _group_reg = group.register_traversal_group(
+            CallbackPolicy::new(move |_| match mutation {
+                Mutation::SkipTraversal => victim_cb.set_skip_traversal(true),
+                Mutation::Detach => {
+                    if let Some(att) = victim_att_cb.borrow_mut().take() {
+                        let _ = att.detach();
+                    }
+                }
+                Mutation::ReparentOut => {
+                    if reparented_cb.borrow().is_none() {
+                        let att = root_cb.adopt_node(&victim_cb).expect("adopt into root");
+                        *reparented_cb.borrow_mut() = Some(att);
+                    }
+                }
+            }),
+            TextDirection::Ltr,
+            TraversalEdgeBehavior::ClosedLoop,
+        );
+
+        let _ = start.request_focus();
+        assert!(start.has_primary_focus());
+        let moved = if forward {
+            manager.focus_next()
+        } else {
+            manager.focus_previous()
+        };
+        assert!(
+            moved,
+            "forward={forward} wrap={wrap}: Boundary::Group must skip ineligible/escaped candidate"
+        );
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|focused| Rc::ptr_eq(&focused, expected)),
+            "forward={forward} wrap={wrap}: focus must land on expected in-group node"
+        );
+    }
+}
+
+#[test]
+fn settle_orphaned_focus_respects_callback_focus_and_filters_order() {
+    // Subcase A: Settlement callback explicitly focuses `b1` (or calls `unfocus`).
+    // `settle_orphaned_focus` must NOT overwrite that decision or call `a1`'s `TraversalEntry`.
+    for unfocus_instead in [false, true] {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        let scope_b = FocusScopeNode::with_debug_label("scope_b");
+        let _att_a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("a");
+        let _att_b = manager
+            .root_scope()
+            .attach_node(scope_b.as_focus_node())
+            .expect("b");
+
+        let a1 = FocusNode::with_debug_label("a1");
+        let a2 = FocusNode::with_debug_label("a2");
+        let b1 = FocusNode::with_debug_label("b1");
+        let _att_a1 = scope_a.attach_node(&a1).expect("a1");
+        let att_a2 = scope_a.attach_node(&a2).expect("a2");
+        let _att_b1 = scope_b.attach_node(&b1).expect("b1");
+
+        let entry_calls = Rc::new(Cell::new(0_u32));
+        let entry_calls_cb = Rc::clone(&entry_calls);
+        let a1_entry = Rc::clone(&a1);
+        let _entry_reg = a1.register_traversal_entry(Rc::new(move || {
+            entry_calls_cb.set(entry_calls_cb.get() + 1);
+            EntryTarget::Node(Rc::clone(&a1_entry))
+        }));
+
+        let mgr_cb = Rc::clone(&manager);
+        let b1_cb = Rc::clone(&b1);
+        scope_a.set_traversal_policy(CallbackPolicy::new(move |_| {
+            if unfocus_instead {
+                mgr_cb.unfocus();
+            } else {
+                let _ = b1_cb.request_focus();
+            }
+        }));
+
+        let _ = a2.request_focus();
+        assert!(a2.has_primary_focus());
+        let _ = att_a2.detach();
+        manager.settle_orphaned_focus();
+
+        assert_eq!(
+            entry_calls.get(),
+            0,
+            "successor TraversalEntry must not run once policy already settled focus"
+        );
+        if unfocus_instead {
+            assert!(manager.primary_focus().is_none());
+        } else {
+            assert!(
+                manager
+                    .primary_focus()
+                    .is_some_and(|focused| Rc::ptr_eq(&focused, &b1))
+            );
+        }
+    }
+
+    // Subcase A2: `successor`'s own `TraversalEntry` callback calls `b1.request_focus()`.
+    {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        let scope_b = FocusScopeNode::with_debug_label("scope_b");
+        let _att_a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("a");
+        let _att_b = manager
+            .root_scope()
+            .attach_node(scope_b.as_focus_node())
+            .expect("b");
+
+        let a1 = FocusNode::with_debug_label("a1");
+        let a2 = FocusNode::with_debug_label("a2");
+        let b1 = FocusNode::with_debug_label("b1");
+        let _att_a1 = scope_a.attach_node(&a1).expect("a1");
+        let att_a2 = scope_a.attach_node(&a2).expect("a2");
+        let _att_b1 = scope_b.attach_node(&b1).expect("b1");
+
+        let a1_entry = Rc::clone(&a1);
+        let b1_cb = Rc::clone(&b1);
+        let _entry_reg = a1.register_traversal_entry(Rc::new(move || {
+            let _ = b1_cb.request_focus();
+            EntryTarget::Node(Rc::clone(&a1_entry))
+        }));
+
+        let _ = a2.request_focus();
+        let _ = att_a2.detach();
+        manager.settle_orphaned_focus();
+
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|focused| Rc::ptr_eq(&focused, &b1)),
+            "successor TraversalEntry setting focus to b1 must not be overwritten by a1"
+        );
+    }
+
+    // Subcase A3: `marker.unit()` path: focused child inside a traversal unit is detached,
+    // and the unit's `TraversalEntry` callback calls `b1.request_focus()`.
+    {
+        let manager = FocusManager::new();
+        let unit = FocusNode::with_debug_label("unit");
+        let child = FocusNode::with_debug_label("child");
+        let b1 = FocusNode::with_debug_label("b1");
+        let _att_u = manager.root_scope().attach_node(&unit).expect("u");
+        let att_c = unit.attach_node(&child).expect("c");
+        let _att_b1 = manager.root_scope().attach_node(&b1).expect("b1");
+
+        let unit_entry = Rc::clone(&unit);
+        let b1_cb = Rc::clone(&b1);
+        let _entry_reg = unit.register_traversal_entry(Rc::new(move || {
+            let _ = b1_cb.request_focus();
+            EntryTarget::Node(Rc::clone(&unit_entry))
+        }));
+
+        let _ = child.request_focus();
+        let _ = att_c.detach();
+        manager.settle_orphaned_focus();
+
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|focused| Rc::ptr_eq(&focused, &b1)),
+            "marker.unit() TraversalEntry focusing b1 must not be overwritten"
+        );
+    }
+
+    // Subcase B: Fallback `sorted_traversal_order(None)` where policy marks `a0`
+    // `skip_traversal`, `can_request_focus(false)`, or reparents `a0` into `scope_b`.
+    for mode in [0_u8, 1, 2] {
+        let manager = FocusManager::new();
+        let scope_a = FocusScopeNode::with_debug_label("scope_a");
+        let scope_b = FocusScopeNode::with_debug_label("scope_b");
+        let _att_a = manager
+            .root_scope()
+            .attach_node(scope_a.as_focus_node())
+            .expect("a");
+        let _att_b = manager
+            .root_scope()
+            .attach_node(scope_b.as_focus_node())
+            .expect("b");
+
+        let a0 = FocusNode::with_debug_label("a0");
+        let a1 = FocusNode::with_debug_label("a1");
+        let a2 = FocusNode::with_debug_label("a2");
+        let _att_a0 = scope_a.attach_node(&a0).expect("a0");
+        let _att_a1 = scope_a.attach_node(&a1).expect("a1");
+        let att_a2 = scope_a.attach_node(&a2).expect("a2");
+
+        let a0_cb = Rc::clone(&a0);
+        let scope_b_cb = Rc::clone(&scope_b);
+        let moved_att = Rc::new(RefCell::new(None));
+        let moved_att_cb = Rc::clone(&moved_att);
+        scope_a.set_traversal_policy(CallbackPolicy::new(move |_| match mode {
+            0 => a0_cb.set_skip_traversal(true),
+            1 => a0_cb.set_can_request_focus(false),
+            _ => {
+                if moved_att_cb.borrow().is_none() {
+                    let att = scope_b_cb.adopt_node(&a0_cb).expect("adopt a0");
+                    *moved_att_cb.borrow_mut() = Some(att);
+                }
+            }
+        }));
+
+        let _ = a2.request_focus();
+        assert!(a2.has_primary_focus());
+        let _ = att_a2.detach();
+        manager.settle_orphaned_focus();
+
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|focused| Rc::ptr_eq(&focused, &a1)),
+            "mode={mode}: settle_orphaned_focus must skip ineligible/escaped a0 and focus a1"
+        );
+    }
+
+    // Subcase C: Detached child scope enters `Some((outer_scope, false))` (`preferred_first_focus`).
+    // Verify both callback reparenting/detaching `node_a` (focusing `node_b`) and callback
+    // explicitly focusing `sibling` (not overwritten).
+    for mode in [0_u8, 1, 2] {
+        let manager = FocusManager::new();
+        let outer = FocusScopeNode::with_debug_label("outer");
+        let inner = FocusScopeNode::with_debug_label("inner");
+        let sibling_scope = FocusScopeNode::with_debug_label("sibling_scope");
+        let _att_outer = manager
+            .root_scope()
+            .attach_node(outer.as_focus_node())
+            .expect("outer");
+        let att_inner = outer.attach_node(inner.as_focus_node()).expect("inner");
+        let _att_sib = manager
+            .root_scope()
+            .attach_node(sibling_scope.as_focus_node())
+            .expect("sib");
+
+        let orphan = FocusNode::with_debug_label("orphan");
+        let _att_orphan = inner.attach_node(&orphan).expect("orphan");
+        let node_a = FocusNode::with_debug_label("node_a");
+        let node_b = FocusNode::with_debug_label("node_b");
+        let sib_node = FocusNode::with_debug_label("sib_node");
+        let att_node_a = Rc::new(RefCell::new(Some(
+            outer.attach_node(&node_a).expect("node_a"),
+        )));
+        let _att_node_b = outer.attach_node(&node_b).expect("node_b");
+        let _att_sib_node = sibling_scope.attach_node(&sib_node).expect("sib_node");
+
+        let node_a_cb = Rc::clone(&node_a);
+        let att_node_a_cb = Rc::clone(&att_node_a);
+        let sib_scope_cb = Rc::clone(&sibling_scope);
+        let sib_node_cb = Rc::clone(&sib_node);
+        let moved_att = Rc::new(RefCell::new(None));
+        let moved_att_cb = Rc::clone(&moved_att);
+        outer.set_traversal_policy(CallbackPolicy::new(move |_| match mode {
+            0 => {
+                if moved_att_cb.borrow().is_none() {
+                    let att = sib_scope_cb.adopt_node(&node_a_cb).expect("adopt node_a");
+                    *moved_att_cb.borrow_mut() = Some(att);
+                }
+            }
+            1 => {
+                if let Some(att) = att_node_a_cb.borrow_mut().take() {
+                    let _ = att.detach();
+                }
+            }
+            _ => {
+                let _ = sib_node_cb.request_focus();
+            }
+        }));
+
+        let _ = orphan.request_focus();
+        let _ = att_inner.detach();
+        manager.settle_orphaned_focus();
+
+        let expected = if mode == 2 { &sib_node } else { &node_b };
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|focused| Rc::ptr_eq(&focused, expected)),
+            "mode={mode}: preferred_first_focus settlement must respect scope membership and callback focus"
+        );
+    }
+
+    // Subcase D: Recursive remembered child scope in `preferred_first_focus()` whose policy
+    // reparents the remembered child scope into `sibling_scope` must not escape `outer`.
+    {
+        let manager = FocusManager::new();
+        let outer = FocusScopeNode::with_debug_label("outer");
+        let remembered_scope = FocusScopeNode::with_debug_label("remembered_scope");
+        let dying_scope = FocusScopeNode::with_debug_label("dying_scope");
+        let sibling_scope = FocusScopeNode::with_debug_label("sibling_scope");
+        let _att_outer = manager
+            .root_scope()
+            .attach_node(outer.as_focus_node())
+            .expect("outer");
+        let _att_rem = outer
+            .attach_node(remembered_scope.as_focus_node())
+            .expect("remembered");
+        let att_dying = outer
+            .attach_node(dying_scope.as_focus_node())
+            .expect("dying");
+        let _att_sib = manager
+            .root_scope()
+            .attach_node(sibling_scope.as_focus_node())
+            .expect("sib");
+
+        let rem_leaf = FocusNode::with_debug_label("rem_leaf");
+        let dying_leaf = FocusNode::with_debug_label("dying_leaf");
+        let fallback_leaf = FocusNode::with_debug_label("fallback_leaf");
+        let _att_rem_leaf = remembered_scope.attach_node(&rem_leaf).expect("rem_leaf");
+        let _att_dying_leaf = dying_scope.attach_node(&dying_leaf).expect("dying_leaf");
+        let _att_fallback = outer.attach_node(&fallback_leaf).expect("fallback");
+
+        // Record `remembered_scope` in `outer`'s focus history, then move focus to
+        // `dying_scope` and detach `dying_scope` so `outer.focused_child()` returns
+        // `remembered_scope` while `remembered_scope` has no remembered leaf of its own
+        // (detaching a temp leaf clears its history, or simply attach `rem_leaf` after).
+        let temp_leaf = FocusNode::with_debug_label("temp_leaf");
+        let att_temp = remembered_scope.attach_node(&temp_leaf).expect("temp");
+        let _ = temp_leaf.request_focus();
+        let _ = dying_leaf.request_focus();
+        let _ = att_temp.detach();
+
+        let rem_node = Rc::clone(remembered_scope.as_focus_node());
+        let sib_cb = Rc::clone(&sibling_scope);
+        let moved_att = Rc::new(RefCell::new(None));
+        let moved_att_cb = Rc::clone(&moved_att);
+        remembered_scope.set_traversal_policy(CallbackPolicy::new(move |_| {
+            if moved_att_cb.borrow().is_none() {
+                let att = sib_cb
+                    .adopt_node(&rem_node)
+                    .expect("adopt remembered_scope");
+                *moved_att_cb.borrow_mut() = Some(att);
+            }
+        }));
+
+        let _ = att_dying.detach();
+        manager.settle_orphaned_focus();
+
+        assert!(
+            manager
+                .primary_focus()
+                .is_some_and(|focused| Rc::ptr_eq(&focused, &fallback_leaf)),
+            "preferred_first_focus must reject recursive child scope target that escaped outer"
+        );
+    }
+}

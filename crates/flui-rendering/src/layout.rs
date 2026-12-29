@@ -9,7 +9,8 @@
 //! in a box tree and in a sliver tree alike, and writes no layout. A box that gives its one child
 //! another room, or stands it elsewhere, has the children [`One`] and writes one body,
 //! [`BoxLayout::layout`], which lays it out and answers every question about its size. With [`Kept`]
-//! the node also keeps where that was, for a hook that reads it ([`Shown::child_rect`]). A type of any
+//! the node also keeps where that was, for a hook that reads it ([`Shown::child_rect`]). A box of
+//! several children has the children [`Many`] and the same body, given them in their order. A type of any
 //! other kind implements [`RenderBox`](crate::traits::RenderBox) or
 //! [`RenderSliver`](crate::traits::RenderSliver).
 //!
@@ -57,7 +58,7 @@ mod watched;
 pub use anchor::SubtreeAnchor;
 pub(crate) use box_layout::line_seen_from_above;
 pub use box_layout::{BoxLayout, Kid, KidsOf, Laid};
-pub use children::{Children, Forgotten, InBox, Kept, One, Through};
+pub use children::{Children, Forgotten, InBox, Kept, Kids, Many, One, Through};
 #[doc(hidden)]
 pub use config::OptionalPart;
 pub use config::RenderConfig;

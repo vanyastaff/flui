@@ -11,6 +11,7 @@
 //! reads ([`PublishView::told_anew`]).
 
 use flui_foundation::SemanticsId;
+use flui_foundation::ShortSort as _;
 use flui_foundation::geometry::{Offset, Rect};
 use rustc_hash::FxHashMap;
 
@@ -147,7 +148,7 @@ impl ReachTable {
                 parents.extend(reader_parent(tree, id));
             }
         }
-        parents.sort_unstable();
+        parents.sort_short();
         parents.dedup();
         let mut gone_over = 0_usize;
         for id in parents.drain(..) {

@@ -8,6 +8,8 @@
 //! - [`intent`]: what an intent the Activity receives opens, read from the
 //!   record `FluiHost` queues for it, and `documents`: the `content:`
 //!   documents it names, opened off the owner thread and delivered in order;
+//! - `java_clip`: `FluiClip`, a clip another application made, as the
+//!   clipboard and a drop read it;
 //! - `java_view`: `FluiView`, the Java side, and the queue of what it
 //!   reported since the loop's last turn (ADR-0348);
 //! - `activity`: the Activity reached through JNI, which every feature asks
@@ -44,6 +46,8 @@ pub(crate) mod captures;
 pub(crate) mod documents;
 pub(crate) mod frame_clock;
 pub(crate) mod intent;
+#[cfg(target_os = "android")]
+pub(crate) mod java_clip;
 pub(crate) mod java_host;
 #[cfg(target_os = "android")]
 pub(crate) mod java_view;

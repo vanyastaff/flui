@@ -4,6 +4,8 @@
 //! one texture take them together, so a page of shadows costs what one does. Two shadows of one
 //! silhouette, blurred alike from the same place in a pixel, are one tile that both show.
 
+use flui_foundation::ShortSort as _;
+
 use super::{
     command_ir::{PathShadowOp, Silhouette},
     stage_geometry::ShadowTile,
@@ -120,9 +122,9 @@ pub(crate) fn lay_out(
 
     order.clear();
     order.extend(0..tiles.len() as u32);
-    order.sort_unstable_by_key(|&at| {
+    order.sort_short_by_key(|&at| {
         let (width, height) = tiles[at as usize].tile.extent;
-        (std::cmp::Reverse((height, width)), at)
+        std::cmp::Reverse((height, width))
     });
     let first = sheets.len();
     let (mut corner, mut row) = ([0; 2], 0);

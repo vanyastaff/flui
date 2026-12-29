@@ -1,6 +1,7 @@
 //! [`RenderSliverCarousel`]: lazily built items at one large extent, each masked to the
 //! keyline it passes.
 
+use flui_foundation::ShortSort as _;
 use std::cell::{Cell, RefCell};
 
 use rustc_hash::FxHashMap;
@@ -466,7 +467,7 @@ impl RenderSliverCarousel {
                 ));
             }
         }
-        masked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        masked.sort_short_by(|a, b| a.0.total_cmp(&b.0));
         for (_, slot, clip) in masked {
             pass.show(slot, Some(clip));
         }

@@ -4,12 +4,16 @@
 //! written in it.
 
 use flui_foundation::TextDirection;
+use flui_foundation::geometry::Size;
 use flui_painting::styling::Color;
 use flui_painting::typography::{
-    InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextOverflow, TextPosition,
-    TextSpan, TextStyle,
+    Hyphens, InlineSpan, PlaceholderAlignment, PlaceholderDimensions, PlaceholderSpan, TextAlign,
+    TextOverflow, TextPosition, TextSpan, TextStyle,
 };
-use flui_painting::{MeasuringCanvas, TextContext, TextPainter};
+use flui_painting::{
+    Invalidation, MeasuringCanvas, TextConstraints, TextContext, TextMeasurement, TextPainter,
+    TextSizing,
+};
 
 use super::text_rewrap::{everything, extent, fonts, keeping_nothing, painted, painter};
 
@@ -323,4 +327,140 @@ fn the_narrowest_width_has_room_for_a_box_beside_the_hyphen() {
     soft.layout(&mut ctx, 0.0, 500.0).expect("lays out");
     let narrowest = soft.min_intrinsic_width(&mut ctx).expect("measures");
     assert_eq!(narrowest, 50.0 + width_of("in\u{2010}", &mut ctx));
+}
+
+/// A text whose hyphens are hidden breaks at its soft hyphens as the words written apart do, in a
+/// box with no room for a hyphen.
+///
+/// Red-check: show the hyphen all the same.
+/// ```diff
+/// src/parley_text/shape/hyphen.rs
+/// -        if of.hyphens == Hyphens::Hidden || line.break_reason() != BreakReason::Regular {
+/// +        if line.break_reason() != BreakReason::Regular {
+/// ```
+#[test]
+fn a_hidden_hyphen_shows_nothing_and_takes_no_room() {
+    let mut ctx = TextContext::new(&fonts());
+    let parts = ["inter", "national", "isation"].map(|part| width_of(part, &mut ctx));
+    let widest = parts.into_iter().fold(0.0, f64::max);
+    let aligned = [
+        TextAlign::Start,
+        TextAlign::Center,
+        TextAlign::End,
+        TextAlign::Justify,
+    ];
+    for align in aligned {
+        let set = |text: &str| painter(TextSpan::new(text)).with_text_align(align);
+        let mut hidden = set("inter\u{ad}national\u{ad}isation").with_hyphens(Hyphens::Hidden);
+        let mut written = set("inter\nnational\nisation");
+        hidden.layout(&mut ctx, widest, widest).expect("lays out");
+        written.layout(&mut ctx, widest, widest).expect("lays out");
+        assert_eq!(inked(&hidden), inked(&written), "{align:?}");
+        let widths = |painter: &TextPainter| {
+            let lines = painter.line_metrics();
+            lines.iter().map(|line| line.width).collect::<Vec<_>>()
+        };
+        assert_eq!(widths(&hidden), widths(&written), "{align:?}");
+        let narrowest = hidden.min_intrinsic_width(&mut ctx).expect("measures");
+        assert_eq!(narrowest, widest);
+    }
+}
+
+/// Two texts that differ in their hyphens alone are laid out apart, by one context and by one
+/// painter that changes.
+///
+/// Red-check: set the hyphens and keep the layout.
+/// ```diff
+/// src/text_painter.rs
+/// -        self.hyphens = hyphens;
+/// -        self.mark_needs_layout();
+/// +        self.hyphens = hyphens;
+/// ```
+#[test]
+fn a_text_is_kept_apart_from_the_same_one_with_other_hyphens() {
+    let (fonts, mut measuring) = (fonts(), MeasuringCanvas::new());
+    let mut ctx = TextContext::new(&fonts);
+    let set = |hyphens| painter(TextSpan::new("inter\u{ad}national")).with_hyphens(hyphens);
+    let mut lay_out = |painter: &mut TextPainter| {
+        painter.layout(&mut ctx, 0.0, 62.0).expect("lays out");
+        let measured = extent(&mut measuring, painter);
+        (
+            inked(painter),
+            painter.min_intrinsic_width(&mut ctx),
+            measured,
+        )
+    };
+    let shown = lay_out(&mut set(Hyphens::Manual));
+    let hidden = lay_out(&mut set(Hyphens::Hidden));
+    assert_eq!(shown.0.len(), "inter-national".len());
+    assert_eq!(hidden.0.len(), "international".len());
+    assert!(shown.1.is_ok() && hidden.1.is_ok());
+
+    let mut changed = set(Hyphens::Manual);
+    for (hyphens, expected) in [
+        (Hyphens::Manual, &shown),
+        (Hyphens::Hidden, &hidden),
+        (Hyphens::Manual, &shown),
+    ] {
+        let impact = changed.set_hyphens(hyphens);
+        let told = lay_out(&mut changed);
+        assert_eq!(told.0, expected.0, "{hyphens:?} after {impact:?}");
+        assert_eq!(told.1.ok(), expected.1.as_ref().ok().copied());
+        assert_eq!(told.2, expected.2);
+        assert_eq!(changed.set_hyphens(hyphens), Invalidation::None);
+    }
+}
+
+/// The lines above one an ellipsis cuts keep no room for a hidden hyphen either.
+///
+/// Red-check: break the lines above the cut one as if they showed it.
+/// ```diff
+/// src/parley_text/shape/cutting.rs
+/// -            break_above(layout, of, width, limit - 1, None);
+/// +            let shown = Hyphenated { hyphens: crate::typography::Hyphens::Manual, ..of };
+/// +            break_above(layout, shown, width, limit - 1, None);
+/// ```
+#[test]
+fn a_hidden_hyphen_takes_no_room_above_a_cut_line() {
+    let mut ctx = TextContext::new(&fonts());
+    let width = width_of("national", &mut ctx);
+    let set = |text: &str| {
+        painter(TextSpan::new(text))
+            .with_max_lines(Some(2))
+            .with_overflow(TextOverflow::Ellipsis)
+    };
+    let mut hidden = set("national\u{ad}internationalisation").with_hyphens(Hyphens::Hidden);
+    let mut written = set("national\ninternationalisation");
+    hidden.layout(&mut ctx, 0.0, width).expect("lays out");
+    written.layout(&mut ctx, 0.0, width).expect("lays out");
+    assert!(hidden.hidden_text().next().is_some(), "the text is cut");
+    assert_eq!(inked(&hidden), inked(&written));
+}
+
+/// Red-check: count the hyphen once the box beside it has changed.
+/// ```diff
+/// src/parley_text/shape_cache.rs
+/// -            text: &text,
+/// -            hyphens: self.hyphens,
+/// +            text: &text,
+/// +            hyphens: Hyphens::Manual,
+/// ```
+#[test]
+fn a_box_of_another_size_leaves_the_hyphen_hidden() {
+    let mut ctx = TextContext::new(&fonts());
+    let text = TextSpan::new("")
+        .with_child(PlaceholderSpan::measured(PlaceholderAlignment::Baseline))
+        .with_child(TextSpan::new("\u{2060}in\u{ad}ter"));
+    let mut hidden = painter(text).with_hyphens(Hyphens::Hidden);
+    for side in [50.0, 80.0] {
+        TextMeasurement::new(&mut ctx, &TextSizing::fixed())
+            .placeholders(&[PlaceholderDimensions::new(Size::new(side, 10.0))])
+            .layout(&mut hidden, TextConstraints::of_width(0.0, 500.0))
+            .expect("lays out");
+        let narrowest = TextMeasurement::new(&mut ctx, &TextSizing::fixed())
+            .placeholders(&[PlaceholderDimensions::new(Size::new(side, 10.0))])
+            .min_intrinsic_width(&hidden)
+            .expect("measures");
+        assert_eq!(narrowest, side + width_of("in", &mut ctx));
+    }
 }

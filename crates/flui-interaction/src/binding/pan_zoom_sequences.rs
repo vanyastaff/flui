@@ -6,6 +6,7 @@
 //! edge permits the next fresh source to choose a different target.
 
 use crate::containment::keep_first;
+use flui_foundation::ShortSort as _;
 use rustc_hash::FxHashMap;
 use std::{
     cell::{Cell, RefCell},
@@ -252,7 +253,7 @@ impl PanZoomSequences {
             .extract_if(|(_, leased), _| *leased == source)
             .collect();
         // Retire in surface order, independent of hash layout.
-        withdrawn.sort_unstable_by_key(|(key, _)| *key);
+        withdrawn.sort_short_by_key(|(key, _)| *key);
         withdrawn.into_iter().map(|(_, session)| session).collect()
     }
 
@@ -265,7 +266,7 @@ impl PanZoomSequences {
             .extract_if(|(on, _), _| *on == surface)
             .collect();
         // Retire in source order, independent of hash layout.
-        withdrawn.sort_unstable_by_key(|(key, _)| *key);
+        withdrawn.sort_short_by_key(|(key, _)| *key);
         withdrawn.into_iter().map(|(_, session)| session).collect()
     }
 
@@ -274,7 +275,7 @@ impl PanZoomSequences {
     pub(super) fn drain(&self) -> Vec<Rc<PanZoomSequence>> {
         let mut drained: Vec<_> = self.sessions.take().into_iter().collect();
         // Retire in key order, independent of hash layout.
-        drained.sort_unstable_by_key(|(key, _)| *key);
+        drained.sort_short_by_key(|(key, _)| *key);
         drained.into_iter().map(|(_, session)| session).collect()
     }
 }

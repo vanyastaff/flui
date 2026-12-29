@@ -55,6 +55,7 @@
 //! A page of holders that unmounts marks them once: a mark that a service pass
 //! has not answered yet serves the releases after it too.
 
+use flui_foundation::ShortSort as _;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -107,7 +108,7 @@ fn resolve_children<'a>(
 ) {
     children.clear();
     children.extend(holders.filter_map(|holder| crate::tree::enclosing_lazy_child(tree, *holder)));
-    children.sort_unstable();
+    children.sort_short();
     children.dedup();
 }
 

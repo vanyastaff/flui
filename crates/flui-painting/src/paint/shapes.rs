@@ -11,6 +11,7 @@
 //! the vertices were given in, so two polygons always morph without turning inside out, and a
 //! corner is convex or concave by the outline, not by the input order.
 
+use flui_foundation::ShortSort as _;
 use std::f64::consts::{PI, TAU};
 
 use flui_foundation::geometry::{Point, Rect};
@@ -852,7 +853,7 @@ impl ProgressMap {
                 }
             }
         }
-        candidates.sort_by(|x, y| x.0.total_cmp(&y.0));
+        candidates.sort_short_by(|x, y| x.0.total_cmp(&y.0));
 
         let mut pairs: Vec<(f64, f64)> =
             Vec::with_capacity(first.corners.len().min(second.corners.len()).max(2));
@@ -892,7 +893,7 @@ impl ProgressMap {
             &[(p, q)] => {
                 let opposite = ((p + 0.5).rem_euclid(1.0), (q + 0.5).rem_euclid(1.0));
                 pairs.push(opposite);
-                pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
+                pairs.sort_short_by(|x, y| x.0.total_cmp(&y.0));
             }
             _ => {}
         }

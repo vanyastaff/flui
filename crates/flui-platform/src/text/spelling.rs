@@ -12,6 +12,7 @@
 //! a word with a digit, a word of an address, two words in one, and a place that is none of
 //! the text.
 
+use flui_foundation::ShortSort as _;
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -180,7 +181,7 @@ impl Misspelled {
             .into_iter()
             .filter(|word| self.is_mistake(word))
             .collect();
-        found.sort_unstable_by_key(|word| (word.start, Reverse(word.end)));
+        found.sort_short_by_key(|word| (word.start, Reverse(word.end)));
         // The words of one stretch come in a row, and it is read once for them all.
         let mut stretch = 0..0;
         let mut is_of_address = false;
@@ -204,7 +205,7 @@ impl Misspelled {
             .iter()
             .flat_map(|word| [word.start, word.end])
             .collect();
-        units.sort_unstable();
+        units.sort_short();
         units.dedup();
         let places = bytes_at(&self.text, &units);
         let byte = |unit: usize| {

@@ -321,17 +321,13 @@ impl Selections {
     fn event(&mut self, event: Event) -> Result<(), ReplyOrIdError> {
         match event {
             Event::PropertyNotify(event) => {
-                if event.window == self.window {
-                    if self.atoms.marks.contains(&event.atom) {
-                        return self.mark_changed(&event);
-                    }
-                    // One another client sent carries no time of the server's.
-                    let sent = event.response_type & SENT_EVENT != 0;
+                if event.window == self.window && self.atoms.marks.contains(&event.atom) {
+                    return self.mark_changed(&event);
+                }
+                // One another client sent carries no time of the server's.
+                if event.window == self.window && event.response_type & SENT_EVENT == 0 {
                     for name in [Name::Clipboard, Name::Primary] {
                         let (connection, window, atoms, selection) = self.split(name);
-                        if sent {
-                            continue;
-                        }
                         if event.atom == selection.clock {
                             return self.own(name, event.time);
                         }

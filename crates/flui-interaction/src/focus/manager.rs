@@ -497,14 +497,23 @@ impl FocusManager {
             self.primary_moved_in_tree();
             return;
         }
+        let transitions = self.transitions();
+        let can_settle = || {
+            !self.closed.get()
+                && self.transitions() == transitions
+                && self
+                    .primary_focus()
+                    .is_some_and(|primary| Rc::ptr_eq(&primary, &orphan))
+        };
         let mut failure = FocusClosePanic::for_rejection(self.notification_failure_mode());
         let guard = self.notification_failure_scope(failure.preserving());
         let settled = if let Some(unit) = marker.unit().filter(|unit| self.is_eligible(unit)) {
             let target = unit.entry_target(&mut failure);
             guard.preserve(failure.preserving());
-            let settled = failure
-                .invoke(|| self.request_focus(&target, FocusCause::Programmatic))
-                .unwrap_or(false);
+            let settled = can_settle()
+                && failure
+                    .invoke(|| self.request_focus(&target, FocusCause::Programmatic))
+                    .unwrap_or(false);
             guard.preserve(failure.preserving());
             failure.retire(target);
             guard.preserve(failure.preserving());
@@ -517,24 +526,47 @@ impl FocusManager {
             // parks the focus on a scope with no candidate.
             let successor = match marker.surviving_scope() {
                 Some((scope, true)) => {
+                    let scope_id = scope.as_focus_node().id();
                     let candidate = marker.successor_in(&scope).or_else(|| {
                         let order = failure.invoke(|| scope.sorted_traversal_order(None));
                         guard.preserve(failure.preserving());
-                        let mut iter = order.into_iter().flatten();
-                        let first = iter.next();
-                        for rest in iter {
-                            failure.retire(rest);
-                            guard.preserve(failure.preserving());
+                        let mut chosen = None;
+                        for node in order.into_iter().flatten() {
+                            if chosen.is_none()
+                                && self.is_eligible(&node)
+                                && !node.is_scope()
+                                && !node.skip_traversal()
+                                && node.ancestors().any(|parent| parent.id() == scope_id)
+                            {
+                                chosen = Some(node);
+                            } else {
+                                failure.retire(node);
+                                guard.preserve(failure.preserving());
+                            }
                         }
-                        first
+                        chosen
                     });
                     failure.retire(scope);
                     guard.preserve(failure.preserving());
                     candidate
                 }
                 Some((scope, false)) => {
-                    let candidate = failure.invoke(|| scope.preferred_first_focus()).flatten();
+                    let scope_id = scope.as_focus_node().id();
+                    let raw = failure.invoke(|| scope.preferred_first_focus()).flatten();
                     guard.preserve(failure.preserving());
+                    let candidate = match raw {
+                        Some(node)
+                            if self.is_eligible(&node)
+                                && node.ancestors().any(|parent| parent.id() == scope_id) =>
+                        {
+                            Some(node)
+                        }
+                        other => {
+                            failure.retire(other);
+                            guard.preserve(failure.preserving());
+                            None
+                        }
+                    };
                     failure.retire(scope);
                     guard.preserve(failure.preserving());
                     candidate
@@ -542,11 +574,18 @@ impl FocusManager {
                 None => None,
             };
             successor.is_some_and(|successor| {
-                let target = successor.entry_target(&mut failure);
+                let target = if can_settle() {
+                    Some(successor.entry_target(&mut failure))
+                } else {
+                    None
+                };
                 guard.preserve(failure.preserving());
-                let settled = failure
-                    .invoke(|| self.request_focus(&target, FocusCause::Programmatic))
-                    .unwrap_or(false);
+                let settled = target.as_ref().is_some_and(|target| {
+                    can_settle()
+                        && failure
+                            .invoke(|| self.request_focus(target, FocusCause::Programmatic))
+                            .unwrap_or(false)
+                });
                 guard.preserve(failure.preserving());
                 failure.retire(target);
                 guard.preserve(failure.preserving());
@@ -555,12 +594,7 @@ impl FocusManager {
                 settled
             })
         };
-        if !settled
-            && !self.closed.get()
-            && self
-                .primary_focus()
-                .is_some_and(|primary| Rc::ptr_eq(&primary, &orphan))
-        {
+        if !settled && can_settle() {
             let _ = failure.invoke(|| self.set_primary_focus(None, FocusCause::Programmatic));
             guard.preserve(failure.preserving());
         }
