@@ -200,16 +200,6 @@ define_class!(
             });
         }
 
-        /// The pasteboard asks for nothing more: another drag took it, or it has everything.
-        #[unsafe(method(pasteboardFinishedWithDataProvider:))]
-        fn finished(&self, _pasteboard: &NSPasteboard) {
-            if MainThreadMarker::new().is_none() {
-                return;
-            }
-            os_entry("pasteboardFinishedWithDataProvider:", (), AfterPanic::Answer(|()| ()), || {
-                self.drag().let_go();
-            });
-        }
     }
 );
 

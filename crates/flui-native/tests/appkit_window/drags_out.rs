@@ -90,6 +90,7 @@ pub(super) fn a_drag_out_of_a_window_starts_from_its_press_and_ends_once() {
 
     view.mouseDown(&mouse(NSEventType::LeftMouseDown, window, at));
     view.mouseDragged(&mouse(NSEventType::LeftMouseDragged, window, at));
+    shown.0.handler.take_calls();
     let (first, texts, ends) = request();
     source.start(first).expect("AppKit starts the drag");
     refused("while a drag runs");
@@ -110,7 +111,6 @@ pub(super) fn a_drag_out_of_a_window_starts_from_its_press_and_ends_once() {
     assert_eq!(held("public.utf8-plain-text"), ["dragged"]);
     assert_eq!(texts.get(), 1);
 
-    shown.0.handler.take_calls();
     let main = MainThreadMarker::new().expect("the cases run on the main thread");
     let release = mouse(NSEventType::LeftMouseUp, window, at);
     NSApplication::sharedApplication(main).postEvent_atStart(&release, false);
