@@ -2163,7 +2163,7 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
 
     let surface = Size::new(120.0, 60.0);
     let run = RenderTester::mount(
-        box_node(RenderScene3dView::new(cube_scene()).binding(SurfaceBinding::new(0, surface)))
+        box_node(RenderScene3dView::new(cube_scene()).surfaces(&[SurfaceBinding::new(0, surface)]))
             .child(box_node(RenderColoredBox::red(10.0, 10.0))),
     )
     .with_constraints(loose(200.0))
@@ -2247,7 +2247,7 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
         "the painted cube samples the child's surface"
     );
     let childless = RenderTester::mount(box_node(
-        RenderScene3dView::new(cube_scene()).binding(SurfaceBinding::new(0, surface)),
+        RenderScene3dView::new(cube_scene()).surfaces(&[SurfaceBinding::new(0, surface)]),
     ))
     .with_constraints(loose(200.0))
     .run_frame();

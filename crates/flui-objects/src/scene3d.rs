@@ -1,7 +1,7 @@
 //! [`RenderScene3dView`]: paints a [`Scene3d`] over its box, is hit only where a mesh is, and
-//! shows its child on a mesh (ADR-0436 §2, §3; ADR-0438).
+//! shows its children on meshes (ADR-0436 §2, §3; ADR-0438).
 
-use flui_foundation::Single;
+use flui_foundation::Variable;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_painting::scene3d::{LayerSurface, MeshSurfaceId, Scene3d, SceneHit};
@@ -13,7 +13,7 @@ use flui_rendering::{
     traits::RenderBox,
 };
 
-/// Which instance of the scene shows the view's child, and the logical size the child is laid
+/// Which instance of the scene shows a child of the view, and the logical size the child is laid
 /// out at: the child's surface spans the instance's UVs, so a hit at `uv` lands at
 /// `uv * size` in the child.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,54 +33,60 @@ impl SurfaceBinding {
     }
 }
 
-/// Paints a [`Scene3d`] over its whole box, its camera's viewport being that box, and its
-/// child as the base colour texture of one instance.
+/// A binding and the surface its child is painted into, minted here so that the layer the view
+/// pushes and the material it binds name one surface.
+#[derive(Clone, Copy, Debug)]
+struct ChildSurface {
+    binding: SurfaceBinding,
+    id: MeshSurfaceId,
+}
+
+/// Paints a [`Scene3d`] over its whole box, its camera's viewport being that box, and each of its
+/// children as the base colour texture of one instance.
 ///
 /// The box takes the largest size the constraints allow (the smallest on an unbounded axis): a
 /// scene has no intrinsic size. A position hits the box only where [`Scene3d::raycast`] meets a
 /// mesh through it, so a pointer over the scene's empty background reaches what lies behind.
 ///
-/// With a [`SurfaceBinding`], the child is laid out tight at the binding's size and painted
-/// into a mesh surface (`PaintContext::with_mesh_surface`) that the bound instance's material
-/// samples, so it keeps its state, focus and composited layers. A hit on that instance enters
-/// the child at `uv * size`; the walk pushes the translation that takes the hit's point of the
+/// The child at an index belongs to the [`SurfaceBinding`] at that index. It is laid out tight at
+/// the binding's size and painted into a mesh surface (`PaintContext::with_mesh_surface`) that
+/// the bound instance's material samples, so it keeps its state, focus and composited layers. The
+/// scene's depth decides which surface is seen where two overlap or cross, and which one a
+/// pointer enters: the raycast answers the nearest mesh, and a hit on a bound instance enters its
+/// child at `uv * size`. The walk pushes the translation that takes the hit's point of the
 /// box to that point of the child, which is exact for the point itself: a drag that started on
-/// the surface keeps the mapping of its down point as it moves across the mesh. Without a
-/// binding the child is laid out at zero size and neither painted nor hit.
+/// the surface keeps the mapping of its down point as it moves across the mesh. A child without a
+/// binding is laid out at zero size and neither painted nor hit, and of two bindings that name
+/// one instance the later is shown.
 #[derive(Debug)]
 pub struct RenderScene3dView {
     scene: Scene3d,
-    binding: Option<SurfaceBinding>,
-    /// The surface the child is painted into, minted with the render object so that the layer
-    /// it pushes and the material it binds name one surface.
-    surface: MeshSurfaceId,
-    /// `scene` with the bound instance's texture naming `surface`: the scene painted and hit
-    /// while a child is laid out on it.
-    painted: Scene3d,
-    has_child: bool,
+    surfaces: Vec<ChildSurface>,
+    /// `scene` with the texture of each instance a laid out child is bound to naming that
+    /// child's surface: the scene painted and hit.
+    shown: Scene3d,
+    child_count: usize,
 }
 
 impl RenderScene3dView {
     /// Paints `scene`.
     pub fn new(scene: Scene3d) -> Self {
         Self {
-            painted: scene.clone(),
+            shown: scene.clone(),
             scene,
-            binding: None,
-            surface: MeshSurfaceId::mint(),
-            has_child: false,
+            surfaces: Vec::new(),
+            child_count: 0,
         }
     }
 
-    /// Shows the child on the instance `binding` names.
+    /// Shows the child at each index of `bindings` on the instance the binding there names.
     #[must_use]
-    pub fn binding(mut self, binding: SurfaceBinding) -> Self {
-        self.binding = Some(binding);
-        self.painted = self.bound_scene();
+    pub fn surfaces(mut self, bindings: &[SurfaceBinding]) -> Self {
+        self.bind(bindings);
         self
     }
 
-    /// The scene painted, as given, without the child's surface.
+    /// The scene painted, as given, without the children's surfaces.
     pub fn scene(&self) -> &Scene3d {
         &self.scene
     }
@@ -91,19 +97,21 @@ impl RenderScene3dView {
             return RenderUpdateImpact::NONE;
         }
         self.scene = scene;
-        self.painted = self.bound_scene();
+        self.show();
         RenderUpdateImpact::PAINT
     }
 
-    /// Shows the child on another instance, or at another size. A new size lays the child out
-    /// again; a new instance only repaints.
-    pub fn set_surface_binding(&mut self, binding: Option<SurfaceBinding>) -> RenderUpdateImpact {
-        if self.binding == binding {
+    /// Shows the children on other instances, or at other sizes. A new size lays the children
+    /// out again; a new instance only repaints.
+    pub fn set_surfaces(&mut self, bindings: &[SurfaceBinding]) -> RenderUpdateImpact {
+        if self.bindings().eq(bindings.iter().copied()) {
             return RenderUpdateImpact::NONE;
         }
-        let resized = self.binding.map(|b| b.size) != binding.map(|b| b.size);
-        self.binding = binding;
-        self.painted = self.bound_scene();
+        let resized = !self
+            .bindings()
+            .map(|binding| binding.size)
+            .eq(bindings.iter().map(|binding| binding.size));
+        self.bind(bindings);
         if resized {
             RenderUpdateImpact::LAYOUT
         } else {
@@ -111,14 +119,42 @@ impl RenderScene3dView {
         }
     }
 
-    fn bound_scene(&self) -> Scene3d {
-        match self.binding {
-            Some(binding) => self.scene.clone().with_layer_surface(
-                binding.instance,
-                LayerSurface::new(self.surface, binding.size),
-            ),
-            None => self.scene.clone(),
+    fn bindings(&self) -> impl Iterator<Item = SurfaceBinding> + '_ {
+        self.surfaces.iter().map(|surface| surface.binding)
+    }
+
+    /// Takes `bindings`, a child that stays at its index keeping its surface.
+    fn bind(&mut self, bindings: &[SurfaceBinding]) {
+        self.surfaces.truncate(bindings.len());
+        for (index, &binding) in bindings.iter().enumerate() {
+            match self.surfaces.get_mut(index) {
+                Some(surface) => surface.binding = binding,
+                None => self.surfaces.push(ChildSurface {
+                    binding,
+                    id: MeshSurfaceId::mint(),
+                }),
+            }
         }
+        self.show();
+    }
+
+    /// The surfaces a child is laid out for: a binding with no child leaves its instance's own
+    /// texture.
+    fn live_surfaces(&self) -> &[ChildSurface] {
+        &self.surfaces[..self.surfaces.len().min(self.child_count)]
+    }
+
+    /// Restates the scene shown from the scene given and the live surfaces.
+    fn show(&mut self) {
+        self.shown = self
+            .live_surfaces()
+            .iter()
+            .fold(self.scene.clone(), |scene, surface| {
+                scene.with_layer_surface(
+                    surface.binding.instance,
+                    LayerSurface::new(surface.id, surface.binding.size),
+                )
+            });
     }
 
     /// The size the box takes under `constraints`: the largest they allow, the smallest on an
@@ -141,25 +177,30 @@ impl RenderScene3dView {
         )
     }
 
-    /// The nearest mesh under `position` (the box's local logical pixels) in a box of `size`, or
-    /// `None` over the empty background.
-    pub fn pick(scene: &Scene3d, position: Point, size: Size) -> Option<SceneHit> {
-        scene.raycast(position, Rect::from_origin_size(Point::ZERO, size))
-    }
-
-    /// The binding whose child is laid out and painted: none without a child.
-    fn live_binding(&self) -> Option<SurfaceBinding> {
-        self.binding.filter(|_| self.has_child)
-    }
-
-    /// The scene painted and hit: the bound one while a child is laid out on it, the scene as
-    /// given otherwise, so a binding with no child leaves the instance's own texture.
-    fn shown_scene(&self) -> &Scene3d {
-        if self.live_binding().is_some() {
-            &self.painted
-        } else {
-            &self.scene
+    /// The nearest mesh of `scene` under `position` (the box's local logical pixels) in a box of
+    /// `size`, or `None` over the empty background. On an instance of `bindings` the hit's
+    /// `surface_2d_point` is in the logical pixels of the child bound there.
+    pub fn pick(
+        scene: &Scene3d,
+        bindings: &[SurfaceBinding],
+        position: Point,
+        size: Size,
+    ) -> Option<SceneHit> {
+        // A raycast reads a surface's size alone, so an id no layer names serves it.
+        let bound = |scene: Scene3d, binding: &SurfaceBinding| {
+            scene.with_layer_surface(
+                binding.instance,
+                LayerSurface::new(MeshSurfaceId::mint(), binding.size),
+            )
+        };
+        let viewport = Rect::from_origin_size(Point::ZERO, size);
+        if bindings.is_empty() {
+            return scene.raycast(position, viewport);
         }
+        bindings
+            .iter()
+            .fold(scene.clone(), bound)
+            .raycast(position, viewport)
     }
 }
 
@@ -170,16 +211,20 @@ impl Inspect for RenderScene3dView {
 
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("instances", &self.scene.instances().len());
-        if let Some(binding) = self.binding {
-            out.field("surface_instance", &binding.instance);
-            out.field("surface_size", &binding.size)
+        if !self.surfaces.is_empty() {
+            let (instances, sizes): (Vec<_>, Vec<_>) = self
+                .bindings()
+                .map(|binding| (binding.instance, binding.size))
+                .unzip();
+            out.field("surface_instances", &instances);
+            out.field("surface_sizes", &sizes)
                 .unit(flui_foundation::inspect::Unit::LogicalPx);
         }
     }
 }
 
 impl RenderBox for RenderScene3dView {
-    type Arity = Single;
+    type Arity = Variable;
     type ParentData = BoxParentData;
 
     /// `hit_test` misses outside the size before anything else, and the type
@@ -188,13 +233,19 @@ impl RenderBox for RenderScene3dView {
 
     fn perform_layout(
         &mut self,
-        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
+        ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
     ) -> flui_rendering::RenderResult<Size> {
         let size = Self::size_for(ctx.constraints());
-        self.has_child = ctx.child_count() > 0;
-        if self.has_child {
-            let surface = self.binding.map_or(Size::ZERO, |binding| binding.size);
-            ctx.layout_child(0, BoxConstraints::tight(surface))?;
+        if self.child_count != ctx.child_count() {
+            self.child_count = ctx.child_count();
+            self.show();
+        }
+        for index in 0..self.child_count {
+            let surface = self
+                .surfaces
+                .get(index)
+                .map_or(Size::ZERO, |surface| surface.binding.size);
+            ctx.layout_child(index, BoxConstraints::tight(surface))?;
         }
         Ok(size)
     }
@@ -207,42 +258,45 @@ impl RenderBox for RenderScene3dView {
         Ok(Self::size_for(&constraints))
     }
 
-    fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
+    fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
         let size = ctx.size();
-        // The surface is recorded before the scene that samples it, in paint order.
-        if let Some(binding) = self.live_binding() {
-            ctx.with_mesh_surface(
-                self.surface,
-                binding.size,
-                PaintContext::<Single>::paint_child,
-            );
+        // The surfaces are recorded before the scene that samples them, in paint order.
+        for (index, surface) in self.live_surfaces().iter().enumerate() {
+            ctx.with_mesh_surface(surface.id, surface.binding.size, |ctx| {
+                ctx.paint_child(index);
+            });
         }
         ctx.canvas().draw_scene3d(
             Rect::from_origin_size(Point::ZERO, size),
-            self.shown_scene().clone(),
+            self.shown.clone(),
         );
     }
 
-    fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
+    fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Variable, BoxParentData>) -> bool {
         if !ctx.is_within_own_size() {
             return false;
         }
         let position = ctx.offset();
-        let Some(hit) = Self::pick(
-            self.shown_scene(),
+        let Some(hit) = self.shown.raycast(
             Point::new(position.dx, position.dy),
-            ctx.own_size(),
+            Rect::from_origin_size(Point::ZERO, ctx.own_size()),
         ) else {
             return false;
         };
-        if let Some(binding) = self.live_binding()
-            && binding.instance == hit.instance_index
+        let child = self
+            .live_surfaces()
+            .iter()
+            .rposition(|surface| surface.binding.instance == hit.instance_index);
+        if let Some(child) = child
             && let Some(at) = hit.surface_2d_point
         {
             // The child is entered where the hit lands on its surface: a forward offset of the
             // box's point minus the child's makes the child's position `at`, and the entry's
             // inverse maps the pointer there.
-            ctx.hit_test_child_at_offset(0, Offset::new(position.dx - at.x, position.dy - at.y));
+            ctx.hit_test_child_at_offset(
+                child,
+                Offset::new(position.dx - at.x, position.dy - at.y),
+            );
         }
         true
     }

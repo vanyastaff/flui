@@ -1,10 +1,12 @@
 //! [`Scene3dView`]: paints a [`Scene3d`], reports which mesh a tap lands on, and shows a live
-//! child on a mesh (ADR-0436 §2, §3).
+//! children on its meshes (ADR-0436 §2, §3; ADR-0438).
 
-use flui_foundation::CreationSite;
+use std::rc::Rc;
+
 use flui_foundation::geometry::{Point, Size};
+use flui_foundation::{CreationSite, ValueKey};
 use flui_objects::{RenderScene3dView, SurfaceBinding};
-use flui_painting::scene3d::{LayerSurface, MeshSurfaceId, Scene3d, SceneHit};
+use flui_painting::scene3d::{Scene3d, SceneHit};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RenderView, impl_render_view};
@@ -21,13 +23,15 @@ use flui_view::handler::{ValueCallback, value_callback};
 /// shape does. The meshes are not assistive-technology nodes: an application that makes them
 /// pickable describes the view with a `Semantics` of its own.
 ///
-/// [`surface`](Self::surface) shows a live child on one instance: a button there presses and a
-/// field there edits, and a tap on the instance enters the child where the tap lands on it.
+/// [`surface`](Self::surface) shows a live child on one instance, and a scene takes one for each of
+/// its instances: a button there presses and a field there edits. The children stand in one 3D
+/// space, so the faces of a cube or the cards of a carousel cover and cross each other by depth,
+/// and a tap enters the child of the nearest one.
 #[derive(Clone, StatelessView)]
 pub struct Scene3dView {
     scene: Scene3d,
     on_pick: Option<ValueCallback<SceneHit>>,
-    surface: Option<(SurfaceBinding, BoxedView)>,
+    surfaces: Vec<(SurfaceBinding, BoxedView)>,
     #[view(site)]
     site: CreationSite,
 }
@@ -39,7 +43,7 @@ impl Scene3dView {
         Self {
             scene,
             on_pick: None,
-            surface: None,
+            surfaces: Vec::new(),
             site: CreationSite::here(),
         }
     }
@@ -67,32 +71,54 @@ impl Scene3dView {
     /// the point it pressed at as it moves across the mesh, and the child's own geometry
     /// (`RenderGeometry::to_window`, semantics bounds) is its flat layout at the view's origin,
     /// not where the mesh shows it (`docs/gaps.md`).
+    ///
+    /// Each call adds a child, and one for an instance that has a child replaces it. The state of
+    /// a child without a key belongs to its instance: a rebuild that adds or leaves out other
+    /// surfaces keeps it. A child with a key keeps its state as it moves to another instance.
     #[must_use]
     pub fn surface(mut self, instance: usize, size: Size, child: impl IntoView) -> Self {
-        self.surface = Some((
-            SurfaceBinding::new(instance, size),
-            child.into_view().boxed(),
-        ));
+        let child = child.into_view().boxed();
+        let child = if View::key(&child).is_some() {
+            child
+        } else {
+            InstanceChild {
+                instance: ValueKey::new(instance),
+                child,
+            }
+            .boxed()
+        };
+        let surface = (SurfaceBinding::new(instance, size), child);
+        match self
+            .surfaces
+            .iter_mut()
+            .find(|(binding, _)| binding.instance == instance)
+        {
+            Some(taken) => *taken = surface,
+            None => self.surfaces.push(surface),
+        }
         self
     }
 
     fn raw(&self) -> RawScene3dView {
         RawScene3dView {
             scene: self.scene.clone(),
-            surface: self.surface.clone(),
+            bindings: self.surfaces.iter().map(|(binding, _)| *binding).collect(),
+            children: self
+                .surfaces
+                .iter()
+                .map(|(_, child)| child.clone())
+                .collect(),
         }
     }
 }
 
 impl std::fmt::Debug for Scene3dView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let bindings: Vec<_> = self.surfaces.iter().map(|(binding, _)| binding).collect();
         f.debug_struct("Scene3dView")
             .field("scene", &self.scene)
             .field("on_pick", &self.on_pick.is_some())
-            .field(
-                "surface",
-                &self.surface.as_ref().map(|(binding, _)| binding),
-            )
+            .field("surfaces", &bindings)
             .finish_non_exhaustive()
     }
 }
@@ -102,47 +128,49 @@ impl StatelessView for Scene3dView {
         let Some(on_pick) = self.on_pick.clone() else {
             return self.raw().boxed();
         };
-        let view = self.clone();
+        let raw = self.raw();
         // The pick raycasts in the viewport the render object paints: both size it from the
         // same constraints by `RenderScene3dView::size_for`.
         LayoutBuilder::new(move |_ctx, constraints| {
             let size = RenderScene3dView::size_for(&constraints);
-            let raw = view.raw();
-            let scene = view.scene.clone();
-            let binding = view.surface.as_ref().map(|(binding, _)| *binding);
+            let picked = raw.clone();
             let on_pick = on_pick.clone();
             GestureDetector::new()
                 .on_tap_up(move |ctx, details| {
                     let at = Point::new(details.local_position.dx, details.local_position.dy);
-                    // The bound instance answers its surface point as the render object's
-                    // raycast maps it; the surface's id plays no part in the raycast.
-                    let hit = match binding {
-                        Some(binding) => RenderScene3dView::pick(
-                            &scene.clone().with_layer_surface(
-                                binding.instance,
-                                LayerSurface::new(MeshSurfaceId::mint(), binding.size),
-                            ),
-                            at,
-                            size,
-                        ),
-                        None => RenderScene3dView::pick(&scene, at, size),
-                    };
+                    let hit = RenderScene3dView::pick(&picked.scene, &picked.bindings, at, size);
                     if let Some(hit) = hit {
                         on_pick(ctx, hit);
                     }
                 })
-                .child(raw)
+                .child(raw.clone())
                 .boxed()
         })
         .boxed()
     }
 }
 
-/// The render view a [`Scene3dView`] builds.
+/// A child without a key of its own, keyed by the instance that shows it.
+#[derive(Clone, StatelessView)]
+struct InstanceChild {
+    #[view(key)]
+    instance: ValueKey<usize>,
+    child: BoxedView,
+}
+
+impl StatelessView for InstanceChild {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.child.clone()
+    }
+}
+
+/// The render view a [`Scene3dView`] builds: the child at an index is shown as the binding at that
+/// index says.
 #[derive(Clone, Debug)]
 struct RawScene3dView {
     scene: Scene3d,
-    surface: Option<(SurfaceBinding, BoxedView)>,
+    bindings: Rc<[SurfaceBinding]>,
+    children: Rc<[BoxedView]>,
 }
 
 impl RenderView for RawScene3dView {
@@ -150,11 +178,7 @@ impl RenderView for RawScene3dView {
     type RenderObject = RenderScene3dView;
 
     fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> RenderScene3dView {
-        let render = RenderScene3dView::new(self.scene.clone());
-        match &self.surface {
-            Some((binding, _)) => render.binding(*binding),
-            None => render,
-        }
+        RenderScene3dView::new(self.scene.clone()).surfaces(&self.bindings)
     }
 
     fn update_render_object(
@@ -162,18 +186,15 @@ impl RenderView for RawScene3dView {
         _ctx: &flui_view::RenderObjectContext<'_>,
         render: &mut RenderScene3dView,
     ) -> flui_rendering::RenderUpdateImpact {
-        render.set_scene(self.scene.clone())
-            | render.set_surface_binding(self.surface.as_ref().map(|(binding, _)| *binding))
+        render.set_scene(self.scene.clone()) | render.set_surfaces(&self.bindings)
     }
 
     fn has_children(&self) -> bool {
-        self.surface.is_some()
+        !self.children.is_empty()
     }
 
     fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
-        if let Some((_, child)) = &self.surface {
-            visitor(child);
-        }
+        self.children.iter().for_each(visitor);
     }
 }
 
