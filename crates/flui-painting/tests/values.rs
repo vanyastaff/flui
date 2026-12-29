@@ -2367,6 +2367,8 @@ pub(crate) fn a_spans_rare_parts_are_serialized_and_printed_as_its_own() {
     ] {
         let value = serde_json::to_value(span).expect("a span serializes");
         let printed = format!("{span:?}");
+        assert!(printed.starts_with("TextSpan {"), "{printed}");
+        assert_eq!(span.has_semantics(), set == Some("semantics_label"));
         for part in ["semantics_label", "mouse_cursor", "link"] {
             assert_eq!(!value[part].is_null(), set == Some(part), "{value}");
             assert_eq!(
