@@ -333,8 +333,8 @@ fn windmill(presses: u64) -> BoxedView {
         let turn = turn_of_sails(&model);
         let scene = turn.scene_at(turn.duration().mul_f64(plays.fract()));
         let camera = Camera3d::perspective(
-            [0.0, 0.3, 4.6],
-            [0.0, -0.1, 0.0],
+            [0.0, 0.6, 4.1],
+            [0.0, 0.0, 0.0],
             std::f64::consts::FRAC_PI_4,
         );
         Scene3dView::new(scene.with_camera(camera))
