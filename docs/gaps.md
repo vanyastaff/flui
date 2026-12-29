@@ -1275,7 +1275,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** all · **Who it hurts:** An application that draws many paths: icons, charts, illustrations · **Parity:** [Displays and metrics](platform-parity.md#displays-and-metrics)
 
-A solid anti-aliased fill of a path is drawn as tiles of its contour at one sample
+A solid fill of a path is drawn as tiles of its contour at one sample
 ([ADR-0512](adr/ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)),
 and a stroke as the tiles of its outline ([ADR-0520](adr/ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)),
 in a colour or a gradient ([ADR-0522](adr/ADR-0522-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)),
@@ -1285,11 +1285,11 @@ What still draws from `lyon`'s triangles, and what the tiles cost:
 - a path that shares its edges, or that the tiles refuse, filled with an image or a fragment program: its triangles
   are drawn at one sample, so its edge is not smoothed at all
   ([ADR-0524](adr/ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §2);
-- in a four-sample pass, a path in a gradient in a mode other than `SrcOver`
-  and an aliased one, whose edge the four samples soften all the same, as the shader of an instanced sector
-  (`arc_instanced.wgsl`) softens it. `lyon` leaves the engine when these and those of the points above and below are tiles;
-- the mask of a blurred path or of a path's shadow, where the tiles refuse the path or its paint asks for no
-  anti-aliasing (`Silhouette::Triangles`, [ADR-0428](adr/ADR-0428-a-paths-drop-shadow-is-its-silhouette-blurred-by-a-render-graph-chain.md) §1);
+- a path without anti-aliasing that the tiles refuse or have no blend mode for: in a four-sample pass its
+  edge is softened all the same, as that of a sector without anti-aliasing is by the shader of its instance
+  (`arc_instanced.wgsl`). `lyon` leaves the engine when these and those of the points above and below are tiles;
+- the mask of a blurred path or of a path's shadow, where the tiles refuse the path
+  (`Silhouette::Triangles`, [ADR-0428](adr/ADR-0428-a-paths-drop-shadow-is-its-silhouette-blurred-by-a-render-graph-chain.md) §1);
 - a fill or a stroke in a mode outside `PipelineKey::for_tiles`: `Plus`, the modes mixed with a copy of what is
   under them, and on a device with one blend source the `Replacing` and `Masking` modes. The coverage of a tile is
   in its colour, and those modes need it apart;
