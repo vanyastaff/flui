@@ -34,6 +34,7 @@ fn the_items_offer_each_format_once_and_every_link() {
     let items = [
         names(&[
             "public.url",
+            "text/uri-list",
             "public.utf8-plain-text",
             "com.example.private",
         ]),
@@ -120,6 +121,7 @@ fn a_part_is_copied_only_within_its_limit() {
     arrivals.arrive(1, 0, takes(default - 1));
     arrivals.arrive(2, 0, refuses(2));
     assert_told(arrivals.wait(2, within(default), now()), too_large(2, 1));
+    assert_told(arrivals.wait(2, within(0), now()), too_large(2, 0));
 
     // Asked for once it arrived, a representation gives back what it took of that limit.
     let arrivals = Arrivals::new([1, 1]);

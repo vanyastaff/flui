@@ -47,7 +47,6 @@ pub(super) fn offered(items: &[Vec<String>]) -> Vec<Offered> {
                         links.parts.push(part);
                     }
                 }
-
                 None if offered.len() < MAX_OFFERED_TYPES => offered.push(Offered {
                     format,
                     parts: vec![part],
