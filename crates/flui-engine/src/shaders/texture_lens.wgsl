@@ -61,7 +61,10 @@ fn rimAt(shape: ClipShape, bevel: f32, position: vec2<f32>) -> Rim {
     let past = radii - within;
     if (radii.x > 0.0 && all(past > vec2<f32>(0.0))) {
         let corner = cornerNorm(past, radii, superellipse);
-        rim.inside = (1.0 - corner.x) / max(length(onScreen(shape, corner.yz)), 1e-20);
+        // By the slope at the point itself, which on a corner longer than wide would tell more than a
+        // side leaves, and break off where the corner ends.
+        let estimate = (1.0 - corner.x) / max(length(onScreen(shape, corner.yz)), 1e-20);
+        rim.inside = min(estimate, rim.inside);
     }
     // The normals of the shape itself break along the lines from its corners that no side is nearer
     // to. Those of a shape whose corners are as round as the bevel is wide do not, and the two agree

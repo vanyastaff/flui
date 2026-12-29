@@ -123,7 +123,10 @@ impl Model {
         let past = [0, 1].map(|axis| radii[axis] - within[axis]);
         let inside = if radii[0] > 0.0 && past[0] > 0.0 && past[1] > 0.0 {
             let (whole, [x, y]) = norm(past, radii);
-            (1.0 - whole) / x.hypot(y).max(1e-12)
+            // No point is further inside than its nearer side.
+            ((1.0 - whole) / x.hypot(y).max(1e-12))
+                .min(within[0])
+                .min(within[1])
         } else {
             within[0].min(within[1])
         };
@@ -227,14 +230,14 @@ fn a_pane_bends_the_page_by_its_edge() {
     let flat = shown(&renderer, []);
     for (curve, power) in CURVES {
         for (radii, bevel, depth, dispersion) in [
-            ([30.0; 4], 20.0, 30.0, 0.0),
-            ([30.0; 4], 20.0, 30.0, 0.25),
-            ([8.0; 4], 24.0, 16.0, 0.0),
-            ([0.0; 4], 16.0, 24.0, 0.1),
-            ([42.0; 4], 42.0, 10.0, 0.0),
-            ([40.0, 6.0, 0.0, 24.0], 20.0, 30.0, 0.0),
+            ([[30.0; 2]; 4], 20.0, 30.0, 0.0),
+            ([[30.0; 2]; 4], 20.0, 30.0, 0.25),
+            ([[8.0; 2]; 4], 24.0, 16.0, 0.0),
+            ([[0.0; 2]; 4], 16.0, 24.0, 0.1),
+            ([[42.0; 2]; 4], 42.0, 10.0, 0.0),
+            ([[40.0; 2], [6.0; 2], [0.0; 2], [24.0; 2]], 20.0, 30.0, 0.0),
+            ([[8.0, 40.0]; 4], 20.0, 30.0, 0.0),
         ] {
-            let radii = radii.map(|radius| [radius; 2]);
             let lens = cornered(lens(bevel, depth, dispersion), radii).curve(curve);
             let model = Model {
                 over: BOX,

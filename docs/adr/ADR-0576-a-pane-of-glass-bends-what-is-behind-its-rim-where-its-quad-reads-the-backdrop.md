@@ -74,6 +74,8 @@ segment's table of clips, beside the one that cuts the pane. A pane the pass of 
 
 - Good, because a pane with a lens takes the passes and textures of one without, in a group too.
 - Good, because the lens can move: its numbers are instance data, and no kept texture depends on them.
+- Bad, because a corner longer than half of a side is cut where an `RRect` whose opposite corner is short keeps
+  it: a decoration with those radii has another outline than its glass.
 - Bad, because the filter covers the whole pane where a clip shows a sliver of it: the rim may show what the
   clip hides. The number of passes and textures is that of a flat pane, their size is not.
 - Bad, because on a translucent surface, such as an opacity group or a transparent window, the page stays
