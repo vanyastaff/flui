@@ -4,7 +4,7 @@
 //! shaped from it: a copy costs a reference count, not an allocation. A layout travels with the
 //! painter that made it, which may move between threads, so the sharing is `Arc`.
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -42,6 +42,13 @@ impl Deref for SharedText {
 
 impl AsRef<str> for SharedText {
     fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A table keyed by texts is asked with a `&str`: the two hash, compare and order alike.
+impl Borrow<str> for SharedText {
+    fn borrow(&self) -> &str {
         &self.0
     }
 }
@@ -132,6 +139,12 @@ impl PartialEq<SharedText> for String {
 impl From<SharedText> for String {
     fn from(text: SharedText) -> Self {
         text.as_str().to_owned()
+    }
+}
+
+impl From<SharedText> for Arc<str> {
+    fn from(text: SharedText) -> Self {
+        text.0
     }
 }
 

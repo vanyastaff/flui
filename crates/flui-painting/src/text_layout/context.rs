@@ -118,7 +118,7 @@ impl TextContext {
         // The room is kept empty, so it holds only these spans.
         let mut joined = std::mem::take(&mut self.text_scratch);
         joined.extend(spans.iter().map(|(text, _)| text.as_str()));
-        let text = Arc::clone(SharedText::from(&*joined).as_arc());
+        let text = Arc::<str>::from(SharedText::from(&*joined));
         if joined.capacity() <= SPARE_SPAN_TEXT {
             joined.clear();
             self.text_scratch = joined;

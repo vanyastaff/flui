@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use flui_foundation::TextDirection;
 use parley::style::{FontFeatures, FontWeight, LineHeight, OverflowWrap, StyleProperty};
@@ -25,10 +25,10 @@ use crate::parley_text::inline_box;
 use crate::parley_text::shape_cache::{Held, Made, Shaping};
 use crate::parley_text::stable_widths::{StableWidths, break_lines};
 use crate::text_layout::{SPARE_SPAN_TEXT, TextContext, TextLayoutError};
-use crate::typography::{FontStyle, TextAlign, TextOverflow, TextStyle};
+use crate::typography::{FontStyle, SharedText, TextAlign, TextOverflow, TextStyle};
 
 /// What stands for the text an ellipsis leaves out, in every script.
-pub(super) const ELLIPSIS: &str = "…";
+static ELLIPSIS: LazyLock<SharedText> = LazyLock::new(|| "…".into());
 
 /// What an earlier shaping leaves the next one.
 pub(crate) enum Dropped {
@@ -397,7 +397,7 @@ impl TextContext {
         paragraph: &ParagraphSpec<'_>,
     ) -> Result<(Arc<Shaping>, f32), TextLayoutError> {
         let ellipsis = self.shape(&ParagraphSpec {
-            spans: &[(ELLIPSIS.into(), None)],
+            spans: &[(SharedText::clone(&ELLIPSIS), None)],
             inline_boxes: &[],
             max_width: None,
             min_width: 0.0,

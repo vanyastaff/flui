@@ -1,6 +1,7 @@
 //! `SharedText`: what a copy shares, and that it reads and compares as the text it is.
 
 use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use flui_painting::typography::{InlineSpan, SharedText, TextSpan};
@@ -37,13 +38,15 @@ fn a_shared_text_is_its_text() {
     assert_eq!(SharedText::from('é'), "é");
 }
 
-/// An `Arc<str>` is taken as it is, a clone counts a holder, and every empty text is one.
+/// An `Arc<str>` is taken and given back as it is, a clone counts a holder, and every empty text is
+/// one.
 #[test]
 fn a_copy_shares_the_string() {
     let given = Arc::<str>::from("Paid");
     let text = SharedText::from(Arc::clone(&given));
     let copy = text.clone();
     assert!(Arc::ptr_eq(text.as_arc(), &given) && Arc::ptr_eq(copy.as_arc(), &given));
+    assert!(Arc::ptr_eq(&Arc::<str>::from(copy), &given));
     let empty = [SharedText::from(""), SharedText::from(String::new())];
     assert!(Arc::ptr_eq(empty[0].as_arc(), empty[1].as_arc()));
 }
@@ -68,4 +71,20 @@ fn a_span_keeps_its_text_through_serde() {
     assert_eq!(written["text"], "Paid");
     let read: TextSpan = serde_json::from_value(written).expect("a span reads back");
     assert_eq!(read, span);
+}
+
+/// A table keyed by texts is asked with a plain `&str`.
+#[test]
+fn a_table_of_texts_is_asked_with_a_str() {
+    let hashed = HashMap::from([(SharedText::from("Paid"), 1), (SharedText::from("Sent"), 2)]);
+    let sorted = BTreeMap::from([(SharedText::from("Paid"), 1), (SharedText::from("Sent"), 2)]);
+    let asked = ["Paid", "Sent", "Late"];
+    assert_eq!(
+        asked.map(|text| hashed.get(text).copied()),
+        [Some(1), Some(2), None]
+    );
+    assert_eq!(
+        asked.map(|text| sorted.get(text).copied()),
+        [Some(1), Some(2), None]
+    );
 }
