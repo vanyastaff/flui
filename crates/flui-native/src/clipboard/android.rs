@@ -1,103 +1,73 @@
 //! Android clipboard (`ClipboardManager`), reached through JNI.
 //!
-//! The Activity's `getSystemService("clipboard")` is the system clipboard; the
-//! manager posts to the Java main thread itself, so the owner thread may call
-//! it. A read answers the text the primary clip's first item holds
-//! (`ClipData.Item.getText`, [`item_text`]): an item that is a URI or an intent
-//! holds none and reads as `Ok(None)`, as a clipboard on every other host
-//! answers one with no text representation. No content provider is asked:
-//! `coerceToText` would open another application's stream and read all of it
-//! on the owner thread before any size is known. From Android 10 a read
-//! answers `Ok(None)` unless the app has input focus, and from Android 13 the
-//! system shows its own notice on a read: both are the system's policy, not a
-//! failure. A failed call is logged; a read answers
-//! [`ClipboardError::Unavailable`], and a write writes nothing and answers it
-//! too. A write where the activity has no clipboard service answers
-//! [`ClipboardError::Gone`]: no retry gives it one.
+//! Every call goes through the process's clipboard thread
+//! ([`lane::thread`](super::lane::thread)): each is a binder call that carries
+//! the whole clip, and a picture is another application's to give. The
+//! manager posts to the Java main thread itself, so any thread may call it.
+//!
+//! - **A read** takes the clip once (`FluiClip`) and answers the first format
+//!   asked for that it holds ([`formats`]): the items' text, joined, their
+//!   markup and their URIs are in it, and a picture is the bytes behind a
+//!   `content:` URI whose provider gives them as that type. A text read asks
+//!   no provider: `coerceToText` would open another application's stream and
+//!   read all of it before any size is known. From Android 10 a read answers
+//!   `Ok(None)` unless the application has input focus, and from Android 13
+//!   the system shows its own notice on a read: both are the system's policy,
+//!   not a failure.
+//! - **A write** puts the text, the markup and the URIs into one clip. A clip
+//!   holds no other bytes, so a picture goes into a file of the application's
+//!   cache ([`copies`]) and its URI into the clip; `FluiClips` serves it, after
+//!   the application was closed too. An APK whose manifest declares no
+//!   `FluiClips` writes the rest without it.
+//!
+//! A failed call is logged; a read answers [`ClipboardError::Unavailable`],
+//! and a write writes nothing and answers it too. A write where the activity
+//! has no clipboard service answers [`ClipboardError::Gone`]: no retry gives
+//! it one.
+
+#[cfg(not(target_arch = "wasm32"))]
+mod copies;
+mod formats;
 
 #[cfg(target_os = "android")]
-use std::cell::RefCell;
+use std::{cell::OnceCell, time::Duration};
 
 #[cfg(target_os = "android")]
 use android_activity::AndroidApp;
-use flui_platform::ClipboardRead;
 #[cfg(target_os = "android")]
 use flui_platform::{
-    ClipboardError, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
+    ClipboardAsk, ClipboardError, ClipboardPayloadRead, ClipboardRead, ClipboardWrite,
+    ClipboardWritten, Concealment, ExpiryClearing, capability::Resolver, transfer::data::Mime,
 };
 #[cfg(target_os = "android")]
-use jni::objects::{JByteArray, JCharSequence, JClass, JObject};
-#[cfg(target_os = "android")]
-use jni::{JValue, jni_sig, jni_str};
+use jni::objects::JObject;
 
 #[cfg(target_os = "android")]
 use crate::android_sdk::android::content::{
-    ClipData, ClipDataItem, ClipDescriptionApi24, ClipboardManager, ClipboardManagerApi28, Context,
+    ClipData, ClipDescriptionApi24, ClipboardManager, ClipboardManagerApi28, Context,
 };
 #[cfg(target_os = "android")]
 use crate::android_sdk::android::os::{BaseBundle, PersistableBundle};
 
 #[cfg(target_os = "android")]
-use crate::host::{ClearDecision, ExpiredClear, ExpiredEntry, ExpiringRecord, SyncClipboard};
-use crate::host::{admit_text, host_text};
+use self::copies::{Copy, Served};
+#[cfg(target_os = "android")]
+use self::formats::{ClipParts, Content, Held, Media, PrimaryClip, Readers, parts_of};
+#[cfg(target_os = "android")]
+use super::lane::{PayloadRead, ServedClipboard, thread::QueuedClipboard};
+#[cfg(target_os = "android")]
+use crate::host::{
+    ClearDecision, ExpiredClear, ExpiredEntry, ExpiringRecord, MAX_TEXT, NativeClipboard,
+    admit_text, host_text,
+};
 #[cfg(target_os = "android")]
 use crate::owner::android::activity::with_activity;
 #[cfg(target_os = "android")]
+use crate::owner::android::java_clip::{Counted, JavaClip, clip_data, served_copies};
+#[cfg(target_os = "android")]
 use crate::version::gate::android::{AndroidApi, ClearPrimaryClip, ClipExtras};
 
-/// The Java side of the primary clip's first item, as a read asks it: the
-/// calls [`item_text`] makes, which JNI answers on Android and a stand-in in
-/// the tests.
-pub(crate) trait ClipItem {
-    /// A local reference to the item's text.
-    type Text;
-    /// A failed JNI call.
-    type Error;
-
-    /// `ClipData.Item.getText()`: `None` for an item that holds no text (a
-    /// URI, an intent, HTML alone). Reads nothing from another process.
-    fn text(&mut self) -> Result<Option<Self::Text>, Self::Error>;
-
-    /// `FluiView.utf8Length`: the text's length in UTF-8 bytes, the unit the
-    /// limit is stated in, counted in Java without copying it.
-    fn utf8_len(&mut self, text: &Self::Text) -> Result<usize, Self::Error>;
-
-    /// `FluiView.utf8`: the text encoded as UTF-8 in one Java array, then
-    /// copied into this process; the array is let go of once copied.
-    fn utf8(&mut self, text: &Self::Text) -> Result<Vec<u8>, Self::Error>;
-}
-
-/// What a read answers for `item`, the primary clip's first: its text, refused
-/// [`ClipboardError::TooLarge`](flui_platform::ClipboardError::TooLarge) on
-/// its UTF-8 length before any copy is made when it is past
-/// `host::MAX_TEXT` (the limit of every host's read); `Ok(None)` for an item
-/// that holds no text.
-///
-/// The copies of the text made for the answer, besides the clip's own: the
-/// UTF-8 array Java encodes, the bytes JNI copies out of it, and the shared
-/// text made from those. At most two of them live at once, each within the
-/// limit: the array and the bytes while JNI copies, the bytes and the shared
-/// text while the answer is made.
-///
-/// # Errors
-///
-/// The first failed call.
-pub(crate) fn item_text<I: ClipItem>(item: &mut I) -> Result<ClipboardRead, I::Error> {
-    let Some(text) = item.text()? else {
-        return Ok(Ok(None));
-    };
-    if let Err(refused) = admit_text(item.utf8_len(&text)?) {
-        return Ok(Err(refused));
-    }
-    Ok(match String::from_utf8(item.utf8(&text)?) {
-        Ok(text) => host_text(text),
-        // `FluiView.utf8` encodes UTF-8: anything else is a defect of one
-        // side, which no retry changes.
-        Err(_) => Err(flui_platform::ClipboardError::Unavailable),
-    })
-}
-
-/// The system clipboard of the Activity `app` runs.
+/// The system clipboard of the Activity the application runs in.
 ///
 /// An expiring write's clip carries, beside `EXTRA_IS_SENSITIVE`, this
 /// clipboard's writer mark and the entry's number in its description's
@@ -109,26 +79,9 @@ pub(crate) fn item_text<I: ClipItem>(item: &mut I) -> Result<ClipboardRead, I::E
 /// [`ExpiredClear::Unseen`] rather than guess.
 #[cfg(target_os = "android")]
 pub(crate) struct AndroidClipboard {
-    app: AndroidApp,
-    /// The running system's level: whether a clip carries extras, and
-    /// whether the manager clears its primary clip.
+    /// The running system's level: whether a clip carries extras.
     api: AndroidApi,
-    /// A number this clipboard alone marks its expiring clips with, so an
-    /// entry number another process's FLUI application wrote is not ours.
-    writer: i64,
-    /// The last expiring entry this clipboard landed, with the marks its clip
-    /// carries: the owner thread's alone, as the loop that holds the
-    /// clipboard is (ADR-0327 §1).
-    expiring: RefCell<ExpiringRecord<ClipMarks>>,
-}
-
-/// The marks an expiring clip carries in its description's extras: the
-/// writer and the entry. A clip without them reads as zeros.
-#[cfg(target_os = "android")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ClipMarks {
-    writer: i64,
-    entry: i64,
+    requests: QueuedClipboard,
 }
 
 #[cfg(target_os = "android")]
@@ -142,158 +95,31 @@ impl std::fmt::Debug for AndroidClipboard {
 impl AndroidClipboard {
     pub(crate) fn new(app: AndroidApp, api: AndroidApi) -> Self {
         Self {
-            app,
             api,
-            writer: writer_mark(),
-            expiring: RefCell::default(),
+            requests: QueuedClipboard::new(SystemClipboard {
+                app,
+                api,
+                writer: writer_mark(),
+                expiring: ExpiringRecord::default(),
+                readers: Readers::default(),
+                copies: OnceCell::new(),
+            }),
         }
     }
 }
 
-/// A writer mark no other process is likely to draw: the process's random
-/// hash seed, never zero (a clip without the mark reads zero).
 #[cfg(target_os = "android")]
-fn writer_mark() -> i64 {
-    use std::hash::{BuildHasher as _, Hasher as _};
-    let mut hasher = std::hash::RandomState::new().build_hasher();
-    hasher.write_u32(std::process::id());
-    i64::from_ne_bytes(hasher.finish().to_ne_bytes()) | 1
-}
-
-/// A clip's item, read through the JNI environment of a read; `view` is
-/// `FluiView`'s class, whose static methods measure and encode the text.
-#[cfg(target_os = "android")]
-struct JavaClipItem<'a, 'local> {
-    env: &'a mut jni::Env<'local>,
-    item: ClipDataItem<'local>,
-    view: JClass<'local>,
-}
-
-#[cfg(target_os = "android")]
-impl<'local> ClipItem for JavaClipItem<'_, 'local> {
-    type Text = JCharSequence<'local>;
-    type Error = jni::errors::Error;
-
-    fn text(&mut self) -> jni::errors::Result<Option<JCharSequence<'local>>> {
-        let text = self.item.get_text(self.env)?;
-        Ok((!text.is_null()).then_some(text))
+impl NativeClipboard for AndroidClipboard {
+    fn read_text(&self, answer: Resolver<ClipboardRead>) {
+        self.requests.read_text(answer);
     }
 
-    fn utf8_len(&mut self, text: &JCharSequence<'local>) -> jni::errors::Result<usize> {
-        let len = self
-            .env
-            .call_static_method(
-                &self.view,
-                jni_str!("utf8Length"),
-                jni_sig!("(Ljava/lang/CharSequence;)J"),
-                &[JValue::Object(text)],
-            )?
-            .j()?;
-        Ok(usize::try_from(len).unwrap_or(usize::MAX))
+    fn read(&self, ask: ClipboardAsk, answer: Resolver<ClipboardPayloadRead>) {
+        self.requests.read(ask, answer);
     }
 
-    fn utf8(&mut self, text: &JCharSequence<'local>) -> jni::errors::Result<Vec<u8>> {
-        let bytes = self
-            .env
-            .call_static_method(
-                &self.view,
-                jni_str!("utf8"),
-                jni_sig!("(Ljava/lang/CharSequence;)[B"),
-                &[JValue::Object(text)],
-            )?
-            .l()?;
-        let bytes = self.env.cast_local::<JByteArray<'_>>(bytes)?;
-        let copied = self.env.convert_byte_array(&bytes);
-        self.env.delete_local_ref(bytes);
-        copied
-    }
-}
-
-/// `context.getSystemService("clipboard")`, the `ClipboardManager`.
-#[cfg(target_os = "android")]
-fn clipboard_manager<'local>(
-    env: &mut jni::Env<'local>,
-    context: &JObject<'_>,
-) -> jni::errors::Result<JObject<'local>> {
-    let name = env.new_string("clipboard")?;
-    env.as_cast::<Context<'_>>(context)?
-        .get_system_service(env, &name)
-}
-
-#[cfg(target_os = "android")]
-impl SyncClipboard for AndroidClipboard {
-    fn read_now(&self) -> ClipboardRead {
-        with_activity(&self.app, |env, activity| {
-            let manager = clipboard_manager(env, activity)?;
-            if manager.is_null() {
-                return Ok(Ok(None));
-            }
-            let clip = env
-                .as_cast::<ClipboardManager<'_>>(&manager)?
-                .get_primary_clip(env)?;
-            if clip.is_null() {
-                return Ok(Ok(None));
-            }
-            let items = clip.get_item_count(env)?;
-            if items < 1 {
-                return Ok(Ok(None));
-            }
-            let item = clip.get_item_at(env, 0)?;
-            let view = crate::owner::android::java_view::view_class(env, activity)?;
-            item_text(&mut JavaClipItem { env, item, view })
-        })
-        .unwrap_or_else(|error| {
-            tracing::warn!(
-                target: "flui_native::android",
-                %error,
-                "clipboard read failed"
-            );
-            Err(ClipboardError::Unavailable)
-        })
-    }
-
-    fn write_now(&self, write: ClipboardWrite) -> ClipboardWritten {
-        // Below the gate the write cannot carry the extra: it is an ordinary
-        // one, as `concealment` says, and an expiring one is not cleared, as
-        // `expiry_clearing` says.
-        let extras = self.api.since::<ClipExtras>().is_some();
-        let sensitive = write.is_concealed() && extras;
-        let entry = write.entry().filter(|_| extras);
-        let marks = entry.map(|entry| ClipMarks {
-            writer: self.writer,
-            entry: i64::from_ne_bytes(entry.get().to_ne_bytes()),
-        });
-        let written = with_activity(&self.app, |env, activity| {
-            let manager = clipboard_manager(env, activity)?;
-            if manager.is_null() {
-                // The system has no clipboard service for this activity, and
-                // no retry will give it one.
-                return Ok(Err(ClipboardError::Gone));
-            }
-            let label = env.new_string("")?;
-            let text = env.new_string(write.as_text())?;
-            let clip = ClipData::new_plain_text(env, &label, &text)?;
-            if sensitive {
-                mark_sensitive(env, &clip, marks)?;
-            }
-            env.as_cast::<ClipboardManager<'_>>(&manager)?
-                .set_primary_clip(env, &clip)?;
-            Ok(Ok(()))
-        });
-        let written = written.unwrap_or_else(|error| {
-            tracing::warn!(
-                target: "flui_native::android",
-                %error,
-                "clipboard write failed"
-            );
-            Err(ClipboardError::Unavailable)
-        });
-        if written.is_ok() {
-            self.expiring
-                .borrow_mut()
-                .landed(entry, marks.unwrap_or(ClipMarks::NONE));
-        }
-        written
+    fn write(&self, write: ClipboardWrite, answer: Resolver<ClipboardWritten>) {
+        self.requests.write(write, answer);
     }
 
     /// A concealed write carries `ClipDescription.EXTRA_IS_SENSITIVE`, which
@@ -320,14 +146,293 @@ impl SyncClipboard for AndroidClipboard {
         }
     }
 
+    fn clear_expired(&self, entry: ExpiredEntry, answer: Resolver<ExpiredClear>) {
+        self.requests.clear_expired(entry, answer);
+    }
+
+    fn clear_expired_before_exit(&self, within: Duration) -> ExpiredClear {
+        self.requests.clear_expired_before_exit(within)
+    }
+}
+
+/// `ClipboardManager` as the clipboard thread works it.
+#[cfg(target_os = "android")]
+struct SystemClipboard {
+    app: AndroidApp,
+    /// Whether a clip carries extras, and whether the manager clears its
+    /// primary clip.
+    api: AndroidApi,
+    /// A number this clipboard alone marks its expiring clips with, so an
+    /// entry number another process's FLUI application wrote is not ours.
+    writer: i64,
+    /// The last expiring entry this clipboard landed, with the marks its clip
+    /// carries.
+    expiring: ExpiringRecord<ClipMarks>,
+    /// The threads that read other applications' pictures.
+    readers: Readers,
+    /// The copies `FluiClips` serves for this application, once a request
+    /// asked; `None` where the manifest declares no such provider.
+    copies: OnceCell<Option<Served>>,
+}
+
+/// The marks an expiring clip carries in its description's extras: the
+/// writer and the entry. A clip without them reads as zeros.
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ClipMarks {
+    writer: i64,
+    entry: i64,
+}
+
+/// A writer mark no other process is likely to draw: the process's random
+/// hash seed, never zero (a clip without the mark reads zero).
+#[cfg(target_os = "android")]
+fn writer_mark() -> i64 {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut hasher = std::hash::RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    i64::from_ne_bytes(hasher.finish().to_ne_bytes()) | 1
+}
+
+/// `context.getSystemService("clipboard")`, the `ClipboardManager`.
+#[cfg(target_os = "android")]
+fn clipboard_manager<'local>(
+    env: &mut jni::Env<'local>,
+    context: &JObject<'_>,
+) -> jni::errors::Result<JObject<'local>> {
+    let name = env.new_string("clipboard")?;
+    env.as_cast::<Context<'_>>(context)?
+        .get_system_service(env, &name)
+}
+
+/// What `read` found, or [`ClipboardError::Unavailable`] and a line in the log
+/// where the call failed.
+#[cfg(target_os = "android")]
+fn held<T>(read: Result<Counted<T>, String>, limit: u64) -> Held<T> {
+    match read {
+        Ok(Counted::Whole(whole)) => Held::Whole(whole),
+        Ok(Counted::Stopped(None)) => Held::Absent,
+        Ok(Counted::Stopped(Some(len))) if len > limit => Held::Past(len),
+        Ok(Counted::Stopped(Some(_))) => Held::Failed,
+        Err(error) => {
+            tracing::warn!(target: "flui_native::android", %error, "a clipboard read failed");
+            Held::Failed
+        }
+    }
+}
+
+/// `FluiClip` answers text as UTF-8; anything else is a defect of one side,
+/// which no retry changes.
+#[cfg(target_os = "android")]
+fn utf8(bytes: Held<Vec<u8>>) -> Held<String> {
+    match bytes {
+        Held::Whole(bytes) => String::from_utf8(bytes).map_or(Held::Failed, Held::Whole),
+        Held::Absent => Held::Absent,
+        Held::Past(len) => Held::Past(len),
+        Held::Failed => Held::Failed,
+    }
+}
+
+#[cfg(target_os = "android")]
+impl PrimaryClip for JavaClip {
+    fn text(&self, limit: u64) -> Held<String> {
+        utf8(held(Self::text(self, false, limit), limit))
+    }
+
+    fn html(&self, limit: u64) -> Held<String> {
+        utf8(held(Self::text(self, true, limit), limit))
+    }
+
+    fn uris(&self, limit: u64) -> Held<Vec<String>> {
+        held(Self::uris(self, limit), limit)
+    }
+
+    fn content(&self) -> Content {
+        Self::content(self).map_or_else(
+            |error| {
+                tracing::warn!(target: "flui_native::android", %error, "a clip's URIs were not read");
+                Content::None
+            },
+            Content::of,
+        )
+    }
+
+    fn bytes(&self, mime: &Mime, limit: u64) -> Held<Vec<u8>> {
+        held(Self::bytes(self, mime.as_str(), limit), limit)
+    }
+
+    fn cancel(&self) {
+        Self::cancel(self);
+    }
+}
+
+#[cfg(target_os = "android")]
+impl SystemClipboard {
+    /// The clipboard's clip now, `None` where it is empty or not shown to
+    /// this application. A clip that no longer names this application's copy
+    /// lets go of its files.
+    fn clip(&mut self) -> Result<Option<JavaClip>, ClipboardError> {
+        let clip = JavaClip::primary(&self.app).map_err(|error| {
+            tracing::warn!(target: "flui_native::android", %error, "clipboard read failed");
+            ClipboardError::Unavailable
+        })?;
+        if let (Some(clip), Ok(Some(copies))) = (&clip, self.copies())
+            && copies.is_curious()
+        {
+            match PrimaryClip::uris(clip, MAX_TEXT as u64) {
+                Held::Whole(uris) => copies.seen(&uris),
+                Held::Absent => copies.seen(&[]),
+                Held::Past(_) | Held::Failed => {}
+            }
+        }
+        Ok(clip)
+    }
+
+    /// The application's copies, `None` where its manifest declares no
+    /// provider to serve them; asked until Android answered once.
+    fn copies(&mut self) -> Result<Option<&mut Served>, ClipboardError> {
+        if self.copies.get().is_none() {
+            let served = with_activity(&self.app, served_copies).map_err(|error| {
+                tracing::warn!(target: "flui_native::android", %error, "FluiClips cannot be asked");
+                ClipboardError::Unavailable
+            })?;
+            let served = served.map(|(folder, authority)| Served::new(folder.into(), authority));
+            let _ = self.copies.set(served);
+        }
+        Ok(self.copies.get_mut().and_then(Option::as_mut))
+    }
+
+    /// The files of `media`, their URIs and types added to `parts`; `None`
+    /// where there are none to serve.
+    fn stored(
+        &mut self,
+        parts: &mut ClipParts,
+        media: &[Media],
+    ) -> Result<Option<Copy>, ClipboardError> {
+        if media.is_empty() {
+            return Ok(None);
+        }
+        let Some(copies) = self.copies()? else {
+            tracing::warn!(
+                formats = media.len(),
+                "a copy went without its pictures: the manifest declares no FluiClips provider"
+            );
+            return Ok(None);
+        };
+        let copy = copies.store(media).map_err(|error| {
+            tracing::warn!(%error, "a copied picture was not written");
+            ClipboardError::Unavailable
+        })?;
+        if !copy.types.is_empty() {
+            // First, so that it stands in the text's item as a form of it.
+            parts.uris.insert(0, copy.uri.clone());
+            parts.mime_types.extend(copy.types.iter().cloned());
+        }
+        Ok(Some(copy))
+    }
+}
+
+#[cfg(target_os = "android")]
+impl ServedClipboard for SystemClipboard {
+    fn read_text(&mut self) -> ClipboardRead {
+        let Some(clip) = self.clip()? else {
+            return Ok(None);
+        };
+        match PrimaryClip::text(&clip, MAX_TEXT as u64) {
+            Held::Whole(text) => host_text(text),
+            Held::Absent => Ok(None),
+            Held::Past(len) => {
+                admit_text(usize::try_from(len).unwrap_or(usize::MAX))?;
+                Err(ClipboardError::TooLarge)
+            }
+            Held::Failed => Err(ClipboardError::Unavailable),
+        }
+    }
+
+    fn read(&mut self, ask: &ClipboardAsk) -> PayloadRead {
+        match self.clip() {
+            Ok(Some(clip)) => self.readers.read(clip, ask),
+            Ok(None) => Ok(None).into(),
+            Err(error) => Err(error).into(),
+        }
+    }
+
+    fn write(&mut self, write: ClipboardWrite) -> ClipboardWritten {
+        // Below the gate the write cannot carry the extra: it is an ordinary
+        // one, as `concealment` says, and an expiring one is not cleared, as
+        // `expiry_clearing` says.
+        let extras = self.api.since::<ClipExtras>().is_some();
+        let sensitive = write.is_concealed() && extras;
+        let entry = write.entry().filter(|_| extras);
+        let marks = entry.map(|entry| ClipMarks {
+            writer: self.writer,
+            entry: i64::from_ne_bytes(entry.get().to_ne_bytes()),
+        });
+        let (text, beside) = write.into_parts();
+        let (mut parts, media) = parts_of(text, beside);
+        let copy = self.stored(&mut parts, &media)?;
+        if parts.text.is_none() && parts.html.is_none() && parts.uris.is_empty() {
+            // Nothing asked for can be served: the clip that is there stays.
+            if let (Some(copy), Ok(Some(copies))) = (&copy, self.copies()) {
+                copies.refused(copy);
+            }
+            return Err(ClipboardError::Unavailable);
+        }
+        let written = with_activity(&self.app, |env, activity| {
+            let manager = clipboard_manager(env, activity)?;
+            if manager.is_null() {
+                // The system has no clipboard service for this activity, and
+                // no retry will give it one.
+                return Ok(Err(ClipboardError::Gone));
+            }
+            let clip = clip_data(
+                env,
+                activity,
+                &parts.mime_types,
+                parts.text.as_deref(),
+                parts.html.as_deref(),
+                &parts.uris,
+            )?;
+            let clip = env.cast_local::<ClipData<'_>>(clip)?;
+            if sensitive {
+                mark_sensitive(env, &clip, marks)?;
+            }
+            env.as_cast::<ClipboardManager<'_>>(&manager)?
+                .set_primary_clip(env, &clip)?;
+            Ok(Ok(()))
+        });
+        let written = written.unwrap_or_else(|error| {
+            tracing::warn!(
+                target: "flui_native::android",
+                %error,
+                "clipboard write failed"
+            );
+            Err(ClipboardError::Unavailable)
+        });
+        if written.is_ok() {
+            self.expiring
+                .landed(entry, marks.unwrap_or(ClipMarks::NONE));
+            if let Ok(Some(copies)) = self.copies() {
+                copies.landed(copy, entry);
+            }
+        } else if let (Some(copy), Ok(Some(copies))) = (copy, self.copies()) {
+            copies.refused(&copy);
+        }
+        written
+    }
+
     /// The description is read and the clip cleared in two binder calls (see
     /// the type's docs).
-    fn clear_expired_now(&self, entry: ExpiredEntry) -> ExpiredClear {
+    fn clear_expired(&mut self, entry: ExpiredEntry) -> ExpiredClear {
         if self.api.since::<ClipExtras>().is_none() {
             return ExpiredClear::Unsupported;
         }
+        if let Ok(Some(copies)) = self.copies() {
+            // Whatever the clipboard holds by now: the secret's time came.
+            copies.expired(entry);
+        }
         let clears = self.api.since::<ClearPrimaryClip>().is_some();
-        let expiring = &self.expiring;
+        let expiring = &mut self.expiring;
         let cleared = with_activity(&self.app, |env, activity| {
             let manager = clipboard_manager(env, activity)?;
             if manager.is_null() {
@@ -336,7 +441,7 @@ impl SyncClipboard for AndroidClipboard {
             let Some(marks) = primary_marks(env, &manager)? else {
                 return Ok(ExpiredClear::Unseen);
             };
-            let decision = expiring.borrow_mut().decide(entry, &marks);
+            let decision = expiring.decide(entry, &marks);
             match decision {
                 ClearDecision::NotHeld => return Ok(ExpiredClear::NotHeld),
                 ClearDecision::Clear => {}
@@ -355,7 +460,7 @@ impl SyncClipboard for AndroidClipboard {
             // Forgotten once the clear succeeded, so a failed one keeps the
             // entry for its retry. The system tells clip listeners through
             // the main looper, never inside the call, so no write lands here.
-            expiring.borrow_mut().landed(None, ClipMarks::NONE);
+            expiring.landed(None, ClipMarks::NONE);
             Ok(ExpiredClear::Cleared)
         });
         cleared.unwrap_or_else(|error| {
@@ -452,85 +557,20 @@ const ENTRY_EXTRA: &str = "dev.flui.clipboard.entry";
 
 #[cfg(test)]
 mod tests {
-    use flui_platform::ClipboardError;
-
-    use super::{ClipItem, item_text};
+    use super::formats::Content;
     use crate::host::MAX_TEXT;
-
-    /// A clip's first item as JNI hands it over, counting what the read asks
-    /// of it.
-    struct Item {
-        /// What `getText()` answers: `None` for a URI or an intent item.
-        text: Option<String>,
-        /// How many bytes the read copied out.
-        copied: usize,
-    }
-
-    impl ClipItem for Item {
-        type Text = String;
-        type Error = std::convert::Infallible;
-
-        fn text(&mut self) -> Result<Option<String>, Self::Error> {
-            Ok(self.text.clone())
-        }
-
-        fn utf8_len(&mut self, text: &String) -> Result<usize, Self::Error> {
-            Ok(text.len())
-        }
-
-        fn utf8(&mut self, text: &String) -> Result<Vec<u8>, Self::Error> {
-            self.copied += text.len();
-            Ok(text.clone().into_bytes())
-        }
-    }
-
-    fn read(text: Option<String>) -> (flui_platform::ClipboardRead, usize) {
-        let mut item = Item { text, copied: 0 };
-        let read = item_text(&mut item).expect("an infallible item");
-        (read, item.copied)
-    }
-
-    /// A read answers the item's text and never another application's
-    /// content: an item that holds none (a URI or an intent, whose text
-    /// `coerceToText` would read from a content provider) answers `Ok(None)`
-    /// with nothing copied, and text past the limit every host's read holds
-    /// to is refused before it is copied, measured in the limit's own unit:
-    /// text whose UTF-16 units fit but whose UTF-8 bytes do not is refused
-    /// too.
-    #[test]
-    fn a_clipboard_read_takes_the_items_text_and_reads_no_provider() {
-        assert_eq!(read(None), (Ok(None), 0));
-
-        let (text, copied) = read(Some("notes €".to_owned()));
-        assert_eq!(
-            text.map(|text| text.map(|text| text.to_string())),
-            Ok(Some("notes €".to_owned()))
-        );
-        assert_eq!(copied, 9);
-
-        assert_eq!(
-            read(Some("a".repeat(MAX_TEXT + 1))),
-            (Err(ClipboardError::TooLarge), 0),
-            "refused on its length, before the copy"
-        );
-        let wide = "€".repeat(MAX_TEXT / 3 + 1);
-        assert!(wide.encode_utf16().count() <= MAX_TEXT, "its units fit");
-        assert_eq!(
-            read(Some(wide)),
-            (Err(ClipboardError::TooLarge), 0),
-            "refused on its bytes, before the copy"
-        );
-    }
+    use crate::owner::android::java_host::java_source;
 
     /// A paste on the Java side takes the same text a read does, within the
     /// same limit: no class coerces an item to text, which reads a URI's
     /// content from its provider on the Java main thread, and the paste's
-    /// limit is the read's.
+    /// limit is the read's. A read by format opens no URI but another
+    /// application's `content:` one.
     #[test]
     fn a_java_paste_reads_no_provider_and_holds_the_reads_limit() {
-        use crate::owner::android::java_host::java_source;
-
         for class in [
+            "dev.flui.platform.FluiClip",
+            "dev.flui.platform.FluiClips",
             "dev.flui.platform.FluiView",
             "dev.flui.platform.FluiInputConnection",
             "dev.flui.platform.FluiContentReceiver",
@@ -541,15 +581,23 @@ mod tests {
             let source = java_source(class);
             assert!(!source.contains("coerceToText("), "{class} coerces an item");
         }
-        let view = java_source("dev.flui.platform.FluiView");
+        let clip = java_source("dev.flui.platform.FluiClip");
+        let asked = clip.find("if (!isOpened(uri)) {").expect("a rule");
+        let opened = clip.find(".openTypedAssetFileDescriptor(").expect("a read");
+        assert!(asked < opened, "a URI is judged before it is opened");
         for stated in [
-            format!("static final int MAX_PASTED_BYTES = {MAX_TEXT};"),
-            // What the read measures and copies through.
-            "static long utf8Length(CharSequence text)".to_owned(),
-            "static byte[] utf8(CharSequence text)".to_owned(),
+            "if (uri == null || !\"content\".equals(uri.getScheme()) || uri.getAuthority() == null) {",
+            "if (provider.equals(FluiClips.authority())) {",
+            &format!("static final int NO_CONTENT = {};", Content::NONE),
+            &format!("static final int OWN_CONTENT = {};", Content::OWN),
+            "if (info == null || !context.getPackageName().equals(info.packageName)) {",
+            "return info.exported && info.readPermission == null && info.pathPermissions == null;",
         ] {
-            assert!(view.contains(&stated), "{stated:?} in FluiView");
+            assert!(clip.contains(stated), "{stated:?} in FluiClip");
         }
+        let view = java_source("dev.flui.platform.FluiView");
+        let stated = format!("static final int MAX_PASTED_BYTES = {MAX_TEXT};");
+        assert!(view.contains(&stated), "{stated:?} in FluiView");
         let receiver = java_source("dev.flui.platform.FluiContentReceiver");
         assert!(receiver.contains("FluiView.clipText(clip)"), "{receiver}");
         let connection = java_source("dev.flui.platform.FluiInputConnection");

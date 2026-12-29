@@ -5,6 +5,7 @@
 //! subtree is attached below that manager's root scope. There is no ambient
 //! focus manager and no registry keyed by node IDs.
 
+use flui_foundation::ShortSort as _;
 use std::{
     borrow::Cow,
     cell::{Cell, OnceCell, RefCell},
@@ -2520,9 +2521,12 @@ impl FocusScopeNode {
     /// Prefer focus history, recursively following remembered child scopes,
     /// before falling back to this scope's traversal policy.
     pub(super) fn preferred_first_focus(&self) -> Option<Rc<FocusNode>> {
+        let scope_id = self.inner.id();
         if let Some(remembered) = self.focused_child() {
             if let Some(scope) = remembered.as_scope() {
-                if let Some(target) = scope.preferred_first_focus() {
+                if let Some(target) = scope.preferred_first_focus()
+                    && target.ancestors().any(|parent| parent.id() == scope_id)
+                {
                     return Some(target);
                 }
             } else if remembered.can_request_focus() {
@@ -2532,9 +2536,9 @@ impl FocusScopeNode {
             }
         }
 
-        self.sorted_traversal_order(None)
-            .into_iter()
-            .find(is_traversable)
+        self.sorted_traversal_order(None).into_iter().find(|node| {
+            is_traversable(node) && node.ancestors().any(|parent| parent.id() == scope_id)
+        })
     }
 
     /// Attempt an already-queued first-focus intent after a tree or
@@ -2615,13 +2619,17 @@ impl FocusScopeNode {
         cache: &mut GroupOrderCache,
     ) -> ResolvedStep {
         let forward = matches!(direction, TraversalDirection::Forward);
+        let scope_id = self.inner.id();
         let order = self.sorted_traversal_order_with_cache(current, cache);
+        let in_scope = |node: &Rc<FocusNode>| {
+            is_traversable(node) && node.ancestors().any(|parent| parent.id() == scope_id)
+        };
 
         let Some(current) = current else {
             let target = if forward {
-                order.iter().find(|node| is_traversable(node))
+                order.iter().find(|node| in_scope(node))
             } else {
-                order.iter().rev().find(|node| is_traversable(node))
+                order.iter().rev().find(|node| in_scope(node))
             };
             return target.map_or(ResolvedStep::None, |node| {
                 ResolvedStep::Focus(Rc::clone(node))
@@ -2633,14 +2641,9 @@ impl FocusScopeNode {
         };
 
         let target = if forward {
-            order[position + 1..]
-                .iter()
-                .find(|node| is_traversable(node))
+            order[position + 1..].iter().find(|node| in_scope(node))
         } else {
-            order[..position]
-                .iter()
-                .rev()
-                .find(|node| is_traversable(node))
+            order[..position].iter().rev().find(|node| in_scope(node))
         };
         if let Some(node) = target {
             return ResolvedStep::Focus(Rc::clone(node));
@@ -2652,9 +2655,9 @@ impl FocusScopeNode {
             }
             TraversalEdgeBehavior::ClosedLoop | TraversalEdgeBehavior::ParentScope => {
                 let wrap = if forward {
-                    order.iter().find(|node| is_traversable(node))
+                    order.iter().find(|node| in_scope(node))
                 } else {
-                    order.iter().rev().find(|node| is_traversable(node))
+                    order.iter().rev().find(|node| in_scope(node))
                 };
                 wrap.map_or(ResolvedStep::None, |node| {
                     ResolvedStep::Focus(Rc::clone(node))
@@ -2968,7 +2971,7 @@ impl FocusTraversalPolicy for ReadingOrderPolicy {
                 && rect.left() < rect.right()
                 && rect.top() < rect.bottom()
         });
-        spatial.sort_by(|&left, &right| {
+        spatial.sort_short_by(|&left, &right| {
             rectangles[left]
                 .top()
                 .total_cmp(&rectangles[right].top())
@@ -2991,7 +2994,7 @@ impl FocusTraversalPolicy for ReadingOrderPolicy {
                 bottom = shared_bottom;
                 row_end += 1;
             }
-            spatial[row_start..row_end].sort_by(|&left, &right| {
+            spatial[row_start..row_end].sort_short_by(|&left, &right| {
                 let left_rect = rectangles[left];
                 let right_rect = rectangles[right];
                 match direction {

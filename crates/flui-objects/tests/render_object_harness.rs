@@ -16808,6 +16808,35 @@ fn harness_render_animated_size_follows_a_child_that_animates_itself() {
     }
 }
 
+/// A box whose motion changes its registry goes by the new one at its next resize, updated or not.
+fn harness_render_animated_size_goes_by_the_registry_its_motion_has() {
+    let (mut size, driver, _) = animated_size_motion();
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(RenderAnimatedSize::new(
+            size.handle(),
+            linear_run(),
+        )))
+        .label("root")
+        .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let mut resized = |extent: f64| {
+        run.update::<RenderColoredBox>(run.id("child"), |child| {
+            let _ = child.set_preferred_size(Size::new(extent, extent));
+        });
+        run.pump();
+        let shown = run.box_geometry(run.root()).width;
+        run.pump();
+        shown
+    };
+    size.rebind(None).expect("nothing is registered");
+    assert_eq!(resized(30.0), 30.0, "without a registry it lands at once");
+    size.rebind(Some(driver.vsync())).expect("a seat is free");
+    assert_eq!(resized(60.0), 30.0, "with one it is on its way");
+    assert!(driver.vsync().has_running());
+}
+
 /// A curve that panics while the owner is taken out for a motion change
 /// leaves the owner in place: the next resize still animates.
 fn harness_render_animated_size_keeps_its_owner_through_a_curve_panic() {
@@ -21876,6 +21905,7 @@ fn family_wheel() {
             ("wheel_paints_at_most_three_opacity_groups", wheel::harness_wheel_paints_at_most_three_opacity_groups),
             ("wheel_pulled_past_its_first_item_keeps_its_window", wheel::harness_wheel_pulled_past_its_first_item_keeps_its_window),
             ("wheel_without_items_has_no_extent_and_shows_nothing", wheel::harness_wheel_without_items_has_no_extent_and_shows_nothing),
+            ("wheel_under_a_box_paints_in_what_is_left_of_the_window", wheel::harness_wheel_under_a_box_paints_in_what_is_left_of_the_window),
             ("wheel_in_a_viewport_of_no_extent_keeps_its_place", wheel::harness_wheel_in_a_viewport_of_no_extent_keeps_its_place),
             ("wheel_window_is_every_item_in_sight", wheel::harness_wheel_window_is_every_item_in_sight),
             ("wheel_at_rest_draws_its_centre_item_under_no_scale", wheel::harness_wheel_at_rest_draws_its_centre_item_under_no_scale),
@@ -22418,6 +22448,10 @@ fn family_animation() {
             (
                 "render_animated_size_follows_a_child_that_animates_itself",
                 harness_render_animated_size_follows_a_child_that_animates_itself,
+            ),
+            (
+                "render_animated_size_goes_by_the_registry_its_motion_has",
+                harness_render_animated_size_goes_by_the_registry_its_motion_has,
             ),
             (
                 "render_animated_size_keeps_its_owner_through_a_curve_panic",
@@ -23341,6 +23375,10 @@ fn family_blend_group() {
             (
                 "blend_group_with_no_child_pushes_no_layer",
                 blend_group::harness_blend_group_with_no_child_pushes_no_layer,
+            ),
+            (
+                "mask_with_no_child_pushes_no_layer",
+                blend_group::harness_mask_with_no_child_pushes_no_layer,
             ),
             (
                 "mask_opens_a_clip_and_two_groups",

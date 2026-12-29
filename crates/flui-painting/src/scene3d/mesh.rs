@@ -332,8 +332,10 @@ impl Mesh3d {
                 let (sin_theta, cos_theta) = theta.sin_cos();
                 let nx = sin_phi * cos_theta;
                 let ny = cos_phi;
-                let nz = sin_phi * sin_theta;
-                let tangent = [-sin_theta, 0.0, cos_theta, 1.0];
+                // `u` runs to the right as the sphere is seen from outside, so a picture on it
+                // reads the right way round and its triangles face outwards.
+                let nz = -sin_phi * sin_theta;
+                let tangent = [-sin_theta, 0.0, -cos_theta, 1.0];
                 vertices.push(Vertex3d::new(
                     [rad * nx, rad * ny, rad * nz],
                     [nx, ny, nz],

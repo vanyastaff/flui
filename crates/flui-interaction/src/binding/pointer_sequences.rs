@@ -1,6 +1,7 @@
 //! Admitted contacts: the route each Down resolved, its capture and resampler,
 //! and the refusals and teardown barriers around them.
 
+use flui_foundation::ShortSort as _;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::{
     cell::{Cell, RefCell},
@@ -311,7 +312,7 @@ impl PointerSequences {
             .filter(|cached| device.is_none_or(|device| cached.pointer.device == Some(device)))
             .map(Self::snapshot)
             .collect();
-        contacts.sort_unstable_by_key(|contact| contact.pointer.id);
+        contacts.sort_short_by_key(|contact| contact.pointer.id);
         contacts
     }
 
@@ -340,7 +341,7 @@ impl PointerSequences {
                 capture: Rc::clone(&cached.capture),
             })
             .collect();
-        debts.sort_unstable_by_key(|debt| debt.contact.pointer.id);
+        debts.sort_short_by_key(|debt| debt.contact.pointer.id);
         debts
     }
 
@@ -393,7 +394,7 @@ impl PointerSequences {
                 capture: Rc::clone(&cached.capture),
             })
             .collect();
-        snapshots.sort_unstable_by_key(|snapshot| snapshot.pointer_id);
+        snapshots.sort_short_by_key(|snapshot| snapshot.pointer_id);
         snapshots
     }
 
@@ -476,7 +477,7 @@ impl PointerSequences {
             .into_iter()
             .map(|(pointer, route)| (pointer, Removed { route }))
             .collect();
-        routes.sort_unstable_by_key(|(pointer, _)| *pointer);
+        routes.sort_short_by_key(|(pointer, _)| *pointer);
         routes
     }
 

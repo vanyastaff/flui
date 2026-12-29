@@ -653,3 +653,56 @@ fn what_a_node_remembers_is_among_the_facts_of_its_layout() {
         .expect("no frame runs");
     assert!(format!("{snapshot:?}").contains("\"at\""), "{snapshot:?}");
 }
+
+/// A pass that asks for nothing does not end the row of a node that asks in a later pass of the same
+/// frame.
+#[test]
+fn a_frame_of_two_passes_counts_once_for_a_node_that_asks() {
+    let host = Host::agreeable();
+    let mut stairs = Stairs::new(100, &host);
+    stairs.way = Way::StepsWhenOpen;
+    let (mut stage, _) = Stage::of(stairs);
+    let give = |stage: &Stage, width: f64| {
+        let room = BoxConstraints::new(0.0, width, 0.0, 100.0);
+        (stage.cell).with_mut(|owner| owner.set_root_constraints(Some(room)));
+    };
+    give(&stage, f64::INFINITY);
+    stage.frame();
+    for _ in 0..20 {
+        if !stage.cell.with(PipelineOwner::has_pending_invalidations) {
+            break;
+        }
+        stage.cell.answering_layout(|| give(&stage, 100.0));
+        stage.cell.run_layout().expect("the first pass lays out");
+        stage.cell.answering_layout(|| give(&stage, f64::INFINITY));
+        stage.frame();
+    }
+    assert_eq!(
+        host.asked().len(),
+        9,
+        "the first layout, and eight of its own"
+    );
+}
+
+/// A build that panics leaves the count as it was: what it marked before is still its answer to a
+/// layout.
+#[test]
+fn a_build_that_panics_is_still_an_answer_to_a_layout() {
+    let host = Host::agreeable();
+    let (mut stage, stairs) = Stage::of(Stairs::new(100, &host));
+    stage.frame();
+    for _ in 0..20 {
+        if !stage.cell.with(PipelineOwner::has_pending_invalidations) {
+            break;
+        }
+        let caught = catch(|| {
+            stage.cell.answering_layout(|| {
+                stage.mark(stairs);
+                panic!("the build failed");
+            });
+        });
+        assert!(caught.is_err());
+        stage.frame();
+    }
+    assert_eq!(host.asked().len(), 9);
+}

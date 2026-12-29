@@ -267,9 +267,8 @@ pub(crate) fn text_read_as_payload(
     }
 }
 
-/// A clipboard the operating system reads and writes synchronously on the
-/// owner thread, with no other process able to keep it waiting: its read
-/// and its write answer at once.
+/// A clipboard of this process alone: no other process keeps it waiting, so
+/// its read and its write answer at once, on the owner thread.
 pub(crate) trait SyncClipboard {
     /// The clipboard's text now, or why it could not be read.
     fn read_now(&self) -> ClipboardRead;

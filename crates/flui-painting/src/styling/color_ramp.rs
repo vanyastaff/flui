@@ -1,5 +1,6 @@
 //! The colours along a gradient.
 
+use flui_foundation::ShortSort as _;
 use std::sync::Arc;
 
 use super::color::{Color, Oklab, linear_to_srgb, srgb_to_linear};
@@ -273,7 +274,7 @@ impl ColorRamp {
             .chain(&*b.stops)
             .map(|stop| stop.at)
             .collect();
-        places.sort_by(f64::total_cmp);
+        places.sort_short_by(f64::total_cmp);
         places.dedup();
         let has_edge = |ramp: &Self, at: f64| {
             let there = |stop: &&ColorStop| stop.at == at;

@@ -1,0 +1,55 @@
+error[E0080]: evaluation panicked: a render object with a `present` hook has no `only_drawn` hook, since its child is the one shown, and no `clip_in_paint` hook, since the matrix would move the clip
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<Draws>>::hit_test_raw::{constant#1}` failed here
+  |
+ ::: src/layout/node.rs
+  |
+  | /             assert!(
+  | |                 T::HOOKS.present.is_none()
+  | |                     || (T::HOOKS.only_drawn.is_none() && !matches!(T::HOOKS.cut, Cut::InPaint(_))),
+  | |                 "a render object with a `present` hook has no `only_drawn` hook, since its child is \
+  | |                  the one shown, and no `clip_in_paint` hook, since the matrix would move the clip"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: erroneous constant encountered
+ --> src/layout/node.rs
+  |
+  | /         const {
+  | |             assert!(
+  | |                 T::HOOKS.present.is_none()
+  | |                     || (T::HOOKS.only_drawn.is_none() && !matches!(T::HOOKS.cut, Cut::InPaint(_))),
+... |
+  | |             );
+  | |         }
+  | |_________^
+
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Draws>>::hit_test_raw`
+  --> tests/compile_fail/a_shown_child_is_drawn_whole.rs:30:49
+   |
+30 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Draws {}));
+   |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0080]: evaluation panicked: a render object with a `present` hook has no `only_drawn` hook, since its child is the one shown, and no `clip_in_paint` hook, since the matrix would move the clip
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<Cuts>>::hit_test_raw::{constant#1}` failed here
+  |
+ ::: src/layout/node.rs
+  |
+  | /             assert!(
+  | |                 T::HOOKS.present.is_none()
+  | |                     || (T::HOOKS.only_drawn.is_none() && !matches!(T::HOOKS.cut, Cut::InPaint(_))),
+  | |                 "a render object with a `present` hook has no `only_drawn` hook, since its child is \
+  | |                  the one shown, and no `clip_in_paint` hook, since the matrix would move the clip"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Cuts>>::hit_test_raw`
+  --> tests/compile_fail/a_shown_child_is_drawn_whole.rs:31:49
+   |
+31 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Cuts {}));
+   |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

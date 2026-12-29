@@ -404,6 +404,8 @@ mod recording;
 mod rich_text_example;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
+#[path = "scene3d_environment_map.rs"]
+mod scene3d_environment_map;
 
 #[test]
 fn scene3d_contract() {
@@ -414,6 +416,10 @@ fn scene3d_contract() {
             (
                 "glb_roundtrip_and_malformed_chunk_rejection",
                 s3d::glb_roundtrip_and_malformed_chunk_rejection,
+            ),
+            (
+                "the_made_meshes_face_outwards_and_carry_pictures_unmirrored",
+                s3d::the_made_meshes_face_outwards_and_carry_pictures_unmirrored,
             ),
             (
                 "bvh_sah_split_and_watertight_raycast",

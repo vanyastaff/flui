@@ -59,9 +59,8 @@ has no room for its shape, no segment follows it in its layer, or it ends a rect
 since the next rect is drawn in a pass that may hold none of its pixels. A pane that captures reads
 what the panes before it drew, so those stay in passes before its copy.
 
-Where nothing is drawn after two panes, the last of which captures nothing, or after a pane and a layer
-(ADR-0429 §4), recording seals an empty segment behind them
-(`RecordTarget::close`), which draws them in one pass: at the end of a frame or of a damage rect, and
+Where nothing is drawn after two panes, the last of which captures nothing, recording seals an empty
+segment behind them (`RecordTarget::close`), which draws them in one pass: at the end of a frame or of a damage rect, and
 before an item that is no segment.
 
 A later pane of a group reads nothing of what was drawn since the first one its clips leave a pixel,

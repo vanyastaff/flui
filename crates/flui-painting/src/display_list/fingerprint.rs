@@ -807,6 +807,14 @@ impl<S: Sink> Fingerprint<S> {
         for v in env.radiance.coefficients().iter().flatten() {
             self.f32(*v);
         }
+        self.tag(&env.reflection);
+        if let Some(map) = &env.reflection {
+            if S::COMPARES {
+                self.0.write_usize(map.texels().as_ptr().addr());
+            } else {
+                self.0.write_u64(map.content_hash());
+            }
+        }
         self.f32(env.intensity);
         self.len(scene.punctual_lights().len());
         for light in scene.punctual_lights() {

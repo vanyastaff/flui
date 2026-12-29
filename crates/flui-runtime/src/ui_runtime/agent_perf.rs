@@ -81,6 +81,7 @@
 //! - A window that closes between the two drops its spans with it; `perf.stop` answers `gone`,
 //!   as every call on a closed window does.
 
+use flui_foundation::ShortSort as _;
 use std::collections::VecDeque;
 
 use flui_foundation::{FrameEpoch, PresentationAddress, PresentationId};
@@ -322,7 +323,7 @@ impl PerfSpan {
     /// The report over the span, with `period_now` the interval of the window's frames at the stop.
     pub(super) fn report(&self, period_now: Option<Duration>) -> PerfReport {
         let mut sorted: Vec<f64> = self.times.iter().copied().collect();
-        sorted.sort_by(f64::total_cmp);
+        sorted.sort_short_by(f64::total_cmp);
         let mut report = PerfReport::default();
         report.frames = self.frames;
         report.frame_time = Distribution::new(
@@ -369,7 +370,7 @@ impl PerfSpan {
         }
         let of = |phase: fn(&InputLatency) -> f64| {
             let mut sorted: Vec<f64> = self.inputs.iter().map(phase).collect();
-            sorted.sort_by(f64::total_cmp);
+            sorted.sort_short_by(f64::total_cmp);
             Distribution::new(
                 percentile(&sorted, 0.50),
                 percentile(&sorted, 0.90),

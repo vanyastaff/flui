@@ -11,6 +11,7 @@
 //! The Rust value of a drag never crosses this boundary: an offer names the
 //! session, and only the source's own runtime redeems the name for the value.
 
+use flui_foundation::ShortSort as _;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -351,7 +352,7 @@ impl OsDragTerms {
             .iter()
             .map(|descriptor| descriptor.format.essence())
             .collect();
-        offered.sort_unstable();
+        offered.sort_short();
         if offered.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(DragRequestError::DuplicateFormat);
         }

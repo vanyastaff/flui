@@ -238,6 +238,7 @@ fn a_label_answers_as_its_lines_do() {
                     max_lines: None,
                     wrap,
                     overflow: TextOverflow::Visible,
+                    hyphens: crate::typography::Hyphens::Manual,
                     max_height: None,
                 };
                 let of = |context: &mut TextContext, within, purpose| {
@@ -298,6 +299,7 @@ fn on_the_left(spans: &[(SharedText, Option<TextStyle>)], max_width: f32) -> Par
         max_lines: None,
         wrap: true,
         overflow: TextOverflow::Visible,
+        hyphens: crate::typography::Hyphens::Manual,
         max_height: None,
     }
 }

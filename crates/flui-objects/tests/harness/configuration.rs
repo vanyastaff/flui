@@ -404,7 +404,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderBlendGroup::new(BlendMode::Multiply))).child(leaf())
     }),
     ("RenderMask", || {
-        box_node(RenderMask::new()).child(leaf()).child(leaf())
+        box_node(Mounted::new(RenderMask))
+            .child(leaf())
+            .child(leaf())
     }),
     ("RenderMeshGradient", || {
         let mesh = MeshGradient::try_even(2, [Color::WHITE; 4]).expect("a grid of 2 by 2");

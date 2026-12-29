@@ -682,10 +682,11 @@ impl PipelineCell {
     /// is its own doing. A frame driver leaves this out where a build waited before the first layout
     /// of the frame.
     pub fn answering_layout<R>(&self, build: impl FnOnce() -> R) -> R {
-        let is_asked = self.with_mut(|owner| owner.scheduler.take_asked_from_outside());
-        let built = build();
-        self.with_mut(|owner| owner.scheduler.restore_asked_from_outside(is_asked));
-        built
+        let _restored = AskedBefore {
+            cell: self,
+            is_asked: self.with_mut(|owner| owner.scheduler.take_asked_from_outside()),
+        };
+        build()
     }
 
     /// Reports the semantics diagnostics the last frames queued to `tracing`
@@ -808,6 +809,22 @@ impl WeakPipelineCell {
         self.0
             .upgrade()
             .map_or(DevicePixelRatio::ONE, |slot| slot.device_pixel_ratio.get())
+    }
+}
+
+/// Puts back whether something else asked for a layout when dropped, unwinding included.
+struct AskedBefore<'a> {
+    cell: &'a PipelineCell,
+    is_asked: bool,
+}
+
+impl Drop for AskedBefore<'_> {
+    fn drop(&mut self) {
+        // Never blocked in a build that returns. One that unwinds may hold the owner still: its
+        // answer is lost then, and a second panic is not raised.
+        if let Ok(mut owner) = self.cell.0.owner.try_borrow_mut() {
+            owner.scheduler.restore_asked_from_outside(self.is_asked);
+        }
     }
 }
 

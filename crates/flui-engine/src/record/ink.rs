@@ -80,6 +80,19 @@ impl PixelBox {
         }
     }
 
+    /// The box in root coordinates, `None` where it holds nothing.
+    pub(crate) fn rect(self) -> Option<Rect<f64>> {
+        let edge = f64::from;
+        (self.left < self.right && self.top < self.bottom).then(|| {
+            Rect::from_ltrb(
+                edge(self.left),
+                edge(self.top),
+                edge(self.right),
+                edge(self.bottom),
+            )
+        })
+    }
+
     /// The box moved by `x` and `y`.
     pub(crate) fn offset(self, x: f32, y: f32) -> Self {
         Self {

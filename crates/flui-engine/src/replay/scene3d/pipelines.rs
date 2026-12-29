@@ -156,6 +156,8 @@ impl MeshPipelines {
                 // The split-sum DFG table and its clamping sampler (ADR-0435 §3).
                 texture(3, FILTERABLE),
                 sampler(4, wgpu::SamplerBindingType::Filtering),
+                // The environment map (ADR-0569), read through the same sampler.
+                cube_texture(5),
             ],
         );
         let [range_map, range_params] = ImageRangeBinding::layout_entries();
@@ -464,6 +466,17 @@ fn texture(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGrou
             sample_type,
         },
         count: None,
+    }
+}
+
+fn cube_texture(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        ty: wgpu::BindingType::Texture {
+            multisampled: false,
+            view_dimension: wgpu::TextureViewDimension::Cube,
+            sample_type: FILTERABLE,
+        },
+        ..texture(binding, FILTERABLE)
     }
 }
 

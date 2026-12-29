@@ -63,6 +63,10 @@
   live and predicted alike; `Kid::overlay`, a child that decides nothing of the size and is not asked
   for one; and `Room::OPEN`, `open`, `flipped` and `clamp_keeping_ratio`.
 
+- **`flui-rendering`**: the kind of children `Many<BoxProtocol>`, for a box of several: its body is lent
+  `Kids`, an iterator that gives each child once. The hook `only_drawn` names a child that is painted
+  and neither hit nor presented, and `clip_in_paint` cuts a node as `clip` does, in its own picture and
+  without a layer. The `paint` hook of such a box is given a context that paints a child by its slot.
 - **`flui-rendering`**: what a node remembers from frame to frame, `#[remembers(M)]` on a configuration, and
   `layout::Cx`, the third argument of a `BoxLayout` body. `memory` reads it, `remember` and
   `remember_settled` leave the next one, and `propose` asks something outside, a `Decides`, to start a
@@ -284,6 +288,8 @@
 - **`flui-rendering`**: `RenderAbstractViewport`, `RevealedOffset` and further items without a caller.
 - **`flui-objects`**: `RenderCenter`, in place of which stands `RenderAlign::new(Alignment::CENTER)`,
   with `with_width_factor` and `with_height_factor`.
+- **`flui-objects`**: `RenderMask::new` and its `Default`: the mask is a unit struct, mounted by
+  `Mounted::new(RenderMask)`.
 - **`flui-objects`**: the setters of the fifteen boxes of one child that are configurations now, and
   `has_visual_overflow` of `RenderConstraintsTransformBox` and `RenderFittedBox`, and `scale_factors`,
   `align_offset`, `source_offset` and `effective_transform` of the latter.

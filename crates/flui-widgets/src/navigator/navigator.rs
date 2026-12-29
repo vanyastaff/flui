@@ -33,6 +33,7 @@
 //! There are no named routes: a page with a name is a `Router` route value,
 //! and its location is its name (ADR-0330).
 
+use flui_foundation::ShortSort as _;
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::marker::PhantomData;
@@ -389,7 +390,7 @@ impl NavigatorShared {
             .iter()
             .map(|(id, peer)| (*id, Rc::clone(&peer.rebind_clock)))
             .collect();
-        peers.sort_unstable_by_key(|(id, _)| *id);
+        peers.sort_short_by_key(|(id, _)| *id);
         let mut failure = flui_foundation::panic::FirstPanic::new();
         for (_, rebind) in peers {
             let current = self.vsync.borrow().clone();

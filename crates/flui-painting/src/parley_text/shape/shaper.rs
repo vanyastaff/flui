@@ -12,7 +12,7 @@ use super::bold_advance::{BoldAdvance, bold_advances};
 use super::breaking::{Kept, allocated, break_above, break_width, line_limit, placing_alignment};
 use super::cutting::Cutting;
 use super::family::{family, holds_exactly};
-use super::hyphen::{fit_hyphens, narrowest_with_hyphens};
+use super::hyphen::{Hyphenated, fit_hyphens, narrowest_with_hyphens};
 use super::kept_lines::KeptLines;
 use super::label::Label;
 use super::line_boxes::LineBoxes;
@@ -26,7 +26,7 @@ use crate::parley_text::inline_box;
 use crate::parley_text::shape_cache::{Held, Made, Shaping};
 use crate::parley_text::stable_widths::{StableWidths, break_lines};
 use crate::text_layout::{SPARE_SPAN_TEXT, TextContext, TextLayoutError};
-use crate::typography::{FontStyle, SharedText, TextAlign, TextOverflow, TextStyle};
+use crate::typography::{FontStyle, Hyphens, SharedText, TextAlign, TextOverflow, TextStyle};
 
 /// What stands for the text an ellipsis leaves out, in every script.
 static ELLIPSIS: LazyLock<SharedText> = LazyLock::new(|| "…".into());
@@ -278,9 +278,12 @@ impl TextContext {
         let kept = if let Some(cutting) = &mut cutting {
             let max_lines = line_limit(paragraph.max_lines);
             let text = Arc::clone(&shaped.text);
-            let text = &*text;
+            let text = Hyphenated {
+                text: &text,
+                hyphens: shaped.hyphens,
+            };
             cutting.set_height(paragraph.max_height);
-            let hard = cutting.cut_hard_lines(shaped.laid_out(), text, box_width, max_lines);
+            let hard = cutting.cut_hard_lines(shaped.laid_out(), text.text, box_width, max_lines);
             #[cfg(any(test, feature = "testing"))]
             {
                 self.rebroken += u64::from(hard.is_none() && !shaped_anew);
@@ -293,7 +296,7 @@ impl TextContext {
                 count: lines.kept,
                 dropped: lines.total > lines.kept,
                 reach: lines.reach,
-                text: cutting.kept_text(text, &lines),
+                text: cutting.kept_text(text.text, &lines),
                 stable_widths: lines.stable(box_width),
             }
         } else {
@@ -315,9 +318,12 @@ impl TextContext {
                 }
             };
             let text = Arc::clone(&shaped.text);
+            let of = Hyphenated {
+                text: &text,
+                hyphens: shaped.hyphens,
+            };
             // The widths beside this one were tried with no hyphen on a line.
-            let stable_widths = if fit_hyphens(shaped.layout_mut(), &text, width, usize::MAX, None)
-            {
+            let stable_widths = if fit_hyphens(shaped.layout_mut(), of, width, usize::MAX, None) {
                 StableWidths::only(width)
             } else {
                 stable_widths
@@ -338,7 +344,11 @@ impl TextContext {
             };
             let aligned = Some((alignment, alignment_width));
             let text = Arc::clone(&shaped.text);
-            break_above(shaped.layout_mut(), &text, width, above, aligned);
+            let of = Hyphenated {
+                text: &text,
+                hyphens: shaped.hyphens,
+            };
+            break_above(shaped.layout_mut(), of, width, above, aligned);
             #[cfg(any(test, feature = "testing"))]
             {
                 self.rebroken += 1;
@@ -348,7 +358,7 @@ impl TextContext {
         let cuts = cutting.as_ref().map_or(&[][..], |cutting| &cutting.lines);
         let mut lines = KeptLines::of(shaped.laid_out(), kept.count, cuts, kept.reach, line_height);
         if justified {
-            lines = lines.justified(shaped.laid_out(), &shaped.text, cuts);
+            lines = lines.justified(shaped.laid_out(), shaped.hyphenated(), cuts);
         }
         let layout = shaped.laid_out();
         lines = lines.at_the_foot_of_the_text(layout, cuts, || match &cutting {
@@ -417,6 +427,7 @@ impl TextContext {
             max_lines: None,
             wrap: false,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             ..*paragraph
         })?;
         let width = ellipsis.reach();
@@ -672,10 +683,15 @@ impl TextContext {
             return Err(TextLayoutError::NonFiniteGeometry);
         }
         let of_text = (widths.min, widths.max);
-        let narrowest = narrowest_with_hyphens(into.layout_mut(), &text, of_text);
+        let hyphens = paragraph.hyphens;
+        let of = Hyphenated {
+            text: &text,
+            hyphens,
+        };
+        let narrowest = narrowest_with_hyphens(into.layout_mut(), of, of_text);
         into.layout_mut().break_all_lines(paragraph.shaped_width());
         into.forget();
-        into.text = text;
+        (into.text, into.hyphens) = (text, hyphens);
         into.content_widths = (narrowest, widths.max);
         into.set_closer = sets_closer(paragraph);
         into.one_line_box = set_one_line_box(paragraph);
