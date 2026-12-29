@@ -538,7 +538,8 @@ build fields only when its commit held no reader's panic, so the next change of 
 rebuilds the button out of its error view. The label still takes the foreground at build, folded
 into its text style, so the text style compared for a rebuild carries it. A style or theme change
 that leaves the states alone commits in `build` and repaints the surface.
-`checkbox_states_at_paint`, `selection_states_at_paint` and
+`checkbox_states_at_paint`, `selection_states_at_paint`,
+`hovering_and_pressing_a_fab_repaints_without_building` and
 `button_states_at_paint` (the hover and press counts, a padding that varies by state, a
 panicking resolver, a style or theme change, a button removed while pressed),
 `a_resolver_that_panics_commits_no_field`, `a_panicking_record_reader_does_not_drop_the_rebuild`,

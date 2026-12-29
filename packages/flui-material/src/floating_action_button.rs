@@ -10,6 +10,7 @@ use flui_sdk::painting::styling::BorderRadius;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{PaintValue, RecordField};
 use flui_sdk::rendering::BoxConstraints;
+use flui_sdk::rendering::objects::RenderPhysicalModel;
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
@@ -312,8 +313,11 @@ impl PaintedStyle for FabElevation {
 
     const UNRESOLVED: (f64,) = (0.0,);
 
+    /// The elevation the surface paints, so that two a theme gives and the surface shows alike
+    /// (`NaN`, one below zero) are one value to the source.
     fn resolve(&self, states: WidgetStates) -> (f64,) {
-        (resolve_elevation(&states, self.enabled),)
+        let elevation = resolve_elevation(&states, self.enabled);
+        (RenderPhysicalModel::shadow_elevation(elevation),)
     }
 }
 
