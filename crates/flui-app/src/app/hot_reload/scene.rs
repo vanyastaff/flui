@@ -2,10 +2,7 @@
 //! [`AppConfig::dev_scene`], and the hook each event loop builds with it, which may draw a
 //! window's frame in place of the widget tree (ADR-0391).
 
-use std::{fmt, sync::Arc};
-
-#[cfg(not(target_arch = "wasm32"))]
-use std::rc::Rc;
+use std::{fmt, rc::Rc};
 
 #[cfg(not(target_arch = "wasm32"))]
 use flui_foundation::panic::FirstPanic;
@@ -16,22 +13,22 @@ use super::{Lent, hook_slot::HookSlot};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::app::{AppConfig, runner::raster_host::RasterSlot, ui_runtime::UiRuntime};
 
-type Factory = dyn Fn() -> Box<dyn DevSceneHook> + Send + Sync;
+type Factory = dyn Fn() -> Box<dyn DevSceneHook>;
 
-/// What builds an application's scene hook, once per event loop on its owner thread. The factory
-/// crosses threads inside the configuration, and the hook never does.
+/// What builds an application's scene hook, once per event loop. Clones of the configuration share
+/// the factory and never a hook.
 #[derive(Clone)]
 pub(crate) struct DevSceneFactory(
     #[cfg_attr(
         target_arch = "wasm32",
         expect(dead_code, reason = "the web runner drives no scene hook")
     )]
-    Arc<Factory>,
+    Rc<Factory>,
 );
 
 impl DevSceneFactory {
-    pub(crate) fn new<H: DevSceneHook>(make: impl Fn() -> H + Send + Sync + 'static) -> Self {
-        Self(Arc::new(move || Box::new(make())))
+    pub(crate) fn new<H: DevSceneHook>(make: impl Fn() -> H + 'static) -> Self {
+        Self(Rc::new(move || Box::new(make())))
     }
 }
 
@@ -74,8 +71,8 @@ impl ScenePlugin {
     /// frame this wake and hands the answer to [`PluginFrame::finish`]. `None`
     /// with no hook installed (one `Option` check), while no frame runs (its
     /// window cannot be seen, or is given none, so nothing is drawn), and when
-    /// the hook drew nothing, refused the
-    /// scene or panicked: the widget frame runs as without a hook.
+    /// the hook drew nothing, refused the scene or panicked: the widget frame
+    /// runs as without a hook.
     pub(crate) fn own_frame(
         &self,
         ui_runtime: &UiRuntime,

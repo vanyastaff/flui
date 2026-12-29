@@ -2604,7 +2604,7 @@ fn application_target() -> CliResult<crate::build::util::cargo::CargoTarget> {
 /// Watches the scene crate's `src/` directory for changes and rebuilds/pushes
 /// the scene plugin `.so` to the device without restarting the app.
 /// A host app that installs `flui_hot_reload::ScenePluginHook` with
-/// `AppConfig::dev_reload` detects the new `.so` via mtime polling and
+/// `AppConfig::dev_scene` detects the new `.so` via mtime polling and
 /// reloads it; the Android runner warns when the library is on the device but
 /// no hook is installed.
 ///

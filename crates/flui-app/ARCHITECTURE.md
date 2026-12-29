@@ -897,12 +897,12 @@ attachment lifetime, panic containment and platform limits.
 ### Every native host lets the scene plugin own a frame, through one seam
 
 Every native runner (Windows, macOS, Linux, iOS and Android) asks
-`ScenePlugin::own_frame` (`app/hot_reload.rs`) at the start of each
+`ScenePlugin::own_frame` (`app/hot_reload/scene.rs`) at the start of each
 presentation's frame, after the owner-inbox drain and before the dirty gate
-(ADR-0391). It answers `None` with no hook installed, with one that draws no
-scenes (`DevReloadHook::draws_scenes`), while the presentation's frames are off
+(ADR-0391). The hook is the one the loop built with the factory of `AppConfig::dev_scene` as it
+started (ADR-0311 §3). It answers `None` with no hook installed, while the presentation's frames are off
 and when the hook drew nothing or panicked; the widget frame then runs. A lent
-scene is drawn within the call, so an application whose hook draws scenes is
+scene is drawn within the call, so an application with a scene hook is
 placed inline on every host (`desktop_placement`). Its `Some(PluginFrame)`
 is spent by `PluginFrame::finish` in place of the widget frame: the runtime's
 background pump consumes the frame request and serves commands, tasks and due
@@ -913,7 +913,7 @@ first reveal. Pinned by
 
 ### Scene rendering discharges the plugin payload lifetime obligation
 
-The host calls unsafe `DevReloadHook::scene_frame` with only its synchronous
+The host calls unsafe `DevSceneHook::scene_frame` with only its synchronous
 callback that lends the scene to the window's slot (`RasterSlot::render_immediate`,
 `RasterHost::render_immediate`, ADR-0108, ADR-0305 §10). The engine walks
 borrowed layers and ignores annotated-region payloads. Cached image bytes

@@ -1060,7 +1060,7 @@ fn a_retired_ui_runtime_leaves_the_record() {
     let (ui_runtime, handle) = registered(&reload);
     let record_holds = |id| {
         reload
-            .0
+            .reload
             .as_ref()
             .expect("the hook is installed")
             .0

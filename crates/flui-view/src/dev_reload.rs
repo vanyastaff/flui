@@ -1,26 +1,26 @@
-//! The development-reload seam (ADR-0311 §1).
+//! The development-reload seam (ADR-0311 §1, §3).
 //!
-//! A reload tool (`flui-hot-reload`'s image hook and scene plugin today)
-//! implements [`DevReloadHook`]; the application installs the instance on its
-//! configuration (`flui_app::AppConfig::dev_reload`), and the host drives
-//! it. The trait lives here, below the runtime, so the host never names the
+//! A reload tool implements one of two hooks: [`DevReloadHook`], which reports
+//! new code for the widget tree to run (`flui-hot-reload`'s image hook), or
+//! [`DevSceneHook`], which draws whole frames in its place (its scene plugin).
+//! The application installs them on its configuration
+//! (`flui_app::AppConfig::dev_reload` and `dev_scene`), and the host drives
+//! them. The traits live here, below the runtime, so the host never names the
 //! tool and the tool never names the host: `flui-app` has no edge to any
 //! reload crate, and a reload package reaches this module through `flui-sdk`
 //! (`flui_sdk::view::dev_reload`).
 //!
 //! # What the host promises
 //!
-//! Which methods a host calls depends on the platform:
+//! A host calls every method of a hook it drives, and logs once that it does
+//! not drive an installed one:
 //!
-//! | Host | `attach` / `detach` | `poll` | `scene_frame` |
-//! |------|---------------------|--------|---------------|
-//! | desktop, iOS | yes | yes | every frame, for a hook that [draws scenes](DevReloadHook::draws_scenes) |
-//! | Android | no | no | the same |
-//! | web | no | no | no |
+//! | Host | [`DevReloadHook`] | [`DevSceneHook`] |
+//! |------|-------------------|------------------|
+//! | desktop, iOS | driven | driven |
+//! | Android | not driven | driven |
+//! | web | not driven | not driven |
 //!
-//! So an image hook ([`DevReloadHook::poll`]-driven) does nothing on Android,
-//! and a scene plugin ([`DevReloadHook::scene_frame`]) draws on every native
-//! host; the Android host logs which calls it makes when a hook is installed.
 //! Where a host calls them:
 //!
 //! - [`DevReloadHook::attach`] runs once per event loop, on the owner thread,
@@ -43,13 +43,12 @@
 //!   [`DevReloadHook::applied`] (a reassemble once for the version, when every UI runtime that
 //!   reassembled to it ended the frame after, ADR-0394 §4), then to the loop's development agents
 //!   ([`DevAgentHook::code_reloaded`](crate::dev_agent::DevAgentHook::code_reloaded)).
-//! - [`DevReloadHook::scene_frame`] runs on the owner thread at the start of
+//! - [`DevSceneHook::scene_frame`] runs on the owner thread at the start of
 //!   each window's frame, before the widget pipeline, with the window's
-//!   physical size: not while the window's frames are off, nor for a hook that
-//!   draws no scenes. An application with one that does draws every window on
-//!   the owner thread, on every host, within the call that lends the scene.
+//!   physical size, and not while the window's frames are off.
 //! - A hook that panics in any method is dropped and never called again; the
-//!   frame that caught the panic continues without a reload.
+//!   frame that caught the panic continues without it, and a hook of the other
+//!   kind goes on.
 //!
 //! The per-call seam ADR-0094 §1 also describes, which routes each framework
 //! call into user code through a patcher's jump table, arrives with a code

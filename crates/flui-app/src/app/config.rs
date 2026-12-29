@@ -704,12 +704,11 @@ impl AppConfig {
     /// Each event loop of a native runner calls `make` once, on its owner
     /// thread and before its first window, and asks the hook it returns for
     /// every window's frame, whatever configuration the window was opened
-    /// with. The hook stays on that thread, so it may hold an `Rc`; `make` is
-    /// `Send + Sync` because the configuration crosses threads. A `make` or a
-    /// hook that panics is logged and leaves the loop without the hook. Every
-    /// window of an application with a scene hook is drawn on the thread that
-    /// runs its loop, where a raster thread draws them otherwise. The web
-    /// runner drives no scene hook, and logs that one is installed.
+    /// with. The hook and `make` stay on that thread, so they may hold an `Rc`. A
+    /// `make` or a hook that panics is logged and leaves the loop without the
+    /// hook. Every window of an application with a scene hook is drawn on the
+    /// thread that runs its loop, where a raster thread draws them otherwise.
+    /// The web runner drives no scene hook, and logs that one is installed.
     ///
     /// ```
     /// use std::rc::Rc;
@@ -737,7 +736,7 @@ impl AppConfig {
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
     pub fn dev_scene<H: flui_view::dev_reload::DevSceneHook>(
         mut self,
-        make: impl Fn() -> H + Send + Sync + 'static,
+        make: impl Fn() -> H + 'static,
     ) -> Self {
         self.dev_scene = Some(DevSceneFactory::new(make));
         self

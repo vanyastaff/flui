@@ -190,7 +190,7 @@ Runs Build → Layout → Paint inside the `.so` via `PluginPipeline`. A reload 
 
 | Crate | Responsibility |
 |-------|----------------|
-| **`flui-hot-reload`** | Runtime half, linked by the app: `DynLib`, `ScenePlugin`, `HotReloadDriver`, and the `DevReloadHook`s a host installs with `AppConfig::dev_reload`: `ImageReloadHook`, which the development launcher installs, and `ScenePluginHook` |
+| **`flui-hot-reload`** | Runtime half, linked by the app: `DynLib`, `ScenePlugin`, `HotReloadDriver`, and the hooks a host installs: `ImageReloadHook` with `AppConfig::dev_reload`, which the development launcher does, and `ScenePluginHook` with `AppConfig::dev_scene` |
 | **`flui-cli`** | Dev-machine half: the `SourceWatcher` (`src/watch.rs`), the build pipeline (`src/build/`, once `flui-build`), `flui run`, `flui run --scene` |
 
 Do **not** add a second file-watcher implementation. Extend `flui-cli`'s `watch::SourceWatcher`. The env-var name the CLI sets (`FLUI_HOT_RELOAD`) is duplicated from `flui_hot_reload::env` and pinned by a test in `commands/run.rs`.
@@ -203,7 +203,7 @@ Terminal 1 — build plugin on change:
 cargo watch -w examples/desktop_scene -x "build -p flui-desktop-scene"
 ```
 
-Terminal 2 — run the host, a FLUI application that installs `ScenePluginHook` through `AppConfig::dev_reload`:
+Terminal 2 — run the host, a FLUI application that installs `ScenePluginHook` through `AppConfig::dev_scene`:
 
 ```bash
 # Loads target/debug/libflui_scene.so (.dylib on macOS, flui_scene.dll on
@@ -231,7 +231,7 @@ WASM has no `dlopen`. `flui run --device browser:<browser>` serves the wasm32 bu
 
 ## iOS
 
-`flui run` on the iOS Simulator builds, installs and launches the application once: an edit does not reach it until the Simulator loads images (ADR-0394 §6, a row of [`platform-parity.md`](platform-parity.md)). The iOS runner polls a `DevReloadHook` the application installs as every native runner does (`run_app` → `bootstrap_ios`), so a scene plugin's hook draws there; a production App Store build has no mutable library to load.
+`flui run` on the iOS Simulator builds, installs and launches the application once: an edit does not reach it until the Simulator loads images (ADR-0394 §6, a row of [`platform-parity.md`](platform-parity.md)). The iOS runner asks the scene hook the application installs as every native runner does (`bootstrap_ios`), so a scene plugin draws there; a production App Store build has no mutable library to load.
 
 One iOS-specific requirement is structural rather than a platform limit. A plugin `cdylib` statically links its own `flui-painting` while never linking `flui-engine`. iOS exposes no system font to a fontdb scan, so a plugin that shaped on host fonts alone would have no face. Every `FontCollection` holds the embedded `Roboto-Regular` with `bundled-fonts`, and the plugin's pipeline shapes on a bundled-only collection (ADR-0416 §3), so every image linking the shaper renders text without the engine and without a host scan.
 
@@ -257,7 +257,7 @@ if let Some(ref mut d) = driver {
 }
 ```
 
-A `flui-app` application writes no such loop: it installs `ScenePluginHook` with `AppConfig::dev_reload`, and every native runner draws the plugin's scene in its windows (ADR-0391).
+A `flui-app` application writes no such loop: it installs `ScenePluginHook` with `AppConfig::dev_scene`, and every native runner draws the plugin's scene in its windows (ADR-0391).
 
 ## Design Constraints
 

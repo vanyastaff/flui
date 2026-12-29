@@ -1,24 +1,27 @@
-//! The host half of the development-reload seam (ADR-0311 §1).
+//! The host half of the development-reload seam (ADR-0311).
 //!
 //! `flui-app` names no reload tool. An application that wants hot reload
-//! installs a [`DevReloadHook`] on its configuration
-//! ([`AppConfig::dev_reload`]); this module is the only code that calls
-//! it, and every runner goes through the crate-private wrappers below:
+//! installs a [`DevReloadHook`] or a
+//! [`DevSceneHook`](flui_view::dev_reload::DevSceneHook) on its configuration
+//! ([`AppConfig::dev_reload`], `AppConfig::dev_scene`); this module is the
+//! only code that calls them, and every runner goes through the
+//! crate-private wrappers below:
 //!
-//! - `CodeReload` (desktop and iOS): attaches the hook once per loop,
+//! - `CodeReload` (desktop and iOS): attaches the reload hook once per loop,
 //!   polls it at each UI runtime's frame boundary and keeps the loop's record of
 //!   versions (`record`, ADR-0393 §3), which reassembles each UI runtime once
 //!   per version, and reports each outcome to the hook's `applied` and to the
 //!   loop's development agents (ADR-0393 §5);
-//! - `ScenePlugin` (every native runner: desktop, iOS and Android): lets the
-//!   hook's scene plugin own a presentation's frame (ADR-0391). Every native
+//! - `ScenePlugin` (`scene`; every native runner: desktop, iOS and Android):
+//!   lets the scene hook own a presentation's frame (ADR-0391). Every native
 //!   runner asks it the same way, at the start of each presentation's frame,
 //!   and runs `PluginFrame::finish` in place of the widget frame when the
-//!   plugin drew. The Android runner never attaches or polls.
+//!   plugin drew.
 //!
 //! With no hook installed every wrapper is inert: attaching starts nothing,
-//! polling never reloads, and no scene plugin claims a frame. The web runner
-//! drives no hook.
+//! polling never reloads, and no scene plugin claims a frame. The Android
+//! runner drives no reload hook and the web runner neither, which
+//! `log_undriven_hooks` says as they start.
 //!
 //! # Failure containment
 //!
@@ -26,8 +29,8 @@
 //! and no lock held, so a hook that re-enters the host (a `wake` whose
 //! redraw pumps a frame synchronously) finds the slot empty and the nested
 //! call is a no-op instead of a deadlock. A call that panics is logged, and
-//! the hook is dropped — inside its own containment, because its `Drop` may
-//! panic too — and never called again; the frame that caught the panic
+//! the hook is dropped, inside its own containment because its `Drop` may
+//! panic too, and never called again; the frame that caught the panic
 //! continues, and the UI runtime is untouched.
 
 #[cfg(not(target_arch = "wasm32"))]

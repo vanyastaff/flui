@@ -1657,11 +1657,10 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
 /// hook is asked once for the wake's frame, at the window's physical size,
 /// the frame request the wake served is consumed, and the frame reveals the
 /// window. A hook that panics is contained, the widget frame runs and the reload
-/// hook beside it is still served. A
-/// window whose frames are off does not ask the hook.
-/// The plugin's scene and a widget frame the
-/// pump ran each answer the open through `Windows` the window's first frame
-/// waits for; a wake whose frames are off answers nothing.
+/// hook beside it is still served. A window whose frames are off does not ask
+/// the hook. The plugin's scene and a widget frame the pump ran each answer the
+/// open through `Windows` the window's first frame waits for; a wake whose
+/// frames are off answers nothing.
 ///
 /// Red-check: take the `ScenePlugin::own_frame` call out of
 /// `DesktopFrameDriver::turn` and the drawing hook is never asked, nothing is

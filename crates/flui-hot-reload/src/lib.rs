@@ -102,7 +102,7 @@
 //! ## Installing in a host
 //!
 //! A `flui-app` host does not drive these types itself: it installs a
-//! development reload hook (ADR-0311) on its configuration, and the runner
+//! development hook (ADR-0311) on its configuration, and the runner
 //! drives it. With the `host-hook` feature, `ImageReloadHook` loads the
 //! images `flui run` builds of an application's code (ADR-0394), which the
 //! development launcher installs, and `ScenePluginHook` lets a scene plugin

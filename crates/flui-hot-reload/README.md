@@ -30,8 +30,8 @@ with `cargo ndk` and pushes it to the device ([`docs/hot-reload.md`](../../docs/
 
 ## Installing in a host
 
-`flui-app` does not depend on this crate. A host installs one of its
-`DevReloadHook`s (ADR-0311) on its configuration, and the runner drives it.
+`flui-app` does not depend on this crate. A host installs one of its hooks
+(ADR-0311) on its configuration, and the runner drives it.
 The hooks sit behind the `host-hook` feature, which only a host's development
 build turns on (an application adds this package itself, ADR-0311 §6, or runs
 under the launcher `flui run` builds); a scene plugin leaves it off. The
