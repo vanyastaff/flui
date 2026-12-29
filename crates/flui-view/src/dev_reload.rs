@@ -12,12 +12,13 @@
 //!
 //! # What the host promises
 //!
-//! A host calls every method of a hook it drives, and logs once that it does
+//! A host calls the methods of a hook it drives, and logs once that it does
 //! not drive an installed one:
 //!
 //! | Host | [`DevReloadHook`] | [`DevSceneHook`] |
 //! |------|-------------------|------------------|
-//! | desktop, iOS | driven | driven |
+//! | desktop | driven | driven |
+//! | iOS | driven, but for [`run_entry`](DevReloadHook::run_entry): it cannot restart in the process | driven |
 //! | Android | not driven | driven |
 //! | web | not driven | not driven |
 //!

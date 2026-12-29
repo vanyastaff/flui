@@ -65,6 +65,8 @@ use flui_foundation::panic::FirstPanic;
     not(target_arch = "wasm32")
 ))]
 pub(crate) mod hand_over;
+#[cfg(not(target_arch = "wasm32"))]
+mod hook_slot;
 #[cfg(all(
     any(flui_dev_reload, feature = "testing"),
     any(target_os = "linux", target_os = "macos", windows)
@@ -72,8 +74,6 @@ pub(crate) mod hand_over;
 pub(crate) mod launcher;
 // Only the desktop and iOS runners poll the hook, so the record is read
 // nowhere else.
-#[cfg(not(target_arch = "wasm32"))]
-mod hook_slot;
 #[cfg_attr(
     any(target_arch = "wasm32", target_os = "android"),
     expect(
@@ -109,8 +109,8 @@ pub(crate) use scene::warn_of_an_unloaded_plugin;
 #[derive(Clone)]
 pub struct DevReload(Arc<CrossThreadMutex<Slot>>);
 
-// The web runner drives no hook, and the Android runner only asks it for
-// scene frames, so neither reads the ui_runtime bookkeeping.
+// The web and Android runners drive no reload hook, so neither reads the
+// ui_runtime bookkeeping.
 #[cfg_attr(
     any(target_arch = "wasm32", target_os = "android"),
     expect(
@@ -251,7 +251,6 @@ impl DevReload {
     /// (ADR-0393 §5), each with no lock held. A hook lent to another call (it re-entered the
     /// host) misses the report; one that panics in `applied` is disabled like in any call, and
     /// the agents are still told.
-    #[cfg(not(target_os = "android"))]
     fn report(&self, outcome: &ReloadOutcome<'_>) {
         let _reported = self.lend("applied", |hook| hook.applied(outcome));
         crate::app::runner::code_reloaded(outcome);
@@ -260,7 +259,6 @@ impl DevReload {
     /// Report the outcome of each version no UI runtime adds to any more (ADR-0394 §4), oldest
     /// first: one for the version, naming what every UI runtime that reassembled to it left
     /// behind.
-    #[cfg(not(target_os = "android"))]
     fn report_settled(&self) {
         let settled = self.0.lock().record.take_settled();
         for settled in settled {
@@ -272,7 +270,6 @@ impl DevReload {
     }
 
     /// The loop ended: detach the hook and forget every UI runtime.
-    #[cfg(not(target_os = "android"))]
     fn detach(&self) {
         let wake = {
             let mut slot = self.0.lock();
@@ -749,7 +746,8 @@ impl Drop for HookAttachment {
 ///
 /// The loop holds it, not the application scope: the hook is the tool's that
 /// loads new code, so a restart (ADR-0393 §4) keeps it attached, and the
-/// later application's own `AppConfig::dev_reload` is not installed. Dropped
+/// later application's own `AppConfig::dev_reload` is not installed. The scene
+/// hook is the loop's in the same way (`AppConfig::dev_scene`). Dropped
 /// at the loop's exit, which detaches the hook.
 #[cfg(all(
     not(target_os = "android"),

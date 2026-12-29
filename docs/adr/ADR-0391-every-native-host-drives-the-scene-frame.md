@@ -2,8 +2,8 @@
 
 - **Status:** Accepted (2026-11-20)
 - **Date:** 2026-11-20
-- **Revised:** 2026-12-23 (§2: a hook says whether it draws scenes, and its application's windows are
-  then drawn inline on every host, Wayland included)
+- **Revised:** 2026-12-23 (§2: the windows of an application with a scene hook are
+  drawn inline on every host, Wayland included)
 - **Supersedes:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) §4
   only for the `DevSceneHook` column of its table and the sentence that a desktop scene plugin runs
   through the package's own driver in `crates/flui-hot-reload/examples/scene_render.rs`: every

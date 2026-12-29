@@ -3,13 +3,14 @@
 //! row runs a whole application on the headless platform, where the window
 //! renders with the kit's stand-in renderer.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_app::testing::{HeadlessRun, HeadlessRunHandle, RunExit};
 use flui_app::{AppConfig, Application};
 use flui_layer::Scene;
 use flui_view::dev_reload::DevSceneHook;
+use flui_view::{NewWindow, OpenWindow};
 use flui_widgets::SizedBox;
 
 /// What the hooks of one configuration did.
@@ -32,6 +33,7 @@ enum Panics {
     Never,
     InItsFactory,
     InItsFrameAndItsDrop,
+    InItsDrop,
 }
 
 /// A hook that draws an empty scene and stays on the thread that built it.
@@ -50,7 +52,10 @@ impl DevSceneHook for Drawing {
         render: &mut dyn FnMut(&Scene, bool) -> bool,
     ) -> bool {
         count(&self.seen.asked);
-        assert!(self.panics == Panics::Never, "the hook's frame panics");
+        assert!(
+            self.panics != Panics::InItsFrameAndItsDrop,
+            "the hook's frame panics"
+        );
         render(&self.scene, false)
     }
 }
@@ -143,4 +148,47 @@ pub(crate) fn a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets() {
         (1, 1, 1)
     );
     quit(run);
+}
+
+/// A hook whose drop panics as the loop ends is destroyed contained: the run
+/// returns as any other.
+pub(crate) fn a_hook_that_panics_as_the_loop_ends_ends_with_it() {
+    let seen = Rc::new(Seen::default());
+    let run = running(drawing(&seen, Panics::InItsDrop));
+    assert_eq!(seen.destroyed.get(), 0, "kept while the loop runs");
+    quit(run);
+    assert_eq!((seen.built.get(), seen.destroyed.get()), (1, 1));
+}
+
+/// A window opened beside the main one asks the loop's hook for its frame, and
+/// opening it builds no hook of its own.
+pub(crate) fn a_second_window_asks_the_loops_hook() {
+    let seen = Rc::new(Seen::default());
+    let opened: Rc<RefCell<Option<OpenWindow>>> = Rc::default();
+    let kept = Rc::clone(&opened);
+    let run = HeadlessRun::start(
+        Application::new()
+            .config(drawing(&seen, Panics::Never))
+            .on_ready(move |_, windows| {
+                let window = windows
+                    .expect("the desktop runner hands on_ready the capability")
+                    .open(NewWindow::new(), SizedBox::square(10.0))
+                    .expect("the runner admits the open");
+                kept.replace(Some(window));
+            }),
+        SizedBox::square(10.0),
+    );
+    for _ in 0..8 {
+        run.run_owner_turn();
+    }
+    let windows = run.open_windows();
+    assert_eq!(windows.len(), 2, "the main window and the opened one");
+    for window in &windows {
+        let renderer = run.renderer(window).expect("the window renders");
+        assert!(renderer.frames_presented() > 0, "the window shows a frame");
+    }
+    assert_eq!(seen.built.get(), 1, "one hook for the loop");
+    assert!(seen.asked.get() >= 2, "each window's frame asks it");
+    quit(run);
+    assert_eq!(seen.destroyed.get(), 1);
 }

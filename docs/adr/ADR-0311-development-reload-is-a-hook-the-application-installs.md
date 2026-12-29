@@ -31,7 +31,7 @@
   [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md) (containment of
   user code); [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) §3 (the `Send` positions of the
   public API); [ADR-0215](ADR-0215-input-recording-and-backend-conformance.md) §1 (`InputTapFactory`,
-  the same factory shape); [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) §7
+  a factory called once per runtime); [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) §7
   (the development agent's hooks, which the loop owns the same way); [ADR-0097](ADR-0097-no-process-global-state-gate.md) (the `globals`
   entries); [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   §10 (the lent plugin scene is rendered inline)
@@ -50,7 +50,7 @@
 
 Hot reload reaches a running application through a seam in `flui-view` that names no reload tool.
 It was built ahead of the code patcher ADR-0094 proposed, whose spike failed on Windows; ADR-0094
-is rejected, so the seam had no accepted record. What `main` holds:
+is rejected, so the seam had no accepted record. What `main` held:
 
 | Fact | Evidence |
 |---|---|
@@ -330,7 +330,7 @@ user code:
 
 - Good, because the compiler holds the owner-thread rule, and owner-local state replaces the lock.
 - Good, because each hook's calls are the same on every host that drives it.
-- Good, because the shape is the one `InputTapFactory` already has.
+- Good, because the shape is `InputTapFactory`'s, without its thread bounds.
 - Bad, because it breaks `dev_reload`'s callers.
 
 ### 3. Delete the dlopen path and run without hot reload
@@ -361,4 +361,4 @@ user code:
   run it, then on Windows, macOS and Android devices.
 - **Revisit** this record when ADR-0266 §5 brings a thread per runtime: the factory may then be
   called per runtime instead of per loop.
-- The factory shape: `flui_runtime::InputTapFactory` (`crates/flui-runtime/src/input_tap.rs`).
+- A factory of the same purpose: `flui_runtime::InputTapFactory` (`crates/flui-runtime/src/input_tap.rs`).

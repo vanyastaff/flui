@@ -491,7 +491,7 @@ pub const BREAKING: &[Break] = &[
     },
     Break {
         version: ProtocolVersion::new(0, 90),
-        adr: "ADR-0311",
+        adr: "ADR-0403",
         // A hook that draws scenes is installed apart from the one that reloads code. The vocabulary of
         // the hooks an application is configured with gains a value a client reads alone
         // (`dev_scene`): an app speaking 0.90 refuses older clients, which do not know it.

@@ -708,6 +708,8 @@ impl AppConfig {
     /// `make` or a hook that panics is logged and leaves the loop without the
     /// hook. Every window of an application with a scene hook is drawn on the
     /// thread that runs its loop, where a raster thread draws them otherwise.
+    /// A development restart keeps the hook the loop started with, and does not
+    /// install the later application's.
     /// The web runner drives no scene hook, and logs that one is installed.
     ///
     /// ```

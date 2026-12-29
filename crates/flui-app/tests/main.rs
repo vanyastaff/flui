@@ -95,6 +95,14 @@ fn dev_scene() {
                 "a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets",
                 dev_scene::a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets as fn(),
             ),
+            (
+                "a_hook_that_panics_as_the_loop_ends_ends_with_it",
+                dev_scene::a_hook_that_panics_as_the_loop_ends_ends_with_it as fn(),
+            ),
+            (
+                "a_second_window_asks_the_loops_hook",
+                dev_scene::a_second_window_asks_the_loops_hook as fn(),
+            ),
         ],
     );
 }
