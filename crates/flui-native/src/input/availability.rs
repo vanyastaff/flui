@@ -52,6 +52,7 @@ pub const fn windows(direct_manipulation: bool) -> InputCapabilities {
 /// whether the click that activates a window is delivered, marked
 /// (`acceptsFirstMouse:`). Tablet proximity and point events carry pen
 /// pressure, tilt, twist and tangential pressure.
+/// A window starts OS drag sessions (`beginDraggingSessionWithItems:event:source:`).
 #[must_use]
 pub const fn macos() -> InputCapabilities {
     InputCapabilities::builder()
@@ -61,6 +62,7 @@ pub const fn macos() -> InputCapabilities {
         .touchpad_hold(Native)
         .window_move(Native)
         .first_click(Native)
+        .outgoing_drag(Native)
         .build()
 }
 
@@ -200,12 +202,11 @@ pub const fn x11(gestures: bool) -> InputCapabilities {
     }
 }
 
-/// When an OS drag session can start on Win32, X11, Wayland and Android: the
+/// When an OS drag session can start on Win32, AppKit, X11, Wayland and Android: the
 /// drag runs in its window and escalates when the pointer leaves
-/// it (ADR-0211 §2). Win32 starts them through OLE, X11 over XDND, Wayland
+/// it (ADR-0211 §2). Win32 starts them through OLE, AppKit through a dragging session, X11 over XDND, Wayland
 /// through `wl_data_device` and Android
-/// through `startDragAndDrop` (ADR-0348); AppKit reports outgoing
-/// drags `Unavailable` until its native session lands.
+/// through `startDragAndDrop` (ADR-0348).
 pub const DESKTOP_DRAG_START: flui_platform::transfer::drag::OsDragStart =
     flui_platform::transfer::drag::OsDragStart::OnLeavingWindow;
 
