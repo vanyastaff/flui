@@ -110,6 +110,37 @@ fn a_run_that_routes_no_exit_leaves_it_to_the_host() {
     assert_eq!(handler.exit_policy(&owner), ExitAnswer::HostDecides);
 }
 
+/// The desktop's bell reaches the capability providers of a run, and there is
+/// none to ring once the run is torn down.
+fn the_desktops_bell_reaches_the_providers_of_its_run() {
+    use flui_platform::capability::{
+        Bell, CompletionSource, OwnerPoster, PendingCompletions, ProviderContext, RuntimeLocals,
+    };
+
+    let bell = || {
+        let poster = OwnerPoster::new(|_| Ok(()));
+        let completions = CompletionSource::new(poster.clone(), PendingCompletions::new());
+        let locals = RuntimeLocals::new();
+        let host = super::APP_RUNTIME.with(|slot| slot.borrow().host_bridge());
+        ProviderContext::new(&poster, &completions, &locals, &host, None).bell()
+    };
+    let _clear = OwnerHostClearGuard::arm();
+    let rung = Rc::new(Cell::new(0));
+    let ring = Rc::clone(&rung);
+    let platform = HeadlessPlatform::new().with_bell(Bell::new(move || ring.set(ring.get() + 1)));
+    Box::new(platform)
+        .run(app_handler(|owner| {
+            install_owner_platform(owner);
+            Ok(())
+        }))
+        .expect("the run");
+    bell().expect("the host has a bell").ring();
+    assert_eq!(rung.get(), 1);
+
+    crate::app::runner::owner_dispatch::teardown_platform_ui_runtime();
+    assert!(bell().is_none(), "a bell of a run that ended");
+}
+
 #[test]
 fn app_handler_routes() {
     crate::table_test::run_table(
@@ -122,6 +153,10 @@ fn app_handler_routes() {
             (
                 "a failed bootstrap answers with no other run's routes",
                 a_failed_bootstrap_answers_with_no_other_runs_routes as fn(),
+            ),
+            (
+                "the desktop's bell reaches the providers of its run",
+                the_desktops_bell_reaches_the_providers_of_its_run as fn(),
             ),
             (
                 "a run that routes no exit leaves it to the host",

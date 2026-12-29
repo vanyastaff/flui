@@ -963,10 +963,20 @@ impl host::Launch for WaylandLoop {
     }
 
     fn bell(&self) -> Option<Bell> {
-        // The loop sends the request as it next waits. A proxy keeps no
-        // connection alive, and one whose connection ended asks for nothing.
+        // Sent at once: a turn that ends the loop does not wait again, and
+        // waiting is what sends the rest. Neither the proxy nor the weak
+        // backend keeps the connection alive.
         let bell = self.protocol.bell.clone()?;
-        Some(Bell::new(move || bell.ring(None)))
+        let backend = self.connection.backend().downgrade();
+        Some(Bell::new(move || {
+            let Some(backend) = backend.upgrade() else {
+                return;
+            };
+            bell.ring(None);
+            if let Err(error) = backend.flush() {
+                tracing::debug!(%error, "the compositor's bell is not rung");
+            }
+        }))
     }
 }
 

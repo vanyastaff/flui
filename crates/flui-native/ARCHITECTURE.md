@@ -5525,7 +5525,8 @@ that the window's press ends cancelled and its next click arrives whole, and
 the composition root hands it to the capability crates (ADR-0154 §9). X11 sends the core `Bell`
 request at the volume the user set; a sound server or a window manager hears it as XKB's bell event.
 Wayland rings `xdg_system_bell_v1` for no surface in particular, and answers `None` where the
-compositor has no such global. A bell holds no connection alive, so one kept past the loop rings
+compositor has no such global. Both send the ring at once, since a turn that ends the loop does not
+wait again. A bell holds no connection alive, so one kept past the loop rings
 nothing (`the_desktops_bell_is_the_servers`, `the_desktops_bell_is_the_compositors`).
 
 ### A popup of an X11 window is an override-redirect window the owner's turn brings to the server

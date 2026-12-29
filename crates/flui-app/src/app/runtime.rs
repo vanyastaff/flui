@@ -1586,6 +1586,7 @@ impl AppRuntime {
         let _prev = self.platform_primary_selection.borrow_mut().take();
         let _prev = self.platform_data_transfer.borrow_mut().take();
         let _prev = self.host_bridge.install_activity(None);
+        self.host_bridge.install_bell(None);
     }
 
     /// What the installed platform offers capability providers beyond the
@@ -1842,6 +1843,7 @@ impl Drop for AppRuntime {
         let _prev = self.platform_primary_selection.borrow_mut().take();
         let _prev = self.platform_data_transfer.borrow_mut().take();
         let _prev = self.host_bridge.install_activity(None);
+        self.host_bridge.install_bell(None);
     }
 }
 

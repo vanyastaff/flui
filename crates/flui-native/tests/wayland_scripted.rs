@@ -1256,11 +1256,8 @@ mod cases {
                     bell.ring();
                     keep.replace(Some(bell));
                 }
-                let proxy = owner.proxy();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(100));
-                    let _ = proxy.request_quit();
-                });
+                // In the turn of the bell: what rang is sent before the loop ends.
+                let _ = owner.proxy().request_quit();
                 Ok(())
             });
             Box::new(platform)

@@ -3560,14 +3560,23 @@ mod cases {
             .expect("request")
             .check()
             .expect("the listener is told of bells");
-        // The bells the server has told of since the last call.
+        // The volumes of the bells the server has told of since the last call.
         let bells = || {
             listener.sync().expect("the server answers");
             std::iter::from_fn(|| listener.poll_for_event().expect("the server's events"))
-                .filter(|event| matches!(event, Event::XkbBellNotify(_)))
-                .count()
+                .filter_map(|event| match event {
+                    Event::XkbBellNotify(bell) => Some(bell.percent),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
         };
 
+        let volume = listener
+            .get_keyboard_control()
+            .expect("request")
+            .reply()
+            .expect("the bell the user set")
+            .bell_percent;
         let platform = CurrentHost::X11.start().expect("the X11 platform");
         let kept: Rc<RefCell<Option<Bell>>> = Rc::default();
         let log = AppLog::new();
@@ -3583,10 +3592,10 @@ mod cases {
         platform
             .run(Rc::clone(&log) as Rc<dyn AppHandler>)
             .expect("the loop runs");
-        assert_eq!(bells(), 2);
+        assert_eq!(bells(), [volume; 2]);
 
         kept.take().expect("the loop started").ring();
-        assert_eq!(bells(), 0, "a bell rang after its loop ended");
+        assert_eq!(bells(), [0; 0], "a bell rang after its loop ended");
     }
 
     /// The server's screen saver, set to a second, stays off while a window
