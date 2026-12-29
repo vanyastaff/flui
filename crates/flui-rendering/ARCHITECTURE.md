@@ -172,6 +172,15 @@ question for an infinite width.
   configuration asks an old child its intrinsic size along the axis asked and its dry layout across
   that; it does not ask at all across a room that leaves no choice, which a child without a dry layout
   could not answer.
+- **Where the child lies is kept where a hook reads it.** `One<BoxProtocol, Kept>` stores the rectangle
+  the body placed the child in, once a pass, when it has ended with a size the walk accepts and with no
+  stand-in for a failed descendant below; from its beginning until then `Shown::is_sound` is `false` and
+  `Shown::overflows` is `true`, so a box that cuts what leaves it cuts. No other box pays for it.
+- **One matrix shows a child elsewhere.** The hook `present` answers it over the place of the child, for
+  the picture, the hits and the coordinates at once (`tests/presented_child.rs`). A plain move is a child
+  offset without a layer, anything else the transform of the node's effects, inside its `clip`.
+- **A child that decides no size is not asked.** `Kid::overlay` lays it over the box: a question about the
+  size does not reach it, one about its line does.
 
 ### Single-child baseline forwarding uses committed layout edges
 
@@ -858,13 +867,10 @@ repaint on an inline and a layered shape (see "the clip family" below for the co
 
 Two things this costs, both deliberate:
 
-1. **The matrix moved from a `FragmentOp::PushTransform` inside `paint` to the
-   `transform` field of `paint_effects`** — the opposite of the choice `RenderFittedBox`
-   documents for itself, which keeps its matrix in `paint` so it can open its
-   clip *outside* the transform layer. `RenderTransform` has no clip, so it has
-   no such ordering constraint, and only the `paint_effects` route is patchable. The
-   asymmetry between the two is intentional; a future reader comparing them
-   should not "fix" either toward the other.
+1. **The matrix is the `transform` field of `paint_effects`, and not a
+   `FragmentOp::PushTransform` inside `paint`**: only the field is patchable. A box whose
+   clip lies outside its matrix has both fields, since the fixed nesting puts the transform
+   innermost: `RenderFittedBox` states them by the hooks `clip` and `present`.
 2. **A translation at rest keeps the no-layer fast path** (`paint_effects`
    reports no transform, `paint` applies a plain child offset), so the fork
    between a layer and an offset is a layer-count change and the setters report
@@ -883,90 +889,25 @@ patched subtree matching a full repaint at every benchmark size, and the
 same-frame layout invariant the next entry states: **Unasserted:** no test pins
 this.
 
-**`RenderRotatedBox`.** A setter that compared the RAW value and relaid out
-on any inequality would cost a full relayout and repaint for two turns that
-merely differ — including two that share parity, like `0` and `2`.
+**`RenderRotatedBox`.** A change of the turn marks as little as it moves (`turn_change`,
+`crates/flui-objects/src/layout/rotated_box.rs`). The same turn some full ones apart marks
+nothing. A change between odd and even exchanges the axes the child is laid out in and marks a
+layout. Between the two odd turns only the matrix differs, and both are layers, so the change is a
+`COMPOSITED_LAYER_UPDATE | SEMANTICS`, served as a `RenderTransform`'s is. Between the two even
+ones it is a `PAINT | SEMANTICS`: no turn shows the child where it lies, without a layer, and a
+half turn has one.
 
-`RenderRotatedBox::set_quarter_turns` splits on how much of the turn actually
-changes, not on whether it changed: an unchanged effective angle (mod 4,
-`rem_euclid(4)`) reports `NONE` — the paint matrix and layout are
-byte-identical, so nothing downstream needs to react, even though the raw
-value is still stored. Same parity (even ↔ even or odd ↔ odd), different
-quadrant, reports `COMPOSITED_LAYER_UPDATE | SEMANTICS` — the same route
-`RenderTransform` already uses (`own_effect_layers` composes the node's
-layers from its one `paint_effects` value: opacity, clip, filter, transform, in
-that fixed nesting order). A parity change
-(odd ↔ even) reports `LAYOUT`, the pre-existing behaviour: it swaps which axis
-the child sees, so the child must be re-laid-out under (un)flipped
-constraints.
+The recorded origin stays valid for a patch, because a layout of the box reads the turn by its
+parity alone, and a change that moved the box, of its own or of anything else inside the boundary,
+marks a paint, which a queued patch gives way to (`PaintQueue::enqueue` never downgrades). A box
+without a child has no matrix to patch: `layer_patch` finds no slot for it and the boundary is
+painted again. A mark before the first frame is refused, since a fresh node owes its first paint.
 
-**Why the recorded origin stays valid.** Two things, not one. First,
-`perform_layout`, `compute_dry_layout`, all four intrinsic queries, and
-`compute_dry_baseline` read `quarter_turns` ONLY through `is_vertical()` (its
-parity) — never the exact value. Nothing in `quarter_turns: i32` stops a
-future method from branching on the exact turn instead. **Unasserted:** no
-test pins this. A same-parity quadrant
-change therefore never re-enters `perform_layout` for the rotated box itself
-— the setter reports `COMPOSITED_LAYER_UPDATE`, not `LAYOUT`, so the pipeline
-never calls it — which answers "did the rotated box's OWN layout move its
-origin" trivially: no, it did not run. Second, "did something ELSE inside the
-boundary move it" is the general invariant the next entry below states for
-`RenderTransform`: any same-frame layout change anywhere inside a boundary marks that boundary
-needing paint, upgrading a queued `LayerUpdate` to a `Repaint`
-(`PaintQueue::enqueue` never downgrades) — so a sibling or ancestor that moved
-the rotated box's accumulated position forces a repaint, which recomputes the
-conjugation from a live origin. `RenderNode::paint_effects` hands the value
-the COMMITTED `geometry()` either way (`storage/node.rs`), and the matrix's
-third input, `child_size`, is a field
-`perform_layout` caches — the one input `RenderTransform` does not have — so
-it cannot move without a relayout either. Neither size argument is in
-question; only the origin is.
+**Benchmark:** `paint/rotated_box_turn_change`, with the shapes, the sizes and the command of "the
+clip family" below.
 
-**Cost.** A patch is O(effect-owning nodes in the boundary) + O(effects and
-slots of the boundary's content): `layer_patch` walks every `effect_slots`
-entry of the record regardless of how many nodes actually asked for an update,
-`SceneWriter::with_effects` copies the effect layers and shares the entry
-stream, and the scene's damage and subtree bounds of a content that shares its
-stream fold only effects and slots, those of each ancestor whose side the
-content alone held included (ADR-0304 §4), against a full re-execution of `paint()`
-over the boundary for a repaint. The chunk count of the boundary does not
-enter it. The `| SEMANTICS` bit costs no more than the pre-existing `LAYOUT`
-baseline already paid: `run_layout` marks semantics once per walk, on the
-walk's dirty root (`pipeline/owner/layout.rs`), and the new route marks the
-rotated box itself, which either IS that root (the setter's own caller
-dirtied it) or sits under it.
-
-**Two edge cases, both inert rather than unsafe.** A childless rotated box
-that receives a same-parity-quadrant-change mark still reports
-`COMPOSITED_LAYER_UPDATE`: `layer_patch` finds no slot for a target
-with no effect layers of its own and refuses the patch, so the enclosing
-boundary's FULL subtree repaints instead — correct, just
-unaccelerated. Not worth a `has_child` gate on the setter: that would trade
-this well-understood degrade for a live state read whose own staleness would
-need its own argument. (The case is reachable — `RotatedBox::new(n)` seeds an
-empty child, so rebuilding such a widget 1→3 takes exactly this route — and
-comes out correct through the refusal: the flag is cleared by the fallback
-repaint, so a later mark is not self-refused. **Unasserted:** no test pins
-this.) And a
-setter call before the very first frame is refused outright:
-`mark_needs_composited_layer_update` tests `node.needs_paint()`
-(`pipeline/scheduler.rs`), not `needs_layout()`, and freshly mounted state
-seeds BOTH `NEEDS_LAYOUT` and `NEEDS_PAINT` — so the mark is dropped and the
-node is served by its already-scheduled first paint, not by a patch against a
-record that does not exist yet.
-
-**Benchmark:** `paint/rotated_box_turn_change`, mirroring
-`bench_transform_matrix_change`'s two shapes and size list, with the command and the
-reading of the two shapes in "the clip family" below. The benches install no
-`SemanticsOwner`, so they measure the paint side only; the `SEMANTICS` bit's cost is the
-unchanged baseline argued above, not something they cover.
-
-**Unasserted:** no test pins this. That covers the same-parity
-update patching the layer and republishing it, a parity change relaying out,
-the childless fallback above, and the setter's impact table;
-`harness_rotated_box_odd_turns_swaps_axes`
-(`crates/flui-objects/tests/render_object_harness.rs`) pins only the size
-swap of an odd turn at mount.
+**Tests:** `a_turn_marks_what_it_moves` (`crates/flui-objects/tests/harness/one_child_boxes.rs`) holds the
+table of marks.
 
 **The clip family: `RenderClip` and `RenderFlow`.** The design is not specific
 to opacity, transform, or rotated boxes; it applies to any node's own effects:
@@ -1018,7 +959,9 @@ enclosing boundary's content, through the `clip` hook of `RenderClip<S>`
   per-child transforms stay in `paint` (Deferred, below). The two
   conventions coexist deliberately — `RenderClip`'s clip is always a layer
   (a property), `RenderFlow`'s is an absence at `Clip::None` (derived from
-  the same field it reads for the gate) — and a future reader should not
+  the same field it reads for the gate). The `clip` hook has both: `Some` at `Clip::None` is a layer,
+  and `None`, the answer of `RenderFittedBox` and `RenderConstraintsTransformBox` while nothing
+  leaves them, is none. A future reader should not
   "fix" either toward the other.
 
 **Benchmark** (`cargo bench -p flui-rendering --bench paint -- '_change/(inline|layered)/(update|repaint)'`):
@@ -1048,7 +991,6 @@ this.
 | `RenderShaderMask` | no widget; its shader is lane-resolved like a path clipper | the `ShaderMask` widget | `shader_mask:` field with a walk-resolved target, as `PathTarget` |
 | `RenderPhysicalModel`/`RenderPhysicalShape` | shadow + fill are display-list content, and a descriptor clip wraps own draws | `Material` implicit elevation/shape animation (`_MaterialInterior`) | seal a drawing scope-owner's own draw runs into a picture of their own and re-record only that picture on a property change; measure the layered shape first; needs an ADR |
 | `RenderFlow` per-child transforms | variable fragment | an animated `Flow` delegate in the catalog | re-record the flow's own fragment (a per-node picture re-record, not a layer patch); the `paint_effects` clip stays the prefix outside it |
-| `RenderFittedBox` | NOT nesting (the fixed order is exactly its clip-outside-transform) but its translation fast path (`paint_child_at`, a `Some ↔ None` transform transition) and its overflow-gated layout-derived clip | a per-frame fit animation in the catalog | a per-node fragment re-record for the child offset; the overflow clip stays structural |
 | Overflow-gated clips (the `OverflowClip` keepers [flui-objects lists](../flui-objects/ARCHITECTURE.md#an-overflow-clip-is-one-answer-written-when-layout-commits), whose clip is the record's answer and `clip_behavior`, a hard edge for `RenderSingleChildViewport`, and the viewports of slivers, on `has_visual_overflow && clip_behavior != Clip::None`; rect = own size) | no patchable property | none; re-check the enumeration when one gains a property | n/a |
 
 The market survey behind this shape (`AGENTS.md`, "Design stance": other frameworks are a checklist of edge cases) covered
@@ -1073,29 +1015,17 @@ without one. A baseline-aligned `Row` therefore places an even-turn box where
 its child would sit and an odd-turn box at the cross start; the dry query
 answers the same way rather than asserting.
 
-Both halves of the query answer from the same predicate: the dry half in
-`compute_dry_baseline`, and the live half through
-`forwards_baseline_to_only_child`, which returns `!is_vertical()` so the
-layout driver walks to the child as it does for a pure proxy. The two must
-agree, and the live half is the one that matters: the only consumer of a
-rotated box's baseline is a baseline-aligned parent's `perform_layout`, which
-asks the live query — a dry-only forward is inert there, and a same-parity
-equality pin cannot tell either half's value.
+Every query answers from one hook, `line`, by the parity of the turn. The live one matters most:
+the reader of a rotated box's baseline is a parent that aligns its children by it, in its layout.
 
-**Alternatives:** report no baseline for any turn — loses the identity
-case for nothing. Forward only at turn 0, or mirror the line to
-`height − baseline` at turn 2 — both read the exact turn rather than its
-parity, which breaks the layout-turn-blindness the same-parity fast path above
-rests on: `set_quarter_turns` would have to report `LAYOUT` for 0↔2 and the
-parity pin would need a baseline exception, to serve a case no framework
-animation drives (`RotationTransition` drives `Transform::rotation`; a widget
-rebuild 0→2 does occur and is what the layer-update route serves). Rejected
-on that cost, not on geometry.
+**Alternatives:** report no baseline for any turn, which loses the identity case for nothing.
+Forward only at turn 0, or mirror the line to `height − baseline` at turn 2: a change between the
+two would then owe a layout, for a case no animation of a framework drives (a `RotationTransition`
+drives `Transform::rotation`).
 
-**Unasserted:** no test pins this. A test for it places `RotatedBox(0)` and
-`RotatedBox(2)` in a baseline-aligned `Row` where their child would sit and
-`RotatedBox(1)` / `RotatedBox(3)` at the cross start, and asserts the dry
-answer by value at all four quadrants.
+**Tests:** `only_an_even_turn_has_the_line_of_the_child`
+(`crates/flui-objects/tests/harness/one_child_boxes.rs`), the live line and the predicted one at all four
+quadrants.
 
 ### A repainted boundary keeps the chunks that owe no paint or draw the same
 
@@ -2298,7 +2228,7 @@ restoration.
 At the node hook the walk inverts `hit_test_transform` once: the inverse goes
 onto the result (`HitTestResult::with_inverse_transform`) and maps the
 position, so the node's `hit_test` receives its position in the transformed
-space. `RenderTransform`, `RenderContainer`, `RenderRotatedBox` and
+space. `RenderTransform`, `RenderContainer` and
 `RenderAnimatedTransform` hit-test that position directly and invert nothing;
 an animated transform reads its sample once per visit, in `hit_test_transform`.
 

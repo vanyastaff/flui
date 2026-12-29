@@ -99,34 +99,52 @@ impl MipmapPipeline {
             Self::Wide => (WIDE_IMAGE_TEXTURE_FORMAT, "fs_straight"),
             Self::Single => (wgpu::TextureFormat::R8Unorm, "fs_plain"),
         };
-        let layout = gpu.pipeline_layout(
-            "FLUI Mipmap PipelineLayout",
-            &[Some(&bind_group_layout(gpu))],
-        );
-        let shader = gpu.shader(
-            "FLUI Mipmap Downsample Shader",
-            crate::shaders::MIPMAP_DOWNSAMPLE,
-        );
-        gpu.render_pipeline(
-            &layout,
-            &PipelineDescriptor {
-                label: "FLUI Mipmap Downsample Pipeline",
-                vertex: Stage::new(&shader, "vs_main"),
-                buffers: &[],
-                fragment: Some((
-                    Stage::new(&shader, entry_point),
-                    &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                )),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-            },
-        )
+        reduction_pipeline(gpu, format, entry_point)
     }
+}
+
+/// The pipeline that averages the premultiplied texels of a texture of `format`, a target the engine
+/// drew itself: what [`GpuMipmapGenerator::encode_with`] takes.
+pub(crate) fn premultiplied_pipeline(
+    gpu: PipelineDevice<'_>,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    reduction_pipeline(gpu, format, "fs_plain")
+}
+
+/// Finds or creates the pipeline of a level of `format`, whose group 0 is [`bind_group_layout`].
+fn reduction_pipeline(
+    gpu: PipelineDevice<'_>,
+    format: wgpu::TextureFormat,
+    entry_point: &str,
+) -> wgpu::RenderPipeline {
+    let layout = gpu.pipeline_layout(
+        "FLUI Mipmap PipelineLayout",
+        &[Some(&bind_group_layout(gpu))],
+    );
+    let shader = gpu.shader(
+        "FLUI Mipmap Downsample Shader",
+        crate::shaders::MIPMAP_DOWNSAMPLE,
+    );
+    gpu.render_pipeline(
+        &layout,
+        &PipelineDescriptor {
+            label: "FLUI Mipmap Downsample Pipeline",
+            vertex: Stage::new(&shader, "vs_main"),
+            buffers: &[],
+            fragment: Some((
+                Stage::new(&shader, entry_point),
+                &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            )),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+        },
+    )
 }
 
 /// The level before the one a draw writes, and the sampler that reads it.
@@ -205,17 +223,10 @@ impl GpuMipmapGenerator {
         encoder: &mut crate::device::encoder::FrameEncoder,
         pending: &PendingMipmaps,
     ) {
-        let PendingMipmaps {
-            texture,
-            image,
-            levels,
-            straight,
-        } = pending;
-        let mip_level_count = *levels;
-        if mip_level_count <= 1 {
+        if pending.levels <= 1 {
             return;
         }
-        let Some(kind) = MipmapPipeline::of(texture.format(), *straight) else {
+        let Some(kind) = MipmapPipeline::of(pending.texture.format(), pending.straight) else {
             debug_assert!(
                 false,
                 "BUG: the image cache uploads only the image texture formats"
@@ -224,6 +235,25 @@ impl GpuMipmapGenerator {
         };
         let pipeline = self.pipelines[kind as usize]
             .get_or_init(|| kind.find(self.source.on_frame(device, &self.demanded)));
+        self.encode_with(pipeline, device, encoder, pending);
+    }
+
+    /// Encodes the levels as [`Self::encode`] does, by `pipeline`, for a texture of a format no
+    /// image has.
+    pub(crate) fn encode_with(
+        &self,
+        pipeline: &wgpu::RenderPipeline,
+        device: &wgpu::Device,
+        encoder: &mut crate::device::encoder::FrameEncoder,
+        pending: &PendingMipmaps,
+    ) {
+        let PendingMipmaps {
+            texture,
+            image,
+            levels: mip_level_count,
+            ..
+        } = pending;
+        let mip_level_count = *mip_level_count;
         let views: Vec<wgpu::TextureView> = (0..mip_level_count)
             .map(|mip| {
                 texture.create_view(&wgpu::TextureViewDescriptor {

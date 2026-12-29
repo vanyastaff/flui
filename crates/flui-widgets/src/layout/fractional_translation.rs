@@ -4,7 +4,7 @@
 use flui_foundation::CreationSite;
 use flui_objects::{RenderFractionalTranslation, TranslationFraction};
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Translates its child by `(dx, dy)` × the child's size before painting (e.g.
 /// `dx = -0.5` shifts the child left by half its width). Layout is unaffected.
@@ -46,33 +46,21 @@ impl FractionalTranslation {
         self.child = Child::some(child.into_view());
         self
     }
+}
 
-    fn build_render_object(&self) -> RenderFractionalTranslation {
+impl ConfiguredView for FractionalTranslation {
+    type Protocol = BoxProtocol;
+    type Render = RenderFractionalTranslation;
+
+    fn configure(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderFractionalTranslation>,
+    ) -> RenderFractionalTranslation {
         RenderFractionalTranslation::new(
             TranslationFraction::new(self.dx, self.dy),
             self.transform_hit_tests,
         )
-    }
-}
-
-impl RenderView for FractionalTranslation {
-    type Protocol = BoxProtocol;
-    type RenderObject = RenderFractionalTranslation;
-
-    fn create_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        self.build_render_object()
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_translation(TranslationFraction::new(self.dx, self.dy))
-            | render_object.set_transform_hit_tests(self.transform_hit_tests)
     }
 
     flui_view::single_child_view_children!();
