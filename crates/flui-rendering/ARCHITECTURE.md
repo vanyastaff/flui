@@ -1699,15 +1699,12 @@ multi-child containers); the container downcasts to the type it declared itself.
 
 **Rule.** `BoxDryLayoutContext` and `BoxDryBaselineContext` expose the same `child_intrinsic` /
 `child_{min,max}_intrinsic_{width,height}` accessors as the layout context. Each context
-dispatches one `#[non_exhaustive]` request enum per context (`DryLayoutChildRequest`:
-`DryLayout`, `Intrinsic`, `Baseline`; `DryBaselineChildRequest`), because a context on the
+dispatches one `DryLayoutChildRequest` (`DryLayout`, `Intrinsic`, `Baseline`, and `Content`, the size
+in a `Room` that asks), because a context on the
 borrowed slot map can hold only one `&mut`-capturing child callback. The dry driver answers
 `Intrinsic` with the same take-out `intrinsic_query` it already uses (the queried child is a
 different node from the one taken out), sharing the per-node intrinsic cache with the layout
-path. `RenderIntrinsicWidth`/`RenderIntrinsicHeight` build child constraints in one helper
-parameterized by an intrinsic closure and call it from all three passes:
-IntrinsicWidth forces width to the intrinsic whenever
-width is not tight, queries with the raw cross-axis maximum, and steps before clamping.
+path.
 `BoxIntrinsicsContext` answers the other way round as well: `child_dry_layout` and `child_dry_baseline`
 measure a child dry inside an intrinsic computation, for a height that depends on how a line breaks
 around the child, as a paragraph's with widgets among its words does (ADR-0452 §5;

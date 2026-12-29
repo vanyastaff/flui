@@ -32,6 +32,18 @@ impl<T: Render> Mounted<T> {
         Shown::new(self.configuration(), size)
     }
 
+    /// The size a box would take in `room`. Out of the picture it takes no room, and its child is not
+    /// asked.
+    fn answer(&self, room: Room, question: &Question<'_>, count: usize) -> RenderResult<Size>
+    where
+        T: BoxLayout,
+    {
+        if self.is_offstage() {
+            return Ok(room.clamp(Size::ZERO));
+        }
+        self.size_in(room, question, count)
+    }
+
     /// The size of a box in `room`, by one run of its layout over `count` children.
     fn size_in(&self, room: Room, walk: &dyn Walk, count: usize) -> RenderResult<Size>
     where
@@ -334,7 +346,7 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         ctx: &mut BoxDryLayoutContext<'_>,
     ) -> RenderResult<Size> {
         let count = ctx.child_count();
-        self.size_in(room, &Question::new(ctx.route()), count)
+        self.answer(room, &Question::new(ctx.route()), count)
     }
 
     /// The intrinsic as an old parent reads it: the content along one axis, tight across at the
@@ -359,7 +371,7 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         if extent.is_finite() {
             room = room.give(axis.opposite(), extent..=extent);
         }
-        let size = self.size_in(room, &Question::new(ctx.route()), count)?;
+        let size = self.answer(room, &Question::new(ctx.route()), count)?;
         Ok(axis.select_size(size))
     }
 
@@ -369,7 +381,7 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         ctx: &mut BoxDryLayoutContext<'_>,
     ) -> RenderResult<Size> {
         let count = ctx.child_count();
-        self.size_in(Room::from(constraints), &Question::new(ctx.route()), count)
+        self.answer(Room::from(constraints), &Question::new(ctx.route()), count)
     }
 
     fn dry_baseline_raw(

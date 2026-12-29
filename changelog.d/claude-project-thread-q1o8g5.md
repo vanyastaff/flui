@@ -139,6 +139,7 @@
   `RenderAspectRatio`, `RenderFractionallySizedBox`, `RenderIntrinsicWidth` and
   `RenderIntrinsicHeight` are configurations, mounted as `Mounted::new(RenderPadding::new(insets))`
   and changed by `Mounted::update`.
+  `RenderAlign` is inspected with its `alignment`, and a `Center` as a `RenderAlign`.
 
 ### Fixed
 
@@ -179,9 +180,10 @@
   former ones come back, not served the layout from before the failure.
 - **`flui-widgets`**: a `Listener` whose captured value panics when it is dropped still releases the
   rest of its claims.
-- **`flui-objects`**: a `RenderConstrainedBox` and a `RenderLimitedBox` answer how high
-  they would be with their child at the width they lay it out at, not at the width they were asked at,
-  so an intrinsic height above a text held to a width is the height the text takes.
+- **`flui-objects`**: a `RenderConstrainedBox` or a `RenderLimitedBox` asked for its height at no width in
+  particular, or for its width at no height, asks its child within its own limits, as its layout does. So
+  the answer above a text held to a width is the height the text takes. A `RenderIntrinsicWidth` with a
+  step for the height asks its child for it as its layout does too.
 - **`flui-rendering`**: a box whose parent laid it out and left it out of the picture lends the parent
   no baseline.
 
@@ -241,3 +243,6 @@
 - **`flui-objects`**: `RenderCenter`, in place of which stands `RenderAlign::new(Alignment::CENTER)`,
   with `with_width_factor` and `with_height_factor`.
 - **`flui-objects`**: the setters of the eight boxes of one child that are configurations now.
+- **`flui-objects`**: `RenderLimitedBox::DEFAULT_MAX_WIDTH` and `DEFAULT_MAX_HEIGHT`, which were `None`.
+- **`flui-rendering`**: `context::DryBaselineChildRequest` and `context::DryBaselineChildResponse`: a dry
+  baseline asks its child by `DryLayoutChildRequest`.

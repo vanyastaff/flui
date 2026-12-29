@@ -244,6 +244,44 @@ fn the_content_sizes_of_a_family_are_pinned() {
     assert_eq!(answers, ANSWERS, "the answers now:\n{answers}");
 }
 
+/// A child whose one side follows the other is asked within the limits it is laid out in: these
+/// answered with the size of what it holds before.
+#[test]
+fn a_child_of_one_ratio_is_asked_within_the_limits_it_has() {
+    let wide = || {
+        box_node(Mounted::new(RenderAspectRatio::new(
+            AspectRatioFactor::new_unchecked(2.0),
+        )))
+        .child(box_node(Words))
+    };
+    let limits = BoxConstraints::new(0.0, INF, 0.0, 30.0);
+    for (name, node, expected) in [
+        (
+            "limited",
+            box_node(Mounted::new(RenderLimitedBox::height(30.0))),
+            60.0,
+        ),
+        (
+            "within limits",
+            box_node(Mounted::new(RenderConstrainedBox::new(limits))),
+            60.0,
+        ),
+    ] {
+        let mut run = RenderTester::mount(node.child(wide())).run_mount();
+        let root = run.root();
+        assert_eq!(run.max_intrinsic_width(root, INF), expected, "{name}");
+        let size = run.dry_layout(root, BoxConstraints::UNCONSTRAINED);
+        assert_eq!(size.width, expected, "{name}: as it is laid out");
+    }
+
+    let steps = RenderIntrinsicWidth::new(Some(30.0), Some(7.0));
+    let mut run = RenderTester::mount(box_node(Mounted::new(steps)).child(wide())).run_mount();
+    let root = run.root();
+    let size = run.dry_layout(root, BoxConstraints::UNCONSTRAINED);
+    assert_eq!(size, Size::new(120.0, 14.0));
+    assert_eq!(run.max_intrinsic_height(root, INF), size.height);
+}
+
 const ANSWERS: &str = "\
 padding over words: w 26 106 h 14 14 ; w 26 106 h 34 34 | 106x14 9 ; 50x34 9 ; 106x14 9 ; 150x14 9 ; 60x60 9
 padding over nothing: w 6 6 h 4 4 ; w 6 6 h 4 4 | 6x4 - ; 6x4 - ; 6x4 - ; 150x4 - ; 60x60 -

@@ -45,7 +45,9 @@ use crate::{
 
 use super::buffer_pool::{BufferPool, Pooled};
 use super::poison::{LayoutFailureKind, LayoutPoison};
-use super::query::{Memo, QueryPoisonContext, dry_baseline_query, dry_layout_query, room_query};
+use super::query::{
+    Memo, QueryPoisonContext, dry_baseline_query, dry_layout_query, refused, room_query,
+};
 
 /// The child lists a layout walk checks out for each node it lays out, kept
 /// by the owner across frames so a pass over a settled tree allocates none.
@@ -456,6 +458,9 @@ pub(super) struct SubtreeArena<'tree> {
     /// subtree, at any depth. A parent that must not act on a stand-in — a
     /// viewport about to publish scroll dimensions — asks before it commits.
     degradation_events: Cell<u64>,
+    /// How often a question about a content went on over a refusal ([`refused`]): an answer computed
+    /// over a rise of it is not kept. No degradation: the layout that asked is as good as any.
+    refusals: Cell<u64>,
     /// Provisional layout events recorded during this walk (for example, a
     /// layout builder whose child build is still pending in this frame's
     /// fixpoint), observed by enclosing viewports via [`ProvisionalProbe`].
@@ -494,6 +499,7 @@ impl<'tree> SubtreeArena<'tree> {
             layout_successes: RefCell::new(Vec::new()),
             baseline_reads,
             degradation_events: Cell::new(0),
+            refusals: Cell::new(0),
             provisional_events: Cell::new(0),
             lazy_hosts,
             dry_cache_invalidations: RefCell::new(Vec::new()),
@@ -643,11 +649,13 @@ impl<'tree> SubtreeArena<'tree> {
             failures,
             successes,
             stand_ins,
+            refusals,
             ..
         } = ctx;
         if stand_ins > 0 || !failures.is_empty() {
             self.note_degradation();
         }
+        self.refusals.set(self.refusals.get() + refusals);
         self.layout_failures.borrow_mut().extend(failures);
         self.layout_successes.borrow_mut().extend(successes);
         result
@@ -1548,6 +1556,8 @@ fn box_intrinsic_query_borrowed_impl(
         .collect();
 
     let degradations_before = arena.degradation_count();
+    let refusals_before = arena.refusals.get();
+    let one_body = entry.render_object().takes_rooms();
     let value = {
         let mut child_query = |index: usize,
                                request: DryLayoutChildRequest|
@@ -1575,10 +1585,26 @@ fn box_intrinsic_query_borrowed_impl(
                 }
                 DryLayoutChildRequest::DryLayout(constraints) => arena
                     .dry_query(|walk, ctx| dry_layout_query(walk, ctx, child_id, constraints))
+                    .or_else(|err| {
+                        if !one_body {
+                            return Err(err);
+                        }
+                        arena.refusals.set(arena.refusals.get() + 1);
+                        refused(err, constraints)
+                    })
                     .map(DryLayoutChildResponse::DryLayout),
-                DryLayoutChildRequest::Content(room) => arena
-                    .dry_query(|walk, ctx| room_query(walk, ctx, child_id, room))
-                    .map(DryLayoutChildResponse::DryLayout),
+                DryLayoutChildRequest::Content(room) => {
+                    match arena.dry_query(|walk, ctx| room_query(walk, ctx, child_id, room)) {
+                        Ok(size) => {
+                            arena.note_layout_success(child_id);
+                            Ok(DryLayoutChildResponse::DryLayout(size))
+                        }
+                        Err(err) => {
+                            arena.note_layout_failure(id, child_id, &err, None);
+                            Err(err)
+                        }
+                    }
+                }
                 DryLayoutChildRequest::Baseline(constraints, baseline) => arena
                     .dry_query(|walk, ctx| {
                         dry_baseline_query(walk, ctx, child_id, constraints, baseline)
@@ -1600,7 +1626,7 @@ fn box_intrinsic_query_borrowed_impl(
     // Only cache answers computed without a degraded descendant, so an extent
     // built on a poisoned descendant's stand-in is never served as clean after
     // that descendant recovers.
-    if arena.degradation_count() == degradations_before {
+    if arena.degradation_count() == degradations_before && arena.refusals.get() == refusals_before {
         entry
             .state_mut()
             .layout_cache_mut()

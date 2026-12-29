@@ -8,7 +8,7 @@ use std::rc::Rc;
 use flui_foundation::geometry::{Axis, EdgeInsets, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, Single};
-use flui_objects::RenderColoredBox;
+use flui_objects::{RenderColoredBox, RenderOffstage};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{
     BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext,
@@ -18,6 +18,7 @@ use flui_rendering::layout::{
 };
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::protocol::BoxProtocol;
+use flui_rendering::storage::IntrinsicDimension;
 use flui_rendering::testing::{BoxQueryRun, Probe, RenderTester, TreeNode, box_node};
 use flui_rendering::traits::{RenderBox, TextBaseline};
 use flui_rendering::{RenderError, RenderResult};
@@ -358,6 +359,182 @@ fn the_child_is_asked_once_for_what_it_has_said() {
     run.owner_mut().mark_needs_layout(child);
     assert_eq!(widths(&mut run), 100.0);
     assert_eq!(asked.questions.get(), runs + 1);
+}
+
+/// A scroll view in small: all of the room it has, no size where a side of the room is open, and a
+/// content of nothing.
+#[derive(Debug)]
+struct NeedsBounds;
+
+impl Inspect for NeedsBounds {
+    fn kind(&self) -> &'static str {
+        "NeedsBounds"
+    }
+
+    fn inspect(&self, _: &mut Fields<'_>) {}
+}
+
+impl RenderBox for NeedsBounds {
+    type Arity = Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+    ) -> RenderResult<Size> {
+        Ok(ctx.constraints().biggest())
+    }
+
+    fn compute_dry_layout(
+        &self,
+        constraints: BoxConstraints,
+        _: &mut BoxDryLayoutContext<'_>,
+    ) -> RenderResult<Size> {
+        if constraints.has_bounded_width() && constraints.has_bounded_height() {
+            Ok(constraints.biggest())
+        } else {
+            Err(RenderError::contract_violation(
+                "NeedsBounds",
+                "a side of the room is open",
+            ))
+        }
+    }
+}
+
+/// Asks its child how wide it is at the most before it lays it out in 40 by 40, and keeps the answer.
+#[derive(Debug)]
+struct ReadsWidth(Rc<Cell<f64>>);
+
+impl Inspect for ReadsWidth {
+    fn kind(&self) -> &'static str {
+        "ReadsWidth"
+    }
+
+    fn inspect(&self, _: &mut Fields<'_>) {}
+}
+
+impl RenderBox for ReadsWidth {
+    type Arity = Single;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
+    ) -> RenderResult<Size> {
+        self.0.set(ctx.child_max_intrinsic_width(0, INF)?);
+        ctx.layout_child(0, tight(40.0, 40.0))
+    }
+}
+
+/// A box that knows its width keeps it over a child that has no height to give, asked by a parent
+/// that is laid out as from outside, and neither of the two is taken for a failed one.
+#[test]
+fn a_child_that_refuses_a_height_does_not_take_the_width() {
+    let hundred_wide: Body = |room, child| {
+        let own = room.within(Axis::Horizontal, 100.0..=100.0);
+        let child = child.layout(own)?;
+        let size = child.size();
+        child.place(Offset::ZERO);
+        Ok(own.clamp(size))
+    };
+    let padded: Body = |room, child| {
+        let child = child.layout(room.deflate(EdgeInsets::all(5.0)))?;
+        let size = child.size();
+        child.place(Offset::new(5.0, 5.0));
+        Ok(Size::new(size.width + 10.0, size.height + 10.0))
+    };
+    for (name, body, expected) in [
+        ("a width", hundred_wide, 100.0),
+        ("a padding", padded, 10.0),
+    ] {
+        let read = Rc::default();
+        let mut run = RenderTester::mount(
+            box_node(ReadsWidth(Rc::clone(&read))).child(
+                runs(body)
+                    .label("runs")
+                    .child(box_node(NeedsBounds).label("needy")),
+            ),
+        )
+        .with_constraints(tight(40.0, 40.0))
+        .run_layout();
+        let (id, needy) = (run.id("runs"), run.id("needy"));
+        assert_eq!(read.get(), expected, "{name}: asked in a layout");
+        assert_eq!(run.max_intrinsic_width(id, INF), expected, "{name}");
+        assert_eq!(run.min_intrinsic_width(id, INF), expected, "{name}");
+        assert_eq!(run.min_intrinsic_width(id, 30.0), expected, "{name}");
+        for node in [id, needy] {
+            assert!(!run.owner().is_layout_poisoned(node), "{name}: {node:?}");
+        }
+        assert!(
+            run.owner_mut()
+                .box_dry_layout(id, BoxConstraints::UNCONSTRAINED)
+                .is_err(),
+            "{name}: a size in an open room is refused as a layout there would be"
+        );
+    }
+}
+
+/// The box that fails to answer is the one that is not asked again, whichever walk asked it.
+#[test]
+fn a_failed_answer_is_the_failure_of_the_box_that_gave_it() {
+    let padded: Body = |room, child| {
+        let child = child.layout(room)?;
+        let size = child.size();
+        child.place(Offset::ZERO);
+        Ok(size)
+    };
+    let fails: Body = |room, child| {
+        if room.is_content() {
+            return Err(RenderError::contract_violation("fails", "asked"));
+        }
+        let child = child.layout(room)?;
+        let size = child.size();
+        child.place(Offset::ZERO);
+        Ok(size)
+    };
+    let tree = |fails: Body| {
+        runs(padded)
+            .label("above")
+            .child(runs(fails).label("fails").child(words(&Rc::default())))
+    };
+    let mut asked_after = RenderTester::mount(tree(fails))
+        .with_constraints(tight(40.0, 40.0))
+        .run_layout();
+    let above = asked_after.id("above");
+    let answer =
+        asked_after
+            .owner_mut()
+            .box_intrinsic_dimension(above, IntrinsicDimension::MaxWidth, INF);
+    assert!(answer.is_err(), "{answer:?}");
+    assert!(
+        asked_after
+            .owner()
+            .is_layout_poisoned(asked_after.id("fails"))
+    );
+
+    let asked_within = RenderTester::mount(box_node(ReadsWidth(Rc::default())).child(tree(fails)))
+        .with_constraints(tight(40.0, 40.0))
+        .run_layout();
+    assert!(
+        asked_within
+            .owner()
+            .is_layout_poisoned(asked_within.id("fails"))
+    );
+}
+
+/// Out of the picture, a box says it takes no room without asking what it hides.
+#[test]
+fn an_offstage_box_asks_nothing() {
+    let calls: Rc<Calls> = Rc::default();
+    let mut run =
+        RenderTester::mount(box_node(Mounted::new(RenderOffstage::new(true))).child(words(&calls)))
+            .with_constraints(loose(60.0, 60.0))
+            .run_layout();
+    let root = run.root();
+    assert_eq!(run.max_intrinsic_width(root, INF), 0.0);
+    assert_eq!(run.min_intrinsic_height(root, 30.0), 0.0);
+    assert_eq!(run.dry_layout(root, loose(50.0, 50.0)), Size::ZERO);
+    assert_eq!(calls.questions.get(), 0);
 }
 
 /// A box is laid out in numbers: one that gives its child a question in place of a room is told so

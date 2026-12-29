@@ -272,6 +272,10 @@ pub(super) struct QueryPoisonContext<'a> {
     /// How often the walk answered for a poisoned node. An answer computed over a rise of it is
     /// built on a stand-in, and is not kept.
     pub(super) stand_ins: u64,
+    /// How often a question about a content went on over a child that refused a dry layout
+    /// ([`refused`]). An answer computed over a rise of it is not kept either, but nothing is wrong
+    /// with the child.
+    pub(super) refusals: u64,
 }
 
 impl<'a> QueryPoisonContext<'a> {
@@ -283,7 +287,14 @@ impl<'a> QueryPoisonContext<'a> {
             failures: Vec::new(),
             successes: Vec::new(),
             stand_ins: 0,
+            refusals: 0,
         }
+    }
+
+    /// How often the walk went on over an answer that rests on nothing: a rise of it over a node's
+    /// computation keeps the answer out of the node's cache.
+    const fn unkept(&self) -> u64 {
+        self.stand_ins + self.refusals
     }
 
     /// True while `id` is layout-poisoned (the intrinsic query must
@@ -481,7 +492,7 @@ fn intrinsic_query_impl(
             return Ok(hit);
         }
 
-        let stand_ins_before = ctx.stand_ins;
+        let unkept_before = ctx.unkept();
         let children: SmallVec<[RenderId; INLINE_QUERY_CHILDREN]> =
             SmallVec::from_slice(entry.links().children());
 
@@ -491,10 +502,10 @@ fn intrinsic_query_impl(
         let child_parent_data_refs = parent_data_refs(&child_parent_data_owned);
 
         let value = {
+            let answering = Answering::content_of(entry.render_object());
             let text = ctx.text;
-            let mut child_query = |index, request| {
-                child_answer(walk, ctx, id, &children, index, request, Notes::Kept)
-            };
+            let mut child_query =
+                |index, request| child_answer(walk, ctx, id, &children, index, request, answering);
             let mut query = crate::context::BoxIntrinsicsContext::new(
                 children.len(),
                 &child_parent_data_refs,
@@ -505,7 +516,7 @@ fn intrinsic_query_impl(
                 .render_object()
                 .intrinsic_raw(dimension, extent, &mut query)
         }?;
-        if ctx.memo == Memo::Cache && ctx.stand_ins == stand_ins_before {
+        if ctx.memo == Memo::Cache && ctx.unkept() == unkept_before {
             entry
                 .state_mut()
                 .layout_cache_mut()
@@ -563,7 +574,7 @@ fn dry_layout_query_impl(
             return Ok(hit);
         }
 
-        let stand_ins_before = ctx.stand_ins;
+        let unkept_before = ctx.unkept();
         let children: SmallVec<[RenderId; INLINE_QUERY_CHILDREN]> =
             SmallVec::from_slice(entry.links().children());
 
@@ -575,7 +586,7 @@ fn dry_layout_query_impl(
         let value = {
             let text = ctx.text;
             let mut child_query = |index, request| {
-                child_answer(walk, ctx, id, &children, index, request, Notes::Left)
+                child_answer(walk, ctx, id, &children, index, request, Answering::Dry)
             };
             let mut query = crate::context::BoxDryLayoutContext::new(
                 children.len(),
@@ -587,7 +598,7 @@ fn dry_layout_query_impl(
                 .render_object()
                 .dry_layout_raw(constraints, &mut query)
         }?;
-        if ctx.memo == Memo::Cache && ctx.stand_ins == stand_ins_before {
+        if ctx.memo == Memo::Cache && ctx.unkept() == unkept_before {
             entry
                 .state_mut()
                 .layout_cache_mut()
@@ -648,7 +659,7 @@ fn dry_baseline_query_impl(
             return Ok(hit);
         }
 
-        let stand_ins_before = ctx.stand_ins;
+        let unkept_before = ctx.unkept();
         let children: SmallVec<[RenderId; INLINE_QUERY_CHILDREN]> =
             SmallVec::from_slice(entry.links().children());
 
@@ -660,7 +671,7 @@ fn dry_baseline_query_impl(
         let value = {
             let text = ctx.text;
             let mut child_query = |index, request| {
-                child_answer(walk, ctx, id, &children, index, request, Notes::Left)
+                child_answer(walk, ctx, id, &children, index, request, Answering::Dry)
             };
             let mut query = crate::context::BoxDryBaselineContext::new(
                 children.len(),
@@ -672,7 +683,7 @@ fn dry_baseline_query_impl(
                 .render_object()
                 .dry_baseline_raw(constraints, baseline, &mut query)
         }?;
-        if ctx.memo == Memo::Cache && ctx.stand_ins == stand_ins_before {
+        if ctx.memo == Memo::Cache && ctx.unkept() == unkept_before {
             entry
                 .state_mut()
                 .layout_cache_mut()
@@ -682,12 +693,43 @@ fn dry_baseline_query_impl(
     })()
 }
 
-/// Whether a failed intrinsic of a child feeds the child's retry budget. A dry layout and a dry
-/// baseline leave it alone.
+/// What a parent asks its children for: how a failure and a refusal of a child are taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Notes {
-    Kept,
-    Left,
+enum Answering {
+    /// A question about its content, in one body: a failed content of a child feeds the retry budget
+    /// of the child, and one that refuses a dry layout counts as empty ([`refused`]).
+    Content,
+    /// An intrinsic of the old form: a refusal is the error of the parent.
+    Intrinsic,
+    /// A dry layout or a dry baseline: the errors of a child are those of the parent, and feed no
+    /// budget.
+    Dry,
+}
+
+impl Answering {
+    /// The question about a content that `object` answers.
+    fn content_of(object: &dyn crate::traits::RenderObject<crate::protocol::BoxProtocol>) -> Self {
+        if object.takes_rooms() {
+            Self::Content
+        } else {
+            Self::Intrinsic
+        }
+    }
+}
+
+/// The size of a child that refused `err` a dry layout under `constraints`, while its parent answers a
+/// question about its content in one body: the least, as of an empty child (ADR-0521 §3). The body
+/// asks for whole sizes where the question is about one axis, so a scroll view without a height does
+/// not take the width from a box that has one. An error that has to stop the frame is handed on.
+pub(super) fn refused(
+    err: crate::error::RenderError,
+    constraints: crate::constraints::BoxConstraints,
+) -> crate::error::RenderResult<Size> {
+    if err.is_recoverable_layout_error() {
+        return Err(err);
+    }
+    tracing::debug!(%err, "a child refused a dry layout within a question about a content");
+    Ok(constraints.smallest())
 }
 
 /// The answer of child `index` of `parent` to `request`, by the walk of its kind.
@@ -698,14 +740,14 @@ fn child_answer(
     children: &[RenderId],
     index: usize,
     request: DryLayoutChildRequest,
-    notes: Notes,
+    answering: Answering,
 ) -> crate::error::RenderResult<DryLayoutChildResponse> {
     let Some(&child) = children.get(index) else {
         let err = crate::error::RenderError::contract_violation(
             "child query",
             "child index out of range for this node's children",
         );
-        if notes == Notes::Kept {
+        if answering != Answering::Dry {
             ctx.note_failure(parent, parent, &err);
         }
         return Err(err);
@@ -719,15 +761,22 @@ fn child_answer(
             room_query(walk, ctx, child, room).map(DryLayoutChildResponse::DryLayout)
         }
         DryLayoutChildRequest::DryLayout(constraints) => {
-            return dry_layout_query(walk, ctx, child, constraints)
-                .map(DryLayoutChildResponse::DryLayout);
+            let size = dry_layout_query(walk, ctx, child, constraints);
+            let size = match size {
+                Err(err) if answering == Answering::Content => {
+                    ctx.refusals += 1;
+                    refused(err, constraints)
+                }
+                size => size,
+            };
+            return size.map(DryLayoutChildResponse::DryLayout);
         }
         DryLayoutChildRequest::Baseline(constraints, baseline) => {
             return dry_baseline_query(walk, ctx, child, constraints, baseline)
                 .map(DryLayoutChildResponse::Baseline);
         }
     };
-    if notes == Notes::Kept {
+    if answering != Answering::Dry {
         match &answer {
             Ok(_) => ctx.note_success(child),
             Err(err) => ctx.note_failure(parent, child, err),
@@ -789,15 +838,16 @@ fn content_query_impl(
         return Ok(kept);
     }
 
-    let stand_ins_before = ctx.stand_ins;
+    let unkept_before = ctx.unkept();
     let children: SmallVec<[RenderId; INLINE_QUERY_CHILDREN]> =
         SmallVec::from_slice(entry.links().children());
     let parent_data = build_child_parent_data(walk, &children);
     let parent_data = parent_data_refs(&parent_data);
     let size = {
         let text = ctx.text;
-        let mut child_query =
-            |index, request| child_answer(walk, ctx, id, &children, index, request, Notes::Kept);
+        let mut child_query = |index, request| {
+            child_answer(walk, ctx, id, &children, index, request, Answering::Content)
+        };
         let mut query = crate::context::BoxDryLayoutContext::new(
             children.len(),
             &parent_data,
@@ -806,7 +856,7 @@ fn content_query_impl(
         );
         entry.render_object().content_size_raw(room, &mut query)
     }?;
-    if ctx.memo == Memo::Cache && ctx.stand_ins == stand_ins_before {
+    if ctx.memo == Memo::Cache && ctx.unkept() == unkept_before {
         entry
             .state_mut()
             .layout_cache_mut()
@@ -846,7 +896,10 @@ fn content_query_of_old_form(
     // Where both extents are settled the box has no choice, and is not asked.
     let size = match given.constraints() {
         Some(constraints) if !constraints.is_tight() => {
-            dry_layout_query(walk, ctx, id, constraints)?
+            dry_layout_query(walk, ctx, id, constraints).or_else(|err| {
+                ctx.refusals += 1;
+                refused(err, constraints)
+            })?
         }
         _ => given.clamp(Size::ZERO),
     };
