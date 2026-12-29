@@ -82,7 +82,7 @@ use crate::shape::MaterialShape;
 /// - **`visual_density` / `tap_target_size`** — FLUI has no `VisualDensity`
 ///   type; every button below skips the tap-target padding and
 ///   density-adjustment step.
-/// - **`surface_tint_color`** — [`Material`](crate::Material) has no surface
+/// - **`surface_tint_color`**: [`Material`](crate::Material) has no surface
 ///   tint; a button's fill is its `background_color`.
 /// - **`icon_alignment` / `background_builder` / `foreground_builder`** —
 ///   all three presuppose the icon constructor and/or an extension point
