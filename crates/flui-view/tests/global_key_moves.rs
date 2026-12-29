@@ -354,7 +354,7 @@ fn outer_waits_in_a_builder(outer: &Place, builder: LayoutBuilder) -> Window {
         (id, node.depth())
     });
     window.binding.with_build_owner_mut(|owner| {
-        owner.schedule_build_for(element, depth, RebuildReason::StateChange)
+        owner.schedule_build_for(element, depth, RebuildReason::StateChange);
     });
     window
 }
