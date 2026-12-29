@@ -1547,7 +1547,7 @@ impl X11Drag {
         });
         let position = self.position_in(&target, root);
         let mut after = After::default();
-        let over = {
+        let hovered = {
             let mut state = self.state.borrow_mut();
             let State {
                 table,
@@ -1633,7 +1633,7 @@ impl X11Drag {
         // callback: the answer is what is cached now. A handler that panicked
         // gave none, and the source still waits for one: it hears a refusal
         // before the panic goes on.
-        let answer = over.filter(|_| dispatched.is_ok()).and_then(|id| {
+        let answer = hovered.filter(|_| dispatched.is_ok()).and_then(|id| {
             let state = self.state.borrow();
             let hovering = state
                 .hover
