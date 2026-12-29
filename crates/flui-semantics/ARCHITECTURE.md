@@ -1065,7 +1065,7 @@ a scroll position is known where the clips are, so the caller answers that size
 (`PipelineOwner::revealed_size` in `flui-rendering`) for the element's whole bounds
 (`window_reveal_rect`). The slider that stands for a scroll view's position (role `slider`, publishing
 a scroll) is no target: it covers the view, and a pointer in it reaches the content, so it is neither
-judged nor what a missed target lands on. An element the window does not show at all
+judged nor what a missed target lands on. An element that neither the window nor its popup shows now
 is not judged, nor is a `link` beside a named sibling that operates nothing (a link inline in the
 regions a paragraph publishes), nor a target inside an interactive ancestor of which a pointer
 reaches the minimum. A target a fixed clip cuts is judged by what the clip leaves, and its finding

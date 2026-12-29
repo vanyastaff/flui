@@ -15,6 +15,10 @@
   confirms it.
   [ADR-0418](ADR-0418-state-two-threads-share-is-a-cross-thread-lock.md) for §5's Confirmation
   only: the lock where two threads meet is a `CrossThreadMutex`, not a raw lock under `#[expect]`.
+  [ADR-0550](ADR-0550-a-localized-string-is-a-message-of-a-typed-catalog-compiled-from-messageformat-2-sources.md)
+  for §4's item `WidgetsLocalizations` in the row of "Go, with what replaces them" that begins
+  with `LocalizationsDelegate::Resources` only: a string is a message of a typed catalog. The
+  rest of the row stands.
 - **Related:** [ADR-0266](ADR-0266-one-owner-thread-ui-runtimes-isolate.md) §1, §2 and §5 (one
   owner thread per process, which this record builds on), [ADR-0136](ADR-0136-owner-local-ui-surfaces.md)
   §2 (owner-local tasks and `Weak` handles), [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md)

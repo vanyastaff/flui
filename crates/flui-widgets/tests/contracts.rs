@@ -383,6 +383,68 @@ fn undo_and_redo() {
     );
 }
 
+/// The spelling of a text field: which are checked, what they ask, which words they mark.
+#[test]
+fn spelling_of_a_field() {
+    run_cases(
+        "spelling_of_a_field",
+        &[
+            (
+                "editable_text_spelling::a_word_is_marked_once_it_is_written",
+                crate::editable_text_spelling::a_word_is_marked_once_it_is_written as fn(),
+            ),
+            (
+                "editable_text_spelling::an_edit_asks_about_its_line_alone",
+                crate::editable_text_spelling::an_edit_asks_about_its_line_alone,
+            ),
+            (
+                "editable_text_spelling::an_answer_finds_its_words_in_the_text_as_it_is_now",
+                crate::editable_text_spelling::an_answer_finds_its_words_in_the_text_as_it_is_now,
+            ),
+            (
+                "editable_text_spelling::only_a_field_the_user_writes_words_in_is_checked",
+                crate::editable_text_spelling::only_a_field_the_user_writes_words_in_is_checked,
+            ),
+            (
+                "editable_text_spelling::a_field_edited_again_waits_for_no_old_answer",
+                crate::editable_text_spelling::a_field_edited_again_waits_for_no_old_answer,
+            ),
+            (
+                "editable_text_spelling::a_text_that_was_hidden_is_never_checked",
+                crate::editable_text_spelling::a_text_that_was_hidden_is_never_checked,
+            ),
+            (
+                "editable_text_spelling::a_checker_that_never_answers_is_asked_again",
+                crate::editable_text_spelling::a_checker_that_never_answers_is_asked_again,
+            ),
+            (
+                "editable_text_spelling::a_menu_that_waited_opens_for_the_press_that_asked_for_it",
+                crate::editable_text_spelling::a_menu_that_waited_opens_for_the_press_that_asked_for_it,
+            ),
+            (
+                "editable_text_spelling::another_controller_is_checked_as_it_comes",
+                crate::editable_text_spelling::another_controller_is_checked_as_it_comes,
+            ),
+            (
+                "editable_text_spelling::a_word_that_is_learned_is_marked_no_more",
+                crate::editable_text_spelling::a_word_that_is_learned_is_marked_no_more,
+            ),
+            (
+                "editable_text_spelling::a_spelling_chosen_in_the_menu_replaces_the_word",
+                crate::editable_text_spelling::a_spelling_chosen_in_the_menu_replaces_the_word,
+            ),
+            (
+                "editable_text_spelling::the_menu_teaches_or_ignores_the_word",
+                crate::editable_text_spelling::the_menu_teaches_or_ignores_the_word,
+            ),
+            (
+                "editable_text_spelling::a_menu_waits_for_the_spellings_a_moment",
+                crate::editable_text_spelling::a_menu_waits_for_the_spellings_a_moment,
+            ),
+        ],
+    );
+}
+
 /// The keys of a text field on macOS and iOS.
 #[test]
 fn apple_text_keys() {
@@ -1613,6 +1675,8 @@ fn router_and_widgets_app() {
             ("url_owner::a_cold_url_no_router_took_is_dropped_after_the_first_frame", crate::url_owner::a_cold_url_no_router_took_is_dropped_after_the_first_frame),
             ("url_owner::system_back_updates_window_state_and_honours_root_pop_scope", crate::url_owner::system_back_updates_window_state_and_honours_root_pop_scope),
             ("url_owner::system_location_request_applies_go_notifies_listeners_and_resyncs_on_guard_refusal", crate::url_owner::system_location_request_applies_go_notifies_listeners_and_resyncs_on_guard_refusal),
+            ("url_owner::a_frame_that_goes_nowhere_prints_no_location", crate::url_owner::a_frame_that_goes_nowhere_prints_no_location),
+            ("url_owner::a_query_updated_in_place_is_published", crate::url_owner::a_query_updated_in_place_is_published),
             ("url_owner::predictive_back_scrubs_transition_cancels_cleanly_commits_pop_and_respects_pop_scope", crate::url_owner::predictive_back_scrubs_transition_cancels_cleanly_commits_pop_and_respects_pop_scope),
             ("url_owner::predictive_back_handles_mid_gesture_push_nested_inner_veto_and_unbalanced_events", crate::url_owner::predictive_back_handles_mid_gesture_push_nested_inner_veto_and_unbalanced_events),
             ("url_owner::predictive_back_respects_navigation_blocker_and_mid_gesture_vetoes", crate::url_owner::predictive_back_respects_navigation_blocker_and_mid_gesture_vetoes),

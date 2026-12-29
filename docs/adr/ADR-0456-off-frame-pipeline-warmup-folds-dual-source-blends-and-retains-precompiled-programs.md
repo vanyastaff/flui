@@ -9,7 +9,7 @@
   - [ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md)
     for §1's `ProgramDraws` mesh form and §6's deferred list and pipeline count only:
     `ProgramDraws` gains single-coverage stroked mesh draws, and `PipelineSet::deferred` warms the
-    closed built-in `Depth16Unorm` `StrokeDepth::Present` variants.
+    closed built-in `Depth16Unorm` `DepthUse::Strokes` variants.
   - [ADR-0513](ADR-0513-a-pipeline-is-built-once-a-device-by-whoever-needs-it-first-and-found-in-one-table.md)
     for who builds a registered program's pipelines, and when, in §1; §3 in full (the first set); what
     `step_warmup` walks in §4; what a frame's count holds and where a second asker finds a pipeline in
@@ -164,7 +164,7 @@ application's programs (§1), a first set cut to what a plain frame draws (§3),
 built between frames where no thread exists (§4). Together they meet the first, second and tenth
 drivers: the first frame waits for 23 pipelines, the other 387 (two blend sources) or 410 (one
 blend source) of a format on a device that isolates and filters (including ADR-0466's instanced
-resident-path shape variants, ADR-0481's `StrokeDepth::Present` twins and ADR-0512's tiles of a fill) are built while the
+resident-path shape variants, ADR-0481's `DepthUse::Strokes` twins and ADR-0512's tiles of a fill) are built while the
 application builds and shows its first frames, and a draw that outruns the worker is still drawn,
 by a build the frame makes and reports. ADR-0513 builds option 10 in place of §3 and §6.
 
@@ -471,7 +471,7 @@ Failure paths:
   one background thread's work at launch.
 - Good, because a first frame waits for 23 pipelines instead of 36, and a format's list holds some 400
   pipelines (`UNLIKELY_PIPELINES`, `replay/pipeline_deferred.rs`), up from 174 before ADR-0466's
-  instanced resident-path shape variants and ADR-0481's `StrokeDepth::Present` twins; ADR-0501's second
+  instanced resident-path shape variants and ADR-0481's `DepthUse::Strokes` twins; ADR-0501's second
   route over an image, ADR-0509's text in a gradient, ADR-0512's tiles of a fill and ADR-0522's path in
   a gradient are among them.
 - Good, because a pipeline built by a frame is counted at the one place it can be created, so

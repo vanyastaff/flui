@@ -270,8 +270,8 @@ fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
     if hal_total > 0 {
         assert_eq!(
             memory.holder(MemoryHolderKind::PassAttachments),
-            1024 * 1024 * 4 * 4,
-            "the path's edges take a four-sample pass over the whole target"
+            1024 * 1024 * 4 * 4 + 1024 * 512 * 4,
+            "the path's edges take a four-sample pass over the whole target, and the layer a depth by which one of its boxes hides the other"
         );
         let hal_bytes = u64::try_from(hal_total).expect("positive HAL byte total");
         let diff = ledger_gpu_bytes.abs_diff(hal_bytes);

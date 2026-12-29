@@ -221,8 +221,9 @@ impl RenderSliverPadding {
     /// geometry, and computes the child's paint offset within the
     /// padded box.
     ///
-    /// Direct port of the `RenderSliverEdgeInsetsPadding.performLayout`
-    /// composition step. Returns `(final_geometry, child_paint_offset)`.
+    /// As Flutter's `RenderSliverEdgeInsetsPadding.performLayout` composes them, but for the child's
+    /// pinned extent, which that one drops though the header still covers what follows. Returns
+    /// `(final_geometry, child_paint_offset)`.
     pub fn padded_geometry(
         &self,
         parent: &SliverConstraints,
@@ -263,6 +264,9 @@ impl RenderSliverPadding {
         .with_paint_origin(child_geometry.paint_origin)
         .with_max_paint_extent(main + child_geometry.max_paint_extent)
         .with_hit_test_extent(hit_test_extent)
+        // What the child keeps covered past its end stays over what follows the padding too. What it
+        // pins only for itself is behind that end, and the padding says nothing of it.
+        .with_max_scroll_obstruction(child_geometry.pinned_extent)
         .with_visual_overflow(child_geometry.has_visual_overflow);
 
         let effective_axis_direction = parent

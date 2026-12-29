@@ -9,6 +9,7 @@ pub(crate) mod superellipse;
 pub(crate) mod support;
 
 mod background_readback;
+mod camera_damage_readback;
 mod card_batching;
 mod clip_layer_readback;
 mod coverage_blend_readback;

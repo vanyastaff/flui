@@ -5,7 +5,7 @@ use flui_painting::paint::BlendMode;
 use smallvec::SmallVec;
 
 use crate::{
-    device::samples::{PassDepth, Samples, StrokeDepth},
+    device::samples::{DepthUse, PassDepth, Samples},
     filters::pass_set::FilterKind,
     pipelines::{
         effects::GradientKind,
@@ -26,9 +26,9 @@ pub(crate) enum DeferredPipeline {
     /// What the early-Z pass draws with.
     EarlyZ(EarlyZPipeline),
     /// What a pass at this count and stroke depth draws a run with.
-    Run(RunPipeline, Samples, StrokeDepth),
+    Run(RunPipeline, Samples, DepthUse),
     /// The draws a four-sample pass opens and closes with.
-    SampleSeed(StrokeDepth),
+    SampleSeed(DepthUse),
     /// The shapes of this geometry under this key, sample count and depth mode.
     Shape(ShapeGeometry, PipelineKey, Samples, PassDepth),
     /// A gradient of this kind under this blend mode, sample count and depth mode.
@@ -39,7 +39,7 @@ pub(crate) enum DeferredPipeline {
     FilteredComposite(BlendKey, TexelRoute),
     /// The two-plane Y'CbCr pipeline of an external texture, in a pass at this count and stroke
     /// depth.
-    ExternalYuv(Samples, StrokeDepth),
+    ExternalYuv(Samples, DepthUse),
     /// An image shader over this geometry, in a pass of this stroke depth.
     ImageShader {
         /// What the draw leaves of a pixel.
@@ -47,7 +47,7 @@ pub(crate) enum DeferredPipeline {
         /// What the draw covers: its rounded box, a mesh or a textured mesh.
         geometry: ShaderGeometryKind,
         /// Whether this draw uses single-coverage `Depth16Unorm`.
-        stroke_depth: StrokeDepth,
+        depth_use: DepthUse,
     },
     /// A gradient over a vertex mesh under `SrcOver`, in a pass with no stroke depth. The other
     /// modes of one are built as a frame asks: next to no draw does.
@@ -64,7 +64,7 @@ pub(crate) enum DeferredPipeline {
     PortableCoverage,
     /// The shapes of this geometry drawn into the isolation targets, with or without
     /// single-coverage `Depth16Unorm` (ADR-0481 §4).
-    ShapeIsolation(ShapeGeometry, Samples, StrokeDepth),
+    ShapeIsolation(ShapeGeometry, Samples, DepthUse),
     /// A decoded image drawn into the isolation targets.
     ImageIsolation {
         /// How its texels are read.
@@ -74,31 +74,34 @@ pub(crate) enum DeferredPipeline {
     },
     /// A gradient of this kind drawn into the isolation targets, with or without
     /// single-coverage `Depth16Unorm` (ADR-0481 §4).
-    GradientIsolation(GradientKind, Samples, StrokeDepth),
+    GradientIsolation(GradientKind, Samples, DepthUse),
     /// Every pipeline of a 3D scene.
     Scene3d,
 }
 
 /// The passes a frame opens.
-const PASSES: [(Samples, StrokeDepth); 3] = [
-    (Samples::One, StrokeDepth::Absent),
+const PASSES: [(Samples, DepthUse); 3] = [
+    (Samples::One, DepthUse::Absent),
     FOUR_SAMPLES,
-    (Samples::Four, StrokeDepth::Present),
+    (Samples::Four, DepthUse::Strokes),
 ];
 
+/// The pass a frame whose opaque boxes hide much of it opens (ADR-0427 §3).
+const OCCLUDED: (Samples, DepthUse) = (Samples::One, DepthUse::Occluders);
+
 /// The pass a frame that draws a path opens (ADR-0454 §1).
-const FOUR_SAMPLES: (Samples, StrokeDepth) = (Samples::Four, StrokeDepth::Absent);
+const FOUR_SAMPLES: (Samples, DepthUse) = (Samples::Four, DepthUse::Absent);
 
 impl DeferredPipeline {
     /// What a plain first frame draws with, the cheapest to compile first: rectangles, rounded
     /// boxes, circles among them, and text without a clip, the same under one, an icon, then what takes a
     /// driver a quarter of a second.
-    pub(crate) const LIKELY: [Self; 20] = {
+    pub(crate) const LIKELY: [Self; 22] = {
         use EarlyZPipeline as Z;
         use RunPipeline as R;
 
         const fn run(kind: RunPipeline) -> DeferredPipeline {
-            DeferredPipeline::Run(kind, Samples::One, StrokeDepth::Absent)
+            DeferredPipeline::Run(kind, Samples::One, DepthUse::Absent)
         }
         const fn gradient(kind: GradientKind) -> DeferredPipeline {
             DeferredPipeline::Gradient(kind, BlendMode::SrcOver, Samples::One, PassDepth::None)
@@ -120,6 +123,13 @@ impl DeferredPipeline {
                 PassDepth::None,
             ),
             Self::composite(OVER, TexelRoute::Sampled, PASSES[0]),
+            Self::Shape(
+                ShapeGeometry::Tiles,
+                PipelineKey::alpha_blend(),
+                Samples::One,
+                PassDepth::Tested,
+            ),
+            Self::composite(OVER, TexelRoute::Sampled, OCCLUDED),
             run(R::ShadowUnclipped),
             Self::EarlyZ(Z::Shadow),
             Self::EarlyZ(Z::LinearGradient),
@@ -155,22 +165,32 @@ impl DeferredPipeline {
         early
             .into_iter()
             .map(Self::EarlyZ)
-            .chain(PASSES.into_iter().flat_map(|(samples, stroke_depth)| {
-                runs.map(|kind| Self::Run(kind, samples, stroke_depth))
-            }))
+            .chain(
+                PASSES
+                    .into_iter()
+                    .chain([OCCLUDED])
+                    .flat_map(move |(samples, depth_use)| {
+                        runs.into_iter()
+                            .filter(move |kind| {
+                                depth_use != DepthUse::Occluders
+                                    || !kind.is_compact_among_occluders()
+                            })
+                            .map(move |kind| Self::Run(kind, samples, depth_use))
+                    }),
+            )
             .collect()
     }
 
     const fn composite(
         blend: BlendKey,
         route: TexelRoute,
-        (samples, stroke_depth): (Samples, StrokeDepth),
+        (samples, depth_use): (Samples, DepthUse),
     ) -> Self {
         Self::TextureComposite(TextureCompositeKey {
             blend,
             route,
             samples,
-            stroke_depth,
+            depth_use,
         })
     }
 
@@ -178,13 +198,11 @@ impl DeferredPipeline {
     /// the same answer differ in the state of their pipelines alone.
     pub(crate) fn shaders(self) -> Self {
         match self {
-            Self::EarlyZ(EarlyZPipeline::Shadow) => Self::Run(
-                RunPipeline::ShadowUnclipped,
-                Samples::One,
-                StrokeDepth::Absent,
-            ),
-            Self::Run(kind, ..) => Self::Run(kind, Samples::One, StrokeDepth::Absent),
-            Self::SampleSeed(_) => Self::SampleSeed(StrokeDepth::Absent),
+            Self::EarlyZ(EarlyZPipeline::Shadow) => {
+                Self::Run(RunPipeline::ShadowUnclipped, Samples::One, DepthUse::Absent)
+            }
+            Self::Run(kind, ..) => Self::Run(kind, Samples::One, DepthUse::Absent),
+            Self::SampleSeed(_) => Self::SampleSeed(DepthUse::Absent),
             Self::Shape(geometry, ..) => Self::Shape(
                 geometry,
                 PipelineKey::alpha_blend(),
@@ -196,17 +214,17 @@ impl DeferredPipeline {
             }
             Self::TextureComposite(key) => Self::composite(OVER, key.route, PASSES[0]),
             Self::FilteredComposite(_, route) => Self::FilteredComposite(OVER, route),
-            Self::ExternalYuv(..) => Self::ExternalYuv(Samples::One, StrokeDepth::Absent),
+            Self::ExternalYuv(..) => Self::ExternalYuv(Samples::One, DepthUse::Absent),
             Self::ImageShader { .. } => Self::ImageShader {
                 output: FillOutput::Folded(BlendMode::SrcOver),
                 geometry: ShaderGeometryKind::Quad,
-                stroke_depth: StrokeDepth::Absent,
+                depth_use: DepthUse::Absent,
             },
             Self::ShapeIsolation(geometry, ..) => {
-                Self::ShapeIsolation(geometry, Samples::One, StrokeDepth::Absent)
+                Self::ShapeIsolation(geometry, Samples::One, DepthUse::Absent)
             }
             Self::GradientIsolation(kind, ..) => {
-                Self::GradientIsolation(kind, Samples::One, StrokeDepth::Absent)
+                Self::GradientIsolation(kind, Samples::One, DepthUse::Absent)
             }
             Self::EarlyZ(_)
             | Self::MeshGradient
@@ -234,11 +252,12 @@ impl DeferredPipeline {
         // Text that is turned, scaled or on its way: the first frame of a motion asks for it.
         list.extend(
             [RunPipeline::PlacedGlyphUnclipped, RunPipeline::PlacedGlyph]
-                .map(|kind| Self::Run(kind, Samples::One, StrokeDepth::Absent)),
+                .map(|kind| Self::Run(kind, Samples::One, DepthUse::Absent)),
         );
+        list.extend(occluded_twins());
         // The four-sample twins of the likely ones: a frame that draws a path opens a
         // four-sample pass. Then the background clear every partial frame draws.
-        list.extend(four_sample_twins(StrokeDepth::Absent));
+        list.extend(four_sample_twins(DepthUse::Absent));
         list.extend([Self::BackgroundClear, Self::ClipMasks]);
         list.extend(FilterKind::ALL.map(Self::Filter));
         if can_filter_image {
@@ -248,9 +267,11 @@ impl DeferredPipeline {
         // through the walk.
         list.extend(composites(OVER, TexelRoute::Walked));
         list.push(Self::PathShadow);
-        list.extend(PASSES.map(|(samples, stroke_depth)| {
-            Self::Run(RunPipeline::GlyphGradient, samples, stroke_depth)
-        }));
+        list.extend(
+            PASSES.map(|(samples, depth_use)| {
+                Self::Run(RunPipeline::GlyphGradient, samples, depth_use)
+            }),
+        );
         // A path in a gradient, as tiles or as the triangles of a frame that draws its paths so.
         for geometry in [
             ShapeGeometry::GradientTiles,
@@ -260,7 +281,7 @@ impl DeferredPipeline {
                 Self::Shape(geometry, PipelineKey::alpha_blend(), samples, depth)
             }));
         }
-        list.extend(four_sample_twins(StrokeDepth::Present));
+        list.extend(four_sample_twins(DepthUse::Strokes));
         if can_isolate {
             list.extend([
                 Self::PortableCoverage,
@@ -271,22 +292,21 @@ impl DeferredPipeline {
             ]);
             // A shape on pixels is isolated at one sample, and the edges of the rest at
             // four (ADR-0454 §4). No mesh the path cache keeps lies on pixels.
-            for (samples, stroke_depth) in PASSES {
+            for (samples, depth_use) in PASSES {
                 list.push(Self::ShapeIsolation(
                     ShapeGeometry::Baked,
                     samples,
-                    stroke_depth,
+                    depth_use,
                 ));
                 if samples == Samples::Four {
                     list.push(Self::ShapeIsolation(
                         ShapeGeometry::Resident,
                         samples,
-                        stroke_depth,
+                        depth_use,
                     ));
                 }
                 list.extend(
-                    GradientKind::ALL
-                        .map(|kind| Self::GradientIsolation(kind, samples, stroke_depth)),
+                    GradientKind::ALL.map(|kind| Self::GradientIsolation(kind, samples, depth_use)),
                 );
             }
         }
@@ -351,12 +371,12 @@ impl DeferredPipeline {
                 list.push(Self::FilteredComposite(blend, TexelRoute::Sampled));
             }
         }
-        for (geometry, stroke_depth) in [
-            (ShaderGeometryKind::Quad, StrokeDepth::Absent),
-            (ShaderGeometryKind::Mesh, StrokeDepth::Absent),
-            (ShaderGeometryKind::Tiles, StrokeDepth::Absent),
-            (ShaderGeometryKind::TexturedMesh, StrokeDepth::Absent),
-            (ShaderGeometryKind::Mesh, StrokeDepth::Present),
+        for (geometry, depth_use) in [
+            (ShaderGeometryKind::Quad, DepthUse::Absent),
+            (ShaderGeometryKind::Mesh, DepthUse::Absent),
+            (ShaderGeometryKind::Tiles, DepthUse::Absent),
+            (ShaderGeometryKind::TexturedMesh, DepthUse::Absent),
+            (ShaderGeometryKind::Mesh, DepthUse::Strokes),
         ] {
             let mut outputs = SmallVec::<[FillOutput; 16]>::new();
             for output in COEFFICIENT_MODES
@@ -371,11 +391,11 @@ impl DeferredPipeline {
             list.extend(outputs.into_iter().map(|output| Self::ImageShader {
                 output,
                 geometry,
-                stroke_depth,
+                depth_use,
             }));
         }
         list.push(Self::MeshGradient);
-        list.extend(PASSES.map(|(samples, stroke_depth)| Self::ExternalYuv(samples, stroke_depth)));
+        list.extend(PASSES.map(|(samples, depth_use)| Self::ExternalYuv(samples, depth_use)));
         list.push(Self::Scene3d);
         if can_isolate && can_filter_image {
             list.push(Self::ImageIsolation {
@@ -433,15 +453,39 @@ const TILE_PASSES: [(Samples, PassDepth); 3] = [
     (Samples::Four, PassDepth::Passthrough),
 ];
 
-/// What a four-sample pass with `stroke_depth` draws under `SrcOver` that a one-sample pass has
+/// The ordinary draws of a pass with occluders beside those among [`DeferredPipeline::LIKELY`].
+/// Its compact instances draw the letters that no mask cuts.
+fn occluded_twins() -> impl Iterator<Item = DeferredPipeline> {
+    let (samples, depth_use) = OCCLUDED;
+    let runs = RunPipeline::ALL
+        .into_iter()
+        .filter(|kind| !kind.takes_stripes() && !kind.is_compact_among_occluders())
+        .map(move |kind| DeferredPipeline::Run(kind, samples, depth_use));
+    let gradients = GradientKind::ALL.map(|kind| {
+        DeferredPipeline::Gradient(kind, BlendMode::SrcOver, samples, PassDepth::Tested)
+    });
+    runs.chain(gradients).chain([
+        DeferredPipeline::composite(OVER, TexelRoute::Walked, OCCLUDED),
+        DeferredPipeline::Shape(
+            ShapeGeometry::GradientTiles,
+            PipelineKey::alpha_blend(),
+            samples,
+            PassDepth::Tested,
+        ),
+        DeferredPipeline::ExternalYuv(samples, depth_use),
+    ])
+}
+
+/// What a four-sample pass with `depth_use` draws under `SrcOver` that a one-sample pass has
 /// among [`DeferredPipeline::LIKELY`], and the draws it opens and closes with.
-fn four_sample_twins(stroke_depth: StrokeDepth) -> impl Iterator<Item = DeferredPipeline> {
-    let (depths, tiles_depth): (&'static [PassDepth], _) = match stroke_depth {
-        StrokeDepth::Absent => (&[PassDepth::None], PassDepth::None),
-        StrokeDepth::Present => (
+fn four_sample_twins(depth_use: DepthUse) -> impl Iterator<Item = DeferredPipeline> {
+    let (depths, tiles_depth): (&'static [PassDepth], _) = match depth_use {
+        DepthUse::Absent => (&[PassDepth::None], PassDepth::None),
+        DepthUse::Strokes => (
             &[PassDepth::Passthrough, PassDepth::SingleCoverage],
             PassDepth::Passthrough,
         ),
+        DepthUse::Occluders => unreachable!("BUG: a pass with occluders draws at one sample"),
     };
     let shape = |geometry, key, depth| DeferredPipeline::Shape(geometry, key, Samples::Four, depth);
     let tiles = shape(
@@ -458,20 +502,20 @@ fn four_sample_twins(stroke_depth: StrokeDepth) -> impl Iterator<Item = Deferred
     let runs = RunPipeline::ALL
         .into_iter()
         .filter(|kind| *kind != RunPipeline::GlyphGradient && !kind.takes_stripes())
-        .map(move |kind| DeferredPipeline::Run(kind, Samples::Four, stroke_depth));
+        .map(move |kind| DeferredPipeline::Run(kind, Samples::Four, depth_use));
     let gradients = GradientKind::ALL.into_iter().flat_map(move |kind| {
         depths.iter().map(move |depth| {
             DeferredPipeline::Gradient(kind, BlendMode::SrcOver, Samples::Four, *depth)
         })
     });
-    std::iter::once(DeferredPipeline::SampleSeed(stroke_depth))
+    std::iter::once(DeferredPipeline::SampleSeed(depth_use))
         .chain([tiles])
         .chain(shapes)
         .chain(runs)
         .chain(std::iter::once(DeferredPipeline::composite(
             OVER,
             TexelRoute::Sampled,
-            (Samples::Four, stroke_depth),
+            (Samples::Four, depth_use),
         )))
         .chain(gradients)
 }
@@ -481,11 +525,11 @@ impl PipelineSet {
     pub(crate) fn find(&mut self, device: &wgpu::Device, which: DeferredPipeline) {
         match which {
             DeferredPipeline::EarlyZ(kind) => _ = self.early_z(device, kind),
-            DeferredPipeline::Run(kind, samples, stroke_depth) => {
-                _ = self.run_pipeline(device, kind, samples, stroke_depth);
+            DeferredPipeline::Run(kind, samples, depth_use) => {
+                _ = self.run_pipeline(device, kind, samples, depth_use);
             }
-            DeferredPipeline::SampleSeed(stroke_depth) => {
-                _ = self.sample_seed(device, stroke_depth);
+            DeferredPipeline::SampleSeed(depth_use) => {
+                _ = self.sample_seed(device, depth_use);
             }
             DeferredPipeline::Shape(geometry, key, samples, depth) => {
                 _ = self.shape_pipeline(device, geometry, key, samples, depth);
@@ -497,16 +541,16 @@ impl PipelineSet {
             DeferredPipeline::FilteredComposite(mode, route) => {
                 _ = self.filtered_texture_composite(device, mode, route);
             }
-            DeferredPipeline::ExternalYuv(samples, stroke_depth) => {
-                _ = self.external_yuv(device, samples, stroke_depth);
+            DeferredPipeline::ExternalYuv(samples, depth_use) => {
+                _ = self.external_yuv(device, samples, depth_use);
             }
             DeferredPipeline::ImageShader {
                 output,
                 geometry,
-                stroke_depth,
+                depth_use,
             } => {
                 let (gpu, programs) = self.fragment_programs_on(device);
-                _ = programs.image_shader(gpu, output, geometry, stroke_depth);
+                _ = programs.image_shader(gpu, output, geometry, depth_use);
             }
             DeferredPipeline::MeshGradient => {
                 let (gpu, programs) = self.fragment_programs_on(device);
@@ -517,14 +561,14 @@ impl PipelineSet {
             DeferredPipeline::Filter(kind) => self.filters(device).find(kind),
             DeferredPipeline::PathShadow => _ = self.path_shadow(device),
             DeferredPipeline::PortableCoverage => _ = self.portable_coverage(device),
-            DeferredPipeline::ShapeIsolation(geometry, samples, stroke_depth) => {
-                _ = self.shape_isolation(device, geometry, samples, stroke_depth);
+            DeferredPipeline::ShapeIsolation(geometry, samples, depth_use) => {
+                _ = self.shape_isolation(device, geometry, samples, depth_use);
             }
             DeferredPipeline::ImageIsolation { route, filtered } => {
                 _ = self.image_isolation(device, route, filtered);
             }
-            DeferredPipeline::GradientIsolation(kind, samples, stroke_depth) => {
-                _ = self.gradient_isolation(device, kind, samples, stroke_depth);
+            DeferredPipeline::GradientIsolation(kind, samples, depth_use) => {
+                _ = self.gradient_isolation(device, kind, samples, depth_use);
             }
             DeferredPipeline::Scene3d => _ = self.ensure_scene3d(device),
         }
@@ -636,7 +680,8 @@ mod tests {
     /// The tiles of a fill are listed under each mode their coverage is exact under, at the
     /// three pairs of sample count and depth a pass asks them at (ADR-0512 §4): the seven modes
     /// that absorb coverage on a device with one source, and on one with two the three of them
-    /// with a pipeline of their own and one a source factor.
+    /// with a pipeline of their own and one a source factor. Among occluders they are drawn over
+    /// what is beneath them alone (ADR-0427 §3).
     ///
     /// Red-check: list them without asking `PipelineKey::for_tiles` and `Plus` has three too.
     #[test]
@@ -647,7 +692,7 @@ mod tests {
                 matches!(which, DeferredPipeline::Shape(ShapeGeometry::Tiles, ..))
             };
             let tiles: Vec<_> = every_entry(&device).into_iter().filter(of_tiles).collect();
-            assert_eq!(tiles.len(), modes * 3, "{features:?}");
+            assert_eq!(tiles.len(), modes * 3 + 1, "{features:?}");
             let mut set = support::pipeline_set(&device, FORMAT);
             assert_eq!(
                 find_all(&mut set, &device, tiles.clone()) as usize,
@@ -696,8 +741,8 @@ mod tests {
     /// (ADR-0527 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, the modes of a
     /// source factor sharing one. Its only one more is the shape's four-sample `SingleCoverage`
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
-    const UNLIKELY_ENTRIES: usize = 461;
-    const UNLIKELY_PIPELINES: u32 = 481;
+    const UNLIKELY_ENTRIES: usize = 477;
+    const UNLIKELY_PIPELINES: u32 = 496;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial
@@ -777,7 +822,7 @@ mod tests {
     /// among what any other window is built, and a device with one source has none.
     #[test]
     fn a_format_without_stripes_builds_no_twin() {
-        for (features, twins) in DEVICES.into_iter().zip([17, 0]) {
+        for (features, twins) in DEVICES.into_iter().zip([21, 0]) {
             let (device, _queue) = support::noop_device_and_queue_with(features);
             let mut set = support::pipeline_set(&device, FORMAT);
             find_all(&mut set, &device, every_entry(&device));
