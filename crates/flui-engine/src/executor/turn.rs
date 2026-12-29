@@ -680,7 +680,7 @@ impl<B: RasterBackend> Turn<'_, B> {
     }
 
     /// Keep a `frame` the window shows with a track still moving, which the slot draws again at
-    /// each tick, and tell the owner of one whose tracks rest. Hands back a frame the slot does
+    /// each tick, and tell the owner of the tracks that rest in it. Hands back a frame the slot does
     /// not keep, to retire.
     fn show_tracks(
         &mut self,
@@ -691,18 +691,21 @@ impl<B: RasterBackend> Turn<'_, B> {
         if !stands_on_screen(status) {
             return Some(frame);
         }
+        let next_rest = if sampling.settles.is_some() {
+            self.slot.tracks_rest(&frame, sampling.at).1
+        } else {
+            TrackTime::REST
+        };
         if let Some((cadence, settles)) = sampling.moving {
             self.slot.tracked = Some(TrackedScene {
                 frame,
                 cadence,
                 settles,
+                next_rest,
                 passed: sampling.at,
                 asks_again: None,
             });
             return None;
-        }
-        if let Some(settles) = sampling.settles {
-            self.slot.tracks_rest(frame.stamp, sampling.at, settles);
         }
         Some(frame)
     }

@@ -13,10 +13,9 @@ use flui_painting::paint::{Clip, ClipOp};
 use flui_painting::styling::Color;
 
 use super::{CustomPainter, InkMotion};
-use crate::context::{FragmentRecorder, FragmentScope, PaintContext};
+use crate::context::{FragmentRecorder, PaintContext};
 use crate::error::{RenderError, RenderResult};
 use crate::pipeline::{TextContextMut, TextSource, lend_text};
-use crate::traits::PaintClip;
 
 /// What a [`CustomPainter::paint`] call draws with: the canvas, the size to fill and, on demand,
 /// the text context.
@@ -243,18 +242,8 @@ impl<'a> CustomPaintContext<'a> {
         let settled = self.settled.is_some_and(|at| motion.settles_at() <= at);
         if motion.is_tracked() && !settled && matches!(self.surface, Surface::Node(_)) {
             self.end_own_save();
-            // The clip is inside the fades: the engine puts an alpha into ink that a clip cuts,
-            // and takes a target for a group whose clip cuts it.
-            let fades = motion.fades.iter().cloned().map(FragmentScope::Fade);
-            let clip = motion.clip.map(|rrect| {
-                FragmentScope::Clip(PaintClip::RRect {
-                    rrect: rrect.into(),
-                    behavior: Clip::AntiAlias,
-                })
-            });
-            let moves = motion.transform.clone().map(FragmentScope::Move);
             if let Surface::Node(recorder) = &mut self.surface {
-                recorder.within(fades.chain(clip).chain(moves), |recorder| {
+                recorder.within(motion.scopes(), |recorder| {
                     draw(recorder.canvas());
                 });
             }

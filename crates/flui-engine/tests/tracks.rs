@@ -25,8 +25,8 @@ use flui_foundation::{
     geometry::{DeviceSize, Matrix4},
 };
 use flui_layer::{
-    DamageRegion, Layer, LayerTree, MotionTrack, Scene, SceneSnapshot, Spring, SpringTrack,
-    TrackCadence, TrackSettled, TrackTime, TransformLayer, TransformTrack,
+    DamageRegion, Layer, LayerTree, MotionTrack, RepeatTrack, Scene, SceneSnapshot, Spring,
+    SpringTrack, TrackCadence, TrackSettled, TrackTime, TransformLayer, TransformTrack,
 };
 
 /// One refresh of a 120 Hz display.
@@ -750,6 +750,56 @@ fn a_frame_that_shows_its_tracks_at_rest_says_so() {
             "hidden before: {hidden}"
         );
         let _ = rig.send(tracked_scene(spring), TrackCadence::try_new(at, INTERVAL));
+        assert_eq!(rig.sender.take_track_settled(rig.slot), None, "told once");
+    }
+}
+
+/// Beside a motion without end each other track still tells when it came to rest, at a tick or in a
+/// frame that shows it so, and the ticks go on: the scene as a whole never rests.
+///
+/// Red-check: report only when every track of the scene rests, and neither row is told; leave the
+/// report out of `show_tracks`, and the frame is not; report without a look at what was told, and
+/// the next frame tells it again.
+#[test]
+fn a_track_that_rests_beside_an_endless_one_is_told_once() {
+    for in_frame in [false, true] {
+        let mut rig = rig();
+        let start = rig.now();
+        let spring = track(start);
+        let round = RepeatTrack::try_new(start, Duration::from_secs(1), 0.0, 40.0);
+        let endless = MotionTrack::from(round.expect("a round"));
+        let turning = TransformTrack::translation(endless, endless);
+        let scene = || {
+            let layer = |track| Layer::from(TransformLayer::tracked(Matrix4::IDENTITY, track));
+            let mut tree = LayerTree::new(layer(turning));
+            let _ = tree.push_child(tree.root(), layer(spring));
+            Scene::new(tree)
+        };
+        let cadence = TrackCadence::try_new(start, INTERVAL);
+        assert_eq!(rig.send(scene(), cadence), FrameStatus::Presented);
+        rig.clock.advance(INTERVAL);
+        assert_eq!(rig.executor.step().ticks, 1);
+        assert_eq!(rig.sender.take_track_settled(rig.slot), None, "on its way");
+
+        rig.clock
+            .advance(spring.settles_at().saturating_duration_since(rig.now()) + INTERVAL);
+        if in_frame {
+            let at = TrackCadence::try_new(rig.now(), INTERVAL);
+            assert_eq!(rig.send(scene(), at), FrameStatus::Presented);
+        } else {
+            assert_eq!(rig.executor.step().ticks, 1);
+        }
+        let settled = rig.sender.take_track_settled(rig.slot).map(|told| told.at);
+        assert!(
+            settled.is_some_and(|at| at >= spring.settles_at()),
+            "in a frame: {in_frame}: {settled:?}"
+        );
+
+        for _ in 0..3 {
+            rig.clock.advance(INTERVAL);
+            assert_eq!(rig.executor.step().ticks, 1, "the other goes on");
+        }
+        let _ = rig.send(scene(), TrackCadence::try_new(rig.now(), INTERVAL));
         assert_eq!(rig.sender.take_track_settled(rig.slot), None, "told once");
     }
 }

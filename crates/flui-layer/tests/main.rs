@@ -1027,6 +1027,22 @@ fn motion_tracks() {
                 "a_scene_reports_when_its_last_track_settles",
                 t::a_scene_reports_when_its_last_track_settles,
             ),
+            (
+                "a_repeating_track_is_even_however_long_it_runs",
+                t::a_repeating_track_is_even_however_long_it_runs,
+            ),
+            (
+                "a_stepped_track_changes_on_the_nanosecond",
+                t::a_stepped_track_changes_on_the_nanosecond,
+            ),
+            (
+                "a_repeating_track_is_refused_scaled_and_ended",
+                t::a_repeating_track_is_refused_scaled_and_ended,
+            ),
+            (
+                "a_scene_tells_the_rests_around_a_time",
+                t::a_scene_tells_the_rests_around_a_time,
+            ),
         ],
     );
 }

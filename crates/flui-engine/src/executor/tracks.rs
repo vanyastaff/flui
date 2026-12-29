@@ -9,7 +9,7 @@
 //! Dropping a tracked scene is always sound, since the owner's next frame draws the same
 //! tracks at its own time: the owner is told of it, unless that frame is why.
 
-use flui_foundation::{FrameStamp, MonotonicClock, panic::FirstPanic};
+use flui_foundation::{MonotonicClock, panic::FirstPanic};
 use flui_layer::{DamageRegion, FullReason, SceneSnapshot, TrackCadence, TrackSettled, TrackTime};
 
 use super::{
@@ -47,6 +47,8 @@ pub(super) struct TrackedScene {
     pub(super) cadence: TrackCadence,
     /// When the scene's last track settles.
     pub(super) settles: TrackTime,
+    /// When the next of them does, which the owner is told of.
+    pub(super) next_rest: TrackTime,
     /// The last tick the slot drew.
     pub(super) passed: TrackTime,
     /// When the window is asked again for the room it refused a tick.
@@ -202,13 +204,22 @@ impl ExecutorSlot {
         slower.passed_over(before.at, at, before.settles)
     }
 
-    /// The slot shows `frame` at `at`, when the last of its tracks, which settles at `settles`,
-    /// rests: its record tells the owner. Once for each settle time, since a render object may
-    /// keep a settled track in every scene from then on.
-    pub(super) fn tracks_rest(&mut self, frame: FrameStamp, at: TrackTime, settles: TrackTime) {
-        if self.rest_told.replace(settles) != Some(settles) {
-            self.inbox.lock().track_settled = Some(TrackSettled::new(frame, at));
+    /// The slot shows `frame` at `at`: its record tells the owner of the tracks that rest by then,
+    /// whatever still moves beside them. Once for each settle time, since a render object may keep a
+    /// settled track in every scene from then on. Answers whether the owner is told, and when
+    /// the next track rests.
+    pub(super) fn tracks_rest(
+        &mut self,
+        frame: &SceneSnapshot,
+        at: TrackTime,
+    ) -> (bool, TrackTime) {
+        let rests = frame.scene.version().track_rests(at);
+        let told = rests.last.is_some() && self.rest_told != rests.last;
+        if told {
+            self.rest_told = rests.last;
+            self.inbox.lock().track_settled = Some(TrackSettled::new(frame.stamp, at));
         }
+        (told, rests.next.unwrap_or(TrackTime::REST))
     }
 
     /// The tick the slot shows of a scene whose tracks still move.
@@ -352,6 +363,11 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 let presented = outcome == PresentOutcome::Presented;
                 let passed_over = slot.shows_tracks(tracked.cadence, at, tracked.settles);
                 let rests = at >= tracked.settles;
+                let (told, next_rest) = if at >= tracked.next_rest {
+                    slot.tracks_rest(&tracked.frame, at)
+                } else {
+                    (false, tracked.next_rest)
+                };
                 // A tick that changed nothing on the screen hides no late one before it.
                 if presented {
                     slot.full_redraw = None;
@@ -366,10 +382,10 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 }
                 if rests {
                     // The last track rests in what the slot shows now: the ticks end.
-                    slot.tracks_rest(tracked.frame.stamp, at, tracked.settles);
                     retire(Some(tracked.frame), None, first);
                 } else {
                     slot.tracked = Some(TrackedScene {
+                        next_rest,
                         passed: at,
                         asks_again: None,
                         ..tracked
@@ -378,7 +394,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 Ticked {
                     drawn: true,
                     presented,
-                    told: rests,
+                    told: told || rests,
                     ..Ticked::default()
                 }
             }

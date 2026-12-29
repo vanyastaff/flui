@@ -21,7 +21,7 @@ use super::table::{Spares, Table, TableCost};
 use crate::damage::{DamageRegion, Region};
 use crate::layer::{Layer, PopupLayer};
 use crate::link::LayerLink;
-use crate::track::TrackTime;
+use crate::track::{TrackRests, TrackTime};
 
 /// Where a leader is drawn on the surface ([`SceneVersion::leader_placement`]),
 /// in the surface's device pixels.
@@ -610,6 +610,28 @@ impl SceneVersion {
             .of(Feature::Track)
             .filter_map(|key| self.0.record(key)?.content().tracks_settle_at())
             .max()
+    }
+
+    /// Which settle times of the scene's tracks lie around `at`: the last one reached by then and the
+    /// next one to come (ADR-0439 §6). Reads each layer that states a track and allocates nothing.
+    #[must_use]
+    pub fn track_rests(&self, at: TrackTime) -> TrackRests {
+        (self.0.holders.of(Feature::Track))
+            .filter_map(|key| Some(self.0.record(key)?.content()))
+            .flat_map(|content| content.tracked_layers())
+            .filter_map(|(_, layer)| layer.track_settles_at())
+            .fold(TrackRests::default(), |rests, settles| {
+                if settles <= at {
+                    let last = rests.last.max(Some(settles));
+                    TrackRests { last, ..rests }
+                } else {
+                    let next = rests.next.map_or(settles, |next| next.min(settles));
+                    TrackRests {
+                        next: Some(next),
+                        ..rests
+                    }
+                }
+            })
     }
 
     /// A reader of what can reach `rect`, in surface pixels: what the raster

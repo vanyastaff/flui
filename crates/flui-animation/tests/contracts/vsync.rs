@@ -83,6 +83,50 @@ fn a_listener_may_unregister_from_inside_tick_all() {
     );
 }
 
+/// Whoever listens to the pace is told of each change of whether runs move with the frame clock,
+/// wherever above it the change is made, and of nothing else; one that fails keeps no other from it.
+///
+/// Red-check: leave the word out of `set_real_time`, `set_muted` or `attach_child`, or stop the
+/// round at the first failure.
+fn a_change_of_pace_is_told_below() {
+    let driver = VsyncDriver::new();
+    let middle = Vsync::new();
+    let inner = Vsync::new();
+    let _inner_seat = middle.attach_child(&inner).unwrap();
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let subscription = inner.listen_pace({
+        let (inner, told) = (inner.clone(), Rc::clone(&told));
+        Rc::new(move || told.borrow_mut().push(inner.runs_in_real_time()))
+    });
+    let took = || std::mem::take(&mut *told.borrow_mut());
+
+    driver.set_real_time(true);
+    assert!(took().is_empty(), "not below the driver yet");
+    let _middle_seat = driver.vsync().attach_child(&middle).unwrap();
+    assert_eq!(took(), [true], "attached under a clock that runs");
+    for (real, says) in [(true, vec![]), (false, vec![false]), (true, vec![true])] {
+        driver.set_real_time(real);
+        assert_eq!(took(), says, "a clock at its own rate: {real}");
+    }
+    for (muted, says) in [(false, vec![]), (true, vec![false]), (false, vec![true])] {
+        middle.set_muted(muted);
+        assert_eq!(took(), says, "muted above: {muted}");
+    }
+
+    // The registry above is told first and fails.
+    let failing = middle.listen_pace(Rc::new(|| panic!("a listener fails")));
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        driver.set_real_time(false);
+    }));
+    assert!(failure.is_err(), "the failure reaches who made the change");
+    assert_eq!(took(), [false], "and the one below was told");
+    drop(failing);
+
+    drop(subscription);
+    driver.set_real_time(true);
+    assert!(took().is_empty(), "a listener that left is not told");
+}
+
 #[test]
 fn vsync_admission_contract() {
     crate::run_table(&[
@@ -97,6 +141,10 @@ fn vsync_admission_contract() {
         (
             "completion listener retires its own registry seat",
             a_listener_may_unregister_from_inside_tick_all,
+        ),
+        (
+            "a change of pace reaches who listens below",
+            a_change_of_pace_is_told_below,
         ),
     ]);
 }

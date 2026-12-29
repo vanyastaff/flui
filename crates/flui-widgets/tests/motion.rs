@@ -11,10 +11,11 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_animation::__runtime::VsyncDriver;
 use flui_animation::{
-    Animation, AnimationController, MotionOverride, Stagger, StaggerOrigin, curves,
+    Animation, AnimationController, MotionClock, MotionOverride, Stagger, StaggerOrigin, curves,
 };
-use flui_foundation::geometry::{Matrix4, Offset, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Size};
 use flui_objects::TranslationFraction;
 use flui_objects::{RenderAnimatedOpacity, RenderSemanticsAnnotations, ShimmerBand};
 use flui_painting::Alignment;
@@ -749,24 +750,30 @@ pub(crate) fn reduced_motion_switches_at_once() {
 
 // ── Shimmer and Skeleton ──
 
-/// A painted rounded rectangle's colour and gradient `from`/`to` (`None`
-/// when flat).
-type Fill = (Color, Option<(Offset, Offset)>);
+/// A skeleton as the screen shows it: its colour, and where its gradient begins and ends in the
+/// window (`None` when flat).
+type Fill = (Color, Option<(Point, Point)>);
 
-/// Every rounded rectangle painted in the last frame, in paint order.
+/// Every skeleton on the screen, in paint order: a rounded rectangle in one colour or in a band the
+/// painter placed, or a band the raster side moves behind a clip of the skeleton's shape.
 fn skeleton_fills(t: &mut Tester) -> Vec<Fill> {
     t.frame()
-        .draw_list()
+        .shown_commands()
         .into_iter()
-        .filter_map(|command| match &command.op {
-            DrawOp::RRect { paint, .. } => Some((
-                paint.color,
-                match &paint.shader {
-                    Some(Shader::LinearGradient { from, to, .. }) => Some((*from, *to)),
-                    _ => None,
-                },
-            )),
-            _ => None,
+        .filter_map(|shown| {
+            let (DrawOp::RRect { paint, .. } | DrawOp::Rect { paint, .. }) = &shown.command.op
+            else {
+                return None;
+            };
+            let place = |at: Offset| {
+                let (x, y) = shown.command.transform.transform_point(at.dx, at.dy);
+                Point::new(x, y)
+            };
+            let band = match &paint.shader {
+                Some(Shader::LinearGradient { from, to, .. }) => Some((place(*from), place(*to))),
+                _ => None,
+            };
+            Some((paint.color, band))
         })
         .collect()
 }
@@ -782,9 +789,8 @@ fn two_skeletons() -> Row {
 }
 
 /// Every skeleton under one shimmer cuts its window out of one band: their
-/// gradients differ by exactly their offset from each other, frame after
-/// frame, and the band moves with the phase. Quarter periods keep every
-/// coordinate exact in `f64`.
+/// gradients lie at one place of the window, frame after frame, and the band
+/// moves with the phase.
 pub(crate) fn skeletons_share_one_band() {
     let mut t = mount(Shimmer::new(two_skeletons()));
     let mut previous = None;
@@ -794,11 +800,33 @@ pub(crate) fn skeletons_share_one_band() {
         assert_eq!(fills.len(), 2, "{fills:?}");
         let first = fills[0].1.expect("the first skeleton shimmers");
         let second = fills[1].1.expect("the second skeleton shimmers");
-        assert_eq!(first.0.dx - second.0.dx, 80.0, "{first:?} vs {second:?}");
-        assert_eq!(first.1.dx - second.1.dx, 80.0, "{first:?} vs {second:?}");
+        close(first.0.x, second.0.x, 1e-9, "one leading edge");
+        close(first.1.x, second.1.x, 1e-9, "one trailing edge");
         assert_ne!(previous, Some(first), "the band moves with the phase");
         previous = Some(first);
     }
+}
+
+/// The leading edge of the band over two skeletons, in the window.
+fn band_leads(t: &mut Tester) -> f64 {
+    skeleton_fills(t)[0].1.expect("shimmering").0.x
+}
+
+/// How far the band goes over 400 px in a sweep of 1.5 s, in the refreshes between a clock's reading
+/// and the time the window shows.
+const NEAR: f64 = SWEEP * 50.0 / 1_500.0;
+
+/// The way of the band over 400 px, its own width of 160 px with it.
+const SWEEP: f64 = 560.0;
+
+/// Moves the clock by `after` and checks that the band went on evenly by the time the window shows.
+fn sweeps_on(t: &mut Tester, after: Duration) {
+    let shown = |t: &mut Tester| t.frame().shown_at().expect("a cadence");
+    let (began, from) = (shown(t), band_leads(t));
+    t.pump_for(after);
+    let went = shown(t).saturating_duration_since(began).as_secs_f64() / 1.5 * SWEEP;
+    let lead = (from + 160.0 + went) % SWEEP - 160.0;
+    close(band_leads(t), lead, 1e-6, "on by the time that passed");
 }
 
 /// One sweep takes 1.5 s by default: half way through, the band (two fifths
@@ -806,7 +834,7 @@ pub(crate) fn skeletons_share_one_band() {
 /// period later it is back where it started.
 pub(crate) fn a_shimmer_sweeps_once_per_default_period() {
     let mut t = mount(Shimmer::new(two_skeletons()));
-    let lead = |t: &mut Tester| skeleton_fills(t)[0].1.expect("shimmering").0.dx;
+    let lead = band_leads;
     close(
         lead(&mut t),
         -160.0,
@@ -814,9 +842,69 @@ pub(crate) fn a_shimmer_sweeps_once_per_default_period() {
         "the band starts before the leading edge",
     );
     t.pump_for(ms(750));
-    close(lead(&mut t), 120.0, 1e-9, "half a period");
+    close(lead(&mut t), 120.0, NEAR, "half a period");
     t.pump_for(ms(750));
-    close(lead(&mut t), -160.0, 1e-9, "a whole period");
+    close(lead(&mut t), -160.0, NEAR, "a whole period");
+}
+
+/// The raster side sweeps the band: the tree makes no frame of it, and a round later it is where it
+/// was.
+///
+/// Red-check: leave the track out of what `Shimmer` hands its skeletons.
+pub(crate) fn a_shimmer_sweeps_with_no_frame_of_the_tree() {
+    let mut t = mount(Shimmer::new(two_skeletons()));
+    for _ in 0..5 {
+        sweeps_on(&mut t, ms(375));
+        let made = t.frame().report().pipeline;
+        assert_eq!((made.frames_produced, made.nodes_painted), (0, 0));
+    }
+    assert!(t.freeze_at(Duration::ZERO).ticking(), "named as running");
+    t.finish_unchecked("a shimmer sweeps for as long as it is mounted");
+}
+
+/// A shimmer goes from the raster side to the tree and back as the motion clock leaves its own rate
+/// and takes it again, each time from the band's place on the screen: a slowed clock moves it by
+/// its frames alone.
+///
+/// Red-check: answer `Run::sync` with no hold at the phase shown, start a track at the phase `0.0`, or
+/// leave `Vsync::listen_pace` out of `RepeatingMotion::follow`.
+pub(crate) fn a_shimmer_keeps_its_place_as_the_clock_changes_pace() {
+    let driver = VsyncDriver::new();
+    driver.set_real_time(true);
+    let view = VsyncScope::new(driver.vsync().clone(), Shimmer::new(two_skeletons()));
+    let mut t = mount(view);
+    t.pump_for(ms(375));
+    assert_eq!(t.frame().report().pipeline.frames_produced, 0, "a track");
+    close(band_leads(&mut t), -20.0, NEAR, "a quarter");
+
+    driver.set_real_time(false);
+    t.pump();
+    let held = band_leads(&mut t);
+    close(held, -20.0, NEAR, "the tree takes it where it was");
+    t.pump_for(ms(500));
+    assert_eq!(band_leads(&mut t), held, "a clock that gives no frame");
+    let mut clock = MotionClock::new();
+    driver.tick_all(&clock.frame(Duration::ZERO));
+    driver.tick_all(&clock.frame(ms(375)));
+    t.pump();
+    close(
+        band_leads(&mut t),
+        held + 140.0,
+        1e-6,
+        "a quarter by its frames",
+    );
+
+    driver.set_real_time(true);
+    t.pump();
+    close(
+        band_leads(&mut t),
+        held + 140.0,
+        NEAR,
+        "back on the raster side",
+    );
+    sweeps_on(&mut t, ms(375));
+    assert_eq!(t.frame().report().pipeline.frames_produced, 0, "a track");
+    t.finish_unchecked("a shimmer sweeps for as long as it is mounted");
 }
 
 /// Pumps two frames and checks every skeleton painted flat both times.
