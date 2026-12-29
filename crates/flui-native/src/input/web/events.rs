@@ -308,7 +308,14 @@ fn register_pointer_events(
                 }
                 // Admission precedes application callbacks, which can remove the
                 // canvas or synchronously dispatch another terminal event.
-                if let Err(error) = capture.set_pointer_capture(id) {
+                // The canvas, or the pane that takes the pointer in its place.
+                let pressed = pe.current_target();
+                let holder = pressed.and_then(|target| target.dyn_into::<web_sys::Element>().ok());
+                let captured = match holder {
+                    Some(holder) => holder.set_pointer_capture(id),
+                    None => capture.set_pointer_capture(id),
+                };
+                if let Err(error) = captured {
                     tracing::debug!(?error, "browser pointer capture was not admitted");
                 }
                 if !accepting.get() {

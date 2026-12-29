@@ -26,11 +26,13 @@ use smallvec::SmallVec;
 use self::chain::landed;
 pub(crate) use self::chain::map_out_spread;
 pub(crate) use self::chain::{Chain, ContentLanding, Steps};
+pub use self::links::{ClipEdges, GridStep};
 pub(crate) use self::links::{Link, Links};
 pub(crate) use self::reach::Reach;
 pub(crate) use self::scope::Scope;
 pub(crate) use self::to_surface::ToSurface;
 
+pub(crate) use self::followers::PaintOrder;
 use self::followers::{Unattached, Unresolved, product};
 use self::links::{Map, Moment, layer_links, standing};
 use super::content::{Entry, EntryIndex};

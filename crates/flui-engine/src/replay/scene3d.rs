@@ -214,6 +214,7 @@ impl GpuReplay {
                     clip: op.clip.as_ref(),
                     scissor: op.scissor,
                     foreground_is_coverage: false,
+                    never_clamps: false,
                 },
                 ctx,
                 target,

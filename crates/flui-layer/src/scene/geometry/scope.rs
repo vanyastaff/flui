@@ -137,11 +137,13 @@ impl Scope {
                 | Link::Everywhere
                 | Link::Popup(_)
                 | Link::Hidden => true,
-                Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => match links.map(link) {
-                    Some(Map::Matrix(matrix)) => keeps_sides(&matrix),
-                    Some(Map::Translate(_)) | None => true,
-                },
-                Link::Clip(clip) => clipped(scope.local, Reach::rect(clip)) != Reach::Nothing,
+                Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) | Link::Swung(_) => {
+                    match links.map(link) {
+                        Some(Map::Matrix(matrix)) => keeps_sides(&matrix),
+                        Some(Map::Translate(_)) | None => true,
+                    }
+                }
+                Link::Clip(clip, _) => clipped(scope.local, Reach::rect(clip)) != Reach::Nothing,
                 // The farthest corner of a turn is of no one side.
                 Link::Swept(Sweep::Around { .. }) | Link::Filter(..) => false,
             };
@@ -165,7 +167,11 @@ impl Scope {
     #[inline]
     fn crossing<'v>(self, link: &Link<'v>, links: &Links<'v>, to: ToSurface) -> Self {
         match *link {
-            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
+            Link::Translate(_)
+            | Link::Matrix(..)
+            | Link::Resolved(_)
+            | Link::Carried(_)
+            | Link::Swung(_) => {
                 let map = links.map(link);
                 let local = match (self.local, map) {
                     (Reach::Rect(rect), Some(map)) => map.rect(rect),
@@ -188,12 +194,12 @@ impl Scope {
                 kernel: self.kernel + sweep.loose(),
                 turned: sweep.turned(self.turned),
             },
-            Link::Clip(clip) if self.kernel > 0.0 && self.local != Reach::Nothing => Self {
+            Link::Clip(clip, _) if self.kernel > 0.0 && self.local != Reach::Nothing => Self {
                 local: Reach::rect(clip),
                 kernel: 0.0,
                 turned: if to.whole { 0.0 } else { self.turned },
             },
-            Link::Clip(clip) => cut_by(clip, self, to),
+            Link::Clip(clip, _) => cut_by(clip, self, to),
             Link::Filter(filter, _) => self.filtered(filter),
             Link::Extent(rect) => Self {
                 local: self.local.union(Reach::rect(rect)),
@@ -280,13 +286,14 @@ fn cut_by(clip: Rect<f64>, content: Scope, to: ToSurface) -> Scope {
 
 #[cfg(test)]
 mod tests {
+    use super::super::links::ClipEdges;
     use super::*;
 
     #[test]
     fn a_clip_spends_the_kernel_of_what_draws_in_it() {
         let clip = Rect::from_ltrb(0.0, 0.0, 50.0, 50.0);
         let mut links = Links::new();
-        links.push(Link::Clip(clip));
+        links.push(Link::Clip(clip, ClipEdges::Fitted));
         for kernel in [0.25, 1.0, 8.0] {
             let drawn = Scope {
                 local: Reach::Rect(Rect::from_ltrb(10.0, 10.0, 20.0, 20.0)),
@@ -318,7 +325,7 @@ mod tests {
     fn a_known_chain_cuts_away_what_no_pixel_spans_to() {
         let clip = Rect::from_ltrb(0.0, 0.0, 50.0, 50.0);
         let mut links = Links::new();
-        links.push(Link::Clip(clip));
+        links.push(Link::Clip(clip, ClipEdges::Fitted));
         let strip = Reach::Rect(Rect::from_ltrb(49.0, 10.0, 50.0, 20.0));
         for (apart, turned, kept) in [
             (0.75, 0.0, strip),
