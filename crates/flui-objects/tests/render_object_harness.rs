@@ -22055,7 +22055,10 @@ fn a_sized_box_describes_an_infinite_dimension_as_infinite() {
 /// ```diff
 /// src/text/editable.rs
 /// -        reshaped(self.text.set_text_direction(direction))
-/// +        reshaped(self.text.set_text_direction(direction)) & flui_rendering::RenderUpdateImpact::LAYOUT
+/// +        match reshaped(self.text.set_text_direction(direction)) {
+/// +            flui_rendering::RenderUpdateImpact::NONE => flui_rendering::RenderUpdateImpact::NONE,
+/// +            _ => flui_rendering::RenderUpdateImpact::LAYOUT,
+/// +        }
 /// ```
 fn harness_editable_direction_relays_out_and_describes_again() {
     let mut editable = RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr);
