@@ -23,7 +23,7 @@ use super::CustomPaintContext;
 /// has none: the UI runtime lends its text context per phase, as a layout
 /// context's `text()` does. So [`Self::paint`] receives a
 /// [`CustomPaintContext`], in the shape `RenderBox::paint` takes its
-/// `PaintContext`: the canvas, the size, and a text loan on demand. A painter
+/// `PaintContext`: the canvas, the size, the device pixel ratio, and a text loan on demand. A painter
 /// that calls [`CustomPaintContext::text`] is recorded with its node, so
 /// registering a font paints it again; one that never asks is not recorded.
 ///

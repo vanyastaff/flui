@@ -14,7 +14,7 @@ use crate::{
 
 use super::{
     DEPTH_FORMAT, WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT,
-    uniforms::{GpuVertex3d, MESH_INSTANCE_SIZE},
+    uniforms::{CARD_INSTANCE_SIZE, GpuVertex3d, MESH_INSTANCE_SIZE},
 };
 
 /// The pipelines of every pass of a scene.
@@ -256,9 +256,8 @@ impl CardPipelines {
         let group = gpu.bind_group_layout(
             "FLUI Scene3d Card BGL",
             &[
-                uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
-                sampler(1, wgpu::SamplerBindingType::Filtering),
-                texture(2, FILTERABLE),
+                sampler(0, wgpu::SamplerBindingType::Filtering),
+                texture(1, FILTERABLE),
                 range_map,
                 range_params,
             ],
@@ -274,7 +273,7 @@ impl CardPipelines {
                 &PipelineDescriptor {
                     label,
                     vertex: Stage::new(&shader, "vs_main"),
-                    buffers: &[],
+                    buffers: &[Some(card_instances(&CARD_INSTANCE_ATTRIBUTES))],
                     fragment: Some((
                         Stage::new(&shader, entry_point),
                         &phase.targets(color_format),
@@ -432,6 +431,26 @@ fn vertices(attributes: &[wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'_
     wgpu::VertexBufferLayout {
         array_stride: size_of::<GpuVertex3d>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Vertex,
+        attributes,
+    }
+}
+
+/// The transform, the parameters, the part of its texture and the headroom of a card.
+const CARD_INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    0 => Float32x4,
+    1 => Float32x4,
+    2 => Float32x4,
+    3 => Float32x4,
+    4 => Float32x4,
+    5 => Float32x4,
+    6 => Float32,
+];
+
+/// The buffer of a pass's cards, of which a shader reads `attributes`.
+fn card_instances(attributes: &[wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'_> {
+    wgpu::VertexBufferLayout {
+        array_stride: CARD_INSTANCE_SIZE,
+        step_mode: wgpu::VertexStepMode::Instance,
         attributes,
     }
 }

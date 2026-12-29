@@ -18,8 +18,8 @@ use crate::record::{
     command_ir::{
         DrawItem, GroupClip, LayerQuad, OwnedQuad, PendingOpacityLayer, SealedSegment, SharedTarget,
     },
+    content_place::place_contents,
     ink::PixelBox,
-    layer_place::place_layers,
 };
 
 /// How many items a layer is held against, the latest first. With the boxes a segment is held apart by,
@@ -38,7 +38,7 @@ pub(crate) struct Part<'a> {
 }
 
 /// Joins the layers of `items` that may share a target and has the segments around them draw what they
-/// show ([`place_layers`]), those of nested groups and surfaces included, once the frame is recorded:
+/// show ([`place_contents`]), those of nested groups and surfaces included, once the frame is recorded:
 /// what the list of a scene part that faults takes back is told by its place in the order. A layer
 /// goes past no end of `parts`, which are the rects of a partial frame in their order, or the whole,
 /// and then name the items left.
@@ -76,7 +76,7 @@ pub(crate) fn share_all(items: &mut Vec<DrawItem>, pixels: PixelBox, pool: &mut 
 
 struct Sharing<'a> {
     pool: &'a mut SegmentPool,
-    /// How many layers of the frame have their quads in a segment.
+    /// How many layers, filters and path shadows of the frame have their quads in a segment.
     shown: u32,
 }
 
@@ -97,7 +97,7 @@ impl Sharing<'_> {
         }
         let end = share_in(items, held.clone(), pixels, self.pool);
         let (pool, shown) = (&mut *self.pool, &mut self.shown);
-        place_layers(items, held.start..end, tail, pixels, pool, shown)
+        place_contents(items, held.start..end, tail, pixels, pool, shown)
     }
 
     fn inside(&mut self, item: &mut DrawItem, pixels: PixelBox) {

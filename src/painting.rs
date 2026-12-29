@@ -3,7 +3,7 @@
 //! Implement [`CustomPainter`] and pass it to [`crate::widgets::CustomPaint`].
 //! Geometry lives in [`crate::geometry`]; repaint notifications use
 //! [`crate::foundation::Listenable`]. A painter draws through the
-//! [`CustomPaintContext`] its `paint` receives: the canvas, the size, and the UI
+//! [`CustomPaintContext`] its `paint` receives: the canvas, the size, the device pixel ratio, and the UI
 //! runtime's text context, lent by [`CustomPaintContext::text`] to lay out a
 //! [`TextPainter`] for a label. These are the existing framework types,
 //! so a painter can move between a widget and a render object without adapters.

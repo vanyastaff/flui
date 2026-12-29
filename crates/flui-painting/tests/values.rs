@@ -2242,6 +2242,7 @@ pub(crate) fn a_style_serializes_as_its_properties() {
         "font_variations",
         "shadows",
         "decoration",
+        "language",
     ];
     expected.sort_unstable();
     let mut names = names;

@@ -57,7 +57,7 @@ use flui_painting::{
     styling::Color,
     typography::{
         TextAffinity, TextAlign, TextBox, TextDecoration, TextDecorationSkipInk,
-        TextDecorationStyle, TextPosition, TextStyle,
+        TextDecorationStyle, TextLanguage, TextPosition, TextStyle,
     },
 };
 
@@ -395,6 +395,14 @@ impl RenderEditable {
         direction: TextDirection,
     ) -> flui_rendering::RenderUpdateImpact {
         reshaped(self.text.set_text_direction(direction))
+    }
+
+    /// The language of the text where its style names none: the ambient one.
+    pub fn set_language(
+        &mut self,
+        language: Option<TextLanguage>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        reshaped(self.text.set_language(language))
     }
 
     /// Replaces the composing-region range and returns the invalidation
@@ -1028,6 +1036,8 @@ impl Inspect for RenderEditable {
         out.field("text", &self.text.text());
         out.field("text_align", &self.text.text_align());
         out.field("text_direction", &self.text.text_direction());
+        let language = self.text.language().map(|language| language.to_string());
+        out.field("language", &language);
         out.field("caret_byte_offset", &self.caret_byte_offset);
         out.field("show_caret", &self.show_caret);
         out.field("caret_width", &self.caret_width)
@@ -1489,6 +1499,31 @@ mod align_tests {
                 TextAlign::End,
                 "{lines:?}: kept across lines"
             );
+        }
+    }
+
+    #[test]
+    fn a_new_language_relays_out_and_is_kept_across_lines() {
+        let language = "ja".parse::<TextLanguage>().ok();
+        assert!(language.is_some());
+        for (lines, other) in [
+            (FieldLines::ONE, FieldLines::many(..)),
+            (FieldLines::many(..), FieldLines::ONE),
+        ] {
+            let mut field = RenderEditable::new("a line", TextStyle::default(), TextDirection::Ltr)
+                .with_lines(lines, None);
+            assert_eq!(
+                field.set_language(language),
+                RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS,
+                "{lines:?}"
+            );
+            assert_eq!(
+                field.set_language(language),
+                RenderUpdateImpact::NONE,
+                "{lines:?}"
+            );
+            let _ = field.set_lines(other, None);
+            assert_eq!(field.text.language(), language, "{lines:?}: across lines");
         }
     }
 }

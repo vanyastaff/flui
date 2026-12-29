@@ -15,7 +15,7 @@
 //! # Painting: `CustomPaint` + real stroked geometry, not a glyph
 //!
 //! `CheckboxPainter` draws the 18dp rounded-rect box
-//! ([`Canvas::draw_rrect`]/[`Canvas::draw_drrect`]) and the checkmark/dash as
+//! (`shape::paint_outlined`) and the checkmark/dash as
 //! an actual stroked [`Path`]/line ([`Canvas::draw_path`]/
 //! [`Canvas::draw_line`]) at fixed relative coordinates — not a bundled
 //! icon-font glyph. Unlike [`crate::back_button::BackButton`]
@@ -53,7 +53,7 @@ use crate::color_scheme::ColorScheme;
 use crate::ink_well::{FocusIndicator, InkWell};
 use crate::painted_control::{ControlSource, PaintedControl, PaintedStyle};
 use crate::ripple::StateLayerAlpha;
-use crate::shape::MaterialShape;
+use crate::shape::{MaterialShape, paint_outlined};
 use crate::state_color::resolve_state_color;
 use crate::theme::Theme;
 use crate::theme_data::ThemeData;
@@ -598,7 +598,7 @@ impl CustomPainter for CheckboxPainter {
     fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
         let (fill_color, check_color, side) = self.source.record();
         let size = ctx.size();
-        let canvas = ctx.canvas();
+
         let center_x = size.width / 2.0;
         let center_y = size.height / 2.0;
         let half_edge = CHECKBOX_EDGE_SIZE / 2.0;
@@ -613,12 +613,8 @@ impl CustomPainter for CheckboxPainter {
         );
         let outer_rrect = RRect::from_rect_circular(outer_rect, CORNER_RADIUS);
 
-        canvas.draw_rrect(outer_rrect, &Paint::fill(fill_color));
-
-        if side.style.is_solid() && side.width > 0.0 {
-            let inner_rrect = outer_rrect.inflate(-side.width);
-            canvas.draw_drrect(outer_rrect, inner_rrect, &Paint::fill(side.color));
-        }
+        paint_outlined(ctx, outer_rrect, Some(fill_color), side);
+        let canvas = ctx.canvas();
 
         let stroke_paint = Paint::stroke(check_color, STROKE_WIDTH);
         match self.value {

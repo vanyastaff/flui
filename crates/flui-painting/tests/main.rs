@@ -2924,3 +2924,39 @@ fn long_text_contract() {
         ],
     );
 }
+
+#[path = "text_language.rs"]
+mod text_language;
+
+/// A text is drawn in the forms of its language (ADR-0574).
+#[test]
+fn text_language_contract() {
+    use text_language as tl;
+    run_cases(
+        "text language",
+        &[
+            (
+                "a_language_picks_its_glyph_forms",
+                tl::a_language_picks_its_glyph_forms,
+            ),
+            (
+                "a_language_is_part_of_what_a_text_is_found_by",
+                tl::a_language_is_part_of_what_a_text_is_found_by,
+            ),
+            (
+                "a_language_moves_no_line_end",
+                tl::a_language_moves_no_line_end,
+            ),
+            ("a_tag_is_parsed_or_refused", tl::a_tag_is_parsed_or_refused),
+            (
+                "a_painter_is_set_a_language",
+                tl::a_painter_is_set_a_language,
+            ),
+            #[cfg(feature = "serde")]
+            (
+                "a_style_is_written_with_its_language",
+                tl::a_style_is_written_with_its_language,
+            ),
+        ],
+    );
+}

@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use flui::animation::Animation;
-use flui::geometry::{Offset, Point, Rect, Size};
+use flui::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui::painting::{Canvas, CustomPaintContext, CustomPainter, DrawOp, paint::Paint};
 use flui::prelude::*;
 use flui::rendering::{
@@ -53,6 +53,7 @@ fn custom_painter_records_a_rectangle() {
     RectanglePainter.paint(&mut CustomPaintContext::without_text(
         &mut canvas,
         Size::new(24.0, 16.0),
+        DevicePixelRatio::ONE,
     ));
     let recording = canvas.finish();
     assert_eq!(recording.iter().len(), 1);

@@ -373,10 +373,8 @@ Flutter's record:
   scenario; it is not the bound on an unbounded window.
 - After an eager layout, or a layout of the window, a layout costs O(log n) in the item count
   plus the items in the window, not O(n). Restoring a scroll offset costs the same.
-- A non-finite or negative answer fails the layout with a contract violation, not a panic and
-  not a published geometry; the error names no index
-  ([gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)),
-  and the index and the answer go to a `tracing` error event.
+- A non-finite or negative answer fails the layout with an error, not a panic and
+  not a published geometry; the error names the item and its answer.
 - A row of zero extent takes no room, so it is never built, and the number of answers one
   layout asks over a run of zero extents is bounded.
 - Extents that are known only by laying an item out are not this list's job: `SliverList`

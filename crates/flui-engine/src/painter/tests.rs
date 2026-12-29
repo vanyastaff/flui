@@ -14,8 +14,8 @@ mod chunk_scope;
 mod clip_frames;
 mod colour_glyph_route;
 mod command_transform;
-#[cfg(any(debug_assertions, feature = "debug-groups"))]
 mod dashes;
+#[cfg(any(debug_assertions, feature = "debug-groups"))]
 mod debug_groups;
 mod elliptical_corners;
 mod external_surface;
@@ -49,6 +49,7 @@ mod projective;
 mod recording_limits;
 mod recycled_recordings;
 mod rounded_clip;
+mod shown_contents;
 mod solid_parts;
 mod solid_shader;
 mod textured_vertices;
