@@ -347,6 +347,11 @@ fn logging(log: &PressLog, name: &'static str) -> OnPress {
 ///
 /// Red-check: drop the `on_click` the node takes from its tap slot (the
 /// enabled rows lose the click action).
+/// ```diff
+/// src/interaction/node.rs
+/// -                actions = actions.on_click_with(self.tap.click_arguments(), self.tap.click());
+/// +                let _ = &mut actions;
+/// ```
 pub(crate) fn raw_button_a11y_tree_matches_wrappers() {
     for enabled in [true, false] {
         for focused in [false, true] {
@@ -460,8 +465,13 @@ fn outcome(app: &LaidOut, log: &PressLog) -> (Vec<&'static str>, String) {
 /// tap presses it, a drag past the slop scrolls and presses nothing, and a
 /// long press and a cancel end as they do for the wrappers.
 ///
-/// Red-check: give the node's recognizers no arena admission (the drag
-/// presses the button or the scrollable never wins).
+/// Red-check: give the node's listener no recognizers (a tap presses
+/// nothing).
+/// ```diff
+/// src/interaction/node.rs
+/// -            .recognizers(self.recognizers.recognizer_set(None));
+/// +            ;
+/// ```
 pub(crate) fn raw_button_in_scrollable_contests_like_gesture_detector() {
     for made_contact in CONTACTS {
         let run = |made: Made| {
@@ -488,6 +498,11 @@ pub(crate) fn raw_button_in_scrollable_contests_like_gesture_detector() {
 ///
 /// Red-check: make the node's hit test skip its child (the outer button
 /// takes the inner one's taps).
+/// ```diff
+/// /crates/flui-objects/src/interaction/interactive.rs
+/// -        .hit(|node| Hit::behind_child(node.pointer.behavior()))
+/// +        .hit(|_| Hit::ABSORB)
+/// ```
 pub(crate) fn nested_raw_button_contests_like_gesture_detector() {
     use flui_widgets::SizedBox;
 
@@ -573,6 +588,16 @@ impl ViewState<Switched> for SwitchedState {
 /// not read as disabled). A button without a callback has no tap and no
 /// press to run, so the pointer and action rows of the switch are checked
 /// on the node itself (`switch_tests` beside it).
+/// ```diff
+/// src/interaction/node.rs
+/// -                Some(config.can_request_focus.unwrap_or(true) && self.operable());
+/// +                Some(config.can_request_focus.unwrap_or(true));
+/// ```
+/// ```diff
+/// src/interaction/node.rs
+/// -            .map(|described| described.build().enabled(view.enabled));
+/// +            .map(|described| described.build());
+/// ```
 pub(crate) fn disabled_raw_button_is_disabled_in_every_part() {
     use flui_platform::input::keyboard::{Key, NamedKey};
 
@@ -705,6 +730,13 @@ impl ViewState<UnderPolicy> for UnderPolicyState {
 /// Red-check: rebuild the node's recognizers from an empty factory list on
 /// a dependency change, and the tap after the policy change presses
 /// nothing.
+/// ```diff
+/// src/interaction/node.rs
+/// -            tap.factory()
+/// -                .into_iter()
+/// -                .collect::<SmallVec<[FactoryEntry; 1]>>()
+/// +            SmallVec::<[FactoryEntry; 1]>::new()
+/// ```
 pub(crate) fn a_raw_button_presses_after_its_gesture_policy_changes() {
     let slow = flui_testing::widgets::SharedSignal::new(false);
     let log = PressLog::default();
@@ -808,6 +840,15 @@ impl ViewState<UnderSwitchedBinding> for UnderSwitchedBindingState {
 /// Red-check: keep the old enclosing chain when the button's shared link
 /// is rehung (`ActionChain::rehang`), and the shortcut after the switch
 /// reaches the first binding.
+/// ```diff
+/// src/interaction/actions.rs
+/// -            std::mem::replace(&mut link.enclosing, enclosing)
+/// +            enclosing
+/// @@
+/// -            Some(std::mem::replace(self, layered_chain(enclosing, own)))
+/// +            let _ = own;
+/// +            enclosing
+/// ```
 pub(crate) fn a_focused_raw_button_follows_the_bindings_above_it() {
     use flui_platform::input::keyboard::Key;
 
@@ -896,6 +937,16 @@ impl ViewState<Stated> for StatedState {
 ///
 /// Red-check: drop the `states` the button hands its node (every row but
 /// the first fails), or the clearing in the node's `dispose` (the last row).
+/// ```diff
+/// src/interaction/raw_button.rs
+/// -            node = node.states(states);
+/// +            let _ = states;
+/// ```
+/// ```diff
+/// src/interaction/node.rs
+/// -            failure.contain(|| states.write(WRITTEN, WidgetStates::NONE));
+/// +            drop(states);
+/// ```
 pub(crate) fn raw_button_writes_its_states_to_the_controller() {
     use std::time::Duration;
 
@@ -1106,8 +1157,13 @@ impl flui_rendering::delegates::CustomPainter for StateReader {
 /// build (ADR-0322 §3): the hover rebuilds no element, lays out no node and
 /// paints the reader's repaint boundary alone, where the reader sees `Hovered`.
 ///
-/// Red-check: drop `StateReader::repaint` (nothing paints), or have the
-/// button's node rebuild on a hover (an element builds).
+/// Red-check: have the custom paint leave the painter's `repaint`
+/// unsubscribed (nothing paints).
+/// ```diff
+/// /crates/flui-objects/src/proxy/custom_paint.rs
+/// -            || painter.repaint(),
+/// +            || None,
+/// ```
 pub(crate) fn hover_repaints_without_rebuilding() {
     use std::time::Duration;
 
@@ -1168,6 +1224,13 @@ pub(crate) fn hover_repaints_without_rebuilding() {
 /// the first failure is the one that surfaces.
 ///
 /// Red-check: call the handlers in `FocusHost::add_focus_listener` bare.
+/// ```diff
+/// src/interaction/focus_host.rs
+///  let handler = cloned(&shared.on_focus_change);
+///  let states = cloned(&shared.states);
+/// -failure.contain(|| {
+/// +Some(()).map(|()| {
+/// ```
 pub(crate) fn a_panicking_focus_edge_still_reports_the_shown_focus() {
     use crate::keyboard_focus::tab;
 
@@ -1205,6 +1268,11 @@ pub(crate) fn a_panicking_focus_edge_still_reports_the_shown_focus() {
 ///
 /// Red-check: write `Pressed` from the contact alone (the contact's up ends
 /// the press the hold still keeps).
+/// ```diff
+/// src/widget_state.rs
+/// -        self.shared.contact.get() || self.shared.holds.get() > 0
+/// +        self.shared.contact.get()
+/// ```
 pub(crate) fn a_press_hold_and_a_contact_give_one_pressed_edge() {
     use std::cell::RefCell;
 
@@ -1322,6 +1390,14 @@ impl ViewState<Toggled> for ToggledState {
 ///
 /// Red-check: build the `PressHold` after the listeners run (the count stays
 /// taken by a token that never existed, and `Pressed` never clears).
+/// ```diff
+/// src/widget_state.rs
+/// +self.publish_pressed();
+///  let hold = PressHold {
+///      states: self.clone(),
+///  };
+/// -self.publish_pressed();
+/// ```
 pub(crate) fn a_listener_panic_under_a_new_hold_leaves_no_hold_behind() {
     use flui_foundation::Listenable as _;
     use flui_foundation::panic::FirstPanic;
@@ -1451,6 +1527,11 @@ impl ViewState<KeptBindings> for KeptBindingsState {
 /// Red-check: let `InteractiveNode::declares_as` compare the lists alone, and
 /// the armed control keeps the switched-off chain it was mounted with, so
 /// Enter activates nothing.
+/// ```diff
+/// src/interaction/node.rs
+/// -        same_list && self.operable() == other.operable()
+/// +        same_list
+/// ```
 pub(crate) fn a_control_armed_with_its_kept_bindings_declares_them_live() {
     use flui_testing::scenario::Tester;
 
