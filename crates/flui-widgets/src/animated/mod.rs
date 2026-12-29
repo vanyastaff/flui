@@ -24,6 +24,7 @@ mod animated_rotation;
 mod animated_scale;
 mod animated_size;
 mod animated_slide;
+mod color_motion;
 pub(crate) mod implicitly_animated;
 mod logical_length;
 mod property_motion;
@@ -46,5 +47,6 @@ pub use animated_rotation::{AnimatedRotation, AnimatedRotationState, RotationPat
 pub use animated_scale::{AnimatedScale, AnimatedScaleState};
 pub use animated_size::{AnimatedSize, AnimatedSizeState};
 pub use animated_slide::{AnimatedSlide, AnimatedSlideState};
+pub use color_motion::{ColorMotion, MotionScope};
 pub use implicitly_animated::MotionBuilder;
 pub use ticker_mode::{TickerMode, TickerModeState};

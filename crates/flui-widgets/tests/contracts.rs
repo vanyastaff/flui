@@ -2624,6 +2624,10 @@ fn motion_tracks() {
                 crate::motion_tracks::a_clip_opens_with_no_frame_of_the_tree,
             ),
             (
+                "motion_tracks::a_painters_colour_moves_with_no_frame_of_the_tree",
+                crate::motion_tracks::a_painters_colour_moves_with_no_frame_of_the_tree,
+            ),
+            (
                 "motion_tracks::a_container_changes_its_colour_with_no_frame_of_the_tree",
                 crate::motion_tracks::a_container_changes_its_colour_with_no_frame_of_the_tree,
             ),

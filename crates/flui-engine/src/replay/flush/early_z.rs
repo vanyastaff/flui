@@ -26,9 +26,10 @@ use crate::{
         clip_chain::ClipForm,
         command_ir::{RecordedRun, spans_within},
         effects::LinearGradientInstance,
+        glyph_quad::CompactGlyphInstance,
         instancing::{
-            CompactGlyphInstance, CompactOpaqueRectInstance, CompactRoundedRectInstance,
-            GlyphInstance, GlyphPageKind, RectInstance, ShadowInstance, pack_texel_scissor,
+            CompactOpaqueRectInstance, CompactRoundedRectInstance, RectInstance, ShadowInstance,
+            pack_texel_scissor,
         },
     },
     replay::{GpuReplay, ReplayContext, quad},
@@ -187,19 +188,6 @@ fn solid_part(inst: &RectInstance) -> Option<[f32; 4]> {
     (width > 0.0 && height > 0.0).then_some([left, top, width, height])
 }
 
-/// Whether the compact glyph shader draws `glyph`: an axis-aligned quad, and
-/// no distance field with an edge bias (a silhouette's included), since the
-/// compact instance carries its depth in the bias's lane.
-fn is_compact_glyph(glyph: &GlyphInstance) -> bool {
-    glyph.transform == [1.0, 0.0, 0.0, 1.0]
-        && glyph.origin[0] == 0.0
-        && glyph.origin[1] == 0.0
-        && (glyph.atlas[3] == 0.0
-            || glyph
-                .page()
-                .is_some_and(|page| page.kind() != GlyphPageKind::Msdf))
-}
-
 /// The compact instances a draw takes, and the pipeline that goes with them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Batch {
@@ -279,9 +267,7 @@ fn is_compact_run(segment: &DrawSegment, run: &DrawRun, clip: ClipForm) -> bool 
         DrawRun::Rect(range) => segment.rect_batch.instances[range.clone()]
             .iter()
             .all(|rect| is_strictly_opaque_rect(rect) || is_compact_rounded_rect(rect)),
-        DrawRun::Glyph(range) => segment.glyph_batch.instances[range.clone()]
-            .iter()
-            .all(is_compact_glyph),
+        DrawRun::Glyph(_) => true,
         DrawRun::Shadow(_) | DrawRun::LinearGradient(_) => clip != ClipForm::Slot,
         _ => false,
     }
@@ -396,23 +382,20 @@ impl EarlyZState {
                         };
                         let packed = pack_texel_scissor(Some(scissor));
                         self.glyphs
-                            .extend(segment.glyph_batch.instances[piece].iter().map(|glyph| {
+                            .extend(segment.glyph_batch.instances[piece].iter().map(|&glyph| {
                                 CompactGlyphInstance {
-                                    dst_rect: glyph.dst_rect,
-                                    atlas_z: [
-                                        glyph.atlas[0],
-                                        glyph.atlas[1],
-                                        glyph.atlas[2],
-                                        depth_z,
-                                    ],
-                                    color: glyph.color,
-                                    clip_id: glyph.clip_id,
+                                    glyph,
+                                    depth_z,
                                     scissor: packed,
                                 }
                             }));
                     }
                     let glyphs = self.glyphs[first..].iter();
-                    let glyphs = glyphs.map(|glyph| (glyph.clip_id, glyph.dst_rect));
+                    let glyphs = glyphs.map(|compact| {
+                        let ([x, y], [width, height]) = (compact.glyph.at, compact.glyph.size);
+                        let bounds = [x, y, f32::from(width), f32::from(height)];
+                        (compact.glyph.clip_id(), bounds)
+                    });
                     add_stretches(&mut self.draws, (Batch::Glyph, whole), slots, first, glyphs);
                 }
                 DrawRun::LinearGradient(_) => {
@@ -689,50 +672,8 @@ impl GpuReplay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::instancing::GlyphPage;
+    use crate::record::instancing::{GlyphPage, GlyphPageKind};
     use flui_platform::SubpixelOrder;
-
-    /// An axis-aligned glyph is drawn compact on every page, a silhouette
-    /// included, except a distance field with an edge bias, whose bias lane
-    /// the compact instance takes for its depth: a silhouette's as well as a
-    /// glyph's. The route keeps a biased field glyph off the identity
-    /// transform today; this holds the rule for the quad itself.
-    #[test]
-    fn a_compact_glyph_is_axis_aligned_and_keeps_no_edge_bias() {
-        let rect = [0.0, 0.0, 8.0, 8.0];
-        let white = [1.0; 4];
-        let mask =
-            GlyphInstance::with_rgba(rect, [0, 0], GlyphPage::new(GlyphPageKind::Mask), white);
-        let color =
-            GlyphInstance::with_rgba(rect, [0, 0], GlyphPage::new(GlyphPageKind::Color), white);
-        let field = GlyphInstance::with_msdf(rect, [0, 0], 0.0, white);
-        let biased = GlyphInstance::with_msdf(rect, [0, 0], 0.25, white);
-        // (row, instance, drawn compact)
-        let rows = [
-            ("a mask", mask, true),
-            ("a mask's silhouette", mask.silhouette(), true),
-            ("a colour image's silhouette", color.silhouette(), true),
-            ("a field without bias", field, true),
-            (
-                "a field's silhouette without bias",
-                field.silhouette(),
-                true,
-            ),
-            ("a field with bias", biased, false),
-            ("a biased field's silhouette", biased.silhouette(), false),
-            (
-                "a mapped mask",
-                mask.with_affine([1.0, 0.0, 0.0, 1.0], [2.0, 0.0]),
-                false,
-            ),
-        ];
-        let failed: Vec<&str> = rows
-            .iter()
-            .filter(|(_, glyph, want)| is_compact_glyph(glyph) != *want)
-            .map(|(row, ..)| *row)
-            .collect();
-        assert!(failed.is_empty(), "{failed:?}");
-    }
 
     /// An upright opaque box in device pixels.
     fn upright_box(bounds: [f32; 4], corner_radii: [f32; 4]) -> RectInstance {

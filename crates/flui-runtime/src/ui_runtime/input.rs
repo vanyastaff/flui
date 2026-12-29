@@ -243,7 +243,7 @@ fn pointer_pressed(event: &PointerEvent) -> bool {
     )
 }
 
-/// Whether `event` presses, lets go, scrolls or zooms, which a held modifier
+/// Whether `event` presses, lets go or loses a press, scrolls or zooms, which a held modifier
 /// may go with.
 fn goes_with_a_key(event: &PointerEvent) -> bool {
     matches!(
@@ -251,6 +251,7 @@ fn goes_with_a_key(event: &PointerEvent) -> bool {
         PointerEvent::Down(_)
             | PointerEvent::ButtonChange(_)
             | PointerEvent::Up(_)
+            | PointerEvent::Cancel(_)
             | PointerEvent::Scroll(_)
             | PointerEvent::PanZoom(_)
             | PointerEvent::TouchpadSwipe(_)

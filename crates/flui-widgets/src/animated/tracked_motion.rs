@@ -109,7 +109,7 @@ impl TrackedValue for Color {
 /// The owner of one implicitly animated value, for a widget over
 /// `RenderAnimatedTransform`, `RenderAnimatedOpacity`, `RenderAnimatedBlur`,
 /// `RenderAnimatedBackdropBlur` or `RenderAnimatedClip`, and for the colour of a
-/// `RenderContainer`.
+/// `RenderContainer` or of a painter ([`ColorMotion`](super::ColorMotion)).
 ///
 /// A new target is stated as a track, with the animation held at that target, when its motion
 /// has a closed form the raster side evaluates (a spring, a [`Cubic`](flui_animation::Cubic)
@@ -124,7 +124,8 @@ pub(crate) struct TrackedMotion<T: TrackedValue> {
     /// to no runtime.
     clock: Option<ClockSource>,
     vsync: Option<Vsync>,
-    /// The run stated last, kept after it settles until the animation runs instead.
+    /// The run stated last, kept after it settles until the animation runs instead or
+    /// [`settle`](Self::settle) lets go of it.
     run: Option<TrackedRun<T>>,
 }
 
@@ -230,9 +231,26 @@ impl<T: TrackedValue> TrackedMotion<T> {
         self.vsync = vsync;
     }
 
-    /// The value shown now.
+    /// State runs on `clock` from now on ([`clock_of`]).
+    pub(crate) fn set_clock(&mut self, clock: Option<ClockSource>) {
+        self.clock = clock;
+    }
+
+    /// Lets go of a run drawn to its end by `at`: the animation rests at its target. Returns
+    /// whether no run is left.
+    pub(crate) fn settle(&mut self, at: TrackTime) -> bool {
+        if (self.run.as_ref()).is_some_and(|run| run.settles_at() <= at) {
+            self.run = None;
+        }
+        self.run.is_none()
+    }
+
+    /// The value shown now; at rest the target itself, not what its vector rounds to.
     pub(crate) fn value(&self) -> T {
-        T::from_vector(self.underway(self.now()).value)
+        match &self.run {
+            Some(run) => T::from_vector(run.underway(self.now()).value),
+            None => self.animation.value(),
+        }
     }
 
     /// The value the motion goes to.

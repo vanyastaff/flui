@@ -278,7 +278,8 @@ impl EmbeddedUi {
             None => {}
         }
         let address = self.link.address();
-        for caught in self.painter.take_panics() {
+        // One at a time, as the settlements.
+        while let Some(caught) = self.painter.take_panic() {
             self.runtime
                 .report_contained_panic(address, caught.payload(), caught.location());
         }

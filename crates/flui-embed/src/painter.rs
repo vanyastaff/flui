@@ -85,7 +85,7 @@ pub enum Drawn {
 /// ```no_run
 /// # fn draw(
 /// #     host: flui_embed::HostDevice, mut ui: flui_embed::EmbeddedUi, now: web_time::Instant,
-/// #     encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView,
+/// #     encoder: &mut flui_embed::wgpu::CommandEncoder, target: &flui_embed::wgpu::TextureView,
 /// # ) -> Result<(), flui_embed::PaintError> {
 /// use flui_embed::{EmbeddedPainter, PaintError};
 /// use flui_embed::wgpu;
@@ -260,6 +260,7 @@ impl EmbeddedPainter {
         let picture = self.send(&mut frame);
         let mut first = FirstPanic::new();
         first.contain(|| self.stage.executor.step_with(Ticks::None));
+        self.stage.let_replaced_go();
         let answer = self.settle(frame, picture, &mut first);
         first.resume();
         answer
@@ -403,6 +404,12 @@ impl EmbeddedPainter {
         self.owes_for_a_test = true;
     }
 
+    /// The texture whose binding is kept from the last pass of `composite`.
+    #[cfg(feature = "testing")]
+    pub(crate) fn bound_texture(&self) -> Option<&wgpu::TextureView> {
+        self.stage.compositor.bound()
+    }
+
     /// When the engine gives back what it keeps for the next frame.
     #[cfg(feature = "testing")]
     pub(crate) fn idle_release_at(&self) -> Option<web_time::Instant> {
@@ -538,6 +545,12 @@ impl Stage {
             has_textures: false,
             compositor: Compositor::new(on),
         })
+    }
+
+    /// Lets go of what the compositor keeps of a texture the last frame replaced.
+    fn let_replaced_go(&mut self) {
+        let standing = self.executor.backend().standing_image(self.slot);
+        self.compositor.keep_only(standing);
     }
 
     /// Has the next frame drawn at `size`; the texture is the old one until then.

@@ -2,9 +2,10 @@
 //! mesh, as its geometry and as every fragment its vertex stage may shade.
 
 use crate::record::command_ir::{
-    DrawRun, DrawSegment, GradientRun, ResidentMeshBatch, ScissorRect, ShaderFill,
+    DrawRun, DrawSegment, GradientRun, ResidentMeshBatch, ScissorRect, ScissorRegion, ShaderFill,
     ShaderFillGeometry, TessellatedBatch, spans_within,
 };
+use crate::record::glyph_quad::GlyphQuad;
 use crate::record::path_tiles::MAX_HALF_BOX;
 
 /// Which box of a draw is asked for.
@@ -481,17 +482,13 @@ impl DrawSegment {
                     self.visit_shader_fill_box(fill, reach, visit)?;
                 }
             }
-            DrawRun::Glyph(range) | DrawRun::GradientGlyph(range) => {
-                for (piece, region) in spans_within(&self.glyph_scissors, range.clone()) {
-                    for glyph in &self.glyph_batch.instances[piece] {
-                        let drawn = transform_quad_aabb(
-                            glyph.dst_rect,
-                            glyph.transform,
-                            [glyph.origin[0], glyph.origin[1]],
-                        )?;
-                        visit(drawn, region.scissor);
-                    }
-                }
+            DrawRun::Glyph(range) => {
+                let glyphs = &self.glyph_batch.instances;
+                visit_glyphs(glyphs, &self.glyph_scissors, range.clone(), visit)?;
+            }
+            DrawRun::PlacedGlyph(range) | DrawRun::GradientGlyph(range) => {
+                let glyphs = &self.placed_glyph_batch.instances;
+                visit_glyphs(glyphs, &self.placed_glyph_scissors, range.clone(), visit)?;
             }
         }
         Some(())
@@ -733,6 +730,22 @@ pub(crate) fn points_aabb(mut points: impl Iterator<Item = [f32; 2]>) -> Option<
         let [x, y] = Some(point).filter(finite)?;
         Some([left.min(x), top.min(y), right.max(x), bottom.max(y)])
     })
+}
+
+/// Visits the box of each of the `glyphs` in `range`, with the scissor it is under; `None` once one
+/// is not finite.
+fn visit_glyphs<T: GlyphQuad>(
+    glyphs: &[T],
+    scissors: &[ScissorRegion],
+    range: std::ops::Range<usize>,
+    visit: &mut impl FnMut([f32; 4], ScissorRect),
+) -> Option<()> {
+    for (piece, region) in spans_within(scissors, range) {
+        for glyph in &glyphs[piece] {
+            visit(glyph.drawn_box()?, region.scissor);
+        }
+    }
+    Some(())
 }
 
 #[cfg(test)]

@@ -84,6 +84,15 @@ Landroid/content/UriPermission;->isReadPermission()Z
 Landroid/content/pm/PackageInfo;->requestedPermissions:[Ljava/lang/String;
 Landroid/content/pm/PackageItemInfo;->loadLabel(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;
 Landroid/content/pm/PackageManager;->getPackageInfo(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;
+Landroid/content/pm/ShortcutInfo$Builder;-><init>(Landroid/content/Context;Ljava/lang/String;)V
+Landroid/content/pm/ShortcutInfo$Builder;->build()Landroid/content/pm/ShortcutInfo;
+Landroid/content/pm/ShortcutInfo$Builder;->setIntent(Landroid/content/Intent;)Landroid/content/pm/ShortcutInfo$Builder;
+Landroid/content/pm/ShortcutInfo$Builder;->setLongLabel(Ljava/lang/CharSequence;)Landroid/content/pm/ShortcutInfo$Builder;
+Landroid/content/pm/ShortcutInfo$Builder;->setRank(I)Landroid/content/pm/ShortcutInfo$Builder;
+Landroid/content/pm/ShortcutInfo$Builder;->setShortLabel(Ljava/lang/CharSequence;)Landroid/content/pm/ShortcutInfo$Builder;
+Landroid/content/pm/ShortcutManager;->getManifestShortcuts()Ljava/util/List;
+Landroid/content/pm/ShortcutManager;->getMaxShortcutCountPerActivity()I
+Landroid/content/pm/ShortcutManager;->setDynamicShortcuts(Ljava/util/List;)Z
 Landroid/database/Cursor;->close()V
 Landroid/database/Cursor;->getLong(I)J
 Landroid/database/Cursor;->getString(I)Ljava/lang/String;

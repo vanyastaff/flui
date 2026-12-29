@@ -21,8 +21,9 @@
 
 pub(crate) mod content_view;
 pub(crate) mod display_pass;
+mod dock_menu;
 mod loop_control;
-mod menu_bar;
+pub(crate) mod menu_bar;
 pub(crate) mod observation;
 mod owner_lane;
 pub(crate) mod popup_view;
@@ -140,6 +141,7 @@ use crate::{
     platform::AppHandler,
     platform::Platform,
 };
+use flui_platform::capability::DockMenu;
 use flui_platform::{DisplayId, DisplaySnapshot, PlatformWindow, SystemPreferences};
 
 /// The windows the macOS loop tracks: the window feature's, which the loop
@@ -190,6 +192,9 @@ pub struct MacOSLoop {
 
     /// Open windows (keyed by NSWindow pointer as u64)
     pub(crate) windows: WindowRegistry,
+
+    /// The application's menu bar, installed while the loop runs.
+    pub(crate) menu_bar: Rc<menu_bar::MenuBar>,
 
     /// What the loop delivers to the application's handler, which `run` binds.
     app_delivery: Rc<AppDelivery>,
@@ -325,6 +330,7 @@ impl MacOSLoop {
                 preferences,
                 notice_sources,
                 app: NativeOwner::new(app, mtm),
+                menu_bar: menu_bar::MenuBar::new(Rc::clone(&windows)),
                 windows,
                 app_delivery,
                 wake_pump,
@@ -368,6 +374,7 @@ impl host::Loop for MacOSLoop {
         let ownership = loop_control::LoopOwnership::acquire(
             self.app.get(main),
             Arc::clone(&self.loop_control),
+            &self.menu_bar,
             main,
         )?;
         self.app_delivery.bind(handler, &platform, &hooks);
@@ -411,6 +418,10 @@ impl host::Launch for MacOSLoop {
 
     fn answers_the_desktop(&self) -> bool {
         true
+    }
+
+    fn keep_dock_menu(&self, menu: DockMenu) {
+        self.loop_control.keep_dock_menu(self.main, menu);
     }
 
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-28
-- **Revised:** 2026-12-28: §13 tells a tap of Alt in the focus layer, not by the host's report of `SC_KEYMENU`, and each menu closes with its window's activity, one with a grab too
+- **Revised:** 2026-12-29: the system's bar is a command of the window and two methods of its handler, not an object with a client (§3, §8), and AppKit looks for a key the user gave an entry itself (§7); §11 keeps the bar with the last key window
 - **Supersedes:** [ADR-0216](ADR-0216-gesture-alternatives.md) for the keys the entries of a menu bar may have (§6 below)
 - **Related:** [ADR-0023](ADR-0023-actions-shortcuts-seam.md) (intents, actions, shortcuts),
   [ADR-0350](ADR-0350-a-quit-the-user-asks-for-asks-every-window-and-a-phone-holds-its-background-for-the-writes-in-flight.md)
@@ -63,8 +63,8 @@ whether it can, and hold them where the user works.
    places, never the arrangement: Settings is in the application's menu on macOS and at the end of Edit elsewhere; Quit is
    in the application's menu, or last in File.
 3. **Where the system has a bar the entries go there, and elsewhere a strip stands above the content.**
-   `PlatformWindow::menu_bar()` answers a `PlatformMenuBar` where the window has the system's (macOS), and the widget then adds
-   nothing to the window. The strip's look is a design package's (`MenuBarStyle`). Its menus are popup routes like any other,
+   A window whose capabilities have `menu_bar` (macOS) takes `WindowCommand::MenuBar`, the picture of its menus, and the
+   widget then adds nothing to the window. The strip's look is a design package's (`MenuBarStyle`). Its menus are popup routes like any other,
    of a navigator the bar has for them: it stands around the content, whose own navigator stays the nearest one to
    everything in it, and it brings the surface, the barrier, the focus scope and the single dismissal of ADR-0536 §9.
    `PageHandle::of` in the content gives the page the bar is on, or none, so a dialog and a pop go where they went without
@@ -91,20 +91,24 @@ whether it can, and hold them where the user works.
    nothing there is bound to it: Ctrl+Z undoes the text while the user types, and the stroke otherwise. A field with nothing
    left to undo keeps the chord. Tab, Enter, Space, Escape and a key that types stay reserved. An entry shows the first of
    its keys that is free on the platform.
-7. **The system's bar shows a key and never acts on it for us.** The content heard a key the bar binds already
-   (ADR-0535 §3): asked again, the bar would run a command twice. AppKit asks a menu's delegate for the entry of a key once for
-   the whole menu (`menuHasKeyEquivalent:forEvent:target:action:`), and does not search the entries after it, so the
-   delegate matches the standard entries and the keys the user gave in System Settings itself, submenus included, and
-   leaves out the keys the content binds. This rests on AppKit's documentation, and is confirmed on a Mac before the
-   entries of an application go into the bar.
+7. **The system's bar acts on a key only where the content did not hear it, or where the user chose it.** The content heard a
+   key the bar binds before AppKit's menus are asked at all (ADR-0535 §3): one it acted on goes no further, and one it
+   left it left on purpose (a field keeps Ctrl+Z with nothing to undo, §6). So while the bar is offered a key the content
+   heard, or hears next (a key held with Fn), an entry of the application is off unless the user gave it a key in System
+   Settings, which AppKit then looks for and of which FLUI knows nothing. Quit without a key shows macOS's and acts on
+   it, as no content binds that one. Where a panel of the system has the keyboard no content heard the key, and the entry acts on its own. The keys are not answered by a delegate (`menuHasKeyEquivalent:forEvent:target:action:`): AppKit asks it once for a
+   whole menu and then does not search the entries, so it would have to find the user's keys too. That a key of the
+   user's is what AppKit matches in place of the entry's own, and that `userKeyEquivalent` is empty without one, is to be
+   confirmed on a Mac.
 8. **Enabled is asked, not told.** A menu asks each entry as it opens; no rebuild and no message goes to the system because an
    action changed. An open menu inside the window follows the action's own signal, and asks an action that gives none again
    as its item, off until then, is chosen: the answer from before the menu took the focus stands, because a text field asked
    while the focus is in the menu answers for a field without it. The strip asks for every menu before it takes the focus,
    because the next title opens with the focus in the strip. The system asks inside its call, through
-   `MenuBarClient::is_enabled(id)`; while the application runs a handler the answer is off, which AppKit asks again at the
-   next opening. The action is asked once more as the entry is performed, and that answer counts.
-9. **A choice is delivered like input.** It goes into the window's queue, bound to the window whose bar was on the screen, and
+   `WindowHandler::is_menu_entry_enabled`; while the application runs a handler the answer is off, which AppKit asks again
+   at the next opening. It is off too under a sheet of the window and while a modal dialog holds the application. An intent
+   no action performs is off in both bars. The action is asked once more as the entry is performed, and that answer counts.
+9. **A choice is delivered like input.** It goes into the window's queue (`WindowHandler::menu_bar`), bound to the window whose bar was on the screen, and
    a window that closed meanwhile drops it, with a trace. It performs the operation of the picture the user saw: the pictures
    a menu was opened from are kept until the next menu opens. A menu inside the window gives the focus back before the
    intent is performed, so an entry that opens a dialog or moves the focus has the last word.
@@ -112,11 +116,12 @@ whether it can, and hold them where the user works.
     ADR-0535, separated from AppKit's, and where an entry has the key of a standard one, the standard one shows none. In the
     strip, Edit has the intents of the text fields, and File has `CloseWindowIntent` and `QuitIntent`, both of ADR-0350's
     request. The words of these entries are in `WidgetsLocalizations`.
-11. **The bar on the screen is the key window's**, or the main window's where the key one is a panel of the system. Each window
-    has a `MenuBar` of its own or none. A window without one shows the standard menus alone, and so does an application
-    with no window.
+11. **The bar on the screen is of the window that became the key one last**, until it closes: a panel of the system that takes
+    the keyboard leaves it there. Each window has a `MenuBar` of its own or none. A window without one shows the standard
+    menus alone, and so does an application with no window.
 12. **The picture goes to the system once it differs.** The widget publishes after the frame that built it, and an equal
-    picture is not sent. Ids are those of ADR-0534 §3; `MenuCommand` there gains the key it shows.
+    picture is not sent. The host draws it when no menu is open, and makes anew only the menus that differ, so nothing
+    changes under the pointer. Ids are those of ADR-0534 §3; `MenuCommand` there gains the key it shows.
 13. **The strip is worked without a pointer.** F10 puts the focus on the first title. On Windows Alt pressed and released
     alone does too: `FocusManager::is_tap` tells it from Alt held for a chord, a press, a wheel or another window, from the
     input every host delivers, so it is checked headless and a recording replays it. The host goes on swallowing
@@ -143,11 +148,14 @@ whether it can, and hold them where the user works.
 - Bad, because a page must mark its actions for the bar to find them with nothing focused.
 - Bad, because with no window open on macOS an application offers no "New Window" in the bar; the Dock's reopening makes one.
 - Bad, because a label or a mark is as new as the last build of the bar; only what is enabled is asked at the time.
-- Bad, because a menu of macOS opened while a handler runs a loop of its own shows the application's entries off.
+- Bad, because a menu of macOS opened while a handler runs a loop of its own shows the application's entries off, and a key
+  of the user's that waited behind one chooses nothing.
 - Bad, because a strip in the window takes its height from the content on Windows and Linux.
+- Neutral, because an entry whose key the user changed in System Settings acts on both keys: the content hears the first.
 - Neutral, because KDE's global menu could take the picture over the bus the status icon has
-  ([protocol](https://wayland.app/protocols/kde-appmenu)). It waits, and so do the Dock menu, native context menus and the
-  bar of iPadOS.
+  ([protocol](https://wayland.app/protocols/kde-appmenu)). It waits, and so do native context menus and the bar of iPadOS.
+  The Dock menu holds links in place of commands
+  ([ADR-0563](ADR-0563-a-quick-action-is-a-link-of-the-application-on-its-icon.md)).
 
 ### Confirmation
 
@@ -157,7 +165,7 @@ whether it can, and hold them where the user works.
   focus is; focus is back before the intent runs; an entry of a context menu acts on its own row; a page that rebuilds under the
   bar publishes nothing.
 - The system's side is a type without AppKit: which menus are shown for which key window, how entries join the standard ones,
-  which key a standard entry loses, which key the bar answers no for, a choice after its window closed.
+  which key a standard entry loses, a choice after its window closed.
 - On a Mac: `appkit_window` reads the bar for two windows in turn, chooses an entry, and presses its key, which runs once.
 
 ## Pros and cons of the options
@@ -188,7 +196,7 @@ whether it can, and hold them where the user works.
 - Apple on the order and the names of the menus:
   [HIG, the menu bar](https://developer.apple.com/design/human-interface-guidelines/the-menu-bar).
 - On macOS 26.5 a key without modifiers stops working for good once its entry was refused in validation
-  ([report](https://developer.apple.com/forums/thread/832800)); under §7 AppKit is not asked about such a key.
+  ([report](https://developer.apple.com/forums/thread/832800)); under §7 the content heard such a key before AppKit.
 - `SC_KEYMENU`: <https://learn.microsoft.com/windows/win32/menurc/wm-syscommand>.
 
 Revisit §11 when an application without windows needs entries of its own.

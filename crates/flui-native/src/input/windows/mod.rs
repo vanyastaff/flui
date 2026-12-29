@@ -361,6 +361,8 @@ impl WindowMessages for InputWindows {
             | WindowStep::ScaleApplied
             | WindowStep::Session(_)
             | WindowStep::PlacementChanged
+            | WindowStep::PopupOpened(_)
+            | WindowStep::PopupHidden(_)
             | WindowStep::Closed => {}
         }
     }

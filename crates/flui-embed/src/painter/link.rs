@@ -154,14 +154,15 @@ impl PainterLink {
         let ticket = {
             let mut said = self.said.lock();
             said.newest += 1;
+            said.owe(PictureOwed::Anew);
             said.newest
         };
-        let link = PaintLink {
+        // Outside the lock: the wake is the application's code.
+        self.wake.wake();
+        PaintLink {
             shared: Arc::clone(self),
             ticket,
-        };
-        link.owe(PictureOwed::Anew);
-        link
+        }
     }
 
     /// Leaves word for the interface's next turn and asks for it; one of an older link is not
@@ -201,8 +202,11 @@ impl PainterLink {
         }
     }
 
-    pub(crate) fn take_panics(&self) -> Vec<CaughtPanic> {
-        std::mem::take(&mut self.said.lock().panics)
+    /// The oldest panic not taken yet. One at a time: a report of one may unwind, which leaves the
+    /// rest for the next turn.
+    pub(crate) fn take_panic(&self) -> Option<CaughtPanic> {
+        let mut said = self.said.lock();
+        (!said.panics.is_empty()).then(|| said.panics.remove(0))
     }
 }
 
@@ -356,18 +360,25 @@ mod tests {
         assert_eq!(shared.take_owed(shared.words()), None);
     }
 
-    /// A panic the engine held is the interface's to report, and wakes it.
+    /// A panic the engine held is the interface's to report, and wakes it. Each stays until it is
+    /// taken: a report that unwinds costs the others nothing.
     #[test]
     fn a_panic_is_left_for_the_interface() {
         let (shared, woken) = linked();
         let link = shared.link();
         woken.store(0, Ordering::SeqCst);
-        let mut caught = FirstPanic::new();
-        caught.contain(|| panic!("the application's painter"));
-        link.report(caught.into_caught().expect("it panicked"));
-        assert_eq!(woken.load(Ordering::SeqCst), 1);
-        assert_eq!(shared.take_panics().len(), 1);
-        assert!(shared.take_panics().is_empty());
+        for painter in ["first", "second"] {
+            let mut caught = FirstPanic::new();
+            caught.contain(|| std::panic::panic_any(painter));
+            link.report(caught.into_caught().expect("it panicked"));
+        }
+        assert_eq!(woken.load(Ordering::SeqCst), 2);
+        for painter in ["first", "second"] {
+            assert!(shared.has_word(), "{painter}");
+            let caught = shared.take_panic().expect("the interface has it");
+            assert_eq!(caught.payload().downcast_ref(), Some(&painter));
+        }
+        assert!(shared.take_panic().is_none());
     }
 
     /// A word said after a turn read how many there were stays for the next one, whose

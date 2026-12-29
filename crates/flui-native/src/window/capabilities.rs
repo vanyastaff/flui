@@ -172,6 +172,7 @@ pub(crate) const fn appkit_window_capabilities(
     capabilities.activates = Native;
     capabilities.closes = Native;
     capabilities.keeps_screen_on = Native;
+    capabilities.menu_bar = Native;
     capabilities.popups = Native;
     capabilities.observes_position = Availability::Native;
     capabilities.observes_minimized = Availability::Native;

@@ -10,6 +10,7 @@
 use flui_foundation::geometry::{Matrix4, RRect, RSuperellipse, Rect};
 use flui_foundation::inspect::Inspect;
 use flui_painting::paint::{ImageFilter, Path};
+use flui_painting::styling::Color;
 
 use crate::{Layer, LayerTree, TrackTime};
 
@@ -93,6 +94,17 @@ pub fn image_filters_at(tree: &LayerTree, at: TrackTime) -> Vec<ImageFilter> {
 pub fn backdrop_filters_at(tree: &LayerTree, at: TrackTime) -> Vec<ImageFilter> {
     collect(tree, |layer| match layer {
         Layer::BackdropFilter(filter) => Some(filter.filter_at(at).into_owned()),
+        _ => None,
+    })
+}
+
+/// The colour of every tint by a track, a [`ColorFilterLayer::tint`](crate::ColorFilterLayer::tint),
+/// as the raster side draws it at `at`, in pre-order (ADR-0439 §2). [`TrackTime::REST`] reads
+/// every track at rest.
+#[must_use]
+pub fn tints_at(tree: &LayerTree, at: TrackTime) -> Vec<Color> {
+    collect(tree, |layer| match layer {
+        Layer::ColorFilter(filter) => filter.track().map(|track| track.color_at(at)),
         _ => None,
     })
 }

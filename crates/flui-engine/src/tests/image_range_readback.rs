@@ -260,7 +260,7 @@ fn hdr_columns(columns: &[[f32; 3]], height: u32, walked: bool) -> Image {
 /// beside a dark texel its overshoot stops at the brightest texel and at black.
 ///
 /// Red-check: clamp to `unit_span()` or answer an unclamped `sum` from either `read_cubic`, or from
-/// `bicubicImage` of `image_shader.wgsl`.
+/// `bicubicImage` of `include/tiled_read.wgsl`.
 #[test]
 fn the_cubic_keeps_a_highlight() {
     let Some(mut target) = Target::new() else {
@@ -333,8 +333,8 @@ fn the_cubic_keeps_a_highlight() {
 /// white and one outside sRGB as they are, and its overshoot beside a dark texel stops at the
 /// furthest colour it weighed or at the ends of `0..=1`, as the cubic of an image draw does.
 ///
-/// Red-check: clamp to `unit_span()` in `effects/resample.wgsl` or in `bicubicSampleTexture` of
-/// `include/tiled_image.wgsl`.
+/// Red-check: clamp to `unit_span()` in `effects/resample.wgsl` or in `bicubicImage` of
+/// `include/tiled_read.wgsl`.
 #[test]
 fn the_cubic_of_a_filter_and_of_a_program_keeps_an_extended_colour() {
     let Some(mut target) = Target::new() else {
@@ -347,12 +347,10 @@ fn the_cubic_of_a_filter_and_of_a_program_keeps_an_extended_colour() {
             flui_painting::paint::CubicResampler::MITCHELL,
         ),
     };
-    // A program's answer is held in `0..=1`, so this one maps the colours it read into it.
     let program = FragmentProgram::try_new(
-        "halves_its_image",
+        "shows_its_image",
         "fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
-            let color = flui_image(0u, uv);
-            return vec4<f32>(color.rgb * 0.5 + 0.25, color.a);
+            return flui_image(0u, uv);
         }",
         0,
     )
@@ -392,13 +390,6 @@ fn the_cubic_of_a_filter_and_of_a_program_keeps_an_extended_colour() {
         painter.draw_rect(whole(), &paint);
     });
 
-    let programmed: Vec<[f32; 4]> = programmed
-        .into_iter()
-        .map(|[red, green, blue, alpha]| {
-            let [red, green, blue] = [red, green, blue].map(|channel| (channel - 0.25) * 2.0);
-            [red, green, blue, alpha]
-        })
-        .collect();
     for (route, drawn) in [("a filter", filtered), ("a program", programmed)] {
         let row = &drawn[(8 * SIZE) as usize..][..SIZE as usize];
         let last = row[13];

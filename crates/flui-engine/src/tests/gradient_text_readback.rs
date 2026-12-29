@@ -394,44 +394,56 @@ fn texts_in_two_segments_read_the_stops_of_their_own(renderer: &HeadlessRenderer
     assert!(inked.iter().all(|inked| *inked > 1500), "{inked:?}");
 }
 
-/// Prices in gradients among the labels of a list are drawn with them: as many draws as with
-/// prices in a colour, and the pixels of the colour where the gradient is of one.
-fn a_list_with_prices_in_gradients_is_drawn_as_one_in_colours(renderer: &HeadlessRenderer) {
+/// Prices in gradients among the labels of a list are one draw beside theirs, however many the rows
+/// (ADR-0509 §5), and none where a map places both; the pixels are the colour's where the gradient is of one.
+fn prices_in_gradients_cost_a_list_one_draw(renderer: &HeadlessRenderer) {
     let fonts = FontCollection::new();
     let label = laid_out(&fonts, TextSpan::styled("Item", heavy(20.0)));
     let price = |fill: TextStyle| laid_out(&fonts, TextSpan::styled("12.50", fill));
-    let plain = price(heavy(20.0).with_color(Color::RED));
-    let one = price(heavy(20.0).with_gradient(LinearGradient::horizontal([Color::RED; 2])));
-    let list = |price: &TextPainter| {
-        let place: Place = |canvas| canvas.translate(4.0, 4.0);
-        let mut shown = Vec::new();
-        // Twice: the first frame of a text makes the textures and groups it is drawn with.
-        for _ in 0..2 {
-            shown = drawn(renderer, place, 1.0, |canvas| {
-                for row in 0..6 {
-                    let top = f64::from(row) * 38.0;
-                    let card = Rect::from_xywh(0.0, top, 340.0, 34.0);
-                    canvas.draw_rect(card, &Paint::fill(Color::rgb(230, 240, 250)));
-                    label.paint(canvas, Offset::new(8.0, top + 4.0));
-                    price.paint(canvas, Offset::new(240.0, top + 4.0));
-                }
-            });
+    let placings: [(Color, Place, u64); 3] = [
+        (Color::RED, |canvas| canvas.translate(4.0, 4.0), 1),
+        // In a colour a channel of which is past one, which a letter holds as half floats.
+        (
+            Color::display_p3(1.0, 0.0, 0.0, 1.0),
+            |canvas| canvas.translate(4.0, 4.0),
+            1,
+        ),
+        // Stretched, the labels are placed glyphs, as the prices in gradients are.
+        (Color::RED, |canvas| canvas.scale(1.0, 0.95), 0),
+    ];
+    for (color, place, more) in placings {
+        let plain = price(heavy(20.0).with_color(color));
+        let one = price(heavy(20.0).with_gradient(LinearGradient::horizontal([color; 2])));
+        let list = |price: &TextPainter| {
+            let mut shown = Vec::new();
+            // Twice: the first frame of a text makes the textures and groups it is drawn with.
+            for _ in 0..2 {
+                shown = drawn(renderer, place, 1.0, |canvas| {
+                    for row in 0..6 {
+                        let top = f64::from(row) * 38.0;
+                        let card = Rect::from_xywh(0.0, top, 340.0, 34.0);
+                        canvas.draw_rect(card, &Paint::fill(Color::rgb(230, 240, 250)));
+                        label.paint(canvas, Offset::new(8.0, top + 4.0));
+                        price.paint(canvas, Offset::new(240.0, top + 4.0));
+                    }
+                });
+            }
+            (shown, renderer.last_counters().gpu)
+        };
+        let (in_colours, plain) = list(&plain);
+        let (in_gradients, filled) = list(&one);
+        assert_eq!(filled.draws, plain.draws + more, "{filled:?}, {plain:?}");
+        assert_eq!(filled.render_passes, plain.render_passes, "{filled:?}");
+        let red = in_colours
+            .iter()
+            .filter(|[red, green, _, _]| *red > 200 && *green < 60);
+        assert!(red.count() > 600, "the prices show");
+        for (at, (colour, gradient)) in in_colours.iter().zip(&in_gradients).enumerate() {
+            assert!(
+                near(*colour, *gradient),
+                "{gradient:?} at {at}, {colour:?} in a colour"
+            );
         }
-        (shown, renderer.last_counters().gpu)
-    };
-    let (in_colours, plain) = list(&plain);
-    let (in_gradients, filled) = list(&one);
-    assert_eq!(filled.draws, plain.draws, "{filled:?}, {plain:?}");
-    assert_eq!(filled.render_passes, plain.render_passes, "{filled:?}");
-    let red = in_colours
-        .iter()
-        .filter(|[red, green, _, _]| *red > 200 && *green < 60);
-    assert!(red.count() > 600, "the prices show");
-    for (at, (colour, gradient)) in in_colours.iter().zip(&in_gradients).enumerate() {
-        assert!(
-            near(*colour, *gradient),
-            "{gradient:?} at {at}, {colour:?} in a colour"
-        );
     }
 }
 
@@ -515,8 +527,8 @@ fn gradient_text_reads_back() {
             texts_in_two_segments_read_the_stops_of_their_own,
         ),
         (
-            "a_list_with_prices_in_gradients_is_drawn_as_one_in_colours",
-            a_list_with_prices_in_gradients_is_drawn_as_one_in_colours,
+            "prices_in_gradients_cost_a_list_one_draw",
+            prices_in_gradients_cost_a_list_one_draw,
         ),
     ];
     let failed: Vec<&str> = rows

@@ -810,7 +810,7 @@ impl SemanticsConfiguration {
     /// slider; one with a role (a progress bar, a spin button, a scroll
     /// adjuster) keeps it.
     pub fn set_numeric_range(&mut self, range: crate::NumericRange) {
-        self.attributes.rare_mut().numeric_range = Some(range);
+        self.attributes.numeric_range = Some(Rc::new(range));
         if self.attributes.role == SemanticsRole::None {
             self.attributes.role = SemanticsRole::Slider;
         }
@@ -820,7 +820,7 @@ impl SemanticsConfiguration {
     /// The validated range currently described by this node.
     #[must_use]
     pub fn numeric_range(&self) -> Option<crate::NumericRange> {
-        self.attributes.rare().numeric_range
+        self.attributes.numeric_range.as_deref().copied()
     }
 
     /// Sets the hint.
@@ -1774,11 +1774,11 @@ impl SemanticsConfiguration {
             heading_level: _,
             role: _,
             collection,
+            numeric_range,
             // Destructured below.
             rare: _,
         } = &self.attributes;
         let RareAttributes {
-            numeric_range,
             tooltip: _,
             placeholder: _,
             fallback_label: _,
@@ -1813,7 +1813,7 @@ impl SemanticsConfiguration {
                 theirs.live.is_some() || theirs.live_atomic.is_some(),
             )
             || both(non_empty(value), non_empty(&theirs.value))
-            || both(numeric_range.is_some(), their_rare.numeric_range.is_some())
+            || both(numeric_range.is_some(), theirs.numeric_range.is_some())
             // Runs describe one field's layout.
             || both(text.is_some(), theirs.text.is_some())
             // Hosted runs are one region's share of one text.
@@ -1999,6 +1999,7 @@ impl SemanticsConfiguration {
             heading_level,
             role,
             collection,
+            numeric_range,
             // Absorbed below, when the contributor declared any.
             rare: _,
         } = &other.attributes;
@@ -2039,6 +2040,7 @@ impl SemanticsConfiguration {
         keep(&mut mine.text_direction, text_direction.as_ref());
         keep(&mut mine.text, text.as_ref());
         keep(&mut mine.heading_level, heading_level.as_ref());
+        keep(&mut mine.numeric_range, numeric_range.as_ref());
 
         // A receiver keeps the places it declares and takes the rest, so a
         // container that already knows its size takes a position from a member
@@ -2056,7 +2058,6 @@ impl SemanticsConfiguration {
         // to give, and the receiver allocates no room for them.
         if let Some(theirs) = other.attributes.rare_declared() {
             let RareAttributes {
-                numeric_range,
                 tooltip,
                 placeholder,
                 fallback_label,
@@ -2100,7 +2101,6 @@ impl SemanticsConfiguration {
                 mine.scroll_extent_max = *scroll_extent_max;
                 mine.scroll_extent_min = *scroll_extent_min;
             }
-            keep(&mut mine.numeric_range, numeric_range.as_ref());
             keep(&mut mine.tooltip, tooltip.as_ref());
             keep(&mut mine.placeholder, placeholder.as_ref());
             keep(&mut mine.fallback_label, fallback_label.as_ref());

@@ -101,7 +101,7 @@ impl EmbeddedFrame {
         Arc::ptr_eq(&self.link, link)
     }
 
-    /// Takes what the frame holds. It is still to be [settled](Self::settle), and settles as
+    /// Takes what the frame holds. It is still to be settled ([`leave`](Self::leave)), and settles as
     /// skipped if whoever draws it unwinds.
     #[cfg(any(feature = "wgpu-31", feature = "testing"))]
     pub(crate) fn take_publication(&mut self) -> ScenePublication {

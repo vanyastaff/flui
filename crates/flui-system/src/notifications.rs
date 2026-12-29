@@ -192,7 +192,7 @@ impl Notification {
 
     /// Whether it can be shown as written and each press reaches the
     /// application.
-    fn check(&self, links: &AppLinks) -> Result<(), MalformedNotification> {
+    fn check(&mut self, links: &AppLinks) -> Result<(), MalformedNotification> {
         // No XML document holds the two noncharacters, so Windows would show
         // and open something else.
         let is_text = |text: &str| {
@@ -214,10 +214,10 @@ impl Notification {
         {
             return Err(MalformedNotification::Text);
         }
-        let mut pressed =
-            std::iter::once(&self.link).chain(self.buttons.iter().map(|button| &button.link));
+        let mut pressed = std::iter::once(&mut self.link)
+            .chain(self.buttons.iter_mut().map(|button| &mut button.link));
         if !pressed
-            .all(|link| link.len() <= Self::MAX_LINK_LEN && is_text(link) && links.admits(link))
+            .all(|link| link.len() <= Self::MAX_LINK_LEN && is_text(link) && links.admit(link))
         {
             return Err(MalformedNotification::Link);
         }
@@ -374,7 +374,7 @@ impl Notifications {
     pub fn post(
         &self,
         id: &NotificationId,
-        notification: Notification,
+        mut notification: Notification,
     ) -> Completion<NotificationChange> {
         let (completion, answer) = self.completions.pending();
         match notification.check(&self.links) {

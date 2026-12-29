@@ -232,6 +232,8 @@ objc2-app-kit = { workspace = true, features = [
     # The menu bar of standard menus (ADR-0535).
     "NSMenu",
     "NSMenuItem",
+    # The mark of an entry (`NSControlStateValueOn`).
+    "NSCell",
     "NSCursor",
     # A cursor of the application's image: its pixels in a bitmap
     # representation of an image.
@@ -556,6 +558,8 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UISceneOptions",
     # The links and documents a scene is opened with.
     "UIOpenURLContext",
+    # The quick action of the icon that the user chose.
+    "UIApplicationShortcutItem",
     "UIWindowScene",
     "UIEvent",
     "UIGestureRecognizer",

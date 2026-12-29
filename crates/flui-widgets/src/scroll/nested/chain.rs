@@ -13,9 +13,9 @@ use flui_platform::EventTime;
 use flui_view::{BoxedView, BuildContext, BuildContextExt, InheritedView, IntoView, ViewExt};
 use smallvec::SmallVec;
 
-use super::idle_end::IdleEnd;
 use super::plane::presentation_device_pixel_ratio;
 use super::plane::{Plane, PlaneSource};
+use super::sequence_deadline::SequenceDeadline;
 use super::{
     FlingHandoff, FlingStep, NestedScrollConnection, OverscrollBehavior, ScrollCause, ScrollDevice,
     ScrollEndReason, ScrollStep,
@@ -301,7 +301,12 @@ pub(crate) struct ScrollSequence {
     /// The leaf's drag never started: the arena gave the contact away.
     drag_lost: Cell<bool>,
     /// A wheel or trackpad sequence's idle end, armed at its latch's lapse.
-    idle_end: RefCell<Option<IdleEnd>>,
+    idle_end: RefCell<Option<SequenceDeadline>>,
+    /// Where the leaf settles once the packets of a stream fall quiet.
+    quiet: RefCell<Option<SequenceDeadline>>,
+    /// Whether the leaf settles once the packets fall quiet or the latch ends:
+    /// the last packet left it to its snap policy.
+    owes_leaf_settle: Cell<bool>,
     /// The leaf's plane, and the plane it had when last sampled.
     leaf_plane: PlaneSource,
     leaf_sample: Cell<Option<Plane>>,
@@ -430,6 +435,8 @@ impl ScrollSequence {
             held: Cell::new(false),
             drag_lost: Cell::new(false),
             idle_end: RefCell::new(None),
+            quiet: RefCell::new(None),
+            owes_leaf_settle: Cell::new(false),
         })
     }
 
@@ -494,34 +501,102 @@ impl ScrollSequence {
 
     /// The binding's latch of this wheel or trackpad sequence lapses at
     /// `due` unless another packet moves it on: the idle end is armed for
-    /// it on `arena`'s owner clock ([`idle_end`](super::idle_end)).
+    /// it on `arena`'s owner clock
+    /// ([`sequence_deadline`](super::sequence_deadline)).
     pub(crate) fn lapse_at(self: &Rc<Self>, arena: &GestureArena, due: EventTime) {
+        self.act_at(&self.idle_end, arena, due, |sequence, failure| {
+            sequence.lapse(failure);
+        });
+    }
+
+    /// Whether the last packet left the leaf to settle through its snap
+    /// policy, when the packets fall quiet or the latch ends.
+    pub(crate) fn owe_leaf_settle(&self, owes: bool) {
+        self.owes_leaf_settle.set(owes);
+    }
+
+    /// The leaf settles at `due` unless another packet moves it on.
+    pub(crate) fn settle_leaf_at(self: &Rc<Self>, arena: &GestureArena, due: EventTime) {
+        self.act_at(&self.quiet, arena, due, Self::settle_leaf);
+    }
+
+    /// Settle the leaf from rest as a run of this sequence, once, if a
+    /// packet left it to: the owner that serves it now settles it. While a
+    /// notch's run of this sequence still moves the leaf the settle stays
+    /// owed: the run settles it where it ends
+    /// ([`settle_leaf`](Self::settle_leaf) again), since a participant may
+    /// have left it short of its target.
+    pub(crate) fn settle_leaf(self: &Rc<Self>, failure: &mut FirstPanic) {
+        let leaf = self.leaf.borrow().upgrade();
+        if !self.owes_leaf_settle.get() || leaf.as_ref().is_some_and(|leaf| leaf.runs(self)) {
+            return;
+        }
+        self.owes_leaf_settle.set(false);
+        if let Some(leaf) = leaf {
+            leaf.settle_wheel(self, failure);
+        }
+    }
+
+    /// Whether the leaf still settles once the packets fall quiet or the
+    /// latch ends.
+    pub(crate) fn owes_leaf_settle(&self) -> bool {
+        self.owes_leaf_settle.get()
+    }
+
+    /// The packets no longer say when they fall quiet: the settle waits for
+    /// the latch's end.
+    pub(crate) fn settle_leaf_with_latch(&self) {
+        let quiet = self.quiet.borrow_mut().take();
+        drop(quiet);
+    }
+
+    /// Arm the deadline of `slot` for `due` on `arena`'s owner clock.
+    fn act_at(
+        self: &Rc<Self>,
+        slot: &RefCell<Option<SequenceDeadline>>,
+        arena: &GestureArena,
+        due: EventTime,
+        act: fn(&Rc<Self>, &mut FirstPanic),
+    ) {
         if self.phase.get() != Phase::Live {
             return;
         }
         let update = {
-            let mut idle_end = self.idle_end.borrow_mut();
-            if idle_end.as_ref().is_none_or(|armed| !armed.is_on(arena)) {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_none_or(|armed| !armed.is_on(arena)) {
                 // Dropped first: the old arena withdraws its registration
                 // before the new one is made.
-                drop(idle_end.take());
-                *idle_end = IdleEnd::arm(arena, self);
+                drop(slot.take());
+                *slot = SequenceDeadline::arm(arena, self, act);
             }
-            let Some(timer) = idle_end.as_ref() else {
+            let Some(timer) = slot.as_ref() else {
                 return;
             };
             timer.move_to(due)
         };
-        IdleEnd::publish(&update, due);
+        SequenceDeadline::publish(&update, due);
+    }
+
+    /// Withdraw the sequence's deadlines.
+    fn disarm(&self) {
+        let idle_end = self.idle_end.borrow_mut().take();
+        let quiet = self.quiet.borrow_mut().take();
+        drop((idle_end, quiet));
     }
 
     /// The latch of this contactless sequence lapsed, or its last packet
-    /// was dispatched: no further input belongs to it, and it ends
+    /// was dispatched: a leaf left to settle does so now, no further input
+    /// belongs to the sequence, and it ends
     /// [`Released`](ScrollEndReason::Released) once its last run comes to
     /// rest (at once without one).
-    pub(crate) fn lapse(&self, failure: &mut FirstPanic) {
-        let timer = self.idle_end.borrow_mut().take();
-        drop(timer);
+    pub(crate) fn lapse(self: &Rc<Self>, failure: &mut FirstPanic) {
+        self.disarm();
+        if self.phase.get() != Phase::Live {
+            return;
+        }
+        self.settle_leaf(failure);
+        // Settling runs user code (the snap policy, an activity listener),
+        // which may have ended the sequence.
         if self.phase.get() != Phase::Live {
             return;
         }
@@ -697,9 +772,9 @@ impl ScrollSequence {
         if self.phase.replace(Phase::Ended) == Phase::Ended {
             return;
         }
-        // Nothing lapses for an ended sequence.
-        let timer = self.idle_end.borrow_mut().take();
-        drop(timer);
+        // Nothing lapses or settles for an ended sequence.
+        self.owes_leaf_settle.set(false);
+        self.disarm();
         self.pass(failure, |failure| {
             self.settle_owed(Vec2::ZERO, failure);
             for index in 0..self.links.len() {

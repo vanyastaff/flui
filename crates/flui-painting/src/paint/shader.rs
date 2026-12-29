@@ -461,12 +461,29 @@ struct FragmentProgramInner {
 /// Reusable custom WGSL fragment program definition.
 ///
 /// User WGSL code defines `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`
-/// returning straight RGBA (`0.0..=1.0`), and reads custom uniforms from
+/// returning straight RGBA in extended sRGB, whose colour may lie past `0.0..=1.0` as a
+/// [`Color`]'s may (an HDR highlight, a colour outside sRGB) and whose alpha is clamped to it,
+/// and reads custom uniforms from
 /// `flui_uniform(index: u32) -> vec4<f32>`. `uv` is `0.0` to `1.0` over the box of
 /// what is filled; over a mesh of `Canvas::draw_vertices` it is the texture
-/// coordinate in that box, past the ends where the coordinate is. The engine wraps the function with
-/// rounded-box analytic coverage and the coverage of its clip, validates it
-/// through `naga`, and caches compiled GPU pipelines by `id()`.
+/// coordinate in that box, past the ends where the coordinate is.
+///
+/// The images of [`FragmentShader::try_image`] are read by `flui_image(slot: u32, uv: vec2<f32>)
+/// -> vec4<f32>`, straight RGBA, tiled and filtered as the slot's [`ImageShader`] says. At
+/// [`FilterQuality::Medium`](crate::paint::FilterQuality::Medium) and `High` a minified image is
+/// averaged over what a pixel covers, which
+/// `flui_image` takes to be what the fill's own `uv` covers. A program that scales or bends `uv` says
+/// how far its coordinate moves from one pixel to the next across and down:
+/// `flui_image_grad(0u, uv * 8.0, flui_uv_dx() * 8.0, flui_uv_dy() * 8.0)`. All of them may be called
+/// under a branch and in a loop.
+///
+/// A slot of any quality but [`FilterQuality::None`](crate::paint::FilterQuality::None) is a colour,
+/// weighed by its alpha and as precise as
+/// a byte multiplied by it. A slot of `None` answers each texel as the image gives it, which is what a
+/// table read by a value, or an alpha that is a channel of its own, needs.
+///
+/// The engine wraps the function with rounded-box analytic coverage and the coverage of its clip,
+/// validates it through `naga`, and caches compiled GPU pipelines by `id()`.
 #[derive(Clone)]
 pub struct FragmentProgram {
     inner: Arc<FragmentProgramInner>,
@@ -666,7 +683,7 @@ fn scan_wgsl_tokens(source: &str) -> Result<(), FragmentShaderError> {
                     ident: ident.to_owned(),
                 });
             }
-            if prev_ident_was_fn && matches!(ident, "flui_uniform" | "flui_image" | "flui_input") {
+            if prev_ident_was_fn && HOST_FUNCTIONS.contains(&ident) {
                 return Err(FragmentShaderError::ReservedHostIdentifier {
                     ident: ident.to_owned(),
                 });
@@ -686,6 +703,16 @@ fn scan_wgsl_tokens(source: &str) -> Result<(), FragmentShaderError> {
     }
     Ok(())
 }
+
+/// What the host gives a program to call.
+const HOST_FUNCTIONS: [&str; 6] = [
+    "flui_uniform",
+    "flui_image",
+    "flui_image_grad",
+    "flui_uv_dx",
+    "flui_uv_dy",
+    "flui_input",
+];
 
 fn is_host_reserved_ident(ident: &str) -> bool {
     matches!(
@@ -764,11 +791,31 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "flui_input_sampler"
             | "flui_input_pos"
             | "flui_input_load"
-            | "flui_sample_slot"
-            | "tileTexel"
-            | "bilinearSampleTexture"
-            | "bicubicSampleTexture"
-            | "sampleTiledTextureLevel"
+            | "flui_uv_step_x"
+            | "flui_uv_step_y"
+            | "slotColor"
+            | "SLOT_BOUND"
+            | "TILED_NEAREST"
+            | "TILED_BICUBIC"
+            | "TILED_STRAIGHT"
+            | "TILED_LEVELS_SHIFT"
+            | "TILE_DECAL"
+            | "TiledImage"
+            | "decalShare"
+            | "premultipliedTexel"
+            | "weighedLevel"
+            | "interpolatedLevel"
+            | "readLevel"
+            | "nearestTexel"
+            | "cubicWeights"
+            | "bicubicImage"
+            | "Footprint"
+            | "footprintOf"
+            | "readPoint"
+            | "averagedImage"
+            | "filteredImage"
+            | "cubic_places"
+            | "cubic_fetch_weights"
             | "mitchell_weights"
             | "magnifies_for_cubic"
             | "MITCHELL_B"
@@ -780,6 +827,7 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "VertexOutput"
             | "FilterVertexOutput"
             | "buildHostVertexOutput"
+            | "answeredColor"
             | "programUv"
             | "withVertexColor"
             | "shapeCoverage"
@@ -843,6 +891,11 @@ fn flui_image(slot: u32, uv: vec2<f32>) -> vec4<f32> {
     if (slot == 3u) { return textureSampleLevel(flui_slot_tex_3, flui_slot_sampler_3, uv, 0.0); }
     return vec4<f32>(0.0);
 }
+fn flui_image_grad(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
+    return flui_image(slot, uv + ddx + ddy);
+}
+fn flui_uv_dx() -> vec2<f32> { return vec2<f32>(1.0, 0.0); }
+fn flui_uv_dy() -> vec2<f32> { return vec2<f32>(0.0, 1.0); }
 fn flui_input(offset: vec2<f32>) -> vec4<f32> {
     return textureSampleLevel(flui_input_tex, flui_input_sampler, offset, 0.0);
 }
@@ -896,7 +949,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let mut found_entry = false;
     for (_, func) in module.functions.iter() {
         let name = func.name.as_deref().unwrap_or("");
-        if matches!(name, "flui_uniform" | "flui_image" | "flui_input") {
+        if HOST_FUNCTIONS.contains(&name) {
             continue;
         }
         if name == "flui_fragment" {
@@ -1165,7 +1218,8 @@ impl FragmentShader {
         Ok(self)
     }
 
-    /// Bind an [`ImageShader`] to `slot` (`0..4`), sampled in WGSL via `flui_image(slot, uv)`.
+    /// Bind an [`ImageShader`] to `slot` (`0..4`), which the program reads by
+    /// `flui_image` or `flui_image_grad` ([`FragmentProgram`]).
     ///
     /// # Errors
     /// Returns [`FragmentShaderError::InvalidImageSlot`] when `slot` is past 3.

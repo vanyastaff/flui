@@ -933,6 +933,7 @@ pub struct HostBridge {
     app_name: Rc<std::cell::RefCell<Option<String>>>,
     app_links: super::RunAppLinks,
     way_back: super::WayBack,
+    dock_menu: super::DockMenu,
 }
 
 impl HostBridge {
@@ -988,6 +989,13 @@ impl HostBridge {
     #[must_use]
     pub fn way_back(&self) -> super::WayBack {
         self.way_back.clone()
+    }
+
+    /// What the application adds to the menu of its Dock tile: its services set it,
+    /// and the composition root hands it to the host.
+    #[must_use]
+    pub fn dock_menu(&self) -> super::DockMenu {
+        self.dock_menu.clone()
     }
 
     /// Offer the Activity `activity` bridges from now on, `None` for none;

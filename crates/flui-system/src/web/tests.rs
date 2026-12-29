@@ -50,8 +50,8 @@ use crate::dialog::{
     MessageBoxRequest, MessageBoxes, MessageButtons, MessageLevel, OpenRequest, OpenResult,
     PickedForm, Picks, SaveRequest,
 };
-use crate::jump_list::JumpListCapability;
 use crate::os::OsCapability;
+use crate::quick_actions::QuickActionCapability;
 use crate::share::{Share, ShareBackend as _, ShareCapability, ShareError, ShareRequest};
 use crate::shortcuts::GlobalShortcutCapability;
 use crate::taskbar::{EntryState, Honoured, Progress, TaskbarEntry};
@@ -2351,7 +2351,10 @@ async fn the_web_providers_keep_the_system_services_contract() {
         not_a_page
     );
     assert_eq!(acquisition::<UserDirCapability>(&owner, page), not_a_page);
-    assert_eq!(acquisition::<JumpListCapability>(&owner, page), not_a_page);
+    assert_eq!(
+        acquisition::<QuickActionCapability>(&owner, page),
+        not_a_page
+    );
     assert_eq!(acquisition::<OsCapability>(&owner, page), not_a_page);
 
     // A window that is not a canvas has no page.

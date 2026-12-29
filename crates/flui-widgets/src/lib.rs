@@ -172,7 +172,8 @@ pub use animated::{
     AnimatedOpacity, AnimatedOpacityState, AnimatedPadding, AnimatedPaddingState,
     AnimatedPositioned, AnimatedPositionedState, AnimatedRotation, AnimatedRotationState,
     AnimatedScale, AnimatedScaleState, AnimatedSize, AnimatedSizeState, AnimatedSlide,
-    AnimatedSlideState, AnimatedState, MotionBuilder, RotationPath, TickerMode, TickerModeState,
+    AnimatedSlideState, AnimatedState, ColorMotion, MotionBuilder, MotionScope, RotationPath,
+    TickerMode, TickerModeState,
 };
 // `FutureBuilder`/`StreamBuilder` and their snapshot vocabulary are defined in
 // `flui-view` beside their element state; the catalog is their path.
@@ -328,7 +329,7 @@ pub use scroll::{
     SliverFractionalPadding, SliverGrid, SliverIgnorePointer, SliverLayoutBuilder,
     SliverLayoutDimensions, SliverList, SliverMainAxisGroup, SliverOffstage, SliverOpacity,
     SliverPadding, SliverPersistentHeader, SliverTable, SliverTableController, SliverTableState,
-    SliverToBoxAdapter, SliverVisibility, SnapPolicy, Viewport, ViewportFraction,
+    SliverToBoxAdapter, SliverVisibility, SnapPolicy, SnapTravel, Viewport, ViewportFraction,
     WheelScrollDistances,
 };
 pub use scroll::{

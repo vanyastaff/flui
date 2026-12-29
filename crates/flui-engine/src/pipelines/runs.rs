@@ -14,7 +14,11 @@ use crate::pipelines::unit_quad::{
     QuadPipelineSpec, blended_target, create_unit_quad_pipeline, opaque_depth_write,
     translucent_depth_test,
 };
-use crate::record::{effects::LinearGradientInstance, instancing as instance};
+use crate::record::{
+    effects::LinearGradientInstance,
+    glyph_quad::{CompactGlyphInstance, GlyphInstance},
+    instancing as instance,
+};
 
 /// The pipeline layouts the run pipelines are built against; every count
 /// shares them.
@@ -112,19 +116,24 @@ pub(crate) enum RunPipeline {
     ShadowUnclipped,
     Glyph,
     GlyphUnclipped,
+    /// Glyphs that a map of their own places: every glyph of a page that turns or zooms.
+    PlacedGlyph,
+    PlacedGlyphUnclipped,
     /// Glyphs some of which are drawn in a gradient (ADR-0509 §5): a run in colours alone
-    /// draws through [`Self::Glyph`].
+    /// draws through [`Self::PlacedGlyph`].
     GlyphGradient,
-    /// The three above in a segment where a glyph takes the stripes of the display
+    /// The five above in a segment where a glyph takes the stripes of the display
     /// (ADR-0528 §3).
     GlyphStripes,
     GlyphUnclippedStripes,
+    PlacedGlyphStripes,
+    PlacedGlyphUnclippedStripes,
     GlyphGradientStripes,
 }
 
 impl RunPipeline {
     /// How many there are.
-    pub(crate) const COUNT: usize = 12;
+    pub(crate) const COUNT: usize = 16;
 
     /// Every one of them, at its own index.
     pub(crate) const ALL: [Self; Self::COUNT] = [
@@ -136,9 +145,13 @@ impl RunPipeline {
         Self::ShadowUnclipped,
         Self::Glyph,
         Self::GlyphUnclipped,
+        Self::PlacedGlyph,
+        Self::PlacedGlyphUnclipped,
         Self::GlyphGradient,
         Self::GlyphStripes,
         Self::GlyphUnclippedStripes,
+        Self::PlacedGlyphStripes,
+        Self::PlacedGlyphUnclippedStripes,
         Self::GlyphGradientStripes,
     ];
 
@@ -147,6 +160,8 @@ impl RunPipeline {
         match self {
             Self::Glyph => Self::GlyphStripes,
             Self::GlyphUnclipped => Self::GlyphUnclippedStripes,
+            Self::PlacedGlyph => Self::PlacedGlyphStripes,
+            Self::PlacedGlyphUnclipped => Self::PlacedGlyphUnclippedStripes,
             Self::GlyphGradient => Self::GlyphGradientStripes,
             _ => self,
         }
@@ -156,7 +171,11 @@ impl RunPipeline {
     pub(crate) const fn takes_stripes(self) -> bool {
         matches!(
             self,
-            Self::GlyphStripes | Self::GlyphUnclippedStripes | Self::GlyphGradientStripes
+            Self::GlyphStripes
+                | Self::GlyphUnclippedStripes
+                | Self::PlacedGlyphStripes
+                | Self::PlacedGlyphUnclippedStripes
+                | Self::GlyphGradientStripes
         )
     }
 
@@ -211,37 +230,61 @@ impl RunPipeline {
                 &layouts.glyph_clipped,
                 "Instanced Glyph Pipeline",
                 crate::shaders::GLYPH_INSTANCED,
-                instance::GlyphInstance::layout(),
+                GlyphInstance::layout(),
             ),
             Self::GlyphUnclipped => (
                 &layouts.glyph,
                 "Instanced Glyph Unclipped Pipeline",
                 crate::shaders::GLYPH_INSTANCED_UNCLIPPED,
-                instance::GlyphInstance::layout(),
+                GlyphInstance::layout(),
+            ),
+            Self::PlacedGlyph => (
+                &layouts.glyph_clipped,
+                "Placed Glyph Pipeline",
+                crate::shaders::GLYPH_PLACED,
+                instance::PlacedGlyphInstance::layout(),
+            ),
+            Self::PlacedGlyphUnclipped => (
+                &layouts.glyph,
+                "Placed Glyph Unclipped Pipeline",
+                crate::shaders::GLYPH_PLACED_UNCLIPPED,
+                instance::PlacedGlyphInstance::layout(),
             ),
             Self::GlyphGradient => (
                 &layouts.glyph_gradient,
                 "Instanced Glyph Gradient Pipeline",
                 crate::shaders::GLYPH_GRADIENT,
-                instance::GlyphInstance::layout(),
+                instance::PlacedGlyphInstance::layout(),
             ),
             Self::GlyphStripes => (
                 &layouts.glyph_clipped,
                 "Instanced Glyph Stripes Pipeline",
                 crate::shaders::GLYPH_INSTANCED_STRIPES,
-                instance::GlyphInstance::layout(),
+                GlyphInstance::layout(),
             ),
             Self::GlyphUnclippedStripes => (
                 &layouts.glyph,
                 "Instanced Glyph Unclipped Stripes Pipeline",
                 crate::shaders::GLYPH_INSTANCED_UNCLIPPED_STRIPES,
-                instance::GlyphInstance::layout(),
+                GlyphInstance::layout(),
+            ),
+            Self::PlacedGlyphStripes => (
+                &layouts.glyph_clipped,
+                "Placed Glyph Stripes Pipeline",
+                crate::shaders::GLYPH_PLACED_STRIPES,
+                instance::PlacedGlyphInstance::layout(),
+            ),
+            Self::PlacedGlyphUnclippedStripes => (
+                &layouts.glyph,
+                "Placed Glyph Unclipped Stripes Pipeline",
+                crate::shaders::GLYPH_PLACED_UNCLIPPED_STRIPES,
+                instance::PlacedGlyphInstance::layout(),
             ),
             Self::GlyphGradientStripes => (
                 &layouts.glyph_gradient,
                 "Instanced Glyph Gradient Stripes Pipeline",
                 crate::shaders::GLYPH_GRADIENT_STRIPES,
-                instance::GlyphInstance::layout(),
+                instance::PlacedGlyphInstance::layout(),
             ),
         };
         let blend = if self.takes_stripes() {
@@ -324,28 +367,28 @@ impl EarlyZPipeline {
                 &layouts.glyph,
                 "Instanced Glyph Compact Early-Z Pipeline",
                 crate::shaders::GLYPH_COMPACT_Z,
-                instance::CompactGlyphInstance::layout(),
+                CompactGlyphInstance::layout(),
                 BlendState::ALPHA_BLENDING,
             ),
             Self::GlyphClipped => (
                 &layouts.glyph_clipped,
                 "Instanced Glyph Compact Clipped Early-Z Pipeline",
                 crate::shaders::GLYPH_COMPACT_Z_CLIPPED,
-                instance::CompactGlyphInstance::layout(),
+                CompactGlyphInstance::layout(),
                 BlendState::ALPHA_BLENDING,
             ),
             Self::GlyphStripes => (
                 &layouts.glyph,
                 "Instanced Glyph Compact Early-Z Stripes Pipeline",
                 crate::shaders::GLYPH_COMPACT_Z_STRIPES,
-                instance::CompactGlyphInstance::layout(),
+                CompactGlyphInstance::layout(),
                 STRIPES_BLENDING,
             ),
             Self::GlyphClippedStripes => (
                 &layouts.glyph_clipped,
                 "Instanced Glyph Compact Clipped Early-Z Stripes Pipeline",
                 crate::shaders::GLYPH_COMPACT_Z_CLIPPED_STRIPES,
-                instance::CompactGlyphInstance::layout(),
+                CompactGlyphInstance::layout(),
                 STRIPES_BLENDING,
             ),
             Self::LinearGradient => (

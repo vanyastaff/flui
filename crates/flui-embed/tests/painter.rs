@@ -293,6 +293,24 @@ fn a_resize_that_faults_keeps_the_old_texture() {
     );
 }
 
+/// The painter keeps the binding of the texture it laid over a target for the next pass, and lets it
+/// go with the frame that replaces the texture, whether a pass comes or not.
+#[test]
+fn a_replaced_texture_is_not_kept_for_a_pass() {
+    let mut it = Drawing::on(Gpu::checked());
+    it.settle();
+    let _ = laid_over(&it.device, &mut it.painter, FORMAT, wgpu::Color::BLACK);
+    let first = it.texture();
+    assert_eq!(testing::bound_texture(&it.painter), first.as_ref());
+    it.app
+        .ui
+        .resize(Size::new(500, 200), SCALE)
+        .expect("the size has an area");
+    it.settle();
+    assert_ne!(it.texture(), first);
+    assert_eq!(testing::bound_texture(&it.painter), None);
+}
+
 /// A size past the device's limit is refused by name and asked for no more; the next size is drawn.
 #[test]
 fn a_size_the_device_refuses_waits_for_another() {

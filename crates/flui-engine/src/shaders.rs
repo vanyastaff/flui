@@ -164,11 +164,17 @@ const CUBIC: ShaderText = wgsl_source!("cubic.wgsl");
 /// The texels a cubic kernel weighs.
 const CUBIC_FETCH: ShaderText = wgsl_source!("include/cubic_fetch.wgsl");
 
+/// The read of an image the sampler tiles, for a paint and for a slot of a program.
+const TILED_READ: ShaderText = wgsl_source!("include/tiled_read.wgsl");
+
 /// How a glyph is read off the atlas in its colour, in group 1.
 const GLYPH_PAGE: ShaderText = assembly![
     wgsl_source!("include/glyph_coverage.wgsl"),
     wgsl_source!("include/glyph_page.wgsl")
 ];
+
+/// The word of a letter that holds its page and its clip.
+const GLYPH_LETTER: ShaderText = wgsl_source!("include/glyph_letter.wgsl");
 
 /// What opens a shader whose fragments write a second blend source.
 const DUAL_SOURCE: ShaderText = ShaderText::Piece("enable dual_source_blending;\n");
@@ -288,6 +294,7 @@ const IMAGE_FILL: ShaderText = assembly![
     CLIP_CARRIED,
     CUBIC,
     CUBIC_FETCH,
+    TILED_READ,
     image_sample_in_group!(1),
     COVERAGE_PREMULTIPLIED,
     wgsl_source!("image_shader.wgsl"),
@@ -523,19 +530,36 @@ shader_texts! {
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_yuv.wgsl")
     ];
-    /// Instanced glyph rendering shader (the glyph atlas' consumer).
+    /// Letters on whole device pixels (`GlyphInstance`).
     GLYPH_INSTANCED = assembly![
         CLIP_CARRIED,
         CLIP_TABLE,
         GLYPH_PAGE,
+        GLYPH_LETTER,
         wgsl_source!("glyph_instanced.wgsl"),
         FRAGMENT_GLYPH
     ];
-    /// Instanced glyph fast-path shader (no per-fragment clip evaluation).
+    /// [`GLYPH_INSTANCED`] with no clip.
     GLYPH_INSTANCED_UNCLIPPED = assembly![
         CLIP_NONE,
         GLYPH_PAGE,
+        GLYPH_LETTER,
         wgsl_source!("glyph_instanced.wgsl"),
+        FRAGMENT_GLYPH
+    ];
+    /// Glyphs that a map of their own places (`PlacedGlyphInstance`).
+    GLYPH_PLACED = assembly![
+        CLIP_CARRIED,
+        CLIP_TABLE,
+        GLYPH_PAGE,
+        wgsl_source!("glyph_placed.wgsl"),
+        FRAGMENT_GLYPH
+    ];
+    /// [`GLYPH_PLACED`] outside of any clip slot.
+    GLYPH_PLACED_UNCLIPPED = assembly![
+        CLIP_NONE,
+        GLYPH_PAGE,
+        wgsl_source!("glyph_placed.wgsl"),
         FRAGMENT_GLYPH
     ];
     /// The glyphs of a text with a gradient, those in a colour of their own among them
@@ -549,12 +573,13 @@ shader_texts! {
         wgsl_source!("glyph_gradient.wgsl"),
         FRAGMENT_GLYPH
     ];
-    /// Compact 60-byte axis-aligned glyph shader for early-Z pass 2 in a
+    /// The letters of early-Z pass 2 (`CompactGlyphInstance`) in a
     /// segment with no clip table.
     GLYPH_COMPACT_Z = assembly![
         CLIP_NONE,
         TEXEL_SCISSOR,
         GLYPH_PAGE,
+        GLYPH_LETTER,
         wgsl_source!("glyph_compact_z.wgsl"),
         FRAGMENT_GLYPH
     ];
@@ -564,6 +589,7 @@ shader_texts! {
         CLIP_TABLE,
         TEXEL_SCISSOR,
         GLYPH_PAGE,
+        GLYPH_LETTER,
         wgsl_source!("glyph_compact_z.wgsl"),
         FRAGMENT_GLYPH
     ];
@@ -573,6 +599,7 @@ shader_texts! {
         CLIP_CARRIED,
         CLIP_TABLE,
         GLYPH_PAGE,
+        GLYPH_LETTER,
         wgsl_source!("glyph_instanced.wgsl"),
         FRAGMENT_STRIPES
     ];
@@ -581,7 +608,25 @@ shader_texts! {
         DUAL_SOURCE,
         CLIP_NONE,
         GLYPH_PAGE,
+        GLYPH_LETTER,
         wgsl_source!("glyph_instanced.wgsl"),
+        FRAGMENT_STRIPES
+    ];
+    /// [`GLYPH_PLACED`] in a window whose display has stripes.
+    GLYPH_PLACED_STRIPES = assembly![
+        DUAL_SOURCE,
+        CLIP_CARRIED,
+        CLIP_TABLE,
+        GLYPH_PAGE,
+        wgsl_source!("glyph_placed.wgsl"),
+        FRAGMENT_STRIPES
+    ];
+    /// [`GLYPH_PLACED_UNCLIPPED`] in a window whose display has stripes.
+    GLYPH_PLACED_UNCLIPPED_STRIPES = assembly![
+        DUAL_SOURCE,
+        CLIP_NONE,
+        GLYPH_PAGE,
+        wgsl_source!("glyph_placed.wgsl"),
         FRAGMENT_STRIPES
     ];
     /// [`GLYPH_GRADIENT`] in a window whose display has stripes.
@@ -601,6 +646,7 @@ shader_texts! {
         CLIP_NONE,
         TEXEL_SCISSOR,
         GLYPH_PAGE,
+        GLYPH_LETTER,
         wgsl_source!("glyph_compact_z.wgsl"),
         FRAGMENT_STRIPES
     ];
@@ -611,6 +657,7 @@ shader_texts! {
         CLIP_TABLE,
         TEXEL_SCISSOR,
         GLYPH_PAGE,
+        GLYPH_LETTER,
         wgsl_source!("glyph_compact_z.wgsl"),
         FRAGMENT_STRIPES
     ];
@@ -760,12 +807,8 @@ pub(crate) const FRAGMENT_PROGRAM_TILES_PREFIX: ShaderText = assembly![
 ];
 
 /// What the host of a program calls.
-const PROGRAM_HOST_BELOW: ShaderText = assembly![
-    CLIP_CARRIED,
-    COVERAGE,
-    CUBIC,
-    wgsl_source!("include/tiled_image.wgsl")
-];
+const PROGRAM_HOST_BELOW: ShaderText =
+    assembly![CLIP_CARRIED, COVERAGE, CUBIC, CUBIC_FETCH, TILED_READ,];
 
 const PROGRAM_HOST: ShaderText = wgsl_source!("fragment_program_host.wgsl");
 
@@ -1181,7 +1224,12 @@ mod tests {
                 glyph_shaders.push(name.clone());
             }
         }
-        for shader in ["GLYPH_INSTANCED", "GLYPH_COMPACT_Z", "GLYPH_GRADIENT"] {
+        for shader in [
+            "GLYPH_INSTANCED",
+            "GLYPH_PLACED",
+            "GLYPH_COMPACT_Z",
+            "GLYPH_GRADIENT",
+        ] {
             assert!(
                 glyph_shaders.iter().any(|name| name.starts_with(shader)),
                 "{shader} declares MSDF_PX_RANGE: {glyph_shaders:?}"

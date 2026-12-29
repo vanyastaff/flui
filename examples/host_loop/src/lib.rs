@@ -11,8 +11,8 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use flui_embed::{
-    DeviceWatch, EmbedError, EmbedOptions, EmbeddedPainter, EmbeddedUi, HostDevice, NextTurn,
-    PaintError, wgpu,
+    DeviceWatch, Drawn, EmbedError, EmbedOptions, EmbeddedPainter, EmbeddedUi, HostDevice,
+    NextTurn, PaintError, wgpu,
 };
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Size};
 use flui_platform::PlatformInput;
@@ -177,7 +177,8 @@ impl Viewer {
         let mut changed = self.stale;
         if let Some(frame) = turn.frame {
             match self.painter.draw(frame) {
-                Ok(_) => changed = true,
+                Ok(Drawn::New) => changed = true,
+                Ok(Drawn::Same) => {}
                 Err(PaintError::DeviceLost) => return Err(PaintError::DeviceLost),
                 Err(error) => eprintln!("the interface was not drawn: {error}"),
             }

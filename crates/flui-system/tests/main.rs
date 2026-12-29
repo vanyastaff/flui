@@ -24,6 +24,7 @@ mod portal;
     reason = "the stand-in portal's `a{sv}` dictionaries are keyed by names the D-Bus peer sends, and zbus's `interface` expansion names std `HashMap`"
 )]
 mod portal_services;
+mod quick_actions;
 #[cfg(target_os = "linux")]
 #[expect(
     clippy::disallowed_types,
