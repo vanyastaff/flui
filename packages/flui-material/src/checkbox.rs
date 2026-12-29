@@ -22,6 +22,14 @@
 //! (which had no path-drawing seam and fell back to a `MaterialIcons` glyph
 //! identity), `flui-painting`'s [`Canvas`] already exposes the primitives, so
 //! this is a direct, honest rendering of the static (non-animated) shape.
+//!
+//! # Colours are read at paint (ADR-0423)
+//!
+//! The fill, the mark's colour and the outline are one record in the
+//! [`StateSource`](crate::state_source) the state shares with its controller's
+//! listener. The painter reads it at each paint and returns the source from
+//! `repaint`, so a hover or a press repaints the box and builds nothing. The
+//! theme reaches the source in `build`, which every change of it runs.
 
 use std::any::Any;
 use std::cell::RefCell;
