@@ -129,11 +129,12 @@ an embedded interface does not have: its display is the application's loop.
 `EmbeddedUi` is `!Send`: it stays on the thread that made it, as every `UiRuntime` does. `turn` takes
 `&mut self` and `input` too, so a callback of the interface cannot call back into either.
 
-`flui-embed` implements `PlatformWindow` for an interface with no window: its state is what the
-application said (size, scale, visible, focused), and window commands and popups are refused at
-admission, so a menu stays inside the interface. What the interface asks of its surroundings goes
-through the seams every host has: the cursor and the text-input target are read from `EmbeddedUi`
-after a turn, and the rest are capabilities the application registers
+`flui-embed` implements `PlatformWindow` for an interface with no window of its own: its state is what
+the application said (size, scale, visible, focused). The application's window is not the interface's to
+change, so `ctx.window()` answers `None` as in any tree without a window, and a menu stays inside the
+interface. What the interface asks of its surroundings goes through the seams every host has: the
+cursor and the text-input target are read from `EmbeddedUi` after a turn, and the rest are capabilities
+the application registers
 ([ADR-0152](ADR-0152-capability-seam-revised.md)); one it does not register answers the typed
 `Unsupported` it answers on any host.
 
@@ -147,8 +148,12 @@ a given start (`starting_at`), since today it starts at the instant it is made.
 - A `now` before the last one is taken as the last one. The clock never runs back and never panics
   for it.
 - Input carries an `EventTime`, the offset from the first `now`; `ui.event_time(instant)` makes one.
-  An event later than the clock is delivered as of the next turn's `now`.
-- Time stands still between turns.
+  A key is delivered when it is handed over, since the application asks at once whether it was used; a
+  pointer too, unless a frame is not on the screen yet: then the turn that hears of its end delivers it
+  (ADR-0305 §4).
+  One later than the last turn brings the clock to its own time first, so an application that collects
+  its input between two turns has a long press at its time all the same.
+- Between turns the clock moves only with the events.
 
 ### 4. A frame is a value that settles itself
 
@@ -334,14 +339,10 @@ it is the first thing an engine's author meets.
 - Bad, because a third host joins the runner and the test kit.
 - Neutral, because the crate stays `evolving` until two applications outside this repository use it.
 
-ADR-0083's "A public embedder API … is still designed separately" and its list of the runtime's
-dependents name this record in the change that adds the crate.
-
 ### Confirmation
 
 - The compiler: `EmbeddedUi` is `!Send`, `EmbeddedFrame` and `PaintLink` are `Send`
-  (`static_assertions`), `Turn` is `#[must_use]`, and a compile-fail case shows that a callback cannot
-  hold `EmbeddedUi` while `turn` runs.
+  (`static_assertions`), `Turn` is `#[must_use]`, and `turn` and `input` take `&mut self`.
 - Turn: `managed_and_embedded_runs_draw_the_same_scenes` (one script of input, resizes and times
   through `Headless` and through `EmbeddedUi`), `a_long_press_comes_due_while_two_frames_are_held`,
   `a_timeline_that_starts_in_the_past_delivers_a_double_tap`, `a_track_runs_to_rest_and_the_turns_stop`.

@@ -945,8 +945,8 @@ its anchor: update the links and the `GapId` slug in the same pull request.
   - **ADR-0544 §4.** `SnapPolicy::step` and `travel`, a notch as one item, the settle of a quiet stream, and Android's packets marked `Notched`.
   - **ADR-0544 §5.** `ItemEffect` on the four lazy slivers.
 - **[ADR-0547](adr/ADR-0547-predictive-back-drives-the-active-transition-route-animation-from-platform-gesture-progress.md) §3, Android API 34+ predictive-back JNI callback.** Built: §1 and §2 (`BackGestureEvent`, `WindowHandler::back_gesture`, `PredictiveBackState`, `UiRuntime::handle_back_gesture`, `HeadlessHost::simulate_back_gesture`, and the `BackStacks` transition animation driver). Not built: Android API 34+ `OnBackAnimationCallback` registration in `FluiCallback` (`classes.dex` and `crates/flui-native/src/window/android/back_invoked.rs`).
+- **[ADR-0554](adr/ADR-0554-an-application-that-runs-its-own-loop-turns-an-interface-and-draws-it-on-its-own-device.md), an interface in an application's own loop.** `flui-embed` has the interface and its turn on the application's clock (`EmbeddedUi`, §1 to §3), the frame that settles itself (§4), and the engine draws on a device an application lends (`DeviceWatch`, `HostDevice`, §6), into an image it keeps and lends (`SlotTarget::Standing`, §5). Not built: the motion tracks of a frame (ADR-0439), which nothing moves in an embedded interface, so an `AnimatedOpacity` or an `AnimatedSlide` jumps to its end when it is over; whether a pointer landed on the interface (`InputHandled` answers for keys alone); the painter over that image (§5); and `examples/host_loop`. Until there is a painter an application ([#560](https://github.com/vanyastaff/flui/issues/560)) has nothing to draw a frame with.
 - **ADR-0553.** Built: `LeaderParts` and `LeaderPart` in `flui-layer` (§3, and the part of §4 that ADR-0276 §1 states), and the places `RenderParagraph` and `RenderEditable` publish as leaders, the touch handles' among them (§2, §6, §7). Not built: `TextAnchor`, the `.anchor(…)` of the text widgets, `TextFollower` and `TextAnchorObserver` (§1, §2, §4, §5), so an application has no way to ask for a place yet.
-- **[ADR-0554](adr/ADR-0554-an-application-that-runs-its-own-loop-turns-an-interface-and-draws-it-on-its-own-device.md), an interface in an application's own loop.** Built: the engine on a borrowed device, `DeviceWatch` and `HostDevice` (§6), and the slot whose retained image is itself what is shown (`SlotTarget::Standing`, §5); no painter uses either yet. Not built: `flui-embed` (§1), `EmbeddedUi::turn` on the application's clock (§2, §3), the frame that settles itself with `SubmitVerdict::Skipped` (§4), the painter and its link (§5) and `examples/host_loop`. An application that has a loop of its own ([#560](https://github.com/vanyastaff/flui/issues/560)) runs FLUI only through `run_app`.
 - **[ADR-0557](adr/ADR-0557-an-applications-menus-are-one-widget-and-an-entry-is-the-command-a-key-performs.md), the menus of an application.** Built: the entries of §1 (`MenuEntry`, `GestureCommand::checked`), the keys, marks and lines a menu inside the window shows, and an entry that is asked whether it can run and follows its action (§8). An action that follows the focus itself and says so is shown as it is with the focus in the menu. `MenuAnchor` takes a command with an empty label, and `ContextMenuArea` refuses two of one label, both against §1. The keys of `EditableText::menu_command` and `SelectionArea::menu_command` are bound by nobody, and their menu shows none. `MenuBar` with its strip, its places and its keys, worked by the pointer and by the keyboard (§2, §4 to §6, §13). Submenus (§14), each on a popup of the one it hangs from; that popup of a popup ran on the scripted compositor and headless, and on no real desktop yet. Inside the window a submenu stays where it was as a resize moves its menu. Alt opens the strip (§13), checked headless and on no real Windows. Not built: the entries in the bar of macOS (§3, §7, §9 to §12), where the strip shows as elsewhere. A page a `PageView` has scrolled away counts as shown for `Actions::of_page`, as nothing below a pager says which of its pages is seen. The names of the modifiers and keys (`SingleActivator::label`) are the same in every language.
 
 ### A menu opened on a word stays where the word was
@@ -1407,22 +1407,22 @@ The limits of `flui-engine`, each stated where the code holds it:
   than it gives back, and one of blocks the device samples of which one holds a translucent texel.
   `Ktx2Image::is_opaque` answers "translucent" too for an `ASTC` block whose ends carry an alpha, though it
   be one at each.
-- An image drawn by an image draw and by a fragment program or a 3D material holds a texture for each of
+- An image drawn by an image draw and by a fragment program holds a texture for each of
   the two uses, an opaque one too: whether a decoded image is opaque is found at upload, in the frame that
-  first draws it, and not by its decoder. A small image also drawn by an image shader holds one beside its
-  atlas entry, since the sampler tiles a whole texture.
+  first draws it, and not by its decoder. A small image also drawn by an image shader or in a 3D scene
+  holds one beside its atlas entry, since the sampler tiles a whole texture.
 - A fragment program's image (`flui_image`) is read texel by texel at every quality, since its tile modes
   wrap inside a kernel and its slots are rectangles of the atlas. It reads level zero alone, so a minified
   one aliases, and an image with a range shows its base. Slots of textures of their own, as an image
   shader's is, would hand the tiling and the levels to the sampler.
 - Each fill by an image shader or a fragment program is a draw with a block of the uniform ring, so a page
   of hundreds of small tiled boxes costs more on the CPU than as many images.
-- The cubic of a fragment program's image and of the resample pass (`ImageFilter::Transform`) clamps its
-  sum to `0..=alpha` (`clamp_premultiplied`), so a magnified HDR highlight is cut to white and a colour
-  outside sRGB to its edge at `FilterQuality::High`, where an image draw and an image shader keep the
-  furthest colour they weighed (`the_cubic_keeps_a_highlight`).
+- The colour a fragment program answers is clamped to `0..=1` (`fragment_program_host.wgsl`), so a program
+  over an HDR image, or one that draws a highlight, shows SDR white at most, where a gradient, a colour and
+  an image keep it.
 - A 3D material's base colour and a 3D card's picture are interpolated by the sampler from straight
-  texels, so a cut-out in one takes the colour of its transparent texels along its edge. No test holds it.
+  texels where the image is of half floats or of blocks the device samples, so a translucent one of those
+  takes the colour of its transparent texels along its edge: the 3D shaders have no walk of single texels.
 - A `KTX2` image brings its author's levels, whose filter may have reached past a crop, and a gain map is
   interpolated by a bilinear read of its own: a minified crop of the first and a crop with the second can
   take a share of a neighbour's texel there (ADR-0501 §2).

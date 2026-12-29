@@ -459,7 +459,7 @@ fn a_panicking_subscriber_at_the_refusal_leaves_the_next_frame_working() {
 /// A 3D card whose `KTX2` image has no level that fits the texture side is
 /// reported once the frame is finished, not dropped without a word.
 ///
-/// Red-check: return `None` without `note_unsampled` in `load_material_image` and the
+/// Red-check: return `None` without `note_unsampled` in `load_whole` and the
 /// count stays `0`.
 #[test]
 fn a_material_image_without_a_level_that_fits_is_reported() {
