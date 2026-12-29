@@ -84,11 +84,12 @@ fn sliver_constraints_holding_nan_are_one_key() {
 fn sliver_geometry_holding_nan_is_one_key() {
     // `new` sets `visible` from the paint extent; it is held at `false` here so that only the
     // float under test differs, and tested on its own below.
-    let build = |[a, b, c, d, e, f, g, h, i, j]: [f64; 10]| {
+    let build = |[a, b, c, d, e, f, g, h, i, j, k]: [f64; 11]| {
         let mut geometry = SliverGeometry::new(a, b, c)
             .with_layout_extent(d)
             .with_max_paint_extent(e)
             .with_max_scroll_obstruction(f)
+            .with_pinned_extent(k)
             .with_cross_axis_extent(g)
             .with_hit_test_extent(h)
             .with_scroll_offset_correction(i)
@@ -97,7 +98,7 @@ fn sliver_geometry_holding_nan_is_one_key() {
         geometry
     };
     every_float_counts(build);
-    let base = build([f64::NAN; 10]);
+    let base = build([f64::NAN; 11]);
     assert_ne!(base.with_visual_overflow(true), base, "visual overflow");
     let mut hidden = base;
     hidden.visible = !base.visible;

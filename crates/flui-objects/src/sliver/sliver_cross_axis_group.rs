@@ -111,6 +111,8 @@ impl RenderSliver for RenderSliverCrossAxisGroup {
                 geometries[index] = geometry;
             }
         }
+        // `pinned_extent` stays zero: what a track pins is cut at the end of the group and leaves
+        // with it.
         let mut geometry = SliverGeometry::ZERO;
         // The furthest track end, measured from the group's layout offset as
         // each track's own `paint_origin` is.

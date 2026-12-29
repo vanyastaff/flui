@@ -52,6 +52,21 @@ pub enum SemanticsClip {
     },
 }
 
+/// What a scrolling container keeps painted over the leading edge that a child of it scrolls to:
+/// the answer of [`RenderObject::pinned_before_child`].
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub enum PinnedBefore {
+    /// Nothing the container knows of.
+    #[default]
+    Nothing,
+    /// What the children in these slots keep covered past their own end
+    /// ([`SliverGeometry::pinned_extent`](crate::constraints::SliverGeometry::pinned_extent)).
+    Children(std::ops::Range<usize>),
+    /// This much, in logical pixels: a row the container pins by itself.
+    Extent(f64),
+}
+
 use flui_foundation::PopupId;
 use flui_foundation::inspect::Inspect;
 use std::any::Any;
@@ -897,6 +912,22 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         _size: flui_foundation::geometry::Size,
     ) -> Option<SemanticsClip> {
         None
+    }
+
+    /// What stays painted over the leading edge once the child in `child_slot`, which holds
+    /// `parent_data` (none where nothing set it), is scrolled to it: a pinned header before it, or
+    /// the sticky row of its
+    /// section. Read by
+    /// [`PipelineOwner::pinned_before`](crate::pipeline::PipelineOwner::pinned_before),
+    /// which adds up what each container above a target answers.
+    ///
+    /// Default: [`PinnedBefore::Nothing`].
+    fn pinned_before_child(
+        &self,
+        _child_slot: usize,
+        _parent_data: Option<&dyn crate::parent_data::ParentData>,
+    ) -> PinnedBefore {
+        PinnedBefore::Nothing
     }
 
     /// Writes what this render object's last layout computed and keeps beyond its geometry: a

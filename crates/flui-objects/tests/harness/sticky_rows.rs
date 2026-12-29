@@ -348,11 +348,14 @@ pub(super) fn harness_sticky_row_reports_its_extent_as_obstruction() {
         );
         for pixels in [0.0, PAST_THE_BAND] {
             scroll_to(&mut run, pixels);
+            let geometry = run.sliver_geometry(run.id("list"));
             assert_eq!(
-                run.sliver_geometry(run.id("list"))
-                    .max_scroll_obstruction_extent,
-                HEADER,
+                geometry.max_scroll_obstruction_extent, HEADER,
                 "{list_kind:?} at {pixels}"
+            );
+            assert_eq!(
+                geometry.pinned_extent, 0.0,
+                "{list_kind:?} at {pixels}: the header leaves with the list"
             );
             let viewport = run
                 .owner()

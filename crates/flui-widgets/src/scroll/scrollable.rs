@@ -1798,60 +1798,11 @@ pub(super) struct PlaceInViewport {
     pub(super) is_in_inner_viewport: bool,
 }
 
-/// How much of a viewport, in logical pixels, `sliver` keeps covered once it has scrolled past the
-/// edge that it pins at.
-///
-/// What a group or a list pins leaves with it, so neither covers anything after its end, whatever
-/// obstruction its geometry reports for its own children.
-fn obstruction_past_its_end(owner: &PipelineOwner, sliver: RenderId) -> f64 {
-    use flui_objects::{
-        RenderSliverCrossAxisGroup, RenderSliverList, RenderSliverMainAxisGroup,
-        RenderSliverVariedExtentList,
-    };
-
-    let Some((_, geometry)) = owner.sliver_layout(sliver) else {
-        return 0.0;
-    };
-    let obstruction = geometry.max_scroll_obstruction_extent;
-    if obstruction <= 0.0
-        || owner
-            .render_object::<RenderSliverMainAxisGroup>(sliver)
-            .is_some()
-        || owner.render_object::<RenderSliverList>(sliver).is_some()
-        || owner
-            .render_object::<RenderSliverVariedExtentList>(sliver)
-            .is_some()
-    {
-        return 0.0;
-    }
-    // A sliver around others reports theirs: the largest across a cross-axis group, or its only
-    // child's.
-    let children = owner.render_tree().children(sliver);
-    let is_of_children = owner
-        .render_object::<RenderSliverCrossAxisGroup>(sliver)
-        .is_some()
-        || matches!(children, [child] if owner.sliver_layout(*child).is_some());
-    if is_of_children {
-        children
-            .iter()
-            .map(|&child| obstruction_past_its_end(owner, child))
-            .fold(0.0, f64::max)
-    } else {
-        obstruction
-    }
-}
-
 /// The place of `target` in the viewport scrolled by `position`, `None` when it is in none.
 ///
-/// Walks from `target` up the render tree to the viewport whose offset is `position`:
-/// - Resets across any inner viewport of slivers so a nested scrollable's
-///   obstructions do not leak into an outer scrollable.
-/// - Counts a lazy list's own sticky header obstruction in front of the
-///   revealed row (`obstruction_before_item`, which is `0.0` for the header
-///   itself or rows above the first header).
-/// - Counts the siblings laid out before it inside a `RenderSliverMainAxisGroup`, which are the later
-///   ones where the group grows in reverse.
-/// - Counts preceding slivers in the matching viewport.
+/// Walks from `target` up the render tree to the viewport whose offset is `position`, adding what
+/// each container keeps covered before the child on the way ([`PipelineOwner::pinned_before`]). A
+/// viewport inside that one starts the sum again: what it covers does not move with `position`.
 ///
 /// The viewport of a `SingleChildScrollView` holds one box, which nothing in it covers, so the walk
 /// ends without a match there.
@@ -1860,86 +1811,47 @@ pub(super) fn place_in_viewport(
     position: &ScrollPosition,
     target: RenderId,
 ) -> Option<PlaceInViewport> {
-    use flui_objects::{
-        RenderShrinkWrappingViewport, RenderSliverList, RenderSliverMainAxisGroup,
-        RenderSliverVariedExtentList, RenderViewport,
-    };
+    use flui_objects::{RenderShrinkWrappingViewport, RenderViewport};
     use flui_rendering::constraints::GrowthDirection;
-    use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 
     let tree = owner.render_tree();
     let mut child = target;
     let mut obstruction = 0.0_f64;
     let mut is_in_inner_viewport = false;
     while let Some(parent) = tree.parent(child) {
-        let index_in_list = || {
-            tree.get(child)
-                .and_then(|node| node.parent_data())
-                .and_then(|data| data.downcast_ref::<SliverMultiBoxAdaptorParentData>())
-                .map(|data| data.index)
-        };
-        let covered_by = |before: &[RenderId]| -> f64 {
-            before
-                .iter()
-                .map(|&sliver| obstruction_past_its_end(owner, sliver))
-                .sum()
-        };
-        // As the layout ran it: a viewport asked for a center past its slivers lays out by its last.
-        let is_reversed = owner.sliver_layout(child).is_some_and(|(constraints, _)| {
-            constraints.growth_direction == GrowthDirection::Reverse
-        });
-        let before_child = || -> f64 {
-            let siblings = tree.children(parent);
-            let at = siblings.iter().position(|&id| id == child);
-            covered_by(match at {
-                Some(at) if is_reversed => &siblings[at + 1..],
-                Some(at) => &siblings[..at],
-                None => &[],
-            })
-        };
-        if let Some(viewport) = owner.render_object::<RenderViewport<ScrollPosition>>(parent) {
-            if viewport.offset().ptr_eq(position) {
-                let siblings = tree.children(parent);
-                let child_index = siblings.iter().position(|&id| id == child)?;
-                let before = viewport.laid_out_before(child_index);
-                return Some(PlaceInViewport {
-                    obstruction: obstruction
-                        + before
-                            .and_then(|range| siblings.get(range))
-                            .map_or(0.0, covered_by),
-                    is_reverse_half: is_reversed,
-                    anchor: viewport.anchor(),
-                    is_in_inner_viewport,
-                });
-            }
-            // Crossed an inner viewport that belongs to a nested
-            // scrollable: discard its obstructions before continuing
-            // up to this scrollable's viewport.
+        obstruction += owner.pinned_before(child);
+        // Slivers in a box: a viewport, of whatever type.
+        let is_viewport = tree
+            .get(child)
+            .is_some_and(|node| node.as_sliver().is_some())
+            && tree.get(parent).is_some_and(|node| node.as_box().is_some());
+        // A shrink-wrapping viewport, as the scroll view of a list's item is, lays its slivers out
+        // forward from its leading edge.
+        let viewport = owner
+            .render_object::<RenderViewport<ScrollPosition>>(parent)
+            .map(|viewport| (viewport.offset(), viewport.anchor()))
+            .or_else(|| {
+                owner
+                    .render_object::<RenderShrinkWrappingViewport<ScrollPosition>>(parent)
+                    .map(|viewport| (viewport.offset(), 0.0))
+            });
+        if let Some((offset, anchor)) = viewport
+            && offset.ptr_eq(position)
+        {
+            return Some(PlaceInViewport {
+                obstruction,
+                // As the layout ran it: a viewport asked for a center past its slivers lays out
+                // by its last.
+                is_reverse_half: owner.sliver_layout(child).is_some_and(|(constraints, _)| {
+                    constraints.growth_direction == GrowthDirection::Reverse
+                }),
+                anchor,
+                is_in_inner_viewport,
+            });
+        }
+        if is_viewport {
             obstruction = 0.0;
             is_in_inner_viewport = true;
-        } else if let Some(viewport) =
-            owner.render_object::<RenderShrinkWrappingViewport<ScrollPosition>>(parent)
-        {
-            // A scroll view that takes its content's size, as an item of a list is.
-            if viewport.offset().ptr_eq(position) {
-                return Some(PlaceInViewport {
-                    obstruction: obstruction + before_child(),
-                    is_reverse_half: false,
-                    anchor: 0.0,
-                    is_in_inner_viewport,
-                });
-            }
-            obstruction = 0.0;
-            is_in_inner_viewport = true;
-        } else if let Some(list) = owner.render_object::<RenderSliverList>(parent) {
-            obstruction += index_in_list().map_or(0.0, |index| list.obstruction_before_item(index));
-        } else if let Some(list) = owner.render_object::<RenderSliverVariedExtentList>(parent) {
-            obstruction += index_in_list().map_or(0.0, |index| list.obstruction_before_item(index));
-        } else if owner
-            .render_object::<RenderSliverMainAxisGroup>(parent)
-            .is_some()
-        {
-            obstruction += before_child();
         }
         child = parent;
     }
