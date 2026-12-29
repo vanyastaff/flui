@@ -190,7 +190,7 @@ fn largest<T>(terms: &[T], size: impl Fn(&T) -> f64) -> impl Iterator<Item = &T>
 }
 
 /// The render object `id` as an answer names it.
-fn part_of(pipeline: &PipelineOwner, id: RenderId) -> LayoutPart {
+pub(super) fn part_of(pipeline: &PipelineOwner, id: RenderId) -> LayoutPart {
     let node = pipeline.render_tree().get(id);
     let mut part = LayoutPart::new(
         handle_of(flui_foundation::inspect::Link::Render(id)),
@@ -268,6 +268,6 @@ fn rect(rect: flui_foundation::geometry::Rect) -> flui_protocol::geometry::Logic
 }
 
 /// `distance` to a hundredth of a pixel; the rest is the rounding of text widths. Never `-0`.
-fn hundredths(distance: f64) -> f64 {
+pub(super) fn hundredths(distance: f64) -> f64 {
     (distance * 100.0).round() / 100.0 + 0.0
 }

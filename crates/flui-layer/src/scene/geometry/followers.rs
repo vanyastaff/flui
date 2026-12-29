@@ -76,6 +76,7 @@ fn takes_pixels_elsewhere(layer: &Layer) -> bool {
         | Layer::Leader(_)
         | Layer::Follower(_)
         | Layer::MeshMotion(_)
+        | Layer::DecorationMotion(_)
         | Layer::AnnotatedRegion(_) => false,
     }
 }

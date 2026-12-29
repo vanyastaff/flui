@@ -478,6 +478,7 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
   and `GpuContext::standing_image` lends the view. A frame of a new size is drawn into an image of its own, and the
   old one stays lent until that frame is committed. A fault leaves the image lent and its next frame whole; one a
   browser tells after the frame has the next frame drawn into another image.
+  A test's window is drawn this way too (`testing::WindowRenderers`, [ADR-0406] §5), over its scene's background.
 - **The present names the rectangles** the frame redrew, measured against the last present.
 - **A clear writes the window's background** ([ADR-0469]).
 
@@ -585,6 +586,7 @@ what is still held stays counted.
 | Slots on wgpu's no-op backend, with scripted acquisitions | a window's frame up to its present, and what each answer of its surface does to it |
 | `tests/window_present.rs`, on an X server of its own | what a window shows after a frame, over the driver's own swap chain: its pixels, its size, that it hears of a present before it, and the frame's time on the GPU (Linux) |
 | `src/tests`, with `testing` | pixels read back from a local adapter, against the exact area, a reference drawing or the general route |
+| `testing::WindowRenderer`, on a standing slot | the image a window keeps, against the same scene drawn by a renderer that kept nothing |
 | The `golden` target | a frame of each render domain, on the one adapter `goldens.toml` names |
 | `painter_warm_path_allocation`, `warm_frame_allocations` | that recording, graph and tick of a warm frame allocate nothing outside wgpu |
 | `perf` | the GPU work of a warm frame against its baseline |
@@ -622,7 +624,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | 3D scenes | [ADR-0434], [ADR-0435], [ADR-0473], [ADR-0542], [ADR-0569] |
 | External surfaces | [ADR-0444] |
 | Surfaces, colour, pacing, backends | [ADR-0063], [ADR-0244], [ADR-0256], [ADR-0356], [ADR-0404], [ADR-0462], [ADR-0495], [ADR-0500] |
-| Goldens | [ADR-0400] |
+| Goldens, a test's window | [ADR-0400], [ADR-0406] |
 
 [ADR-0006]: ../../docs/adr/ADR-0006-c-ir-record-replay-seam.md
 [ADR-0057]: ../../docs/adr/ADR-0057-coverage-correct-blending-is-capability-gated.md
@@ -652,6 +654,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0388]: ../../docs/adr/ADR-0388-a-slot-frames-gpu-time-is-read-from-two-timestamp-passes.md
 [ADR-0400]: ../../docs/adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md
 [ADR-0404]: ../../docs/adr/ADR-0404-the-webs-webgl2-fallback-is-a-feature-an-application-names.md
+[ADR-0406]: ../../docs/adr/ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md
 [ADR-0413]: ../../docs/adr/ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md
 [ADR-0414]: ../../docs/adr/ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md
 [ADR-0416]: ../../docs/adr/ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md

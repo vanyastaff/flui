@@ -875,6 +875,11 @@ fn named_key(key: flui_interaction::events::NamedKey) -> KeyEvent {
 /// focus, it asks for one and types again; made read-only again, it lets the input method go.
 ///
 /// Red-check: drop the read-only check from the key handler, and the letter is typed.
+/// ```diff
+/// src/text/editable_text/key_handler.rs
+/// -Key::Character(_) | Key::Named(NamedKey::Enter) if rules.read_only.get() => {
+/// +Key::Character(_) | Key::Named(NamedKey::Enter) if false => {
+/// ```
 pub(crate) fn a_read_only_field_selects_and_copies_but_takes_no_edit() {
     use flui_interaction::events::NamedKey;
 
@@ -975,6 +980,14 @@ pub(crate) fn a_read_only_field_selects_and_copies_but_takes_no_edit() {
 /// method: the session is reconciled once the field's other settings are the new view's.
 ///
 /// Red-check: reconcile before `enabled` is applied, and the field asks for one and drops it.
+/// ```diff
+/// src/text/editable_text/view_state.rs
+/// -calls.run(|| self.focus_node.set_can_request_focus(new_view.enabled));
+/// @@
+///  calls.run(|| transition(!new_view.read_only));
+///  }
+/// +calls.run(|| self.focus_node.set_can_request_focus(new_view.enabled));
+/// ```
 pub(crate) fn a_field_made_editable_and_disabled_at_once_asks_for_no_input_method() {
     use flui_testing::text_store_host::StoreHostCall;
 

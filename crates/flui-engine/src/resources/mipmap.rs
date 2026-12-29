@@ -4,10 +4,11 @@
 //! ([`MipmapPipeline`]). The [`TextureCache`](super::texture_cache::TextureCache) generates mip
 //! levels `1..mip_level_count` on the GPU as the mean of the texels each covers in the
 //! level before: each channel by itself where the texels are opaque or premultiplied, and weighed by
-//! their alpha where they are straight. A draw finds its pipeline as every other does
+//! their alpha where they are straight. That of a cut-out holds how much of each texel is there
+//! (ADR-0585). A draw finds its pipeline as every other does
 //! (ADR-0513 §2): a warm-up built it, or the frame does.
 
-use std::cell::OnceCell;
+use std::{cell::OnceCell, num::NonZeroU8};
 
 use super::texture_cache::{IMAGE_TEXTURE_FORMAT, WIDE_IMAGE_TEXTURE_FORMAT};
 use crate::device::{
@@ -38,6 +39,8 @@ pub(crate) struct PendingMipmaps {
     pub(crate) levels: u32,
     /// Whether a translucent texel's colour is not multiplied by its alpha.
     pub(crate) straight: bool,
+    /// The least alpha of a texel that is there, where the levels hold the share of a cut-out.
+    pub(crate) cutoff: Option<NonZeroU8>,
 }
 
 /// How many texels of level `mip` the repeats past `image` take along each side of a texture of
@@ -66,17 +69,26 @@ pub(crate) enum MipmapPipeline {
     /// [`WIDE_IMAGE_TEXTURE_FORMAT`], whose texels are never premultiplied; opaque ones
     /// average alike either way.
     Wide,
+    /// The levels of a cut-out in [`IMAGE_TEXTURE_FORMAT`], premultiplied: how much of each texel is
+    /// there, and its colour (ADR-0585).
+    Covered,
+    /// The same in [`WIDE_IMAGE_TEXTURE_FORMAT`], premultiplied too, though level zero is not.
+    WideCovered,
     /// `R8Unorm`: a single-channel gain map drawn with a mip chain. No warm-up builds it.
     Single,
 }
 
 impl MipmapPipeline {
-    const COUNT: usize = 4;
+    const COUNT: usize = 6;
 
-    /// The pipelines a warm-up builds beside [`Self::Plain`]; [`Self::Wide`] only where the
+    /// The pipelines a warm-up builds beside [`Self::Plain`]; the wide ones only where the
     /// adapter renders and filters its format.
     pub(crate) fn later(can_mipmap_wide: bool) -> impl Iterator<Item = Self> {
-        std::iter::once(Self::Straight).chain(can_mipmap_wide.then_some(Self::Wide))
+        [Self::Straight, Self::Covered].into_iter().chain(
+            [Self::Wide, Self::WideCovered]
+                .into_iter()
+                .filter(move |_| can_mipmap_wide),
+        )
     }
 
     /// The pipeline for a texture of `format`; `None` for one the image cache uploads no
@@ -91,12 +103,22 @@ impl MipmapPipeline {
         }
     }
 
+    /// The pipeline of the levels of a cut-out in this one's format.
+    const fn covered(self) -> Self {
+        match self {
+            Self::Wide => Self::WideCovered,
+            _ => Self::Covered,
+        }
+    }
+
     /// Finds or creates the pipeline, whose group 0 is [`bind_group_layout`].
     pub(crate) fn find(self, gpu: PipelineDevice<'_>) -> wgpu::RenderPipeline {
         let (format, entry_point) = match self {
             Self::Plain => (IMAGE_TEXTURE_FORMAT, "fs_plain"),
             Self::Straight => (IMAGE_TEXTURE_FORMAT, "fs_straight"),
             Self::Wide => (WIDE_IMAGE_TEXTURE_FORMAT, "fs_straight"),
+            Self::Covered => (IMAGE_TEXTURE_FORMAT, "fs_covered"),
+            Self::WideCovered => (WIDE_IMAGE_TEXTURE_FORMAT, "fs_straight_covered"),
             Self::Single => (wgpu::TextureFormat::R8Unorm, "fs_plain"),
         };
         reduction_pipeline(gpu, format, entry_point)
@@ -233,6 +255,15 @@ impl GpuMipmapGenerator {
             );
             return;
         };
+        debug_assert!(
+            pending.cutoff.is_none() || kind != MipmapPipeline::Straight,
+            "BUG: an image of eight bits is premultiplied for a cut-out"
+        );
+        let kind = if pending.cutoff.is_some() {
+            kind.covered()
+        } else {
+            kind
+        };
         let pipeline = self.pipelines[kind as usize]
             .get_or_init(|| kind.find(self.source.on_frame(device, &self.demanded)));
         self.encode_with(pipeline, device, encoder, pending);
@@ -251,6 +282,7 @@ impl GpuMipmapGenerator {
             texture,
             image,
             levels: mip_level_count,
+            cutoff,
             ..
         } = pending;
         let mip_level_count = *mip_level_count;
@@ -300,14 +332,17 @@ impl GpuMipmapGenerator {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            // The levels after the first are means of shares.
+            let cutoff = cutoff.filter(|_| dst_mip == 1).map_or(0, NonZeroU8::get);
+            let cutoff = u32::from(cutoff);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bg, &[]);
-            let first = packed_repeats(
+            let corners = packed_repeats(
                 [texture.width(), texture.height()],
                 *image,
                 dst_mip as u32 - 1,
             );
-            pass.draw(first..first + 3, 0..1);
+            pass.draw(corners..corners + 3, cutoff..cutoff + 1);
         }
     }
 }
@@ -343,6 +378,7 @@ mod tests {
             image: [4, 4],
             levels: 2,
             straight,
+            cutoff: None,
         }
     }
 

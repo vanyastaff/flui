@@ -22,7 +22,7 @@ use flui_protocol::wait::WaitOutcome;
 use serde::Deserialize as _;
 use serde_json::{Value, json};
 
-use super::{Row, layout};
+use super::Row;
 
 /// Writes an answer as text, its lines within so many bytes; an error when it does not read
 /// as the method's answer.
@@ -58,11 +58,8 @@ pub(super) fn of<T: 'static>() -> Option<Written> {
         (TypeId::of::<ActOutcome>(), act),
         (TypeId::of::<WaitOutcome>(), wait),
         (TypeId::of::<LayoutReading>(), |answer, page| {
-            Ok(layout::lines(
-                &LayoutReading::deserialize(answer)?,
-                page.run,
-                page.budget,
-            ))
+            let reading = LayoutReading::deserialize(answer)?;
+            Ok(reading.lines(Some(page.run), page.budget))
         }),
         (TypeId::of::<Trail>(), |answer, page| {
             Ok(trail(&Trail::deserialize(answer)?, page))

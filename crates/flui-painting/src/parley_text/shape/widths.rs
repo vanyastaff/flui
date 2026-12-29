@@ -285,7 +285,13 @@ impl ParagraphLayout {
         let layout = self.shaping.layout()?;
         let read = || {
             let text = one_break_per_crlf(&self.shaping.text);
-            LineEnds::read(layout.clone(), &text, self.cutting.is_some()).map(Arc::new)
+            LineEnds::read(
+                layout.clone(),
+                &text,
+                self.shaping.indent(),
+                self.cutting.is_some(),
+            )
+            .map(Arc::new)
         };
         let ends = &self.shaping.ends;
         if ends.get().is_none() && self.shaping.moved.set(()).is_ok() {

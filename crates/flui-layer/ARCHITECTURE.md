@@ -22,6 +22,7 @@ Citations below name symbols, not line numbers.
 | `MeshSurfaceLayer` | `mesh_surface.rs` | Its subtree is the live surface a 3D mesh shows (ADR-0438): nothing under it draws into the parent; the engine records it into an offscreen keyed by its `MeshSurfaceId` and `zoom` times its size (ADR-0568), which the bound material of a later `Scene3d` samples. Its reach and damage are its `viewport` (the scene view's box), and an annotation lookup does not descend into it. |
 | `PopupLayer` | `popup.rs` | Its subtree is the page of a popup of the window (ADR-0536 §5), shown on the popup's own surface: nothing under it is drawn, bounds, damages or answers an annotation lookup in the window. The engine steps over the subtree in the window's frame and draws it alone in the frame of a `Scene::of_popup`, which no host asks for yet. |
 | `MeshMotionLayer` | `mesh_motion.rs` | The mesh gradients of its subtree show the mesh a `MeshTrack` has at the time (ADR-0439 §2); written by `PaintContext::draw_moving_mesh` |
+| `DecorationMotionLayer` | `decoration_motion.rs` | Draws the decoration a `DecorationTrack` has at the time in place of its subtree, whose one command bounds it (ADR-0439 §2); written by `PaintContext::draw_moving_decoration` |
 | `OverPopupsLayer` | `over_popups.rs` | Its subtree is drawn in the window and again over the page of each popup it crosses (ADR-0536 §5); `SceneVersion::over_popup` places it there |
 | `MotionTrack`, `TransformTrack`, `TrackTime`, `TrackCadence` | [`src/track.rs`](src/track.rs), `src/track/spring.rs`, `src/track/bezier.rs` | An animation as a pure function of time, carried by `TransformLayer::tracked` and `OpacityLayer::tracked` (decision 10). |
 | `SceneBuilder` push/pop, `build` to a `Scene` | [`src/compositor/builder.rs`](src/compositor/builder.rs) `SceneBuilder` | Hand-authored scenes only; the production frame is a scene patch (decision 5). |
@@ -476,7 +477,8 @@ overlay, by `flui-runtime`:
 
 - `scope_layer` and `clip_layer` turn a recorded `FragmentScope` or `PaintClip` into `Opacity`,
   `ClipRect`, `ClipRRect`, `ClipSuperellipse`, `ClipPath`, `ShaderMask`, `BackdropFilter`,
-  `AnnotatedRegion`, `Leader`, `Follower`, `MeshSurface`, `Popup`, `OverPopups` and `MeshMotion`. `ClipSuperellipse` comes from
+  `AnnotatedRegion`, `Leader`, `Follower`, `MeshSurface`, `Popup`, `OverPopups`, `MeshMotion` and
+  `DecorationMotion`. `ClipSuperellipse` comes from
   `PaintClip::RSuperellipse`, which `RenderClipRSuperellipse` (`flui-objects`, behind the
   `ClipRSuperellipse` widget) records; `AnnotatedRegion` comes from `PaintContext::with_annotated_region`,
   which `RenderAnnotatedRegion` calls; `MeshSurface` comes from `PaintContext::with_mesh_surface`,

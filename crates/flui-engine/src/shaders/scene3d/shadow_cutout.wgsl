@@ -46,7 +46,7 @@ fn vs_main(in: CutoutVertexInput, instance: CutoutInstanceInput) -> CutoutVertex
     return out;
 }
 
-// The first level: the others average the alpha of leaves and gaps, and a plant of few texels in
+// The first level: the others hold how much of leaves and gaps is there, and a plant of few texels in
 // the atlas would cast nothing. The comparison of the shadow averages what the texels missed.
 @fragment
 fn fs_main(in: CutoutVertexOutput) {

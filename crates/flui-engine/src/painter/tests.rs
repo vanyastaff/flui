@@ -56,6 +56,7 @@ mod solid_parts;
 mod solid_shader;
 mod textured_vertices;
 mod thin_early_z;
+mod unclipped_fills;
 mod vertex_alpha;
 mod vertex_shaders;
 mod whole_paint;

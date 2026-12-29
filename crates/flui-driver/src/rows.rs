@@ -18,7 +18,6 @@ use crate::trace::HANDLES;
 
 mod arguments;
 mod judgement;
-mod layout;
 pub mod schema;
 mod text;
 

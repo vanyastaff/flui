@@ -13,7 +13,7 @@ use flui_painting::styling::{
 use flui_painting::testing::{record, text_context_shapings};
 use flui_painting::typography::{
     TextAlign, TextDecoration, TextDecorationLines, TextDecorationSkipInk, TextDecorationStyle,
-    TextFill, TextOverflow, TextSpan, TextStyle,
+    TextFill, TextIndent, TextOverflow, TextSpan, TextStyle,
 };
 use flui_painting::{
     DisplayList, DrawOp, FontCollection, GlyphFill, Invalidation, LongTextPainter, PlacedGradient,
@@ -166,6 +166,20 @@ pub(crate) fn a_gradient_is_laid_over_the_text_it_was_set_for() {
             "justified, right to left",
             long()
                 .with_text_align(TextAlign::Justify)
+                .with_text_direction(TextDirection::Rtl),
+            150.0,
+            whole,
+        ),
+        (
+            "a first line that stands in",
+            painter(TextSpan::styled("Aurora", filled())).with_indent(TextIndent::FirstLine(2.0)),
+            2000.0,
+            whole,
+        ),
+        (
+            "lines that stand in, right to left",
+            long()
+                .with_indent(TextIndent::EachParagraph(2.0))
                 .with_text_direction(TextDirection::Rtl),
             150.0,
             whole,

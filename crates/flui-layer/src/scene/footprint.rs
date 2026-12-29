@@ -288,6 +288,7 @@ pub(super) fn moves(layer: &Layer, from: TrackTime, to: TrackTime) -> bool {
         Layer::Opacity(opacity) => opacity.composite_at(from) != opacity.composite_at(to),
         Layer::ColorFilter(filter) => filter.color_filter_at(from) != filter.color_filter_at(to),
         Layer::MeshMotion(mesh) => mesh.track().moves_between(from, to),
+        Layer::DecorationMotion(decorated) => decorated.track().moves_between(from, to),
         Layer::ImageFilter(filter) => filter.filter_at(from) != filter.filter_at(to),
         Layer::BackdropFilter(filter) => filter.moves_between(from, to),
         _ => moving_clip(layer).is_some_and(|track| track.shape_at(from) != track.shape_at(to)),

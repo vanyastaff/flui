@@ -944,7 +944,8 @@ testing = [
 ]
 # Goldens and screenshots of a held frame (`flui::testing::golden`, ADR-0400 §6):
 # the kit's `golden` feature drawn by flui-engine's headless renderer, which its
-# `testing` feature makes the kit's `Rasterize`.
+# `testing` feature makes the kit's `Rasterize`, and a test's window drawn by the engine
+# (`golden::window_renderer`, ADR-0406 §5).
 golden = [
     "testing",
     "flui-testing?/golden",

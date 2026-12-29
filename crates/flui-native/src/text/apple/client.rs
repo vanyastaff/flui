@@ -598,8 +598,9 @@ impl TextClient {
     /// does with it (a secure keyboard, secure event input, the keyboard's
     /// traits) follows the field. Called wherever the answer can change:
     /// focus, the focused field's status, the window's key status, binding
-    /// and retirement.
-    fn sync_field(&self) {
+    /// and retirement; and where the input method may have let the field go
+    /// by itself.
+    pub(crate) fn sync_field(&self) {
         let store = if self.retired.get() {
             None
         } else {
@@ -1165,10 +1166,15 @@ impl TextStoreHost for TextClient {
         mirror_host::complete(self, store)
     }
 
-    /// macOS has no soft keyboard, and UIKit keeps the keyboard of the
-    /// first responder, which the focused field's responder stays while it
-    /// has the input.
-    fn show_keyboard(&self, _: &Rc<dyn TextStore>) {}
+    /// macOS has no soft keyboard. UIKit shows that of the first responder,
+    /// which the focused field's responder is until something else takes the
+    /// keyboard or the user puts it away: told of the field again, it becomes
+    /// that once more.
+    fn show_keyboard(&self, store: &Rc<dyn TextStore>) {
+        if mirror_host::serves_after_queue(self, store) {
+            self.sync_field();
+        }
+    }
 
     fn selection_ui(&self) -> SelectionUi {
         self.selection_ui
