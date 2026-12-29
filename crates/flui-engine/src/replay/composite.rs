@@ -79,11 +79,7 @@ impl GpuReplay {
         let sources = BlendSources::of(ctx.device);
         let is_cut = matches!(form, ClipForm::Slot | ClipForm::Mask);
         let reads_destination = !sources.draws_in_place(mode)
-<<<<<<< r48
             || (foreground_is_coverage && crate::shaders::keys::coverage_must_not_fold(mode))
-=======
-            || (foreground_is_coverage && coverage_must_not_fold(mode))
->>>>>>> origin/main
             || (is_cut
                 && chain.has_antialias()
                 && !never_clamps
