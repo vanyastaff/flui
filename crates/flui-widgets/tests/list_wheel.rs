@@ -448,12 +448,13 @@ fn a_controller_moved_to_another_mounted_wheel_drives_that_one() {
     let second = ListWheelController::with_initial_item(20);
     let mut t = Tester::mount(pair(Some(&first), Some(&second)));
     first.jump_to_item(12).expect("no build runs");
+    second.jump_to_item(22).expect("no build runs");
     t.pump();
 
     // Swapped in one rebuild.
     t.replace_root(pair(Some(&second), Some(&first)));
     t.pump();
-    assert!(off_half(&mut t, "a 20", false).abs() < 0.5);
+    assert!(off_half(&mut t, "a 22", false).abs() < 0.5);
     assert!(off_half(&mut t, "b 12", true).abs() < 0.5);
     second.jump_to_item(25).expect("no build runs");
     t.pump();
@@ -557,14 +558,12 @@ fn a_selected_item_the_data_loses_before_the_frame_is_not_told() {
 #[derive(Clone, StatelessView)]
 struct Reads {
     controller: ListWheelController,
-    seen: Rc<Cell<Option<Option<usize>>>>,
+    seen: Rc<RefCell<Vec<Option<usize>>>>,
 }
 
 impl StatelessView for Reads {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        if self.seen.get().is_none() {
-            self.seen.set(Some(self.controller.selected_item()));
-        }
+        self.seen.borrow_mut().push(self.controller.selected_item());
         SizedBox::new(10.0, 10.0)
     }
 }
@@ -572,7 +571,7 @@ impl StatelessView for Reads {
 #[test]
 fn a_wheel_child_reads_the_selected_item_in_its_first_build() {
     let controller = ListWheelController::with_initial_item(12);
-    let seen = Rc::new(Cell::new(None));
+    let seen = Rc::new(RefCell::new(Vec::new()));
     let child = Reads {
         controller: controller.clone(),
         seen: Rc::clone(&seen),
@@ -580,7 +579,7 @@ fn a_wheel_child_reads_the_selected_item_in_its_first_build() {
     let t = mount(
         ListWheelScrollView::builder(60, ITEM, move |_| child.clone()).controller(controller),
     );
-    assert_eq!(seen.get(), Some(Some(12)));
+    assert_eq!(seen.borrow().first(), Some(&Some(12)));
     t.finish();
 }
 
@@ -654,4 +653,44 @@ fn a_wheel_builds_what_is_in_sight() {
 fn an_extent_no_wheel_takes_is_refused_where_it_is_written() {
     assert!(WheelItemExtent::try_new(0.0).is_err());
     let _ = ListWheelScrollView::builder(3, 0.0, named);
+}
+
+#[test]
+fn a_wheel_has_its_controller_back_when_the_one_after_it_leaves() {
+    let controller = ListWheelController::with_initial_item(10);
+    let mut t = Tester::mount(pair(Some(&controller), Some(&controller)));
+    controller.jump_to_item(12).expect("no build runs");
+    t.pump();
+    assert!(off_half(&mut t, "a 10", false).abs() < 0.5);
+    assert!(off_half(&mut t, "b 12", true).abs() < 0.5);
+    t.replace_root(pair(Some(&controller), None));
+    t.pump();
+    assert_eq!(controller.selected_item(), Some(10));
+    controller.jump_to_item(5).expect("no build runs");
+    t.pump();
+    assert!(off_half(&mut t, "a 5", false).abs() < 0.5);
+    assert!(off_half(&mut t, "b 12", true).abs() < 0.5);
+    t.finish();
+}
+
+#[test]
+fn a_callback_that_moves_the_wheel_hears_of_it_after_the_next_frame() {
+    let controller = ListWheelController::new();
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let (heard, moves) = (Rc::clone(&told), controller.clone());
+    let mut t = mount(
+        wheel(&controller, 60, ITEM).on_selected_item_changed(move |_ctx, item| {
+            heard.borrow_mut().push(item);
+            if item == 20 {
+                moves.jump_to_item(21).expect("no build runs");
+            }
+        }),
+    );
+    controller.jump_to_item(50).expect("no build runs");
+    controller.jump_to_item(20).expect("no build runs");
+    t.pump();
+    assert_eq!(*told.borrow(), [20], "21 is not on the screen yet");
+    t.pump();
+    assert_eq!(*told.borrow(), [20, 21]);
+    t.finish();
 }

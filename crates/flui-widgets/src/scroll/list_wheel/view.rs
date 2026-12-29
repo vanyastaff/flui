@@ -249,8 +249,12 @@ impl ListWheelScrollView {
 pub(super) struct Wheel {
     scroll: ScrollController,
     run: Rc<Cell<WheelRun>>,
-    /// The index the application was last told of, or opened the wheel on.
+    /// The index the application was last told of, or would have been with a callback, or opened
+    /// the wheel on.
     told: Cell<usize>,
+    /// Counts the times it was told. A report asked for before one of them has nothing left to
+    /// say, and one asked for by the callback waits for the next frame.
+    tellings: Cell<u64>,
     callback: RefCell<Option<ValueCallback<usize>>>,
     reduced_motion: Cell<bool>,
     post_frame: RefCell<Option<PostFrameHandle>>,
@@ -331,10 +335,14 @@ impl Wheel {
             tracing::warn!("a wheel's selected item has no frame to be told after");
             return;
         };
+        let telling = self.tellings.get();
         let wheel = Rc::downgrade(self);
         if let Err(error) = post_frame.schedule(move |_timing| {
             if let Some(wheel) = wheel.upgrade() {
-                wheel.tell();
+                if wheel.tellings.get() == telling {
+                    wheel.tellings.set(telling.wrapping_add(1));
+                    wheel.tell();
+                }
             }
         }) {
             tracing::warn!(?error, "a wheel's selected item was not told");
@@ -382,6 +390,7 @@ impl StatefulView for ListWheelScrollView {
             scroll: ScrollController::new(),
             run: Rc::clone(&run),
             told: Cell::new(0),
+            tellings: Cell::new(0),
             callback: RefCell::new(self.on_selected_item_changed.clone()),
             reduced_motion: Cell::new(MediaQuery::motion_of(ctx) == Some(MotionPolicy::Reduce)),
             post_frame: RefCell::new(ctx.post_frame_handle()),

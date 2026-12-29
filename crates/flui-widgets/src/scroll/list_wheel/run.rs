@@ -4,8 +4,9 @@ use std::num::NonZeroUsize;
 
 use flui_objects::WheelItemExtent;
 
-/// What gives an offset of the wheel its meaning. One value, replaced whole by
-/// [`succeeded_by`](Self::succeeded_by).
+/// What gives an offset of the wheel its meaning. One value, replaced whole when the wheel opens
+/// ([`standing_on`](Self::standing_on)) and when its view changes
+/// ([`succeeded_by`](Self::succeeded_by)).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct WheelRun {
     item_extent: WheelItemExtent,

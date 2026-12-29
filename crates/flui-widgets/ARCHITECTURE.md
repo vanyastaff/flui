@@ -3329,8 +3329,8 @@ before the next layout is not clamped to the old one. Where the offset stands an
 changed, the range is the old one until that layout. The run and the offset are both in place before
 the end of a motion is told. While there are no items the run keeps the one asked for.
 `on_selected_item_changed` runs after the frame, with the item selected then, where it is another than
-the last one told. A controller drives the wheel given it last: in a rebuild that moves it, the wheel it
-leaves is rebuilt or disposed after the one it comes to.
+the last one told. A controller drives the wheel given it last, and the one before when that one leaves:
+in a rebuild that moves it, the wheel it leaves may let go before or after the other takes it.
 
 Rows: `a_wheel_keeps_its_item_when_its_extent_changes` (at rest, in a notch, a turn, a fling and a
 drag), `a_motion_goes_on_where_the_change_leaves_its_item_its_place`,

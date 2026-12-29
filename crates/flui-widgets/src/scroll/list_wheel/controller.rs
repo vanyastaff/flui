@@ -14,7 +14,8 @@ use super::view::Wheel;
 /// moves to another item.
 ///
 /// The selected item is the one nearest to the centre, while the wheel turns too. A controller
-/// drives one wheel, the last one given it: that wheel opens on the item of the one before. One
+/// drives one wheel, the last one given it, which opens on the item of the one before; when that
+/// wheel leaves, the one before is driven again. One
 /// that lost its wheel keeps the item the wheel was heading for, and the next wheel given it
 /// opens there. Clones share the same controller.
 ///
@@ -29,7 +30,8 @@ pub struct ListWheelController {
 struct Inner {
     /// The item the next wheel opens on.
     wanted: Cell<usize>,
-    wheel: RefCell<Weak<Wheel>>,
+    /// The mounted wheels given this controller, the one it drives last.
+    wheels: RefCell<Vec<Weak<Wheel>>>,
 }
 
 impl fmt::Debug for ListWheelController {
@@ -58,7 +60,7 @@ impl ListWheelController {
     }
 
     fn wheel(&self) -> Option<Rc<Wheel>> {
-        self.inner.wheel.borrow().upgrade()
+        self.inner.wheels.borrow().last()?.upgrade()
     }
 
     /// The item nearest to the centre; `None` while no wheel is mounted on this controller or
@@ -107,21 +109,26 @@ impl ListWheelController {
         wheel.go_to(item, motion)
     }
 
-    /// Takes the controller for `wheel`, from the wheel that holds it if one does, and answers
+    /// Takes the controller for `wheel`, from the wheel it drives if there is one, and answers
     /// the item to open on.
     ///
     /// The later wheel wins: in a rebuild that moves a controller to another wheel, the one it
-    /// leaves is rebuilt or disposed only after this.
+    /// leaves may be rebuilt or disposed only after this.
     pub(super) fn attach(&self, wheel: &Rc<Wheel>) -> usize {
-        let outgoing = self.inner.wheel.replace(Rc::downgrade(wheel)).upgrade();
-        outgoing.map_or_else(|| self.inner.wanted.get(), |held| held.heading_item())
+        let item = self
+            .wheel()
+            .map_or_else(|| self.inner.wanted.get(), |held| held.heading_item());
+        self.inner.wheels.borrow_mut().push(Rc::downgrade(wheel));
+        item
     }
 
-    /// `wheel` lets go, standing on `item`.
+    /// `wheel` lets go, heading for `item`. A wheel given the controller before it, and mounted
+    /// still, has it back.
     pub(super) fn detach(&self, wheel: &Rc<Wheel>, item: usize) {
-        if self.wheel().is_some_and(|held| Rc::ptr_eq(&held, wheel)) {
+        let mut wheels = self.inner.wheels.borrow_mut();
+        wheels.retain(|held| held.strong_count() > 0 && !held.ptr_eq(&Rc::downgrade(wheel)));
+        if wheels.is_empty() {
             self.inner.wanted.set(item);
-            *self.inner.wheel.borrow_mut() = Weak::new();
         }
     }
 
