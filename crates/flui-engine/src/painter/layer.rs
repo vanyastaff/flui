@@ -410,6 +410,18 @@ impl FramePainter {
                 self.segment_pool.park_segment(replaced);
                 self.draw_order = saved_draw_order;
 
+                // A group in this one that took no target left its draws as one finished segment:
+                // they are this group's own, so fades one in another take no target either.
+                if offscreen_final_segment.is_empty()
+                    && offscreen_final_segment.recording_result().is_ok()
+                    && let Some(DrawItem::Segment(_)) = offscreen_items.first()
+                    && offscreen_items.len() == 1
+                    && let Some(DrawItem::Segment(only)) = offscreen_items.pop()
+                {
+                    let empty = std::mem::replace(&mut offscreen_final_segment, only.into_boxed());
+                    self.segment_pool.park_segment(empty);
+                }
+
                 weigh_letters_by_tint(
                     &mut offscreen_final_segment,
                     &mut offscreen_items,

@@ -28,7 +28,7 @@ use flui_sdk::widgets::{
     MotionScope, PressHold, WidgetState, WidgetStateProperty, WidgetStatesController,
 };
 
-use crate::ripple::{Indication, IndicationPainter, IndicationStyle, RippleScope};
+use crate::ripple::{Alarm, Indication, IndicationPainter, IndicationStyle, RippleScope};
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
 
@@ -720,6 +720,7 @@ impl StatefulView for InkWell {
                 focus_layer: self.focus_indicator == FocusIndicator::Halo,
             },
             ctx.rebuild_handle(),
+            (ctx.async_driver().zip(ctx.timer())).map(|(driver, timer)| Alarm { driver, timer }),
         );
         let core = Rc::new_cyclic(|this| Core {
             handlers: RefCell::new(Handlers {

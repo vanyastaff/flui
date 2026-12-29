@@ -73,6 +73,7 @@ mod navigation_bar;
 mod open_container;
 mod outlined_button;
 mod page_transitions;
+mod painted_control;
 mod progress_indicator;
 mod radio;
 mod ripple;
