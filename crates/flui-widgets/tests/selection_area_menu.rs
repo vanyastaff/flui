@@ -453,6 +453,11 @@ fn strings(labels: &[&str]) -> Vec<String> {
 /// selection and takes the toolbar away, leaving the selection.
 ///
 /// Red-check: show no toolbar when the long press lifts (no toolbar node).
+/// ```diff
+/// src/text/selection_area/menu.rs
+/// -        if self.handles.menu.policy().after_long_press() {
+/// +        if false {
+/// ```
 pub(crate) fn an_area_s_long_press_shows_its_toolbar() {
     let mut scene = HarnessScene::build(
         |area| area.menu_command(GestureCommand::new("Whisper", Whisper)),
@@ -533,6 +538,11 @@ pub(crate) fn an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selectio
 /// selection on a host other than Apple's and offers select all.
 ///
 /// Red-check: attach no secondary tap to the area (no popup).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -            listener.recognizer(&self.secondary_tap)
+/// +            listener
+/// ```
 pub(crate) fn an_area_s_secondary_click_opens_its_popup() {
     let mut scene = Scene::with(|area| area);
     let word = scene.along(width_of("alpha be"));
@@ -573,6 +583,11 @@ pub(crate) fn an_area_s_secondary_click_opens_its_popup() {
 /// over an area and over a field, each alone on its page and with no focus before the click.
 ///
 /// Red-check: bind the route's keys anew at each build of the route.
+/// ```diff
+/// src/navigator/route_keys.rs
+/// -        if let Some(held) = held {
+/// +        if let Some(held) = held.filter(|_| false) {
+/// ```
 pub(crate) fn a_menu_stays_as_the_page_under_it_is_built_again() {
     let area = SelectionArea::new(Text::new(WORDS).style(style()));
     let controller = TextEditingController::with_text(WORDS);
@@ -595,7 +610,23 @@ pub(crate) fn a_menu_stays_as_the_page_under_it_is_built_again() {
 /// area then holds the focus, which the popup gives back on closing.
 ///
 /// Red-check: leave `ShowContextMenuIntent` unbound in the area (the key
-/// reaches the enclosing answer); offer no `ShowContextMenu` action.
+/// reaches the enclosing answer).
+/// ```diff
+/// src/text/selection_area/menu.rs
+/// -            erased_action::<ShowContextMenuIntent>(ShowSelectionMenu::new(
+/// -                &self.handles.menu,
+/// -                enclosing.as_ref(),
+/// -            )),
+/// ```
+/// Red-check: offer no `ShowContextMenu` action.
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -        show_menu_action(semantics, &self.model.handles.menu, move |_ctx| {
+/// -            let _outcome = focus.request_focus();
+/// -        })
+/// -        .child(actions)
+/// +        semantics.child(actions)
+/// ```
 pub(crate) fn the_menu_key_and_assistive_technology_open_an_area_s_popup() {
     let mut scene = HarnessScene::with(|area| area);
     scene.select_word(scene.along(width_of("alpha be")));
@@ -633,8 +664,18 @@ pub(crate) fn the_menu_key_and_assistive_technology_open_an_area_s_popup() {
 /// A handle drag takes the toolbar away until it lets go, and a key takes
 /// it.
 ///
-/// Red-check: keep the toolbar through the drag; show nothing when a handle
-/// lets go (no toolbar after the drag).
+/// Red-check: keep the toolbar through the drag.
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -        self.hide_toolbar(&mut failure);
+///  // The magnifier shows over the end the drag holds.
+/// ```
+/// Red-check: show nothing when a handle lets go (no toolbar after the drag).
+/// ```diff
+/// src/text/selection_area/menu.rs
+/// -        if self.handles.menu.policy().after_handle_drag() {
+/// +        if false {
+/// ```
 pub(crate) fn an_area_s_handle_drag_hides_its_toolbar_until_it_lets_go() {
     let mut scene = Scene::with(|area| area);
     let word = scene.along(width_of("alpha be"));
@@ -674,6 +715,11 @@ pub(crate) fn an_area_s_handle_drag_hides_its_toolbar_until_it_lets_go() {
 ///
 /// Red-check: attach the area's secondary tap whether or not it shows a
 /// menu (the enclosing menu never opens).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -        let listener = if view.model.handles.menu.look().is_some() {
+/// +        let listener = if true {
+/// ```
 pub(crate) fn an_enclosing_menu_answers_only_for_an_area_without_one() {
     let enclosing = |page: BoxedView| {
         ContextMenuArea::try_new(GestureCommand::new("Shout", Shout), [])
@@ -705,6 +751,11 @@ pub(crate) fn an_enclosing_menu_answers_only_for_an_area_without_one() {
 ///
 /// Red-check: only show the toolbar again after a rebuild, without taking
 /// it away first (the old toolbar stays).
+/// ```diff
+/// src/text/selection_area/menu.rs
+/// -            self.hide_toolbar(&mut failure);
+///  self.show_toolbar(&mut failure);
+/// ```
 pub(crate) fn an_area_rebuilt_without_its_menu_takes_its_toolbar_away() {
     let off = Rc::new(Cell::new(false));
     let count: Rc<RefCell<Option<Signal<u32>>>> = Rc::default();
@@ -759,9 +810,23 @@ pub(crate) fn an_area_rebuilt_without_its_menu_takes_its_toolbar_away() {
 /// away with the drag; a scope that turns it off shows none, and the
 /// area's own choice wins over the scope's.
 ///
-/// Red-check: leave the magnifier out of the area's handles (none during
-/// the drag), keep it after the release (one after), or ignore the area's
-/// own choice (the scope's look).
+/// Red-check: leave the magnifier out of the area's handles (none during the
+/// drag).
+/// ```diff
+/// src/text/selection_area/handles.rs
+/// -                .chain(drag_magnifier(&model, ctx))
+/// ```
+/// Red-check: keep it after the release (one after).
+/// ```diff
+/// src/text/selection_area/handles.rs
+/// -                            model.handles.grip.set(None);
+/// ```
+/// Red-check: ignore the area's own choice (the scope's look).
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -            view.magnifier.as_ref(),
+/// +            None,
+/// ```
 pub(crate) fn an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end() {
     use flui_testing::replay::TouchScript;
     use flui_widgets::{MagnifierInfo, PlainMagnifier};
@@ -863,8 +928,18 @@ pub(crate) fn an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end() {
 /// finger between characters: a finger resting a third of a letter past
 /// the end has the magnifier centred under it, not on the end.
 ///
-/// Red-check: play no click on a step (none heard), or keep the magnifier
-/// on the end (centred a third of a letter short).
+/// Red-check: play no click on a step (none heard).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -            failure.contain(|| play_step(haptics.as_ref()));
+/// ```
+/// Red-check: keep the magnifier on the end (centred a third of a letter
+/// short).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -        let along = held.dx - end.dx;
+/// +        let along = 0.0;
+/// ```
 pub(crate) fn an_area_s_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks() {
     use flui_platform::HapticFeedback;
     use flui_testing::replay::TouchScript;
