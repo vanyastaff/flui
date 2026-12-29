@@ -242,8 +242,8 @@ fn a_program_names_the_steps_of_its_own_coordinate() {
             Shape::Mask,
             Shape::Filter,
         ] {
-            // The square a filter leaves is the box a paint fills.
-            let drawn = if shape == Shape::Filter {
+            // White under a filter or a mask is the box a paint fills.
+            let drawn = if matches!(shape, Shape::Filter | Shape::Mask) {
                 Shape::Box
             } else {
                 shape

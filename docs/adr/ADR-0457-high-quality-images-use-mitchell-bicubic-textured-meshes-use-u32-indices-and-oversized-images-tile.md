@@ -121,7 +121,7 @@ Targets, each held by a test in Confirmation:
   Mitchell-Netravali filter (`B = C = 1/3`) of level zero where it magnifies along both.
 - The cubic is a bit of the instance's source mode (`SOURCE_BICUBIC` in `texture_instanced.wgsl`,
   `TextureInstance::with_bicubic_magnification`) and a flag of the image shader's uniforms
-  (`FLAG_BICUBIC` in `image_shader.wgsl`, packed by `ImageShaderFlags`): no pipeline and no pass
+  (`TILED_BICUBIC` in `include/tiled_read.wgsl`, packed by `TiledRead`): no pipeline and no pass
   is added. Both shaders gate it by `magnifies_for_cubic` of `cubic.wgsl`, the larger singular
   value of the pixel-to-texel map below `0.999`, so a draw at one texel per pixel keeps the
   bilinear read. Its sixteen taps go

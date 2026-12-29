@@ -23,7 +23,7 @@ shader, since a slot may be a rectangle of the atlas, which no address mode wrap
 
 | Fact | Evidence |
 |---|---|
-| It reads level zero whatever the slot's `FilterQuality`, so a minified image aliases, where the same `ImageShader` as a paint reads its levels | `include/tiled_image.wgsl`, `resolve_program_slots` |
+| It reads level zero whatever the slot's `FilterQuality`, so a minified image aliases, where the same `ImageShader` as a paint reads its levels | `resolve_program_slots` |
 | The image is uploaded with straight texels, so one also drawn by an image draw or an image shader is held twice | `TextureKey::as_given` |
 | Texels are tiled by an integer remainder. The image shader dropped the same code: it cost Direct3D's compiler 1.45 s of a start | ADR-0501 §6 |
 | Every program carries that code four times, once a slot, whether it reads an image or not | `flui_sample_slot` |
