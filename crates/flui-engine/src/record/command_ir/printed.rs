@@ -207,7 +207,7 @@ impl PrintedIr {
                     );
                 }
             }
-            DrawRun::ExternalImage(_) => {
+            DrawRun::ExternalImage(_) | DrawRun::ReadingImage(_) => {
                 for image in &segment.external_images[range] {
                     let (blend, filter) = (image.blend, &image.filter);
                     let instance = &image.instance;
@@ -554,6 +554,7 @@ const fn run_name(run: &DrawRun) -> &'static str {
         DrawRun::PathTiles(_) => "PathTiles",
         DrawRun::CachedImage(_) => "CachedImage",
         DrawRun::ExternalImage(_) => "ExternalImage",
+        DrawRun::ReadingImage(_) => "ReadingImage",
         DrawRun::ShaderFill(_) => "ShaderFill",
         DrawRun::Glyph(_) => "Glyph",
         DrawRun::PlacedGlyph(_) => "PlacedGlyph",

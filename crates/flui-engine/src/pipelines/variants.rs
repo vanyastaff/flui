@@ -582,6 +582,10 @@ impl PipelineVariants {
             )
         } else {
             let assembly = BlendAssembly::of(blend, &self.geometry.sources(), self.format);
+            debug_assert!(
+                assembly.constants.is_empty(),
+                "BUG: a shape has no constants to its shader"
+            );
             let target = wgpu::ColorTargetState {
                 format: self.format,
                 blend: assembly.blend_state,
