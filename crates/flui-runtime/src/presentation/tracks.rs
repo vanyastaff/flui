@@ -107,8 +107,9 @@ impl PresentationState {
         Some(stated.cadence.interval())
     }
 
-    /// When the first tick that shows every track of the scene submitted last at rest is due, while one is
-    /// still on its way: until then what the window shows moves, though the tree asks for no frame.
+    /// When the first tick that shows every track of the scene submitted last at rest is due, while
+    /// one is still on its way: until then what the window shows moves, though the tree asks for no
+    /// frame.
     pub(crate) fn tracks_rest(&self) -> Option<TracksRest> {
         let (stated, rest) = self.tracks_on_their_way()?;
         if stated.settles == TrackTime::REST {

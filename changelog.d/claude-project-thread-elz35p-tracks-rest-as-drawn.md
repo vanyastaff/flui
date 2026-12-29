@@ -5,5 +5,5 @@
 ### Fixed
 
 - `Tester::settle`, a scenario's waits and a development client's wait for an idle application
-  answer once the first tick that shows the motion tracks at rest is due. They answered when the last track
-  settles, up to a refresh before that tick.
+  answer once the first tick that shows the motion tracks at rest is due. They answered when the
+  last track settles, up to a refresh before that tick.
