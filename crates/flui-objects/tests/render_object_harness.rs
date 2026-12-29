@@ -2328,7 +2328,10 @@ fn harness_scene3d_view_enters_the_child_of_the_nearest_mesh() {
                 SurfaceBinding::new(1, quad),
                 SurfaceBinding::new(0, sizes[1]),
             ]))
-            .child(box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(box_node(child)))
+            .child(
+                box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT)))
+                    .child(box_node(child)),
+            )
             .child(box_node(RenderColoredBox::red(1.0, 1.0))),
         )
         .with_constraints(loose(200.0))

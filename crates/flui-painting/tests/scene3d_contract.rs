@@ -432,7 +432,10 @@ pub fn a_ray_answers_every_instance_nearest_first() {
     let order: Vec<usize> = hits.iter().map(|hit| hit.instance_index).collect();
     assert_eq!(order, [1, 4, 0]);
     assert_eq!(scene.raycast(middle, viewport), hits.first().copied());
-    assert!(scene.raycast_all(Point::new(1.0, 1.0), viewport).is_empty());
+    assert_eq!(
+        scene.raycast_all(Point::new(1.0, 1.0), viewport),
+        Vec::new()
+    );
 }
 
 /// A scene's punctual lights and environment radiance reach its equality and
