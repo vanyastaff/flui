@@ -37,6 +37,7 @@ use crate::navigator::page_stack::{OfEntry, PagesOf};
 use crate::navigator::route::AnyResult;
 use crate::navigator::{
     NavigatorHandle, PageRoute, RouteAnimation, RouteId, RoutePageBuilder, RouteTransitionsBuilder,
+    WeakNavigatorHandle,
 };
 use crate::semantics::Semantics;
 
@@ -110,6 +111,9 @@ pub(super) type Retired<R> = (
     RouterRetiredValues<RouterEntry<R>>,
     RouterRetiredValues<Box<dyn AwaitedResult>>,
 );
+
+/// The pages on the `Outlet`s inside a shell, in the order they leave with it.
+pub(super) type PagesInside = Vec<(WeakNavigatorHandle, RouteId)>;
 
 /// How one navigator, the outer one or an `Outlet`'s, follows the entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -992,7 +996,7 @@ impl<R: Routable> RouterShared<R> {
                 }
             }
         }
-        let mut retired = self.prune();
+        let mut retired = self.prune(&old);
         retired.1.0.extend(replaced);
         (retired, RouterRetiredValues(old))
     }
@@ -1000,7 +1004,9 @@ impl<R: Routable> RouterShared<R> {
     /// Take out the parked entries whose branched run has left or shows their
     /// branch, the record of each run no entry holds, releasing its `Outlet`,
     /// and the result of each entry that has left, which completes as it drops.
-    pub(super) fn prune(&self) -> Retired<R> {
+    /// `old` is the stack before the edit: the pages in the runs that leave with
+    /// it are [kept](Self::keep_pages_inside) for their shells.
+    pub(super) fn prune(&self, old: &[RouterEntry<R>]) -> Retired<R> {
         let unparked = self.take_unparked();
         let (released, left) = {
             let stack = self.stack.borrow();
@@ -1009,11 +1015,10 @@ impl<R: Routable> RouterShared<R> {
             let held: FxHashSet<RunKey> = entries()
                 .flat_map(|entry| entry.runs.iter().copied())
                 .collect();
-            let released: Vec<RunRecord> = self
+            let released: Vec<(RunKey, RunRecord)> = self
                 .runs
                 .borrow_mut()
                 .extract_if(|run, _| !held.contains(run))
-                .map(|(_, record)| record)
                 .collect();
             let left: Vec<Box<dyn AwaitedResult>> = self
                 .results
@@ -1023,16 +1028,83 @@ impl<R: Routable> RouterShared<R> {
                 .collect();
             (released, left)
         };
-        for record in &released {
+        self.keep_pages_inside(old, &released);
+        for (_, record) in &released {
             if let Some(placement) = &record.outlet {
                 self.release_placement(&**placement);
             }
         }
         (
-            RouterRetiredValues(released),
+            RouterRetiredValues(released.into_iter().map(|(_, record)| record).collect()),
             RouterRetiredValues(unparked),
             RouterRetiredValues(left),
         )
+    }
+
+    /// Keep the pages inside each shell whose run is among `released`, for the
+    /// scopes that hear the shell leave: from the top one down, those a stack
+    /// with no nest would pop in turn, each shell between after the last page
+    /// inside it. `old` is the stack the runs were on. Parked entries are
+    /// dropped, not popped (ADR-0443 §4), and are not told.
+    fn keep_pages_inside(&self, old: &[RouterEntry<R>], released: &[(RunKey, RunRecord)]) {
+        let pages = self.pages.borrow();
+        let mut kept = self.left_inside.borrow_mut();
+        kept.retain(|(shell, _)| pages.contains_key(shell));
+        if released.is_empty() {
+            return;
+        }
+        for entry in old.iter().rev() {
+            let left = |run: &&RunKey| released.iter().any(|(key, _)| key == *run);
+            let Some(&run) = entry.runs.iter().find(left) else {
+                continue;
+            };
+            let shell = pages.iter().find(|(_, it)| **it == Shown::Shell(run));
+            if let Some((&shell, _)) = shell
+                && !kept.iter().any(|(held, _)| *held == shell)
+            {
+                let mut inside = PagesInside::new();
+                Self::pages_under(run, old, released, &pages, &mut inside);
+                kept.push((shell, inside));
+            }
+        }
+    }
+
+    /// Add the pages under the shell of `run` to `inside`. They are read from
+    /// the `Outlet`s, not from the entries: a page a panic kept on the screen
+    /// leaves too.
+    fn pages_under(
+        run: RunKey,
+        old: &[RouterEntry<R>],
+        released: &[(RunKey, RunRecord)],
+        pages: &FxHashMap<RouteId, Shown>,
+        inside: &mut PagesInside,
+    ) {
+        let record = released.iter().find(|(key, _)| *key == run);
+        let Some(placement) = record.and_then(|(_, record)| record.outlet.as_ref()) else {
+            return;
+        };
+        let Some(navigator) = placement.navigator() else {
+            // `Branches` has no page for the shell of a slot, whose scopes are
+            // of the page around it.
+            let mut told = RunPath::new();
+            for entry in old.iter().rev() {
+                let mut runs = entry.runs.iter().skip_while(|held| **held != run).skip(1);
+                if let Some(&slot) = runs.next().filter(|slot| !told.contains(slot)) {
+                    told.push(slot);
+                    Self::pages_under(slot, old, released, pages, inside);
+                }
+            }
+            return;
+        };
+        for id in navigator.present_route_ids().into_iter().rev() {
+            let Some(shown) = pages.get(&id) else {
+                continue;
+            };
+            if let Shown::Shell(inner) = shown {
+                Self::pages_under(*inner, old, released, pages, inside);
+            }
+            inside.push((navigator.downgrade(), id));
+        }
     }
 
     /// Give `value` to the result of the entry `key`, which no page shows, as
