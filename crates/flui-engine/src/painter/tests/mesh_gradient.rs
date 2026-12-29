@@ -78,7 +78,7 @@ fn a_mesh_of_many_patches_takes_fewer_steps() {
         taken
     };
     let striped = (0..64 * 64).map(|at| [Color::BLACK, Color::WHITE][(at + at / 64) % 2]);
-    let many = MeshGradient::try_even(64, striped.collect::<Vec<_>>())
+    let many = MeshGradient::try_even(64, striped)
         .expect("64 rows of 64 colours")
         .with_point_at(1, 1, Point::new(0.9, 0.9));
     let taken = vertices(&many, 4000.0);

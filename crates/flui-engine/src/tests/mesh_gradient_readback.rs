@@ -528,7 +528,8 @@ fn an_outer_side_that_turns_has_no_gap() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let cases: [(&str, usize, &[(f64, f64)], &[(f64, f64)]); 4] = [
+    type Corners<'a> = &'a [(f64, f64)];
+    let cases: [(&str, usize, Corners<'_>, Corners<'_>); 4] = [
         (
             "outwards",
             3,
@@ -737,7 +738,7 @@ fn a_mesh_lands_on_the_pixels_of_a_box() {
         canvas.draw_mesh_gradient(&mesh, over, &Paint::fill(Color::WHITE));
     });
     let by_box = shown(&renderer, |canvas| {
-        canvas.draw_rect(over, &Paint::fill(black))
+        canvas.draw_rect(over, &Paint::fill(black));
     });
     assert_eq!(by_mesh, by_box);
 }

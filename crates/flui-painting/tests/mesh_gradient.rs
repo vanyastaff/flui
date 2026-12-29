@@ -50,7 +50,7 @@ fn a_mesh_is_a_whole_grid_at_finite_places() {
     let refused = MeshGradient::try_new(2, points.clone());
     assert_eq!(refused, Err(MeshGradientError::Place { index: 2 }));
     points[1].at = Point::new(f64::NAN, 0.0);
-    let refused = MeshGradient::try_new(2, points);
+    let refused = MeshGradient::try_new(2, points.clone());
     assert_eq!(refused, Err(MeshGradientError::Place { index: 1 }));
 
     points[1].at = Point::new(1e7, 0.0);
