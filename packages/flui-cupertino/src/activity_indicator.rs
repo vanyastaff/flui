@@ -1,42 +1,43 @@
 //! [`CupertinoActivityIndicator`]: the iOS spinner of eight fading ticks.
 //!
-//! One repeating one-second controller drives every tick. A single keyframe
+//! While the motion clock runs at its own rate the ticks are painted once and the raster side turns
+//! them, an eighth of the circle at a time ([`RepeatingMotion`]). Otherwise one repeating
+//! one-second controller drives every tick. A single keyframe
 //! track steps through the cycle's eight phases (`Steps(8, JumpAt::End)`);
 //! tick `i` reads it delayed by `Stagger(125 ms, First)`, so each tick is one
 //! phase behind the tick before it. A tick's phase picks its alpha from
 //! `[47, 47, 47, 47, 72, 97, 122, 147]` (`flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/activity_indicator.dart:139`),
 //! which makes the brightest tick walk around the circle once a second. The
-//! painter samples the track at the controller's progress, so the ticks move
-//! by repaint, never by rebuild.
+//! painter samples that keyframe track at the controller's progress, so the ticks then
+//! move by repaint. Both show the same picture.
 
 use std::any::Any;
 use std::f64::consts::TAU;
+use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_sdk::animation::{
-    Animation, AnimationController, DrivenController, JumpAt, Keyframes, RepeatMode, Stagger,
-    StaggerOrigin, Steps,
-};
+use flui_sdk::animation::{Animation, JumpAt, Keyframes, Stagger, StaggerOrigin, Steps};
 use flui_sdk::foundation::{CreationSite, Listenable};
-use flui_sdk::geometry::{RRect, Rect, Size};
+use flui_sdk::geometry::{Point, RRect, Rect, Size};
 use flui_sdk::painting::paint::Paint;
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::{CustomPaintContext, CustomPainter};
+use flui_sdk::painting::{
+    Canvas, CustomPaintContext, CustomPainter, InkMotion, RepeatTrack, TransformTrack,
+};
 use flui_sdk::semantics::{NumericRange, SemanticsRole};
-use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{CustomPaint, Semantics};
+use flui_sdk::widgets::{CustomPaint, MotionScope, RepeatingMotion, Semantics};
 
 use crate::{CupertinoColor, CupertinoDynamicColor};
 
 /// One revolution of the brightest tick.
 const CYCLE: Duration = Duration::from_secs(1);
 /// The number of ticks around the circle.
-const TICKS: u32 = 8;
+const TICKS: NonZeroU32 = NonZeroU32::new(8).expect("not zero");
 /// Tick alpha by phase: phase 0 is the brightest tick's predecessor, phases
 /// 4–7 are the fading tail.
-const ALPHAS: [u8; TICKS as usize] = [47, 47, 47, 47, 72, 97, 122, 147];
+const ALPHAS: [u8; TICKS.get() as usize] = [47, 47, 47, 47, 72, 97, 122, 147];
 /// The alpha of every tick a partially revealed indicator shows
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/activity_indicator.dart:142`).
 const REVEALED_ALPHA: u8 = 147;
@@ -55,11 +56,10 @@ const TICK_COLOR: CupertinoDynamicColor = CupertinoDynamicColor::with_brightness
 /// default. Its ticks take [`color`](Self::color), by default the iOS tick
 /// gray resolved against the ambient brightness.
 ///
-/// Its controller is registered with the ambient [`VsyncScope`]; without one,
+/// It turns by the ambient [`flui_sdk::view::environment::VsyncScope`]; without one,
 /// under a disabled `TickerMode`, with reduced motion, or while
 /// [`animating`](Self::animating) is `false`, it paints the eight ticks at
-/// rest, as at the start of a cycle, and requests no frames. Reduced motion
-/// parks the repeating run without continuation frames.
+/// rest, as at the start of a cycle, and requests no frames.
 ///
 /// [`partially_revealed`](Self::partially_revealed) shows the first fraction
 /// of the ticks, clockwise from 12 o'clock, at one fixed alpha and never
@@ -179,7 +179,7 @@ impl CupertinoActivityIndicator {
         self
     }
 
-    /// Whether the controller should be running.
+    /// Whether the ticks should be turning.
     fn animates(&self) -> bool {
         matches!(self.reveal, Reveal::Spinning { animating: true })
     }
@@ -204,18 +204,22 @@ struct Phases {
 impl Phases {
     fn new() -> Self {
         let phase = Keyframes::builder(0.0, CYCLE)
-            .to(f64::from(TICKS), CYCLE, Steps::new(TICKS, JumpAt::End))
+            .to(
+                f64::from(TICKS.get()),
+                CYCLE,
+                Steps::new(TICKS.get(), JumpAt::End),
+            )
             .build()
             .expect("BUG: one segment of the cycle's length fits the cycle");
         Self {
             phase,
-            stagger: Stagger::new(CYCLE / TICKS, StaggerOrigin::First),
+            stagger: Stagger::new(CYCLE / TICKS.get(), StaggerOrigin::First),
         }
     }
 
     /// The alpha of tick `index` at `elapsed` into the cycle.
     fn alpha(&self, index: u32, elapsed: Duration) -> u8 {
-        let delay = self.stagger.delay(index as usize, TICKS as usize);
+        let delay = self.stagger.delay(index as usize, TICKS.get() as usize);
         // Shift by a whole cycle first so the delayed time never underflows.
         let shifted = (elapsed + CYCLE).saturating_sub(delay);
         let phase = self.phase.value_at_looped(shifted).round() as usize % ALPHAS.len();
@@ -224,70 +228,60 @@ impl Phases {
     }
 }
 
-/// Persistent state for [`CupertinoActivityIndicator`]: the repeating
-/// controller and its registration with the ambient [`Vsync`](flui_sdk::animation::Vsync).
+/// Persistent state for [`CupertinoActivityIndicator`]: the turn, by the raster side or by the tree,
+/// and the alphas of the ticks at each phase.
+#[derive(Debug)]
 pub struct CupertinoActivityIndicatorState {
-    controller: DrivenController,
+    turn: RepeatingMotion,
     phases: Rc<Phases>,
-}
-
-impl std::fmt::Debug for CupertinoActivityIndicatorState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CupertinoActivityIndicatorState")
-            .field("registered", &self.controller.is_bound())
-            .finish_non_exhaustive()
-    }
 }
 
 impl StatefulView for CupertinoActivityIndicator {
     type State = CupertinoActivityIndicatorState;
 
-    /// The controller is born on the ambient clock; `apply_view` starts it
-    /// before the first build when the view animates.
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let label = "CupertinoActivityIndicator";
+        let turn = RepeatingMotion::new(label, CYCLE, ctx.rebuild_handle());
+        turn.run(self.animates());
         CupertinoActivityIndicatorState {
-            controller: AnimationController::builder(CYCLE)
-                .debug_label("CupertinoActivityIndicator")
-                .build_on(VsyncScope::maybe_of(ctx).as_ref()),
+            turn,
             phases: Rc::new(Phases::new()),
         }
     }
 }
 
 impl ViewState<CupertinoActivityIndicator> for CupertinoActivityIndicatorState {
-    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        if let Err(error) = self.controller.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
-            tracing::error!(%error, "activity indicator lost its frame registry");
-        }
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.did_change_dependencies(ctx);
     }
 
-    /// Runs the controller exactly while the view animates. This hook runs
-    /// before the first build and after every view or clock change, so it is
-    /// the one place that starts and stops the run: a run a missing clock
-    /// refused starts once a clock arrives, and `animating(false)` stops the
-    /// run, which leaves no continuation frame.
-    fn apply_view(&mut self, view: &CupertinoActivityIndicator, _ctx: &dyn BuildContext) {
-        let controller = self.controller.controller();
-        if view.animates() {
-            if !controller.is_animating() {
-                let _ = controller.repeat(RepeatMode::Restart);
-            }
-        } else if controller.is_animating() {
-            let _ = controller.stop();
-        }
+    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+        self.turn.follow(&MotionScope::of(ctx));
+    }
+
+    fn did_update_view(
+        &mut self,
+        _old: &CupertinoActivityIndicator,
+        new: &CupertinoActivityIndicator,
+    ) {
+        self.turn.run(new.animates());
     }
 
     fn build(&self, view: &CupertinoActivityIndicator, ctx: &dyn BuildContext) -> impl IntoView {
         let enabled = flui_sdk::widgets::TickerMode::is_enabled(ctx);
         let reduced = flui_sdk::view::environment::MediaQuery::motion_of(ctx)
             == Some(flui_sdk::animation::MotionPolicy::Reduce);
-        let moving = view.animates() && self.controller.is_bound() && enabled && !reduced;
+        let moving = view.animates() && self.turn.is_driven() && enabled && !reduced;
         let color = view
             .color
             .map_or_else(|| TICK_COLOR.resolve_from(ctx), |color| color.resolve(ctx));
         let progress = view.progress();
         let painter = TickPainter {
-            controller: moving.then(|| self.controller.controller().clone()),
+            turn: match self.turn.track().filter(|_| moving) {
+                Some(track) => Turn::Drawn(track),
+                None if moving => Turn::Animated(Rc::clone(self.turn.phase())),
+                None => Turn::Still,
+            },
             phases: Rc::clone(&self.phases),
             color,
             progress,
@@ -315,13 +309,45 @@ impl ViewState<CupertinoActivityIndicator> for CupertinoActivityIndicatorState {
     }
 
     fn dispose(&mut self) {
-        self.controller.dispose();
+        self.turn.dispose();
+    }
+}
+
+/// How the brightest tick goes round.
+#[derive(Clone)]
+enum Turn {
+    Still,
+    /// The ticks at rest are turned by the raster side, one place at a time: the same picture as
+    /// the alphas moved on by one.
+    Drawn(RepeatTrack),
+    /// The painter gives each tick its alpha at the phase.
+    Animated(Rc<dyn Animation<f64>>),
+}
+
+impl PartialEq for Turn {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Still, Self::Still) => true,
+            (Self::Drawn(one), Self::Drawn(other)) => one == other,
+            (Self::Animated(one), Self::Animated(other)) => Rc::ptr_eq(one, other),
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Debug for Turn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Still => f.write_str("Still"),
+            Self::Drawn(track) => f.debug_tuple("Drawn").field(track).finish(),
+            Self::Animated(phase) => f.debug_tuple("Animated").field(&phase.value()).finish(),
+        }
     }
 }
 
 #[derive(Debug)]
 struct TickPainter {
-    controller: Option<AnimationController>,
+    turn: Turn,
     phases: Rc<Phases>,
     color: Color,
     /// The fraction of the ticks shown, in `0..=1`.
@@ -331,25 +357,55 @@ struct TickPainter {
 impl CustomPainter for TickPainter {
     fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
         let size = ctx.size();
-        let canvas = ctx.canvas();
         let radius = size.width.min(size.height) / 2.0;
         if !radius.is_finite() || radius <= 0.0 {
             return;
         }
-        let elapsed = CYCLE.mul_f64(
-            self.controller
-                .as_ref()
-                .map_or(0.0, Animation::value)
-                .clamp(0.0, 1.0),
-        );
+        match &self.turn {
+            Turn::Still => self.draw_ticks(ctx.canvas(), size, radius, Duration::ZERO),
+            Turn::Animated(phase) => {
+                let elapsed = CYCLE.mul_f64(phase.value().clamp(0.0, 1.0));
+                self.draw_ticks(ctx.canvas(), size, radius, elapsed);
+            }
+            Turn::Drawn(track) => {
+                let centre = Point::new(size.width / 2.0, size.height / 2.0);
+                let turn = TransformTrack::rotation(track.stepped(TICKS).into(), centre);
+                ctx.draw_in_motion(&InkMotion::new().transformed(turn), |canvas| {
+                    self.draw_ticks(canvas, size, radius, Duration::ZERO);
+                });
+            }
+        }
+    }
+
+    fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
+        (old as &dyn Any).downcast_ref::<Self>().is_none_or(|old| {
+            old.color != self.color
+                || old.progress.to_bits() != self.progress.to_bits()
+                || old.turn != self.turn
+                || !Rc::ptr_eq(&old.phases, &self.phases)
+        })
+    }
+
+    fn repaint(&self) -> Option<Rc<dyn Listenable>> {
+        match &self.turn {
+            Turn::Animated(phase) => Some(Rc::clone(phase) as Rc<dyn Listenable>),
+            Turn::Still | Turn::Drawn(_) => None,
+        }
+    }
+}
+
+impl TickPainter {
+    /// Draws the ticks as they stand `elapsed` into a cycle, for a circle of `radius` in the middle of
+    /// `size`.
+    fn draw_ticks(&self, canvas: &mut Canvas, size: Size, radius: f64, elapsed: Duration) {
         // Flutter draws tick `i` while `i < 8 · progress`
         // (`activity_indicator.dart:179`): the ceiling, at most eight.
         let partial = self.progress < 1.0;
         let shown = if partial {
             // `progress` is in `0..1` here, so the product is in `0..8`.
-            (f64::from(TICKS) * self.progress).ceil() as u32
+            (f64::from(TICKS.get()) * self.progress).ceil() as u32
         } else {
-            TICKS
+            TICKS.get()
         };
         // A tick: a rounded bar from a third of the radius to the rim, at 12
         // o'clock before rotation, `radius / 5` wide.
@@ -361,30 +417,15 @@ impl CustomPainter for TickPainter {
         );
         canvas.save();
         canvas.translate(size.width / 2.0, size.height / 2.0);
-        for index in 0..shown.min(TICKS) {
+        for index in 0..shown.min(TICKS.get()) {
             let alpha = if partial {
                 REVEALED_ALPHA
             } else {
                 self.phases.alpha(index, elapsed)
             };
             canvas.draw_rrect(tick, &Paint::fill(self.color.with_alpha(alpha)));
-            canvas.rotate(TAU / f64::from(TICKS));
+            canvas.rotate(TAU / f64::from(TICKS.get()));
         }
         canvas.restore();
-    }
-
-    fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
-        (old as &dyn Any).downcast_ref::<Self>().is_none_or(|old| {
-            old.color != self.color
-                || old.progress.to_bits() != self.progress.to_bits()
-                || old.controller.is_some() != self.controller.is_some()
-                || !Rc::ptr_eq(&old.phases, &self.phases)
-        })
-    }
-
-    fn repaint(&self) -> Option<Rc<dyn Listenable>> {
-        self.controller
-            .as_ref()
-            .map(|controller| Rc::new(controller.clone()) as Rc<dyn Listenable>)
     }
 }

@@ -1,5 +1,5 @@
 //! A presentation's motion tracks between the frame and the raster side: the cadence each frame
-//! states (ADR-0439 §3), and the report that a scene came to rest, handed to the render objects
+//! states (ADR-0439 §3), and the report that tracks came to rest, handed to the render objects
 //! whose tracks it settled (ADR-0439 §6).
 
 use flui_foundation::{FrameEpoch, MonotonicClock, PresentationAddress};
@@ -78,7 +78,7 @@ impl UiRuntime {
         tracing::trace!(target: "flui.frame", told, "tracks settled");
     }
 
-    /// The raster side drew presentation `address`'s scene with every track settled at `at`
+    /// The raster side drew presentation `address`'s scene at `at`, by when a track settled
     /// (the `at` of the engine's `TrackSettled` report, or the tick a headless sink reached):
     /// each render object whose layer carries a track settled by then is told, drops what it
     /// kept for the motion and marks what that changes, so the next frame draws its layer at

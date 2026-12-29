@@ -58,6 +58,7 @@ mod motion;
 mod popup_surfaces;
 mod segment;
 mod tracks;
+pub(crate) use tracks::TracksRest;
 pub(crate) mod window_pace;
 
 pub(crate) use frame_failure::RECENT_SHOWN_CAP;
