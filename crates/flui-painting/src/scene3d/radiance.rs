@@ -48,6 +48,57 @@ pub enum EnvironmentMapError {
     /// on the CPU.
     #[error("environment map: {0}")]
     Undecodable(#[from] Ktx2DecodeError),
+    /// The process made every environment map it can name.
+    #[error("environment map: the process ran out of ids")]
+    IdExhausted,
+}
+
+/// An equirectangular image read as linear radiance, whatever its pixels are.
+pub(super) struct Equirect<'a> {
+    pub(super) width: usize,
+    pub(super) height: usize,
+    data: Cow<'a, [u8]>,
+    pixels: ImagePixels,
+    decode: [f64; 256],
+}
+
+impl<'a> Equirect<'a> {
+    pub(super) fn try_new(image: &'a Image) -> Result<Self, EnvironmentMapError> {
+        let (width, height) = (image.width() as usize, image.height() as usize);
+        let texels = width
+            .checked_mul(height)
+            .filter(|&texels| texels > 0)
+            .ok_or(EnvironmentMapError::Empty)?;
+        // A `KTX 2.0` image's level decodes to RGBA8, the format `pixels` names for it.
+        let data: Cow<'_, [u8]> = match image.content() {
+            ImageContent::Pixels { bytes, .. } => Cow::Borrowed(bytes),
+            ImageContent::Ktx2(ktx2) => Cow::Owned(ktx2.decode_level_rgba8(0)?),
+        };
+        let pixels = image.pixels();
+        if data.len() / pixels.bytes_per_pixel() < texels {
+            return Err(EnvironmentMapError::Empty);
+        }
+        Ok(Self {
+            width,
+            height,
+            data,
+            pixels,
+            decode: srgb_decode_table(),
+        })
+    }
+
+    /// The linear radiance of the pixel at `column` of `row`.
+    pub(super) fn at(&self, row: usize, column: usize) -> [f64; 3] {
+        let at = (row * self.width + column) * self.pixels.bytes_per_pixel();
+        std::array::from_fn(|channel| match self.pixels {
+            ImagePixels::Rgba8 => self.decode[usize::from(self.data[at + channel])],
+            ImagePixels::Rgba16Float => {
+                let offset = at + channel * 2;
+                let bits = u16::from_le_bytes([self.data[offset], self.data[offset + 1]]);
+                f64::from(srgb_to_linear(half_float::decode(bits)))
+            }
+        })
+    }
 }
 
 /// Linear RGB radiance arriving from every direction, projected onto the
@@ -107,46 +158,25 @@ impl RadianceSh9 {
     /// [`EnvironmentMapError::Undecodable`] for `KTX 2.0` blocks this build
     /// cannot decode.
     pub fn try_from_equirect(image: &Image) -> Result<Self, EnvironmentMapError> {
-        let (width, height) = (image.width() as usize, image.height() as usize);
-        let texels = width
-            .checked_mul(height)
-            .filter(|&texels| texels > 0)
-            .ok_or(EnvironmentMapError::Empty)?;
-        // A `KTX 2.0` image's level decodes to RGBA8, the format `pixels` names for it.
-        let data: Cow<'_, [u8]> = match image.content() {
-            ImageContent::Pixels { bytes, .. } => Cow::Borrowed(bytes),
-            ImageContent::Ktx2(ktx2) => Cow::Owned(ktx2.decode_level_rgba8(0)?),
-        };
-        let pixels = image.pixels();
-        let bytes_per_pixel = pixels.bytes_per_pixel();
-        if data.len() / bytes_per_pixel < texels {
-            return Err(EnvironmentMapError::Empty);
-        }
-        let decode = srgb_decode_table();
-        // The linear radiance of channel `channel` of the pixel at byte `at`.
-        let linear = |at: usize, channel: usize| match pixels {
-            ImagePixels::Rgba8 => decode[usize::from(data[at + channel])],
-            ImagePixels::Rgba16Float => {
-                let offset = at + channel * 2;
-                let bits = u16::from_le_bytes([data[offset], data[offset + 1]]);
-                f64::from(srgb_to_linear(half_float::decode(bits)))
-            }
-        };
+        Equirect::try_new(image).map(|equirect| Self::project(&equirect))
+    }
+
+    /// The projection of `equirect`.
+    pub(super) fn project(equirect: &Equirect<'_>) -> Self {
         let mut sums = [[0.0_f64; 3]; 9];
-        let d_theta = std::f64::consts::PI / height as f64;
-        let d_phi = std::f64::consts::TAU / width as f64;
-        for row in 0..height {
+        let d_theta = std::f64::consts::PI / equirect.height as f64;
+        let d_phi = std::f64::consts::TAU / equirect.width as f64;
+        for row in 0..equirect.height {
             let theta = (row as f64 + 0.5) * d_theta;
             let (sin_theta, cos_theta) = theta.sin_cos();
             let solid_angle = sin_theta * d_theta * d_phi;
-            for column in 0..width {
-                let phi = ((column as f64 + 0.5) / width as f64 - 0.5) * std::f64::consts::TAU;
+            for column in 0..equirect.width {
+                let phi = (column as f64 + 0.5) * d_phi - std::f64::consts::PI;
                 let (sin_phi, cos_phi) = phi.sin_cos();
                 let direction = [sin_theta * sin_phi, cos_theta, -sin_theta * cos_phi];
-                let at = (row * width + column) * bytes_per_pixel;
                 let basis = basis_at(direction);
-                for channel in 0..3 {
-                    let radiance = linear(at, channel) * solid_angle;
+                for (channel, radiance) in equirect.at(row, column).into_iter().enumerate() {
+                    let radiance = radiance * solid_angle;
                     for (sum, value) in sums.iter_mut().zip(basis) {
                         sum[channel] += radiance * value;
                     }
@@ -158,7 +188,7 @@ impl RadianceSh9 {
             reason = "coefficients upload as f32"
         )]
         let coefficients = sums.map(|sum| sum.map(|value| value as f32));
-        Ok(Self { coefficients })
+        Self { coefficients }
     }
 
     /// The nine RGB coefficients, in the order the type names.
