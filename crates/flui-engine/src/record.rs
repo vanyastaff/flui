@@ -29,6 +29,7 @@ pub(crate) mod ink;
 pub(crate) mod instancing;
 pub(crate) mod layer_place;
 pub(crate) mod layer_share;
+pub(crate) mod lens;
 pub(crate) mod morph_plan;
 pub(crate) mod opaque_place;
 pub(crate) mod path_cache;
