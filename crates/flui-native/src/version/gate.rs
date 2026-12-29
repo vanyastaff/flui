@@ -541,14 +541,47 @@ pub(crate) mod android {
         const SINCE: u64 = 28;
     }
 
-    /// `Window.getInsetsController` (API 30). Without it the status-bar icons are set with
-    /// `View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR`.
+    /// `Window.getInsetsController` (API 30). Without it the system bars and their icons are set with
+    /// `View.SYSTEM_UI_FLAG_*`.
     #[derive(Debug, Clone, Copy)]
     pub(crate) struct InsetsController;
 
     impl Gate for InsetsController {
         type Version = AndroidApi;
         const SINCE: u64 = 30;
+    }
+
+    /// The dark icons of the navigation bar, `SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR` (API 26).
+    /// Without it they are light over any content.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct NavigationBarIcons;
+
+    impl Gate for NavigationBarIcons {
+        type Version = AndroidApi;
+        const SINCE: u64 = 26;
+    }
+
+    /// `Window.setNavigationBarContrastEnforced` (API 29). Without it the system draws no scrim
+    /// behind the navigation bar.
+    #[cfg(target_os = "android")]
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct NavigationBarContrast;
+
+    #[cfg(target_os = "android")]
+    impl Gate for NavigationBarContrast {
+        type Version = AndroidApi;
+        const SINCE: u64 = 29;
+    }
+
+    /// `Activity.isInMultiWindowMode` (API 24). Without it every Activity has its display alone.
+    #[cfg(target_os = "android")]
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct MultiWindow;
+
+    #[cfg(target_os = "android")]
+    impl Gate for MultiWindow {
+        type Version = AndroidApi;
+        const SINCE: u64 = 24;
     }
 
     /// `Window.setDecorFitsSystemWindows` (API 30). Without it the window
