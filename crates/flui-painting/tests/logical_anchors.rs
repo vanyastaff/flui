@@ -61,10 +61,12 @@ pub(crate) fn a_gradient_of_either_kind_of_anchor_becomes_one_of_both() {
     }
     let along = LinearGradient::along_text(RAMP);
     let either = Gradient::<AlignmentGeometry>::from(along.clone());
+    let following = Gradient::<AlignmentDirectional>::from(along.clone());
     assert_eq!(either.ramp(), &along.ramp);
     for direction in [Ltr, Rtl] {
         let resolved = Gradient::from(along.clone().resolve(direction));
         assert_eq!(either.clone().resolve(direction), resolved);
+        assert_eq!(following.clone().resolve(direction), resolved);
         // Resolved, it is a gradient a decoration paints.
         let decoration = BoxDecoration::<f64>::with_gradient(resolved.clone());
         assert_eq!(decoration.gradient.as_deref(), Some(&resolved));

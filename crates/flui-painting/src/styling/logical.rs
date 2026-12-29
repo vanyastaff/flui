@@ -123,9 +123,15 @@ follows_the_text!(
     DecorationImage
 );
 
-/// A gradient of one kind, as a [`Gradient`] whose anchors may be of either.
+/// A gradient of one kind, as a [`Gradient`] whose anchors follow the text or may be of either.
 macro_rules! into_a_gradient {
     ($($kind:ident($gradient:ident)),*) => {$(
+        impl From<$gradient<AlignmentDirectional>> for Gradient<AlignmentDirectional> {
+            fn from(gradient: $gradient<AlignmentDirectional>) -> Self {
+                Self::$kind(gradient)
+            }
+        }
+
         impl<A: Copy + Into<AlignmentGeometry>> From<$gradient<A>> for Gradient<AlignmentGeometry> {
             fn from(gradient: $gradient<A>) -> Self {
                 Self::$kind(gradient.anchored(Into::into))

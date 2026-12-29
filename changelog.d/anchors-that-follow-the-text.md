@@ -4,5 +4,5 @@
 
 ### Changed
 
-- `DecorationImage::with_alignment` takes an anchor of any of these types, and its result has that type.
+- `DecorationImage::with_alignment` takes an anchor of any of these types, its result has that type, and it is no longer `const`.
   `Gradient::from` needs its type named where nothing else fixes it.
