@@ -1,7 +1,11 @@
 # ADR-0544: A lazy sliver's layout places a child under a transform, and a list wheel is one such sliver
 
-- **Status:** Proposed (2026-12-26)
+- **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-26
+- **Supersedes:** [ADR-0209](ADR-0209-nested-scroll-connection.md) in part: §9 where it gives `SnapPolicy`
+  the method `target` alone and every release a spring (§4), and §5 with §6a for a leaf whose policy steps
+  (§4.3); [ADR-0157](ADR-0157-native-scroll-range-actions.md), the first paragraph of the decision, for a
+  wheel only (§3)
 - **Related:** [ADR-0209](ADR-0209-nested-scroll-connection.md) §5, §6a, §9 (the wheel sequence, its
   settle and `SnapPolicy`, which §4 extends) and §10 (a scroller off the owner thread),
   [ADR-0157](ADR-0157-native-scroll-range-actions.md) (the position and range a scroll view publishes,
@@ -33,13 +37,14 @@
 
 A list wheel draws each item under a transform that depends on where the item stands. An item
 effect (a scale, a fade or a tilt by an item's place in the viewport) does the same for a list
-or a grid. No sliver can state such a transform today:
+or a grid. The seam of §1 is built and no sliver of
+`flui-objects` uses it yet, so the rest is still open:
 
 | Fact | Evidence |
 |---|---|
-| A sliver has no hook for the step from a child to itself: the erased default composes its paint effects and the child's offset, "slivers take the default" | `crates/flui-rendering/src/traits/render_object.rs:562`, `:611-624` |
-| A sliver's hit walk drops the transform its render object hands it | `_local_transform`, `crates/flui-rendering/src/pipeline/owner/hit_test.rs:743` |
-| The step from a child to its parent is composed in three places through `RenderNode::apply_paint_transform`, which sees one node, and in a fourth by hand, for a parent whose content a motion track moves | `storage/node.rs:686`; `pipeline/owner/geometry.rs:143`, `semantics.rs:1832`, `placement.rs:236` and `:231-234` |
+| A sliver's layout can place a child under a transform, and no sliver does. `RenderSliver` has no hook for the step: the erased default composes the sliver's own paint effects and the child's offset | `LayoutContext::place_child_under`, `crates/flui-rendering/src/context/layout.rs`; `RenderObject::apply_paint_transform`, `traits/render_object.rs` |
+| A sliver's hit walk maps a press through the transform the child was placed under. The render object hands it none | `hit_test_sliver_subtree_impl`, `crates/flui-rendering/src/pipeline/owner/hit_test.rs` |
+| The step from a child to its parent is composed in one place for coordinate queries, input regions, presented nodes and semantics; the hit walk and paint read the same entry | `RenderTree::child_step`, `crates/flui-rendering/src/storage/tree.rs` |
 | Paint admits a child painted twice. The input-region walk, the presented-node walk and `painted_before` count it once, at its last paint, since the order kept for them holds a slot once | `keep_last_paints`, `crates/flui-rendering/src/pipeline/owner/paint/child_order.rs` |
 | `SnapPolicy` answers where a release rests and not where a wheel's notch goes; a notch is a distance in pixels, unrelated to an item's extent | `crates/flui-widgets/src/scroll/nested/snap.rs`, `scroll/scrollable.rs:2233` |
 | Home, End, a reveal and the published range read the scroll extents and pixel distances, which on a looping wheel name the ends of a run and not items | `scroll/scrollable.rs:2008-2009`, `:1904-1946`, `:2131-2182` |
@@ -134,7 +139,7 @@ publishing), and its loop is arithmetic on a slot number.
 | Items laid out in a frame: viewport 216, item 32, squeeze 1.45 | at most `ceil(216 · 1.45 / 32) + 3` = 13 | `harness_wheel_lays_out_its_window_whatever_the_item_count` |
 | The same counts at 10 items, 10 000 000 items and a looping wheel of 7 | equal | the same row |
 | Offscreens of a wheel's frame | none at an off-centre opacity of 1; at any other, 1 at rest and at most 3 while it scrolls | `a_wheel_frame_opens_an_offscreen_for_its_fade_alone` (engine readback suite), `harness_wheel_paints_at_most_three_opacity_groups` |
-| Transforms inverted by a hit test | one per item asked, none for a sliver without transforms | `a_hit_under_a_transformed_sliver_child_carries_its_transform` |
+| Transforms inverted by a hit test | one per item asked, none for a sliver without transforms | the walk inverts in one place, for the child it is asked about; no count holds it yet |
 | Cost of the seam for a child without a transform | one flag test per reader, no byte in `RenderState` | a `const` size assertion on `RenderState` the seam adds; `list_10k_scroll_one_screen` and `app_start` unchanged |
 | Error of a looping wheel's item position | at most `e / 2^21`, half a millionth of the item extent `e`, anywhere in the run | `a_looping_wheel_rests_on_the_item_at_either_end_of_its_run`, at extents of 32 and 512 |
 | Time a fling takes to rest, items up to 300 px | at most 3.2 s, and never longer than a list's fling at the same speed | `a_coasting_wheel_rests_in_bounded_time` |
@@ -155,29 +160,40 @@ impl<A: Arity, PD: ParentData> LayoutContext<'_, SliverProtocol, A, PD> {
 }
 impl RenderTree {
     /// The map from `child`'s space into `parent`'s, as `parent` draws it in `slot`. `content` stands
-    /// in for the parent's own paint transform where a motion track moves its content.
+    /// in for the parent's own paint transform where a motion track moves its content. Its callers
+    /// hold both nodes, so it looks neither up.
     pub(crate) fn child_step(
-        &self, parent: RenderId, slot: usize, child: RenderId, content: Option<Matrix4>,
+        &self, parent: &RenderNode, slot: usize, child: (RenderId, &RenderNode),
+        content: Option<Matrix4>,
     ) -> Option<Matrix4>;
 }
 ```
 
 1. **One write.** The transform is staged with the offset on the child's state for the pass and
-   committed where the offset is (`ChildStates::commit_placement`, `subtree_arena.rs:214`), only on
+   committed where the offset is (`LentChildren::commit_placement`, `subtree_arena.rs`), only on
    the parent's success path and under the same generation stamp. A child a later pass does not
-   place has a stale stamp, and every reader already skips it. `position_child` clears a transform.
+   place has a stale stamp, and paint, hits, semantics, regions and presented nodes skip it, while
+   `transform_to` and the inspector go on answering its last place. `position_child` clears a transform,
+   and a child laid out and not positioned keeps it, as it keeps its offset, unless another parent
+   placed it last. The staged matrices are a list of the pass, borrowed from a pool, so a child without
+   one costs no room for one.
 2. **Where it lives.** The tree keeps `FxHashMap<RenderId, Matrix4>` of the children placed under
-   one, and the child's `RenderFlags` a bit that says it has an entry. The commit writes both,
-   removal of the node drops both.
-3. **One composition.** A `&RenderNode` holds the bit and not the matrix, so the composition moves to
-   the tree: `child_step` answers the parent's step (or `content`), the offset, then the child's
-   transform, each flattened (ADR-0437 §1). `transform_to`, `child_placement` (input regions, presented
+   one, each matrix flattened (ADR-0437 §1), and the child's `RenderFlags` a bit that says it has an
+   entry. The commit writes both, removal of the node drops both.
+3. **One composition.** A `&RenderNode` holds the bit and not the matrix, so the composition is
+   the tree's: `child_step` answers the parent's step (or `content`), the offset, then the child's
+   transform, each flattened. `transform_to`, `child_placement` (input regions, presented
    nodes, `presented_placement`), its branch for a tracked parent included, and the semantics walk call
-   it, and `RenderNode::apply_paint_transform` becomes its private part. The hit walk and paint, which
-   map the other way or draw, read the same entry.
+   it, and the parent's own step, `RenderNode::paint_step`, is private to the tree. The hit walk and
+   paint, which map the other way or draw, read the same entry.
 4. **Paint.** Where the walk splices such a child it opens a transform layer of
    `translate(origin + offset) · T` and paints the child at that layer's origin, whichever paint
-   call named it. The child's recording holds no coordinate of the wheel, so a scroll replays it.
+   call named it. The child's recording holds no coordinate of the wheel, so a scroll replays it: a
+   child that is a repaint boundary is not painted, and an inline one, recorded with its parent, keeps
+   its chunk because it draws the same.
+   A node below it still measures its paint anchor from where the child is placed. The child is
+   painted under no clip of its parent's (ADR-0490 leaves out what a clip hides, and does not look
+   through a transform), and a block of children that holds one is not stepped over.
    The layer is `at_rest`: the transform follows a scroll offset, which is layout (ADR-0425 §2, the
    row of the flexible space bar's title). Glyphs under a scale that differs by axis take the
    distance field at rest too (ADR-0430 §1). Under a uniform one they are masks at a quarter of a
@@ -185,11 +201,15 @@ impl RenderTree {
 5. **Hit testing.** The walk maps the position into the child's box as it does today, then through
    the inverse of the transform on the plane (`Matrix4::unproject_to_plane`), and pushes the offset
    and the transform on the result. Without an admitted inverse the child is missed (ADR-0113). The
-   object's `hit_test` names the child and no matrix. A clip of the sliver's part is in the
+   object's `hit_test` names the child and no matrix. A child that is a sliver is mapped where it is
+   painted and turned back into its own axes. A clip of the sliver's part is in the
    sliver's space, outside the transform, and is asked first.
-6. **Refusal.** A matrix with a value that is not finite is refused with `NonFinitePlacement`, and
-   the child is not placed: not painted, hit or published. The object decides whether that is also
-   an error of its layout.
+6. **Refusal.** An offset, a matrix or a product of the two with a value that is not finite is refused
+   with `NonFinitePlacement`, and the child is not placed: not painted, hit or published. The commit
+   stamps it one generation behind, since a child nobody has stamped counts as placed. A later pass that
+   lays the child out and names no position puts it back where this parent placed it last, and at the
+   origin under no transform if another parent did. The object decides whether a refusal is also an error
+   of its layout.
 7. **Opacity is not placement.** It moves nothing, and only paint and presented nodes read it, the latter
    from the paint order as today. It stays with what the object shows until `present` (point 9) carries
    both: a part of `SliverParts` gains an opacity, and consecutive parts of one opacity share a group.
@@ -207,10 +227,10 @@ impl RenderTree {
    with no layout, which this method cannot say.
 10. **A scroller off the owner thread** (ADR-0209 §10) refuses a viewport one of whose slivers
     placed a child under a transform, with a typed reason of its own: the picture there is not the
-    last one moved.
-11. **The ratio.** `device_pixel_ratio()` exists on the box context alone
-    (`context/layout.rs:224-233`). The sliver context gains it with the same record of its readers, so
-    a change of ratio lays the sliver out again. §2.8 is its first reader.
+    last one moved. No such scroller exists in the code yet, so the refusal is written with it.
+11. **The ratio.** The sliver context answers `device_pixel_ratio()` as the box context does, with the
+    same record of its readers, so a change of ratio lays the sliver out again. §2.8 is its first
+    reader.
 
 ### §2 A list wheel is one sliver in an ordinary viewport
 
@@ -269,7 +289,8 @@ the squeeze, `m` the magnification, `n` the count and `o` the scroll offset.
    `p` 0.003 and `r` 115.56, the two edges of a 32 px item differ on each side by 3 px where the item is
    100 px wide, 9 at 300 and 12 at 390. Saved is an offscreen per item, up to twice the resolution
    (ADR-0437 §2): a wheel that keeps the trapezoid opens 9 to 13 a frame beside those of its fade, and
-   this one opens those of its fade alone.
+   this one opens those of its fade alone. These numbers are computed, the pixels from the projection of
+   point 3 and the offscreens from the window of point 2. Neither is measured on a rendered frame yet.
 6. **Out of sight** is an item whose far edge projects no farther than its near one. `y` is a quotient of
    two linear functions of `h`, so that is one angle whatever the item's extent:
    `cos θ ≤ p·r / (1 + p·r)`. It is the quarter turn where `p` is 0, 75° at Flutter's picker values and
@@ -599,19 +620,19 @@ viewport and its paint order is not the list's.
 
 ### What acceptance writes, and what each change rewrites
 
-Acceptance supersedes in part, each pair of links written then:
+Acceptance superseded in part, each pair of links written then:
 
 - ADR-0209 §9 where it gives the trait `target` alone and every release a
   spring, by §4; and §5 with §6a for the one case of §4.3, a leaf whose policy steps;
 - ADR-0157, first paragraph of the decision, for a wheel alone, by §3: its adjustable node ranges over items
   and not pixels, and a looping one's viewport publishes no live offset and no bounds.
 
-It revises, with a `Revised:` line and no change of decision, ADR-0453 §1 and "More information" (they
+It revised, with a `Revised:` line and no change of decision, ADR-0453 §1 and "More information" (they
 leave a signed index to the record of a looping wheel: none is needed), ADR-0425 §2's table (a new row, "a
 child a sliver places under a transform: `at_rest`") and its §5 (the sliver context has the ratio).
 
-It adds the bullets of §1 to §5 to `docs/gaps.md` ("Accepted ADR sections not built yet"), and in the
-spec `render-object-coverage` rewrites: the requirement of the wheel, where the magnifier's item is
+It added the bullets of §1.7, §1.10 and §2 to §5 to `docs/gaps.md` ("Accepted ADR sections not built yet"), and in the
+spec `render-object-coverage` rewrote: the requirement of the wheel, where the magnifier's item is
 drawn once and not "in both parts", a transform that is not finite cannot arise (§2.11), Android's wheel
 steps, and what Home, End, a reveal, a changed extent and late data do is added; the design of the seam,
 contracts 2 and 4 of the shown children (no `transform_of`, no two-part rule); the wheel's looping and the
@@ -643,7 +664,7 @@ Android rows of `platform-parity.toml` for a notch.
 - Good, because paint, a press, a screen reader's rectangle and an inspector cannot disagree about a
   transformed child: there is one value and one function that composes it.
 - Good, because the wheel adds no viewport, no lazy key and no element kind, item effects add nothing to
-  the pipeline, and a scrolled wheel records its items once.
+  the pipeline, and a scrolled wheel keeps the recordings of its items.
 - Good, because one notch is one item on Windows, macOS, iOS, Android, Wayland and X11, and a text scale,
   a rotation or data that comes late leaves the wheel on its item.
 - Bad, because an item has no trapezoid (§2.5). Next to a photograph of a drum it is flatter.
@@ -675,8 +696,13 @@ four axis directions), `a_child_placed_plainly_drops_its_transform`,
 `a_failed_layout_commits_no_transform`, `a_non_finite_transform_places_no_child`,
 `a_child_painted_twice_reports_its_regions_once` (regions, presented nodes and `painted_before`, at the entry
 on top), `a_sliver_that_read_the_ratio_is_laid_out_again_when_it_changes`,
-`a_child_whose_transform_changed_keeps_its_recording` and, with the scroller off the owner thread,
-`a_viewport_with_a_transformed_sliver_child_is_refused`.
+`a_child_whose_transform_changed_keeps_its_recording`,
+`a_child_a_clip_hides_only_at_its_untransformed_place_is_painted`,
+`a_block_of_hidden_children_is_not_stepped_over_when_a_transform_brings_one_in`,
+`a_block_learned_where_nothing_shows_holds_no_child_under_a_transform`,
+`a_sliver_past_the_clip_is_painted_when_a_transform_brings_its_child_in`,
+`a_paint_anchor_is_measured_through_the_place_of_a_transformed_child` and, with the scroller off the owner
+thread, `a_viewport_with_a_transformed_sliver_child_is_refused`.
 
 In `flui-objects` (`tests/harness/wheel.rs`), the nine `harness_wheel_*` rows the spec names for the wheel,
 and those of this record: `harness_wheel_lays_out_its_window_whatever_the_item_count`,
@@ -832,7 +858,9 @@ Revisit when: a browser reports a notch (one row of §4.2 changes); a scroller o
 thread is built (§1.10 becomes a curve per child or a refusal); a design asks for the trapezoid, which
 is a perspective matrix in the same `place_child_under` at the cost of an offscreen per item.
 
-## Questions for the owner
+## Questions the owner answered
+
+The record was accepted with each recommendation below.
 
 1. **Is a magnified item drawn once, at one size, and not in two halves as Flutter draws it?**
    Recommended: yes. The user sees an item grow smoothly as it comes to the centre, instead of one cut by
@@ -840,6 +868,7 @@ is a perspective matrix in the same `place_child_under` at the cost of an offscr
 2. **May an item lose the trapezoid of perspective?** Recommended: yes. The user sees items that shrink and
    crowd together toward the edges but keep parallel sides, 3 px a side from Flutter's picture for a
    100 px item near the edge and 12 px for one of 390 px; keeping it costs 9 to 13 offscreens in every frame.
+   Both numbers are computed and not yet measured (§2.5).
 3. **Does the open trait `SnapPolicy` gain `step` and `travel` before the first release?** Recommended: yes,
    both with a default. The user of a wheel sees one item per click or key and a fling that glides to its
    item within about 3 s; every other scrollable stays as it is.

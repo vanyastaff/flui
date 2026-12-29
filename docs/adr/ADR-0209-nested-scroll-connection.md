@@ -22,6 +22,9 @@
   2026-10-26 — §1: the per-axis latch is kept in the leaf's plane, not the presentation's, so a
   motion along one of the leaf's axes latches that axis alone under a rotated subtree; §5: the
   idle deadline moves to the arena a packet is dispatched on when the presentation swaps it.
+- **Superseded-by:** [ADR-0544](ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md) §4,
+  for §9 where it gives `SnapPolicy` the method `target` alone and every release a spring, and for
+  §5 and §6a under a policy that steps, only.
 - **Supersedes:** [ADR-0169](ADR-0169-nested-scroll-ballistic-handoff.md)
 - **Related:** [ADR-0051](ADR-0051-anchor-stationary-scroll-correction.md),
   [ADR-0157](ADR-0157-native-scroll-range-actions.md),
