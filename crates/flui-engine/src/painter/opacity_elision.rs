@@ -311,9 +311,6 @@ pub(super) fn try_elide_opacity_segment(
 
     let total =
         segment.rect_batch.len() + segment.glyph_batch.len() + segment.placed_glyph_batch.len();
-    if total == 0 {
-        return true;
-    }
     let opacity = composite.alpha() as f32;
     // Source-over is associative, so ink of one opaque colour may lie on itself: a word whose
     // letters touch is the same drawn letter by letter. Through a colour that lets anything

@@ -147,7 +147,7 @@ impl ExternalImages {
 
     /// Drops what only the frame reads, and gives back what its bindings cost it.
     pub(in crate::replay) fn finish_frame(&mut self) {
-        self.made.clear();
+        self.finish_segment();
         self.drop_unleased();
         for captured in self.leased.values_mut() {
             captured.charge = None;
