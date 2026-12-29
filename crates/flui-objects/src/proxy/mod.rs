@@ -2,6 +2,7 @@ mod animated_backdrop_blur;
 mod animated_blur;
 mod animated_clip;
 mod animated_decorated_box;
+mod animated_mesh_gradient;
 mod animated_opacity;
 mod animated_transform;
 mod annotated_region;
@@ -41,6 +42,7 @@ pub use animated_clip::{
     AnimatedClipShape, RenderAnimatedClip, RenderAnimatedClipRRect, RenderAnimatedClipRSuperellipse,
 };
 pub use animated_decorated_box::RenderAnimatedDecoratedBox;
+pub use animated_mesh_gradient::RenderAnimatedMeshGradient;
 pub use animated_opacity::*;
 pub use animated_transform::{RenderAnimatedTransform, TransformMotion, ValueTrack};
 pub use annotated_region::RenderAnnotatedRegion;

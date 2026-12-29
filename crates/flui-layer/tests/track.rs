@@ -841,3 +841,309 @@ pub(crate) fn a_scene_tells_when_all_but_the_endless_rest() {
     assert_eq!(show(&[fade(100)]).tracks_rest_at(), Some(after(100.0)));
     assert_eq!(show(&[]).tracks_rest_at(), None);
 }
+
+mod mesh {
+    use std::time::Duration;
+
+    use flui_foundation::geometry::{Offset, Point};
+    use flui_layer::{
+        CubicBezier, CubicBezierTrack, MeshTrack, MotionTrack, RepeatTrack, Spring, SpringTrack,
+        TrackError, TrackTime,
+    };
+    use flui_painting::styling::{Color, MeshGradient, MeshHandles, MeshPoint};
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    fn after(millis: u64) -> TrackTime {
+        TrackTime::ZERO.saturating_add(Duration::from_millis(millis))
+    }
+
+    /// Three by three of one colour, its middle at `middle`.
+    fn mesh(color: Color, middle: Point<f64>) -> MeshGradient {
+        MeshGradient::try_even(3, [color; 9])
+            .expect("three rows of three")
+            .with_point_at(1, 1, middle)
+    }
+
+    fn fade(start: TrackTime) -> CubicBezierTrack {
+        CubicBezierTrack::try_new(CubicBezier::EASE_IN_OUT, start, SECOND, 1.0, 0.0)
+            .expect("a second from one to zero")
+    }
+
+    /// Rounds of so many seconds.
+    fn rounds(seconds: u32) -> RepeatTrack {
+        RepeatTrack::try_new(after(0), SECOND * seconds, 0.0, 1.0).expect("some seconds")
+    }
+
+    fn middle(track: &MeshTrack, at: TrackTime) -> Point<f64> {
+        track.mesh_at(at).points()[4].at
+    }
+
+    /// The speed of the middle at `at`, by the place a little before and after it.
+    fn speed(track: &MeshTrack, at: u64) -> f64 {
+        (middle(track, after(at + 1)).x - middle(track, after(at - 1)).x) / 0.002
+    }
+
+    #[test]
+    fn a_mesh_sent_elsewhere_midway_keeps_its_place_and_speed() {
+        let first = MeshTrack::still(mesh(Color::RED, Point::new(0.2, 0.5)))
+            .try_sent(
+                mesh(Color::RED, Point::new(0.8, 0.5)),
+                after(0),
+                fade(after(0)),
+            )
+            .expect("one grid");
+        let second = first
+            .try_sent(
+                mesh(Color::RED, Point::new(0.5, 0.9)),
+                after(500),
+                fade(after(500)),
+            )
+            .expect("one grid");
+
+        let (was, is) = (middle(&first, after(500)), middle(&second, after(500)));
+        assert!(
+            (was.x - is.x).abs() < 1e-9 && (was.y - is.y).abs() < 1e-9,
+            "{was:?} {is:?}"
+        );
+        assert!(speed(&first, 500) > 0.5, "it is under way");
+        let ahead = (middle(&second, after(502)).x - is.x) / 0.002;
+        assert!((ahead - speed(&first, 500)).abs() < 0.02, "{ahead}");
+        assert_eq!(second.settles_at(), after(1500));
+        assert_eq!(&second.mesh_at(after(1500)), second.rest());
+        assert_eq!(second.rest(), &mesh(Color::RED, Point::new(0.5, 0.9)));
+    }
+
+    #[test]
+    fn colours_go_between_the_meshes_in_oklab() {
+        let centre = Point::new(0.5, 0.5);
+        let track = MeshTrack::still(mesh(Color::RED, centre))
+            .try_sent(mesh(Color::BLUE, centre), after(0), fade(after(0)))
+            .expect("one grid");
+        for (at, share) in [(0, 0.0), (500, 0.5), (1000, 1.0)] {
+            let is = track.mesh_at(after(at)).points()[0].color;
+            let wanted = Color::lerp(Color::RED, Color::BLUE, share);
+            // The way to Oklab and back rounds in `f32`.
+            let (is, wanted) = (is.to_premultiplied_oklab(), wanted.to_premultiplied_oklab());
+            let off = [
+                is.l - wanted.l,
+                is.a - wanted.a,
+                is.b - wanted.b,
+                is.alpha - wanted.alpha,
+            ];
+            assert!(
+                off.iter().all(|off| off.abs() < 1e-5),
+                "at {at}: {is:?}, {wanted:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sway_goes_there_and_back_without_end() {
+        let still = mesh(Color::RED, Point::new(0.5, 0.5));
+        let track = MeshTrack::still(still.clone())
+            .try_swaying(&mesh(Color::RED, Point::new(0.7, 0.5)), rounds(1))
+            .expect("a second");
+        for (at, x) in [(0, 0.5), (250, 0.6), (500, 0.7), (1000, 0.5), (60_500, 0.7)] {
+            assert!((middle(&track, after(at)).x - x).abs() < 1e-9, "at {at}");
+        }
+        assert!(speed(&track, 500).abs() < 1e-6, "it turns without a jerk");
+        assert_eq!(track.settles_at(), TrackTime::REST);
+        assert_eq!(track.mesh_at(TrackTime::REST), still);
+    }
+
+    /// A mesh whose middle, at `middle`, has handles `out` long, or none of its own.
+    fn bent(middle: Point<f64>, out: Option<f64>) -> MeshGradient {
+        let points = mesh(Color::RED, middle).points().to_vec().into_iter();
+        let points = points.enumerate().map(|(index, point)| MeshPoint {
+            handles: out.filter(|_| index == 4).map(|out| MeshHandles {
+                left: Offset::new(-out, 0.0),
+                top: Offset::new(0.0, -out),
+                right: Offset::new(out, 0.0),
+                bottom: Offset::new(0.0, out),
+            }),
+            ..point
+        });
+        MeshGradient::try_new(3, points).expect("three rows of three")
+    }
+
+    /// Handles of its own and those of a smooth curve take each other's place without a jump, at a
+    /// turn midway and as each run ends.
+    #[test]
+    fn the_curves_of_a_mesh_sent_elsewhere_do_not_jump() {
+        let [left, right, down] =
+            [(0.2, 0.5), (0.8, 0.5), (0.5, 0.9)].map(|(x, y)| Point::new(x, y));
+        for [from, to, on] in [
+            [None, None, Some(0.4)],
+            [Some(0.4), None, None],
+            [None, Some(0.4), None],
+            [Some(0.1), Some(0.4), Some(0.2)],
+        ] {
+            let first = MeshTrack::still(bent(left, from))
+                .try_sent(bent(right, to), after(0), fade(after(0)))
+                .expect("one grid");
+            let second = first
+                .try_sent(bent(down, on), after(400), fade(after(400)))
+                .expect("one grid");
+            let handles = |track: &MeshTrack, at| {
+                let held = track.mesh_at(after(at)).handles(1, 1);
+                [held.left, held.top, held.right, held.bottom]
+            };
+            let near = |was: [Offset<f64>; 4], is: [Offset<f64>; 4], most: f64| {
+                let furthest = std::iter::zip(was, is)
+                    .map(|(was, is)| (was - is).distance())
+                    .fold(0.0, f64::max);
+                assert!(furthest <= most, "{from:?} {to:?} {on:?}: {was:?} {is:?}");
+            };
+            near(handles(&first, 400), handles(&second, 400), 1e-9);
+            for at in 400..1_500 {
+                near(handles(&second, at), handles(&second, at + 1), 0.01);
+            }
+            assert_eq!(&second.mesh_at(after(1_400)), second.rest());
+        }
+    }
+
+    /// What is left of an earlier run ends with the new one, or sooner where it would have, and a mesh
+    /// that is sent elsewhere each frame costs no more for it.
+    #[test]
+    fn a_mesh_sent_elsewhere_arrives_with_the_last_run() {
+        let to = |x| mesh(Color::RED, Point::new(x, 0.5));
+        let sent = |track: &MeshTrack, x, at, millis| {
+            let length = Duration::from_millis(millis);
+            let fade = CubicBezierTrack::try_new(CubicBezier::EASE, after(at), length, 1.0, 0.0);
+            track
+                .try_sent(to(x), after(at), fade.expect("a fade"))
+                .expect("one grid")
+        };
+        let slow = sent(&MeshTrack::still(to(0.0)), 1.0, 0, 5_000);
+        let quick = sent(&slow, 0.2, 1_000, 100);
+        assert_eq!(quick.settles_at(), after(1_100));
+        assert_eq!(quick.mesh_at(after(1_100)), to(0.2));
+
+        let quick = sent(&MeshTrack::still(to(0.0)), 1.0, 0, 200);
+        let slow = sent(&quick, 1.2, 100, 5_000);
+        let furthest = (100..5_100)
+            .map(|at| middle(&slow, after(at)).x)
+            .fold(0.0, f64::max);
+        assert!(furthest < 1.3, "it does not go far past: {furthest}");
+
+        let mut follows = MeshTrack::still(to(0.0));
+        let mut runs = 0;
+        for frame in 0..200_u32 {
+            let was = middle(&follows, after(u64::from(frame) * 8)).x;
+            follows = sent(
+                &follows,
+                f64::from(frame) / 200.0,
+                u64::from(frame) * 8,
+                5_000,
+            );
+            let is = middle(&follows, after(u64::from(frame) * 8)).x;
+            assert!((was - is).abs() < 1e-9, "frame {frame}");
+            runs = runs.max(format!("{follows:?}").matches("Run {").count());
+        }
+        assert_eq!(runs, 8);
+    }
+
+    /// Quick and slow runs and springs that turn each other back never throw the mesh far past its
+    /// targets, but for the bounce a spring has by itself, and each turn keeps the speed.
+    #[test]
+    fn a_mesh_sent_elsewhere_again_and_again_does_not_fly_off() {
+        let to = |x| mesh(Color::RED, Point::new(x, 0.5));
+        let eased = |at, millis| {
+            let length = Duration::from_millis(millis);
+            MotionTrack::from(
+                CubicBezierTrack::try_new(CubicBezier::EASE_IN_OUT, after(at), length, 1.0, 0.0)
+                    .expect("a fade"),
+            )
+        };
+        let sprung = |at| {
+            let spring = Spring::try_new(1.0, 100.0, 10.0).expect("a spring of half damping");
+            MotionTrack::from(
+                SpringTrack::try_new(spring, after(at), 1.0, 0.0, 1e-4).expect("a fade"),
+            )
+        };
+        let play = |name: &str, sends: &[(u64, f64, MotionTrack)], most: f64| {
+            let mut track = MeshTrack::still(to(0.0));
+            let (mut least, mut furthest) = (0.0_f64, 0.0_f64);
+            for (turn, (at, x, fade)) in sends.iter().enumerate() {
+                let before = track.clone();
+                track = track.try_sent(to(*x), after(*at), *fade).expect("one grid");
+                let place = |track: &MeshTrack, at: f64| {
+                    let at = TrackTime::ZERO.saturating_add(Duration::from_secs_f64(at));
+                    middle(track, at).x
+                };
+                let now = Duration::from_millis(*at).as_secs_f64();
+                assert!(
+                    (place(&before, now) - place(&track, now)).abs() < 1e-9,
+                    "{name}, {turn}"
+                );
+                let ahead = |track| (place(track, now + 1e-5) - place(track, now)) / 1e-5;
+                let (was, is) = (ahead(&before), ahead(&track));
+                assert!((was - is).abs() < 0.05, "{name}, {turn}: {was}, {is}");
+                let until = sends.get(turn + 1).map_or(at + 6_000, |next| next.0);
+                for at in *at..until {
+                    let x = middle(&track, after(at)).x;
+                    (least, furthest) = (least.min(x), furthest.max(x));
+                }
+            }
+            assert!(
+                least > -0.2 && furthest < most,
+                "{name}: {least}, {furthest}"
+            );
+        };
+        play(
+            "a quick run and two slow ones",
+            &[
+                (0, 1.0, eased(0, 200)),
+                (100, 1.2, eased(100, 5_000)),
+                (120, 1.3, eased(120, 5_000)),
+            ],
+            1.301,
+        );
+        play(
+            "a bouncy spring turned back",
+            &[(0, 1.0, sprung(0)), (140, 0.0, sprung(140))],
+            0.8,
+        );
+        play(
+            "a bouncy spring cut short",
+            &[(0, 1.0, sprung(0)), (140, 0.0, eased(140, 600))],
+            0.9,
+        );
+        let mixed: Vec<_> = (0..40_u32)
+            .map(|turn| {
+                let at = u64::from(turn) * 20;
+                let fade = match turn % 3 {
+                    0 => eased(at, 200),
+                    1 => eased(at, 2_000),
+                    _ => sprung(at),
+                };
+                (at, f64::from(turn % 2), fade)
+            })
+            .collect();
+        play("many of each", &mixed, 1.1);
+    }
+
+    #[test]
+    fn a_run_between_other_grids_or_without_an_end_is_refused() {
+        let still = MeshTrack::still(mesh(Color::RED, Point::new(0.5, 0.5)));
+        let wide = MeshGradient::try_even(4, [Color::RED; 8]).expect("two rows of four");
+        assert_eq!(
+            still.try_sent(wide.clone(), after(0), fade(after(0))),
+            Err(TrackError::Grid)
+        );
+        assert_eq!(still.try_swaying(&wide, rounds(1)), Err(TrackError::Grid));
+        let moved = || mesh(Color::RED, Point::new(0.6, 0.5));
+        let endless = RepeatTrack::try_new(after(0), SECOND, 1.0, 0.0).expect("a second");
+        let back = CubicBezierTrack::try_new(CubicBezier::LINEAR, after(0), SECOND, 0.0, 1.0)
+            .expect("a second");
+        assert_eq!(
+            still.try_sent(moved(), after(0), endless),
+            Err(TrackError::Fade)
+        );
+        assert_eq!(
+            still.try_sent(moved(), after(0), back),
+            Err(TrackError::Fade)
+        );
+    }
+}

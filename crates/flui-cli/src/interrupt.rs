@@ -136,6 +136,20 @@ fn stop() {
     INTERRUPTED.store(true, Ordering::SeqCst);
 }
 
+/// Has the end of this process's standard input ask it to stop, as [`listen`] has a signal do: for a
+/// command another process started and keeps, which every system tells that way that nobody does any
+/// more.
+pub(crate) fn ends_with_its_input() {
+    listen();
+    // Where no thread starts, whoever started this ends it as they can.
+    let _ = std::thread::Builder::new()
+        .name("flui-input-end".into())
+        .spawn(|| {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+            stop();
+        });
+}
+
 /// Hears each of the signals that ask this process to stop, once it told `installed` that it does.
 /// One the CLI cannot listen for keeps its default and ends the CLI.
 #[cfg(unix)]

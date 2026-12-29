@@ -74,7 +74,8 @@ fn serve(stream: UnixStream, token: &str) {
     if !hello.contains(token) || !hello.contains(r#""protocol":"__PROTOCOL__""#) {
         return; // the real server closes unread on a wrong token
     }
-    writeln!(writer, r#"{{"hello":{{"protocol":"__PROTOCOL__","epoch":"0000001","capabilities":{{"paths":[],"pointers":[],"captures":[],"methods":["window.list","window.snapshot","element.perform_action","clock.set"]}}}}}}"#).unwrap();
+    let pid = std::process::id();
+    writeln!(writer, r#"{{"hello":{{"protocol":"__PROTOCOL__","epoch":"0000001","app":{{"name":"app","pid":{pid},"target":"desktop"}},"capabilities":{{"paths":[],"pointers":[],"captures":[],"methods":["window.list","window.snapshot","element.perform_action","clock.set"]}}}}}}"#).unwrap();
     for line in lines {
         let Ok(line) = line else { return };
         let id = field(&line, r#""id":"#).expect("id");
@@ -182,6 +183,8 @@ impl Mcp {
         command
             .current_dir(project)
             .env("NO_COLOR", "1")
+            // A continuous integration run asks for it, and a tool answers in plain text all the same.
+            .env("CARGO_TERM_COLOR", "always")
             .env_remove("FLUI_AGENT_ENDPOINT")
             .env_remove("FLUI_AGENT_TOKEN");
         if let Some(dir) = target_dir {
@@ -763,7 +766,7 @@ fn the_flags_of_mcp_say_which_tools_it_lists() {
             "[possible values: control, input",
         ),
         (&["--allow", "files"][..], "of the `control` group"),
-        (&["--allow", "os"][..], "[possible values: files]"),
+        (&["--allow", "os"][..], "[possible values: launch, files]"),
         (&["--idle-timeout", "0s"][..], "`never`"),
         (&["--keep-text"][..], "--traces <DIR>"),
         (
@@ -859,6 +862,118 @@ fn an_agent_reads_and_taps_the_app_run_with_agent_through_mcp() {
     let acted = acted.expect("the app saw the act");
     assert!(acted.contains(r#""target":{"element":"w1/e1"}"#), "{acted}");
     assert!(!session.exists(), "the session file goes with the run");
+}
+
+/// A model that is let to starts the app, reads why it does not build, mends it, and drives it. The
+/// app ends as the model lets it go, and with the server; a run of a person's is left alone.
+#[cfg(unix)]
+#[test]
+fn a_model_starts_the_app_and_its_end_ends_it() {
+    let tmp = TempDir::new().unwrap();
+    let app = fixture(tmp.path(), "flui");
+    let target = tmp.path().join("target");
+    let main = app.join("src/main.rs");
+    let builds = std::fs::read_to_string(&main).unwrap();
+    let desktop = json!({ "target": "desktop" });
+    let session = target.join("flui-agent.json");
+    // One that ended may wait for a parent to ask how.
+    let runs = |launched: &Value| {
+        let pid = launched["app"]["pid"].as_u64().expect("its process");
+        let state = if cfg!(target_os = "linux") {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            stat.rsplit_once(") ")
+                .map_or_default(|(_, state)| state.to_owned())
+        } else {
+            let listed = Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .expect("run ps");
+            String::from_utf8_lossy(&listed.stdout).trim().to_owned()
+        };
+        !state.is_empty() && !state.starts_with('Z')
+    };
+    let ends = |launched: &Value| {
+        (0..50).any(|_| {
+            let ended = !runs(launched);
+            if !ended {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            ended
+        })
+    };
+
+    std::fs::write(
+        &main,
+        format!("{builds}\nfn broken() -> u32 {{ nowhere }}\n"),
+    )
+    .unwrap();
+    let grant = ["--caps", "control", "--allow", "launch"];
+    let mut mcp = Mcp::start(&app, Some(&target), &grant);
+    let refused = mcp
+        .call("app_launch", desktop.clone())
+        .expect_err("it does not build");
+    assert_eq!(refused["code"], "platform", "{refused}");
+    let why = refused["message"].as_str().expect("a message");
+    assert!(
+        why.contains("`nowhere`") && why.contains("src/main.rs"),
+        "{why}"
+    );
+    assert!(!session.exists(), "the run that failed is over");
+
+    // An app that builds and ends as it starts leaves its last words.
+    std::fs::write(&main, "fn main() { panic!(\"no way to start\") }\n").unwrap();
+    let refused = mcp
+        .call("app_launch", desktop.clone())
+        .expect_err("it does not start");
+    let why = refused["message"].as_str().expect("a message");
+    assert!(
+        why.contains("code 101") && why.contains("no way to start"),
+        "{why}"
+    );
+    assert!(!session.exists(), "nothing is left to restart it");
+
+    std::fs::write(&main, &builds).unwrap();
+    let launched = mcp
+        .call("app_launch", desktop.clone())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(launched["windows"], json!(["w1@0001"]), "{launched}");
+    assert!(runs(&launched), "{launched}");
+    let process = mcp.call("app_process", json!({})).expect("the run answers");
+    assert_eq!(process["running"], true, "{process}");
+
+    // Another server's model finds it running, and has no say over it.
+    let mut other = Mcp::start(&app, Some(&target), &grant);
+    let refused = other
+        .call("app_launch", desktop.clone())
+        .expect_err("it runs already");
+    assert_eq!(refused["code"], "busy", "{refused}");
+    other.call("session_close", json!({})).expect("let go");
+    other.finish();
+    assert!(runs(&launched), "it is not the other's to end");
+
+    mcp.call("session_close", json!({})).expect("let go");
+    assert!(ends(&launched), "{launched}");
+    assert!(!session.exists(), "the session file goes with the run");
+
+    // A person's run that still builds has no app to answer, and its session is not written over.
+    let lock = std::fs::File::open(target.join("flui-agent.lock")).expect("the run's lock");
+    lock.try_lock_shared().expect("the launched run let it go");
+    let refused = mcp
+        .call("app_launch", desktop.clone())
+        .expect_err("a person's run builds");
+    assert_eq!(refused["code"], "busy", "{refused}");
+    assert_eq!(refused["retry"], "never", "{refused}");
+    drop(lock);
+
+    // An app may take its time to serve its first connection.
+    let slow = "fn main() {\n    std::thread::sleep(std::time::Duration::from_secs(3));\n";
+    std::fs::write(&main, builds.replacen("fn main() {\n", slow, 1)).unwrap();
+    let again = mcp
+        .call("app_launch", desktop)
+        .unwrap_or_else(|error| panic!("{error}"));
+    mcp.finish();
+    assert!(ends(&again), "{again}");
+    assert!(!session.exists(), "the session file goes with the server");
 }
 
 /// `flui mcp` reaches an Android app through the loopback port `adb forward` holds: the session

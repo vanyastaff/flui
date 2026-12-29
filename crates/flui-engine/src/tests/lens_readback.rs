@@ -212,8 +212,8 @@ fn cornered(lens: GlassLens, radii: [[f64; 2]; 4]) -> GlassLens {
         bottom_right,
         bottom_left,
     })
-    .bevel(parts.bevel)
-    .depth(parts.depth)
+    .bevel(parts.bevel.expect("stated by `lens`"))
+    .depth(parts.depth.expect("stated by `lens`"))
     .dispersion(parts.dispersion)
     .light(parts.light)
 }
@@ -284,6 +284,50 @@ fn a_lens_is_held_to_its_pane() {
             };
             model.check(&format!("{curve:?}, a radius of {radius}"), &glass, &flat);
         }
+    }
+}
+
+/// A bevel nobody stated follows the pane, a fifth of its shorter side up to 20 logical pixels, and
+/// the depth follows the bevel, so most of a low pane is flat. Under a map they grow with it.
+#[test]
+fn an_unstated_bevel_leaves_a_low_pane_flat() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let flat = shown(&renderer, []);
+    let low = Rect::from_xywh(20.0, 30.0, 100.0, 40.0);
+    for (over, scale, lens, bevel, depth) in [
+        (low, 1.0, GlassLens::new(0.0), 8.0, 14.4),
+        (low, 2.0, GlassLens::new(0.0), 8.0, 14.4),
+        (low, 0.25, GlassLens::new(0.0), 5.0, 9.0),
+        (
+            low,
+            1.0,
+            GlassLens::new(0.0).bevel(FilterLength::new(4.0)),
+            4.0,
+            7.2,
+        ),
+    ] {
+        let lens = lens.dispersion(UnitAmount::ZERO).light(RimLight::NONE);
+        let own = Rect::from_ltrb(
+            over.left() / scale,
+            over.top() / scale,
+            over.right() / scale,
+            over.bottom() / scale,
+        );
+        let map = Layer::from(TransformLayer::at_rest(Matrix4::scaling(scale, scale, 1.0)));
+        let clear = ImageFilter::blur(FilterLength::ZERO);
+        let glass = BackdropFilterLayer::new(clear, BlendMode::SrcOver, own);
+        let glass = shown(&renderer, [map, Layer::from(glass.with_lens(Some(lens)))]);
+        let model = Model {
+            over,
+            radii: [[0.0; 2]; 4],
+            power: 4,
+            bevel,
+            depth,
+            dispersion: 0.0,
+        };
+        model.check(&format!("a scale of {scale}"), &glass, &flat);
     }
 }
 

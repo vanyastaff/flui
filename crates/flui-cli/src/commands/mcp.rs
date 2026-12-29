@@ -7,7 +7,7 @@
 //! error path on stderr.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -17,8 +17,10 @@ use flui_driver::mcp::{App, Grant, Host, IDLE_TIMEOUT, authorities, groups, serv
 use flui_driver::trace::{TraceOptions, TraceSummary};
 use flui_protocol::error::ErrorObject;
 use flui_protocol::method::{Authority, Tier};
+use flui_protocol::session::LaunchParams;
 use serde_json::Value;
 
+use crate::agent::launched::LaunchedRun;
 use crate::agent::{Credentials, run};
 use crate::commands::drive::trace::{say_kept, say_text_is_left_out};
 use crate::error::{CliError, CliResult, ResultExt};
@@ -46,7 +48,9 @@ pub(crate) struct McpArgs {
     exclude_tools: Vec<String>,
 
     /// Let the model reach past the app: `files` lets it name files of the machine the app runs on,
-    /// for the app to read or write (`dialog_answer_path`, of the group `control`)
+    /// for the app to read or write (`dialog_answer_path`, of the group `control`), and `launch` lets it
+    /// build and start the project in the working directory, and end it (`app_launch`, of the group
+    /// `control`)
     #[arg(
         long,
         value_name = "AUTHORITY",
@@ -182,6 +186,7 @@ pub(crate) fn execute(args: McpArgs) -> CliResult<()> {
     }
     let project = Project {
         session: args.session,
+        launched: None,
     };
     serve(
         io::BufReader::new(io::stdin()),
@@ -197,12 +202,26 @@ pub(crate) fn execute(args: McpArgs) -> CliResult<()> {
 struct Project {
     /// A session file named with `--session`, which wins over discovery.
     session: Option<PathBuf>,
+    /// The run a model asked for, whose app wins over both.
+    launched: Option<LaunchedRun>,
+}
+
+impl Project {
+    fn session(&self) -> Option<&Path> {
+        self.launched
+            .as_ref()
+            .and_then(LaunchedRun::session)
+            .or(self.session.as_deref())
+    }
 }
 
 impl Host for Project {
     fn app(&mut self) -> Result<App, ErrorObject> {
-        let credentials = Credentials::find(self.session.as_deref())
-            .map_err(|error| run::no_app(error.to_string()))?;
+        if let Some(ended) = self.launched.as_mut().and_then(LaunchedRun::ended) {
+            return Err(ended);
+        }
+        let credentials =
+            Credentials::find(self.session()).map_err(|error| run::no_app(error.to_string()))?;
         Ok(App {
             endpoint: credentials.endpoint,
             token: credentials.token,
@@ -215,8 +234,18 @@ impl Host for Project {
         params: Value,
         interrupt: &Interrupt,
     ) -> Result<Value, ErrorObject> {
-        let mut run = run::connect(self.session.as_deref(), interrupt)?;
+        let mut run = run::connect(self.session(), interrupt)?;
         run::call(&mut run, method, params, interrupt)
+    }
+
+    fn launch(&mut self, params: &LaunchParams, interrupt: &Interrupt) -> Result<(), ErrorObject> {
+        self.end_launched();
+        self.launched = Some(LaunchedRun::start(params, interrupt)?);
+        Ok(())
+    }
+
+    fn end_launched(&mut self) {
+        self.launched = None;
     }
 
     fn kept(&mut self, trace: flui_driver::Result<TraceSummary>) {
@@ -268,6 +297,7 @@ mod tests {
             };
             let grant = Grant {
                 tiers: vec![group],
+                authorities: authorities(),
                 ..Grant::default()
             };
             let listed: Vec<String> = grant
