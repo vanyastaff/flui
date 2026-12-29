@@ -1,7 +1,7 @@
 ### Added
 
 - **`flui-protocol`**: three rules of a screen's layout, each a value of `AuditRule`. `content_overflow`: a row, a
-  column, a wrap, a grid or a table holds content past its edge, or a text is painted past its box. `text_cut`: lines of
+  column, a wrap, a grid, a table or an overflow bar holds content past its edge, or a text is painted past its box. `text_cut`: lines of
   a text are clipped or left out and no ellipsis
   says so. `unreachable`: a control has no size, or stands outside the window where nothing scrolls it into view. A finding of the first two
   says how much room it lacks and, in a debug build, the line of the application that made the box

@@ -117,7 +117,7 @@ impl PipelineOwner {
                         && self.last_paint_drew_slot(presented.id, slot)
                 })
                 .count();
-            let Some((size, fit)) = fit_of(node).filter(|_| presented.opacity > 0.0) else {
+            let Some((size, fit)) = fit_of(node) else {
                 continue;
             };
             let is_seen = |text: &PresentedNode, rest| {
