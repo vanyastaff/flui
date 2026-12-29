@@ -142,8 +142,8 @@ will not be drawn. Every other accepted frame settles once, on every exit, under
 
 ### A slot's frame
 
-`GpuContext::draw_slot` is the one sequence for a window's frame and tick, a scene lent to a window, an
-offscreen slot's frame and a headless capture:
+`GpuContext::draw_slot` is the one sequence for a window's frame and tick, a scene lent to a window, a
+standing or an offscreen slot's frame and a headless capture:
 
 1. **Refuse** a lost device, a slot that is not attached and a draw the slot does not take, before any
    work. A slot with no surface or no size answers `NotShown`.
@@ -470,6 +470,10 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
 - **A partial frame never draws into the swapchain**, whose images have no age. It draws into the slot's
   retained image, in place, which is then copied whole to the surface ([ADR-0464]). A full frame draws into the
   surface, unless the surface cannot be read or shows another encoding.
+- **A standing slot shows the retained image itself** (`SlotTarget::Standing`, [ADR-0554] §5): no surface, no blit,
+  and `GpuContext::standing_image` lends the view. A frame of a new size is drawn into an image of its own, and the
+  old one stays lent until that frame is committed. A fault leaves the image lent and its next frame whole; one a
+  browser tells after the frame has the next frame drawn into another image.
 - **The present names the rectangles** the frame redrew, measured against the last present.
 - **A clear writes the window's background** ([ADR-0469]).
 
@@ -548,7 +552,7 @@ time of day ages nothing; seconds measure only how long nothing was drawn.
 |---|---|---|
 | The end of a turn that drew | the memory pass | what is over the budget, and what no draw used for its holder's number of draws |
 | A chunk recorded over the budget | `FramePainter::hold_budget` | entries of earlier draws |
-| A pressure notice | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache down to half the budget. `Critical`: both classes, and what is not in them: scratch, unregistered programs, the blitter's pipelines, the retained images of hidden windows |
+| A pressure notice | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache down to half the budget. `Critical`: both classes, and what is not in them: scratch, unregistered programs, the blitter's pipelines, the retained images of hidden windows. A hidden standing image stays, since the application may sample it |
 | No window is shown | `FramePainter::release_transient` | the transient class |
 | Nothing drawn for `IDLE_RECLAIM_AFTER` | `RasterBackend::reclaim_transient`, once a stretch | the transient class, which a frame refills without recording anything again |
 

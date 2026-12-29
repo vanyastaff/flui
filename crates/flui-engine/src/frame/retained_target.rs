@@ -1,5 +1,8 @@
-//! Single in-place retained image per presentation slot (ADR-0464 §1,
-//! superseding ADR-0100's candidate copy).
+//! The retained image of a presentation slot, drawn in place (ADR-0464 §1,
+//! superseding ADR-0100's candidate copy). A slot holds one, and a second only
+//! where the image is itself what is shown (ADR-0554 §5): the one shown stands
+//! until another, of a new size or in place of one a late fault may name, holds
+//! a frame.
 //!
 //! A retained frame draws directly into its one retained image inside the
 //! frame's single submission. `valid` is cleared immediately before
@@ -25,6 +28,13 @@ use flui_foundation::{FrameStamp, MemoryHolderKind};
 #[derive(Default)]
 pub(crate) struct RetainedTarget {
     slot: Option<Slot>,
+    /// Whether the image is itself what the presentation shows, with no copy of it presented
+    /// (ADR-0554 §5): it is then not let go before another holds a frame.
+    is_shown_itself: bool,
+    /// The image shown while the one in `slot` holds no frame yet; only of a target that
+    /// [is shown itself](Self::shown_itself). A browser tells of a fault after the frame commits, so
+    /// there it goes before the one that follows it is known to be whole.
+    standing: Option<Slot>,
     valid: bool,
     /// Stamp of the frame that last committed pixels into this retained image
     /// (ADR-0472 §2); cleared whenever `valid` is cleared.
@@ -44,6 +54,11 @@ struct Slot {
     format: wgpu::TextureFormat,
     domain: Arc<DeviceDomain>,
     permit: Arc<PreparedPermit>,
+    /// Whether a frame committed into the image.
+    has_frame: bool,
+    /// Whether a fault told late may name the image itself, so that no other frame is drawn into
+    /// it.
+    is_suspect: bool,
     /// Taken by [`RetainedTarget::retire`]; a slot dropped with it leaves
     /// its bytes counted.
     charge: Option<Charge>,
@@ -68,6 +83,60 @@ impl std::fmt::Debug for RetainedTarget {
 }
 
 impl RetainedTarget {
+    /// A target whose image is itself what the presentation shows
+    /// ([`Self::shown`]). A fault does not drop it: what a fault left in it
+    /// is shown until the next frame, which draws it whole.
+    pub(crate) fn shown_itself() -> Self {
+        Self {
+            is_shown_itself: true,
+            ..Self::default()
+        }
+    }
+
+    /// The image to show, of a target that [is shown itself](Self::shown_itself): the last one a
+    /// frame committed into, of the size before a resize until a frame of the new one commits.
+    pub(crate) fn shown(&self) -> Option<&wgpu::TextureView> {
+        self.standing
+            .as_ref()
+            .or(self.slot.as_ref())
+            .filter(|slot| slot.has_frame)
+            .map(|slot| &slot.view)
+    }
+
+    /// Settles a frame the device refused. The image goes, since an object
+    /// wgpu returned invalid may live in it. Where it is itself what is
+    /// shown, only one no frame committed into goes, and the image shown
+    /// before it is back.
+    pub(crate) fn fault(&mut self) {
+        if !self.is_shown_itself {
+            self.release();
+            return;
+        }
+        self.invalidate();
+        if self.slot.as_ref().is_some_and(|slot| !slot.has_frame) {
+            let refused = self.slot.take();
+            self.retire(refused);
+            self.slot = self.standing.take();
+        }
+    }
+
+    /// Settles a fault told after its frame committed, as a browser tells
+    /// it. An image held may be what the device refused, and it is all there is to show, so the
+    /// next frame is drawn into another.
+    pub(crate) fn late_fault(&mut self) {
+        if !self.is_shown_itself {
+            self.release();
+            return;
+        }
+        self.invalidate();
+        for slot in [self.slot.as_mut(), self.standing.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            slot.is_suspect = true;
+        }
+    }
+
     pub(crate) fn is_valid(&self) -> bool {
         self.valid
     }
@@ -80,10 +149,11 @@ impl RetainedTarget {
     /// Marks the retained image valid after the frame's error-scope verdict
     /// reports no fault (ADR-0464 §2), its fills drawn by `fills`.
     pub(crate) fn commit(&mut self, fills: FillRoute) {
-        debug_assert!(
-            self.slot.is_some(),
-            "BUG: committing a retained frame requires an allocated slot"
-        );
+        let slot = (self.slot.as_mut())
+            .expect("BUG: committing a retained frame requires an allocated slot");
+        slot.has_frame = true;
+        let replaced = self.standing.take();
+        self.retire(replaced);
         self.valid = true;
         self.fills = fills;
     }
@@ -115,10 +185,11 @@ impl RetainedTarget {
         Some((&slot.texture, slot.format, slot.size, frame))
     }
 
-    /// Drops the retained image.
+    /// Drops the retained image, one that stands for it included.
     pub(crate) fn release(&mut self) {
-        let slot = self.slot.take();
-        self.retire(slot);
+        for slot in [self.slot.take(), self.standing.take()] {
+            self.retire(slot);
+        }
         self.valid = false;
         self.last_frame = None;
     }
@@ -137,10 +208,10 @@ impl RetainedTarget {
         for (_, charge) in self.retiring.drain(..) {
             charge.forget();
         }
-        if let Some(slot) = self.slot.as_mut()
-            && let Some(charge) = slot.charge.take()
-        {
-            charge.forget();
+        for slot in [self.slot.as_mut(), self.standing.as_mut()] {
+            if let Some(charge) = slot.and_then(|slot| slot.charge.take()) {
+                charge.forget();
+            }
         }
     }
 
@@ -204,18 +275,30 @@ impl RetainedTarget {
             return Ok((&slot.view, &slot.texture, Arc::clone(&slot.permit)));
         }
 
-        let compatible = self.slot.as_ref().is_some_and(|slot| {
-            slot.size == size && slot.format == format && Arc::ptr_eq(&slot.domain, domain)
-        });
-        if compatible {
-            self.settle(ledger);
-        } else {
-            if let Some(obsolete) = self.slot.take() {
+        let fits = |slot: &Slot| {
+            !slot.is_suspect
+                && slot.size == size
+                && slot.format == format
+                && Arc::ptr_eq(&slot.domain, domain)
+        };
+        if !self.slot.as_ref().is_some_and(fits)
+            && let Some(obsolete) = self.slot.take()
+        {
+            self.valid = false;
+            if self.is_shown_itself && obsolete.has_frame {
+                // Nothing stood before it: the frame it holds let that go.
+                self.standing = Some(obsolete);
+            } else {
                 self.retire(Some(obsolete));
-                self.valid = false;
-                domain.poll();
             }
-            self.settle(ledger);
+            domain.poll();
+        }
+        if self.slot.is_none() {
+            // Of a target resized there and back, a frame between refused its image included.
+            self.slot = self.standing.take_if(|standing| fits(standing));
+        }
+        self.settle(ledger);
+        if self.slot.is_none() {
             let permit = domain.reserve(PreparedCost::objects(2))?;
             encoder.count_texture_creations(1);
             let texture = domain.device().create_texture(&wgpu::TextureDescriptor {
@@ -244,6 +327,8 @@ impl RetainedTarget {
                 format,
                 domain: Arc::clone(domain),
                 permit,
+                has_frame: false,
+                is_suspect: false,
                 charge: Some(ledger.charge(
                     MemoryHolderKind::RetainedImages,
                     MemoryClass::Retained,

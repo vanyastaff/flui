@@ -75,6 +75,7 @@
 //!
 //! [`web_time`]: https://docs.rs/web-time
 
+#![forbid(unsafe_code)]
 #![cfg_attr(
     test,
     allow(

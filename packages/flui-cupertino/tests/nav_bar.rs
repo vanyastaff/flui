@@ -29,7 +29,10 @@ fn bar_window(height: u32) -> TestWindow {
 /// `RenderConstrainedBox`, so an absolute count would be misleading).
 pub fn leading_middle_and_trailing_all_mount() {
     let mut empty = Tester::mount_unobserved(CupertinoNavigationBar::new(), bar_window(44));
-    let empty_constrained_box_count = empty.frame().render_all::<RenderConstrainedBox>().len();
+    let empty_constrained_box_count = empty
+        .frame()
+        .render_all::<Mounted<RenderConstrainedBox>>()
+        .len();
     empty.finish();
 
     let mut t = Tester::mount_unobserved(
@@ -44,7 +47,7 @@ pub fn leading_middle_and_trailing_all_mount() {
         .only::<RenderParagraph>()
         .expect("the middle Text must mount as a RenderParagraph");
     assert_eq!(
-        frame.render_all::<RenderConstrainedBox>().len(),
+        frame.render_all::<Mounted<RenderConstrainedBox>>().len(),
         empty_constrained_box_count + 2,
         "both the leading and trailing SizedBox must mount, on top of the bar's own"
     );
@@ -204,7 +207,7 @@ pub fn the_middle_is_centred_until_it_would_reach_a_side() {
             ),
             bar_window(44),
         );
-        let boxes = t.frame().render_all::<RenderConstrainedBox>();
+        let boxes = t.frame().render_all::<Mounted<RenderConstrainedBox>>();
         let rect = |width, height| {
             let placed = sized(&boxes, width, height)
                 .rect()

@@ -42,6 +42,7 @@ members = [
     "crates/flui-app",    # Per-window UiRuntimes and the run loop
     "crates/flui-driver", # Drives a running app: locate, act, wait, report (ADR-0238)
     "crates/flui-cli",    # `flui` CLI: create, run, build, doctor, devices
+    "crates/flui-embed",  # An interface in an application's own loop (ADR-0554)
 
     # pkg: official packages, built on flui-sdk alone (ADR-0088)
     "packages/flui-material",   # Material Design theming and the M3 widget catalog
@@ -651,6 +652,7 @@ unexpected_cfgs = { level = "deny", check-cfg = [
     'cfg(fuzzing)',
     'cfg(flui_dev_reload)',
     'cfg(flui_dev_image)',
+    'cfg(kani)',
 ] }
 # unsafe_op_in_unsafe_fn: edition 2024 already warns; denying states that an
 # `unsafe fn` body is not itself an unsafe block, so each operation inside it

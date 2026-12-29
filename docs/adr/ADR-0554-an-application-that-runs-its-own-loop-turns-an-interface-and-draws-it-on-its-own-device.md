@@ -129,11 +129,12 @@ an embedded interface does not have: its display is the application's loop.
 `EmbeddedUi` is `!Send`: it stays on the thread that made it, as every `UiRuntime` does. `turn` takes
 `&mut self` and `input` too, so a callback of the interface cannot call back into either.
 
-`flui-embed` implements `PlatformWindow` for an interface with no window: its state is what the
-application said (size, scale, visible, focused), and window commands and popups are refused at
-admission, so a menu stays inside the interface. What the interface asks of its surroundings goes
-through the seams every host has: the cursor and the text-input target are read from `EmbeddedUi`
-after a turn, and the rest are capabilities the application registers
+`flui-embed` implements `PlatformWindow` for an interface with no window of its own: its state is what
+the application said (size, scale, visible, focused). The application's window is not the interface's to
+change, so `ctx.window()` answers `None` as in any tree without a window, and a menu stays inside the
+interface. What the interface asks of its surroundings goes through the seams every host has: the
+cursor and the text-input target are read from `EmbeddedUi` after a turn, and the rest are capabilities
+the application registers
 ([ADR-0152](ADR-0152-capability-seam-revised.md)); one it does not register answers the typed
 `Unsupported` it answers on any host.
 
@@ -147,8 +148,12 @@ a given start (`starting_at`), since today it starts at the instant it is made.
 - A `now` before the last one is taken as the last one. The clock never runs back and never panics
   for it.
 - Input carries an `EventTime`, the offset from the first `now`; `ui.event_time(instant)` makes one.
-  An event later than the clock is delivered as of the next turn's `now`.
-- Time stands still between turns.
+  A key is delivered when it is handed over, since the application asks at once whether it was used; a
+  pointer too, unless a frame is not on the screen yet: then the turn that hears of its end delivers it
+  (ADR-0305 §4).
+  One later than the last turn brings the clock to its own time first, so an application that collects
+  its input between two turns has a long press at its time all the same.
+- Between turns the clock moves only with the events.
 
 ### 4. A frame is a value that settles itself
 
@@ -210,9 +215,10 @@ interface listens to the newest, so it has one painter at a time and never waits
 
 An interface at rest draws nothing: the application samples what is there. The texture is cleared to
 transparent, so it stands over a scene as an overlay or on a surface inside it. A small change draws
-its damage alone. That needs a retained image, which only a window's slot has: an offscreen slot today
-draws every frame whole (`FramePlan::Direct`), so the slot of an embedded interface runs the window
-slot's retained plan, and the retained image is itself what the painter lends, with no blit after it.
+its damage alone. That needs a retained image, which an offscreen slot has not: it draws every frame
+whole (`FramePlan::Direct`). So an embedded interface has a slot of its own kind,
+`SlotTarget::Standing`. It runs the window slot's retained plan, and the retained image is itself what
+the painter lends, with no blit after it.
 
 `draw` submits on its own. Work the application submits after it sees the new pixels, and work
 submitted before does not, which is the order of the calls. A resized interface gets a new texture
@@ -220,10 +226,16 @@ with the first frame of the new size that is drawn without a fault; until then `
 one, so the painter keeps both while it draws.
 
 **After a fault** `texture()` is still the image the frame was drawn into, and what the fault left in it
-may show until the next frame, which draws it whole. A window never shows such an image, because it
-presents a copy of the retained one (ADR-0464), and lets the retained one go. The painter lends the
-retained one itself: a copy would double the memory of every interface to hide what a fault, already a
-defect or an exhausted device, shows for one frame.
+may show until the next frame, which draws it whole. A fault of the first frame of a new size leaves the
+old one, and takes the new one with it. A window never shows such an image, because it presents a copy of
+the retained one (ADR-0464), and lets the retained one go. The painter lends the retained one itself: a
+copy would double the memory of every interface to hide what a fault, already a defect or an exhausted
+device, shows for one frame. A browser tells of a fault only after the frame settled. The old image has
+gone by then, so what the fault left is what shows, and the next frame is drawn into another image, since
+the fault may name this one itself.
+
+A hidden interface keeps its texture, also when the system is short of memory: the application may still
+sample it. The application frees it by dropping the painter.
 
 ### 6. A borrowed device keeps its owner's handlers, and the engine hears through them
 
@@ -327,14 +339,10 @@ it is the first thing an engine's author meets.
 - Bad, because a third host joins the runner and the test kit.
 - Neutral, because the crate stays `evolving` until two applications outside this repository use it.
 
-ADR-0083's "A public embedder API … is still designed separately" and its list of the runtime's
-dependents name this record in the change that adds the crate.
-
 ### Confirmation
 
 - The compiler: `EmbeddedUi` is `!Send`, `EmbeddedFrame` and `PaintLink` are `Send`
-  (`static_assertions`), `Turn` is `#[must_use]`, and a compile-fail case shows that a callback cannot
-  hold `EmbeddedUi` while `turn` runs.
+  (`static_assertions`), `Turn` is `#[must_use]`, and `turn` and `input` take `&mut self`.
 - Turn: `managed_and_embedded_runs_draw_the_same_scenes` (one script of input, resizes and times
   through `Headless` and through `EmbeddedUi`), `a_long_press_comes_due_while_two_frames_are_held`,
   `a_timeline_that_starts_in_the_past_delivers_a_double_tap`, `a_track_runs_to_rest_and_the_turns_stop`.

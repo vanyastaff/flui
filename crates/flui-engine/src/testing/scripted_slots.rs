@@ -47,6 +47,8 @@ pub enum AttachedTarget {
     Window,
     /// An offscreen texture of this size and format.
     Offscreen(DeviceSize, wgpu::TextureFormat),
+    /// A standing image, of the size and format it was attached at.
+    Standing(DeviceSize, wgpu::TextureFormat),
 }
 
 /// One call the executor made on a [`ScriptedSlots`] backend.
@@ -867,6 +869,7 @@ impl RasterBackend for ScriptedSlots {
         let attached = match target {
             SlotTarget::Window(_) => AttachedTarget::Window,
             SlotTarget::Offscreen { size, format } => AttachedTarget::Offscreen(size, format),
+            SlotTarget::Standing { size, format } => AttachedTarget::Standing(size, format),
         };
         // The surface, if any, drops here, after the script is released.
         self.succeed(SlotCall::Attach(slot, attached), "attach")

@@ -218,8 +218,8 @@ impl TextureKey {
             && sides != sides.map(whole_cells)
     }
 
-    /// The key of the texture a draw reads that lets the sampler tile `image`: the texels of
-    /// [`Self::drawn`] with none past the image's, which a wrapped read would take.
+    /// The key of the texture an image shader and a 3D scene read, which the sampler can tile:
+    /// the texels of [`Self::drawn`] with none past the image's, which a wrapped read would take.
     pub(crate) fn standalone(image: &Image, mip_chain: bool) -> Self {
         let drawn = Self::drawn(image, mip_chain);
         let is_packed = image.pixels() == ImagePixels::Rgba8
@@ -234,7 +234,7 @@ impl TextureKey {
 
     /// The key of `image`'s texture with the texels as the image gives them, for a shader
     /// that weighs their alpha itself or reads other data than a colour from them: a
-    /// fragment program and a 3D material.
+    /// fragment program and a 3D material's data maps.
     ///
     /// It is the key of [`Self::drawn`] too for an opaque `KTX2` image, which says so before its
     /// texels are read, and for an image wider than sRGB whose chain needs no texel past its own.

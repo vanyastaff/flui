@@ -38,12 +38,12 @@ use super::raster_thread::{Attached, attach_command, epoch, frame};
 const ORDERS: u64 = 400;
 
 /// A time that is never up in a run.
-const NEVER_UP: Duration = Duration::from_secs(3600);
+pub(super) const NEVER_UP: Duration = Duration::from_secs(3600);
 
 /// A latch one thread sets and another waits for: the event a host's wake
 /// posts to its window's thread, and a platform's wait for the raster thread.
 #[derive(Default)]
-struct Event {
+pub(super) struct Event {
     set: CrossThreadMutex<bool>,
     changed: CrossThreadCondvar,
 }
@@ -54,7 +54,7 @@ impl Event {
         self.changed.notify_all();
     }
 
-    fn take(&self) {
+    pub(super) fn take(&self) {
         let mut set = self.set.lock();
         while !*set {
             self.changed.wait(&mut set);
@@ -76,22 +76,22 @@ impl OwnerWait for Event {
 }
 
 /// An owner with a raster thread over the scripted backend.
-struct Owner {
-    handle: ExecutorHandle,
-    sender: RasterSender,
-    backend: ScriptedSlots,
-    woken: Arc<Event>,
+pub(super) struct Owner {
+    pub(super) handle: ExecutorHandle,
+    pub(super) sender: RasterSender,
+    pub(super) backend: ScriptedSlots,
+    pub(super) woken: Arc<Event>,
 }
 
 /// One slot of an [`Owner`], with the frames it owes a settlement for.
-struct Window {
-    at: Attached,
+pub(super) struct Window {
+    pub(super) at: Attached,
     owed: VecDeque<FrameEpoch>,
     settled: Vec<FrameOutcome>,
 }
 
 impl Owner {
-    fn start(owner_wait: Option<Arc<dyn OwnerWait>>) -> Self {
+    pub(super) fn start(owner_wait: Option<Arc<dyn OwnerWait>>) -> Self {
         let backend = ScriptedSlots::new();
         let woken = Arc::new(Event::default());
         let wakes = Arc::clone(&woken);
@@ -111,7 +111,7 @@ impl Owner {
     }
 
     /// Send an attach and do not wait for its answer.
-    fn open(&self, presentation: usize) -> Window {
+    pub(super) fn open(&self, presentation: usize) -> Window {
         let slot = self.sender.mint_slot().expect("a slot id is left");
         let receipt = self
             .sender
@@ -208,7 +208,7 @@ impl Owner {
     }
 
     /// The calls about `slot`.
-    fn calls(&self, slot: SlotId) -> Vec<SlotCall> {
+    pub(super) fn calls(&self, slot: SlotId) -> Vec<SlotCall> {
         let about = |call: &SlotCall| match *call {
             SlotCall::Attach(id, _)
             | SlotCall::Render(id, _)

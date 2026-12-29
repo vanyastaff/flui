@@ -837,6 +837,16 @@ fn a_sheared_corner_is_cut_by_both_its_sides() {
         };
         for (shape, outer, hole) in &cases {
             let drawn = drawn_coverage(&renderer, shape, affine);
+            // A pixel and a half within the lower side, midway between the corners.
+            let down = outer.bottom() - 1.5;
+            let inked = ((phase.1 + down) as usize, (phase.0 + 2.0 * down) as usize);
+            let whole = drawn[inked.0 * SIDE as usize + inked.1];
+            if whole < 1.0 - 1.5 * LEVEL {
+                failures.push(format!(
+                    "{} at {phase:?}: the ink beside its lower side has {whole:.3}",
+                    shape.name
+                ));
+            }
             let outer = sides_of(*outer);
             let hole = hole.map(sides_of);
             for (at, &coverage) in drawn.iter().enumerate() {
