@@ -880,7 +880,9 @@ impl WindowMessages for WindowProc {
             | WindowStep::SettingChanged
             | WindowStep::Closed
             | WindowStep::PointerLocked(_)
-            | WindowStep::PlacementChanged => {}
+            | WindowStep::PlacementChanged
+            | WindowStep::PopupOpened(_)
+            | WindowStep::PopupHidden(_) => {}
         }
     }
 
