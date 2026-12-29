@@ -983,6 +983,11 @@ impl FluiContentView {
         })
     }
 
+    /// Whether the menu bar is offered a key that this view's content left or hears next.
+    pub(crate) fn offers_the_handlers_key(&self) -> bool {
+        self.ivars().keys.offers_the_handlers_key()
+    }
+
     /// Whether an entry of the menu bar took the key.
     fn offer_to_menu_bar(&self, event: &KeyDown) -> bool {
         NSApplication::sharedApplication(self.mtm())

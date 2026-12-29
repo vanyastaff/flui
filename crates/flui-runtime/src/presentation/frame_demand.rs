@@ -64,8 +64,9 @@ impl PresentationState {
     /// texture frame the held version owes ([`Self::owes_texture_frame`]),
     /// the frame a window that lost what it showed is owed
     /// ([`Self::owes_lost_content`]), a background the held scene does not
-    /// clear to ([`Self::owes_background`]), or changed debug overlays on a
-    /// published scene ([`Self::owes_debug_overlays`]). None changes the tree.
+    /// clear to ([`Self::owes_background`]), changed debug overlays on a
+    /// published scene ([`Self::owes_debug_overlays`]), or the tracks of a scene that only frames move
+    /// ([`Self::owes_tracks`]). None changes the tree.
     /// The one answer every frame gate reads: the runner's tree work, the frame
     /// work a settlement wakes for, an unseen window's and sampling admission.
     pub(crate) fn owes_publication(&self) -> bool {
@@ -73,6 +74,7 @@ impl PresentationState {
             || self.owes_lost_content()
             || self.owes_background()
             || self.owes_debug_overlays()
+            || self.owes_tracks()
     }
 
     /// Whether frame work waits on this presentation: a demand its clock

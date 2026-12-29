@@ -39,6 +39,7 @@ mod keyboard_modifiers;
 mod motion_tracks;
 mod nested_scroll;
 mod pointer_vocabulary;
+mod random_trees;
 mod refresh_indicator;
 mod reorderable;
 mod reorderable_grid;
@@ -224,6 +225,7 @@ mod media_query_fields;
 mod menu_anchor;
 #[path = "menu_bar.rs"]
 mod menu_bar;
+mod menu_bar_system;
 #[path = "menu_entries.rs"]
 mod menu_entries;
 #[path = "menu_page_actions.rs"]

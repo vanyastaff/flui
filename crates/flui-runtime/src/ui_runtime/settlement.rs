@@ -795,6 +795,7 @@ impl UiRuntime {
                     // published again for one until a frame applies a version (ADR-0334 §4).
                     if render_verdict == SubmitVerdict::Refused {
                         producer.scene.refuse(shown);
+                        producer.tracks_refused(epoch);
                     }
                     let mut held = FirstPanic::new();
                     if render_verdict == SubmitVerdict::Failed
@@ -836,6 +837,10 @@ impl UiRuntime {
                 }
             }
         });
+        // Before the hover and the input that follow this settlement read where the tracks stand.
+        if shown_on_screen {
+            post_submit.contain(|| self.tracks_drawn_with(producer, telemetry.frame_time));
+        }
         // The GPU refused the frame's work (ADR-0460 §2): reported for every settlement that
         // carries a fault, after the verdict's retry is armed, since the handler is user code.
         // A dropped frame its verdict did not count (a retry, a frame a later one shows) is

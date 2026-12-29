@@ -124,7 +124,9 @@ impl EmbeddedUi {
         })
         // The floor guards a settlement whose wake may be lost. A frame here leaves its verdict
         // and wakes in its own `Drop`, so the settlement cannot be.
-        .with_floor_owed(|_| false);
+        .with_floor_owed(|_| false)
+        // A frame is drawn when the application likes, and nothing draws beside it.
+        .with_tracks_in_frames();
         if let Some(capabilities) = capabilities {
             host = host.with_capabilities(capabilities);
         }

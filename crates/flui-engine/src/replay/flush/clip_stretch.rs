@@ -111,6 +111,11 @@ pub(super) fn clip_stretches<'a>(
         },
         DrawRun::Glyph(_) => |segment, at| {
             let glyph = &segment.glyph_batch.instances[at];
+            let [width, height] = glyph.size.map(f32::from);
+            (glyph.clip_id() != 0, width * height)
+        },
+        DrawRun::PlacedGlyph(_) => |segment, at| {
+            let glyph = &segment.placed_glyph_batch.instances[at];
             let [_, _, width, height] = glyph.dst_rect;
             (glyph.clip_id != 0, scaled(width * height, glyph.transform))
         },

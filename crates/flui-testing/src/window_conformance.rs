@@ -381,6 +381,7 @@ fn sample_commands(state: &WindowState) -> Vec<WindowCommand> {
             ),
         )))),
         WindowCommand::Popup(PopupCommand::Close(popup)),
+        WindowCommand::MenuBar(None),
     ];
     commands.splice(1..1, position);
     commands
