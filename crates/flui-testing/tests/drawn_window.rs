@@ -12,7 +12,8 @@ use flui_painting::DrawOp;
 use flui_painting::paint::{Image, TextureId};
 use flui_painting::styling::Color;
 use flui_testing::frame::{
-    CapturedRenderer, DrawList, Present, RasterImage, RasterizeError, Seam, WindowFrame,
+    CapturedRenderer, DrawList, Present, RasterAdapter, RasterImage, RasterizeError, Seam,
+    WindowFrame,
 };
 use flui_testing::scenario::{TestError, TestWindow, Tester, WindowSpec};
 use flui_view::prelude::*;
@@ -95,6 +96,10 @@ impl Rectangles {
 }
 
 impl Present for Rectangles {
+    fn adapter(&self) -> RasterAdapter<'_> {
+        RasterAdapter::new("rectangles", "1", "memory")
+    }
+
     fn present(&mut self, frame: WindowFrame<'_>) -> Result<RasterCounters, RasterizeError> {
         let frames = {
             let mut frames = self.screen.frames.borrow_mut();
@@ -117,6 +122,7 @@ impl Present for Rectangles {
         if fault == Fault::Refuses {
             return Err("the device\nwas lost".into());
         }
+        let mut counters = RasterCounters::default();
         for command in &DrawList::of_scene(Some(frame.version), |_| true) {
             let drawn = match &command.op {
                 DrawOp::Rect { rect, paint } => Some((*rect, bytes(paint.color))),
@@ -131,9 +137,10 @@ impl Present for Rectangles {
             };
             if let Some((rect, pixel)) = drawn {
                 self.fill(frame.damage, command.transform.transform_rect(&rect), pixel);
+                counters.chunks_recorded += 1;
             }
         }
-        Ok(RasterCounters::default())
+        Ok(counters)
     }
 
     fn kept(&self) -> Result<RasterImage, RasterizeError> {
@@ -179,6 +186,17 @@ fn a_window_s_kept_image_is_its_scene_drawn_whole() {
         };
         assert!(region.area() < 100 * 80 / 4, "{region:?}");
     }
+
+    let report = t.frame().report().raster;
+    assert_eq!(
+        report.map(|counters| counters.chunks_recorded),
+        Some(2),
+        "the frame's report carries what its renderer did"
+    );
+    assert_eq!(
+        t.frame().capture().taken_on().renderer,
+        CapturedRenderer::Drew("rectangles, 1, memory".to_owned())
+    );
 
     let recomputed = t.recompute();
     assert_eq!(recomputed.held.last(), Some(&Seam::Pixels));
@@ -302,7 +320,7 @@ impl ViewState<Video> for Showing {
 
 /// A new image of an external texture is drawn where the texture stands, on a frame whose scene
 /// changed nothing, and a renderer opened for the frame computed whole is given the image fed
-/// before it was opened.
+/// before it was opened, as is one opened for a window of another size.
 ///
 /// Fails if the kept image misses a texture's new image, or if the cold renderer draws the
 /// texture without one.
@@ -326,6 +344,8 @@ fn a_texture_s_new_image_reaches_the_kept_image_and_the_one_drawn_whole() {
     let later = t.frame().capture();
     assert_eq!(earlier.record(Seam::Scene), later.record(Seam::Scene));
     assert_ne!(earlier.record(Seam::Pixels), later.record(Seam::Pixels));
+    assert_eq!(t.recompute().held.last(), Some(&Seam::Pixels));
+    t.resize(120, 90, std::num::NonZeroU32::MIN);
     assert_eq!(t.recompute().held.last(), Some(&Seam::Pixels));
 }
 

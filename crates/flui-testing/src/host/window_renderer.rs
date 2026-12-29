@@ -7,15 +7,18 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_foundation::{RasterCounters, SurfaceGeneration};
-use flui_layer::testing::{Present, RasterImage, RasterizeError, WindowFrame};
+use flui_layer::testing::{Present, RasterAdapter, RasterImage, RasterizeError, WindowFrame};
 use flui_layer::{
     DamageRegion, FullReason, RasterBase, RedrawScratch, ScenePublication, SceneVersion,
     SurfaceKey, TextureUpdates,
 };
 
+/// Answers a renderer of a window of so many device pixels.
+type Open = dyn Fn((u32, u32)) -> Result<Box<dyn Present>, RasterizeError>;
+
 /// Opens a renderer of a window of so many device pixels, one that has kept nothing.
 #[derive(Clone)]
-pub(crate) struct OpenRenderer(Rc<dyn Fn((u32, u32)) -> Result<Box<dyn Present>, RasterizeError>>);
+pub(crate) struct OpenRenderer(Rc<Open>);
 
 impl OpenRenderer {
     pub(crate) fn new(
@@ -82,40 +85,37 @@ impl WindowRenderer {
         size: (u32, u32),
         updates: &TextureUpdates,
     ) -> Option<RasterCounters> {
+        // Taken for the call and put back once the frame is drawn, so one that is refused or
+        // unwinds is never drawn over; the refusal stands until then too.
+        let kept = self.kept.take().filter(|_| size == self.surface.size);
         if size != self.surface.size {
             self.surface = SurfaceKey::new(size, self.surface.generation.next());
-            self.kept = None;
         }
         self.textures.merge(copy_of(updates));
         // A renderer that kept nothing holds no texture to release.
         self.textures.retired.clear();
-        let drawn = if let Some(kept) = &mut self.kept {
+        self.last = Some(publication.clone());
+        self.refused = Some("the renderer panicked in the frame".to_owned());
+        let drawn = if let Some(mut kept) = kept {
             let damage = self.base.damage_for(
                 publication,
                 self.surface,
                 updates.changed(),
                 &mut self.scratch,
             );
-            // Until the frame is drawn the image kept is of no version: a renderer that
-            // refuses or unwinds leaves it so.
-            self.base.forget();
             kept.present(WindowFrame::new(&publication.scene, damage, updates))
+                .map(|counters| (kept, counters))
         } else {
-            self.base.forget();
-            whole(&self.open, size, &publication.scene, &self.textures).map(|(opened, counters)| {
-                self.kept = Some(opened);
-                counters
-            })
+            whole(&self.open, size, &publication.scene, &self.textures)
         };
-        self.last = Some(publication.clone());
         match drawn {
-            Ok(counters) => {
+            Ok((kept, counters)) => {
+                self.kept = Some(kept);
                 self.base.shown(publication.scene.id(), self.surface);
                 self.refused = None;
                 Some(counters)
             }
             Err(error) => {
-                self.kept = None;
                 self.refused = Some(error.to_string());
                 None
             }
@@ -123,7 +123,7 @@ impl WindowRenderer {
     }
 
     /// Draws the frame presented last again with `updates`, which came after it: nothing but the
-    /// textures changed.
+    /// textures changed. What it cost joins no report: the frame it belongs to has settled.
     pub(super) fn present_textures(&mut self, updates: &TextureUpdates) {
         if let Some(mut last) = self.last.take() {
             last.base = Some(last.scene.id());
@@ -133,20 +133,20 @@ impl WindowRenderer {
         }
     }
 
-    /// The image the window's renderer keeps.
-    pub(super) fn image(&self) -> Result<RasterImage, String> {
+    /// The image the window's renderer keeps, and the adapter it is drawn on.
+    pub(super) fn image(&self) -> Result<DrawnImage, String> {
         match (&self.kept, &self.refused) {
-            (Some(kept), _) => kept.kept().map_err(|error| error.to_string()),
+            (Some(kept), _) => DrawnImage::of(kept.as_ref()),
             (None, Some(refused)) => Err(refused.clone()),
             (None, None) => Err("the window has presented no frame".to_owned()),
         }
     }
 
     /// `version` drawn whole by a renderer opened for it, at the size of the window's.
-    pub(super) fn image_from_nothing(&self, version: &SceneVersion) -> Result<RasterImage, String> {
-        whole(&self.open, self.surface.size, version, &self.textures)
-            .and_then(|(opened, _)| opened.kept())
-            .map_err(|error| error.to_string())
+    pub(super) fn image_from_nothing(&self, version: &SceneVersion) -> Result<DrawnImage, String> {
+        let (opened, _) = whole(&self.open, self.surface.size, version, &self.textures)
+            .map_err(|error| error.to_string())?;
+        DrawnImage::of(opened.as_ref())
     }
 }
 
@@ -169,4 +169,27 @@ fn copy_of(updates: &TextureUpdates) -> TextureUpdates {
     copy.surfaces.clone_from(&updates.surfaces);
     copy.retired.clone_from(&updates.retired);
     copy
+}
+
+/// An image read back from a renderer.
+pub(crate) struct DrawnImage {
+    pub(crate) image: RasterImage,
+    /// The adapter it was drawn on, as a capture's header names it.
+    pub(crate) adapter: String,
+}
+
+impl DrawnImage {
+    fn of(renderer: &dyn Present) -> Result<Self, String> {
+        let image = renderer.kept().map_err(|error| error.to_string())?;
+        let RasterAdapter {
+            name,
+            driver_info,
+            backend,
+            ..
+        } = renderer.adapter();
+        Ok(Self {
+            image,
+            adapter: format!("{name}, {driver_info}, {backend}"),
+        })
+    }
 }

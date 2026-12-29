@@ -359,7 +359,7 @@ A kit function is not on for every mount: the catalog of render objects
 **The engine.** It computes a frame in two steps with the Command IR between them (ADR-0006), and
 it keeps two things from one frame to the next: the recordings of chunks that did not change, and
 the image a partial frame draws its damage over (ADR-0304 §9). A headless window presents to a
-sink that draws nothing, so today neither is reached by a test above the engine.
+sink that draws nothing unless the test mounts it with a renderer.
 
 ADR-0400 §6 gives the kit one seam to the engine, `Rasterize`: a layer tree in and pixels out, by
 a renderer that keeps nothing between two calls. It stands, and `Settled::golden` compares its
@@ -384,6 +384,8 @@ pub trait Present {
     fn present(&mut self, frame: WindowFrame<'_>) -> Result<RasterCounters, RasterizeError>;
     /// The kept image: the `Pixels` record.
     fn kept(&self) -> Result<RasterImage, RasterizeError>;
+    /// The adapter, which a capture's header names (`CapturedRenderer::Drew`).
+    fn adapter(&self) -> RasterAdapter<'_>;
 }
 
 pub trait Rasterize {
@@ -416,6 +418,7 @@ impl TestWindow {
   like any other, which `Rasterize`, given a layer tree alone, could not draw. The two share the
   device and nothing else: a capture, a golden or a `recompute` between two frames changes neither
   the next frame's counts nor its kept image.
+- **One rule for a frame's damage.** A window mounted with the renderer has a sink that keeps an
   image, and `FrameSink`'s contract gives every such sink one rule, `flui_layer::RasterBase`.
   `RasterBase::damage_for` answers what the publication damaged, the users of the frame's texture
   updates and the threshold over both, so every host and the kit's sink compose a frame's damage
@@ -423,12 +426,11 @@ impl TestWindow {
   lost device, a dead executor) stays its own, and
   `flui-app`'s tests hold it: under a headless test run the engine's frame protocol and the
   base's rule, not the host.
-- **Motion is drawn at rest.** A frame is drawn with its motion tracks where they come to rest, so an
+- **Motion is drawn at rest.** `present` draws a frame with its motion tracks where they come to rest, so an
   image does not depend on the clock and one with an endless track compares too. What a track draws
   on its way is the executor's, which its own tests hold.
-- **Counts by frame.** `present` returns the counts of its frame, and the connection sums them
-  over the frames of one move of the clock, where it sums the build, pipeline and scene sections
-  of `Frame::report`. No reader drains them.
+- **Counts by frame.** `present` returns the counts of its frame, and the frame's report carries them
+  (`FrameReport::raster`).
 - **A renderer that fails** leaves the capture without `Raster` and `Pixels` and its header with
   the reason (`CapturedRenderer::Refused`), and `recompute` answers `TestError::NotDrawn`: a frame
   that did not draw is not one that compared equal. The next frame is drawn whole by a renderer
@@ -456,7 +458,9 @@ frame. The sink hands them over as the frame settles (`FrameSettlement::counters
 queued, `FrameSink::take_raster_counters` for one it presented inline), the runtime records them
 on the frame's `FrameSnapshot::raster` and its `frame_telemetry` event, and `FrameReport::raster`
 copies them for the frame a pump settled, none for a pump that settled none. A headless window
-draws nothing, so its frames carry none unless a test hands its sink counts of its own
+mounted with a renderer reports what its `present` answered, but not the cost of a frame drawn
+again for textures a reload brought after it, and one without a renderer reports none unless a
+test hands its sink counts of its own
 (`HeadlessHost::report_raster_counters`). A frame's own counts (the walk, the recording, the GPU
 work) are the sum of its passes. The pipelines compiled on the frame path and the recordings the
 cache evicted are the work of the painter every window of a GPU context shares: a delivered
@@ -530,7 +534,7 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   first seam where it shows, and one that shows in none is not found.
 - Bad, because the recomputation shares every formula with the incremental path: it finds what
   was not recomputed, never what is computed wrongly.
-- Bad, because `Raster` and `Pixels` exist only where an adapter does: a run without one holds
+- Bad, because the engine's `Raster` and `Pixels` exist only where an adapter does: a run without one
   neither and names the engine by nothing.
 - Bad, because the cold frame shares the replay and the shaders with the kept one: a pixel both
   get wrong is found by a golden or an oracle of the engine, not by `recompute`.
@@ -562,8 +566,9 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   adapter: a renderer of rectangles that leaves its first image as it was stands behind the seam.
   Beside it `a_window_s_kept_image_is_its_scene_drawn_whole`,
   `a_refused_frame_leaves_no_image_and_the_next_is_drawn_whole`,
-  `a_resized_window_is_drawn_at_its_new_size` and
-  `a_texture_s_new_image_reaches_the_kept_image_and_the_one_drawn_whole`.
+  `a_resized_window_is_drawn_at_its_new_size`,
+  `a_texture_s_new_image_reaches_the_kept_image_and_the_one_drawn_whole` and
+  `a_renderer_that_panicked_is_replaced_and_given_the_textures_again`.
 - The engine's tests of the two seams (`Present::kept` over a run of frames against a cold frame,
   a cold draw beside a window's renderer, one scene's `Raster`
   record after frames that filled the atlases and the recording cache) and the perf scenarios that

@@ -6,14 +6,14 @@
 
 use flui_foundation::RasterCounters;
 
-use super::RasterizeError;
+use super::{RasterAdapter, RasterizeError};
 use crate::{DamageRegion, SceneVersion, TextureUpdates};
 
 /// One frame of a window, as the raster side is handed it.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct WindowFrame<'a> {
-    /// The scene to draw, its motion tracks at rest.
+    /// The scene to draw.
     pub version: &'a SceneVersion,
     /// What to draw over the image kept, as [`RasterBase`](crate::RasterBase) composed it.
     pub damage: DamageRegion,
@@ -77,7 +77,13 @@ impl RasterImage {
 /// The renderer of one window of a fixed size, which keeps from one frame to the next what the
 /// renderer an application presents through keeps.
 pub trait Present {
+    /// The adapter the frames are drawn on.
+    fn adapter(&self) -> RasterAdapter<'_>;
+
     /// Draws `frame` over the image kept, and answers what the raster side did for it.
+    ///
+    /// Every motion track of the scene is drawn where it comes to rest, whatever moment the frame
+    /// was presented at: an image kept and one drawn from nothing are of one moment.
     ///
     /// # Errors
     ///

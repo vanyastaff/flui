@@ -58,7 +58,7 @@ flowchart TB
 | `Semantics` | дерево семантики конвейера; очертание агента (`flui_protocol::tree::outline`) несёт `ref=eN`, который выдаёт процесс, и не несёт геометрии | печать дерева строкой на узел (`flui_rendering::testing::seam::semantics`): конфигурация узла, преобразование и прямоугольник |
 | `Scene` | `Frame::layers` и `Frame::draw_list`, оба из показанной сцены | печать слоёв сцены и её `DrawList` текстом |
 | `Raster` | Command IR закрыт в движке; его тесты сравнивают байты записи кэширующего и холодного захвата | печать холодной записи текстом через `Rasterize::record` |
-| `Pixels` | нет (TP20) | картинка, которую хранит рендерер окна (`Present::kept`): хэш и размеры, сам кадр файлом рядом |
+| `Pixels` | нет (TP20) | картинка, которую хранит рендерер окна (`Present::kept`): размеры и отпечаток каждой строки пикселей |
 
 Правила текста одни: строка на узел или команду, отступ по глубине, число с плавающей точкой
 печатается кратчайшей записью, которая читается обратно в то же значение, узел назван местом в
@@ -263,9 +263,9 @@ layout, сухой baseline), сверяется с тем, что он раск
 | `flui_view::testing` | очертание элементов | `testing` |
 | `flui_rendering::testing` | печать снимка как `Configuration` и `Layout`; чтение содержимого границ как `Paint`; контракт intrinsic, сухого layout и сухого baseline мимо кэша | `testing` |
 | `flui-rendering` | `PipelineOwner::reassemble` чистит кэш layout узла и снимает с него layout-poison | исправление дефекта |
-| `flui_layer::testing` | трейты `Rasterize` (с `record`) и `Present`, `RasterImage`, `RasterCounts` | `testing` |
+| `flui_layer::testing` | трейты `Rasterize` (с `record`) и `Present`, `WindowFrame`, `RasterImage` | `testing` |
 | `flui-layer`, `flui-app` | damage пользователей текстур кадра переезжает из `RasterHost` в `RasterBase` | продуктовый код, перенос |
-| `flui_testing::golden` | реэкспорт трейтов; рендерер кита для тестов без адаптера; приёмник окна с рендерером | фичи кита |
+| `flui_testing::frame`, `TestWindow::drawn_by` | реэкспорт `Present`; приёмник окна с рендерером (`host::window_renderer`) | всегда |
 | `flui_engine::testing` | реализация трейтов над `RetainedCapture`; печать Command IR | `testing` |
 | `flui-engine`, цель `perf` | сценарии движка без слоёв над ним | тесты |
 | `flui-engine`, цель `golden` | набор примитивов | TP20 |

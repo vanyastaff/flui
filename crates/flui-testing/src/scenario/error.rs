@@ -187,7 +187,7 @@ pub enum TestError {
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
-    /// The renderer the window was mounted with drew no image of a frame a recomputation compares
+    /// The renderer the window was mounted with gave no image of a frame a recomputation compares
     /// ([`TestWindow::drawn_by`](super::TestWindow::drawn_by)).
     #[non_exhaustive]
     NotDrawn {
@@ -420,7 +420,7 @@ impl TestError {
             Self::NotDrawn { reason, .. } => {
                 write!(
                     f,
-                    "the window's renderer drew no image to compare: {reason}"
+                    "the window's renderer gave no image to compare: {reason}"
                 )
             }
             Self::NotRecomputed { .. } => f.write_str(

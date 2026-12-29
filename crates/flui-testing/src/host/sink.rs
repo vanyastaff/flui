@@ -6,11 +6,10 @@ use std::num::NonZeroU32;
 
 use flui_layer::{
     LayerTree, Lineage, ScenePublication, SceneVersion, TextureRegistry, TextureUpdates,
-    testing::RasterImage,
 };
 use flui_runtime::sink::{FrameSink, SubmitVerdict};
 
-use super::window_renderer::{OpenRenderer, WindowRenderer};
+use super::window_renderer::{DrawnImage, OpenRenderer, WindowRenderer};
 
 /// The frame sink of a [`HeadlessHost`](super::HeadlessHost): a surface of fixed size that
 /// presents every scene and keeps the last version, unless told to leave
@@ -158,13 +157,13 @@ impl HeadlessSink {
 
     /// The image the window's renderer keeps, or why there is none; `None` at a window mounted with
     /// no renderer.
-    pub(crate) fn kept_image(&self) -> Option<Result<RasterImage, String>> {
+    pub(crate) fn kept_image(&self) -> Option<Result<DrawnImage, String>> {
         Some(self.renderer.as_ref()?.image())
     }
 
     /// The scene presented last drawn whole by a renderer that kept nothing; `None` as
     /// [`Self::kept_image`].
-    pub(crate) fn image_from_nothing(&self) -> Option<Result<RasterImage, String>> {
+    pub(crate) fn image_from_nothing(&self) -> Option<Result<DrawnImage, String>> {
         let renderer = self.renderer.as_ref()?;
         Some(match self.version() {
             Some(version) => renderer.image_from_nothing(version),
@@ -301,16 +300,19 @@ impl FrameSink for HeadlessSink {
         self.textures.retired.clear();
         let lineage = publication.scene.id().lineage();
         self.unclaimed = None;
+        let mut unclaimed = None;
         if let Some((_, registry)) = self.registries.iter().find(|(of, _)| *of == lineage) {
             registry.take_updates_into(&mut self.textures);
         } else {
-            self.unclaimed = Some(lineage);
+            unclaimed = Some(lineage);
         }
         self.reported_raster = self.next_raster.take();
         if let Some(renderer) = &mut self.renderer {
             let drawn = renderer.present(&publication, self.size, &self.textures);
             self.reported_raster = self.reported_raster.or(drawn);
         }
+        // Once the frame is drawn: a renderer that unwinds leaves none to give the textures to.
+        self.unclaimed = unclaimed;
         self.cadence = publication.cadence;
         self.last = Some((publication.scene, OnceCell::new()));
         self.submits = self.submits.saturating_add(1);

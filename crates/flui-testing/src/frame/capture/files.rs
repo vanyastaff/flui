@@ -30,7 +30,7 @@ use flui_platform::TargetPlatform;
 use flui_protocol::client::FrameCaptureWrite;
 
 use super::CapturedImage;
-use super::{CaptureHeader, CapturedRenderer, FrameCapture};
+use super::{CaptureHeader, CapturedRenderer, FrameCapture, one_line};
 use crate::scenario::Headless;
 use crate::seam::Seam;
 
@@ -233,7 +233,7 @@ fn header_text(header: &CaptureHeader, seams: &[Seam]) -> String {
     let scale = scale.map_or_else(|| "none".to_owned(), |scale| scale.get().to_string());
     let renderer = match renderer {
         CapturedRenderer::Absent => "absent".to_owned(),
-        CapturedRenderer::Drew => "drew".to_owned(),
+        CapturedRenderer::Drew(adapter) => format!("drew: {adapter}"),
         CapturedRenderer::Refused(reason) => format!("refused: {reason}"),
     };
     let seams = seams
@@ -398,14 +398,14 @@ fn parse_header(text: &str) -> Result<(CaptureHeader, Vec<Seam>), (usize, String
         .parse::<u64>()
         .map_err(|_| (line, format!("`{frame}` is not a count of frames")))?;
     let (line, renderer) = field("renderer")?;
-    let renderer = match renderer {
-        "absent" => CapturedRenderer::Absent,
-        "drew" => CapturedRenderer::Drew,
-        other => CapturedRenderer::refused(
-            other
-                .strip_prefix("refused: ")
-                .ok_or_else(|| (line, format!("`{other}` is no answer of a renderer")))?,
-        ),
+    let renderer = if renderer == "absent" {
+        CapturedRenderer::Absent
+    } else if let Some(adapter) = renderer.strip_prefix("drew: ") {
+        CapturedRenderer::Drew(one_line(adapter))
+    } else if let Some(reason) = renderer.strip_prefix("refused: ") {
+        CapturedRenderer::Refused(one_line(reason))
+    } else {
+        return Err((line, format!("`{renderer}` is no answer of a renderer")));
     };
     let (line, listed) = field("seams")?;
     let mut seams = Vec::new();
@@ -516,6 +516,27 @@ mod tests {
                     "{printed}\nplatform=unknown\nsettled=false\nstep=0\nframe=0\nrenderer=absent\nseams=\n"
                 )
             );
+            assert_eq!(
+                FrameCapture::try_read(root.path()).expect("the capture is read back"),
+                capture
+            );
+        }
+    }
+
+    /// What a renderer answered reads back as it was written, an empty answer included.
+    ///
+    /// Fails if a refusal reads back as a drawn frame, or an adapter is lost.
+    #[test]
+    fn every_answer_of_a_renderer_survives_its_header() {
+        for renderer in [
+            CapturedRenderer::Drew("llvmpipe (LLVM 20), Mesa 26.1, vulkan".to_owned()),
+            CapturedRenderer::Refused("the device was lost".to_owned()),
+            CapturedRenderer::Refused(String::new()),
+        ] {
+            let root = tempfile::tempdir().expect("a scratch directory");
+            let mut capture = capture(Size::new(800.0, 600.0), None);
+            capture.header.renderer = renderer;
+            capture.write(root.path()).expect("the capture is written");
             assert_eq!(
                 FrameCapture::try_read(root.path()).expect("the capture is read back"),
                 capture

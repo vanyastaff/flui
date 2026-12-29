@@ -891,7 +891,7 @@ impl HeadlessHost {
         // presentation's texture updates now, from the registry its new
         // lineage names.
         self.track_textures();
-        self.sink.claim_textures();
+        first_panic.contain(|| self.sink.claim_textures());
         // A window whose root the turn attached is answered once its first
         // frame has built it.
         first_panic.contain(|| {
@@ -1239,24 +1239,35 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::time::Duration;
 
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use flui_layer::testing::{Present, RasterImage, RasterizeError, WindowFrame};
+    use flui_layer::testing::{Present, RasterAdapter, RasterImage, RasterizeError, WindowFrame};
     use flui_painting::paint::TextureId;
 
     use super::window_renderer::OpenRenderer;
     use super::{HeadlessHost, HeadlessWindow};
 
-    /// A renderer that draws nothing and lists the textures each frame gave it an image of.
-    struct TexturesGiven(Rc<RefCell<Vec<Vec<TextureId>>>>);
+    /// A renderer that draws nothing, lists the textures each frame gave it an image of, and panics
+    /// in a frame while the flag is set.
+    struct TexturesGiven {
+        given: Rc<RefCell<Vec<Vec<TextureId>>>>,
+        panics: Rc<Cell<bool>>,
+    }
 
     impl Present for TexturesGiven {
+        fn adapter(&self) -> RasterAdapter<'_> {
+            RasterAdapter::new("none", "none", "none")
+        }
+
         fn present(
             &mut self,
             frame: WindowFrame<'_>,
         ) -> Result<flui_foundation::RasterCounters, RasterizeError> {
-            self.0.borrow_mut().push(frame.textures.changed().collect());
+            self.given
+                .borrow_mut()
+                .push(frame.textures.changed().collect());
+            assert!(!self.panics.get(), "the device panicked");
             Ok(flui_foundation::RasterCounters::default())
         }
 
@@ -1310,7 +1321,10 @@ mod tests {
         let given = Rc::new(RefCell::new(Vec::new()));
         let opened = Rc::clone(&given);
         host.draw_with(OpenRenderer::new(move |_| {
-            Ok(Box::new(TexturesGiven(Rc::clone(&opened))))
+            Ok(Box::new(TexturesGiven {
+                given: Rc::clone(&opened),
+                panics: Rc::default(),
+            }))
         }));
         let registry = host
             .ui_runtime()
@@ -1358,6 +1372,70 @@ mod tests {
             Some(&vec![texture.id()]),
             "the window's renderer is given it too"
         );
+    }
+
+    /// A renderer that panics in a frame raises from the pump, is not drawn over, and the one opened
+    /// for the next frame is given the texture image the panicked frame had taken.
+    ///
+    /// Fails if the renderer that unwound stays the window's, whose next frame carries no texture, or
+    /// if a panic of the frame drawn again for its late textures leaves the turn unfinished.
+    #[test]
+    fn a_renderer_that_panicked_is_replaced_and_given_the_textures_again() {
+        for reloads in [false, true] {
+            let mut host = HeadlessHost::new(HeadlessWindow::new(100, 100));
+            let given = Rc::new(RefCell::new(Vec::new()));
+            let panics = Rc::new(Cell::new(false));
+            let (opened, flag) = (Rc::clone(&given), Rc::clone(&panics));
+            let count = Rc::new(Cell::new(0));
+            let counted = Rc::clone(&count);
+            host.draw_with(OpenRenderer::new(move |_| {
+                counted.set(counted.get() + 1);
+                Ok(Box::new(TexturesGiven {
+                    given: Rc::clone(&opened),
+                    panics: Rc::clone(&flag),
+                }))
+            }));
+            let registry = host
+                .ui_runtime()
+                .texture_registry(host.ui_runtime().presentation_id())
+                .expect("the window's registry");
+            let texture = registry.register().expect("a texture id");
+            host.attach(&flui_widgets::Texture::new(texture.id()))
+                .expect("root");
+            let _ = host.pump(Duration::ZERO);
+            let _ = host.pump(Duration::ZERO);
+            assert_eq!(count.get(), 1);
+
+            texture.submit_frame(flui_painting::paint::Image::from_rgba8(
+                1,
+                1,
+                vec![7, 7, 7, 255],
+            ));
+            if reloads {
+                let reload = host.ui_runtime().command_sender().request_reassemble();
+                reload.expect("the inbox takes the reload");
+            }
+            panics.set(true);
+            catch_unwind(AssertUnwindSafe(|| host.pump(Duration::ZERO)))
+                .expect_err("the renderer's panic is raised");
+            assert!(host.sink().kept_image().expect("drawn").is_err());
+
+            panics.set(false);
+            for _ in 0..4 {
+                let _ = host.pump(Duration::from_secs(1));
+            }
+            assert_eq!(count.get(), 2, "one renderer is opened after the panic");
+            assert!(
+                given
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .take(2)
+                    .any(|frame| *frame == [texture.id()]),
+                "reloads: {reloads}, {:?}",
+                given.borrow()
+            );
+        }
     }
 
     /// The kept tree holds what an adapter holds: a node an incremental

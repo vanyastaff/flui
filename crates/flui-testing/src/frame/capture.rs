@@ -77,17 +77,16 @@ pub struct CaptureHeader {
 pub enum CapturedRenderer {
     /// The window was mounted with no renderer, so nothing draws its frames.
     Absent,
-    /// It keeps an image, which the capture holds at [`Seam::Pixels`].
-    Drew,
-    /// It keeps no image, for this reason, in one line.
+    /// It keeps an image, which the capture holds at [`Seam::Pixels`], drawn on this adapter: its
+    /// name, driver and backend, in one line.
+    Drew(String),
+    /// It drew no frame, or its image could not be read back, for this reason, in one line.
     Refused(String),
 }
 
-impl CapturedRenderer {
-    /// The refusal `reason` states, its line breaks and runs of blanks each one space.
-    fn refused(reason: &str) -> Self {
-        Self::Refused(reason.split_whitespace().collect::<Vec<&str>>().join(" "))
-    }
+/// `text`, its line breaks and runs of blanks each one space, as a line of a header holds it.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<&str>>().join(" ")
 }
 
 /// Which image a capture holds at [`Seam::Pixels`].
@@ -311,11 +310,13 @@ impl<S> Headless<S> {
         };
         match drawn {
             None => {}
-            Some(Ok(image)) => {
-                hold(Seam::Pixels, pixels_record(&image));
-                capture.header.renderer = CapturedRenderer::Drew;
+            Some(Ok(drawn)) => {
+                hold(Seam::Pixels, pixels_record(&drawn.image));
+                capture.header.renderer = CapturedRenderer::Drew(one_line(&drawn.adapter));
             }
-            Some(Err(reason)) => capture.header.renderer = CapturedRenderer::refused(&reason),
+            Some(Err(reason)) => {
+                capture.header.renderer = CapturedRenderer::Refused(one_line(&reason));
+            }
         }
         capture
     }

@@ -57,7 +57,7 @@ pub use self::recompute::Recomputation;
 use crate::FrameReport;
 use crate::scenario::{Find, Headless, Observed, Target, TestError, Tester};
 pub use crate::seam::{Divergence, Divergences, Seam};
-pub use flui_layer::testing::{Present, RasterImage, RasterizeError, WindowFrame};
+pub use flui_layer::testing::{Present, RasterAdapter, RasterImage, RasterizeError, WindowFrame};
 
 /// One presented frame of a [`Headless`] connection, lent by [`Tester::frame`]: nothing acts or
 /// pumps while it lives, so every read through it reads the same frame.

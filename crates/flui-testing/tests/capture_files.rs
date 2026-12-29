@@ -315,6 +315,7 @@ fn a_header_in_another_form_is_refused_at_its_line() {
         ("seams=build", "seams=build ", 8),
         ("seams=build\n", "seams=build", 8),
         ("renderer=absent", "renderer=gone", 7),
+        ("renderer=absent", "renderer=drew: a  b", 7),
         ("renderer=absent\n", "", 7),
         ("platform=linux\n", "", 3),
         ("settled=false\n", "", 4),
