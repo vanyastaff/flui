@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use wgpu::naga::{
     Module, ResourceBinding, ShaderStage,
-    back::{hlsl, pipeline_constants::process_overrides},
+    back::{PipelineConstants, hlsl, pipeline_constants::process_overrides},
     front::wgsl,
     valid::{Capabilities, ModuleInfo, ValidationFlags, Validator},
 };
@@ -122,6 +122,16 @@ fn write(
         &parsed.info,
         Some((kind, stage.entry_point)),
         &constants,
+    )
+    .map_err(|error| NotWritten::because(&error))?;
+    // wgpu applies the overrides twice: wgpu-core gives them their values as it checks the stage,
+    // and hands wgpu-hal a module that still lists them, which is then compacted without the
+    // expressions the first turn folded. The names of the text are numbered after that.
+    let (module, info) = process_overrides(
+        &module,
+        &info,
+        Some((kind, stage.entry_point)),
+        &PipelineConstants::default(),
     )
     .map_err(|error| NotWritten::because(&error))?;
     let mut source = String::new();

@@ -172,6 +172,10 @@ impl<S: AnimatedClipShape> Inspect for RenderAnimatedClip<S> {
 impl<S: AnimatedClipShape> Render for RenderAnimatedClip<S> {
     type Children = Through;
 
-    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
-        .clip(|shown| S::paint_clip(shown.node.clip(shown.size), shown.node.behavior));
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.clip(|shown| {
+        Some(S::paint_clip(
+            shown.node.clip(shown.size),
+            shown.node.behavior,
+        ))
+    });
 }

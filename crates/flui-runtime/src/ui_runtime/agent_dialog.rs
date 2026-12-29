@@ -253,6 +253,7 @@ impl Serve for method::DialogAnswer {
         ctx: &mut ServeContext<'_, DialogAnswered>,
         params: DialogAnswerParams,
     ) -> Answer<DialogAnswered> {
+        // On the wire the bound holds as the answer is read; one given in this process is typed already.
         if params.answer.contents_bytes() > MAX_ANSWER_BYTES {
             return Answer::Now(Err(AgentError::InvalidArgument {
                 reason: "the files of one answer hold at most 512 KiB together; a larger one is \

@@ -9,6 +9,7 @@
 //! write: a sliver that never lays out allocates nothing, and the box
 //! nodes that fill the tree stop paying for sliver geometry.
 
+use std::cell::Cell;
 use std::fmt::Debug;
 
 use flui_foundation::geometry::Size;
@@ -30,6 +31,19 @@ pub trait LayoutRecord<G, C>: Default + Clone + Debug {
     fn clear_geometry(&mut self);
     /// Forgets the constraints.
     fn clear_constraints(&mut self);
+    /// Which layout this is the record of: bumped every time the node is laid out for real, past the
+    /// short-circuit, so a node whose cached geometry was reused does not advance.
+    ///
+    /// Paired with `RenderState::placed_generation` on the node's children: a child is part of this
+    /// layout exactly when its `placed_generation` equals this value. **Paint and hit-test** read
+    /// that comparison and skip the rest.
+    ///
+    /// Starts at 1, the value `placed_generation` starts at, so an untouched parent and its
+    /// untouched children agree: see that field for why "no evidence" has to mean "placed". The
+    /// first real layout advances this to 2 and stamps the children it laid out, which is the first
+    /// moment the two can differ. The record keeps it because its own padding has the room, which
+    /// every node of the tree would otherwise pay for.
+    fn generation(&self) -> &Cell<u32>;
 }
 
 /// The box protocol's record, kept inline.
@@ -43,6 +57,7 @@ pub struct BoxLayoutRecord {
     constraints: BoxConstraints,
     has_size: bool,
     has_constraints: bool,
+    generation: Cell<u32>,
 }
 
 impl Default for BoxLayoutRecord {
@@ -52,11 +67,17 @@ impl Default for BoxLayoutRecord {
             constraints: BoxConstraints::ZERO,
             has_size: false,
             has_constraints: false,
+            generation: Cell::new(1),
         }
     }
 }
 
 impl LayoutRecord<Size, BoxConstraints> for BoxLayoutRecord {
+    #[inline]
+    fn generation(&self) -> &Cell<u32> {
+        &self.generation
+    }
+
     #[inline]
     fn geometry(&self) -> Option<&Size> {
         self.has_size.then_some(&self.size)
@@ -94,8 +115,20 @@ impl LayoutRecord<Size, BoxConstraints> for BoxLayoutRecord {
 
 /// The sliver protocol's record, out of line and allocated on its first
 /// write. Clearing keeps the allocation: the next layout writes it again.
-#[derive(Debug, Clone, Default)]
-pub struct SliverLayoutRecord(Option<Box<SliverLayoutParts>>);
+#[derive(Debug, Clone)]
+pub struct SliverLayoutRecord {
+    parts: Option<Box<SliverLayoutParts>>,
+    generation: Cell<u32>,
+}
+
+impl Default for SliverLayoutRecord {
+    fn default() -> Self {
+        Self {
+            parts: None,
+            generation: Cell::new(1),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 struct SliverLayoutParts {
@@ -105,19 +138,24 @@ struct SliverLayoutParts {
 
 impl SliverLayoutRecord {
     fn parts_mut(&mut self) -> &mut SliverLayoutParts {
-        self.0.get_or_insert_with(Box::default)
+        self.parts.get_or_insert_with(Box::default)
     }
 }
 
 impl LayoutRecord<SliverGeometry, SliverConstraints> for SliverLayoutRecord {
     #[inline]
+    fn generation(&self) -> &Cell<u32> {
+        &self.generation
+    }
+
+    #[inline]
     fn geometry(&self) -> Option<&SliverGeometry> {
-        self.0.as_ref()?.geometry.as_ref()
+        self.parts.as_ref()?.geometry.as_ref()
     }
 
     #[inline]
     fn constraints(&self) -> Option<&SliverConstraints> {
-        self.0.as_ref()?.constraints.as_ref()
+        self.parts.as_ref()?.constraints.as_ref()
     }
 
     fn set_geometry(&mut self, geometry: SliverGeometry) {
@@ -129,13 +167,13 @@ impl LayoutRecord<SliverGeometry, SliverConstraints> for SliverLayoutRecord {
     }
 
     fn clear_geometry(&mut self) {
-        if let Some(parts) = &mut self.0 {
+        if let Some(parts) = &mut self.parts {
             parts.geometry = None;
         }
     }
 
     fn clear_constraints(&mut self) {
-        if let Some(parts) = &mut self.0 {
+        if let Some(parts) = &mut self.parts {
             parts.constraints = None;
         }
     }

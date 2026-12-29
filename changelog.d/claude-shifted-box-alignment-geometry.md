@@ -8,6 +8,6 @@
 
 ### Fixed
 
-- **`flui-objects`**: `RenderFittedBox::set_alignment`, and `set_fit` when only the fitted
-  transform moves, mark the child's semantics as well as paint, so a moved
+- **`flui-objects`**: a new alignment of a `RenderFittedBox` marks
+  the semantics of its child as well as its paint, so a moved
   child's accessibility bounds follow its pixels.

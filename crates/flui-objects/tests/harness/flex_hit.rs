@@ -416,10 +416,10 @@ pub fn harness_flex_hit_reaches_a_child_moved_out_of_its_slot() {
                 .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("target"))
         }),
         ("fractional translation", || {
-            box_node(RenderFractionalTranslation::new(
+            box_node(Mounted::new(RenderFractionalTranslation::new(
                 TranslationFraction::new(-1.0, 0.0),
                 true,
-            ))
+            )))
             .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("target"))
         }),
         ("hit slop", || {
@@ -1397,12 +1397,11 @@ fn harness_grid_hit_search_matches_the_linear_scan() {
 
 /// The boxes that can be hit outside their own size, or that test a child before their size: a
 /// parent holding one tests its children one by one.
-const HIT_OUTSIDE_THEIR_SIZE: [&str; 10] = [
+const HIT_OUTSIDE_THEIR_SIZE: [&str; 9] = [
     // A paint transform that hits follow.
     "RenderAnimatedTransform",
     "RenderContainer",
     "RenderFractionalTranslation",
-    "RenderRotatedBox",
     "RenderTransform",
     // The leader's place, resolved by the last composite.
     "RenderFollowerLayer",

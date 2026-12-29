@@ -1260,7 +1260,7 @@ Acceptance: `a_geometry_observer_reports_a_size_change_once`,
 `a_geometry_observer_reports_nothing_when_nothing_changed`,
 `an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame` (frames of an unrelated
 animation that each apply a scene, and the perf scenario
-`perf_observers_under_a_spinner_report_nothing_while_nothing_moves`),
+`perf_scaling_observers_under_a_spinner_report_nothing_while_nothing_moves`),
 `a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands` (a global-key move
 and an offstage round trip),
 `a_hidden_window_shown_again_reports_only_what_changed`,

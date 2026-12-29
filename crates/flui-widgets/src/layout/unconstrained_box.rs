@@ -7,7 +7,7 @@ use flui_objects::RenderConstraintsTransformBox;
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, AlignmentGeometry};
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 use crate::Directionality;
 
@@ -88,17 +88,6 @@ impl UnconstrainedBox {
         self.child = Child::some(child.into_view());
         self
     }
-
-    fn build_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> RenderConstraintsTransformBox {
-        RenderConstraintsTransformBox::new(
-            Directionality::resolve_alignment(ctx, self.alignment),
-            self.constrained_axis,
-            self.clip_behavior,
-        )
-    }
 }
 
 impl Default for UnconstrainedBox {
@@ -108,25 +97,20 @@ impl Default for UnconstrainedBox {
     }
 }
 
-impl RenderView for UnconstrainedBox {
+impl ConfiguredView for UnconstrainedBox {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderConstraintsTransformBox;
+    type Render = RenderConstraintsTransformBox;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
-        self.build_render_object(ctx)
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |=
-            render_object.set_alignment(Directionality::resolve_alignment(ctx, self.alignment));
-        impact |= render_object.set_constrained_axis(self.constrained_axis);
-        impact |= render_object.set_clip_behavior(self.clip_behavior);
-        impact
+        ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderConstraintsTransformBox>,
+    ) -> RenderConstraintsTransformBox {
+        RenderConstraintsTransformBox::new(
+            Directionality::resolve_alignment(ctx, self.alignment),
+            self.constrained_axis,
+            self.clip_behavior,
+        )
     }
 
     flui_view::single_child_view_children!();

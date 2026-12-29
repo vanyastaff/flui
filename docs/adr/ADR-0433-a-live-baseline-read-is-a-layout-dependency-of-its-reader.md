@@ -40,7 +40,7 @@ that read it, and what is the rest of the baseline contract it sits in?
   child's baseline in each of their layouts to record their own line, so a rule that lays the
   reader out whenever a read child is marked spends their children's boundaries.
 - A render node is at its slot budget (`render_node_slot_stays_within_its_budget` bounds
-  `RenderNode` at 208 bytes, 216 with the creation site), so a per-node field raises an
+  `RenderNode` at 192 bytes, 200 with the creation site), so a per-node field raises an
   expectation every control pays.
 - The answer is the same for every reader of the read: a direct child, a chain of forwarding
   boxes, and the multi-child objects that select a line in their layout.

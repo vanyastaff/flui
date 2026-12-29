@@ -137,6 +137,7 @@ impl Bar {
             MenuBarEvent::Chosen(id) => {
                 let item = self.system_item(id);
                 drop(system.user.take());
+                system.table.borrow_mut().closed();
                 let Some(item) = item else {
                     tracing::debug!(?id, "what was chosen in the menu bar is gone");
                     return;

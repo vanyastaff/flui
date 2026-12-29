@@ -209,10 +209,8 @@ impl<'ctx, P: Protocol, A: Arity, PD: ParentData> HitTestContext<'ctx, P, A, PD>
     /// un-localized position. Reach for
     /// `with_transform`/`with_offset` (below) plus this method only when the
     /// child's effective position was computed some OTHER way — e.g. a
-    /// paint-time-only offset that never lands in `RenderState.offset`
-    /// (`RenderFractionalTranslation`), an inverted delegate-supplied matrix
-    /// (`RenderFlow`), or an inverted scale/alignment matrix
-    /// (`RenderFittedBox`).
+    /// paint-time-only offset that never lands in `RenderState.offset`, or an
+    /// inverted delegate-supplied matrix (`RenderFlow`).
     ///
     /// # Scopes reach the driver
     ///
@@ -249,8 +247,7 @@ impl<'ctx, A: Arity, PD: ParentData> HitTestContext<'ctx, BoxProtocol, A, PD> {
     // global-to-local value; see `crates/flui-interaction/docs/HIT_TESTING.md`),
     // these take the FORWARD, paint-direction transform: the same value a
     // render object already computes to know where its child sits
-    // (`RenderFractionalTranslation`'s pixel offset, `RenderFlow`'s
-    // per-child delegate matrix).
+    // (`RenderFlow`'s per-child delegate matrix).
 
     /// Runs `f` with a FORWARD (paint-direction) `transform` applied to the children it tests,
     /// inside the transform of the scopes around it, and gives the outer one back before
