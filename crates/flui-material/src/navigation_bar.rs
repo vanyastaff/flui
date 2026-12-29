@@ -277,6 +277,7 @@ pub struct NavigationBar {
     height: Option<f64>,
     background_color: Option<Color>,
     elevation: Option<f64>,
+    shadow_color: Option<Color>,
     indicator_color: Option<Color>,
     overlay_color: Option<WidgetStateProperty<Option<Color>>>,
     motion: MotionSpec,
@@ -310,6 +311,7 @@ impl NavigationBar {
             height: None,
             background_color: None,
             elevation: None,
+            shadow_color: None,
             indicator_color: None,
             overlay_color: None,
             motion: MotionSpec::default()
@@ -365,6 +367,14 @@ impl NavigationBar {
     #[must_use]
     pub fn elevation(mut self, elevation: f64) -> Self {
         self.elevation = Some(elevation);
+        self
+    }
+
+    /// Overrides the color of the shadow the elevation casts. Defaults to
+    /// transparent: the M3 bar casts no shadow at any elevation.
+    #[must_use]
+    pub fn shadow_color(mut self, color: Color) -> Self {
+        self.shadow_color = Some(color);
         self
     }
 
@@ -610,6 +620,11 @@ impl StatelessView for NavigationBar {
         let (height, elevation, background_color, indicator_color) =
             resolve_bar_geometry(self, nav_theme, &colors);
 
+        let shadow_color = self
+            .shadow_color
+            .or(nav_theme.and_then(|t| t.shadow_color))
+            .unwrap_or(Color::TRANSPARENT);
+
         let overlay_color = self
             .overlay_color
             .clone()
@@ -650,6 +665,7 @@ impl StatelessView for NavigationBar {
         Material::new()
             .color(background_color)
             .elevation(elevation)
+            .shadow_color(shadow_color)
             .child(SafeArea::new(content))
     }
 }

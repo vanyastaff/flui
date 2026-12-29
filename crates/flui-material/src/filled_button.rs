@@ -236,6 +236,7 @@ fn default_style(theme: &ThemeData, variant: FilledButtonVariant) -> ButtonStyle
             // resolve to 0.0.
             Some(0.0)
         })),
+        shadow_color: Some(WidgetStateProperty::all(Some(colors.shadow))),
         padding: Some(WidgetStateProperty::all(Some(scaled_padding_1x()))),
         minimum_size: Some(WidgetStateProperty::all(Some(Size::new(64.0, 40.0)))),
         fixed_size: None,

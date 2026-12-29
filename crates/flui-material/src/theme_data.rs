@@ -151,6 +151,8 @@ pub struct AppBarThemeData {
     pub foreground_color: Option<Color>,
     /// Overrides [`AppBar`](crate::AppBar)'s default elevation (`0.0`).
     pub elevation: Option<f64>,
+    /// Overrides [`AppBar`](crate::AppBar)'s default shadow color (transparent).
+    pub shadow_color: Option<Color>,
     /// Overrides the title's text style verbatim — the cascade is
     /// `widget.titleTextStyle ?? appBarTheme.titleTextStyle ??
     /// defaults.titleTextStyle?.copyWith(color: foregroundColor)`: unlike
@@ -174,6 +176,8 @@ pub struct CardThemeData {
     pub color: Option<Color>,
     /// Overrides [`Card`](crate::Card)'s default elevation (`1.0`).
     pub elevation: Option<f64>,
+    /// Overrides [`Card`](crate::Card)'s default shadow color (`ColorScheme.shadow`).
+    pub shadow_color: Option<Color>,
     /// Overrides [`Card`](crate::Card)'s default shape (a 12dp rounded
     /// rectangle).
     pub shape: Option<MaterialShape>,
@@ -221,6 +225,8 @@ pub struct DialogThemeData {
     pub background_color: Option<Color>,
     /// Overrides [`Dialog`](crate::Dialog)'s default elevation (`6.0`).
     pub elevation: Option<f64>,
+    /// Overrides [`Dialog`](crate::Dialog)'s default shadow color (transparent).
+    pub shadow_color: Option<Color>,
     /// Overrides [`Dialog`](crate::Dialog)'s default shape (a 28dp rounded
     /// rectangle).
     pub shape: Option<MaterialShape>,
@@ -587,6 +593,8 @@ pub struct NavigationBarThemeData {
     /// Overrides [`NavigationBar`](crate::NavigationBar)'s default elevation
     /// (`3.0`).
     pub elevation: Option<f64>,
+    /// Overrides [`NavigationBar`](crate::NavigationBar)'s default shadow color (transparent).
+    pub shadow_color: Option<Color>,
     /// Overrides [`NavigationBar`](crate::NavigationBar)'s default selection
     /// indicator color (`ColorScheme.secondaryContainer`).
     pub indicator_color: Option<Color>,

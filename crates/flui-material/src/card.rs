@@ -78,6 +78,7 @@ const DEFAULT_MARGIN: f64 = 4.0;
 pub struct Card {
     color: Option<Color>,
     elevation: Option<f64>,
+    shadow_color: Option<Color>,
     shape: Option<MaterialShape>,
     clip_behavior: Option<Clip>,
     margin: Option<EdgeInsets>,
@@ -115,6 +116,7 @@ impl Card {
         Self {
             color: None,
             elevation: None,
+            shadow_color: None,
             shape: None,
             clip_behavior: None,
             margin: None,
@@ -142,6 +144,14 @@ impl Card {
     #[must_use]
     pub fn elevation(mut self, elevation: f64) -> Self {
         self.elevation = Some(elevation);
+        self
+    }
+
+    /// Overrides the color of the shadow the elevation casts. Defaults to
+    /// `ColorScheme.shadow`.
+    #[must_use]
+    pub fn shadow_color(mut self, color: Color) -> Self {
+        self.shadow_color = Some(color);
         self
     }
 
@@ -175,6 +185,7 @@ impl Card {
 struct ResolvedCardStyle {
     color: Color,
     elevation: f64,
+    shadow_color: Color,
     shape: MaterialShape,
     margin: EdgeInsets,
 }
@@ -187,6 +198,7 @@ fn resolve_style(
     theme: &ThemeData,
     color: Option<Color>,
     elevation: Option<f64>,
+    shadow_color: Option<Color>,
     shape: Option<MaterialShape>,
     margin: Option<EdgeInsets>,
 ) -> ResolvedCardStyle {
@@ -198,6 +210,9 @@ fn resolve_style(
     let elevation = elevation
         .or_else(|| card_theme.and_then(|t| t.elevation))
         .unwrap_or(DEFAULT_ELEVATION);
+    let shadow_color = shadow_color
+        .or_else(|| card_theme.and_then(|t| t.shadow_color))
+        .unwrap_or(theme.color_scheme.shadow);
     let shape = shape
         .or_else(|| card_theme.and_then(|t| t.shape))
         .unwrap_or_else(|| {
@@ -210,6 +225,7 @@ fn resolve_style(
     ResolvedCardStyle {
         color,
         elevation,
+        shadow_color,
         shape,
         margin,
     }
@@ -221,13 +237,22 @@ impl StatelessView for Card {
         let ResolvedCardStyle {
             color,
             elevation,
+            shadow_color,
             shape,
             margin,
-        } = resolve_style(&theme, self.color, self.elevation, self.shape, self.margin);
+        } = resolve_style(
+            &theme,
+            self.color,
+            self.elevation,
+            self.shadow_color,
+            self.shape,
+            self.margin,
+        );
 
         let mut material = Material::new()
             .color(color)
             .elevation(elevation)
+            .shadow_color(shadow_color)
             .shape(shape)
             .clip_behavior(self.clip_behavior.unwrap_or(Clip::None));
         if let Some(child) = &self.child {

@@ -302,6 +302,7 @@ fn default_style(theme: &ThemeData) -> ButtonStyle {
             pressed_hovered_overlay(states, base)
         })),
         elevation: Some(WidgetStateProperty::all(Some(0.0))),
+        shadow_color: Some(WidgetStateProperty::all(Some(colors.shadow))),
         padding: Some(WidgetStateProperty::all(Some(EdgeInsets::all(8.0)))),
         minimum_size: Some(WidgetStateProperty::all(Some(Size::new(40.0, 40.0)))),
         fixed_size: None,

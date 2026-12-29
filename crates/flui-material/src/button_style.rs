@@ -113,6 +113,9 @@ pub struct ButtonStyle {
     /// The elevation of the button's `Material`.
     pub elevation: Option<WidgetStateProperty<Option<f64>>>,
 
+    /// The color of the shadow the [`elevation`](Self::elevation) casts.
+    pub shadow_color: Option<WidgetStateProperty<Option<Color>>>,
+
     /// The padding between the button's boundary and its child (an
     /// `EdgeInsets`; a directional variant has no FLUI consumer yet).
     pub padding: Option<WidgetStateProperty<Option<EdgeInsets>>>,

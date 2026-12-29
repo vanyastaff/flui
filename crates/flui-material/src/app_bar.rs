@@ -173,6 +173,7 @@ pub struct AppBar {
     background_color: Option<Color>,
     foreground_color: Option<Color>,
     elevation: Option<f64>,
+    shadow_color: Option<Color>,
     bottom: Option<BoxedView>,
     /// A widget painted behind the toolbar and above this bar's own
     /// [`Material`] — the flexible-space slot. Inert at the
@@ -205,6 +206,7 @@ impl AppBar {
             background_color: None,
             foreground_color: None,
             elevation: None,
+            shadow_color: None,
             bottom: None,
             flexible_space: None,
             bottom_preferred_height: 0.0,
@@ -278,6 +280,14 @@ impl AppBar {
         self
     }
 
+    /// Overrides the color of the shadow the elevation casts. Defaults to
+    /// transparent: the M3 bar casts no shadow at any elevation.
+    #[must_use]
+    pub fn shadow_color(mut self, color: Color) -> Self {
+        self.shadow_color = Some(color);
+        self
+    }
+
     /// Sets a slot rendered directly below the toolbar (typically a
     /// [`crate::TabBar`]) — see [`AppBar`]'s `bottom` section for the
     /// exact Flexible-toolbar/fixed-`bottom` layout this composes and why
@@ -341,6 +351,7 @@ struct ResolvedAppBarStyle {
     background_color: Color,
     foreground_color: Color,
     elevation: f64,
+    shadow_color: Color,
     /// The **toolbar-wide** ambient text style. Always the M3 default recolored
     /// to `foreground_color`; FLUI has no toolbar-text-style widget/theme
     /// override slot yet (named deferral — nothing reads one). [`AppBar::build`]
@@ -378,6 +389,7 @@ fn resolve_style(
     background_color: Option<Color>,
     foreground_color: Option<Color>,
     elevation: Option<f64>,
+    shadow_color: Option<Color>,
 ) -> ResolvedAppBarStyle {
     let app_bar_theme = theme.app_bar_theme.as_ref();
 
@@ -391,6 +403,9 @@ fn resolve_style(
         Some(v) if v.is_finite() && v >= 0.0 => v,
         _ => 0.0,
     };
+    let shadow_color = shadow_color
+        .or_else(|| app_bar_theme.and_then(|t| t.shadow_color))
+        .unwrap_or(Color::TRANSPARENT);
     let toolbar_text_style = theme
         .text_theme
         .title_large
@@ -405,6 +420,7 @@ fn resolve_style(
         background_color,
         foreground_color,
         elevation,
+        shadow_color,
         toolbar_text_style,
         title_style,
     }
@@ -469,6 +485,7 @@ impl StatelessView for AppBar {
             background_color,
             foreground_color,
             elevation,
+            shadow_color,
             toolbar_text_style,
             title_style,
         } = resolve_style(
@@ -476,6 +493,7 @@ impl StatelessView for AppBar {
             self.background_color,
             self.foreground_color,
             self.elevation,
+            self.shadow_color,
         );
 
         let leading = resolve_leading(self.leading.as_ref(), self.automatically_imply_leading, ctx);
@@ -575,6 +593,7 @@ impl StatelessView for AppBar {
         Material::new()
             .color(background_color)
             .elevation(elevation)
+            .shadow_color(shadow_color)
             .child(surface_content)
     }
 }

@@ -651,9 +651,11 @@ impl<C: PhysicalClipSource> RenderBox for RenderPhysicalClip<C> {
         let shape = self.clip_source.painted_clip(size);
 
         let elevation = self.elevation();
-        if elevation != 0.0 {
+        // A transparent shadow, the default of several Material surfaces, records nothing.
+        let shadow_color = self.shadow_color();
+        if elevation != 0.0 && !shadow_color.is_transparent() {
             ctx.canvas()
-                .draw_shadow(&shape.shadow_path(), self.shadow_color(), elevation);
+                .draw_shadow(&shape.shadow_path(), shadow_color, elevation);
         }
 
         // Without a child nothing is clipped, so the fill needs no clip scope.
