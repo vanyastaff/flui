@@ -320,13 +320,13 @@ rest. `PartialEq` on the layer compares the motion with the matrix. `OffsetLayer
 | a hero's flight (a `Positioned`, `navigator/hero_flight.rs:14`), `AnimatedPositioned`, `AnimatedAlign`, `RenderFractionalTranslation`, `paint_child_at`, a canvas transform inside a painter | layout or a child offset: no scope | none: part of the rest frame |
 | scrolling | layout | none: §6 |
 
-**The sample holds the motion.** `RenderAnimatedTransform` reads `is_animating()` where it
-reads the value, in `attach` and in its one listener, under the same ticket, and its sample
-(`Versioned`, `animated_transform.rs:132`) is the pair. Its commit compares the pair
-(`:356-361` compares the value alone today): a change of the motion alone on a layered sample
-is a composited-layer update, as a change of the matrix is, and on the identity it marks
-nothing, since there is no layer. A value that is not finite keeps the last finite value, as
-today (`:342-344`), and still takes the motion read with it, so a run that ends on such a value
+**The sample holds the motion.** `RenderAnimatedTransform` holds one reading of its animation,
+`InMotion`: the value, and `is_animating()` read right after it (`Tracked`, ADR-0521 §6). What a change
+marks is asked of the pair: a change of the motion alone on a layered scale or turn
+is a composited-layer update, as a change of the matrix is; on a translation it brings the layer or
+takes it away, a paint; and on the identity it marks
+nothing, since there is no layer. A value that is not finite keeps the last finite value
+and still takes the motion read with it, so a run that ends on such a value
 comes to rest. Paint, `paint_effects` and hit testing read the cached pair: no
 `is_animating()` of an application's animation runs inside a walk, and a panic in one is
 contained where a panic in `value()` is. A paused run is still a run, so its transform stays
@@ -350,7 +350,7 @@ impl PaintTransform {
 // flui-objects
 impl RenderTransform {
     /// States whether a run or a gesture is changing the matrix; `AtRest` when never called.
-    pub fn set_motion(&mut self, motion: Motion) -> RenderUpdateImpact;
+    pub fn with_motion(self, motion: Motion) -> Self;
 }
 impl RenderContainer {
     /// The same statement for the container's transform.
@@ -361,11 +361,11 @@ impl Transform { pub fn motion(self, motion: Motion) -> Self; }
 impl Container { pub fn transform_motion(self, motion: Motion) -> Self; }
 ```
 
-`RenderTransform` and the hook `transform` of a configuration, which `RenderContainer` has, ask it.
-`RenderAnimatedTransform` asks `is_collapsed` alone and keeps a layer for every other matrix but the
-identity, whatever the motion; what `RenderFittedBox` shows is always at rest. A move without a
+The hook `transform` of a configuration asks it, for `RenderTransform`, `RenderAnimatedTransform` and
+`RenderContainer`; what `RenderFittedBox` shows is always at rest. A move without a
 layer is the node's own place: `RenderObject::own_move` reports it and the paint walk adds it, so the
-picture and the coordinates read one answer.
+picture and the coordinates read one answer. A gesture that writes a slide's controller leaves the slide
+at rest, so each of its frames paints the boundary around it until the owner of the gesture states the hold.
 A change of the matrix or the motion compares the answer before and after: a layer on both
 sides is a composited-layer update, a crossing is a paint. A moving translation therefore
 reaches the engine as a `moving` layer, and a rebuilt `Transform` or `Container` that says it
@@ -421,7 +421,7 @@ declined. Disposal is reached from the destructors of `AnimatedValue`, `DrivenCo
 against a tree that is being torn down and its panic aborts (ADR-0281); calling only from an
 explicit `dispose()` leaves those paths silent and gives one operation two rules. A statement
 ends at disposal with its reader. A reader's cached motion lives as long as its subscription:
-`RenderAnimatedTransform::detach` drops both, and `attach` and a change of source read the
+the unmount of a `RenderAnimatedTransform` ends both, and a mount and a change of source read the
 pair anew. The framework's owners dispose a source in the unmount that detaches its readers (a
 `State` with the transitions below it, a route with its page, an implicit animation with its
 transition), which `a_source_disposed_mid_run_leaves_no_moving_layer` (scenario, *new*) holds.
@@ -508,7 +508,7 @@ makes the same assumption and leaves the same question open
 grid `Off` and is refused where it is today.
 
 Hit testing and semantics keep the true matrix
-(`RenderAnimatedTransform::apply_paint_transform`, `animated_transform.rs:579`), so a moving
+(`Pose`, which the hook `transform` answers), so a moving
 translation is painted within half a device pixel of where it is hit. A follower is resolved
 from the true matrices (`crates/flui-layer/src/tree/follower.rs:93-178`) and is at rest: under
 a moving leader its edges snap anew each frame, within one device pixel of where the leader is
@@ -750,21 +750,20 @@ frame path. A viewport that gains a retained scroll translation moves the snap o
 
 ### §7 When motion starts and ends
 
-Each line follows `commit` (`animated_transform.rs:335-384`) and the updates of
+Each line follows what a reading of `RenderAnimatedTransform` marks and the updates of
 `RenderTransform` and `RenderContainer`.
 
 - **Start on the identity.** The sample leaves the identity, which adds the layer: the
-  enclosing boundary paints once (`:365-366`), and the layer it gains is `moving`. No edge
+  enclosing boundary paints once, and the layer it gains is `moving`. No edge
   moves on that frame beyond the motion's own step, because the carry starts at zero.
 - **Start from another settled value.** The layer becomes `moving`: a changed effect, which
   damages its old and new bounds (ADR-0304 §4). An edge can move by one device pixel, as at an
   end.
 - **End off the identity.** The run's last notification carries `at_rest` (§2). One changed
   effect, one damage, and the chunks under the layer are recorded under the settled key.
-  Under `RenderAnimatedTransform` no render object paints; a `RenderTransform` or
-  `RenderContainer` whose translation comes to rest gives its layer up, which is a paint of its
-  boundary.
-- **End on the identity.** The layer disappears (`:13-27`), which is a paint of the enclosing
+  Under a scale or a turn no render object paints; a translation that comes to rest gives its layer
+  up, which is a paint of its boundary.
+- **End on the identity.** The layer disappears, which is a paint of the enclosing
   boundary, as a run that crosses the identity midway pays twice today.
 - **How far an edge moves at an end.** Not at all on the identity: the last moving frames and
   the settled frame snap alike. Otherwise each edge of a translation lands on the boundary
@@ -776,8 +775,8 @@ Each line follows `commit` (`animated_transform.rs:335-384`) and the updates of
 - **State.** The motion has one owner at each level: the source's answer, the sample of the
   render object, the layer value in the scene, the link a footprint maps through, the `Ctm` on
   the engine's stack. Three of them outlive a frame, and each is refreshed by the level above
-  it: the sample by the source's notification, `RenderTransform`'s motion by the rebuild that
-  states it, the layer by the mark the sample's commit sends. A scope's stored kernel is refitted by
+  it: the sample by the frame that follows the source's notification, `RenderTransform`'s motion by the
+  rebuild that states it, the layer by the mark the sample's change sends. A scope's stored kernel is refitted by
   every patch that changes what it was folded from (ADR-0304 §4). The link and the `Ctm` are built in
   the frame that reads them.
 

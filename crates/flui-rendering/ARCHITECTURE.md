@@ -882,8 +882,8 @@ or a failing wake, when no later animation sample can retry.
 
 **`RenderTransform`.** A transform change is also served as a layer update.
 The transitions (`SlideTransition`, `ScaleTransition`, `RotationTransition`)
-build `RenderAnimatedTransform`, not a `RenderTransform`: it takes the same layer-update path from its tick
-listener, gives a pure translation a layer too, and states its source's motion with each sample
+build `RenderAnimatedTransform`, not a `RenderTransform`: it takes the same layer-update path from the
+reading of its animation, and states the animation's motion with each
 (`flui-objects`; see that crate's `## Mapping decisions`).
 
 FLUI reports `COMPOSITED_LAYER_UPDATE` for a matrix change that stays within the
@@ -1038,8 +1038,8 @@ display list, the same contract `PaintEffects` gives FLUI.
 its horizontal axis, so the box takes part in baseline alignment exactly as
 its unrotated self would — the child's baseline is forwarded unchanged and the
 glyphs flip in place at turn 2. That is the model every draw-time rotation
-uses: `RenderTransform` here (a proxy, via
-`forward_single_child_box_queries!`), Compose's `Modifier.rotate`, SwiftUI's
+uses: `RenderTransform` here (a proxy, with
+`Children = Through`), Compose's `Modifier.rotate`, SwiftUI's
 `.rotationEffect`. An odd turn rotates the baseline axis into the vertical, so
 there is no horizontal baseline to offer and the box is treated like any child
 without one. A baseline-aligned `Row` therefore places an even-turn box where
@@ -2269,9 +2269,9 @@ restoration.
 At the node hook the walk inverts `hit_test_transform` once: the inverse goes
 onto the result (`HitTestResult::with_inverse_transform`) and maps the
 position, so the node's `hit_test` receives its position in the transformed
-space. `RenderTransform`, `RenderAnimatedTransform` and a configuration shown through a matrix (the
-hook `transform`, as `RenderContainer` has) hit-test that position directly and invert nothing;
-an animated transform reads its sample once per visit, in `hit_test_transform`.
+space. A configuration shown through a matrix (the
+hook `transform`: `RenderTransform`, `RenderAnimatedTransform`, `RenderContainer`) hit-tests that position directly and inverts nothing;
+an animated transform reads its value once per visit, in `hit_test_transform`.
 
 The default `RenderBox::hit_test` follows the arity: a leaf is hit inside its
 own size, and anything that can have children is hit only through one, tested
