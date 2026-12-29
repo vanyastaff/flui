@@ -12,6 +12,8 @@
 //!   reaches less than the minimum target once it is scrolled into view.
 //! - [`SemanticsOwner::audit_unreachable`]: an interactive element with no size, or outside the
 //!   window with nothing to scroll it in.
+//! - [`SemanticsOwner::audit_no_keyboard`]: an interactive element that takes no focus and has no
+//!   keys elsewhere.
 //!
 //! An element is interactive when it advertises an action that operates it
 //! (`invoke`, `toggle`, `set_value`, `select`, `expand`, `collapse`); focus and
@@ -39,6 +41,17 @@
 //! The slider that stands for a scroll view's position is no target: it covers
 //! the whole view, assistive technology sets its value, and a pointer in it
 //! reaches the content. It is neither judged nor what a missed target lands on.
+//! It publishes a scroll, or, in a view that loops and has no end, is the child of a scroll view.
+//!
+//! The keyboard operates an element that takes the focus. One that does not is spared where it
+//! publishes the keys that do the same (`keyboard_shortcut`, the web's `aria-keyshortcuts`), as a
+//! dialog's barrier names Escape, and under an element that publishes both a menu (`has_popup`) and
+//! the keys that open it: the toolbar of a text selection leaves the focus in the text, whose menu
+//! key opens the same commands. Any other key above an element says nothing of it. A disabled
+//! element is spared too, and a tab, an option or a check box that has no handler. A menu is
+//! published by an element without a role or of one ARIA gives `aria-haspopup`, which a toolbar is
+//! not: the element that names the key stands around it. WCAG 2.1.1 asks for
+//! a way to operate by keys, not for a stop of Tab.
 //!
 //! Two kinds of target are not judged, from what the tree publishes:
 //!
@@ -323,6 +336,46 @@ impl SemanticsOwner {
         })
     }
 
+    /// Every interactive element the keyboard does not operate, in tree order: it takes no focus,
+    /// and nothing publishes the keys that do the same (module docs).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::audit_unnamed`].
+    pub fn audit_no_keyboard(
+        &self,
+        placement: Placement,
+    ) -> Result<Vec<AuditFinding>, WireReadError> {
+        let filter = AgentFilter::of(self);
+        self.audit(|state, _| {
+            let mut findings = Vec::new();
+            for node in agent_nodes(state, filter) {
+                let Some(id) = element_id(&node) else {
+                    continue;
+                };
+                let wire = wire_node(&node, id, false);
+                if !is_target(&node, &wire)
+                    || wire.focusable
+                    || wire.disabled
+                    || has_keys_elsewhere(&node)
+                    || is_inert(&node, &wire)
+                {
+                    continue;
+                }
+                findings.push(AuditFinding::new(
+                    AuditRule::NoKeyboard,
+                    ElementRef::new(placement.window, id),
+                    format!(
+                        "this {} takes no focus, so no key does what a pointer does here: use a `RawButton` or \
+                         a `Focus` with actions, or name the keys (`Semantics::keyboard_shortcut`)",
+                        role_name(wire.role)
+                    ),
+                ));
+            }
+            findings
+        })
+    }
+
     /// `element` when an agent reads it, else the nearest element above it that one does: a node a
     /// clip hides and a plain container are in the published tree and in no agent's snapshot.
     /// `None` when the tree holds no such element.
@@ -368,6 +421,16 @@ fn scrolls(node: &NodeRef<'_>) -> bool {
     .any(Option::is_some)
 }
 
+/// Whether `node`, a slider, stands for a scroll view's position. That of a view that loops has no end
+/// to publish, so it is told by the view it is in: a slider an application puts straight under a role
+/// `ScrollView` of its own is taken for one.
+fn stands_for_a_scroll(node: &NodeRef<'_>) -> bool {
+    scrolls(node)
+        || node
+            .parent()
+            .is_some_and(|above| above.role() == accesskit::Role::ScrollView)
+}
+
 /// Whether `node`, of `role`, is a link set inline in text (module docs): a
 /// `link` with a sibling the agent reads that has a name and operates nothing.
 fn is_inline_link(node: &NodeRef<'_>, role: Role, filter: AgentFilter) -> bool {
@@ -396,10 +459,33 @@ fn is_in_a_larger_target(node: &NodeRef<'_>, admitted: impl Fn(ElementId) -> boo
     })
 }
 
+/// Whether `node` publishes the keys that do what a pointer does here, or is under a node that
+/// publishes those that open its commands as a menu (module docs).
+fn has_keys_elsewhere(node: &NodeRef<'_>) -> bool {
+    let has_keys = |at: &NodeRef<'_>| {
+        at.data()
+            .keyboard_shortcut()
+            .is_some_and(|keys| !keys.trim().is_empty())
+    };
+    has_keys(node)
+        || std::iter::successors(node.parent(), NodeRef::parent).any(|above| {
+            above.data().has_popup() == Some(accesskit::HasPopup::Menu) && has_keys(&above)
+        })
+}
+
+/// Whether `node`, which reads as `wire`, lists nothing but a selection or a mark it has no handler
+/// for: UI Automation offers them by the role and the state alone.
+fn is_inert(node: &NodeRef<'_>, wire: &Node) -> bool {
+    !node.data().supports_action(accesskit::Action::Click)
+        && wire.actions.iter().all(|action| {
+            matches!(action, ActionName::Select | ActionName::Toggle) || !is_interactive(&[*action])
+        })
+}
+
 /// Whether a pointer operates `node`, which reads as `wire`: an interactive element but the slider
 /// that stands for a scroll view's position (module docs).
 fn is_target(node: &NodeRef<'_>, wire: &Node) -> bool {
-    is_interactive(&wire.actions) && !(wire.role == Role::Slider && scrolls(node))
+    is_interactive(&wire.actions) && !(wire.role == Role::Slider && stands_for_a_scroll(node))
 }
 
 /// Whether `actions` include one that operates the control (module docs).

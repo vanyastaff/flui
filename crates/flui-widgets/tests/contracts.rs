@@ -607,6 +607,7 @@ fn text_editing() {
             ("text::a_press_spanning_a_rebuild_opens_the_link_it_began_on", crate::text::a_press_spanning_a_rebuild_opens_the_link_it_began_on),
             ("text::unmounting_a_linked_paragraph_releases_its_links", crate::text::unmounting_a_linked_paragraph_releases_its_links),
             ("text::an_agent_taps_each_link_of_a_wrapped_paragraph", crate::text::an_agent_taps_each_link_of_a_wrapped_paragraph),
+            ("text::a_text_and_its_paragraph_share_one_string", crate::text::a_text_and_its_paragraph_share_one_string),
             ("text::an_agent_taps_a_link_beside_a_textless_label", crate::text::an_agent_taps_a_link_beside_a_textless_label),
         ],
     );
@@ -1092,6 +1093,7 @@ fn selection_menu() {
             ("selection_menu::the_toolbar_offers_only_what_the_field_can_do", crate::selection_menu::the_toolbar_offers_only_what_the_field_can_do),
             ("selection_menu::a_secondary_click_opens_the_popup_on_the_selection", crate::selection_menu::a_secondary_click_opens_the_popup_on_the_selection),
             ("selection_menu::the_menu_key_and_assistive_technology_open_the_popup", crate::selection_menu::the_menu_key_and_assistive_technology_open_the_popup),
+            ("selection_menu::each_platforms_key_opens_the_popup", crate::selection_menu::each_platforms_key_opens_the_popup),
             ("selection_menu::assistive_technology_cuts_and_pastes_in_an_unfocused_field", crate::selection_menu::assistive_technology_cuts_and_pastes_in_an_unfocused_field),
             ("selection_menu::a_toolbar_cut_at_a_field_without_the_focus_is_refused", crate::selection_menu::a_toolbar_cut_at_a_field_without_the_focus_is_refused),
             ("selection_menu::added_commands_follow_the_editing_commands", crate::selection_menu::added_commands_follow_the_editing_commands),

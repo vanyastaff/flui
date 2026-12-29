@@ -1,14 +1,14 @@
 //! The followers a patch cannot have moved, found without resolving them (ADR-0304 §4).
 //!
-//! A follower stands where the chain above it and its leader's chain put it. A patch that names no
-//! node on either leaves it where it was. The chains of a scene share most of their nodes, so each
+//! A follower stands where the chain above it and its leader's chain put it. A patch that changes
+//! nothing on either leaves it where it was, though it names the node both stand in. The chains of a scene share most of their nodes, so each
 //! node found unchanged is kept for the followers after it: a patch climbs from each such node once,
 //! and reads for each follower only the effects over it in its own content.
 
 use flui_foundation::SlotSet;
 
+use super::changes::Changes;
 use super::content::BoundaryContent;
-use super::footprint::PatchFacts;
 use super::id::NodeKey;
 use super::version::{Address, NodeRecord, VersionInner};
 use crate::layer::Layer;
@@ -16,17 +16,17 @@ use crate::layer::Layer;
 /// The working sets of [`Unmoved`], kept between patches.
 #[derive(Debug, Default)]
 pub(super) struct UnmovedScratch {
-    /// The nodes the patch left as they were with every node above them, under no follower.
+    /// The nodes the patch left where they were, with what stands over them, under no follower.
     still: SlotSet<NodeKey>,
     /// The nodes of the chain being read.
     chain: Vec<NodeKey>,
 }
 
-/// Tells the followers of `next` that `facts` cannot have moved.
+/// Tells the followers of `next` that `changes` cannot have moved.
 pub(super) struct Unmoved<'p> {
     base: &'p VersionInner,
     next: &'p VersionInner,
-    facts: &'p PatchFacts<'p>,
+    changes: &'p Changes<'p>,
     scratch: &'p mut UnmovedScratch,
 }
 
@@ -34,14 +34,14 @@ impl<'p> Unmoved<'p> {
     pub(super) fn new(
         base: &'p VersionInner,
         next: &'p VersionInner,
-        facts: &'p PatchFacts<'p>,
+        changes: &'p Changes<'p>,
         scratch: &'p mut UnmovedScratch,
     ) -> Self {
         scratch.still.clear();
         Self {
             base,
             next,
-            facts,
+            changes,
             scratch,
         }
     }
@@ -76,7 +76,7 @@ impl<'p> Unmoved<'p> {
             }
     }
 
-    /// Whether the patch left every node on the way from `at` to the root, and `at` stands under no
+    /// Whether the patch left `at` and all on the way from it to the root, and `at` stands under no
     /// follower.
     fn stands(&mut self, at: Address) -> bool {
         let UnmovedScratch { still, chain } = &mut *self.scratch;
@@ -86,8 +86,7 @@ impl<'p> Unmoved<'p> {
             let Some(record) = self.next.record(node) else {
                 return false;
             };
-            if self.facts.touched.contains(node)
-                || self.facts.placed.contains(node)
+            if self.changes.at(Address { node, entry })
                 || under_follower(record.content(), entry.get())
             {
                 return false;

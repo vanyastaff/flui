@@ -10,7 +10,9 @@ use flui_painting::styling::{Color, ColorStop, Gradient, LinearGradient};
 use flui_painting::testing::{
     bound_shape_cache, idle_text_bytes, kept_text_bytes, text_context_shapings,
 };
-use flui_painting::typography::{FontWeight, TextAlign, TextOverflow, TextSpan, TextStyle};
+use flui_painting::typography::{
+    FontWeight, SharedText, TextAlign, TextOverflow, TextSpan, TextStyle,
+};
 
 use flui_painting::{
     FontCollection, PlacedGradient, TextConstraints, TextContext, TextLayoutResult,
@@ -30,21 +32,21 @@ fn fonts() -> FontCollection {
     fonts
 }
 
-fn spec(spans: &[(String, Option<TextStyle>)]) -> ParagraphSpec<'_> {
+fn spec(spans: &[(SharedText, Option<TextStyle>)]) -> ParagraphSpec<'_> {
     ParagraphSpec::new(spans, 16.0, TextDirection::Ltr).max_width(400.0)
 }
 
 /// `spec` for the text of `spans`.
 fn of_spans<'a>(
     mut spec: ParagraphSpec<'a>,
-    spans: &'a [(String, Option<TextStyle>)],
+    spans: &'a [(SharedText, Option<TextStyle>)],
 ) -> ParagraphSpec<'a> {
     spec.spans = spans;
     spec
 }
 
-fn plain(text: &str) -> Vec<(String, Option<TextStyle>)> {
-    vec![(text.to_owned(), None)]
+fn plain(text: &str) -> Vec<(SharedText, Option<TextStyle>)> {
+    vec![(text.into(), None)]
 }
 
 /// Lays `spec` out and returns its metrics and how many shapings it took.
@@ -126,17 +128,17 @@ pub(crate) fn a_kept_text_is_shaped_again_only_for_other_glyphs() {
     let unstyled = TextStyle::default();
     let bold = TextStyle::default().with_font_weight(FontWeight::W700);
     let red = TextStyle::default().with_color(Color::rgb(255, 0, 0));
-    let of_style = |style: &TextStyle| vec![(TEXT.to_owned(), Some(style.clone()))];
+    let of_style = |style: &TextStyle| vec![(TEXT.into(), Some(style.clone()))];
     let (spans, bolder, recolored) = (of_style(&unstyled), of_style(&bold), of_style(&red));
     let (head, tail) = TEXT.split_at(4);
     let split = vec![
-        (head.to_owned(), Some(unstyled.clone())),
-        (tail.to_owned(), Some(unstyled.clone())),
+        (head.into(), Some(unstyled.clone())),
+        (tail.into(), Some(unstyled.clone())),
     ];
     let base = spec(&spans).default_style(&unstyled).max_width(200.0);
     let cut = base.overflow(TextOverflow::Ellipsis).max_lines(1);
     // The ellipsis is a text of its own, which every text of its style shares.
-    let other = vec![("Another text, cut too.".to_owned(), Some(unstyled.clone()))];
+    let other = vec![("Another text, cut too.".into(), Some(unstyled.clone()))];
     keep(&mut context, &of_spans(cut, &other).max_width(60.0));
     keep(&mut context, &base);
     let (of_base, shaped) = lay_out(&mut context, &base);

@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use flui_platform::capability::{CompletionSource, OwnerPoster, PendingCompletions};
+use flui_platform::transfer::data::{Mime, TransferPayload};
 use flui_platform::{ClipboardWrite, ClipboardWritten};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
@@ -208,6 +209,35 @@ fn a_copy_reaches_the_clipboard_manager_as_its_application_exits() {
             "a text of several chunks",
             ClipboardWrite::text(long.clone()),
             vec![saved_as(&long)],
+        ),
+        (
+            "a text with a long markup and a list of files beside it",
+            ClipboardWrite::text("copied")
+                .with(TransferPayload::Html(long.clone()))
+                .with(TransferPayload::Custom {
+                    mime: Mime::new("text/uri-list"),
+                    bytes: Arc::from(&b"file:///copied"[..]),
+                }),
+            vec![{
+                let mut saved = saved_as("copied");
+                saved.insert("text/html".to_owned(), long.clone());
+                saved.insert("text/uri-list".to_owned(), "file:///copied".to_owned());
+                saved
+            }],
+        ),
+        (
+            "a text with more beside it than a manager reads at once",
+            (0..40).fold(ClipboardWrite::text("copied"), |write, at| {
+                write.with(TransferPayload::Custom {
+                    mime: Mime::new(&format!("x/{at}")),
+                    bytes: Arc::from(&b"beside"[..]),
+                })
+            }),
+            vec![{
+                let mut saved = saved_as("copied");
+                saved.extend((0..27).map(|at| (format!("x/{at}"), "beside".to_owned())));
+                saved
+            }],
         ),
         (
             "a concealed text",

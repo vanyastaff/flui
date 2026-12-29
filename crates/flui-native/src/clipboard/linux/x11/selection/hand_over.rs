@@ -26,9 +26,9 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::super::connection::{Replied, reply_within};
 use super::close::CLOSE_TIMEOUT;
-use super::own::Content;
+use super::own::{Content, Owned};
+use super::request::MAX_CONVERSIONS;
 use super::{Phase, Selections};
-use crate::clipboard::text::TextForm;
 
 /// How long the clipboard manager may do nothing: a manager that hangs holds
 /// up the application's exit no longer than this, and one across a slow link
@@ -39,10 +39,6 @@ const MANAGER_SILENCE: Duration = Duration::from_secs(1);
 /// How long the manager gets in all, however steadily it reads. The answers
 /// owed to other clients have their own time after it ([`CLOSE_TIMEOUT`]).
 const HAND_OVER_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The targets the clipboard manager is asked to save: each of
-/// [`TextForm::OFFERED`], and `TEXT`. It may read all of them at once.
-pub(super) const SAVED_TARGETS: usize = TextForm::OFFERED.len() + 1;
 
 /// The text on its way to the clipboard manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,9 +111,7 @@ impl Selections {
         if self.clipboard.pending.is_some() {
             return Ok(());
         }
-        let [first, second, third, fourth] = self.atoms.forms;
-        let targets: [xproto::Atom; SAVED_TARGETS] =
-            [first, second, third, fourth, self.atoms.text];
+        let targets = self.saved_targets();
         self.connection.change_property32(
             PropMode::REPLACE,
             self.window,
@@ -140,6 +134,22 @@ impl Selections {
             |thread| matches!(thread.phase, Phase::HandingOver(hand_over) if hand_over.answered),
         )?;
         Ok(())
+    }
+
+    /// The targets the clipboard manager is asked to save: the text's first,
+    /// `TEXT` among them, then the types beside it, no more than the one
+    /// `MULTIPLE` it reads them all with may name.
+    pub(super) fn saved_targets(&self) -> Vec<xproto::Atom> {
+        let mut targets = match &self.clipboard.owned {
+            Some(Owned {
+                content: Content::Text(encodings),
+                ..
+            }) => encodings.targets(&self.atoms),
+            _ => self.atoms.forms.to_vec(),
+        };
+        targets.insert(self.atoms.forms.len(), self.atoms.text);
+        targets.truncate(MAX_CONVERSIONS as usize);
+        targets
     }
 
     /// The window of the clipboard manager that is to keep the clipboard's

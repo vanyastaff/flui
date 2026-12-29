@@ -24,9 +24,8 @@ impl ViewState<Spoiler> for Hidden {
         let hidden = self.0;
         let sigma = if hidden.get(ctx) { 6.0 } else { 0.0 };
         let word = Padding::all(16.0).child(Text::new("The butler did it"));
-        GestureDetector::new()
-            .on_tap(move |ctx| hidden.update(ctx, |hidden| *hidden = !*hidden))
-            .child(ClipRect::new().child(AnimatedBlur::new(sigma).child(word)))
+        RawButton::new(ClipRect::new().child(AnimatedBlur::new(sigma).child(word)))
+            .on_pressed(move |ctx| hidden.update(ctx, |hidden| *hidden = !*hidden))
     }
 }
 

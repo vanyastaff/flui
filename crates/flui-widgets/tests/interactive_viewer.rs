@@ -702,6 +702,31 @@ pub(crate) fn viewer_assistive_actions_zoom_and_pan() {
         "scroll right reveals the right: {after:?}"
     );
     assert_eq!(after.1, before.1, "on its own axis");
+
+    // The viewer names the keys that zoom it, and one that may not scale offers no zoom at all.
+    for (scales, keys) in [(true, Some("Plus -")), (false, None)] {
+        let mut laid = lay_out(
+            InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
+                .scale_enabled(scales),
+            tight(300.0, 300.0),
+        );
+        laid.enable_semantics();
+        laid.pump();
+        let tree = laid.a11y_tree().expect("semantics are on");
+        let zooms = tree.nodes().any(|node| {
+            node.supports_action(accesskit::Action::Increment)
+                || node.supports_action(accesskit::Action::SetValue)
+                || !node.raw().custom_actions().is_empty()
+        });
+        let named = tree
+            .nodes()
+            .find_map(|node| node.raw().keyboard_shortcut().map(str::to_owned));
+        assert_eq!(
+            (zooms, named.as_deref()),
+            (scales, keys),
+            "scales: {scales}"
+        );
+    }
 }
 
 /// Two taps of `device` at `point`, 60 ms apart.

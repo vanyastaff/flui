@@ -612,6 +612,10 @@ pub fn a_disabled_ink_well_is_disabled_in_every_part() {
         "the Enter stops at the disabled well: {:?}",
         log.borrow()
     );
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "the detector behind the well has no focus",
+    );
     t.finish();
 }
 
@@ -1143,6 +1147,10 @@ pub fn a_well_is_hit_over_its_whole_box_and_hides_what_is_behind() {
         *log.borrow(),
         ["tap well"],
         "the tap beside the label taps the well once and reaches nothing behind it"
+    );
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "the detector behind the well has no focus",
     );
     t.finish();
 }

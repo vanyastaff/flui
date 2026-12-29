@@ -19,7 +19,10 @@ use std::cell::OnceCell;
 use std::sync::Arc;
 
 use flui_foundation::panic::FirstPanic;
-use flui_platform::{ClipboardEntryId, ClipboardError, ClipboardWrite, ClipboardWritten};
+use flui_platform::{
+    ClipboardEntryId, ClipboardError, ClipboardWrite, ClipboardWritten,
+    transfer::data::TransferPayload,
+};
 use x11rb::NONE;
 use x11rb::connection::Connection as _;
 use x11rb::errors::ReplyOrIdError;
@@ -28,8 +31,11 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::super::command::{Generation, Name};
 use super::super::connection::{Replied, reply_within};
+use super::atoms::{Atoms, MAX_NAME, Names};
 use super::report::Diagnostic;
+use super::representation::{Body, Representation};
 use super::{Phase, Selection, Selections};
+use crate::clipboard::linux::rich::{ExtraPayloads, extra_from_payloads};
 use crate::clipboard::text::TextForm;
 use crate::host::{ExpiredClear, ExpiredEntry};
 
@@ -42,9 +48,14 @@ pub(super) enum Content {
 }
 
 /// Text for every transfer to share: each encodes its own form a chunk at a
-/// time, so no form of it is ever held whole besides the text.
+/// time, so no form of it is ever held whole besides the text. What the write
+/// carries beside the text is shared as it is.
 pub(super) struct Encodings {
     pub(super) text: Arc<str>,
+    /// The representations beside the text, by MIME type.
+    pub(super) extra: ExtraPayloads,
+    /// The atom of each of [`Self::extra`]'s types, once the write owns.
+    pub(super) extra_atoms: Vec<xproto::Atom>,
     /// Whether the write was concealed: the hint is offered too.
     pub(super) concealed: bool,
     /// The entry an expiring write makes, which a conditional clear names.
@@ -56,16 +67,60 @@ pub(super) struct Encodings {
 
 impl Encodings {
     pub(super) fn new(write: ClipboardWrite) -> Self {
+        let (concealed, entry) = (write.is_concealed(), write.entry());
+        let (text, mut extra) = write.into_parts();
+        // No atom has such a name, so there is no form to offer it in.
+        extra.retain(|payload| {
+            !matches!(payload, TransferPayload::Custom { mime, .. } if mime.as_str().len() > MAX_NAME)
+        });
         Self {
-            concealed: write.is_concealed(),
-            entry: write.entry(),
-            text: Arc::<str>::from(write.into_text()),
+            concealed,
+            entry,
+            text: Arc::<str>::from(text),
+            extra: extra_from_payloads(extra),
+            extra_atoms: Vec::new(),
             latin1_len: OnceCell::new(),
         }
     }
 
+    /// What `target` is answered with; `None` for one the write has no form
+    /// for. A type the application wrote itself goes before the text's own.
+    pub(super) fn converted(&self, atoms: &Atoms, target: xproto::Atom) -> Option<Representation> {
+        let at = self.extra_atoms.iter().position(|atom| *atom == target);
+        if let Some(at) = at {
+            let bytes = Arc::clone(&self.extra[at].1);
+            return Some(Representation {
+                kind: target,
+                len: bytes.len(),
+                body: Body::Bytes(bytes),
+            });
+        }
+        atoms.form_of(target).map(|form| self.in_form(atoms, form))
+    }
+
+    /// The text in `form`.
+    pub(super) fn in_form(&self, atoms: &Atoms, form: TextForm) -> Representation {
+        Representation {
+            kind: atoms.form(form),
+            len: self.len_in(form),
+            body: Body::Text(form, Arc::clone(&self.text)),
+        }
+    }
+
+    /// Every target the write is offered as besides `TEXT`: the text's forms,
+    /// then the types beside it.
+    pub(super) fn targets(&self, atoms: &Atoms) -> Vec<xproto::Atom> {
+        let mut targets = atoms.forms.to_vec();
+        for atom in &self.extra_atoms {
+            if !targets.contains(atom) {
+                targets.push(*atom);
+            }
+        }
+        targets
+    }
+
     /// How many bytes the text takes in `form`.
-    pub(super) fn len_in(&self, form: TextForm) -> usize {
+    fn len_in(&self, form: TextForm) -> usize {
         match form {
             TextForm::Latin1 => *self.latin1_len.get_or_init(|| form.encoded_len(&self.text)),
             TextForm::PlainUtf8 | TextForm::Utf8String | TextForm::Plain => {
@@ -79,17 +134,6 @@ impl Encodings {
 pub(super) struct Owned {
     pub(super) content: Content,
     pub(super) time: xproto::Timestamp,
-}
-
-impl Owned {
-    /// The clipboard's text and its length in `form`; `None` for an offer,
-    /// whose text the owner thread answers.
-    pub(super) fn text_in(&self, form: TextForm) -> Option<(Arc<str>, usize)> {
-        match &self.content {
-            Content::Text(encodings) => Some((Arc::clone(&encodings.text), encodings.len_in(form))),
-            Content::Offered(_) => None,
-        }
-    }
 }
 
 impl Selection {
@@ -121,6 +165,13 @@ impl Selections {
     /// Own selection `name` with `content` once the server's time arrives.
     pub(super) fn claim(&mut self, name: Name, content: Content) -> Result<(), ReplyOrIdError> {
         let (connection, window, _, selection) = self.split(name);
+        let names = match &content {
+            Content::Text(encodings) => {
+                Names::ask(connection, encodings.extra.iter().map(|(mime, _)| &**mime))?
+            }
+            Content::Offered(_) => Names::default(),
+        };
+        std::mem::replace(&mut selection.names, names).discard(connection);
         selection.pending = Some(content);
         selection.clocks += 1;
         // The server stamps the property's change with its time.
@@ -147,10 +198,16 @@ impl Selections {
         if selection.clocks > 0 {
             return Ok(());
         }
-        let Some(content) = selection.pending.take() else {
+        let Some(mut content) = selection.pending.take() else {
             return Ok(());
         };
-        let atom = selection.atom;
+        let (atom, names) = (selection.atom, std::mem::take(&mut selection.names));
+        // The stamp was asked for behind the names, so they are here.
+        let named = names.answered(&self.connection)?;
+        let unnamed = named.is_none();
+        if let (Content::Text(encodings), Some(extra_atoms)) = (&mut content, named) {
+            encodings.extra_atoms = extra_atoms;
+        }
         // A clipboard that is ending takes no selection: its connection
         // closes a moment later, and the selection with it. As its text goes
         // to the clipboard manager it still takes the clipboard, for the
@@ -162,6 +219,10 @@ impl Selections {
         };
         let written = if ending {
             Err(ClipboardError::Gone)
+        } else if unnamed {
+            // Nothing was taken: the selection stays with whoever owns it.
+            self.diagnostics.push(Diagnostic::ServerLate);
+            Err(ClipboardError::Timeout)
         } else {
             self.connection
                 .set_selection_owner(self.window, atom, time)?;
@@ -189,7 +250,7 @@ impl Selections {
         let selection = self.split(name).3;
         if written.is_ok() {
             selection.owned = Some(Owned { content, time });
-        } else {
+        } else if !unnamed {
             selection.owned = None;
             if let Content::Offered(offer) = content {
                 self.notice.lose(offer);

@@ -1,11 +1,11 @@
 //! Text span types for rich text.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use cursor_icon::CursorIcon;
 use smallvec::SmallVec;
 
-use super::{TextBaseline, TextStyle};
+use super::{SharedText, TextBaseline, TextStyle};
 use crate::text_boundaries::OBJECT_REPLACEMENT;
 use flui_foundation::geometry::Size;
 
@@ -52,14 +52,15 @@ impl InlineSpan {
         }
     }
 
-    /// Returns the plain text content.
+    /// The text of its spans in order, a placeholder as its one character: the span's own shared
+    /// text where it has no children, and a new one otherwise.
     #[must_use]
     #[inline]
-    pub fn to_plain_text(&self) -> String {
+    pub fn to_plain_text(&self) -> SharedText {
         match self {
             Self::Text(span) => span.to_plain_text(),
             // The object replacement character stands for the placeholder.
-            Self::Placeholder(_) => PlaceholderSpan::TEXT.to_owned(),
+            Self::Placeholder(_) => PlaceholderSpan::shared_text().clone(),
         }
     }
 
@@ -316,7 +317,7 @@ impl std::fmt::Display for TextLink {
 #[non_exhaustive]
 pub struct TextSpan {
     /// Text content.
-    pub text: Option<String>,
+    pub text: Option<SharedText>,
     /// Style for this span.
     pub style: Option<TextStyle>,
     /// Child spans.
@@ -341,7 +342,7 @@ struct RareParts {
     serde(rename = "TextSpan")
 )]
 struct SpanParts<'a> {
-    text: &'a Option<String>,
+    text: &'a Option<SharedText>,
     style: &'a Option<TextStyle>,
     children: &'a [InlineSpan],
     semantics_label: Option<&'a str>,
@@ -411,7 +412,7 @@ impl<'de> serde::Deserialize<'de> for TextSpan {
         #[derive(serde::Deserialize)]
         #[serde(rename = "TextSpan")]
         struct Owned {
-            text: Option<String>,
+            text: Option<SharedText>,
             style: Option<TextStyle>,
             children: Vec<InlineSpan>,
             semantics_label: Option<String>,
@@ -479,7 +480,7 @@ impl TextSpan {
     /// Creates a new text span with the given text.
     #[must_use]
     #[inline]
-    pub fn new(text: impl Into<String>) -> Self {
+    pub fn new(text: impl Into<SharedText>) -> Self {
         Self {
             text: Some(text.into()),
             ..Default::default()
@@ -489,7 +490,7 @@ impl TextSpan {
     /// Creates a new text span with text and style.
     #[must_use]
     #[inline]
-    pub fn styled(text: impl Into<String>, style: TextStyle) -> Self {
+    pub fn styled(text: impl Into<SharedText>, style: TextStyle) -> Self {
         Self {
             text: Some(text.into()),
             style: Some(style),
@@ -586,12 +587,16 @@ impl TextSpan {
         self.link().is_some() && has_unlinked_content(self)
     }
 
-    /// Returns the plain text content of this span and all children.
+    /// The text of this span and all its children in order: its own shared text where it has no
+    /// children, and a new one otherwise.
     #[must_use]
-    pub fn to_plain_text(&self) -> String {
-        let mut result = self.text.clone().unwrap_or_default();
+    pub fn to_plain_text(&self) -> SharedText {
+        if self.children.is_empty() {
+            return self.text.clone().unwrap_or_default();
+        }
+        let mut result = self.text().unwrap_or_default().to_owned();
         result.extend(DocumentOrder::beneath(self).map(plain_piece));
-        result
+        result.into()
     }
 
     /// Visits this text span and the text spans beneath it; a placeholder has no
@@ -704,6 +709,12 @@ impl PlaceholderSpan {
             Err(_) => panic!("BUG: a character is encoded as UTF-8"),
         }
     };
+
+    /// [`Self::TEXT`], as the text of a span the shaper is given.
+    pub(crate) fn shared_text() -> &'static SharedText {
+        static TEXT: LazyLock<SharedText> = LazyLock::new(|| PlaceholderSpan::TEXT.into());
+        &TEXT
+    }
 
     /// A box of the stated size whose baseline is its bottom edge.
     #[must_use]

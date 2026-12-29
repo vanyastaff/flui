@@ -15,6 +15,10 @@ use crate::{Action, ActionOutcome, Focus, GestureAlternatives};
 pub(super) struct ZoomAction(pub(super) Rc<ViewerCore>);
 
 impl Action<ZoomIntent> for ZoomAction {
+    fn is_enabled(&self, _intent: &ZoomIntent) -> bool {
+        self.0.config.get().scale_enabled
+    }
+
     fn invoke(&self, _ctx: &mut EventContext<'_>, intent: &ZoomIntent) -> ActionOutcome {
         ActionOutcome::performed_if(self.0.zoom_step(*intent))
     }

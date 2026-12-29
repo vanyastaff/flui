@@ -77,7 +77,7 @@ impl PipelineOwner {
             unchecked_semantics_diagnostics: Vec::new(),
             semantics_update_callback: None,
             semantics_route_change_sink: None,
-            last_follower_transforms: FxHashMap::default(),
+            follower_places: super::follower_places::FollowerPlaces::default(),
             last_child_paint_orders: FxHashMap::default(),
             leader_watches: std::rc::Rc::default(),
             popups: Vec::new(),
@@ -94,7 +94,6 @@ impl PipelineOwner {
             abandoned_nodes: Vec::new(),
             retained_pixel_ratio: flui_foundation::geometry::DevicePixelRatio::ONE,
             unrecorded_paint: false,
-            last_hidden_follower_ids: FxHashSet::default(),
             hit_records_revision: 0,
             tracks_settle_at: None,
             device_pixel_ratio: std::rc::Rc::new(std::cell::Cell::new(
