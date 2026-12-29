@@ -516,3 +516,24 @@ fn a_skin_gltf_does_not_allow_refuses_the_file() {
 
 /// An accessor of floats where joints are wanted.
 const WEIGHTS_AS_SHARES: &str = r#""bufferView":0,"componentType":5126,"count":4,"type":"VEC4""#;
+
+    let mesh = Mesh3d::uv_sphere(1.0, 99, 99);
+    let count = mesh.vertices().len();
+    let joints = (0..count).map(|at| VertexJoints { joints: [0, 1, 2, (at % 60) as u16], weights: [0.25; 4] });
+    let mesh = mesh.with_joints(joints.collect()).unwrap();
+    let pose = SkinPose3d::new((0..60).map(|at| Matrix4::rotation_z(at as f64)));
+    let i = MeshInstance3d::new(mesh, PbrMaterial::default(), Matrix4::IDENTITY).posed(pose);
+    let mut out: Vec<Vertex3d> = Vec::with_capacity(count);
+    let mut best = [Duration::MAX; 2];
+    for _ in 0..300 {
+        out.clear();
+        let t = std::time::Instant::now();
+        out.extend(i.bent_vertices().unwrap());
+        best[0] = best[0].min(t.elapsed());
+        let t = std::time::Instant::now();
+        std::hint::black_box(i.bounds());
+        best[1] = best[1].min(t.elapsed());
+        std::hint::black_box(&out);
+    }
+    eprintln!("ZZ {count} {best:?}");
+}

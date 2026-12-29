@@ -9,7 +9,7 @@
 //! they were prepared, creating nothing and reading nothing else: each batch
 //! is one `draw_indexed` over its range of the instance buffer (ADR-0434).
 
-use std::{num::NonZeroU64, ops::Range};
+use std::ops::Range;
 
 use crate::device::{
     encode_worker::SideRecording,
@@ -19,6 +19,7 @@ use crate::device::{
 
 use super::{
     batches::{InstanceBatcher, SurfaceKind},
+    bent::DrawnMesh,
     cutouts::CutoutSampledPipelines,
     passes::{ScenePass, draw_composite},
     pipelines::SidedPipelines,
@@ -26,9 +27,12 @@ use super::{
     uniforms::{MESH_INSTANCE_SIZE, SCENE_UNIFORMS_STRIDE, SHADOW_VIEW_STRIDE},
 };
 
-/// A mesh's buffers, cloned from the scene cache for one frame.
+/// A mesh's buffers, cloned from the scene cache for one frame: its own vertices, or those of an instance
+/// of it that is bent.
 pub(super) struct MeshBuffers {
     pub(super) vertex: wgpu::Buffer,
+    /// The bytes of `vertex` that are the mesh's.
+    pub(super) vertices: Range<u64>,
     pub(super) index: wgpu::Buffer,
     pub(super) index_count: u32,
 }
@@ -159,7 +163,7 @@ impl Scene3dRecording {
         &mut self,
         batcher: &InstanceBatcher,
         shadows: &ShadowPlan,
-        mesh_buffers: impl Fn(&NonZeroU64) -> MeshBuffers,
+        mesh_buffers: impl Fn(DrawnMesh) -> MeshBuffers,
     ) {
         self.shadow_views.extend_from_slice(shadows.views());
         let mut shadow_run = None;
@@ -174,7 +178,7 @@ impl Scene3dRecording {
                         last.instances.end = positions.end;
                     }
                     _ => self.shadow_batches.push(ShadowBatch {
-                        mesh: mesh_buffers(&key.mesh),
+                        mesh: mesh_buffers(key.mesh),
                         instances: positions.clone(),
                         bounds: shadows.bounds_of(key.mesh),
                         double_sided: key.double_sided,
@@ -190,7 +194,7 @@ impl Scene3dRecording {
                 SurfaceKind::Translucent => &mut self.translucent_batches,
             };
             batches.push(MeshBatch {
-                mesh: mesh_buffers(&key.mesh),
+                mesh: mesh_buffers(key.mesh),
                 material: key.material,
                 double_sided: key.double_sided,
                 instances: positions,
@@ -320,7 +324,7 @@ impl Scene3dRecording {
     ) {
         let start = self.instance_offset + u64::from(positions.start) * MESH_INSTANCE_SIZE;
         let end = self.instance_offset + u64::from(positions.end) * MESH_INSTANCE_SIZE;
-        render.set_vertex_buffer(0, mesh.vertex.slice(..));
+        render.set_vertex_buffer(0, mesh.vertex.slice(mesh.vertices.clone()));
         render.set_vertex_buffer(1, buffer.slice(start..end));
         render.set_index_buffer(mesh.index.slice(..), wgpu::IndexFormat::Uint32);
         render.draw_indexed(0..mesh.index_count, 0, 0..positions.end - positions.start);
