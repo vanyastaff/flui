@@ -13,8 +13,8 @@ use flui_rendering::{
     traits::RenderBox,
 };
 
-/// How far from the pointer the map of a hit may take the point of the surface it hit, in logical
-/// pixels: more is another point.
+/// How far from the point of the surface hit the map of a hit may take the pointer, in the child's
+/// logical pixels: more is another point.
 const HALF_A_PIXEL: f64 = 0.5;
 
 /// Which instance of the scene shows a child of the view, and the logical size the child is laid
@@ -366,10 +366,12 @@ impl RenderBox for RenderScene3dView {
             let transform = (self.shown)
                 .surface_transform_at(hit, surface.binding.size, viewport)
                 .filter(|transform| {
-                    let (x, y) = transform.transform_point(at.x, at.y);
-                    transform.try_inverse().is_some()
-                        && (x - position.dx).abs() < HALF_A_PIXEL
-                        && (y - position.dy).abs() < HALF_A_PIXEL
+                    // Read as the entry reads it for each event, so the press is not refused there.
+                    let entered = (transform.try_inverse())
+                        .and_then(|inverse| inverse.unproject_to_plane(position.dx, position.dy));
+                    entered.is_some_and(|(x, y)| {
+                        (x - at.x).abs() < HALF_A_PIXEL && (y - at.y).abs() < HALF_A_PIXEL
+                    })
                 })
                 .unwrap_or_else(|| {
                     Matrix4::translation(position.dx - at.x, position.dy - at.y, 0.0)
