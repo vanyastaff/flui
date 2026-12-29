@@ -1348,7 +1348,7 @@ impl ScrollableState {
                 if anchored {
                     return EventPropagation::Continue;
                 }
-                // Platform deltas arrive already normalized —
+                // Platform deltas arrive already normalized:
                 // positive = content scrolls down (each backend converts its native axes
                 // and units at its own boundary). Only the reversed-axis
                 // flip the drag arms use applies here.
