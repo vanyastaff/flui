@@ -1014,8 +1014,8 @@ fn the_semantics_record_says_what_a_node_announces() {
 /// Red-check:
 ///
 /// ```diff
-///  DrawOp::Spatial { dst, spatial } => {
-/// -    write_spatial(record, depth + 1, spatial);
+/// src/testing/seam.rs
+/// -            write_spatial(record, depth + 1, spatial);
 /// ```
 #[test]
 fn a_3d_command_says_what_its_scene_holds() {

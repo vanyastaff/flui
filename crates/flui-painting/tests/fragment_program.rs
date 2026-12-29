@@ -290,8 +290,9 @@ fn a_deserialized_fragment_shader_with_wrong_uniform_len_or_nan_is_refused() {
 /// Red-check:
 ///
 /// ```diff
-/// -&Digest::of(self.inner.wgsl_source.as_bytes()),
-/// +&self.inner.wgsl_source.len(),
+/// src/paint/shader.rs
+/// -            .field("source", &Digest::of(self.inner.wgsl_source.as_bytes()))
+/// +            .field("source", &self.inner.wgsl_source.len())
 /// ```
 #[test]
 fn the_debug_of_a_program_and_of_a_table_tells_their_bytes() {
