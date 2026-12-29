@@ -77,7 +77,7 @@ patch across, down and along the diagonal the cells are cut by: a colour, once i
 within half a step of eight bits, an outer side of the grid that bends within an eighth of a device pixel,
 and a place inside, which only the colour shows, within half a pixel. The light is read at five places
 along each side of a patch, so the count is an estimate: where a channel passes zero between two saturated
-colours it is off by two or three steps of eight bits. No cell is under two pixels, and a side takes at
+colours it is off by up to six steps of eight bits. No cell is under two pixels, and a side takes at
 most 64. One count serves the draw, so patches agree along the side they share; a draw takes 2^20 vertices
 at most, so a mesh of thousands of patches takes fewer steps along each.
 
