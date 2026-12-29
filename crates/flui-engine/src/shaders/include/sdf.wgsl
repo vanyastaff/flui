@@ -253,13 +253,28 @@ fn sdfToAlpha(dist: f32, derivatives: ScreenDerivatives, normal: vec2<f32>) -> f
     return edgeCoverage(dist, normalPixel(derivatives, normal));
 }
 
+/// Whether the map from `p` to the screen, by the `derivatives` of `p`, scales one axis more than
+/// another or leans them. Under any other, a pixel is as wide across each side of a box, so the
+/// side nearest in the units of `p` is the nearest on the screen and answers for both. A part in
+/// a thousand is rounding, and moves no coverage by more.
+fn isUneven(derivatives: ScreenDerivatives) -> bool {
+    let dx = derivatives.dx;
+    let dy = derivatives.dy;
+    // How far a step along each axis of the screen moves `p`, squared: equal and at a right angle
+    // under a turn and a scale alone.
+    let along = vec2<f32>(dot(dx, dx), dot(dy, dy));
+    let lean = max(abs(along.x - along.y), abs(dot(dx, dy)));
+    return lean > 1e-3 * (along.x + along.y);
+}
+
 /// The least coverage a side of the box of half size `half` leaves the pixel at `p`, where
 /// `pixel` is a device pixel across each axis of `p` (`axisPixels`). A field answers for one side,
 /// the nearest in the units of `p`; where a skew makes a pixel wider across another side, that one
 /// may cut deeper into the pixel, and at a corner rounding would choose between them.
 fn sideCoverage(p: vec2<f32>, half: vec2<f32>, pixel: vec2<f32>) -> f32 {
     let past = abs(p) - half;
-    return min(edgeCoverage(past.x, pixel.x), edgeCoverage(past.y, pixel.y));
+    let deepest = max(past.x / max(pixel.x, 1e-30), past.y / max(pixel.y, 1e-30));
+    return edgeCoverage(deepest, 1.0);
 }
 
 /// The length of the span `|x| <= width / 2` inside the pixel whose centre is
@@ -327,7 +342,10 @@ fn subpixelShape(
     let pixel = axisPixels(derivatives);
     var shape: SubpixelShape;
     shape.grown = max(half, 0.5 * pixel);
-    shape.side_coverage = sideCoverage(p, shape.grown, pixel);
+    shape.side_coverage = 1.0;
+    if (isUneven(derivatives)) {
+        shape.side_coverage = sideCoverage(p, shape.grown, pixel);
+    }
     let ratio = half / max(shape.grown, vec2<f32>(1e-30));
     shape.scale = ratio.x * ratio.y;
     let extent = 2.0 * half / max(pixel, vec2<f32>(1e-30));
@@ -391,7 +409,8 @@ fn roundedBoxArea(half: vec2<f32>, r: vec4<f32>, superellipse: bool) -> f32 {
 /// nearer side, so the ring's two sides stay apart only in a box at least
 /// `2 + width` device pixels across: the recorder sends a smaller one to its
 /// path (`band_sides_stay_apart`, `record/batches/bands.rs`). A
-/// band at least one device pixel wide across every side is the shape at `d` less the one at
+/// band at least one device pixel wide is the `concentricBand` of `d`, and under an uneven map
+/// (`isUneven`), where it is that wide across every side, the shape at `d` less the one at
 /// `d + width`, each cut by its own sides (`sideCoverage`), where `half` is the half size of the
 /// box about the band and `p` the position in it. `derivatives` are those of `p`.
 fn bandCoverage(
@@ -406,11 +425,15 @@ fn bandCoverage(
     if (width <= 0.0) {
         return edgeCoverage(d, pixel);
     }
-    let across = axisPixels(derivatives);
-    if (width >= max(pixel, max(across.x, across.y))) {
-        let shape = min(edgeCoverage(d, pixel), sideCoverage(p, half, across));
-        let hole = min(edgeCoverage(d + width, pixel), sideCoverage(p, half - width, across));
-        return max(shape - hole, 0.0);
+    // Where a pixel is as wide across each side, the ring between two edges of `d` is the span
+    // about its middle, at one edge in place of four.
+    if (isUneven(derivatives)) {
+        let across = axisPixels(derivatives);
+        if (width >= max(pixel, max(across.x, across.y))) {
+            let shape = min(edgeCoverage(d, pixel), sideCoverage(p, half, across));
+            let hole = min(edgeCoverage(d + width, pixel), sideCoverage(p, half - width, across));
+            return max(shape - hole, 0.0);
+        }
     }
     let drawn = max(width, pixel);
     return edgeCoverage(abs(d + width * 0.5) - drawn * 0.5, pixel) * width / drawn;

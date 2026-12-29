@@ -137,6 +137,7 @@ band at least a pixel wide across every side, its hole taking no more than its o
 (`sideCoverage` in `sdf.wgsl`, for circular, elliptical and superellipse corners).
 The field names the side nearest in the box's own units, which under a skew or an uneven scale may
 lie farther on the screen than the other: beside a corner its coverage alone drew the pixel whole.
+Under any other map the two agree, and the shader does not ask for the sides (`isUneven`).
 
 ### §2 Arcs read the clip table
 
