@@ -1193,7 +1193,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let extra = {
             let mut state = held.inbox.lock();
             state.pending_releases = state.pending_releases.saturating_sub(1);
-            failure.and_then(|failure| state.hold_failure(failure))
+            let extra = failure.and_then(|failure| state.hold_failure(failure));
+            drop(state);
+            extra
         };
         retire(None, extra, first);
     }

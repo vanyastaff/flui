@@ -474,7 +474,7 @@ struct Followed<'a> {
     states: Vec<State>,
 }
 
-impl<'a> Followed<'a> {
+impl Followed<'_> {
     /// The states from which `sees` answers one, once the thread took any
     /// number of steps: what the owner does or reads now, of the states it may
     /// do or read it in.
@@ -709,13 +709,14 @@ impl<'a> Run<'a> {
 /// `state` once the owner sent `act`, if it answers with `receipt`.
 fn after(mut state: State, act: Act, sent: Sent, receipt: SendOutcome) -> Option<State> {
     let expected = match act {
-        Act::Draw => match state.waiting.replace(sent) {
-            Some(replaced) => SendOutcome::Replaced(epoch(replaced.n)),
-            None => {
+        Act::Draw => {
+            if let Some(replaced) = state.waiting.replace(sent) {
+                SendOutcome::Replaced(epoch(replaced.n))
+            } else {
                 state.in_flight += 1;
                 SendOutcome::Accepted
             }
-        },
+        }
         Act::Size(side) => {
             state.size = SlotSize::Pending(square(side));
             state.generation = state.generation.next();
