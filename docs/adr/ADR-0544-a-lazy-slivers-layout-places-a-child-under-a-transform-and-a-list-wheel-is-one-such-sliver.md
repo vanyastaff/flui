@@ -37,12 +37,12 @@
 
 A list wheel draws each item under a transform that depends on where the item stands. An item
 effect (a scale, a fade or a tilt by an item's place in the viewport) does the same for a list
-or a grid. The seam of §1, the wheel sliver of §2 and the wheel widget of §3 are built. The effects of the
-other lazy slivers are still open:
+or a grid. The seam of §1, the wheel sliver of §2, the wheel widget of §3 and the item effects of §5 are built. What
+they were built on:
 
 | Fact | Evidence |
 |---|---|
-| A sliver's layout can place a child under a transform, and of the lazy slivers the wheel alone does. `RenderSliver` has no hook for the step: the erased default composes the sliver's own paint effects and the child's offset | `LayoutContext::place_child_under`, `crates/flui-rendering/src/context/layout.rs`; `RenderObject::apply_paint_transform`, `traits/render_object.rs` |
+| A sliver's layout can place a child under a transform, and the wheel and an item effect do. `RenderSliver` has no hook for the step: the erased default composes the sliver's own paint effects and the child's offset | `LayoutContext::place_child_under`, `crates/flui-rendering/src/context/layout.rs`; `RenderObject::apply_paint_transform`, `traits/render_object.rs` |
 | A sliver's hit walk maps a press through the transform the child was placed under. The render object hands it none | `hit_test_sliver_subtree_impl`, `crates/flui-rendering/src/pipeline/owner/hit_test.rs` |
 | The step from a child to its parent is composed in one place for coordinate queries, input regions, presented nodes and semantics; the hit walk and paint read the same entry | `RenderTree::child_step`, `crates/flui-rendering/src/storage/tree.rs` |
 | Paint admits a child painted twice. The input-region walk, the presented-node walk and `painted_before` count it once, at its last paint, since the order kept for them holds a slot once | `keep_last_paints`, `crates/flui-rendering/src/pipeline/owner/paint/child_order.rs` |
@@ -299,8 +299,8 @@ the squeeze, `m` the magnification, `n` the count and `o` the scroll offset.
    `p` 0.003 and `r` 115.56, the two edges of a 32 px item differ on each side by 3 px where the item is
    100 px wide, 9 at 300 and 12 at 390. Saved is an offscreen per item, up to twice the resolution
    (ADR-0437 §2): a wheel that keeps the trapezoid opens 9 to 13 a frame beside those of its fade, and
-   this one opens those of its fade alone. These numbers are computed, the pixels from the projection of
-   point 3 and the offscreens from the window of point 2. Neither is measured on a rendered frame yet.
+   this one opens those of its fade alone. The pixels are computed from the projection of point 3, the
+   offscreens of the trapezoid from the window of point 2; those of this one are counted on a frame.
 6. **Out of sight** is an item whose far edge projects no farther than its near one. `y` is a quotient of
    two linear functions of `h`, so that is one angle whatever the item's extent:
    `cos θ ≤ p·r / (1 + p·r)`. It is the quarter turn where `p` is 0, 75° at Flutter's picker values and
@@ -571,7 +571,7 @@ opacity. It needs nothing beyond §1:
 
 ```rust
 // flui-objects, sliver/item_effect.rs
-pub trait ItemEffect: Debug {
+pub trait ItemEffect: Any + Debug {
     fn appearance(&self, progress: ItemProgress) -> ItemAppearance;
     fn should_relayout(&self, old: &dyn ItemEffect) -> bool;
 }
@@ -579,9 +579,9 @@ pub trait ItemEffect: Debug {
 #[non_exhaustive] pub struct ItemAppearance { pub transform: Option<Matrix4>, pub opacity: Option<f32> }
 ```
 
-1. **Where it runs.** As the last step of the one function that decides what a lazy sliver shows
-   (`sliver/band_parts.rs`: band, pinned, sticky, effect), over the placed rows. A transform is
-   passed to `place_child_under` about the item's box, an opacity to its part. No hook, no context
+1. **Where it runs.** Where a lazy sliver shows the rows it placed, after their placement track (of the two lists
+   with a sticky row, the band step of `sliver/band_parts.rs`). A transform is
+   passed to `place_child_under` about the centre of the item's box, an opacity to its part. No hook, no context
    method and no record is added for it. The pinned and the stuck header are not asked.
 2. **Progress reads layout alone:** the untransformed item in the viewport's paint window, so an
    effect that shrinks an item does not feed its own input. CSS defines a view timeline the same way
@@ -590,13 +590,19 @@ pub trait ItemEffect: Debug {
    Wear's [`transformedHeight`](https://developer.android.com/training/wearables/compose/lists), is a sliver
    of its own, as the wheel is.
 4. **Refusal.** A transform that is not finite hides its item and nothing else (§1.6). An opacity
-   outside 0 to 1 is clamped, one that is not a number is 1. At 0 the item is not painted and is still
+   outside 0 to 1 is clamped, one that is not a number is 1. At 0 nothing of the item is seen, and it is still
    laid out, hit and published: a row that fades out at the edge is the next one a screen reader asks for.
 5. **Its cost is stated on the trait.** A scale or a shift is a matrix. An opacity between 0 and 1 is
    a group for that item. A tilt with a perspective row is an offscreen for that item (ADR-0437 §2).
    A flat approximation by edges, as the wheel's, is the effect's to write.
 6. **User code** runs inside `perform_layout`, before the sliver commits: a panic there is the
    sliver's layout panic, and the record of what it shows stays empty.
+7. **What an effect draws past its sliver.** A sliver with an effect reports visual overflow, as the wheel does,
+   so the viewport clips it however short the content. A press is taken inside the strip the sliver has in
+   the viewport: an item moved over the sliver next to it is seen there and not hit.
+8. **A reveal is not solved.** Focus and an assistive reveal scroll by the hidden part of the rectangle as it is
+   drawn, and the item is drawn otherwise once it has moved, so one that grows on its way in stops short of
+   the edge. §3 answers this for a wheel, whose items have an offset each is centred at.
 
 The wheel is not built from an effect: its magnifier moves neighbours, its window is wider than the
 viewport and its paint order is not the list's.
@@ -730,7 +736,7 @@ and those of this record: `harness_wheel_lays_out_its_window_whatever_the_item_c
 `harness_wheel_magnifies_its_centre_item_evenly_on_both_axes`,
 `harness_wheel_projects_an_items_edges_as_a_perspective_matrix_does`,
 `harness_wheel_poses_are_finite_and_ordered_for_every_admitted_geometry` (the item of §2.4 through each
-degree among them). `harness_a_sliver_without_an_effect_maps_its_children_as_before` and the
+degree among them). `harness_a_sliver_without_an_effect_shows_its_items_as_laid_out` and the
 `harness_item_effect_*` rows hold §5.
 
 In `flui-native`: `an_android_wheel_packet_of_a_whole_detent_is_notched`, and a fraction of one is not.

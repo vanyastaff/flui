@@ -303,6 +303,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSData",
     "NSDictionary",
     "NSArray",
+    # The orientations the package lists.
+    "NSBundle",
     "NSError",
     "NSHTTPCookieStorage",
     "NSObject",
@@ -581,6 +583,10 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIScreenMode",
     "UITraitCollection",
     "UIInterface",
+    # Holding the orientation of the screen (ADR-0567).
+    "UIOrientation",
+    "UIWindowSceneGeometryPreferences",
+    "UIWindowSceneGeometryPreferencesIOS",
     "UITouch",
     "UIView",
     "UIViewController",

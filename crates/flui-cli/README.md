@@ -1267,6 +1267,7 @@ build = 12                 # optional: the store build number (versionCode, CFBu
 id = "com.example.my_app"
 icon = "assets/icon.png"   # optional: a 1024x1024 opaque PNG; iOS and Linux packages carry it
 languages = ["en-US", "ar"] # optional: the languages it speaks, the one to fall back to first
+orientation = "portrait"   # optional: or "landscape"; a phone's way up, an iPad turns all the same
 
 [build]
 target_platforms = ["macos", "ios", "web"]

@@ -541,6 +541,7 @@ impl AppConfig {
     /// mode the window system does not have (its capability in
     /// [`WindowState::capabilities`](flui_platform::WindowState::capabilities)
     /// is not available) leaves the window in the one the system opens it in.
+    /// On Android and iOS `WindowMode::Fullscreen` hides the bars of the system.
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
     pub fn mode(mut self, mode: WindowMode) -> Self {
         self.mode = mode;

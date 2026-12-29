@@ -50,7 +50,7 @@ use std::{cell::RefCell, fmt, marker::PhantomData, rc::Rc};
 
 use flui_foundation::{ElementId, RenderId, ViewKey, panic::FirstPanic};
 use flui_objects::{
-    CarouselConfig, CarouselItemFrames, Placement, RenderSliverCarousel,
+    CarouselConfig, CarouselItemFrames, ItemEffect, Placement, RenderSliverCarousel,
     RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList, StickyRows,
 };
 use flui_rendering::{
@@ -65,7 +65,7 @@ use super::{
     child_manager::{ChildManager, Served, ServicePass},
     generic::ElementCore,
     lazy_children::{ChildSource, LazyChildren, ServiceScope},
-    lazy_render::{FindKey, ItemBuilder, LazyMultiBoxRender},
+    lazy_render::{FindKey, ItemBuilder, LazyMultiBoxRender, ShowsItemEffect},
     unified::Element,
 };
 use crate::{
@@ -322,6 +322,8 @@ pub struct SliverMultiBoxAdaptor<R: LazyMultiBoxRender> {
     /// How children slide into new positions after a roster change, or
     /// `None` to place them at once.
     pub(crate) placement: Option<Placement>,
+    /// How an item is shown by its place in the viewport, or `None` as it is laid out.
+    pub(crate) item_effect: Option<Rc<dyn ItemEffect>>,
 }
 
 impl<R: LazyMultiBoxRender> Clone for SliverMultiBoxAdaptor<R> {
@@ -335,6 +337,7 @@ impl<R: LazyMultiBoxRender> Clone for SliverMultiBoxAdaptor<R> {
             semantics: self.semantics.clone(),
             semantics_label: self.semantics_label.clone(),
             placement: self.placement.clone(),
+            item_effect: self.item_effect.clone(),
         }
     }
 }
@@ -375,6 +378,7 @@ impl<R: LazyMultiBoxRender> SliverMultiBoxAdaptor<R> {
             semantics: None,
             semantics_label: None,
             placement: None,
+            item_effect: None,
         }
     }
 
@@ -466,6 +470,22 @@ impl<R: LazyMultiBoxRender> SliverMultiBoxAdaptor<R> {
     }
 }
 
+impl<R: ShowsItemEffect> SliverMultiBoxAdaptor<R> {
+    /// Show each item by its place in the viewport: a transform and an opacity from `effect`
+    /// ([`ItemEffect`]). Scrolling builds nothing for it.
+    #[must_use]
+    pub fn item_effect(self, effect: impl ItemEffect) -> Self {
+        self.shared_item_effect(Rc::new(effect))
+    }
+
+    /// The same with an effect shared across views, which compares by identity first.
+    #[must_use]
+    pub fn shared_item_effect(mut self, effect: Rc<dyn ItemEffect>) -> Self {
+        self.item_effect = Some(effect);
+        self
+    }
+}
+
 // ============================================================================
 // RenderView impl — generic over the render object family
 // ============================================================================
@@ -482,6 +502,7 @@ impl<R: LazyMultiBoxRender> RenderView for SliverMultiBoxAdaptor<R> {
         let mut render_object = R::create(&self.config, self.resolved_item_count());
         // A fresh object reports layout for any placement; it lays out anyway.
         let _ = render_object.set_placement(self.placement.as_ref());
+        let _ = render_object.set_item_effect(self.item_effect.as_ref());
         let _ = render_object.set_semantic_set(self.effective_semantics().declared_set());
         let _ = render_object.set_collection_label(self.semantics_label.as_ref());
         render_object
@@ -511,6 +532,7 @@ impl<R: LazyMultiBoxRender> RenderView for SliverMultiBoxAdaptor<R> {
             | render_object.set_collection_label(self.semantics_label.as_ref())
             | render_object.update(&self.config)
             | render_object.set_placement(self.placement.as_ref())
+            | render_object.set_item_effect(self.item_effect.as_ref())
     }
 
     /// Invariant: no dense children — the dense reconciler must not touch
@@ -1132,6 +1154,13 @@ impl LazyMultiBoxRender for RenderSliverList {
     ) -> flui_rendering::RenderUpdateImpact {
         RenderSliverList::set_placement(self, placement)
     }
+
+    fn set_item_effect(
+        &mut self,
+        effect: Option<&Rc<dyn ItemEffect>>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        RenderSliverList::set_item_effect(self, effect)
+    }
 }
 
 /// The new length of an [`ItemCount::Unknown`] source that has grown past
@@ -1458,6 +1487,13 @@ impl LazyMultiBoxRender for RenderSliverGrid {
     ) -> flui_rendering::RenderUpdateImpact {
         RenderSliverGrid::set_placement(self, placement)
     }
+
+    fn set_item_effect(
+        &mut self,
+        effect: Option<&Rc<dyn ItemEffect>>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        RenderSliverGrid::set_item_effect(self, effect)
+    }
 }
 
 /// The canonical lazy-grid adaptor over [`RenderSliverGrid`].
@@ -1553,6 +1589,13 @@ impl LazyMultiBoxRender for RenderSliverFixedExtentList {
 
     fn set_item_count(&mut self, item_count: usize) -> flui_rendering::RenderUpdateImpact {
         RenderSliverFixedExtentList::set_item_count(self, item_count)
+    }
+
+    fn set_item_effect(
+        &mut self,
+        effect: Option<&Rc<dyn ItemEffect>>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        RenderSliverFixedExtentList::set_item_effect(self, effect)
     }
 }
 

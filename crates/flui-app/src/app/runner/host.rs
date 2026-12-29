@@ -363,7 +363,7 @@ fn close_vetoes() -> Vec<flui_view::CloseReason> {
 /// installation it prepares (`WindowInstall::lend_opened`), and a return
 /// before that drops it, which gives the URLs back.
 pub(super) fn build_lending_ui_runtime(
-    window: impl Into<crate::app::presentation::PresentationWindow>,
+    window: crate::app::presentation::PresentationWindow,
     scale_factor: f64,
     is_main_window: bool,
 ) -> Result<
@@ -373,7 +373,6 @@ pub(super) fn build_lending_ui_runtime(
     ),
     HostServicesError,
 > {
-    let window = window.into();
     let redraw = Arc::new(AtomicBool::new(false));
     let pending = Arc::clone(&redraw);
     // The wake fires on any thread (an async task's waker, a signal written
@@ -491,7 +490,7 @@ pub(super) fn build_ui_runtime(
     window: impl Into<crate::app::presentation::PresentationWindow>,
     scale_factor: f64,
 ) -> Result<crate::app::ui_runtime::UiRuntime, HostServicesError> {
-    build_lending_ui_runtime(window, scale_factor, false).map(|(ui_runtime, _)| ui_runtime)
+    build_lending_ui_runtime(window.into(), scale_factor, false).map(|(ui_runtime, _)| ui_runtime)
 }
 
 /// Answer one phase of the user's session ending (ADR-0237, ADR-0260), as

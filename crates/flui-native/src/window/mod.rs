@@ -37,6 +37,8 @@ pub(crate) mod work_areas;
 pub(crate) mod activity;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod activity_insets;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod activity_screen;
 #[cfg(target_os = "android")]
 pub(crate) mod android;
 #[cfg(any(apple_host, test))]

@@ -1500,11 +1500,10 @@ effect.
 
 Acceptance: `harness_item_effect_scales_an_item_at_the_viewport_edge`,
 `harness_item_effect_leaves_a_stuck_header_in_place_over_its_rows`,
-`harness_the_fixed_extent_list_and_the_grid_without_an_effect_paint_and_hit_as_before`,
 `harness_item_effect_is_hit_through_its_transform`,
 `harness_item_effect_leaves_the_scroll_extent_unchanged`,
 `harness_item_effect_with_a_non_finite_transform_hides_the_item`,
-`harness_a_sliver_without_an_effect_maps_its_children_as_before`; widget test
+`harness_a_sliver_without_an_effect_shows_its_items_as_laid_out`; widget test
 `scrolling_a_list_with_an_item_effect_rebuilds_nothing`.
 
 Pitfalls elsewhere (recollection): hit testing against the untransformed rectangle; a layer per
