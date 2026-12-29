@@ -467,7 +467,7 @@ pub(crate) fn a_drag_over_a_popup_is_its_windows() {
                 DragDropEvent::Entered { position, .. } => Some(("entered", position)),
                 DragDropEvent::Moved { position, .. } => Some(("moved", Some(position))),
                 DragDropEvent::Exited { .. } => Some(("exited", None)),
-                _ => None,
+                DragDropEvent::Dropped { .. } => None,
             })
             .collect()
     };

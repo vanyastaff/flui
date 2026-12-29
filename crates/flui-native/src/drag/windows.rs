@@ -1347,7 +1347,7 @@ impl PlatformDragSource for Win32DragSource {
 #[cfg(windows)]
 #[derive(Default)]
 pub(crate) struct DropTargetRegistration {
-    windows: WindowTable<Box<dyn DropTarget>>,
+    windows: WindowTable<Rc<dyn DropTarget>>,
     /// The targets of the popups on the screen, each beside its window's.
     popups: RefCell<Vec<PopupTarget>>,
 }
@@ -1372,7 +1372,7 @@ impl DropTargetRegistration {
 
     /// Revoke a registration the table handed out, with no borrow held,
     /// since leaving runs the window's callbacks.
-    fn revoke(taken: Option<(WindowRef, Box<dyn DropTarget>)>) {
+    fn revoke(taken: Option<(WindowRef, Rc<dyn DropTarget>)>) {
         if let Some((_, target)) = taken {
             target.revoke();
         }
@@ -1397,15 +1397,17 @@ impl DropTargetRegistration {
 impl WindowMessages for DropTargetRegistration {
     fn created(&self, window: &CreatedWindow) {
         if let Some(target) = Rc::clone(&window.drag).register_target(window) {
-            self.windows.put(window.window(), target);
+            self.windows.put(window.window(), Rc::from(target));
         }
     }
 
     fn step(&self, window: WindowRef, step: WindowStep) {
         match step {
             WindowStep::PopupOpened(popup) => {
-                let target = self.windows.read(window, |target| target.for_popup(popup));
-                if let Some(target) = target.flatten() {
+                // Registered with the table released: the diagnostics are code of others.
+                let own = self.windows.read(window, Rc::clone);
+                let target = own.and_then(|own| own.for_popup(popup));
+                if let Some(target) = target {
                     self.popups.borrow_mut().push(PopupTarget {
                         window,
                         popup,

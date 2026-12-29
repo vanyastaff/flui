@@ -2024,7 +2024,6 @@ impl LoopDrag for X11Drag {
                 let Some(window) = self.state.borrow().shown_on(over) else {
                     return false;
                 };
-
                 match read {
                     Message::Enter {
                         source,
