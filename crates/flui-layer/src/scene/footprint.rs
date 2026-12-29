@@ -3,14 +3,13 @@
 //! (ADR-0304 §4, §6).
 
 use std::cell::Cell;
-use std::sync::Arc;
 
 use flui_foundation::SlotSet;
 use flui_foundation::geometry::{RRect, Rect};
 use smallvec::SmallVec;
 
 use super::bounds::BoundsRefit;
-use super::content::{BoundaryContent, Entry, EntryIndex};
+use super::content::{BoundaryContent, EffectScope, Entry, EntryIndex};
 use super::geometry::{ContentLanding, Geometry, Reach, Scope, ToSurface, Watch, map_out_spread};
 use super::holders::Feature;
 use super::id::NodeKey;
@@ -607,7 +606,7 @@ impl FollowerPairs {
             let (Some(before), Some(after)) = (base.record(key), next.record(key)) else {
                 continue;
             };
-            if Arc::ptr_eq(before.content(), after.content()) {
+            if before.content().shares_lists(after.content()) {
                 continue;
             }
             let start = self.pairs.len();
@@ -623,11 +622,11 @@ impl FollowerPairs {
     }
 
     /// The follower in `base` that `after` (in `next`) continues: the same
-    /// entry when the node kept its content, the one of the same link and
+    /// entry when the node kept its content or the lists of its effects, the one of the same link and
     /// rank among that link's followers when it was republished.
     fn before(&self, base: &VersionInner, next: &VersionInner, after: Address) -> Option<Address> {
         let (old, new) = (base.record(after.node)?, next.record(after.node)?);
-        if Arc::ptr_eq(old.content(), new.content()) {
+        if old.content().shares_lists(new.content()) {
             return Some(after);
         }
         let at = self
@@ -835,8 +834,8 @@ fn content_damage(
 /// `before`'s stream, so only the effects whose layer changed draw
 /// differently, and each topmost one (none of the effects it sits under
 /// changed) damages its scope under both versions, as the general pairing
-/// would. It costs the content's effects and the scopes of the changed ones,
-/// never the content's other chunks.
+/// would. It costs the blocks of layers the two contents do not share
+/// ([`BoundaryContent::changed_effects`]) and the scopes of the changed ones.
 fn effects_damage(
     key: NodeKey,
     before: &BoundaryContent,
@@ -846,19 +845,15 @@ fn effects_damage(
     footprints: &mut Footprints<'_>,
     facts: &PatchFacts<'_>,
 ) {
-    let (entries, effects) = (after.entries(), after.effects());
-    // Whether each effect, or one it sits under, changed.
-    let mut changed: SmallVec<[bool; 32]> = SmallVec::with_capacity(effects.len());
-    let mut tops: SmallVec<[EntryIndex; 4]> = SmallVec::new();
-    for (position, effect) in effects.iter().enumerate() {
-        let own = !before
-            .layer_at(position)
-            .same_effect(after.layer_at(position));
-        // An effect stands after the one it sits under.
-        let above = effect.outer().is_some_and(|outer| changed[outer]);
-        changed.push(own || above);
-        if own && !above {
-            tops.push(effect.entry);
+    let entries = after.entries();
+    // The topmost of the changed effects, each with whether one under it changed
+    // too: they come in paint order, an effect before those in its scope.
+    let mut tops: SmallVec<[(EffectScope, bool); 4]> = SmallVec::new();
+    for position in before.changed_effects(after) {
+        let effect = after.effect_scope(position);
+        match tops.last_mut() {
+            Some((top, under_changed)) if effect.entry.get() < top.end() => *under_changed = true,
+            _ => tops.push((effect, false)),
         }
     }
     // An effect none of whose descendants changed, over slots that draw the
@@ -870,16 +865,8 @@ fn effects_damage(
     let chain_kept = facts.share && same_chain(key, new, facts);
     let structural = after.structural();
     let mut reaches: SmallVec<[(Reach, Reach); 4]> = SmallVec::with_capacity(tops.len());
-    for &index in &tops {
-        let position = after
-            .effect_position(index)
-            .expect("BUG: a changed effect is among its content's effects");
-        let end = after.effect_scope(position).end();
-        let under_changed = effects[position + 1..]
-            .iter()
-            .zip(&changed[position + 1..])
-            .take_while(|(effect, _)| effect.entry.get() < end)
-            .any(|(_, &changed)| changed);
+    for &(effect, under_changed) in &tops {
+        let (index, end) = (effect.entry, effect.end());
         let from = structural.partition_point(|entry| *entry <= index);
         let to = structural.partition_point(|entry| entry.get() < end);
         let slots_same = structural[from..to]

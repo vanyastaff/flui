@@ -553,7 +553,7 @@ allocates nothing in the scene once the owner holds as many emptied contents as 
 releases and each content stays within the room an emptied one keeps. A repaint builds each
 boundary's content into an emptied one
 (`SceneWriter::content_builder`, finished by `ContentBuilder::finish_shared`), its
-layer vector and `Arc` reused, and its stream's `Arc` and vectors too while the emptied content
+layers' room and `Arc` reused, and its stream's `Arc` and vectors too while the emptied content
 kept a stream of its own (each emptied content keeps bounded room; `flui-layer`'s
 `ARCHITECTURE.md` names the caps), and writes each run into an emptied chunk
 (`SceneWriter::chunk`): the run is moved into the chunk's own command list and leaves the canvas its

@@ -16,6 +16,7 @@ use flui_painting::{
 };
 
 mod backdrop_chain;
+mod backdrop_group;
 mod backdrop_rotation;
 mod backdrop_transform;
 mod radial_circles;
@@ -1673,6 +1674,10 @@ fn layer_effects_capture_as_specified() {
         (
             "grouped backdrops share one capture",
             grouped_backdrops_share_one_capture,
+        ),
+        (
+            "a pane of a group shows what it shows alone",
+            backdrop_group::a_pane_shows_what_it_shows_alone,
         ),
         ("radial ordinary_focal", radial_circles::ordinary_focal),
         ("radial advanced_focal", radial_circles::advanced_focal),

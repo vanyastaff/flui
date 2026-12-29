@@ -2,8 +2,8 @@
 //!
 //! A backdrop filter runs any image filter chain a layer filter runs, over one
 //! copy of the backdrop (ADR-0468): the chain is lowered to device passes at
-//! record, and its reads and frames are planned in [`backdrop_plan`](crate::record::backdrop_plan) at lowering and
-//! replay against the attachment's live backing.
+//! record, and its reads and frames are planned in [`backdrop_plan`](crate::record::backdrop_plan) at lowering
+//! against the attachment's live backing.
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlendMode, ImageFilter};
 use smallvec::SmallVec;
@@ -86,7 +86,7 @@ impl FramePainter {
                 reason: "a backdrop filter requires RGBA8/BGRA8 Unorm or Rgba16Float",
             });
         }
-        // The rect each step reads is planned at lowering and replay, against
+        // The rect each step reads is planned at lowering, against
         // the backing.
         let mut steps: SmallVec<[ImageFilterPass; 1]> = SmallVec::new();
         let kernels = filter_chain::lower(filter, &matrix, &mut steps)

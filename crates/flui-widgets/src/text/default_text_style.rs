@@ -16,7 +16,11 @@
 //!   ones always inherit via `merge`, so a run that wants no inheritance
 //!   sets every property it cares about.
 
+use std::rc::Rc;
+
 use flui_foundation::CreationSite;
+use flui_painting::PaintValue;
+use flui_painting::styling::Color;
 use flui_painting::typography::{TextAlign, TextOverflow, TextStyle};
 use flui_view::impl_inherited_view;
 use flui_view::prelude::*;
@@ -50,6 +54,8 @@ pub struct DefaultTextStyle {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct AmbientText {
     pub(crate) style: TextStyle,
+    /// The colour of a run whose style names no fill, read at paint.
+    pub(crate) live_color: Option<Rc<PaintValue<Color>>>,
     pub(crate) text_align: Option<TextAlign>,
     pub(crate) max_lines: Option<u32>,
     pub(crate) overflow: Option<TextOverflow>,
@@ -67,6 +73,18 @@ impl DefaultTextStyle {
             child: BoxedView::new(child.into_view()),
             site: CreationSite::here(),
         }
+    }
+
+    /// Draw descendant runs in `color`, read at each paint, so a change of its source repaints them
+    /// and builds and shapes nothing (ADR-0423 §4).
+    ///
+    /// It takes the place of the fill of this style. A run or a span that names a fill keeps it, and
+    /// a `DefaultTextStyle` inside this one takes the place of the colour as it does of the style.
+    #[must_use]
+    pub fn live_color(mut self, color: PaintValue<Color>) -> Self {
+        self.ambient.style = self.ambient.style.with_fill(None);
+        self.ambient.live_color = Some(Rc::new(color));
+        self
     }
 
     /// The alignment for descendant runs that set none.

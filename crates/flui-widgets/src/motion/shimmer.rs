@@ -50,7 +50,7 @@ const DEFAULT_HIGHLIGHT: Color = Color::rgb(245, 245, 245);
 /// The band holds still, and every skeleton paints its flat base colour,
 /// while [`enabled`](Self::enabled) is `false`, under a disabled
 /// [`TickerMode`], under reduced motion, and without an ambient
-/// [`VsyncScope`](flui_view::environment::VsyncScope) to drive it.
+/// [`flui_view::environment::VsyncScope`] to drive it.
 ///
 /// Assistive technology sees one progress indicator labelled
 /// [`label`](Self::label) ("Loading" by default) in place of the subtree:

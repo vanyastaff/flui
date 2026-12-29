@@ -28,6 +28,7 @@ mod pipelines;
 mod recording;
 mod resources;
 mod uniforms;
+mod visibility;
 
 pub(crate) use ahead::{ScenesAhead, join_scenes_ahead};
 pub(crate) use kept::{ResolvedImage, SceneImageCache, SceneImageHolder, UnlentCaches};
@@ -265,24 +266,28 @@ impl GpuReplay {
         drawn
     }
 
-    /// Draws each of `surfaces` into level zero of a pooled texture of its own size and as many
-    /// levels as `levels_of` answers for that size, which
+    /// Draws each of `surfaces` that `levels_of` answers levels for, by its index and size, into level
+    /// zero of a pooled texture of that size and as many levels, which
     /// `textures` holds under the same index. The levels after it are the caller's to draw.
     pub(super) fn rasterize_live_surfaces(
         &mut self,
         surfaces: &[IsolatedSurface],
-        levels_of: impl Fn((u32, u32)) -> u32,
-        textures: &mut Vec<PooledTexture>,
+        levels_of: impl Fn(usize, (u32, u32)) -> Option<u32>,
+        textures: &mut Vec<Option<PooledTexture>>,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<()> {
         textures.clear();
-        for surface in surfaces {
+        for (index, surface) in surfaces.iter().enumerate() {
             let dim = (surface.width.max(1), surface.height.max(1));
+            let Some(levels) = levels_of(index, dim) else {
+                textures.push(None);
+                continue;
+            };
             let texture = ctx.resources.layer_texture_pool_mut().acquire_chain(
                 dim.0,
                 dim.1,
                 ctx.surface_format,
-                levels_of(dim),
+                levels,
             );
             self.over_attachment(
                 crate::pixel_space::AttachmentOrigin::ROOT,
@@ -297,7 +302,7 @@ impl GpuReplay {
                     )
                 },
             )?;
-            textures.push(texture);
+            textures.push(Some(texture));
         }
         Ok(())
     }

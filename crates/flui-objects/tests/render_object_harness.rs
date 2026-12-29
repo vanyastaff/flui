@@ -19627,6 +19627,14 @@ fn family_text_and_image() {
                 harness_icon_resolves_square_and_optional_glyph_together,
             ),
             (
+                "paragraph_follows_its_live_color",
+                live_paint::harness_paragraph_follows_its_live_color,
+            ),
+            (
+                "icon_follows_its_live_color",
+                live_paint::harness_icon_follows_its_live_color,
+            ),
+            (
                 "icon_without_a_glyph_retains_its_committed_size_answer",
                 harness_icon_without_a_glyph_retains_its_committed_size_answer,
             ),

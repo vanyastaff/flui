@@ -10,7 +10,7 @@ use std::time::Duration;
 use flui::geometry::DevicePixelRatio;
 use flui::testing::golden::{self, Goldens, Screenshot};
 use flui::testing::scenario::{
-    AuditRule, Find, HeldPointer, Matcher, TestWindow, Tester, WindowSpec, find, matcher,
+    Find, HeldPointer, Matcher, TestWindow, Tester, WindowSpec, find, matcher,
 };
 use flui::testing::{Locator, Role};
 use flui_showcase::hero;
@@ -154,9 +154,5 @@ fn the_hero_works_and_ends_as_it_began() {
     assert!(film.picture() == first, "the last picture is the first one");
     film.shows("48 210", matcher::visible());
     film.shows("Morning run", matcher::visible());
-    film.t.expect_finding(
-        AuditRule::ContentOverflow,
-        "the label of Play everywhere has 18 px for its 20.4 (issue 4907)",
-    );
     film.t.finish();
 }

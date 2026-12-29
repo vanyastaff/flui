@@ -644,11 +644,23 @@ nonrectangular paths, as with ordinary path clips.
 `harness_physical_shape_clips_accessible_bounds_and_updates_without_layout`
 checks initial clipping and transitions through the mounted pipeline.
 
+### A paragraph and an icon read a live colour at paint
+
+`RenderParagraph::set_live_color` and `RenderIcon::set_live_color` take a `PaintValue<Color>` for the
+glyphs whose style names no fill (ADR-0423 §4). `LiveColor` (`text/live_color.rs`) holds the
+object's node, from which it takes the handle of the present attachment when it subscribes
+(`LocalRenderNode`), and the value with its subscription in one box that exists only while
+the value is live, so text of a fixed colour carries a pointer more and asks the heap for nothing.
+The paragraph paints through `TextPainter::paint_with_root_color`: the colour is no part of what is
+shaped or laid out, so a new one marks `PAINT` alone. The icon multiplies its opacity into the value
+as it paints. `harness_paragraph_follows_its_live_color` and `harness_icon_follows_its_live_color`
+hold the marks, the change of source and the detach.
+
 ### A physical surface reads a live colour or elevation at paint
 
 `RenderPhysicalModel` and `RenderPhysicalShape` take a `PaintValue` for the fill, the shadow
-colour and the elevation: ADR-0423 §3; this object and the M3 buttons that
-write its source are the ADR's first step. A `Live` value reads one field of its owner's
+colour and the elevation (ADR-0423 §3).
+A `Live` value reads one field of its owner's
 `PaintSource` through flui-painting's own reader, so no application code runs at paint.
 The object's `PaintSubscriptions` (`paint_subscriptions.rs`) holds its self-dirty handle and,
 inline, one subscription per distinct source its live values read, compared by its `Rc` and held
@@ -1472,7 +1484,8 @@ items while it paints.
 `RenderSliverClip<S>` (`RenderSliverClipRect`, `RenderSliverClipRRect`) passes layout through
 to its child and then builds its shape over the sliver's maximum paint rectangle
 (`sliver/max_paint_rect.rs`, Flutter 3.50.1's `getMaxPaintRect`: the geometry's maximum paint
-extent from where the leading edge is now, `scroll_offset + cache_extent + cache_origin` where
+extent from where the leading edge is now, less what the sliver keeps pinned past its end
+(`SliverGeometry::pinned_extent`), `scroll_offset + cache_extent + cache_origin` where
 that extent is infinite, across the claimed cross-axis extent). Unless
 `ClipOverlapBehavior::None`, the leading edge moves to the end of a preceding pinned sliver's
 overlap by Flutter's `getClipOriginForOverlap`, and never past the opposite edge, so the shape
