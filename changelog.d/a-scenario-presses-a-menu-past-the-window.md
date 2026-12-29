@@ -13,7 +13,7 @@
 
 ### Removed
 
-- **`flui-rendering`**: `PipelineOwner::is_on_popup`, for `SemanticsNode::is_popup_page`.
+- **`flui-rendering`**: `PipelineOwner::is_on_popup`, for `SemanticsNode::is_popup_page`. The capture of a semantics tree shows it as `popup_page`.
 
 ### Fixed
 
