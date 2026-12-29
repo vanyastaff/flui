@@ -520,8 +520,8 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   get wrong is found by a golden or an oracle of the engine, not by `recompute`.
 - Bad, because a record's text is an interface every layer's kit keeps stable between two runs
   that are compared.
-- Neutral, because `recompute` costs a reassemble and two settles where it is called; whether
-  every test pays that at its end is the spec's experiment.
+- Neutral, because `recompute` costs a reassemble and two settles where it is called. Run at
+  every test's end it takes `flui-cupertino` 1.65 times as long, so it stays a verb.
 
 ### Confirmation
 
@@ -539,7 +539,9 @@ without the fix, and a reader checks that the test is the fixed crate's own.
 - `a_planted_stale_result_is_named_at_its_seam` (`flui-testing`), one row a defect of §3's
   table, the layout cache that outlived its input among them:
   a kit's render object or view keeps a result past its input, and `try_recompute` returns
-  `Stale` naming that seam and node. `recompute_of_a_hidden_window_is_refused`.
+  `Stale` naming that seam and node. The `Scene` row is `a_stale_scene_node_is_named_at_the_scene`:
+  no render object keeps a scene node stale, so the scene itself loses what a patch publishes.
+  `recompute_of_a_hidden_window_is_refused`.
 - The `Pixels` row of `a_planted_stale_result_is_named_at_its_seam` runs with no adapter: a
   renderer of the kit's that keeps its first image stands behind the seam.
 - The `Raster` and `Pixels` seams' tests (`Present::kept` over a run of frames against
