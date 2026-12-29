@@ -408,6 +408,8 @@ mod rich_text_example;
 mod scene3d_contract;
 #[path = "scene3d_environment_map.rs"]
 mod scene3d_environment_map;
+#[path = "scene3d_glb_layout.rs"]
+mod scene3d_glb_layout;
 #[path = "scene3d_glb_lights.rs"]
 mod scene3d_glb_lights;
 #[path = "scene3d_glb_maps.rs"]
