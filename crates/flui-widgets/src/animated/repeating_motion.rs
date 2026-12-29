@@ -19,7 +19,8 @@ use super::color_motion::MotionScope;
 /// sleep, and a busy one does not stop it. Under a clock slowed or paused, reduced motion, or with
 /// no UI runtime an [`AnimationController`] runs it, as [`phase`](Self::phase) says. It changes
 /// between the two as the clock does, at the phase shown, and has the widget rebuilt then, to
-/// paint by the one that holds.
+/// paint by the one that holds. What the widget itself changes ([`run`](Self::run),
+/// [`set_period`](Self::set_period)) shows with its next build.
 ///
 /// The state that owns it
 /// - calls [`follow`](Self::follow) from `init_state` and `did_change_dependencies`;
@@ -65,8 +66,9 @@ struct Run {
     scope: RefCell<MotionScope>,
     period: Cell<Duration>,
     runs: Cell<bool>,
-    /// When the round began that the raster side draws; `None` while the controller runs the motion.
-    zero: Cell<Option<TrackTime>>,
+    /// When the raster side began to draw the motion, and how far into a round it was then; `None`
+    /// while the controller runs it.
+    zero: Cell<Option<(TrackTime, Duration)>>,
     rebuild: RebuildHandle,
     /// Tells of a change of the clock's pace on the registry followed.
     pace: RefCell<Option<Subscription>>,
@@ -133,7 +135,8 @@ impl RepeatingMotion {
         let _ = run.sync(phase);
     }
 
-    /// Runs the motion on from the phase shown, or holds it there.
+    /// Runs the motion on from the phase shown, or holds it there. The next build shows it: called
+    /// from `did_update_view`, or before a rebuild the caller asks for.
     pub fn run(&self, runs: bool) {
         if self.run.runs.get() != runs {
             let phase = self.run.phase();
@@ -142,7 +145,8 @@ impl RepeatingMotion {
         }
     }
 
-    /// A round takes `period` from now on, and goes on from the phase shown.
+    /// A round takes `period` from now on, and goes on from the phase shown, as the next build
+    /// states it ([`run`](Self::run) says when to call).
     ///
     /// # Panics
     ///
@@ -165,7 +169,9 @@ impl RepeatingMotion {
     /// The motion as a track between `0.0` and `1.0`, where the raster side moves it.
     #[must_use]
     pub fn track(&self) -> Option<RepeatTrack> {
-        RepeatTrack::try_new(self.run.zero.get()?, self.run.period.get(), 0.0, 1.0).ok()
+        let (start, into) = self.run.zero.get()?;
+        let track = RepeatTrack::try_new(start, self.run.period.get(), 0.0, 1.0).ok()?;
+        Some(track.advanced(into))
     }
 
     /// The phase, `0.0` to `1.0` once a round, as the tree moves it where there is no
@@ -195,8 +201,8 @@ impl Run {
         let track = self.zero.get().zip(self.scope.borrow().now());
         track.map_or_else(
             || self.controller.value(),
-            |(zero, now)| {
-                let passed = now.saturating_duration_since(zero).as_nanos();
+            |((start, into), now)| {
+                let passed = (now.saturating_duration_since(start) + into).as_nanos();
                 let round = Duration::from_nanos_u128(passed % self.period.get().as_nanos());
                 round.div_duration_f64(self.period.get())
             },
@@ -222,11 +228,8 @@ impl Run {
             (Some(_), Some(_)) => {}
             (None, Some(now)) => {
                 self.hold(phase);
-                let into = u64::try_from(self.period.get().mul_f64(phase).as_nanos());
-                let into = into.unwrap_or(u64::MAX);
-                self.zero.set(Some(TrackTime::from_nanos(
-                    now.as_nanos().saturating_sub(into),
-                )));
+                let into = self.period.get().mul_f64(phase.clamp(0.0, 1.0));
+                self.zero.set(Some((now, into)));
             }
             (_, None) => {
                 self.zero.set(None);

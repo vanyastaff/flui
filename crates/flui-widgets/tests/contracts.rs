@@ -1809,6 +1809,7 @@ fn animation_and_visibility() {
             ("motion::a_shimmer_sweeps_once_per_default_period", crate::motion::a_shimmer_sweeps_once_per_default_period),
             ("motion::a_shimmer_sweeps_with_no_frame_of_the_tree", crate::motion::a_shimmer_sweeps_with_no_frame_of_the_tree),
             ("motion::a_shimmer_keeps_its_place_as_the_clock_changes_pace", crate::motion::a_shimmer_keeps_its_place_as_the_clock_changes_pace),
+            ("motion::a_shimmer_keeps_its_place_over_a_new_period_and_a_stop", crate::motion::a_shimmer_keeps_its_place_over_a_new_period_and_a_stop),
             ("motion::a_still_shimmer_paints_skeletons_flat", crate::motion::a_still_shimmer_paints_skeletons_flat),
             ("motion::a_shimmer_announces_one_loading_region", crate::motion::a_shimmer_announces_one_loading_region),
             ("motion::a_shimmer_effect_masks_the_child_mid_sweep", crate::motion::a_shimmer_effect_masks_the_child_mid_sweep),

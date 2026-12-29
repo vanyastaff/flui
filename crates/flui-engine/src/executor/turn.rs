@@ -691,17 +691,14 @@ impl<B: RasterBackend> Turn<'_, B> {
         if !stands_on_screen(status) {
             return Some(frame);
         }
-        let next_rest = if sampling.settles.is_some() {
-            self.slot.tracks_rest(&frame, sampling.at).1
-        } else {
-            TrackTime::REST
-        };
+        let rests_at = (sampling.settles).and_then(|_| frame.scene.version().tracks_rest_at());
+        self.slot.tracks_rest(frame.stamp, sampling.at, rests_at);
         if let Some((cadence, settles)) = sampling.moving {
             self.slot.tracked = Some(TrackedScene {
                 frame,
                 cadence,
                 settles,
-                next_rest,
+                rests_at,
                 passed: sampling.at,
                 asks_again: None,
             });

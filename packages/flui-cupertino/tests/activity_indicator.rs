@@ -226,7 +226,7 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
         t.platform().set_motion(MotionOverride::Full);
         t.pump();
         let resumed = tick_alphas(&mut t);
-        t.pump_for(Duration::from_millis(125));
+        t.pump_for(Duration::from_millis(150));
         assert_ne!(
             tick_alphas(&mut t),
             resumed,
@@ -293,7 +293,7 @@ pub fn inactive_loading_stays_visible_and_resumes() {
     fn resumes(mut t: Tester, case: &str) {
         t.pump();
         let resumed = tick_alphas(&mut t);
-        t.pump_for(Duration::from_millis(125));
+        t.pump_for(Duration::from_millis(150));
         assert_ne!(tick_alphas(&mut t), resumed, "{case}: resumes");
         t.replace_root(SizedBox::shrink());
         assert!(
@@ -398,7 +398,7 @@ pub fn animating_starts_and_stops_a_mounted_indicator() {
     // The first tick after the start anchors the cycle.
     t.pump();
     let started = tick_alphas(&mut t);
-    t.pump_for(Duration::from_millis(125));
+    t.pump_for(Duration::from_millis(150));
     assert_ne!(tick_alphas(&mut t), started, "the ticks move");
 
     t.replace_root(indicator(false));

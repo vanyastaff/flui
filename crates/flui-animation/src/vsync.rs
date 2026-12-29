@@ -320,6 +320,8 @@ struct VsyncInner {
     /// Told when [`Vsync::runs_in_real_time`] may answer otherwise than before; made by the first
     /// that listens.
     pace: Option<Rc<ChangeNotifier>>,
+    /// Whether `real_time` changed since those that listen were told.
+    pace_due: bool,
     request_frame: Option<Rc<dyn Fn()>>,
     next_id: u64,
     closed: bool,
@@ -591,6 +593,8 @@ impl Vsync {
         child.tell_pace(&mut retirement.scope());
         if retirement.has_failure() {
             retirement.run(|| self.detach_child(&registration));
+            // The others heard of a parent that is gone again.
+            child.tell_pace(&mut retirement.scope());
         }
         retirement.finish();
         Ok(registration)
@@ -650,19 +654,33 @@ impl Vsync {
     }
 
     /// See [`VsyncDriver::set_real_time`].
-    pub(crate) fn set_real_time(&self, real_time: bool) {
-        let before = self.inner.borrow_mut().real_time.replace(real_time);
-        if before != Some(real_time) {
-            let mut retirement = Retirement::new();
-            self.tell_pace(&mut retirement.scope());
-            retirement.finish();
+    pub(crate) fn set_real_time(&self, real_time: bool) -> bool {
+        let changed = {
+            let mut inner = self.inner.borrow_mut();
+            let changed = inner.real_time.replace(real_time) != Some(real_time);
+            inner.pace_due |= changed;
+            changed
+        };
+        let mut told = Vec::new();
+        if changed {
+            self.collect_pace(&mut told);
+        }
+        !told.is_empty()
+    }
+
+    /// See [`VsyncDriver::tell_pace_with_recovery`].
+    pub(crate) fn tell_pace_due(&self, retirement: &mut RecoveryScope<'_>) {
+        let due = std::mem::take(&mut self.inner.borrow_mut().pace_due);
+        if due {
+            self.tell_pace(retirement);
         }
     }
 
     /// Calls `listener` after each change that may alter [`runs_in_real_time`](Self::runs_in_real_time):
-    /// of the motion clock's rate or policy, of a mute here or above, and where this registry or one
-    /// above it is attached. A motion stated once and drawn without end by the raster side has no
-    /// frame of its own to read the answer in.
+    /// of the motion clock's rate or policy, at the start of the presentation's next frame, and at
+    /// once of a mute here or above and where this registry or one above it is attached. A motion
+    /// stated once and drawn without end by the raster side has no frame of its own to read the
+    /// answer in.
     ///
     /// Detaching a registry tells nobody: what runs on it is leaving, or is told as it is attached
     /// again.
@@ -683,7 +701,7 @@ impl Vsync {
 
     fn collect_pace(&self, into: &mut Vec<Rc<ChangeNotifier>>) {
         let inner = self.inner.borrow();
-        into.extend(inner.pace.clone());
+        into.extend(inner.pace.clone().filter(|pace| pace.has_listeners()));
         for registered in &inner.children {
             registered.child.collect_pace(into);
         }
@@ -927,6 +945,7 @@ impl Vsync {
     ) {
         // A tick can resume a parked run anywhere below the root it reaches.
         self.clear_quiet_chain();
+        self.tell_pace_due(retirement);
         retirement.run_with(|retirement| {
             let authority = self.frame_authority();
             self.tick_all_with_retirement(*tick, &authority, None, retirement);

@@ -306,15 +306,17 @@ its start plus its duration. From `settles_at` on `evaluate` answers the target 
 velocity, exactly. Both sides read the same number, so the UI side does not wait for a message to
 know that a track rests.
 
-`TrackSettled { frame, at }` is the raster side's report that the screen shows one or more tracks of the
-scene at rest, whatever else in it still moves: the stamp of the frame whose scene it is, and the tick
-it was drawn at. A track settles by that tick or is on its way. The stamp matches
+`TrackSettled { frame, at }` is the raster side's report that the screen shows the scene's tracks at
+rest, all but those that repeat without end: the stamp of the frame whose scene it is, and the tick
+it was drawn at. The stamp matches
 the report to what the owner sent, so an owner that has sent a later frame since can tell a
 report of a scene it replaced. The
-executor writes it into the slot's record when a tick or a frame draws the scene past a settle time of
-one of its tracks (`SceneVersion::track_rests`), whatever the slot showed before, once for each settle
-time, since a render object may keep a settled track in its scenes. A report for the scene as a whole
-would never come beside a track without end. It wakes the owner, and `RasterSender::take_track_settled` takes the report once.
+executor writes it into the slot's record when a tick or a frame draws the scene past the last settle
+time of its tracks (`SceneVersion::tracks_rest_at`), whatever the slot showed before, once for each settle
+time, since a render object may keep a settled track in its scenes. A track without end is left out of
+that time: beside one a report would never come. A report for each track as it settles was built and
+taken back: every one is a frame of the tree, and a wave of an `InkWell`, which nothing but the
+raster side moved, took one midway as its fade-in ended. It wakes the owner, and `RasterSender::take_track_settled` takes the report once.
 It travels the path a settlement does and adds no lock.
 
 `try_retarget(at, to)` starts the new track from the old one's value and velocity at `at`. A

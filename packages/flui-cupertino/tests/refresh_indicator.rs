@@ -121,7 +121,7 @@ pub fn a_cupertino_app_refresh_shows_the_activity_indicator() {
         "eight ticks at Flutter's alphas"
     );
     assert_eq!(indicator_sizes(&mut t), vec![Some(Size::new(28.0, 28.0))]);
-    t.pump_for(Duration::from_millis(125));
+    t.pump_for(Duration::from_millis(150));
     assert_ne!(
         shown_ticks(&mut t),
         at_rest,

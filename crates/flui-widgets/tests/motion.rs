@@ -870,21 +870,21 @@ pub(crate) fn a_shimmer_sweeps_with_no_frame_of_the_tree() {
 /// leave `Vsync::listen_pace` out of `RepeatingMotion::follow`.
 pub(crate) fn a_shimmer_keeps_its_place_as_the_clock_changes_pace() {
     let driver = VsyncDriver::new();
-    driver.set_real_time(true);
+    let mut clock = MotionClock::new();
+    assert!(!driver.set_real_time(true));
     let view = VsyncScope::new(driver.vsync().clone(), Shimmer::new(two_skeletons()));
     let mut t = mount(view);
     t.pump_for(ms(375));
     assert_eq!(t.frame().report().pipeline.frames_produced, 0, "a track");
     close(band_leads(&mut t), -20.0, NEAR, "a quarter");
 
-    driver.set_real_time(false);
+    assert!(driver.set_real_time(false), "a frame is owed");
+    driver.tick_all(&clock.frame(Duration::ZERO));
     t.pump();
     let held = band_leads(&mut t);
     close(held, -20.0, NEAR, "the tree takes it where it was");
     t.pump_for(ms(500));
     assert_eq!(band_leads(&mut t), held, "a clock that gives no frame");
-    let mut clock = MotionClock::new();
-    driver.tick_all(&clock.frame(Duration::ZERO));
     driver.tick_all(&clock.frame(ms(375)));
     t.pump();
     close(
@@ -894,7 +894,8 @@ pub(crate) fn a_shimmer_keeps_its_place_as_the_clock_changes_pace() {
         "a quarter by its frames",
     );
 
-    driver.set_real_time(true);
+    assert!(driver.set_real_time(true), "a frame is owed");
+    driver.tick_all(&clock.frame(ms(375)));
     t.pump();
     close(
         band_leads(&mut t),
@@ -904,6 +905,42 @@ pub(crate) fn a_shimmer_keeps_its_place_as_the_clock_changes_pace() {
     );
     sweeps_on(&mut t, ms(375));
     assert_eq!(t.frame().report().pipeline.frames_produced, 0, "a track");
+    t.finish_unchecked("a shimmer sweeps for as long as it is mounted");
+}
+
+/// A shimmer given another period goes on from the band's place at the new pace, also where a round of
+/// that period would have begun before the clock did; one stopped and started goes on from where it
+/// stopped.
+///
+/// Red-check: leave the hold or the end of the track out of `RepeatingMotion::set_period`, start the
+/// track a part of a round ago in place of `RepeatTrack::advanced`, or drop the phase in
+/// `RepeatingMotion::run`.
+pub(crate) fn a_shimmer_keeps_its_place_over_a_new_period_and_a_stop() {
+    let view = |seconds, enabled| {
+        let period = Duration::from_secs(seconds);
+        let shimmer = Shimmer::new(two_skeletons())
+            .period(period)
+            .enabled(enabled);
+        shown(shimmer)
+    };
+    let mut t = Tester::mount(view(1, true));
+    t.pump_for(ms(500));
+    let half = band_leads(&mut t);
+    // The way the band goes in the frame that shows the change.
+    let near = SWEEP * 0.05;
+    close(half, 120.0, near, "half of a second");
+    t.replace_root(view(100, true));
+    close(band_leads(&mut t), half, near, "a longer round");
+    let from = band_leads(&mut t);
+    t.pump_for(ms(5_000));
+    close(band_leads(&mut t), from + SWEEP / 20.0, 1.0, "at its pace");
+
+    let from = band_leads(&mut t);
+    t.replace_root(view(100, false));
+    t.pump_for(ms(5_000));
+    assert_eq!(skeleton_fills(&mut t)[0].1, None, "stopped");
+    t.replace_root(view(100, true));
+    close(band_leads(&mut t), from, 1.0, "from where it stopped");
     t.finish_unchecked("a shimmer sweeps for as long as it is mounted");
 }
 

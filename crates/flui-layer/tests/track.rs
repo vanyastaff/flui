@@ -728,6 +728,18 @@ pub(crate) fn a_repeating_track_is_even_however_long_it_runs() {
     assert_eq!(track.evaluate(TrackTime::ZERO), TrackSample::resting(20.0));
     assert_eq!(track.evaluate(TrackTime::REST), TrackSample::resting(20.0));
 
+    // One that goes on from inside a round is the same motion, begun that much earlier.
+    let on = track.advanced(period * 3 + nanos(400_000_000));
+    for into in [nanos(0), nanos(700_000_000), nanos(1_200_000_000)] {
+        let begun_earlier = track.evaluate(START.saturating_add(nanos(400_000_000) + into));
+        assert_eq!(on.evaluate(START.saturating_add(into)), begun_earlier);
+    }
+    let first = on.evaluate(START);
+    assert_eq!(
+        on.evaluate(TrackTime::ZERO),
+        TrackSample::resting(first.value)
+    );
+
     let motion = MotionTrack::from(track);
     assert_eq!(motion.settles_at(), TrackTime::REST, "it never settles");
     assert_eq!((motion.rest(), motion.extent()), (20.0, (-40.0, 20.0)));
@@ -789,8 +801,8 @@ pub(crate) fn a_repeating_track_is_refused_scaled_and_ended() {
     assert_eq!(ended.rest(), 2.0);
 }
 
-/// Beside a motion without end a scene still tells which settle times have passed and which come.
-pub(crate) fn a_scene_tells_the_rests_around_a_time() {
+/// Beside a motion without end a scene still tells when the last of its other tracks rests.
+pub(crate) fn a_scene_tells_when_all_but_the_endless_rest() {
     let endless = MotionTrack::from(sweep(Duration::from_secs(1), 0.0, 1.0));
     let fade = |millis| {
         let length = Duration::from_millis(millis);
@@ -815,22 +827,11 @@ pub(crate) fn a_scene_tells_the_rests_around_a_time() {
         owner.apply(SURFACE).expect("a scene");
         owner.current().clone()
     };
-    let around = |scene: &flui_layer::SceneVersion, millis| {
-        let rests = scene.track_rests(after(millis));
-        (rests.last, rests.next)
-    };
-
     let scene = show(&[fade(200), endless, fade(100)]);
-    let (first, second) = (after(100.0), after(200.0));
-    assert_eq!(around(&scene, 99.0), (None, Some(first)));
-    assert_eq!(around(&scene, 100.0), (Some(first), Some(second)));
-    assert_eq!(around(&scene, 500.0), (Some(second), Some(TrackTime::REST)));
+    assert_eq!(scene.tracks_rest_at(), Some(after(200.0)));
     assert_eq!(scene.tracks_settle_at(), Some(TrackTime::REST));
 
-    assert_eq!(
-        around(&show(&[endless]), 500.0),
-        (None, Some(TrackTime::REST))
-    );
-    assert_eq!(around(&show(&[fade(100)]), 500.0), (Some(first), None));
-    assert_eq!(around(&show(&[]), 500.0), (None, None));
+    assert_eq!(show(&[endless]).tracks_rest_at(), None);
+    assert_eq!(show(&[fade(100)]).tracks_rest_at(), Some(after(100.0)));
+    assert_eq!(show(&[]).tracks_rest_at(), None);
 }

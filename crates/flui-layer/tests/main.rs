@@ -1058,8 +1058,8 @@ fn motion_tracks() {
                 t::a_repeating_track_is_refused_scaled_and_ended,
             ),
             (
-                "a_scene_tells_the_rests_around_a_time",
-                t::a_scene_tells_the_rests_around_a_time,
+                "a_scene_tells_when_all_but_the_endless_rest",
+                t::a_scene_tells_when_all_but_the_endless_rest,
             ),
         ],
     );

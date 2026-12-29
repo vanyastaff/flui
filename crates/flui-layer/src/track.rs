@@ -411,20 +411,8 @@ impl TrackCadence {
     }
 }
 
-/// Which settle times of a scene's tracks lie around a time
-/// ([`SceneVersion::track_rests`](crate::SceneVersion::track_rests)).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct TrackRests {
-    /// The latest settle time reached by then; `None` while every track is on its way.
-    pub last: Option<TrackTime>,
-    /// The earliest one to come: [`TrackTime::REST`] where only motions without end are left, and
-    /// `None` where nothing moves.
-    pub next: Option<TrackTime>,
-}
-
-/// The raster side drew a scene at a tick at which one or more of its tracks came to rest
-/// (ADR-0439 §6). Others may still move.
+/// The raster side drew a scene at a tick at which its tracks have come to rest, all but those that
+/// repeat without end (ADR-0439 §6).
 ///
 /// The UI side does not wait for it to know when a track rests: it reads
 /// [`MotionTrack::settles_at`], the same number the raster side stops at. The report says the
@@ -435,7 +423,7 @@ pub struct TrackSettled {
     /// The frame whose tracks came to rest, the newest the slot drew: an owner that has sent
     /// a later one since reads a report of a scene it replaced.
     pub frame: FrameStamp,
-    /// The tick the frame was sampled at: each track that settles by then rests.
+    /// The tick the frame was sampled at: each track that settles does by then.
     pub at: TrackTime,
 }
 

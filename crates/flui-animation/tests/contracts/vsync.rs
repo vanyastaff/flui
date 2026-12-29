@@ -85,9 +85,11 @@ fn a_listener_may_unregister_from_inside_tick_all() {
 
 /// Whoever listens to the pace is told of each change of whether runs move with the frame clock,
 /// wherever above it the change is made, and of nothing else; one that fails keeps no other from it.
+/// A change of the clock is told at the next tick, for which its caller hears that one is owed, since
+/// the clocks of an application change where no user code may run.
 ///
-/// Red-check: leave the word out of `set_real_time`, `set_muted` or `attach_child`, or stop the
-/// round at the first failure.
+/// Red-check: leave the word out of `tick_all_with_recovery`, `set_muted` or `attach_child`, tell of
+/// the clock in `set_real_time`, or stop the round at the first failure.
 fn a_change_of_pace_is_told_below() {
     let driver = VsyncDriver::new();
     let middle = Vsync::new();
@@ -100,12 +102,17 @@ fn a_change_of_pace_is_told_below() {
     });
     let took = || std::mem::take(&mut *told.borrow_mut());
 
-    driver.set_real_time(true);
+    let mut clock = MotionClock::new();
+    let mut frame = || driver.tick_all(&clock.frame(Duration::ZERO));
+    assert!(!driver.set_real_time(true), "nobody waits for it");
+    frame();
     assert!(took().is_empty(), "not below the driver yet");
     let _middle_seat = driver.vsync().attach_child(&middle).unwrap();
     assert_eq!(took(), [true], "attached under a clock that runs");
     for (real, says) in [(true, vec![]), (false, vec![false]), (true, vec![true])] {
-        driver.set_real_time(real);
+        assert_eq!(driver.set_real_time(real), !says.is_empty());
+        assert!(took().is_empty(), "not before the frame");
+        frame();
         assert_eq!(took(), says, "a clock at its own rate: {real}");
     }
     for (muted, says) in [(false, vec![]), (true, vec![false]), (false, vec![true])] {
@@ -115,15 +122,15 @@ fn a_change_of_pace_is_told_below() {
 
     // The registry above is told first and fails.
     let failing = middle.listen_pace(Rc::new(|| panic!("a listener fails")));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        driver.set_real_time(false);
-    }));
-    assert!(failure.is_err(), "the failure reaches who made the change");
+    assert!(driver.set_real_time(false));
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut frame));
+    assert!(failure.is_err(), "the failure reaches the frame");
     assert_eq!(took(), [false], "and the one below was told");
     drop(failing);
 
     drop(subscription);
-    driver.set_real_time(true);
+    assert!(!driver.set_real_time(true));
+    frame();
     assert!(took().is_empty(), "a listener that left is not told");
 }
 

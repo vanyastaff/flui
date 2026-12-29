@@ -49,6 +49,7 @@ impl UiRuntime {
     ///   before the sink settles a frame, and the settlement wakes the loop;
     /// - a motion track the raster side draws (ADR-0439) is a `Ticker` of its window until the
     ///   time it comes to rest: no frame serves it, and what the window shows moves until then. One
+    ///   that repeats without end waits for something outside, since no time ends it. One
     ///   that only frames move is work of the next frame, and while the sink is full a `Ticker` that
     ///   waits for the sink;
     /// - a task woken on the owner's driver is the application's own work, which the next turn

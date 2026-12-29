@@ -754,7 +754,7 @@ fn a_frame_that_shows_its_tracks_at_rest_says_so() {
     }
 }
 
-/// Beside a motion without end each other track still tells when it came to rest, at a tick or in a
+/// Beside a motion without end the other tracks still tell when they came to rest, at a tick or in a
 /// frame that shows it so, and the ticks go on: the scene as a whole never rests.
 ///
 /// Red-check: report only when every track of the scene rests, and neither row is told; leave the

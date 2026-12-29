@@ -8128,7 +8128,7 @@ fn harness_skeleton_sweep_shows_what_the_phase_paints() {
         let mut bone = RenderSkeleton::new(BONE, Some(band), held(phase));
         let _ = bone.set_corner_radius(4.0);
         let _ = bone.set_sweep(sweep);
-        let padding = EdgeInsets::new(60.0, 10.0, 90.0, 10.0);
+        let padding = EdgeInsets::new(10.0, 90.0, 10.0, 60.0);
         let placed = box_node(Mounted::new(RenderPadding::new(padding))).child(box_node(bone));
         RenderTester::mount(box_node(Mounted::new(RenderPaintAnchor)).child(placed))
             .with_size(Size::new(200.0, 40.0))

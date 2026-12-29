@@ -8,8 +8,8 @@ use super::{CubicBezier, CubicBezierTrack, TrackError, TrackSample, TrackTime};
 /// A value that goes evenly from one end to the other in a period, returns at once and goes again,
 /// for as long as the scene states it: a turning spinner, a band of light that sweeps.
 ///
-/// It never settles ([`settles_at`](Self::settles_at) is [`TrackTime::REST`]). A reader that names no time,
-/// and one before its start, reads the end it starts from. The place in the period is taken
+/// It never settles ([`settles_at`](Self::settles_at) is [`TrackTime::REST`]). A reader that names no time
+/// reads the end each round starts from. The place in the period is taken
 /// from whole nanoseconds, so a motion that ran for a month is as even as one that began.
 ///
 /// ```rust
@@ -32,6 +32,8 @@ use super::{CubicBezier, CubicBezierTrack, TrackError, TrackSample, TrackTime};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RepeatTrack {
     start: TrackTime,
+    /// How far into a round it is at its start, in nanoseconds.
+    into: u64,
     /// In nanoseconds.
     period: NonZeroU64,
     from: f64,
@@ -62,11 +64,22 @@ impl RepeatTrack {
         }
         Ok(Self {
             start,
+            into: 0,
             period: nanos,
             from,
             to,
             steps: None,
         })
+    }
+
+    /// The motion as if it had run for `ahead` at its start, which need not lie on the timeline: one
+    /// that goes on from a place inside a round.
+    #[must_use]
+    pub fn advanced(mut self, ahead: Duration) -> Self {
+        let whole = ahead.as_nanos() + u128::from(self.into);
+        let into = whole % u128::from(self.period.get());
+        self.into = u64::try_from(into).expect("BUG: a remainder is less than its period");
+        self
     }
 
     /// The motion in `steps` places evenly apart, each held for its share of the period, in place of
@@ -81,15 +94,19 @@ impl RepeatTrack {
     /// The value and its velocity at `at`. A stepped motion stands still between its steps.
     #[must_use]
     pub fn evaluate(&self, at: TrackTime) -> TrackSample {
-        if at < self.start || at == TrackTime::REST {
+        if at == TrackTime::REST {
             return TrackSample::resting(self.from);
         }
-        let passed = (at.as_nanos() - self.start.as_nanos()) % self.period;
+        let ran = at.as_nanos().saturating_sub(self.start.as_nanos());
+        let passed =
+            (u128::from(ran % self.period) + u128::from(self.into)) % u128::from(self.period.get());
+        let passed = u64::try_from(passed).expect("BUG: a remainder is less than its period");
         let seconds = self.period().as_secs_f64();
         let span = self.to - self.from;
         match self.steps {
+            None if at < self.start => TrackSample::resting(self.place(passed)),
             None => TrackSample {
-                value: self.from + span * (Duration::from_nanos(passed).as_secs_f64() / seconds),
+                value: self.place(passed),
                 velocity: span / seconds,
             },
             Some(steps) => {
@@ -100,6 +117,12 @@ impl RepeatTrack {
                 TrackSample::resting(self.from + span * (f64::from(step) / f64::from(steps.get())))
             }
         }
+    }
+
+    /// Where an even motion is `passed` nanoseconds into a round.
+    fn place(&self, passed: u64) -> f64 {
+        let share = Duration::from_nanos(passed).as_secs_f64() / self.period().as_secs_f64();
+        self.from + (self.to - self.from) * share
     }
 
     /// How long a round takes.
@@ -135,6 +158,7 @@ impl RepeatTrack {
             self.to * factor,
         )?;
         Ok(Self {
+            into: self.into,
             steps: self.steps,
             ..scaled
         })

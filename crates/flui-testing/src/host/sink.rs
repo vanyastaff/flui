@@ -221,18 +221,18 @@ impl HeadlessSink {
         self.cadence
     }
 
-    /// The tick at which the frame presented last shows one more of its tracks settled, the first
-    /// time the clock reading `now` reaches it, as a raster executor reports each settle time
-    /// once (ADR-0439 §6): the tick of the frame's cadence drawn at `now`. `None` for a version
-    /// with no track or no cadence, one none of whose tracks rests at `now`, and one whose
-    /// tracks at rest were reported already.
+    /// The tick at which the frame presented last shows its tracks settled, all but those
+    /// without end, the first time the clock reading `now` reaches it, as a raster executor reports
+    /// each settle time once (ADR-0439 §6): the tick of the frame's cadence drawn at `now`. `None`
+    /// for a version with no such track or no cadence, one still moving at `now`, and one
+    /// whose rest was reported already.
     pub(super) fn take_tracks_settled(
         &mut self,
         now: flui_layer::TrackTime,
     ) -> Option<flui_layer::TrackTime> {
         let (version, _) = self.last.as_ref()?;
         let tick = self.cadence?.tick_drawn_at(now);
-        let last = version.track_rests(tick).last?;
+        let last = version.tracks_rest_at().filter(|rests| *rests <= tick)?;
         (self.settled.replace(last) != Some(last)).then_some(tick)
     }
 

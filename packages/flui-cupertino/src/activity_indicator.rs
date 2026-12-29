@@ -1,13 +1,15 @@
 //! [`CupertinoActivityIndicator`]: the iOS spinner of eight fading ticks.
 //!
-//! One repeating one-second controller drives every tick. A single keyframe
+//! While the motion clock runs at its own rate the ticks are painted once and the raster side turns
+//! them, an eighth of the circle at a time ([`RepeatingMotion`]). Otherwise one repeating
+//! one-second controller drives every tick. A single keyframe
 //! track steps through the cycle's eight phases (`Steps(8, JumpAt::End)`);
 //! tick `i` reads it delayed by `Stagger(125 ms, First)`, so each tick is one
 //! phase behind the tick before it. A tick's phase picks its alpha from
 //! `[47, 47, 47, 47, 72, 97, 122, 147]` (`flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/activity_indicator.dart:139`),
 //! which makes the brightest tick walk around the circle once a second. The
-//! painter samples the track at the controller's progress, so the ticks move
-//! by repaint, never by rebuild.
+//! painter samples that keyframe track at the controller's progress, so the ticks then
+//! move by repaint. Both show the same picture.
 
 use std::any::Any;
 use std::f64::consts::TAU;
@@ -54,11 +56,10 @@ const TICK_COLOR: CupertinoDynamicColor = CupertinoDynamicColor::with_brightness
 /// default. Its ticks take [`color`](Self::color), by default the iOS tick
 /// gray resolved against the ambient brightness.
 ///
-/// Its controller is registered with the ambient [`VsyncScope`]; without one,
+/// It turns by the ambient [`VsyncScope`](flui_sdk::view::environment::VsyncScope); without one,
 /// under a disabled `TickerMode`, with reduced motion, or while
 /// [`animating`](Self::animating) is `false`, it paints the eight ticks at
-/// rest, as at the start of a cycle, and requests no frames. Reduced motion
-/// parks the repeating run without continuation frames.
+/// rest, as at the start of a cycle, and requests no frames.
 ///
 /// [`partially_revealed`](Self::partially_revealed) shows the first fraction
 /// of the ticks, clockwise from 12 o'clock, at one fixed alpha and never
@@ -178,7 +179,7 @@ impl CupertinoActivityIndicator {
         self
     }
 
-    /// Whether the controller should be running.
+    /// Whether the ticks should be turning.
     fn animates(&self) -> bool {
         matches!(self.reveal, Reveal::Spinning { animating: true })
     }
@@ -227,8 +228,8 @@ impl Phases {
     }
 }
 
-/// Persistent state for [`CupertinoActivityIndicator`]: the repeating
-/// controller and its registration with the ambient [`Vsync`](flui_sdk::animation::Vsync).
+/// Persistent state for [`CupertinoActivityIndicator`]: the turn, by the raster side or by the tree,
+/// and the alphas of the ticks at each phase.
 #[derive(Debug)]
 pub struct CupertinoActivityIndicatorState {
     turn: RepeatingMotion,
