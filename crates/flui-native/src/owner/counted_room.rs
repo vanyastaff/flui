@@ -91,7 +91,7 @@ impl CountedRoom {
         let Some(needed) = turn.tick_needs(|| self.held(holds, &mut take) <= 0) else {
             return false;
         };
-        while self.taken < needed.into() {
+        while self.taken < i64::from(needed) {
             if !take() {
                 return false;
             }

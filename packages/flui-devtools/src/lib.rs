@@ -148,6 +148,7 @@
 //!
 //! [`Phase`] comes with `profiling` or `timeline`.
 
+#![deny(unsafe_code)]
 #![cfg_attr(
     test,
     allow(

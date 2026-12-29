@@ -25,6 +25,9 @@ use std::ptr::NonNull;
 
 use super::{FrameArena, MIN_CHUNK};
 
+#[cfg(kani)]
+mod proofs;
+
 /// Every chunk's alignment; a block aligned more strictly is padded inside its chunk.
 const CHUNK_ALIGN: usize = 16;
 

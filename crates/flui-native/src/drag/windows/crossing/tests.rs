@@ -376,12 +376,19 @@ fn foreign_bytes_decode_within_their_size_or_fail_typed() {
         let refused = goals.must(format!("{native:?} was refused"));
         (native, format, read, refused)
     });
+    let ansi = goals.must("a list of files in the ANSI encoding was read");
+    let wide = goals.must("a list of files in UTF-16 was read");
     proptest::proptest!(|(bytes in foreign_bytes())| {
         super::foreign_bytes_decode_within_their_size_or_fail_typed(&bytes);
         for (native, format, read, refused) in &outcomes {
             let is_read = decode(native, format, &bytes).is_ok();
             read.reach_if(is_read);
             refused.reach_if(!is_read);
+            if is_read && *native == NativeFormat::FileDrop {
+                let is_wide = bytes[16..20] != [0; 4];
+                wide.reach_if(is_wide);
+                ansi.reach_if(!is_wide);
+            }
         }
     });
 }

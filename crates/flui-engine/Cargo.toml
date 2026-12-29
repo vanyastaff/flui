@@ -215,6 +215,8 @@ proc-macro2 = { workspace = true }
 # Checkout-only: versionless, so Cargo drops it from the published manifest.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 flui-testing = { path = "../flui-testing" }
+# Random commands to the raster executor, `tests/raster_model.rs`.
+proptest = { workspace = true }
 
 # The window `tests/window_present.rs` presents to, on an X server of its own: its connection is
 # libxcb's, loaded at run time, since a driver makes its surface from the raw one.
