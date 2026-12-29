@@ -56,6 +56,10 @@ pub(super) struct PaintedChildren {
 impl PaintedChildren {
     /// No child painted yet, and `room`, an empty list, for those out of the plain order.
     pub(super) fn with_room(room: ChildPaintOrder) -> Self {
+        debug_assert!(
+            room.is_empty(),
+            "BUG: the room for a new order holds children"
+        );
         Self {
             room,
             ..Self::default()

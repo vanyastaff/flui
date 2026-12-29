@@ -53,7 +53,6 @@ fn drawn(
     let mut scene = SceneHost::new();
     scene.run_frame(&mut pipeline).expect("the frame paints");
     let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
-    capture.keep_recorded_ir();
     let frame = full_frame(
         &mut capture,
         scene.version(),
