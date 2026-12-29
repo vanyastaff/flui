@@ -21,29 +21,34 @@ use super::localizations::Localizations;
 /// below to read both of one ancestor; a node an application makes names no language.
 #[derive(Clone)]
 pub struct Directionality {
-    /// The direction this node provides to descendants.
-    direction: TextDirection,
-    /// The language of the `Localizations` this node stands right under; any other names none.
-    language: Option<TextLanguage>,
+    /// What this node provides to descendants.
+    reading: Reading,
     /// The single child subtree this node wraps.
     child: BoxedView,
     site: CreationSite,
 }
 
-impl Directionality {
-    // What a dependent reads of this node: one that reads the direction is not rebuilt by the
-    // language.
-    const DIRECTION: FieldMask<TextDirection> = FieldMask::bit(0);
-    const LANGUAGE: FieldMask<TextDirection> = FieldMask::bit(1);
+/// How the text under a [`Directionality`] is read: each is a field of its own, so a dependent
+/// that reads the direction is not rebuilt by the language.
+#[derive(Clone, Copy, PartialEq, Observable)]
+pub struct Reading {
+    /// The direction the node provides to descendants.
+    direction: TextDirection,
+    /// The language of the `Localizations` the node stands right under; any other names none.
+    language: Option<TextLanguage>,
+}
 
+impl Directionality {
     /// Wrap `child` in a `Directionality` that provides `direction` to all
     /// descendants.
     #[must_use]
     #[track_caller]
     pub fn new(direction: TextDirection, child: impl IntoView) -> Self {
         Self {
-            direction,
-            language: None,
+            reading: Reading {
+                direction,
+                language: None,
+            },
             child: child.into_view().boxed(),
             site: CreationSite::here(),
         }
@@ -51,7 +56,7 @@ impl Directionality {
 
     /// This node, right under the `Localizations` of a locale whose texts are in `language`.
     pub(super) fn with_language(mut self, language: Option<TextLanguage>) -> Self {
-        self.language = language;
+        self.reading.language = language;
         self
     }
 
@@ -77,7 +82,7 @@ impl Directionality {
     /// `Directionality` ancestor.
     #[must_use]
     pub fn maybe_of(ctx: &dyn BuildContext) -> Option<TextDirection> {
-        ctx.depend_on_field::<Self, _>(Self::DIRECTION, |d| d.direction)
+        ctx.depend_on_field::<Self, _, _>(Reading::FIELD_DIRECTION, |direction| *direction)
     }
 
     /// The ambient direction for a render view's configuration, read from
@@ -93,7 +98,7 @@ impl Directionality {
     /// element with no dependency on it.
     #[must_use]
     pub(crate) fn of_render_object(ctx: &flui_view::RenderObjectContext<'_>) -> TextDirection {
-        ctx.depend_on_field::<Self, _>(Self::DIRECTION, |d| d.direction)
+        ctx.depend_on_field::<Self, _, _>(Reading::FIELD_DIRECTION, |direction| *direction)
             .unwrap_or(TextDirection::Ltr)
     }
 
@@ -106,7 +111,7 @@ impl Directionality {
     pub(crate) fn language_of_render_object(
         ctx: &flui_view::RenderObjectContext<'_>,
     ) -> Option<TextLanguage> {
-        ctx.depend_on_field::<Self, _>(Self::LANGUAGE, |d| d.language)
+        ctx.depend_on_field::<Self, _, _>(Reading::FIELD_LANGUAGE, |language| *language)
             .flatten()
             .or_else(|| Localizations::language_of_render_object(ctx))
     }
@@ -127,16 +132,16 @@ impl Directionality {
 impl std::fmt::Debug for Directionality {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Directionality")
-            .field("direction", &self.direction)
+            .field("direction", &self.reading.direction)
             .finish_non_exhaustive()
     }
 }
 
 impl InheritedView for Directionality {
-    type Data = TextDirection;
+    type Data = Reading;
 
     fn data(&self) -> &Self::Data {
-        &self.direction
+        &self.reading
     }
 
     fn child(&self) -> &BoxedView {
@@ -147,10 +152,8 @@ impl InheritedView for Directionality {
         !self.changed_fields(old).is_empty()
     }
 
-    fn changed_fields(&self, old: &Self) -> FieldMask<TextDirection> {
-        let of = |changed, field| if changed { field } else { FieldMask::NONE };
-        of(self.direction != old.direction, Self::DIRECTION)
-            .union(of(self.language != old.language, Self::LANGUAGE))
+    fn changed_fields(&self, old: &Self) -> FieldMask<Reading> {
+        self.reading.changed_fields(&old.reading)
     }
 }
 
