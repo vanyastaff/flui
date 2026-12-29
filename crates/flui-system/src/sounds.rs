@@ -80,6 +80,8 @@ impl SoundBackend for SystemPlayer {
         unsafe extern "C" {
             /// `AudioServicesPlaySystemSound`: plays a short sound by its
             /// number and returns before it ends.
+            // SAFETY: it takes an integer and keeps no pointer, and a number no
+            // sound has plays nothing.
             safe fn AudioServicesPlaySystemSound(sound: u32);
         }
         if let Some(recording) = recording(sound) {
