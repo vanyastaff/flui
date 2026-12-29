@@ -1011,20 +1011,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `RenderWrap` with `max_runs` (`crates/flui-objects/src/layout/wrap.rs`) refuses its split, its overflow answer and its indicator reserve when any child its runs read is a stand-in (`descendant_layout_degraded`, checked over the children its runs read so a hidden child after them holds nothing back). While a direct child fails with an open retriable error, `flui-rendering` marks the wrap `RenderFlags::LAYOUT_UNSETTLED` and paint, hit testing and semantics all skip it; once a failing child or descendant poisons and a later pass serves its last committed size as a stand-in (or while an unpoisoned failure is contained inside a wrapper child), the wrap cannot tell a served stand-in from a zero stand-in, so what it shows follows each layout while `WrapSplit` keeps the last measured pass.
 - The entry closes when a layout context distinguishes a served last-committed stand-in from a zero stand-in (or `RenderWrap` updates its split from a served stand-in of known size), with a harness row holding the indicator count and exclusion across a poisoned child.
 
-### A lazy sliver's refusal of an authored extent does not name the index in its error
-
-> **Environments:** all · **Who it hurts:** Apps whose `ItemExtentDelegate` or `TreeRowDelegate` answers an extent that is not finite or is negative: the layout error the pipeline records says only that the sliver's delegate answered such an extent, and the index and the answer are in a `tracing` error event, so an app that reads the error without a subscriber cannot tell which item or row to fix · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- `RenderSliverVariedExtentList` and `RenderTreeSliver` refuse the answer with `RenderError::contract_violation` (`crates/flui-objects/src/sliver/item_extent.rs`), whose fields are `&'static str`, and `RenderError` has no variant that carries an index. The pipeline poisons the sliver, so its own geometry is never published from the answer; `harness_varied_extent_list_refuses_a_non_finite_extent` and `harness_tree_sliver_refuses_a_non_finite_extent` hold that.
-- The entry closes when a layout error can carry the index it refuses, with both rows asserting it.
-
-### A grid's refusal of overlapping cells does not name the two children in its error
-
-> **Environments:** all · **Who it hurts:** Apps whose `GridCell`s name overlapping cells: the layout error the pipeline records says only that two children name overlapping cells, and the indices of the two children are in a `tracing` warning, so an app that reads the error without a subscriber cannot tell which cells to fix · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- `RenderGrid` refuses the placement with `RenderError::contract_violation` (`crates/flui-objects/src/layout/grid.rs`), whose fields are `&'static str`, for the reason given in [A lazy sliver's refusal of an authored extent does not name the index in its error](#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error). `harness_grid_refuses_overlapping_explicit_cells` holds the refusal.
-- The entry closes when a layout error can carry the indices it refuses, with that row asserting them.
-
 ### The render-object harness seeds no parent-data type defined outside flui-rendering
 
 > **Environments:** all · **Who it hurts:** Contributors writing a harness row for a render object whose parent data is defined in `flui-objects` (`RenderGrid`'s `GridParentData`): `ParentDataSeed`, which a test tree hands a child at mount, has a variant for each parent-data type of `flui-rendering` only, so a row mounts the child with the default and writes the parent data it needs after mount · **Parity:** [Quality bar](platform-parity.md#quality-bar)

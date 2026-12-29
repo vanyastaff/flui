@@ -65,6 +65,8 @@ impl LayoutFailureKind {
         match err {
             RenderError::LayoutCycle(..)
             | RenderError::ContractViolation { .. }
+            | RenderError::RefusedExtent { .. }
+            | RenderError::OverlappingChildren { .. }
             | RenderError::InvalidGeometry { .. }
             | RenderError::UnboundedConstraint { .. }
             | RenderError::ProtocolMismatch { .. }

@@ -772,9 +772,10 @@ pub(super) fn harness_grid_refuses_overlapping_explicit_cells() {
     assert!(
         matches!(
             refused,
-            Err(RenderError::ContractViolation {
+            Err(RenderError::OverlappingChildren {
                 render_object: "RenderGrid",
-                ..
+                first: 0,
+                second: 1,
             })
         ),
         "{refused:?}"
