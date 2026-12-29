@@ -44,7 +44,7 @@ use flui_layer::LayerLink;
 use flui_objects::{AnchoredText, SubtreeAnchor, TextLeader};
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
-use flui_painting::typography::{PlaceholderOrdinal, TextPosition};
+use flui_painting::typography::{PlaceholderOrdinal, SharedText, TextPosition};
 use flui_rendering::pipeline::PipelineCell;
 use flui_scheduler::PostFrameHandle;
 use flui_semantics::{
@@ -1028,7 +1028,7 @@ impl SelectionRegistry {
 struct SelectableEntry {
     anchor: SemanticsAnchor,
     /// The paragraph's own flattened text, shared with it.
-    text: RefCell<Rc<str>>,
+    text: RefCell<SharedText>,
     /// The byte of each placeholder in the text, with the ordinal of each one a widget fills.
     placeholders: RefCell<Vec<(usize, Option<PlaceholderOrdinal>)>>,
     /// The text the widget around this one stands in; `None` for a text of the area's own.

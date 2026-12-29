@@ -11,6 +11,14 @@ fn ltwh(left: f64, top: f64, width: f64, height: f64) -> Rect {
 /// Each case is the boxes as given, the direction and the order read.
 ///
 /// Red-check: group lines by top edge alone (the mixed-size rows split).
+/// ```diff
+/// src/reading_order.rs
+/// -            let (top, bottom) = lines[line].0;
+/// -            let band_centre = f64::midpoint(top, bottom);
+/// -            (top <= centre && centre <= bottom)
+/// -                || (rect.top() <= band_centre && band_centre <= rect.bottom())
+/// +            lines[line].0.0 == rect.top()
+/// ```
 #[test]
 fn reading_order_reads_lines_from_the_top_in_the_direction() {
     let cases: [(&str, Vec<Rect>, TextDirection, Vec<usize>); 9] = [

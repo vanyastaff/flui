@@ -9,7 +9,7 @@ use crate::parley_text::ParagraphSpec;
 use crate::text_layout::TextContext;
 use crate::text_layout::fallback_chain::FallbackChain;
 use crate::text_layout::host::{HostData, HostFaces, HostSource};
-use crate::typography::{TextOverflow, TextStyle};
+use crate::typography::{SharedText, TextOverflow, TextStyle};
 use flui_foundation::TextDirection;
 
 const ROBOTO: &[u8] = include_bytes!("../../../assets/fonts/Roboto-Regular.ttf");
@@ -38,14 +38,14 @@ fn unbundled() -> FontCollection {
 /// family came first.
 mod unbound_generics {
     use super::{
-        FontCollection, PROBE_MONO, ParagraphSpec, ROBOTO, TextContext, TextDirection, TextStyle,
-        unbundled,
+        FontCollection, PROBE_MONO, ParagraphSpec, ROBOTO, SharedText, TextContext, TextDirection,
+        TextStyle, unbundled,
     };
 
     const MATERIAL_ICONS: &[u8] = include_bytes!("../../../assets/fonts/MaterialIcons-Regular.ttf");
 
     fn width(fonts: &FontCollection, text: &str) -> f64 {
-        let spans: Vec<(String, Option<TextStyle>)> = vec![(text.to_owned(), None)];
+        let spans: Vec<(SharedText, Option<TextStyle>)> = vec![(text.into(), None)];
         TextContext::new(fonts)
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
@@ -329,7 +329,7 @@ fn a_source_that_panics_is_skipped_and_the_collection_stays_usable() {
     assert!(fed.is_ok(), "the feed contains the source's panic");
     assert!(fonts.holds(PROBE), "the source after it is fed");
     assert_eq!(fonts.generation(), before + 1);
-    let spans: Vec<(String, Option<TextStyle>)> = vec![("Shaped".to_owned(), None)];
+    let spans: Vec<(SharedText, Option<TextStyle>)> = vec![("Shaped".into(), None)];
     let width = TextContext::new(&fonts)
         .shape(&ParagraphSpec {
             font_weight_adjustment: 0,
@@ -648,7 +648,7 @@ fn a_host_file_of_two_bolds_and_a_bold_italic_join_no_bundled_family() {
             .with_font_family_or_inherit(Some("Roboto".into()))
             .with_font_weight(weight)
             .with_font_style(style);
-        let spans: Vec<(String, Option<TextStyle>)> = vec![("ABoo".to_owned(), Some(style))];
+        let spans: Vec<(SharedText, Option<TextStyle>)> = vec![("ABoo".into(), Some(style))];
         TextContext::new(fonts)
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
@@ -738,7 +738,7 @@ fn a_host_face_joins_a_bundled_family_with_a_weight_it_lacks() {
         let style = TextStyle::new()
             .with_font_family_or_inherit(family.map(Into::into))
             .with_font_weight(weight);
-        let spans: Vec<(String, Option<TextStyle>)> = vec![("ABoo".to_owned(), Some(style))];
+        let spans: Vec<(SharedText, Option<TextStyle>)> = vec![("ABoo".into(), Some(style))];
         let layout = TextContext::new(fonts)
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
@@ -941,7 +941,7 @@ mod family_resolution {
     use crate::text_layout::fallback_chain::FallbackChain;
     use crate::text_layout::font_resolve::{Family, resolve_families};
     use crate::text_layout::host::{HostData, HostFaces, HostSource};
-    use crate::typography::{FontFamilyName, TextStyle};
+    use crate::typography::{FontFamilyName, SharedText, TextStyle};
     use flui_foundation::TextDirection;
 
     const MATERIAL_ICONS: &[u8] = include_bytes!("../../../assets/fonts/MaterialIcons-Regular.ttf");
@@ -1054,7 +1054,7 @@ mod family_resolution {
             Registration::Direct,
         )));
         let style = TextStyle::new().with_font_family("CupertinoSystemText");
-        let spans: Vec<(String, Option<TextStyle>)> = vec![("Ao Bo".to_owned(), Some(style))];
+        let spans: Vec<(SharedText, Option<TextStyle>)> = vec![("Ao Bo".into(), Some(style))];
         let paragraph = TextContext::new(&fonts)
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,

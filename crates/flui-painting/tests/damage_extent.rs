@@ -372,8 +372,13 @@ pub(crate) fn a_shadows_extent_is_carried_by_a_scale_of_the_axes_apart() {
 /// is dropped (ADR-0455 §2), and the same rectangle without a mask filter,
 /// grow by nothing.
 ///
-/// Red-check: return `extent` unchanged from `mask_blurred` and every blurred
-/// row covers its bare ink only.
+/// Red-check: return `extent` unchanged from `mask_blurred` and every blurred row covers its bare
+/// ink only.
+/// ```diff
+/// src/display_list/command_ops.rs
+/// -        Some(filter) => extent.map(|extent| extent.grown(3.0 * filter.sigma() + 1.0)),
+/// +        Some(_) => extent,
+/// ```
 pub(crate) fn a_mask_filters_extent_holds_its_blur() {
     use flui_foundation::geometry::{Point, RRect, RSuperellipse};
     use flui_painting::DamageExtent;
@@ -1034,8 +1039,25 @@ pub(crate) fn a_border_extent_is_its_outer_edge() {
 /// target; a sharp one changes nothing past the silhouette, and an inner one
 /// nothing outside its box. `bounds()` holds the same reach.
 ///
-/// Red-check: drop the offset, or answer with the elevation's 3.5 times the
-/// blur radius, and the outer rows differ.
+/// Red-check: drop the offset and the outer rows differ.
+/// ```diff
+/// src/display_list/command_ops.rs
+/// -                    BoxShadowSide::Outer => DamageExtent::Bounded(
+/// -                        silhouette.translate_offset(*offset).expand(sigma.reach()),
+/// +                    BoxShadowSide::Outer => DamageExtent::Bounded(
+/// +                        silhouette.expand(sigma.reach()),
+/// ```
+///
+/// Red-check: answer with the elevation's 3.5 times the blur and the blurred outer row differs.
+/// ```diff
+/// src/display_list/command_ops.rs
+/// -                        silhouette.translate_offset(*offset).expand(sigma.reach()),
+/// -                    ),
+/// +                        silhouette
+/// +                            .translate_offset(*offset)
+/// +                            .expand(SHADOW_REACH * f64::from(sigma.get())),
+/// +                    ),
+/// ```
 pub(crate) fn a_box_shadow_extent_is_its_moved_silhouette_and_its_blur() {
     use flui_foundation::geometry::{Offset, RRect};
     use flui_painting::{BlurSigma, BoxShadowSide};

@@ -15,7 +15,7 @@ use crate::record::{
 
 /// The pixels a chain reads in the time its passes take to start: what a run spared is worth
 /// beside the pixels between two boxes.
-const STARTING_PIXELS: f64 = 131_072.0;
+pub(crate) const STARTING_PIXELS: f64 = 131_072.0;
 
 /// The runs a filter is held against, the latest first: what bounds the work of a group whose
 /// filters lie too far apart to share.

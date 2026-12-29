@@ -410,8 +410,18 @@ impl Drop for DropProbe {
 /// offers.
 ///
 /// Red-check: drop the replaced version inside the `with_mut` that reports
-/// the applied scene, or apply inside `run_cell_frame`'s checkout (the drop
-/// finds the pipeline borrowed).
+/// the applied scene (the drop finds the pipeline borrowed).
+/// ```diff
+/// src/pipeline/owner/cell.rs
+/// -        if let Some(applied) = self.with_mut(|owner| owner.scene_applied(scene)) {
+/// -            applied.announce();
+/// -        }
+/// +        self.with_mut(|owner| {
+/// +            if let Some(applied) = owner.scene_applied(scene) {
+/// +                applied.announce();
+/// +            }
+/// +        });
+/// ```
 #[test]
 fn a_replaced_version_drops_outside_the_pipeline_borrow() {
     use flui_objects::RenderAnnotatedRegion;
@@ -475,6 +485,11 @@ fn a_replaced_version_drops_outside_the_pipeline_borrow() {
 ///
 /// Red-check: drop the unapplied patch's records inside the paint pass (the
 /// drop finds the pipeline borrowed).
+/// ```diff
+/// src/pipeline/owner/paint/records.rs
+/// -            writer.discard(refreshed.into_content());
+/// +            drop(refreshed.into_content());
+/// ```
 #[test]
 fn an_unapplied_patch_drops_outside_the_pipeline_borrow() {
     use flui_objects::{RenderAnnotatedRegion, RenderRepaintBoundary};

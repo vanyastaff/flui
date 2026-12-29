@@ -733,6 +733,11 @@ impl TextureInstance {
         .with_read(TexelRead::WHOLE)
     }
 
+    /// The slot of the segment's clip table that cuts the quad.
+    pub(crate) const fn clip_id(&self) -> u32 {
+        self.clip_and_read[0]
+    }
+
     /// Attach a segment `ClipTable` slot index (`0` = unclipped).
     #[must_use]
     #[inline]

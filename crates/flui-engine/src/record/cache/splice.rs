@@ -110,7 +110,7 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         textured_mesh_indices: _,
         takes_stripes: _,
         parted: _,
-        panes_beneath: _,
+        shown_beneath: _,
         // `splice_regions`
         glyph_scissors: _,
         placed_glyph_scissors: _,
@@ -296,7 +296,7 @@ impl DrawSegment {
     }
 
     /// The length of each arena a run indexes.
-    fn arena_bases(&self) -> ArenaBases {
+    pub(crate) fn arena_bases(&self) -> ArenaBases {
         ArenaBases {
             rects: self.rect_batch.instances.len(),
             elliptical_rects: self.elliptical_rect_batch.instances.len(),

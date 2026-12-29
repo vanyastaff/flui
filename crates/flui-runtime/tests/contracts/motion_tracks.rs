@@ -127,6 +127,11 @@ impl ViewState<Slid> for SlidState {
 /// as the frame's animations are, whenever before that refresh it gets to it.
 ///
 /// Red-check: drop the request's target, and the first cadence holds nothing.
+/// ```diff
+/// src/ui_runtime/frame.rs
+/// -            (presentation.frame_seen_at).set(request.and_then(|request| request.target_present));
+/// +            (presentation.frame_seen_at).set(None);
+/// ```
 #[test]
 fn a_frame_states_when_its_tracks_are_seen() {
     const REFRESH: Duration = DEFAULT_REFRESH_PERIOD;
@@ -166,10 +171,39 @@ fn a_frame_states_when_its_tracks_are_seen() {
 /// neither does another measure of one rate, until it is far from what the scene states. A window
 /// whose tracks rest has no use for another scene.
 ///
-/// Red-check: leave the scene as it is, and only the first frames submit one; take a frame that
-/// tells no interval of its own for one at each refresh, and the fifth does; compare the interval
-/// with that of the frame before, and the fourth does not; look at no settle time, and the last
-/// does.
+/// Red-check: leave the scene as it is, and only the first frames submit one.
+/// ```diff
+/// src/ui_runtime/display.rs
+/// -            Self::mark_root_needs_paint(presentation);
+/// ```
+/// Red-check: take a frame that tells no interval of its own for one at each refresh, and the
+/// fifth submits one.
+/// ```diff
+/// src/presentation/window_pace.rs
+/// -        tracks.or_else(|| self.interval())
+/// +        self.interval()
+/// ```
+/// Red-check: compare the interval with that of the frame before, and the fourth does not.
+/// ```diff
+/// src/ui_runtime/display.rs
+/// -        if presentation.pace.tells(request) {
+/// +        let before = track_interval_of(presentation);
+/// +        if presentation.pace.tells(request) {
+///              Self::sample_pointers_each(presentation, interval_of(presentation));
+///          }
+/// -        Self::restate_track_interval(presentation);
+/// +        if presentation.tracks_move_each().is_some()
+/// +            && is_another_rate(before, track_interval_of(presentation))
+/// +        {
+/// +            Self::mark_root_needs_paint(presentation);
+/// +        }
+/// ```
+/// Red-check: look at no settle time, and the last submits one.
+/// ```diff
+/// src/presentation/tracks.rs
+/// -        moves.then_some(stated.interval)
+/// +        Some(stated.interval)
+/// ```
 #[test]
 fn another_interval_restates_the_cadence() {
     let host = ManualClock::new();
@@ -207,6 +241,10 @@ fn another_interval_restates_the_cadence() {
 /// track is a ticker of its window that ends when it rests.
 ///
 /// Red-check: leave `tracks_rest` out of `UiRuntime::unsettled`.
+/// ```diff
+/// src/ui_runtime/unsettled.rs
+/// -                            into.deadline(UnsettledReason::Ticker, window, rest);
+/// ```
 #[test]
 fn a_track_on_its_way_keeps_the_application_unsettled() {
     let host = ManualClock::new();
@@ -236,7 +274,18 @@ fn a_track_on_its_way_keeps_the_application_unsettled() {
 /// A machine that begins to save energy, or ends it, has the window draw a frame while a track
 /// moves, with which the host tells the other interval: an owner at rest would ask for none.
 ///
-/// Red-check: ask for no frame, or for one also where every track rests.
+/// Red-check: ask for no frame.
+/// ```diff
+/// src/ui_runtime/preferences.rs
+/// -            let tracks_wait = saver_changed && presentation.tracks_move_each().is_some();
+/// +            let tracks_wait = false;
+/// ```
+/// Red-check: ask for one also where every track rests.
+/// ```diff
+/// src/ui_runtime/preferences.rs
+/// -            let tracks_wait = saver_changed && presentation.tracks_move_each().is_some();
+/// +            let tracks_wait = saver_changed;
+/// ```
 #[test]
 fn tracks_on_their_way_ask_for_the_frame_that_tells_of_saved_energy() {
     let host = ManualClock::new();
@@ -261,7 +310,12 @@ fn tracks_on_their_way_ask_for_the_frame_that_tells_of_saved_energy() {
 /// Another wish for the smoothing of text has the window draw a frame, with which its text takes
 /// the other stripes; the same wish again asks for none.
 ///
-/// Red-check: leave the wish out of what `apply_preferences` compares.
+/// Red-check: leave the wish out of what asks for a frame in `apply_preferences`.
+/// ```diff
+/// src/ui_runtime/preferences.rs
+/// -            if motion_changed || tracks_wait || smoothing_changed {
+/// +            if motion_changed || tracks_wait {
+/// ```
 #[test]
 fn another_smoothing_of_text_asks_for_a_frame() {
     use flui_platform::TextSmoothing;
@@ -291,8 +345,26 @@ fn another_smoothing_of_text_asks_for_a_frame() {
 /// by its clock the press finds them where the clock has them.
 ///
 /// Red-check: read the cadence's newest tick everywhere, and the first and the fourth row miss
-/// the box; take the tracks to stand at the time of a frame that could not draw them again, and
-/// the fourth row does; answer `Unchanged` as a present, and the third row says so.
+/// the box.
+/// ```diff
+/// src/presentation/tracks.rs
+/// -        if redrawn || matches!(self.tracks_shown.get(), TracksShown::On(_)) {
+/// -            self.tracks_shown.set(TracksShown::At(at));
+/// -        }
+/// ```
+/// Red-check: take the tracks to stand at the time of a frame that could not draw them again,
+/// and the fourth row misses.
+/// ```diff
+/// src/presentation/tracks.rs
+/// -        if redrawn || matches!(self.tracks_shown.get(), TracksShown::On(_)) {
+/// +        if true {
+/// ```
+/// Red-check: answer `Unchanged` as a present, and the third row says so.
+/// ```diff
+/// src/ui_runtime/tracks.rs
+/// -                (redraw == TracksRedraw::Presented, moving)
+/// +                (redraw != TracksRedraw::NotDrawn, moving)
+/// ```
 #[test]
 fn a_press_finds_the_tracks_where_the_last_frame_drew_them() {
     use TracksRedraw::{NotDrawn, Presented, Unchanged};
@@ -347,6 +419,24 @@ fn a_press_finds_the_tracks_where_the_last_frame_drew_them() {
 ///
 /// Red-check: move the tracks after the hover is refreshed in `UiRuntime::render_frame`, and the
 /// box is still hovered where it was.
+/// ```diff
+/// src/ui_runtime/frame.rs
+/// -        hover_panic.contain(|| {
+/// -            let moved;
+/// -            (moved, tracks_move) = self.draw_tracks(producer, frame_time, sink);
+/// -            presented |= moved;
+/// -        });
+/// @@
+/// -            hover_panic.absorb(Self::refresh_hover_of(presentation));
+/// -        }
+/// +            hover_panic.absorb(Self::refresh_hover_of(presentation));
+/// +        }
+/// +        hover_panic.contain(|| {
+/// +            let moved;
+/// +            (moved, tracks_move) = self.draw_tracks(producer, frame_time, sink);
+/// +            presented |= moved;
+/// +        });
+/// ```
 #[test]
 fn a_hover_ends_in_the_frame_that_moves_the_box_away() {
     let host = ManualClock::new();
@@ -515,6 +605,11 @@ fn a_refused_scene_is_not_published_again_for_its_tracks() {
 /// drawn.
 ///
 /// Red-check: forget the tracks whichever frame was refused.
+/// ```diff
+/// src/presentation/tracks.rs
+/// -            .is_some_and(|stated| stated.in_frames && stated.epoch == epoch)
+/// +            .is_some_and(|stated| stated.in_frames)
+/// ```
 #[test]
 fn a_refused_frame_leaves_the_tracks_of_the_one_after_it() {
     let host = ManualClock::new();
@@ -534,6 +629,13 @@ fn a_refused_frame_leaves_the_tracks_of_the_one_after_it() {
 /// The time of a frame is the one it is pumped with, wherever the clock has got to by then.
 ///
 /// Red-check: compare with the clock's reading in `tracks_moved`.
+/// ```diff
+/// src/presentation/tracks.rs
+/// -                .is_some_and(|stated| stated.submitted_at < at)
+/// +                .is_some_and(|stated| {
+/// +                    stated.submitted_at < TrackTime::now(self.clock().source())
+/// +                })
+/// ```
 #[test]
 fn a_frame_moves_the_tracks_to_its_own_time() {
     let host = ManualClock::new();

@@ -56,7 +56,10 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
             let mut random = Numbers::new(seed);
             stage
                 .frame(|painter| {
-                    painter.replay_resources.frame_graph_mut().keeps_panes_apart = apart;
+                    painter
+                        .replay_resources
+                        .frame_graph_mut()
+                        .keeps_composites_apart = apart;
                     let ground = Rect::from_xywh(0.0, 0.0, 160.0, 70.0);
                     painter.draw_rect(ground, &Paint::fill(Color::rgb(40, 120, 220)));
                     for _ in 0..10 {
@@ -130,7 +133,7 @@ const WINDOW: (u32, u32) = (640, 480);
 /// own draws, or another.
 fn described(items: &[DrawItem]) -> Vec<String> {
     let describe = |item: &DrawItem| match item {
-        DrawItem::Segment(segment) => format!("segment over {}", segment.panes_beneath),
+        DrawItem::Segment(segment) => format!("segment over {}", segment.shown_beneath),
         DrawItem::Backdrop(_) => "pane".to_owned(),
         _ => "other".to_owned(),
     };
@@ -153,6 +156,12 @@ fn pane(painter: &mut FramePainter, area: Rect<f64>, group: &BackdropGroupKey) {
 
 fn fill(painter: &mut FramePainter, area: Rect<f64>) {
     painter.draw_rect(area, &Paint::fill(Color::rgba(40, 120, 220, 120)));
+}
+
+/// The paint of a layer that no segment draws beneath its own draws.
+fn multiplied() -> Paint {
+    let paint = Paint::fill(Color::BLACK).with_opacity(0.5);
+    paint.with_blend_mode(BlendMode::Multiply)
 }
 
 /// The card `at` of a page of rows of six.
@@ -302,7 +311,10 @@ fn a_turned_pane_is_no_softer_beside_a_mesh() {
     let mut frame = |apart: bool| {
         stage
             .frame(|painter| {
-                painter.replay_resources.frame_graph_mut().keeps_panes_apart = apart;
+                painter
+                    .replay_resources
+                    .frame_graph_mut()
+                    .keeps_composites_apart = apart;
                 // Its last pixels hold no ground, and the pane blurs some over them.
                 fill(painter, Rect::from_xywh(0.0, 0.0, 40.0, 40.0));
                 painter.save();
@@ -347,7 +359,7 @@ fn cards_with_nothing_on_them_share_a_pass() {
     assert_eq!(cards(3, |_| {}), together);
     assert_eq!(cards(1, |_| {}), ["pane"]);
     let before_a_layer = cards(3, |painter| {
-        painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
+        painter.save_layer(None, &multiplied());
         fill(painter, card(0));
         fill(painter, card(0));
         painter.restore_layer();
@@ -363,7 +375,7 @@ fn cards_with_nothing_on_them_share_a_pass() {
     // The first thing in this one is a layer that fades.
     let before_a_nested_layer = cards(3, |painter| {
         painter.save_layer(None, &Paint::fill(Color::BLACK));
-        painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
+        painter.save_layer(None, &multiplied());
         fill(painter, card(0));
         fill(painter, card(0));
         painter.restore_layer();
@@ -374,6 +386,44 @@ fn cards_with_nothing_on_them_share_a_pass() {
         pane(painter, card(4), &BackdropGroupKey::new());
     });
     assert_eq!(before_a_pane, [&together[..], &["pane"]].concat());
+}
+
+/// The cards that end a run are one pass also where the last of them belongs to an earlier group than
+/// the one before it, and where a layer that composites nothing goes on with them.
+///
+/// Red-check: let `RecordTarget::close` compare the last two panes alone, or `RecordTarget::extend`
+/// add its items without a look at what follows the panes.
+#[test]
+fn cards_of_two_groups_and_of_a_layer_share_a_pass() {
+    let groups = [BackdropGroupKey::new(), BackdropGroupKey::new()];
+    let returns = items_of(|painter| {
+        for (at, group) in [0, 1, 1, 1, 0].into_iter().enumerate() {
+            pane(painter, card(at as u32), &groups[group]);
+        }
+    });
+    assert_eq!(
+        returns,
+        ["pane", "pane", "pane", "pane", "pane", "segment over 4"]
+    );
+
+    let ends_in_a_layer = |in_the_layer: u32, first: usize| {
+        items_of(|painter| {
+            (0..2).for_each(|at| pane(painter, card(at), &groups[0]));
+            painter.save_layer(None, &Paint::fill(Color::BLACK));
+            for at in 0..in_the_layer {
+                pane(painter, card(2 + at), &groups[first]);
+            }
+            painter.save_layer(None, &multiplied());
+            fill(painter, card(0));
+            fill(painter, card(0));
+            painter.restore_layer();
+            painter.restore_layer();
+        })
+    };
+    let one_run = ["pane", "pane", "pane", "segment over 3", "other"];
+    assert_eq!(ends_in_a_layer(1, 0), one_run);
+    let another_group = ["pane", "pane", "segment over 2", "pane", "other"];
+    assert_eq!(ends_in_a_layer(1, 1), another_group);
 }
 
 /// A segment whose recording may hold no more still draws the panes beneath it, which were charged as

@@ -30,9 +30,8 @@ impl ViewState<Pane> for Frosted {
     fn build(&self, _view: &Pane, ctx: &dyn BuildContext) -> impl IntoView {
         let frosted = self.0;
         let sigma = if frosted.get(ctx) { 6.0 } else { 0.0 };
-        GestureDetector::new()
-            .on_tap(move |ctx| frosted.update(ctx, |frosted| *frosted = !*frosted))
-            .child(over_a_word(sigma, SizedBox::expand()))
+        RawButton::new(over_a_word(sigma, SizedBox::expand()))
+            .on_pressed(move |ctx| frosted.update(ctx, |frosted| *frosted = !*frosted))
     }
 }
 

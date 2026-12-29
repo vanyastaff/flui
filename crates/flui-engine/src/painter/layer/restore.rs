@@ -210,7 +210,6 @@ impl FramePainter {
             self.discard(content);
             return;
         }
-        self.finish_current_segment();
         let pending = self.pending_layer(content, composite, &boxes);
         tracing::trace!(
             "FramePainter::restore_layer: queued OpacityLayer \
@@ -254,6 +253,8 @@ impl FramePainter {
             blend: composite.group.blend(),
             filters,
             composite_clip: composite.clip,
+            ends_a_rect: false,
+            shared: None,
             stage: None,
         }
     }
@@ -261,17 +262,7 @@ impl FramePainter {
     /// Splice a layer's content into its parent's draw order, for a layer
     /// that composites nothing of its own: its items, then its last segment.
     fn splice_layer_content(&mut self, content: LayerContent) {
-        let goes_on = match (self.draw_order.last(), content.items.first()) {
-            (_, None | Some(DrawItem::Segment(_))) => true,
-            (Some(DrawItem::Backdrop(last)), Some(DrawItem::Backdrop(first))) => {
-                first.group.is_some() && first.is_in_the_group_of(last)
-            }
-            _ => false,
-        };
-        if !goes_on {
-            self.recording().target.close();
-        }
-        self.draw_order.extend(content.items);
+        self.recording().target.extend(content.items);
         if content.last.is_empty() {
             self.segment_pool.park_segment(content.last);
         } else {

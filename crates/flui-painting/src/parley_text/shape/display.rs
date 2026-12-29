@@ -8,6 +8,7 @@ use parley::{Alignment, FontData, Glyph, Layout};
 use smallvec::SmallVec;
 
 use super::cutting::PAST_THE_BOX;
+use super::hyphen::Hyphen;
 use super::kept_line::{KeptLine, KeptRun};
 use super::{ParagraphLayout, SpanEnds, Unpainted};
 use crate::display_list::{FontBlob, FontFace, InkBox, InkReach, OwnFill, RunData};
@@ -19,6 +20,7 @@ use crate::glyphs::{FaceKey, Synthesis};
 use crate::parley_text::glyph_fills::GlyphFills;
 use crate::parley_text::line_ends::ROUNDED;
 use crate::parley_text::shape_cache::Shaping;
+use crate::parley_text::stable_widths::steps_back_by;
 use flui_foundation::geometry::{Rect, Size};
 
 impl ParagraphLayout {
@@ -52,9 +54,9 @@ impl ParagraphLayout {
     }
 
     /// Whether [`Self::ink`] is what the painting says of itself, and not a wider box: a layout
-    /// holds the kept lines, and none is cut.
+    /// holds the kept lines, and none is cut or ends with a hyphen the layout has not.
     pub(crate) fn knows_ink(&self) -> bool {
-        self.counted.is_none() && self.cutting.is_none()
+        self.counted.is_none() && self.cutting.is_none() && !self.ends_with_a_hyphen()
     }
 
     /// The kept lines as `layout`, one that holds them, has them, or the one line of a label where
@@ -136,7 +138,15 @@ impl ParagraphLayout {
         let hang = self.hang();
         let (left, right) = self.sides(hang);
         // Letters set closer than they are wide lead a pen out of its line and back.
-        let back = self.cutting.as_ref().map_or(0.0, |cutting| cutting.back);
+        let back = match &self.cutting {
+            Some(cutting) => cutting.back,
+            // A line a layout holds is here for the hyphen it ends with; no counted one has such letters.
+            None if self.counted.is_none() && self.shaping.steps_back() => {
+                let lines = self.shaping.layout().into_iter().flat_map(Layout::lines);
+                steps_back_by(lines.take(self.kept()))
+            }
+            None => 0.0,
+        };
         // A pen stands where the clusters before it were added to the start of its
         // line, which rounds otherwise than the line's own sum.
         let aside = back + (self.alignment_width.max(self.lines.reach) + hang) * ROUNDED;
@@ -162,7 +172,11 @@ impl ParagraphLayout {
         // Where a glyph is drawn whose cluster starts at a byte, and what in.
         let place = |byte: usize, across: f32| {
             let Some(ends) = &ends else {
-                return Some(Placed { across, fill: None });
+                return Some(Placed {
+                    across,
+                    fill: None,
+                    hyphen: None,
+                });
             };
             let span = ends.at(byte);
             casts
@@ -170,6 +184,7 @@ impl ParagraphLayout {
                 .then(|| Placed {
                     across,
                     fill: span.and_then(|span| fills.own(span)),
+                    hyphen: None,
                 })
         };
         let mut painting = Painting::default();
@@ -185,7 +200,7 @@ impl ParagraphLayout {
             let (start, baseline) = shown.line.origin();
             let down = shown.baseline - baseline;
             let across = shown.start - start;
-            let each = ends.is_some() || shown.hidden.is_some();
+            let each = ends.is_some() || shown.hidden.is_some() || shown.hyphen.is_some();
             placed.clear();
             let ellipsis_at = if each {
                 shown.place_glyphs(across, place, &mut placed)
@@ -252,6 +267,21 @@ pub(super) struct Placed {
     pub(super) across: f32,
     /// Its span's fill; `None` for the paragraph's.
     pub(super) fill: Option<OwnFill>,
+    /// The hyphen drawn in its place.
+    pub(super) hyphen: Option<Hyphen>,
+}
+
+impl Placed {
+    /// What is drawn for `glyph`.
+    pub(super) fn shown(&self, glyph: Glyph) -> Glyph {
+        match self.hyphen {
+            Some(hyphen) => Glyph {
+                id: u32::from(hyphen.glyph),
+                ..glyph
+            },
+            None => glyph,
+        }
+    }
 }
 
 /// How many glyphs of a line are worked out off the heap: a label's.
@@ -316,7 +346,7 @@ impl Painting {
         while let Some(&(_, Placed { fill, .. })) = glyphs.peek() {
             let stretch = std::iter::from_fn(|| {
                 let (glyph, placed) = glyphs.next_if(|(_, placed)| placed.fill == fill)?;
-                Some((glyph, placed.across))
+                Some((placed.shown(glyph), placed.across))
             });
             self.collect(glyph_run, down, fill, stretch);
         }
