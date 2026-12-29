@@ -298,11 +298,14 @@ fn a_face_turned_away_from_the_camera_draws_no_surface() {
             work.render_passes
         };
     let (none, one) = (cube(0, false), cube(1, false));
-    assert!(one >= none + 6, "a surface has a pass for each level: {none} and {one}");
-    assert_eq!(cube(6, false), one, "one face is towards the camera");
-    assert_eq!(cube(6, true), none + 6 * (one - none), "every face is drawn");
-        without + 6,
-        "one face is towards the camera"
+    assert!(
+        one >= none + 6,
+        "a surface has a pass for each level: {none} and {one}"
     );
-    assert_eq!(cube(6, true), without + 6 * 6, "every face is drawn");
+    assert_eq!(cube(6, false), one, "one face is towards the camera");
+    assert_eq!(
+        cube(6, true),
+        none + 6 * (one - none),
+        "every face is drawn"
+    );
 }
