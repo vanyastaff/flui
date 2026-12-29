@@ -11,8 +11,9 @@ use crate::{
     tests::support::Numbers,
 };
 use flui_foundation::geometry::{RRect, Vec2};
+use flui_layer::BackdropGroupKey;
 use flui_painting::{
-    paint::{BlendMode, Clip, Paint},
+    paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint},
     styling::Color,
 };
 
@@ -30,12 +31,13 @@ fn fading(painter: &mut FramePainter, area: Rect<f64>, opacity: f64) {
     painter.restore_layer();
 }
 
-/// Frames of layers side by side and on each other, under clips, with a draw of every kind in them and
+/// Frames of layers and panes of glass on each other, under clips, with a draw of every kind in them and
 /// between them, are drawn alike by both routes and in fewer passes.
 ///
 /// Red-check: have `DrawSegment::append` leave any arena's offset as it was, let a layer go past a
-/// segment that it meets (`layer_share::partner`), or take a layer that draws past its bounds
-/// (`layer_share::join`).
+/// segment that it meets (`layer_share::partner`), take a layer that draws past its bounds
+/// (`layer_share::may_share`), or leave the blur of a pane out of what is held until a segment draws it
+/// (`FrameGraphBuilder::show_beneath`).
 #[test]
 fn layers_in_one_target_look_as_in_their_own() {
     let mut stage = Stage::new(SIZE);
@@ -44,6 +46,7 @@ fn layers_in_one_target_look_as_in_their_own() {
     for seed in 1..=60 {
         let mut frame = |apart: bool| {
             let mut random = Numbers::new(seed);
+            let group = BackdropGroupKey::new();
             stage
                 .frame(|painter| {
                     painter
@@ -56,7 +59,9 @@ fn layers_in_one_target_look_as_in_their_own() {
                         let mut place = |bound: u32| f64::from(random.below(bound * 2)) / 2.0;
                         let (left, top) = (place(140), place(100));
                         let (width, height) = (8.0 + place(28), 8.0 + place(28));
-                        let area = Rect::from_xywh(left, top, width, height);
+                        // Off the centres of pixels, where a sweep gradient could begin or end by how
+                        // its target rounds.
+                        let area = Rect::from_xywh(left + 0.1, top + 0.1, width, height);
                         painter.save();
                         match random.below(5) {
                             0 => painter.clip_rect(area.inflate(-1.5, -1.5), Clip::AntiAlias),
@@ -64,6 +69,17 @@ fn layers_in_one_target_look_as_in_their_own() {
                                 .clip_rrect(RRect::from_rect_circular(area, 6.0), Clip::AntiAlias),
                             2 => painter.rotate(0.02),
                             _ => {}
+                        }
+                        if random.below(6) == 0 {
+                            let blur = ImageFilter::blur(FilterLength::new(3.0));
+                            painter
+                                .record_backdrop_filter(
+                                    area,
+                                    &blur,
+                                    BlendMode::SrcOver,
+                                    Some(&group),
+                                )
+                                .expect("the backdrop records");
                         }
                         let layered = random.below(5) != 0;
                         if layered {

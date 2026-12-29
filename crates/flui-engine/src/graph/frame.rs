@@ -643,20 +643,27 @@ impl FrameGraphBuilder<'_> {
                 DrawItem::OpacityLayer(layer) => layer.stage,
                 _ => None,
             };
-            match stage.map(|stage| &mut plans[stage.0 as usize]) {
-                Some(StagePlan::Backdrop { shows, .. }) => *shows = None,
-                Some(StagePlan::Layer {
+            let Some(StageId(stage)) = stage else {
+                continue;
+            };
+            let texture = match &mut self.frame.plans[stage as usize] {
+                StagePlan::Backdrop { shows, .. } => {
+                    let run = shows.take().map(|shown| shown.run as usize);
+                    run.map(|run| self.frame.filtered(&self.frame.backdrops[run]).texture)
+                }
+                StagePlan::Layer {
                     content,
                     filters,
                     beneath_a_segment,
-                }) => {
+                } => {
                     *beneath_a_segment = true;
                     let last =
                         self.frame.steps[filters.start as usize..filters.end as usize].last();
-                    textures.push(last.unwrap_or(content).texture);
+                    Some(last.unwrap_or(content).texture)
                 }
-                _ => {}
-            }
+                _ => None,
+            };
+            textures.extend(texture);
         }
         if !textures.is_empty() {
             // The read that keeps each texture its own until the segment draws.
