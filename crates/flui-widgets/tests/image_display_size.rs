@@ -360,7 +360,20 @@ fn boxed(side: f64, image: Image) -> Constrain {
 /// decode does.
 ///
 /// Red-check: request `ImageRequest::full()` in `DisplaySize::request` (the cache keeps the
-/// source); lay `RenderImage` out by its pixels (the intrinsics shrink to 100 by 75).
+/// source).
+/// ```diff
+/// src/image/display_size.rs
+/// -match self {
+/// +match Self::Full {
+/// ```
+/// Red-check: lay `RenderImage` out by its pixels (the intrinsics shrink to 100 by 75).
+/// ```diff
+/// src/image/image.rs
+/// -f64::from(decoded.source_size.0),
+/// -f64::from(decoded.source_size.1),
+/// +f64::from(decoded.pixels.width()),
+/// +f64::from(decoded.pixels.height()),
+/// ```
 #[test]
 fn a_large_memory_image_in_a_small_box_keeps_the_step_and_lays_out_as_its_source() {
     let bytes = png(SOURCE.0, SOURCE.1);
@@ -449,8 +462,21 @@ fn a_large_memory_image_in_a_small_box_keeps_the_step_and_lays_out_as_its_source
 /// repeat change nothing (a contained tile repeats over a box taller than it), and
 /// `BoxFit::None`, a nine-slice and `full_resolution` keep the source.
 ///
-/// Red-check: size the request by the box, not the fit's scale (`Cover` keeps 100 by 100); drop
-/// `full_resolution` from `DisplaySize::of` (its row keeps 100 by 75).
+/// Red-check: size the request by the box, not the fit's scale (`Cover` keeps 100 by 100).
+/// ```diff
+/// src/image/display_size.rs
+/// -let drawn_width = natural.width * (fitted.destination.width / fitted.source.width) * ratio;
+/// +let drawn_width = fitted.destination.width * ratio;
+/// @@
+/// -natural.height * (fitted.destination.height / fitted.source.height) * ratio;
+/// +fitted.destination.height * ratio;
+/// ```
+/// Red-check: drop `full_resolution` from `DisplaySize::of` (its row keeps 100 by 75).
+/// ```diff
+/// src/image/display_size.rs
+/// -if full_resolution {
+/// +if false {
+/// ```
 #[test]
 fn each_placement_asks_for_the_pixels_it_draws() {
     let contain = Image::new;
@@ -532,15 +558,31 @@ fn each_placement_asks_for_the_pixels_it_draws() {
 /// showing the pixels it has until that answer; a growth within the step loads nothing.
 ///
 /// Red-check: clear the frame when a load starts in `Core::load` (the grown box shows the
-/// placeholder); compare the box with the pixels held in `Resolution::due` instead of the step
-/// (the growth within the step loads again).
+/// placeholder).
+/// ```diff
+/// src/image/resolve.rs
+/// -resolution.tickets += 1;
+/// +resolution.tickets += 1;
+/// +resolution.shown = None;
+/// ```
+/// Red-check: ask for the pixels drawn instead of their step in `DisplaySize::decode_size` (the
+/// growth within the step loads again).
+/// ```diff
+/// src/image/display_size.rs
+/// -decode_step(source.0, drawn_width).max(1),
+/// -decode_step(source.1, drawn_height).max(1),
+/// +(drawn_width.ceil() as u32).min(source.0).max(1),
+/// +(drawn_height.ceil() as u32).min(source.1).max(1),
+/// ```
 #[test]
 fn growing_past_a_step_loads_once_and_keeps_the_old_pixels_until_the_answer() {
     let source = SizedSource::new("growing", SOURCE);
     let asked = Rc::clone(&source.asked);
+    let gate = source.gate.clone();
     let mut t = Tester::mount_in(boxed(50.0, Image::new(source.clone())), window(2.0));
     t.settle();
     assert_eq!(asked.loads(), [(100, 75)]);
+    gate.close();
 
     t.replace_root(boxed(150.0, Image::new(source.clone())));
     let grown = shown(&mut t);
@@ -550,6 +592,13 @@ fn growing_past_a_step_loads_once_and_keeps_the_old_pixels_until_the_answer() {
         Some((100, 75)),
         "the frame the box grew in shows the pixels held"
     );
+    t.replace_root(boxed(150.0, Image::new(source.clone())));
+    assert_eq!(
+        shown(&mut t).pixels,
+        Some((100, 75)),
+        "a rebuild while the load runs shows them still"
+    );
+    gate.open();
     assert_eq!(
         answered_builds(&mut t, 3),
         1,
@@ -576,6 +625,11 @@ fn growing_past_a_step_loads_once_and_keeps_the_old_pixels_until_the_answer() {
 /// A box that shrinks loads nothing and keeps the pixels it shows.
 ///
 /// Red-check: load whenever the step needed differs from the one held in `Resolution::due`.
+/// ```diff
+/// src/image/resolve.rs
+/// -if covers(held, need) || self.refused.covers(need) || asked {
+/// +if held == need || self.refused.covers(need) || asked {
+/// ```
 #[test]
 fn shrinking_loads_nothing() {
     let source = SizedSource::new("shrinking", SOURCE);
@@ -601,9 +655,25 @@ fn shrinking_loads_nothing() {
 /// A failed upgrade keeps the pixels shown, warns once, and is not asked again on later frames or
 /// layouts within its step; a new source is asked for that step again.
 ///
-/// Red-check: leave the failure unrecorded in `Resolution::fail` (every layout loads again);
-/// clear the frame on a failed answer (the placeholder shows); keep the refused sizes across a
-/// key change in `Resolution::next_generation` (the new source's step is not asked).
+/// Red-check: leave the failure unrecorded in `Resolution::fail` (every layout loads again).
+/// ```diff
+/// src/image/resolve.rs
+/// -Some(size) => self.refused.record(size),
+/// +Some(_) => {}
+/// ```
+/// Red-check: clear the frame on a failed answer (the placeholder shows).
+/// ```diff
+/// src/image/resolve.rs
+/// -resolution.fail(generation, size)
+/// +resolution.shown = None;
+/// +resolution.fail(generation, size)
+/// ```
+/// Red-check: keep the refused sizes across a key change in `Resolution::next_generation` (the
+/// new source's step is not asked).
+/// ```diff
+/// src/image/resolve.rs
+/// -self.refused = Refused::default();
+/// ```
 #[test]
 fn a_failed_upgrade_keeps_the_pixels_and_is_not_asked_again() {
     let source = SizedSource::new("offline", SOURCE);
@@ -655,6 +725,10 @@ fn a_failed_upgrade_keeps_the_pixels_and_is_not_asked_again() {
 ///
 /// Red-check: keep the failed first load across a key change in `Resolution::next_generation`
 /// (the new source never loads).
+/// ```diff
+/// src/image/resolve.rs
+/// -self.first_failed = false;
+/// ```
 #[test]
 fn a_failed_first_load_asks_nothing_more_of_its_source_and_a_new_source_loads() {
     let source = SizedSource::new("broken", SOURCE);
@@ -679,8 +753,19 @@ fn a_failed_first_load_asks_nothing_more_of_its_source_and_a_new_source_loads() 
 /// An answer smaller than the pixels shown of its source does not replace them nor rebuild the
 /// image, and the step it did not cover is not asked again.
 ///
-/// Red-check: publish every answer of the current generation in `Resolution::publish`; schedule
-/// a rebuild for every answer in `Core::settle` (the answer not shown rebuilds the image).
+/// Red-check: publish every answer of the current generation in `Resolution::publish`.
+/// ```diff
+/// src/image/resolve.rs
+/// -.is_none_or(|shown| decoded.covers(dimensions(shown)) && answer != dimensions(shown));
+/// +.is_none_or(|_| true);
+/// ```
+/// Red-check: schedule a rebuild for every answer in `Core::settle` (the answer not shown
+/// rebuilds the image).
+/// ```diff
+/// src/image/resolve.rs
+/// -if shows {
+/// +if true {
+/// ```
 #[test]
 fn an_answer_smaller_than_the_pixels_shown_does_not_replace_them() {
     let source = SizedSource::new("short", SOURCE);
@@ -713,6 +798,12 @@ fn an_answer_smaller_than_the_pixels_shown_does_not_replace_them() {
 ///
 /// Red-check: publish only an answer larger than what is shown, whatever its generation (the
 /// new source's smaller first answer never shows).
+/// ```diff
+/// src/image/resolve.rs
+///  let shows = self
+/// -.current()
+/// +.shown.as_ref().map(|shown| &shown.decoded)
+/// ```
 #[test]
 fn a_gapless_source_change_shows_the_new_sources_first_answer() {
     let old = SizedSource::new("old", SOURCE);
@@ -746,8 +837,18 @@ fn a_gapless_source_change_shows_the_new_sources_first_answer() {
 /// flag the new view carries decides, not the one the image mounted with.
 ///
 /// Red-check: keep the frame on every key change in `Resolution::next_generation` (the first
-/// row holds the old pixels); leave the flag of the mount in `ImageResolver::did_update` (the
-/// last two rows swap).
+/// row holds the old pixels).
+/// ```diff
+/// src/image/resolve.rs
+/// -if keep_shown { None } else { self.shown.take() }
+/// +None
+/// ```
+/// Red-check: leave the flag of the mount in `ImageResolver::did_update` (the last two rows
+/// swap).
+/// ```diff
+/// src/image/resolve.rs
+/// -source.gapless_playback = gapless_playback;
+/// ```
 #[test]
 fn a_source_change_clears_the_frame_unless_the_new_view_is_gapless() {
     for (case, mounted, changed, held) in [
@@ -788,10 +889,24 @@ fn a_source_change_clears_the_frame_unless_the_new_view_is_gapless() {
 /// end does not end the record of the load that replaced it, so the boxes after that start
 /// nothing either.
 ///
-/// Red-check: leave the upgrade in flight out of `Resolution::due` (each frame loads again); end
-/// the record in `Resolution::end_load` whatever ticket ends it, or hand every load the same
-/// ticket in `Core::load` (the cancelled upgrade ends its replacement's record, and the next
-/// frame loads again).
+/// Red-check: leave the upgrade in flight out of `Resolution::due` (each frame loads again).
+/// ```diff
+/// src/image/resolve.rs
+/// -if covers(held, need) || self.refused.covers(need) || asked {
+/// +if covers(held, need) || self.refused.covers(need) {
+/// ```
+/// Red-check: end the record in `Resolution::end_load` whatever ticket ends it (the cancelled
+/// upgrade ends its replacement's record, and the next frame loads again).
+/// ```diff
+/// src/image/resolve.rs
+/// -if self.loading.is_some_and(|loading| loading.ticket == ticket) {
+/// +if self.loading.is_some() {
+/// ```
+/// Red-check: hand every load the same ticket in `Core::load`, with the same effect.
+/// ```diff
+/// src/image/resolve.rs
+/// -resolution.tickets += 1;
+/// ```
 #[test]
 fn an_upgrade_in_flight_is_kept_until_its_box_grows_past_the_step_it_asked_for() {
     let source = SizedSource::new("upgrading", SOURCE);
@@ -835,6 +950,12 @@ fn an_upgrade_in_flight_is_kept_until_its_box_grows_past_the_step_it_asked_for()
 ///
 /// Red-check: drop the check `Core::settle` registers after an answer (the grown box keeps the
 /// first step).
+/// ```diff
+/// src/image/resolve.rs
+/// -Self::register_check(this);
+/// -None
+/// +None
+/// ```
 #[test]
 fn a_box_grown_while_its_first_load_is_in_flight_loads_its_step_after_the_answer() {
     let source = SizedSource::new("late", SOURCE);
@@ -861,7 +982,14 @@ fn a_box_grown_while_its_first_load_is_in_flight_loads_its_step_after_the_answer
 /// it draws there; a ratio change is a `MediaQuery` the image reads, so the case varies a
 /// `MediaQuery` above it.
 ///
-/// Red-check: read the ratio once in `create_state` (the move to 2 loads nothing).
+/// Red-check: keep the first ratio a build reads in `ImageResolver::apply` (the move to 2 loads
+/// nothing).
+/// ```diff
+/// src/image/resolve.rs
+/// -let rated = core.media_ratio.replace(media_ratio) != media_ratio;
+/// +let rated = core.media_ratio.get().is_none()
+/// +    && core.media_ratio.replace(media_ratio) != media_ratio;
+/// ```
 #[test]
 fn a_device_pixel_ratio_change_asks_again() {
     let source = SizedSource::new("ratio", SOURCE);
@@ -961,9 +1089,21 @@ fn an_image_under_intrinsic_height_loads_once_more_when_its_source_size_lands() 
 /// step of the box it mounted in, checks again with no layout after it, and the box of 150 the
 /// load ended under, which draws 300 by 225, loads its step of 337 by 253 and shows it.
 ///
-/// Red-check: start a first load again in `Resolution::due` unless the one in flight asked for
-/// the same `DisplaySize` (each frame starts a load); drop the check `Core::settle` registers
-/// after an answer (the box of 150 keeps the first step).
+/// Red-check: start a first load again in `Resolution::due` while one is in flight (each frame
+/// starts a load).
+/// ```diff
+/// src/image/resolve.rs
+/// -return (!self.first_failed && self.loading.is_none()).then_some(Due::First);
+/// +return (!self.first_failed).then_some(Due::First);
+/// ```
+/// Red-check: drop the check `Core::settle` registers after an answer (the box of 150 keeps
+/// the first step).
+/// ```diff
+/// src/image/resolve.rs
+/// -Self::register_check(this);
+/// -None
+/// +None
+/// ```
 #[test]
 fn a_first_load_in_flight_is_kept_while_its_box_changes() {
     let source = SizedSource::new("animated", SOURCE);
@@ -1000,8 +1140,20 @@ fn a_first_load_in_flight_is_kept_while_its_box_changes() {
 /// step again on later layouts (ADR-0422 §5).
 ///
 /// Red-check: leave the caught panic unrecorded in `Core::load` and `Core::settle` (each layout
-/// asks again); destroy the future after `ContainedAnswer` answers, outside its containment (the
+/// asks again).
+/// ```diff
+/// src/image/resolve.rs
+/// -let _current = this.resolution.borrow_mut().fail(generation, size);
+/// @@
+/// -let _current = resolution.fail(generation, size);
+/// ```
+/// Red-check: destroy the future after `ContainedAnswer` answers, outside its containment (the
 /// destructor's panic records nothing, and replaces the poll's).
+/// ```diff
+/// src/image/resolve.rs
+/// -first.retire(self.0.take());
+/// +drop(self.0.take());
+/// ```
 #[test]
 fn a_provider_that_panics_is_not_asked_again() {
     for (at, raises) in [
@@ -1052,6 +1204,11 @@ fn a_provider_that_panics_is_not_asked_again() {
 ///
 /// Red-check: drop the cancelled load's token in `Core::start` outside the collector, before the
 /// new source subscribes (the panic skips the new source's load, and it never loads).
+/// ```diff
+/// src/image/resolve.rs
+/// -first.retire(cancelled);
+/// +drop(cancelled);
+/// ```
 #[test]
 fn a_cancelled_load_that_panics_as_it_drops_still_starts_the_new_source() {
     let scheduler = UpdateScheduler::new();
@@ -1100,6 +1257,10 @@ fn a_cancelled_load_that_panics_as_it_drops_still_starts_the_new_source() {
 ///
 /// Red-check: store the ratio as `MediaQuery` gives it in `ImageResolver::apply`, the one place
 /// that reads it as one (zero asks for one pixel, NaN for the whole source).
+/// ```diff
+/// src/image/resolve.rs
+/// -let media_ratio = media_ratio.map(device_ratio);
+/// ```
 #[test]
 fn a_device_pixel_ratio_that_is_not_finite_and_positive_reads_as_one() {
     for ratio in [0.0, f64::NAN, -2.0, f64::INFINITY] {
@@ -1130,8 +1291,32 @@ fn a_device_pixel_ratio_that_is_not_finite_and_positive_reads_as_one() {
 /// says: the cover's step, or the whole source.
 ///
 /// Red-check: compare the three in one `||` chain in `ImageResolver::apply` (the placement's
-/// change stores no `full_resolution`, and the cover's step is asked); check again on a change
-/// of the placement alone, or of `full_resolution` alone (the other row asks nothing).
+/// change stores no `full_resolution`, and the cover's step is asked).
+/// ```diff
+/// src/image/resolve.rs
+/// -let placed = core.placement.replace(placement) != placement;
+/// -let resolved = core.full_resolution.replace(full_resolution) != full_resolution;
+/// -let rated = core.media_ratio.replace(media_ratio) != media_ratio;
+/// +if core.placement.replace(placement) != placement
+/// +    || core.full_resolution.replace(full_resolution) != full_resolution
+/// +    || core.media_ratio.replace(media_ratio) != media_ratio
+/// +{
+/// +    Core::register_check(core);
+/// +}
+/// +let (placed, resolved, rated) = (false, false, false);
+/// ```
+/// Red-check: check again on a change of the placement alone (the other row asks nothing).
+/// ```diff
+/// src/image/resolve.rs
+/// -if placed || resolved || rated {
+/// +if placed || rated {
+/// ```
+/// Red-check: check again on a change of `full_resolution` alone (the other row asks nothing).
+/// ```diff
+/// src/image/resolve.rs
+/// -if placed || resolved || rated {
+/// +if resolved || rated {
+/// ```
 #[test]
 fn a_rebuild_that_changes_the_placement_or_full_resolution_asks_again() {
     let cases: [Placed; 3] = [
@@ -1191,6 +1376,11 @@ impl ImageProvider for StalledMemory {
 ///
 /// Red-check: slice the centre as given in `RenderImage::paint` (it lies outside the pixels and
 /// nothing draws).
+/// ```diff
+/// /crates/flui-objects/src/image/render_image.rs
+/// -self.placement_over(image.size()).paint(
+/// +self.placement.paint(
+/// ```
 #[test]
 fn a_nine_slice_of_a_source_cached_reduced_draws_at_its_scaled_centre() {
     let bytes = png(SOURCE.0, SOURCE.1);
@@ -1226,8 +1416,13 @@ fn a_nine_slice_of_a_source_cached_reduced_draws_at_its_scaled_centre() {
 /// A source the cache keeps at one pixel on an axis shows those pixels as a new image of it
 /// mounts: the probe a mount makes asks for one pixel on each axis, which any decode covers.
 ///
-/// Red-check: probe the cache for two pixels on an axis in `Core::start` (the one-pixel entry is
-/// not found, and the placeholder shows).
+/// Red-check: probe the cache for two pixels on an axis in `Core::subscribe` (the one-pixel entry
+/// is not found, and the placeholder shows).
+/// ```diff
+/// src/image/resolve.rs
+/// -let any = ImageRequest::new(|_| (1, 1));
+/// +let any = ImageRequest::new(|_| (2, 1));
+/// ```
 #[test]
 fn a_source_cached_at_one_pixel_shows_as_an_image_of_it_mounts() {
     let bytes = png(SOURCE.0, SOURCE.1);
@@ -1258,8 +1453,18 @@ fn a_source_cached_at_one_pixel_shows_as_an_image_of_it_mounts() {
 /// its layout's size, and warns once: a new source loads in full too, with no second warning. A
 /// bare `BuildOwner` given only an async driver is such a context.
 ///
-/// Red-check: return from `Core::start` before `Core::load_unchecked` (nothing loads); warn on
-/// each unchecked load (the new source warns again).
+/// Red-check: return from `Core::subscribe` before `Core::load_unchecked` (nothing loads).
+/// ```diff
+/// src/image/resolve.rs
+///  if this.post_frame.is_none() {
+/// -Self::load_unchecked(this);
+/// ```
+/// Red-check: warn on each unchecked load (the new source warns again).
+/// ```diff
+/// src/image/resolve.rs
+/// -if !this.warned_unchecked.replace(true) {
+/// +if true {
+/// ```
 #[test]
 fn without_a_post_frame_queue_an_image_loads_its_whole_source_as_it_mounts() {
     let scheduler = UpdateScheduler::new();
@@ -1301,6 +1506,10 @@ fn without_a_post_frame_queue_an_image_loads_its_whole_source_as_it_mounts() {
 ///
 /// Red-check: leave the record of a load whose future is dropped in place in `LoadEnd::drop`
 /// (the load counts as in flight forever, and the later builds ask nothing).
+/// ```diff
+/// src/image/resolve.rs
+/// -core.resolution.borrow_mut().end_load(self.ticket);
+/// ```
 #[test]
 fn a_load_the_driver_refuses_is_not_counted_in_flight() {
     let scheduler = UpdateScheduler::new();
@@ -1345,9 +1554,13 @@ fn filled(width: f64, height: f64, image: Image) -> Constrain {
 /// provider that answers exactly what it is asked and the memory image through the runtime's
 /// cache load once more and no more, frame after frame.
 ///
-/// Red-check: ask for the layout's need alone in `Resolution::due` and `DisplaySize::request` (the
-/// answer of 200 by 54 does not cover the 107 rows shown and is not shown; with the dropped
-/// answer also left unrecorded in `Resolution::publish`, each frame asks again).
+/// Red-check: ask for the layout's need alone in `DisplaySize::request` (the answer of 200 by 54
+/// does not cover the 107 rows shown and is not shown).
+/// ```diff
+/// src/image/display_size.rs
+/// -(need.0.max(held.pixels.0), need.1.max(held.pixels.1))
+/// +need
+/// ```
 #[test]
 fn a_fill_box_grown_wider_and_shorter_loads_once_and_shows_both_axes() {
     let source = SizedSource::new("fill", SOURCE);
@@ -1390,6 +1603,11 @@ fn grow_fill_wider_and_shorter(case: &str, image: impl Fn() -> Image, asked: &As
 /// (100 by 300) in turn, and each failure is kept beside the other.
 ///
 /// Red-check: keep only the last refused size in `Refused::record` (each turn asks again).
+/// ```diff
+/// src/image/resolve.rs
+/// -self.0.retain(|&kept| !covers(size, kept));
+/// +self.0.clear();
+/// ```
 #[test]
 fn failures_at_sizes_that_do_not_cover_each_other_are_each_asked_once() {
     let source = SizedSource::new("alternating", SOURCE);
@@ -1418,8 +1636,12 @@ fn failures_at_sizes_that_do_not_cover_each_other_are_each_asked_once() {
 /// keeps the state the panic left: a bare `BuildOwner` with a post-frame queue that refuses
 /// every check, where the build after a placement change loads in its place.
 ///
-/// Red-check: leave the caught panic unrecorded in `Core::start` (the build after the placement
-/// change loads the whole source).
+/// Red-check: leave the caught panic unrecorded in `Core::subscribe` (the build after the
+/// placement change loads the whole source).
+/// ```diff
+/// src/image/resolve.rs
+/// -let _current = this.resolution.borrow_mut().fail(generation, None);
+/// ```
 #[test]
 fn a_provider_whose_cached_panics_loads_nothing_of_that_source() {
     let scheduler = UpdateScheduler::new();
@@ -1493,8 +1715,19 @@ impl ImageProvider for TreeFreeAtLoad {
 /// check the queue refuses too, loads at the build that brings it.
 ///
 /// Red-check: load the whole source at once in `Core::register_check` when the queue refuses
-/// (the load runs inside the layout, with the render tree checked out); keep the check marked
-/// registered after a refusal in `Core::register_check` (the new source never loads).
+/// (the load runs inside the layout, with the render tree checked out).
+/// ```diff
+/// src/image/resolve.rs
+/// -this.load_at_build.set(true);
+/// +Self::load_unchecked(this);
+/// ```
+/// Red-check: keep the check marked registered after a refusal in `Core::register_check` (the
+/// new source never loads).
+/// ```diff
+/// src/image/resolve.rs
+///  if registered.is_err() {
+/// -this.check_registered.set(false);
+/// ```
 #[test]
 fn a_refused_check_loads_the_whole_source_at_the_next_build_not_in_layout() {
     let mut harness = crate::common::harness::mount(Constrain::tight(Size::new(50.0, 50.0)));
@@ -1543,6 +1776,11 @@ fn a_refused_check_loads_the_whole_source_at_the_next_build_not_in_layout() {
 ///
 /// Red-check: load in `Core::load_due` whether or not a key subscribes (the build after a
 /// refused check asks the provider for the whole source).
+/// ```diff
+/// src/image/resolve.rs
+/// -if !subscribed {
+/// +if false {
+/// ```
 #[test]
 fn a_provider_without_a_key_never_loads() {
     let mut harness = crate::common::harness::mount(Constrain::tight(Size::new(50.0, 50.0)));
