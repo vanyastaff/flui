@@ -79,14 +79,8 @@ impl SceneInstances {
                 self.batcher.skip();
                 continue;
             }
-<<<<<<< HEAD
             let translucent = inst.material.is_translucent();
-            let distance = material
-                .may_be_translucent()
-=======
-            let translucent = is_translucent(&inst.material);
             let distance = (!translucent && material.may_be_translucent())
->>>>>>> claude/a-hidden-face-draws-no-surface
                 .then(|| distance_from_camera(view, inst));
             let material = (self.batcher).material(material.binding(fallbacks, sdr_range));
             self.batcher.push(
