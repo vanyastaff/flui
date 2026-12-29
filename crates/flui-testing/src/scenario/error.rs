@@ -9,6 +9,7 @@ use flui_protocol::act::ActionabilityCheck;
 use flui_protocol::audit::AuditReport;
 use flui_protocol::client::CallError;
 use flui_protocol::error::{ErrorCode, ErrorObject};
+use flui_protocol::layout::LayoutReading;
 use flui_protocol::locator::Locator;
 use flui_protocol::report::CheckFailure;
 use flui_protocol::session::Placement;
@@ -18,6 +19,9 @@ use flui_protocol::window::Environment;
 use super::capture::StepCapture;
 use super::report::Registration;
 use super::window::WindowSpec;
+
+/// The most bytes of a [`TestError::Misplaced`] that its gaps are listed in.
+const MAX_LAYOUT_TEXT: usize = 2000;
 
 /// Why a verb failed. Each carries the [`Diagnosis`] of the step that failed.
 ///
@@ -127,6 +131,20 @@ pub enum TestError {
         /// What the window answered: its findings, the rules that ran and the ones that did not.
         report: Box<AuditReport>,
         /// The step; its candidates are the findings.
+        diagnosis: Box<Diagnosis>,
+    },
+    /// An element does not stand as the test expects
+    /// ([`Tester::expect_centred`](super::Tester::expect_centred),
+    /// [`Tester::expect_even_gaps`](super::Tester::expect_even_gaps)).
+    #[non_exhaustive]
+    Misplaced {
+        /// The element.
+        find: Box<Locator>,
+        /// What was expected of it.
+        expected: &'static str,
+        /// Where it stands, and by whose doing.
+        reading: Box<LayoutReading>,
+        /// The step.
         diagnosis: Box<Diagnosis>,
     },
     /// A read in process starts at the render object that forms the element a find names, and
@@ -243,6 +261,7 @@ impl TestError {
             | Self::WindowMismatch { diagnosis, .. }
             | Self::NotSupported { diagnosis, .. }
             | Self::AuditFailed { diagnosis, .. }
+            | Self::Misplaced { diagnosis, .. }
             | Self::NoRenderObject { diagnosis, .. }
             | Self::RenderObjectCount { diagnosis, .. }
             | Self::Unanswered { diagnosis, .. }
@@ -267,6 +286,7 @@ impl TestError {
             | Self::WindowMismatch { diagnosis, .. }
             | Self::NotSupported { diagnosis, .. }
             | Self::AuditFailed { diagnosis, .. }
+            | Self::Misplaced { diagnosis, .. }
             | Self::NoRenderObject { diagnosis, .. }
             | Self::RenderObjectCount { diagnosis, .. }
             | Self::Unanswered { diagnosis, .. }
@@ -368,6 +388,16 @@ impl TestError {
                 }
                 Ok(())
             }
+            Self::Misplaced {
+                find,
+                expected,
+                reading,
+                ..
+            } => write!(
+                f,
+                "{find} {expected}:\n{}",
+                reading.lines(None, MAX_LAYOUT_TEXT).trim_end()
+            ),
             Self::NoRenderObject { find, .. } => write!(
                 f,
                 "no render object forms the element {find} names: a read in process starts at one"
