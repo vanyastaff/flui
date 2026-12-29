@@ -7,7 +7,7 @@ use crate::paint::{ColorFilter, FilterQuality, ImageRepeat};
 use crate::{
     Alignment, BoxShape,
     paint::Image,
-    styling::{Border, BorderRadius, BorderRadiusExt, BoxShadow, Color, Gradient},
+    styling::{Border, BorderRadius, BorderRadiusExt, BoxShadow, Color, Gradient, Physical, Sides},
 };
 use flui_foundation::geometry::traits::{CoordinateSpace, NumericUnit};
 
@@ -188,8 +188,18 @@ pub struct FillAndBorder {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(bound(
+        serialize = "T: serde::Serialize, S::Border<T>: serde::Serialize, \
+                     S::BorderRadius: serde::Serialize, S::Anchor: serde::Serialize",
+        deserialize = "T: serde::Deserialize<'de>, S::Border<T>: serde::Deserialize<'de>, \
+                       S::BorderRadius: serde::Deserialize<'de>, \
+                       S::Anchor: serde::Deserialize<'de>"
+    ))
+)]
 #[non_exhaustive]
-pub struct BoxDecoration<T: CoordinateSpace = f64> {
+pub struct BoxDecoration<T: CoordinateSpace = f64, S: Sides = Physical> {
     /// The color to fill the box with.
     pub color: Option<Color>,
 
@@ -200,13 +210,13 @@ pub struct BoxDecoration<T: CoordinateSpace = f64> {
     ///
     /// Boxed, as [`gradient`](Self::gradient) is: a decoration of a colour and a border is made for
     /// every row of a table, and the two inline would nearly double it.
-    pub image: Option<Box<DecorationImage>>,
+    pub image: Option<Box<DecorationImage<S::Anchor>>>,
 
     /// A border to draw above the background.
-    pub border: Option<Border<T>>,
+    pub border: Option<S::Border<T>>,
 
     /// The border radius of the box.
-    pub border_radius: Option<BorderRadius>,
+    pub border_radius: Option<S::BorderRadius>,
 
     /// A list of shadows cast by the box.
     pub box_shadow: Option<Vec<BoxShadow<T>>>,
@@ -214,7 +224,7 @@ pub struct BoxDecoration<T: CoordinateSpace = f64> {
     /// A gradient to use when filling the box.
     ///
     /// If this is specified, `color` has no effect.
-    pub gradient: Option<Box<Gradient>>,
+    pub gradient: Option<Box<Gradient<S::Anchor>>>,
 
     // What a lerp keeps beside the public fields it published (see
     // `LerpRetained`), boxed: the state is rare, and one pointer keeps every
@@ -247,21 +257,51 @@ pub struct BoxDecoration<T: CoordinateSpace = f64> {
     pub shape: BoxShape,
 }
 
+impl<T: CoordinateSpace, S: Sides> BoxDecoration<T, S> {
+    /// A decoration of nothing.
+    pub(super) const EMPTY: Self = Self {
+        color: None,
+        image: None,
+        border: None,
+        border_radius: None,
+        box_shadow: None,
+        gradient: None,
+        lerp_retained: None,
+        shape: BoxShape::Rectangle,
+    };
+
+    /// Creates a copy of this decoration with the given color.
+    #[inline]
+    #[must_use]
+    pub const fn set_color(mut self, color: Option<Color>) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// Creates a copy of this decoration with the given box shadow, whose offset is physical in
+    /// either frame.
+    #[inline]
+    #[must_use]
+    pub fn set_box_shadow(mut self, box_shadow: Option<Vec<BoxShadow<T>>>) -> Self {
+        self.box_shadow = box_shadow;
+        self
+    }
+
+    /// Creates a copy of this decoration with the given shape.
+    #[inline]
+    #[must_use]
+    pub const fn set_shape(mut self, shape: BoxShape) -> Self {
+        self.shape = shape;
+        self
+    }
+}
+
 impl<T: CoordinateSpace> BoxDecoration<T> {
     /// Creates a new box decoration.
     #[inline]
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            color: None,
-            image: None,
-            border: None,
-            border_radius: None,
-            box_shadow: None,
-            gradient: None,
-            lerp_retained: None,
-            shape: BoxShape::Rectangle,
-        }
+        Self::EMPTY
     }
 
     /// Creates a box decoration with a color.
@@ -312,14 +352,6 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
         }
     }
 
-    /// Creates a copy of this decoration with the given color.
-    #[inline]
-    #[must_use]
-    pub const fn set_color(mut self, color: Option<Color>) -> Self {
-        self.color = color;
-        self
-    }
-
     /// Creates a copy of this decoration with the given border.
     #[inline]
     #[must_use]
@@ -333,14 +365,6 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
     #[must_use]
     pub const fn set_border_radius(mut self, border_radius: Option<BorderRadius>) -> Self {
         self.border_radius = border_radius;
-        self
-    }
-
-    /// Creates a copy of this decoration with the given box shadow.
-    #[inline]
-    #[must_use]
-    pub fn set_box_shadow(mut self, box_shadow: Option<Vec<BoxShadow<T>>>) -> Self {
-        self.box_shadow = box_shadow;
         self
     }
 
@@ -363,14 +387,6 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
         // goes too, so the new decoration does not carry it on.
         let live = self.image_blend().cloned();
         self.lerp_retained = LerpRetained::boxed(None, live);
-        self
-    }
-
-    /// Creates a copy of this decoration with the given shape.
-    #[inline]
-    #[must_use]
-    pub const fn set_shape(mut self, shape: BoxShape) -> Self {
-        self.shape = shape;
         self
     }
 }
