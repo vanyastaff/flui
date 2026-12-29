@@ -80,7 +80,7 @@ the slot, and the element tree refuses the removal with the occupant kept.
 
 ## The frame arena (`arena`)
 
-`FrameArena` is the crate's only `unsafe`: an `unsafe impl Allocator for &FrameArena` over
+`FrameArena` is an `unsafe impl Allocator for &FrameArena` over
 chunks taken from the global allocator (ADR-0328). A block is handed out at most once between two
 resets, because the bump cursor moves back only over the last block when that block is freed or
 shrunk; a block stays valid while the `&FrameArena` that handed it out lives, because only `reset`
@@ -358,7 +358,7 @@ typed protocol tree rather than this diagnostics representation (ADR-0095).
 | Error handling | `thiserror` + `anyhow` |
 | Identity | `Key` trait + impls |
 | IDs | `Id<T: Marker>` (wgpu-style) |
-| Tree storage | `Slab` with typed IDs |
+| Tree storage | A slab with typed IDs; the element and render trees in pages (`PagedVec`, `PagedSlab`) |
 | Platform channels | `bytes` crate |
 | Binding system | Trait composition; every binding-shaped value is constructed and owned per `UiRuntime`/`AppRuntime`, never process-global |
 

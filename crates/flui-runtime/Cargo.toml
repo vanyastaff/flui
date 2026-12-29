@@ -150,7 +150,7 @@ proptest = { workspace = true }
 # lock as a side effect of adding a dev-dependency. flui-foundation carries the
 # same pin for the same reason.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-wasm-bindgen-test = "=0.3.77"
+wasm-bindgen-test = "=0.3.81"
 
 # libFuzzer's runtime, for the fuzz target below. Named under `cfg(fuzzing)`,
 # which only `.cargo/fuzz.toml` sets, so no other build compiles it.
