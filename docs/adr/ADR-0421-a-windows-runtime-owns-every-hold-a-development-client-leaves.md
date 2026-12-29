@@ -1135,7 +1135,7 @@ agent_input,agent_log,agent_rig,announce,input_lowering,settledness}.rs`, and `f
 `tests/contracts/agent_input.rs:1131` and `agent_gestures.rs:3297` open a second lease that
 holds input in one window: the first is rewritten as ADR-0410's row above reads, the second
 plays its other lease after the first has ended. The comments of
-`packages/flui-cupertino/tests/button.rs` and `packages/flui-material/tests/{drawer,
+`crates/flui-cupertino/tests/button.rs` and `crates/flui-material/tests/{drawer,
 tab_bar_view}.rs` are rewritten, and `flui-sdk`'s `tests/surface.rs` gains `WindowLease`.
 
 **Tests whose expectation changes** (§4, §9). `flui-driver`'s

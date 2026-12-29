@@ -1267,7 +1267,7 @@ The order of building, one pull request each, each with its tests and the record
    with, `Restore` and `Router::restore` in place of `Router::from_stack` and
    `RouterError::EmptyStack`, the vacant Router, `recheck` and `Recheck`, the new `RouterError` and
    `NavigationRefused` variants. It moves every caller of `from_stack`
-   (`crates/flui-widgets/tests/router.rs`, `packages/flui-material/tests/app_bar.rs`,
+   (`crates/flui-widgets/tests/router.rs`, `crates/flui-material/tests/app_bar.rs`,
    `tests/fixtures/acceptance_app/app.rs`, `RouterHandle::stack`'s doc in
    `crates/flui-widgets/src/router/handle.rs`) and rewrites the records that
    teach it.

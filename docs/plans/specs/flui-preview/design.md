@@ -24,7 +24,7 @@
         ▼
  the launcher's compose (written by `flui preview`): Application::new(PreviewBoard::new(source)).run()
         ▼
- PreviewBoard (packages/flui-preview, on flui-sdk): a board Router of one page; per cell
+ PreviewBoard (crates/flui-preview, on flui-sdk): a board Router of one page; per cell
    RepaintBoundary ∘ SizedBox(size) ∘ PlatformConvention ∘ MediaQuery(cell size, text scale,
    brightness) ∘ Directionality ∘ Overlay ∘ wrapper ∘ build()
         ├── window: `flui preview`, the reload of `flui run`, `--agent` as `flui run --agent`
@@ -132,7 +132,7 @@ board's cell so a gallery story can be shown by it later; the gallery is not cha
 
 ## The board
 
-`packages/flui-preview`, an official package on `flui-sdk` (ADR-0088), added to ADR-0088's list,
+`crates/flui-preview`, an official package on `flui-sdk` (ADR-0088), added to ADR-0088's list,
 `docs/crates.md` and `the_dylib_of_every_official_package_fits_a_windows_dll`. It names
 `PreviewSource` from `flui-view` through the SDK and no other package.
 
