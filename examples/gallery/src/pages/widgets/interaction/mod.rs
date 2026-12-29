@@ -4,6 +4,7 @@ use crate::page::{Family, Page};
 
 mod menu_anchor;
 mod menu_bar;
+mod press_feedback_mode;
 mod tap_region;
 
 /// The family's heading on the home and its pages, in the order the home lists them.
@@ -12,4 +13,9 @@ pub(super) const FAMILY: Family = Family {
     pages: PAGES,
 };
 
-const PAGES: &[&Page] = &[&menu_anchor::PAGE, &menu_bar::PAGE, &tap_region::PAGE];
+const PAGES: &[&Page] = &[
+    &menu_anchor::PAGE,
+    &menu_bar::PAGE,
+    &press_feedback_mode::PAGE,
+    &tap_region::PAGE,
+];
