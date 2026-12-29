@@ -192,8 +192,9 @@ impl BackCalls {
                 self.now = Swipe::None;
                 return;
             }
-            (BackCall::Progressed(_), now) => now,
-            // A start without an edge is a key's: no page moves until it is let go.
+            // A start without an edge is a key's: no page moves until it is let go, and the one
+            // that follows a finger already does so still.
+            (BackCall::Progressed(_), now) | (BackCall::Started(_), now @ Swipe::GoesOn) => now,
             (BackCall::Started(_) | BackCall::Cancelled | BackCall::Invoked, _) => Swipe::None,
         };
         match call {
@@ -559,6 +560,15 @@ mod tests {
             heard(&mut line, &[Invoked]),
             [Invoked],
             "a key moves no page"
+        );
+        assert_eq!(heard(&mut line, &[start, key]), [key]);
+        assert_eq!(heard(&mut line, &[start]), [start]);
+        assert_eq!(heard(&mut line, &[key]), [key]);
+        line.cut_off();
+        assert_eq!(
+            heard(&mut line, &[]),
+            [BackCall::Cancelled],
+            "a key pressed under the finger does not end its gesture"
         );
     }
 
