@@ -46,8 +46,10 @@ pub(super) type Outcome = Result<Answer, ErrorObject>;
 #[derive(Debug, Default)]
 pub(super) struct News {
     pub(super) lost: Option<Lost>,
-    /// What became of the trace of the connection.
-    pub(super) trace: Option<Traced>,
+    /// The directory of the trace a new connection has.
+    pub(super) kept_in: Option<PathBuf>,
+    /// Why a trace ended before the calls it was of.
+    pub(super) trace_failed: Option<String>,
     /// The model let the app go: a connection that broke before took nothing it still counts on.
     pub(super) let_go: bool,
 }
@@ -59,17 +61,13 @@ impl News {
             self.lost.take_if(|lost| *lost == Lost::Connection);
         }
         self.lost = self.lost.max(later.lost);
-        self.trace = later.trace.or_else(|| self.trace.take());
+        if later.trace_failed.is_some() {
+            // The directory told of before is of that trace.
+            self.kept_in = None;
+        }
+        self.kept_in = later.kept_in.or_else(|| self.kept_in.take());
+        self.trace_failed = later.trace_failed.or_else(|| self.trace_failed.take());
     }
-}
-
-/// What a model hears of the trace of its calls.
-#[derive(Debug)]
-pub(super) enum Traced {
-    /// A new connection has one, in this directory.
-    In(PathBuf),
-    /// It could no longer be written, for this reason: no call after it is in it.
-    Ended(String),
 }
 
 /// What went between two calls, the greater loss last.
@@ -257,7 +255,8 @@ impl<H: Host> Session<H> {
                 .news
                 .lost
                 .take_if(|_| matches!(connection, Ok(Some(_)))),
-            trace: None,
+            kept_in: None,
+            trace_failed: None,
             let_go: false,
         };
         (connection, news)
@@ -320,7 +319,8 @@ impl<H: Host> Session<H> {
         // hear either way: a call that ended the app is the last in it.
         let news = News {
             lost: self.news.lost.take_if(|_| is_open),
-            trace: self.news.trace.take(),
+            kept_in: self.news.kept_in.take(),
+            trace_failed: self.news.trace_failed.take(),
             let_go: false,
         };
         (answer, news)
@@ -354,7 +354,8 @@ impl<H: Host> Session<H> {
             .map_err(|error| ErrorObject::new(ErrorCode::Platform, error.to_string()));
         let news = News {
             lost: None,
-            trace: self.news.trace.take(),
+            kept_in: self.news.kept_in.take(),
+            trace_failed: self.news.trace_failed.take(),
             let_go: true,
         };
         (answer, news)
@@ -434,7 +435,8 @@ impl<H: Host> Session<H> {
     /// Tells the host what came of a trace, and the model of one that failed.
     fn tell_of(&mut self, kept: crate::Result<TraceSummary>) {
         if let Err(why) = &kept {
-            self.news.trace = Some(Traced::Ended(why.to_string()));
+            self.news.trace_failed = Some(why.to_string());
+            self.news.kept_in = None;
         }
         self.host.kept(kept);
     }
@@ -590,7 +592,7 @@ impl<H: Host> Session<H> {
     fn dial(&mut self, role: ClientRole, method: &str) -> Result<(), ErrorObject> {
         let (connection, trace) = self.reach(role, method, CONNECT_WAIT)?;
         self.seats.of(role).connection = Some(connection);
-        self.news.trace = trace.map(Traced::In);
+        self.news.kept_in = trace;
         Ok(())
     }
 
@@ -736,6 +738,25 @@ fn is_empty(held: &Holds) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What no result has said yet is said with what came after it: a trace that failed is not hidden
+    /// by the next one, and hides the directory it was in itself.
+    #[test]
+    fn a_trace_that_failed_is_told_beside_the_next_one() {
+        let kept_in = |dir: &str| News {
+            kept_in: Some(dir.into()),
+            ..News::default()
+        };
+        let mut news = kept_in("mcp-1");
+        news.add(News {
+            trace_failed: Some("the disk is full".to_owned()),
+            ..News::default()
+        });
+        assert_eq!(news.kept_in, None);
+        news.add(kept_in("mcp-2"));
+        assert_eq!(news.kept_in, Some("mcp-2".into()));
+        assert_eq!(news.trace_failed.as_deref(), Some("the disk is full"));
+    }
 
     /// A relay that hands out the hello of a run that is gone lets no trace start for as long as the
     /// call waits, ten seconds: a test through the server would wait them too.

@@ -3071,6 +3071,12 @@ fn a_model_lets_the_app_go() {
     let tap = json!({ "target": { "element": "w1/e3@0001" } });
     client.call("window_log", json!({}));
     client.call("element_tap", tap.clone());
+    let refused = client.refused("session_close", json!({ "keep_app": false }));
+    let message = refused["message"].as_str().expect("a message");
+    assert!(
+        message.contains("takes no parameters"),
+        "it ends no app: {message}"
+    );
     let closed = client.call("session_close", json!({}));
     assert_eq!(closed["isError"], false, "{closed}");
     assert_eq!(closed["structuredContent"], json!({}));

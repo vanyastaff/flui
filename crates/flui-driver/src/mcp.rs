@@ -641,7 +641,7 @@ fn kept(mut result: Value) -> Value {
 
 /// Refuses a parameter the method does not have, which reading its parameters would pass over.
 fn check(row: &Row, arguments: &Value) -> Result<(), String> {
-    let schema = row.params_schema();
+    let schema = schema::taken(row);
     let Some(key) = Shape::root(&schema).unknown_key(arguments) else {
         return Ok(());
     };
@@ -649,6 +649,9 @@ fn check(row: &Row, arguments: &Value) -> Result<(), String> {
         .properties()
         .map(|property| property.name)
         .collect();
+    if known.is_empty() {
+        return Err(format!("there is no `{key}`; it takes no parameters"));
+    }
     Err(format!(
         "there is no `{key}`; the parameters are {}",
         known.join(", ")

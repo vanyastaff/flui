@@ -22,7 +22,7 @@ use flui_driver::protocol::input_recording::Brightness;
 use flui_driver::protocol::locator::Target;
 use flui_driver::protocol::method::{self, Authority, DialogAnswerPath, Method};
 use flui_driver::protocol::report::Report;
-use flui_driver::protocol::session::Platform;
+use flui_driver::protocol::session::{Empty, Platform};
 use flui_driver::protocol::tree::{ElementRef, WindowId};
 use flui_driver::protocol::verdict::Verdict;
 use flui_driver::protocol::window::Environment;
@@ -1937,7 +1937,10 @@ fn a_method_whose_authority_was_not_granted_never_reaches_the_app() {
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 
     driver.restrict_to(&[Authority::Os]);
-    let listed = driver.capabilities().methods;
+    let listed = driver
+        .call::<method::SessionCapabilities>(Empty {})
+        .expect("the session's own to say, though the other end serves it too")
+        .methods;
     assert!(
         !listed.contains(&"dialog.answer_path".to_owned()),
         "{listed:?}"

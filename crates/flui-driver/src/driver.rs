@@ -758,8 +758,11 @@ impl Driver {
                 self.agent_reply(row.name, repeats, params, holds)
             }
             // A drive session introduces what its own driver composes with the app: a session of it is
-            // closed there, and a call made of several is made there in one turn.
-            ServedBy::Driver if self.serves(row.name) => {
+            // closed there, and a call made of several is made there in one turn. What this session can do
+            // is its own to say.
+            ServedBy::Driver
+                if self.serves(row.name) && row.name != method::SessionCapabilities::NAME =>
+            {
                 let holds = holds_for(row.name, &params);
                 let repeats = crate::connection::call_repeats(row.name, &params);
                 self.agent_reply(row.name, repeats, params, holds)

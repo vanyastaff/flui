@@ -23,6 +23,18 @@ use crate::trace::HANDLES;
 /// act is aimed at is said where the act is.
 const LONG: usize = 640;
 
+/// The parameters the server takes of `row`'s method, as the type has them: `session.close` has no
+/// `keep_app`, since the server only attaches, so there is no app of its own to keep.
+pub(super) fn taken(row: &Row) -> Value {
+    let mut schema = row.params_schema();
+    if row.name == SessionClose::NAME
+        && let Some(properties) = schema["properties"].as_object_mut()
+    {
+        properties.remove("keep_app");
+    }
+    schema
+}
+
 /// The definitions the tools described so far wrote whole, each with the tool's name.
 #[derive(Debug, Default)]
 pub(super) struct Written(Vec<(String, String)>);
@@ -32,7 +44,7 @@ impl Written {
     /// since the server names the app's only one, but not of a point, which is a place in one run
     /// of it; and the `os` input path is not offered, since the server has no lane to take it.
     pub(super) fn params(&mut self, row: &Row) -> Value {
-        let mut schema = row.params_schema();
+        let mut schema = taken(row);
         // A pointer adds no key where the schema has none.
         let mut at = |pointer: &str, edit: &dyn Fn(&mut Value)| {
             if let Some(place) = schema.pointer_mut(pointer) {
@@ -91,14 +103,6 @@ impl Written {
                 paths.retain(|path| path["const"] != "os");
             }
         });
-        // The server only attaches, so there is no app of its own to keep.
-        if row.name == SessionClose::NAME {
-            at("/properties", &|properties| {
-                if let Some(properties) = properties.as_object_mut() {
-                    properties.remove("keep_app");
-                }
-            });
-        }
         let_marks(&mut schema);
         rewrite(&mut schema, Of::Params);
         self.refer(&mut schema, &row.method().tool_name());
