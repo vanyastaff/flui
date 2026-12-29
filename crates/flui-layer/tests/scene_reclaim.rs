@@ -7,14 +7,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use flui_foundation::SurfaceGeneration;
-use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_foundation::{RenderId, TextDirection};
 use flui_layer::Effect;
 use flui_layer::{
     AnnotatedRegionLayer, AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk,
-    ContentVersion, EntryIndex, Placement, ReleasedContents, ResyncReason, SceneNodeId, SceneOp,
-    SceneOwner, SceneVersion, SceneWriter, SurfaceKey, TransformLayer,
+    ContentBuilder, ContentVersion, EntryIndex, LayerLink, LeaderLayer, Placement,
+    ReleasedContents, ResyncReason, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SceneWriter,
+    SurfaceKey, TransformLayer,
 };
 use flui_painting::glyphs::FontBytes;
 use flui_painting::styling::Color;
@@ -875,6 +876,99 @@ fn a_steady_frame_builds_its_contents_without_allocating() {
              reclaimed ones: {heap:?}"
         );
     }
+}
+
+/// Adds `layers` as siblings over nothing, and names the entry of the first.
+fn push_siblings(builder: &mut ContentBuilder, layers: Vec<Effect>) -> EntryIndex {
+    let mut first = None;
+    for (ordinal, layer) in layers.into_iter().enumerate() {
+        let ordinal = u32::try_from(ordinal).expect("a few effects");
+        let entry = builder.push_effect(layer, RenderId::new(1), ordinal);
+        first.get_or_insert(entry);
+        builder.pop_effect();
+    }
+    first.expect("one effect at least")
+}
+
+fn leaders(count: usize) -> Vec<Effect> {
+    (0..count)
+        .map(|_| Effect::from(LeaderLayer::new(LayerLink::new(), Size::new(10.0, 10.0))))
+        .collect()
+}
+
+/// A boundary repainted at each frame builds its content in the room of the one before it,
+/// whether its layers stand in one vector or in blocks, and keeps no more room as it goes on.
+#[test]
+fn a_repaint_of_many_effects_builds_without_allocating() {
+    let sizes = [1, 16, 17, 32, 33, 40, 100, 128].map(|effects| (effects, true));
+    for (effects, listed) in sizes.into_iter().chain([(225, false), (256, false)]) {
+        let mut owner = SceneOwner::new();
+        let mut rooms = Vec::new();
+        for frame in 0..12 {
+            let layers = if listed {
+                leaders(effects)
+            } else {
+                (0..effects).map(|_| translate(1.0)).collect()
+            };
+            let mut writer = owner.writer();
+            let root = writer.current().root();
+            let (heap, content) = HeapCounts::during(|| {
+                let mut builder = writer.content_builder();
+                push_siblings(&mut builder, layers);
+                builder.finish_shared()
+            });
+            writer.push(SceneOp::Publish {
+                node: root,
+                content,
+            });
+            let applied = owner.apply(SURFACE).expect("the frame applies");
+            owner.restock(applied.released.reclaim());
+            show(&mut owner);
+            if frame >= 4 {
+                assert_eq!(
+                    (heap.allocations, heap.reallocations),
+                    (0, 0),
+                    "{effects} effects, frame {frame}: {heap:?}"
+                );
+                rooms.push(owner.spare_layer_room());
+            }
+        }
+        assert!(
+            rooms.iter().all(|room| *room == rooms[0]),
+            "{effects} effects: the room kept stands still: {rooms:?}"
+        );
+    }
+}
+
+/// An update of one effect shares the layers and the lists it does not change: with no
+/// emptied content to write into, what it asks of the heap grows by a pointer and a bound for
+/// each sixteen effects, not by their layers.
+#[test]
+fn an_update_shares_the_layers_it_does_not_write() {
+    let asked = |effects: usize| {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let mut builder = writer.content_builder();
+        let mut layers = leaders(effects);
+        layers[0] = translate(0.0);
+        let first = push_siblings(&mut builder, layers);
+        let content = builder.finish_shared();
+        let moved = translate(5.0);
+        let (heap, updated) =
+            HeapCounts::during(|| writer.with_effects(&content, [(first, moved)]));
+        assert_eq!(
+            updated.expect("an effect of it").effect_layers().len(),
+            effects,
+            "the update holds every effect"
+        );
+        heap.allocated_bytes
+    };
+    let (few, many) = (asked(64), asked(1088));
+    let more = (many - few) / 1024;
+    assert!(
+        more <= 16,
+        "{more} bytes more for each effect more: {few}, {many}"
+    );
 }
 
 /// An emptied content that held effects, chunks and slots holds none of them
