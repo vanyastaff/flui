@@ -315,7 +315,10 @@ user code:
   `each_loop_builds_a_hook_of_its_own_for_every_window`,
   `a_factory_that_panics_leaves_its_loop_without_reload` and
   `a_restart_never_calls_the_later_applications_factory`; the matrix's
-  `each_loop_attaches_and_detaches_a_hook_of_its_own`.
+  `each_loop_attaches_and_detaches_a_hook_of_its_own`,
+  `a_hook_that_panics_as_its_loop_ends_is_destroyed_with_it` and
+  `a_poll_that_panics_after_its_loop_ended_gets_no_detach`. That Android and the web never call the
+  factory is read for: their runners name it only in `log_undriven_hooks`.
 
 ## Pros and cons of the options
 

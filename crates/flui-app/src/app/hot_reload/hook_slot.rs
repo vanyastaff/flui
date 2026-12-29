@@ -7,7 +7,7 @@ use flui_foundation::panic::catch;
 use super::{Lent, contain, disable};
 
 /// A hook an event loop built on its owner thread. Empty while a call has the hook lent out, and
-/// for good once a call panicked.
+/// for good once a call panicked or the slot was [destroyed](Self::destroy).
 ///
 /// The hook is user code: a call runs with it out of the slot and nothing borrowed, so a hook
 /// that re-enters the host finds the slot empty. Dropping the slot, as the loop ends, destroys
@@ -46,7 +46,8 @@ impl<H: ?Sized> HookSlot<H> {
         }
     }
 
-    /// Destroy the hook, contained; one lent to a call stays with that call.
+    /// Destroy the hook, contained. One lent to a call returns to the slot after it, so an owner
+    /// that ends inside a call destroys it again when the call returns (`LoopHook::lend`).
     pub(super) fn destroy(&self) {
         let hook = self.0.borrow_mut().take();
         contain(|| drop(hook));

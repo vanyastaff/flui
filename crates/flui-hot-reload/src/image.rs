@@ -36,8 +36,7 @@ type AdoptersFn = extern "Rust" fn() -> &'static [AdopterEntry];
 
 /// One image the hook mapped, which stays mapped until the process exits.
 ///
-/// The hook shares it with
-/// the [`ImageCode`] it lends.
+/// The hook shares it with the [`ImageCode`] it lends.
 struct MappedImage {
     version: CodeVersion,
     code: Vec<Range<usize>>,

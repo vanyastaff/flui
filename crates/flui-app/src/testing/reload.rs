@@ -31,7 +31,7 @@ struct Script {
 
 impl std::fmt::Debug for ScriptedReload {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let script = self.0.borrow_mut();
+        let script = self.0.borrow();
         f.debug_struct("ScriptedReload")
             .field("loaded", &script.loaded)
             .field("attached", &script.attached)
@@ -76,13 +76,13 @@ impl ScriptedReload {
     /// How many times a restart ran the entry.
     #[must_use]
     pub fn entries_run(&self) -> usize {
-        self.0.borrow_mut().entries_run
+        self.0.borrow().entries_run
     }
 
     /// Whether a loop has the hook attached.
     #[must_use]
     pub fn is_attached(&self) -> bool {
-        self.0.borrow_mut().attached
+        self.0.borrow().attached
     }
 }
 
@@ -111,7 +111,7 @@ impl DevReloadHook for ScriptedReload {
     }
 
     fn run_entry(&mut self) {
-        // Taken out, so the entry runs with no lock held: it may call back
+        // Taken out, so the entry runs with the script not borrowed: it may call back
         // into this hook's handle.
         let entry = {
             let mut script = self.0.borrow_mut();

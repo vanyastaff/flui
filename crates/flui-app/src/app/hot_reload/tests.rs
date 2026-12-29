@@ -173,6 +173,7 @@ struct Panics {
     in_attach: bool,
     in_poll: bool,
     in_applied: bool,
+    in_detach: bool,
     in_drop: bool,
     calls: Arc<AtomicUsize>,
     drops: Arc<AtomicUsize>,
@@ -182,6 +183,11 @@ impl DevReloadHook for Panics {
     fn attach(&mut self, _wake: ReloadWake) {
         self.calls.fetch_add(1, Ordering::SeqCst);
         assert!(!self.in_attach, "attach panics");
+    }
+
+    fn detach(&mut self) {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        assert!(!self.in_detach, "detach panics");
     }
 
     fn poll(&mut self) -> ReloadEvent {
@@ -1249,6 +1255,82 @@ fn a_panicking_attach_leaves_the_loop_without_reload() {
     assert!(reload.attach(no_wake()).is_none());
 }
 
+/// The end of a loop is contained whichever part of the hook's end panics (ADR-0311 §5): its
+/// `detach`, its `Drop`, or both. The hook is destroyed once each time.
+fn a_hook_that_panics_as_its_loop_ends_is_destroyed_with_it() {
+    for (in_detach, in_drop) in [(true, false), (false, true), (true, true)] {
+        let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let reload = CodeReload::from_config(&AppConfig::new().dev_reload({
+            let (calls, drops) = (Arc::clone(&calls), Arc::clone(&drops));
+            move || Panics {
+                in_detach,
+                in_drop,
+                calls: Arc::clone(&calls),
+                drops: Arc::clone(&drops),
+                ..Panics::default()
+            }
+        }));
+        let guard = reload.attach(no_wake()).expect("attaches");
+        let mut ended = FirstPanic::new();
+        ended.contain(|| drop(guard));
+        let case = format!("detach panics: {in_detach}, drop panics: {in_drop}");
+        assert!(ended.held().is_none(), "{case}: the loop ends as any other");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "{case}: attach, detach");
+        assert_eq!(drops.load(Ordering::SeqCst), 1, "{case}");
+    }
+}
+
+/// Ends its loop inside its first poll, which then panics.
+struct EndsItsLoop {
+    end: Box<dyn Fn()>,
+    panics: Panics,
+}
+
+impl DevReloadHook for EndsItsLoop {
+    fn attach(&mut self, wake: ReloadWake) {
+        self.panics.attach(wake);
+    }
+
+    fn detach(&mut self) {
+        self.panics.detach();
+    }
+
+    fn poll(&mut self) -> ReloadEvent {
+        (self.end)();
+        self.panics.poll()
+    }
+}
+
+/// A poll that ends its loop and then panics retires the hook as any panic does, with no
+/// `detach`.
+fn a_poll_that_panics_after_its_loop_ended_gets_no_detach() {
+    let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let guard = Rc::new(RefCell::new(None));
+    let reload = CodeReload::from_config(&AppConfig::new().dev_reload({
+        let (calls, drops) = (Arc::clone(&calls), Arc::clone(&drops));
+        let guard = Rc::clone(&guard);
+        move || {
+            let guard = Rc::clone(&guard);
+            EndsItsLoop {
+                end: Box::new(move || drop(guard.take())),
+                panics: Panics {
+                    in_poll: true,
+                    calls: Arc::clone(&calls),
+                    drops: Arc::clone(&drops),
+                    ..Panics::default()
+                },
+            }
+        }
+    }));
+    guard.replace(Some(reload.attach(no_wake()).expect("attaches")));
+    let (ui_runtime, handle) = registered(&reload);
+
+    frame_boundary(&handle, &ui_runtime);
+    assert!(guard.borrow().is_none(), "the poll ended the loop");
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "attach, poll, no detach");
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
 /// A development agent that records what the loop told it of each reload.
 #[cfg(not(target_os = "ios"))]
 #[derive(Clone, Default)]
@@ -1391,6 +1473,14 @@ fn dev_reload_hook_matrix() {
             (
                 "a_panicking_attach_leaves_the_loop_without_reload",
                 a_panicking_attach_leaves_the_loop_without_reload as fn(),
+            ),
+            (
+                "a_hook_that_panics_as_its_loop_ends_is_destroyed_with_it",
+                a_hook_that_panics_as_its_loop_ends_is_destroyed_with_it as fn(),
+            ),
+            (
+                "a_poll_that_panics_after_its_loop_ended_gets_no_detach",
+                a_poll_that_panics_after_its_loop_ended_gets_no_detach as fn(),
             ),
         ],
     );

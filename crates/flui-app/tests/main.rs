@@ -64,7 +64,7 @@ mod runner_close;
 #[path = "runner_unseen.rs"]
 mod runner_unseen;
 
-// The same kit, with a scene hook that draws the window.
+// The same kit, with a reload hook each loop builds.
 #[cfg(all(
     not(target_os = "android"),
     not(target_os = "ios"),
@@ -99,6 +99,7 @@ fn dev_reload() {
     );
 }
 
+// The same kit, with a scene hook that draws the window.
 #[cfg(all(
     not(target_os = "android"),
     not(target_os = "ios"),
