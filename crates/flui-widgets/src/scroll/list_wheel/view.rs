@@ -338,11 +338,11 @@ impl Wheel {
         let telling = self.tellings.get();
         let wheel = Rc::downgrade(self);
         if let Err(error) = post_frame.schedule(move |_timing| {
-            if let Some(wheel) = wheel.upgrade() {
-                if wheel.tellings.get() == telling {
-                    wheel.tellings.set(telling.wrapping_add(1));
-                    wheel.tell();
-                }
+            if let Some(wheel) = wheel.upgrade()
+                && wheel.tellings.get() == telling
+            {
+                wheel.tellings.set(telling.wrapping_add(1));
+                wheel.tell();
             }
         }) {
             tracing::warn!(?error, "a wheel's selected item was not told");
