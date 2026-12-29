@@ -19,12 +19,14 @@ fn placeInClip(clip_id: u32, world_pos: vec2<f32>) -> vec2<f32> {
 /// `clipAlpha` of a draw that names its shape in the table.
 fn clipAlphaFromTable(attachment_pos: vec2<f32>, world_pos: vec2<f32>, clip_id: u32, place: vec2<f32>) -> f32 {
     var coverage = 1.0;
-    if readsClipMask() {
-        coverage = finalClipCoverage(attachment_pos);
-    } else if !isInMiddle(place) {
-        coverage = clipShapeCoverage(clip_table.entries[min(clip_id, CLIP_ENTRIES - 1u)], world_pos);
+    if may_be_clipped {
+        if readsClipMask() {
+            coverage = finalClipCoverage(attachment_pos);
+        } else if !isInMiddle(place) {
+            coverage = clipShapeCoverage(clip_table.entries[min(clip_id, CLIP_ENTRIES - 1u)], world_pos);
+        }
     }
-    if coverage <= 0.0 {
+    if may_be_clipped && coverage <= 0.0 {
         discard;
     }
     return coverage;

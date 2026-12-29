@@ -232,7 +232,7 @@ jobs:
       fail-fast: false
       matrix:
         # About a hundred breaks each: the disk holds the builds of a few packages.
-        part: ["1/7", "2/7", "3/7", "4/7", "5/7", "6/7", "7/7"]
+        part: ["1/9", "2/9", "3/9", "4/9", "5/9", "6/9", "7/9", "8/9", "9/9"]
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
     steps:

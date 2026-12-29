@@ -139,6 +139,7 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
         FragmentScope::Clip(clip) => clip_layer(clip, origin),
         FragmentScope::Tint(track) => Effect::from(ColorFilterLayer::tint(track)),
         FragmentScope::MoveMesh(track) => Effect::from(MeshMotionLayer::new(track)),
+        FragmentScope::MoveDecoration(layer) => Effect::from(layer.translated(origin)),
         FragmentScope::Fade(track) => Effect::from(OpacityLayer::tracked(track, Offset::ZERO)),
         FragmentScope::Move(track) => Effect::from(TransformLayer::tracked(
             Matrix4::IDENTITY,

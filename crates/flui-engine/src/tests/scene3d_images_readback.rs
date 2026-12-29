@@ -77,8 +77,8 @@ fn mesh(image: Image, alpha_mode: AlphaMode) -> Scene3d {
 /// A magnified cut-out on a card and on a material keeps its own colour along its edge: the
 /// colour its transparent texels carry shows nowhere.
 ///
-/// Red-check: load `TextureKey::as_given` in `load_color_texture`, and the edge takes the
-/// hidden green; answer `is_premultiplied: false` there, and the edge is darker than its colour.
+/// Red-check: answer `TextureKey::as_given` for a painted image in `color_key`, and the edge takes the
+/// hidden green; answer `is_premultiplied: false` in `load_color_texture`, and the edge is darker than its colour.
 #[test]
 fn a_cut_out_in_a_3d_scene_shows_no_hidden_colour_along_its_edge() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

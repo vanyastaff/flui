@@ -768,8 +768,13 @@ pub(crate) fn a_named_direction_takes_no_dependency_on_the_ambient_one() {
 /// An enclosing `DefaultTextStyle` styles a bare `Text` run: the ambient
 /// `font_size` shapes the glyphs, so the box grows with it (`text.dart:720`).
 ///
-/// Red-check: drop the `depend_on::<DefaultTextStyle, _>` read from `Text`'s paragraph
-/// — both boxes measure identically.
+/// Red-check: drop the `depend_on::<DefaultTextStyle, _>` read from `Text`'s paragraph,
+/// and both boxes measure identically.
+/// ```diff
+/// src/text/text.rs
+/// -.depend_on::<DefaultTextStyle, _>(DefaultTextStyle::ambient)
+/// +.depend_on::<DefaultTextStyle, _>(DefaultTextStyle::ambient).filter(|_| false)
+/// ```
 pub(crate) fn an_enclosing_default_text_style_styles_a_bare_run() {
     let bare = paragraph_size(1000.0, Text::new("ambient type"));
     let styled = paragraph_size(
@@ -946,9 +951,12 @@ pub(crate) fn an_icon_theme_shadow_and_opacity_paint() {
 /// doubles the glyphs, because the paragraph answers from the layout it
 /// committed: the link's old position is then inside the enlarged plain run.
 ///
-/// Red-checks: drop the paragraph's hit-test override (no tap reaches
-/// `on_link`), or route a link from a layout at another scale (the tap at
-/// the link's unscaled position opens it).
+/// Red-check: drop the pointer target from the paragraph's hit (no tap reaches
+/// `on_link`).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph.rs
+/// -ctx.set_self_hit_pointer_target(route.pointer_target());
+/// ```
 pub(crate) fn a_tap_on_a_link_reaches_on_link_at_the_current_text_scale() {
     let opened = Rc::new(RefCell::new(Vec::new()));
     let mut t = Tester::mount(loose_space(10_000.0, linked_paragraph(&opened)));
@@ -992,6 +1000,10 @@ pub(crate) fn a_tap_on_a_link_reaches_on_link_at_the_current_text_scale() {
 ///
 /// Red-check: drop the cursor from the paragraph's hit (every position shows
 /// the arrow).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph.rs
+/// -ctx.set_self_hit_cursor(CursorRequest::Show(Cursor::Icon(cursor)));
+/// ```
 pub(crate) fn a_link_shows_a_pointing_hand_and_a_span_its_own_cursor() {
     use flui_platform::{Cursor, CursorIcon};
 
@@ -1022,8 +1034,21 @@ pub(crate) fn a_link_shows_a_pointing_hand_and_a_span_its_own_cursor() {
 /// glyphs at the current text scale. Without a handler the paragraph is one
 /// plain label.
 ///
-/// Red-checks: drop the paragraph's semantics regions (no link node), or
-/// keep the whole-text label beside them (the link is read twice).
+/// Red-check: drop the paragraph's semantics regions (no link node).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph.rs
+/// -if self.reading() != Reading::Regions || !self.painter.has_layout() {
+/// +if true {
+/// ```
+/// Red-check: keep the whole-text label beside them (the link is read twice).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph.rs
+/// -(Reading::Regions, _) => {
+/// +(Reading::Regions, _) => {
+/// +    if let Some(span) = self.painter.text() {
+/// +        config.set_label(span.to_semantics_text());
+/// +    }
+/// ```
 pub(crate) fn a_handled_link_is_a_link_node_assistive_technology_clicks() {
     use flui_painting::typography::TextSpan;
     use flui_protocol::locator::Locator;
@@ -1133,8 +1158,13 @@ fn press_key(laid: &mut crate::common::LaidOut, pressed: flui_platform::input::k
 /// link while Space does not (a link is not a button), at a text scale other
 /// than 1.0.
 ///
-/// Red-check: drop the per-link `Focus` (Tab goes from the first button to
-/// the second, and Enter presses it).
+/// Red-check: make no link's `Focus` focusable (Tab goes from the first button
+/// to the second, and Enter presses it).
+/// ```diff
+/// src/text/linked_text.rs
+/// -.can_request_focus(self.shown)
+/// +.can_request_focus(false)
+/// ```
 pub(crate) fn tab_stops_on_each_link_and_enter_opens_it() {
     let opened = Rc::new(RefCell::new(Vec::new()));
     let after = Rc::new(std::cell::Cell::new(0));
@@ -1187,8 +1217,19 @@ const SECOND_LINK: std::ops::Range<usize> = 15..26;
 /// its glyphs, at a text scale that moves and wraps them; focus moving on
 /// takes the ring away.
 ///
-/// Red-checks: drop the ring from the paragraph's paint (no band), or draw it
-/// around the paragraph's box (one band, not one per line).
+/// Red-check: drop the ring from the paragraph's paint (no band).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph.rs
+/// -style.paint_around(ctx.canvas(), text_box.rect);
+/// ```
+/// Red-check: draw it around the paragraph's box (one band, not one per line).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph.rs
+/// -style.paint_around(ctx.canvas(), text_box.rect);
+/// +let whole = Rect::from_ltwh(0.0, 0.0, ctx.size().width, ctx.size().height);
+/// +let _ = text_box;
+/// +style.paint_around(ctx.canvas(), whole);
+/// ```
 pub(crate) fn a_focused_link_rings_each_line_of_its_glyphs() {
     use flui_objects::FocusRingStyle;
     use flui_painting::DrawOp;
@@ -1278,6 +1319,10 @@ pub(crate) fn a_focused_link_rings_each_line_of_its_glyphs() {
 ///
 /// Stays on the widget harness: the scenario tester has no accessibility
 /// focus action.
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph/links.rs
+/// -config.add_action(SemanticsAction::Focus, handler.clone());
+/// ```
 pub(crate) fn assistive_technology_focuses_a_link() {
     use flui_platform::input::keyboard::{Key, NamedKey};
     use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
@@ -1338,6 +1383,11 @@ const BOTTOM_LINK: std::ops::Range<usize> = {
 ///
 /// Red-check: measure a link's focus node by the paragraph's box (the
 /// paragraph's top is already visible, so nothing scrolls).
+/// ```diff
+/// src/text/linked_text.rs
+/// -.and_then(|glyphs| glyphs.intersect(&own))
+/// +.filter(|_| false)
+/// ```
 pub(crate) fn tab_to_a_link_below_the_view_scrolls_it_into_view() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::{SingleChildScrollView, SizedBox};
@@ -1381,9 +1431,19 @@ pub(crate) fn tab_to_a_link_below_the_view_scrolls_it_into_view() {
 /// and Enter never opens it. A textless span's semantics label is still read
 /// beside the routed link inside it.
 ///
-/// Red-checks: count every span that sets a link (Tab stops on the outer
-/// link first and Enter opens it), or drop a stretch with no glyphs (the
-/// label "Read " is not published).
+/// Red-check: count every span that sets a link (Tab stops on the outer
+/// link first and Enter opens it).
+/// ```diff
+/// /crates/flui-painting/src/typography/text_spans.rs
+/// -Self::Text(span) if span.link_covers_content() => span.link(),
+/// +Self::Text(span) => span.link(),
+/// ```
+/// Red-check: drop a stretch with no glyphs (the label "Read " is not
+/// published).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph/links.rs
+/// -None if range.is_empty() => bounds,
+/// ```
 pub(crate) fn a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read() {
     use flui_painting::typography::TextSpan;
     use flui_protocol::locator::Locator;
@@ -1439,9 +1499,17 @@ pub(crate) fn a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read()
 /// (`ActivateLinkIntent`, ADR-0079's amendment for links), and Space neither
 /// opens it nor presses the button around it.
 ///
-/// Red-checks: drop the paragraph's Select binding (Select opens nothing),
-/// or the link's declined `ActivateIntent` (Space's release presses the
-/// button).
+/// Red-check: drop the paragraph's Select binding (Select opens nothing).
+/// ```diff
+/// src/text/linked_text.rs
+/// -.shortcut(open(NamedKey::Select), ActivateLinkIntent)
+/// ```
+/// Red-check: drop the link's declined `ActivateIntent` (Space's release
+/// presses the button).
+/// ```diff
+/// src/text/linked_text.rs
+/// -.action::<ActivateIntent>(DeclineActivation)
+/// ```
 pub(crate) fn select_opens_a_link_and_space_activates_nothing_around_it() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::RawButton;
@@ -1478,8 +1546,26 @@ pub(crate) fn select_opens_a_link_and_space_activates_nothing_around_it() {
 /// is laid out for its new links and reports them.
 ///
 /// Red-check: leave every link focusable (Tab stops on the cut link and
-/// Enter opens it), or ask for no layout when only the links change (the
-/// link that replaced the cut one is a stop).
+/// Enter opens it).
+/// ```diff
+/// src/text/linked_text.rs
+/// -.can_request_focus(self.shown)
+/// +.can_request_focus(true)
+/// ```
+/// Red-check: ask for no layout when only the links change (the link that
+/// replaced the cut one is a stop).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph.rs
+///  self.interaction_mut().shown_links.clear();
+/// -impact |= flui_rendering::RenderUpdateImpact::LAYOUT;
+/// ```
+/// Red-check: keep the paragraph's report when the links change (the stop before the button is
+/// not the kept link).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph.rs
+///  if links_changed {
+/// -self.interaction_mut().shown_links.clear();
+/// ```
 pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
     use flui_painting::typography::TextSpan;
     use flui_view::ViewExt;
@@ -1538,9 +1624,13 @@ pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
 /// stays on a link that stays in sight, a link that comes into sight becomes
 /// a stop, and one that is cut stops being one.
 ///
-/// Red-check: keep the paragraph's report by a link's place in the text (the
-/// focus leaves the link behind the new one), or ask for no layout when only
-/// the links change (the cut words that became a link are a stop).
+/// Red-check: ask for no layout when only the links change (the cut words
+/// that became a link are a stop).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph.rs
+///  self.interaction_mut().shown_links.clear();
+/// -impact |= flui_rendering::RenderUpdateImpact::LAYOUT;
+/// ```
 pub(crate) fn a_link_is_a_stop_while_the_layout_shows_it() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::SizedBox;
@@ -1641,6 +1731,16 @@ fn named_links(opened: &Rc<RefCell<Vec<String>>>, names: &[&str]) -> flui_widget
 ///
 /// Red-check: match links to their focus nodes by their place in the text
 /// (Enter opens the link now at the focused place).
+/// ```diff
+/// src/text/linked_text.rs
+/// -let kept = outgoing
+/// -.iter_mut()
+/// -.find_map(|slot| slot.take_if(|slot| slot.identity == identity));
+/// +let kept = outgoing.get_mut(position).and_then(Option::take).map(|mut slot| {
+/// +    slot.identity = identity.clone();
+/// +    slot
+/// +});
+/// ```
 pub(crate) fn links_keep_their_focus_when_links_before_them_change() {
     let opened = Rc::new(RefCell::new(Vec::new()));
     let mut t = Tester::mount(loose_space(
@@ -1675,6 +1775,11 @@ pub(crate) fn links_keep_their_focus_when_links_before_them_change() {
 /// Red-check: in `LinkRouting::sync`, take each link's route from the
 /// paragraph's existing routes by its place in the text instead of the one
 /// the link holds (the frame fails before the release reaches a link).
+/// ```diff
+/// src/text/linked_text.rs
+/// -let held = routed.route.borrow().clone();
+/// +let held = existing.get(routes.len()).cloned();
+/// ```
 pub(crate) fn a_press_spanning_a_rebuild_opens_the_link_it_began_on() {
     let opened = Rc::new(RefCell::new(Vec::new()));
     let mut t = Tester::mount(loose_space(
@@ -1703,6 +1808,13 @@ pub(crate) fn a_press_spanning_a_rebuild_opens_the_link_it_began_on() {
 ///
 /// Red-check: leave the links' lane registrations behind at unmount (the
 /// handler outlives the paragraph).
+/// ```diff
+/// src/text/linked_text.rs
+/// -for route in routes {
+/// -release_route(ctx, route);
+/// -}
+/// +let _ = (ctx, routes);
+/// ```
 pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
     use flui_widgets::SizedBox;
 
@@ -1744,10 +1856,21 @@ pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
 /// wrapped text, and a link that itself wraps over two lines, whose bounds hold
 /// text that is not the link's.
 ///
-/// Red-checks: map a hit to the paragraph's own node alone (every tap is
-/// refused: the hit-test reaches the window), or reach a region anywhere in its
-/// bounds (the tap aimed at the wrapped link's bounds lands on the text between
-/// its lines and opens nothing).
+/// Red-check: map a hit to the paragraph's own node alone (every tap is
+/// refused: the hit-test reaches the window).
+/// ```diff
+/// /crates/flui-semantics/src/agent/actionability.rs
+/// -.filter(|region| region.host == *render)
+/// +.filter(|_| false)
+/// ```
+/// Red-check: reach a region anywhere in its bounds (the tap aimed at the
+/// wrapped link's bounds lands on the text between its lines and opens
+/// nothing).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph/links.rs
+/// -region.hit_rects = Some(boxes);
+/// +drop(boxes);
+/// ```
 pub(crate) fn an_agent_taps_each_link_of_a_wrapped_paragraph() {
     use flui_painting::typography::TextSpan;
     use flui_protocol::locator::Locator;
@@ -1794,6 +1917,11 @@ pub(crate) fn an_agent_taps_each_link_of_a_wrapped_paragraph() {
 /// Red-check: give a region with no glyph boxes its rect as where a pointer
 /// reaches it (the label, first in the tree, is reached at the link's point
 /// and the tap is refused as covered by "Read ").
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph/links.rs
+/// -if boxes.len() != 1 {
+/// +if boxes.len() > 1 {
+/// ```
 pub(crate) fn an_agent_taps_a_link_beside_a_textless_label() {
     use flui_painting::typography::TextSpan;
     use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
@@ -1835,5 +1963,29 @@ pub(crate) fn a_text_and_its_paragraph_share_one_string() {
         panic!("one paragraph is shown: {shown:?}");
     };
     assert!(Arc::ptr_eq(shown.as_arc(), &given), "{shown:?}");
+    t.finish();
+}
+
+/// The lines a text's indent names stand in by its font size, as the system scales it.
+#[test]
+fn an_indent_grows_with_the_text() {
+    use flui_painting::typography::TextIndent;
+
+    let lefts = |t: &mut Tester| {
+        let mut all = t.frame().read_all::<RenderParagraph, _>(|paragraph| {
+            let lines = paragraph.painter().line_metrics();
+            lines.iter().map(|line| line.left).collect::<Vec<f64>>()
+        });
+        all.remove(0).1
+    };
+    let text = Text::new("One paragraph\nand another")
+        .style(TextStyle::new().with_font_size(20.0))
+        .indent(TextIndent::EachParagraph(1.5));
+    let mut t = Tester::mount(loose_space(600.0, text.clone()));
+    assert_eq!(lefts(&mut t), [30.0, 30.0]);
+    scale_system_text(&mut t, 2.0);
+    assert_eq!(lefts(&mut t), [60.0, 60.0]);
+    t.replace_root(loose_space(600.0, text.indent(TextIndent::FirstLine(1.0))));
+    assert_eq!(lefts(&mut t), [40.0, 0.0]);
     t.finish();
 }

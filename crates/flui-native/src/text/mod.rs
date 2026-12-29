@@ -116,6 +116,11 @@ pub trait TextInput: std::any::Any {
     /// later call is a no-op.
     fn detach(&self);
 
+    /// The window is on the screen: a field that had the page's focus before that takes the
+    /// keyboard now.
+    #[cfg(target_os = "ios")]
+    fn window_shown(&self) {}
+
     /// The window's text as the Wayland seats' text inputs reach it;
     /// `None` for every other platform's.
     #[cfg(wayland_host)]

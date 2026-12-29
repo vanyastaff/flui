@@ -90,7 +90,7 @@ fn a_line_broken_at_a_soft_hyphen_ends_with_a_hyphen() {
 /// Red-check: take the break whatever its hyphen does.
 /// ```diff
 /// src/parley_text/shape/hyphen.rs
-/// -            leaves |= line.metrics().advance + hyphen.advance > width;
+/// -            leaves |= metrics.advance + hyphen.advance > width - metrics.indent;
 /// +            leaves |= false;
 /// ```
 #[test]

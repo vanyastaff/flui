@@ -60,6 +60,7 @@ mod data_table;
 mod dialog;
 mod divider;
 mod drawer;
+mod drawer_focus;
 mod elevated_button;
 mod filled_button;
 mod flexible_space_bar;

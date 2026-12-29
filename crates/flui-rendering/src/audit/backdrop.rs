@@ -140,6 +140,8 @@ pub(crate) struct Drawn {
     pub(crate) letters: Option<Rect<f64>>,
     /// Whether it paints over all that a clip leaves, whose bounds no command tells.
     pub(crate) floods: bool,
+    /// Which object began to draw before which: the lower one first, so what a later one draws lies over it.
+    pub(crate) place: usize,
 }
 
 impl Drawn {
@@ -491,9 +493,18 @@ impl Walk<'_> {
             && rect.is_finite()
             && !rect.is_empty()
         {
-            let drawn = self.drawn.entry(owner).or_default();
+            let drawn = self.drawn_by(owner);
             drawn.shapes = joined(drawn.shapes, Some(rect));
         }
+    }
+
+    /// What `owner` draws so far, in its place among those that draw something.
+    fn drawn_by(&mut self, owner: RenderId) -> &mut Drawn {
+        let place = self.drawn.len();
+        self.drawn.entry(owner).or_insert_with(|| Drawn {
+            place,
+            ..Drawn::default()
+        })
     }
 
     /// Keeps the text `paragraph` as [`Self::drew`] keeps a shape; a blank one draws nothing.
@@ -519,7 +530,7 @@ impl Walk<'_> {
             let rect = transform.transform_rect(&rect);
             (rect.is_finite() && !rect.is_empty()).then_some(rect)
         };
-        let drawn = self.drawn.entry(owner).or_default();
+        let drawn = self.drawn_by(owner);
         drawn.lines = joined(drawn.lines, place(lines));
         drawn.letters = joined(drawn.letters, letters.and_then(place));
     }
@@ -680,6 +691,16 @@ impl Walk<'_> {
                 inner.effect = inner.effect.unresolved();
             }
             Layer::ImageFilter(_) | Layer::Picture(_) => inner.effect = Effect::Spread,
+            Layer::DecorationMotion(decorated) => {
+                // It draws in place of its subtree, by the time.
+                let region = Region::of_bounds(&scope.transform, decorated.reach());
+                self.push(
+                    Some(region.may),
+                    Mark::Other(ContrastUnknown::UnresolvedEffect),
+                    scope,
+                );
+                return None;
+            }
             Layer::BackdropFilter(filter) => {
                 // It filters what is already behind its bounds; what it holds paints as recorded.
                 let region = Region::of_bounds(&scope.transform, filter.bounds());
@@ -997,7 +1018,7 @@ impl Walk<'_> {
         if self.reads == Reads::Drawings
             && let Some(owner) = self.owner
         {
-            self.drawn.entry(owner).or_default().floods = true;
+            self.drawn_by(owner).floods = true;
         }
         let mark = solid_mark(
             color,

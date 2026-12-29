@@ -37,16 +37,26 @@ pub trait NativeViewHost {
     /// `container` as the source of its view gets it.
     fn native(&self, container: &Self::Container) -> NativeContainer;
 
-    /// Has `container` stand as `place` says, over those placed since the frame's first; hidden
-    /// with `None`.
+    /// Has `container` stand as `place` says, over those placed since the frame's first; out of
+    /// sight with `None`. One that has the keyboard then keeps it: taking it runs code of the
+    /// source, and this is called in the middle of a frame. [`Self::take_keyboard`] comes at the
+    /// owner's next turn, and this once more after it.
     fn place(&self, container: &Self::Container, place: Option<&NativeViewPlacement>);
 
     /// The window lets go of `container`, whose view is gone.
     fn close_container(&self, container: Self::Container);
 
-    /// Brings the keyboard back to the window's own content from what is in `container`. Nothing
-    /// where the keyboard is elsewhere.
-    fn take_keyboard(&self, container: &Self::Container);
+    /// Brings the keyboard back to the window's own content from what is in `container`: `false`
+    /// where the keyboard was elsewhere, which stays there.
+    fn take_keyboard(&self, container: &Self::Container) -> bool;
+
+    /// Whether an assistive technology finds what is in `container`: `false` for a view the
+    /// interface keeps from it, which is in sight all the same.
+    fn show_to_readers(&self, container: &Self::Container, does: bool);
+
+    /// Tells [`NativeViews::keyboard_moved`] who has the keyboard, now or at the owner's next turn:
+    /// a source may have taken it as its view was made, before the window knew of the view.
+    fn look_for_keyboard(&self);
 
     /// Device pixels to a logical one.
     fn scale(&self) -> f64;
@@ -137,6 +147,13 @@ impl<C: Clone> NativeViews<C> {
         }
     }
 
+    /// Every container, for a host that changes something of all of them.
+    pub fn each_container(&self, mut change: impl FnMut(&C)) {
+        for (_, container) in self.containers() {
+            change(&container);
+        }
+    }
+
     /// The user leaves the view in whose container `is_in` says the keyboard is, past `side` of it:
     /// for a host that sees it where the source does not.
     pub fn left(
@@ -194,8 +211,8 @@ impl<C: Clone> NativeViews<C> {
     }
 
     /// The frame announced last was `presented` or not, on a host whose frames are presented on
-    /// the owner thread: brings the containers where a presented one has them. It runs no code of
-    /// a source.
+    /// the owner thread: brings the containers where a presented one has them. It calls nothing of
+    /// a source; the system lays out what stands in a container whose size changed.
     pub fn frame_settled(&self, host: &impl NativeViewHost<Container = C>, presented: bool) {
         let moved = self.places.settle(presented);
         if let Some(frame) = &moved {
@@ -266,6 +283,11 @@ impl<C: Clone> NativeViews<C> {
                     self.take_keyboard(host, id);
                     self.forget(|of, report| of == id && *report == NativeViewReport::Focused);
                 }
+                NativeViewCommand::ShowToReaders(id, does) => {
+                    if let Some(container) = self.with_held(id, |held| held.container.clone()) {
+                        host.show_to_readers(&container, does);
+                    }
+                }
             }
         }
         let heard = std::mem::take(&mut *self.heard.lock());
@@ -275,8 +297,15 @@ impl<C: Clone> NativeViews<C> {
             }
             match report {
                 NativeViewReport::Ready => report_to(host, id, NativeViewEvent::Ready, failure),
-                NativeViewReport::Focused => report_to(host, id, NativeViewEvent::Focused, failure),
+                NativeViewReport::Focused => {
+                    // A source may say it where the host sees nothing.
+                    self.has_keyboard.set(Some(id));
+                    report_to(host, id, NativeViewEvent::Focused, failure);
+                }
                 NativeViewReport::Unfocused => {
+                    if self.has_keyboard.get() == Some(id) {
+                        self.has_keyboard.set(None);
+                    }
                     report_to(host, id, NativeViewEvent::Unfocused, failure);
                 }
                 NativeViewReport::Leaves(side) => {
@@ -317,15 +346,14 @@ impl<C: Clone> NativeViews<C> {
     }
 
     /// Brings the keyboard back from view `id`, one that is going too: its element would take the
-    /// keyboard with it.
-    fn take_keyboard(&self, host: &impl NativeViewHost<Container = C>, id: NativeViewId) {
+    /// keyboard with it. Whether it was there.
+    fn take_keyboard(&self, host: &impl NativeViewHost<Container = C>, id: NativeViewId) -> bool {
         let container = self.with_held(id, |held| held.container.clone());
-        if let Some(container) = container {
-            host.take_keyboard(&container);
-        }
+        // Before the host moves it: one that hears of that inside the call has no news then.
         if self.has_keyboard.get() == Some(id) {
             self.has_keyboard.set(None);
         }
+        container.is_some_and(|container| host.take_keyboard(&container))
     }
 
     fn with_held<R>(&self, id: NativeViewId, read: impl FnOnce(&mut Held<C>) -> R) -> Option<R> {
@@ -370,14 +398,18 @@ impl<C: Clone> NativeViews<C> {
                 failure.retire(view);
                 host.close_container(container);
             }
-            Ok(view) => self.held.borrow_mut().push(Held {
-                id,
-                container,
-                view: Some(view),
-                is_unmounted: false,
-                told_size: (mount.size, scale),
-                told_place: None,
-            }),
+            Ok(view) => {
+                self.held.borrow_mut().push(Held {
+                    id,
+                    container,
+                    view: Some(view),
+                    is_unmounted: false,
+                    told_size: (mount.size, scale),
+                    told_place: None,
+                });
+                self.places.hold_views(true);
+                host.look_for_keyboard();
+            }
             Err(error) => {
                 host.close_container(container);
                 report_to(host, id, NativeViewEvent::Gone(error), failure);
@@ -456,16 +488,26 @@ impl<C: Clone> NativeViews<C> {
                 (None, true) => Err(NotPlaced::OpaqueSurface),
                 (None, false) => Err(NotPlaced::NotInTheFrame),
             };
-            let is_news = self.with_held(id, |held| {
+            let news = self.with_held(id, |held| {
                 let was_never_placed = held.told_place.is_none();
                 let waits_for_a_frame = was_never_placed && now == Err(NotPlaced::NotInTheFrame);
                 let is_news = held.told_place != Some(now) && !waits_for_a_frame;
+                let left = (held.told_place == Some(Ok(())) && now.is_err())
+                    .then(|| held.container.clone());
                 if is_news {
                     held.told_place = Some(now);
                 }
-                is_news && !held.is_unmounted
+                (is_news && !held.is_unmounted, left)
             });
-            if is_news == Some(true) {
+            let (is_news, left) = news.unwrap_or_default();
+            // The frame took it out of sight, perhaps with the keyboard in it, which nothing may
+            // have told of. `NotPlaced` says that it is with the window.
+            if let Some(container) = left
+                && self.take_keyboard(host, id)
+            {
+                host.place(&container, None);
+            }
+            if is_news {
                 let event =
                     now.map_or_else(NativeViewEvent::NotPlaced, |()| NativeViewEvent::Placed);
                 report_to(host, id, event, failure);

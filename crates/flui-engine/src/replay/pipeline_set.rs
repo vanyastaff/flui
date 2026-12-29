@@ -15,7 +15,7 @@
 
 use std::cell::OnceCell;
 
-use flui_painting::paint::BlendMode;
+use crate::pipelines::variants::BlendKey;
 
 use crate::{
     device::{
@@ -381,12 +381,12 @@ impl PipelineSet {
         &mut self,
         device: &wgpu::Device,
         kind: GradientKind,
-        mode: BlendMode,
+        blend: BlendKey,
         samples: Samples,
         depth: PassDepth,
     ) -> &wgpu::RenderPipeline {
         let gpu = self.source.on_frame(device, &self.demanded);
-        self.gradients.find(gpu, kind, mode, samples, depth)
+        self.gradients.find(gpu, kind, blend, samples, depth)
     }
 
     /// The gradient pipeline of `kind` that isolates source and coverage,

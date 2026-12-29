@@ -45,6 +45,10 @@ use super::raster_thread::{epoch, frame};
 const CASES: u32 = 512;
 const ORDERS: u64 = 4;
 
+/// The most states the model may leave open: past it a case is followed for longer than an order
+/// may take, and fails as a thread that blocked.
+const MOST_STATES: usize = 1000;
+
 /// The settlements a slot of a raster thread holds before its next frame waits.
 const RING: usize = 2;
 
@@ -457,6 +461,13 @@ impl State {
         script.get(made).copied().unwrap_or(Answer::Done)
     }
 
+    /// Whether the thread may stand here when the backend was asked `made`. A turn takes the size
+    /// and the frame out of the record before it calls for them, so its calls may be yet to come.
+    fn is_asked_by(&self, made: &[Call]) -> bool {
+        made.starts_with(&self.calls)
+            || matches!(self.at, At::Drawn(_)) && self.calls.starts_with(made)
+    }
+
     fn is_read_as(&self, record: &SlotStatus) -> bool {
         self.phase == record.phase
             && self.in_flight == record.in_flight
@@ -482,12 +493,22 @@ impl Followed<'_> {
     /// The states from which `sees` answers one, once the thread took any
     /// number of steps: what the owner does or reads now, of the states it may
     /// do or read it in.
+    ///
+    /// `made` is what the backend was asked by now. A state that asked for anything else is not the
+    /// executor's, and dropping it as it is met keeps the states few: each size or restore sent
+    /// behind another otherwise doubles the orders in which the thread may have taken them.
     #[track_caller]
-    fn sees(&mut self, what: &dyn std::fmt::Debug, sees: impl Fn(State) -> Option<State>) {
+    fn sees(
+        &mut self,
+        made: &[Call],
+        what: &dyn std::fmt::Debug,
+        sees: impl Fn(State) -> Option<State>,
+    ) {
         let mut reached = std::mem::take(&mut self.states);
         let mut at = 0;
         while let Some(state) = reached.get(at) {
             if let Some(next) = state.clone().next(self.case)
+                && next.is_asked_by(made)
                 && !reached.contains(&next)
             {
                 reached.push(next);
@@ -504,6 +525,11 @@ impl Followed<'_> {
         assert!(
             !self.states.is_empty(),
             "the model allows no such thing as {what:?}; it may be in one of {reached:#?}"
+        );
+        assert!(
+            self.states.len() <= MOST_STATES,
+            "{} states are left after {what:?}: the model tells too few of them apart",
+            self.states.len()
         );
     }
 }
@@ -588,8 +614,10 @@ impl<'a> Run<'a> {
             n: self.drawn,
             generation: self.window.at.generation,
         };
-        self.model
-            .sees(&(act, receipt), |state| after(state, act, sent, receipt));
+        let calls = self.calls();
+        self.model.sees(&calls, &(act, receipt), |state| {
+            after(state, act, sent, receipt)
+        });
         self.is_detached = matches!(act, Act::Detach);
     }
 
@@ -641,7 +669,8 @@ impl<'a> Run<'a> {
             })
             .collect();
         (self.reached.marked).reach_if(settled.iter().any(|frame| frame.panicked));
-        self.model.sees(&(&settled, failure), |mut state| {
+        let calls = self.calls();
+        self.model.sees(&calls, &(&settled, failure), |mut state| {
             let is_read = state.settled == settled && state.failure == failure;
             is_read.then(|| {
                 state.settled.clear();
@@ -654,8 +683,10 @@ impl<'a> Run<'a> {
 
     fn look(&mut self) {
         let record = self.record();
-        self.model
-            .sees(&record, |state| state.is_read_as(&record).then_some(state));
+        let calls = self.calls();
+        self.model.sees(&calls, &record, |state| {
+            state.is_read_as(&record).then_some(state)
+        });
         self.window.at.generation = record.required_generation;
         (self.reached.unsure).reach_if(self.model.states.len() > 1);
         let waits = |state: &State| state.waiting.is_some() && state.pending_restores > 0;
@@ -679,6 +710,13 @@ impl<'a> Run<'a> {
             .expect("the owner holds the slot until it mints another")
     }
 
+    /// What the backend was asked so far.
+    fn calls(&self) -> Vec<Call> {
+        (self.owner.backend.calls().iter())
+            .filter_map(called)
+            .collect()
+    }
+
     /// Read until the executor owes nothing, woken by it alone.
     fn finish(&mut self) {
         loop {
@@ -697,19 +735,18 @@ impl<'a> Run<'a> {
         (self.reached.stopped_short).reach_if(owed && !self.is_detached);
         (self.reached.detached_short).reach_if(owed && self.is_detached);
         assert_eq!(self.owner.handle.shutdown(NEVER_UP), Ok(()));
-        self.model.sees(&"a stop", State::stop);
+        let calls = self.calls();
+        self.model.sees(&calls, &"a stop", State::stop);
         self.look();
         self.drain();
-        let calls: Vec<_> = (self.owner.backend.calls().iter())
-            .filter_map(called)
-            .collect();
         (self.reached.in_part).reach_if(calls.contains(&Call::Render { in_full: false }));
         self.reached.repainted.reach_if(
             (calls.iter().position(|call| *call == Call::Release))
                 .is_some_and(|at| calls[at..].contains(&Call::Render { in_full: true })),
         );
-        self.model
-            .sees(&calls, |state| (state.calls == calls).then_some(state));
+        self.model.sees(&calls, &calls, |state| {
+            (state.calls == calls).then_some(state)
+        });
     }
 }
 
@@ -849,17 +886,32 @@ fn the_executor_does_what_its_model_allows() {
         stopped_short: goals.must("a stop came with frames unanswered"),
         detached_short: goals.must("a stop came with a detach on its way and frames unanswered"),
     };
+    // Every command changes what the thread may take next, and nothing is read between them.
+    let crowd = Case {
+        acts: [Act::Size(8), Act::Restore].repeat(10),
+        renders: vec![],
+        resizes: vec![Answer::Refused, Answer::Panics],
+        restores: vec![Answer::Refused, Answer::Panics],
+        releases: vec![],
+        stops_at_once: false,
+    };
+    follow(&crowd, &reached);
     proptest!(ProptestConfig::with_cases(CASES), |(case in cases())| {
-        let reached = reached.clone();
-        Schedules::new(ORDERS).run(move || {
-            let mut run = Run::start(&case, &reached);
-            for act in &case.acts {
-                run.act(*act);
-            }
-            if !case.stops_at_once {
-                run.finish();
-            }
-            run.stop();
-        });
+        follow(&case, &reached);
+    });
+}
+
+/// Runs `case` in several orders of the threads, the model beside it.
+fn follow(case: &Case, reached: &Reached) {
+    let (case, reached) = (case.clone(), reached.clone());
+    Schedules::new(ORDERS).run(move || {
+        let mut run = Run::start(&case, &reached);
+        for act in &case.acts {
+            run.act(*act);
+        }
+        if !case.stops_at_once {
+            run.finish();
+        }
+        run.stop();
     });
 }

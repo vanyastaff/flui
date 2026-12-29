@@ -776,7 +776,9 @@ mod tests {
                 while file.exists() {
                     thread::sleep(Duration::from_millis(1));
                 }
-                panic!("a bug of the calls")
+                // With no hook run: it prints a backtrace, which under load takes longer than the
+                // trace is waited for.
+                std::panic::resume_unwind(Box::new("a bug of the calls"))
             }),
             is_traced: true,
             served: Served::start("calls", "token".into(), GREETING_WAIT, Panics)
