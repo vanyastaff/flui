@@ -1417,7 +1417,7 @@ where
 }
 
 /// Whether a render element's build half runs, traced. It names no view type,
-/// so the optimizer may keep one copy of it (ADR-0405 §2).
+/// so the optimizer may keep one copy of it (ADR-0405 §3).
 pub(super) fn should_build_render(core: &CoreState, render_id: Option<RenderId>) -> bool {
     if core.is_dirty() && core.lifecycle.can_build() {
         tracing::trace!(

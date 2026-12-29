@@ -17,9 +17,9 @@
 //!   per-behavior overrides we need to keep (mounting a `RenderObject`,
 //!   subscribing to a `Listenable`, etc.).
 //!
-//! Per *Rust for Rustaceans* §"Composition and Helpers" and the crate's
-//! rule of no `dyn` by default, free functions taking the minimal
-//! slice of state composes cleanly with the existing trait surface.
+//! They take the minimal slice of state: `CoreState` and the view's `TypeId`
+//! ([`Building`]) where the body names nothing else of the view, and the
+//! author's hook as `dyn`, so the body is compiled once (ADR-0405).
 //!
 //! ## Recovery ownership
 //!
