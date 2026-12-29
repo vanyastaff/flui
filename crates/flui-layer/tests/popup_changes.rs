@@ -153,8 +153,29 @@ fn leaf(writer: &mut SceneWriter<'_>, node: SceneNodeId) -> SceneOp {
 /// A patch changes the surfaces of the popups whose pages it draws otherwise, the window's, or
 /// both, and a popup on the page of another has a page of its own.
 ///
-/// Red-check: note a page for any republished content that holds its layer, for a node of the
-/// window, or for one on the page of a popup above it.
+/// Red-check: note a page for any republished content that holds its layer.
+/// ```diff
+/// src/scene/popups.rs
+/// -    if Arc::ptr_eq(old, new) {
+/// -        return before.entry == after.entry;
+/// -    }
+/// -    same_run((old, Some(before.entry)), (new, Some(after.entry)))
+/// +    Arc::ptr_eq(old, new) && before.entry == after.entry
+/// ```
+///
+/// Red-check: note a page for a node of the window.
+/// ```diff
+/// src/scene/popups.rs
+/// -                let page = pages.iter_mut().find(|(id, _)| Some(*id) == popup);
+/// +                let page = pages.iter_mut().find(|(id, _)| popup.is_none_or(|popup| *id == popup));
+/// ```
+///
+/// Red-check: note a page for what is on the page of a popup above it.
+/// ```diff
+/// src/scene/popups.rs
+/// -                .any(|(_, layer)| layer.get() == at && Some(*layer) != top)
+/// +                .any(|_| false)
+/// ```
 pub(crate) fn damage_under_a_popup_counts_toward_its_surface() {
     let mut window = Window::new();
     let [side, page, inner] = window.nodes;
@@ -253,7 +274,13 @@ pub(crate) fn damage_under_a_popup_counts_toward_its_surface() {
 /// The page of a popup is another once another node shows it, though the node was there before,
 /// and none once nothing does.
 ///
-/// Red-check: note a page by the contents a patch published alone.
+/// Red-check: note a page by the contents a patch published alone, whichever node holds them.
+/// ```diff
+/// src/scene/popups.rs
+/// -    if before.node != after.node {
+/// -        return false;
+/// -    }
+/// ```
 pub(crate) fn a_popup_shown_by_another_node_has_another_page() {
     let (menu, _) = two_popups();
     let mut owner = SceneOwner::new();
@@ -291,7 +318,20 @@ pub(crate) fn a_popup_shown_by_another_node_has_another_page() {
 /// A follower on a page changes it as its leader in the window moves, and a track moves the page
 /// it is on alone.
 ///
-/// Red-check: leave the moved followers out of `Changes`, or answer for every track of the scene.
+/// Red-check: leave the moved followers out of `Changes`.
+/// ```diff
+/// src/scene/popups.rs
+/// -            for (_, follower) in changes.followers {
+/// -                mark(above.entry(*follower));
+/// -            }
+/// ```
+///
+/// Red-check: answer for every track of the scene.
+/// ```diff
+/// src/scene/popups.rs
+/// -            if shown.holds(Address { node, entry }) {
+/// +            if true {
+/// ```
 pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
     let (menu, submenu) = two_popups();
     let link = LayerLink::new();
@@ -388,6 +428,11 @@ pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
 /// content, is no part of that other page.
 ///
 /// Red-check: compare the whole of the outer layer's scope.
+/// ```diff
+/// src/scene/popups.rs
+/// -                .any(|(_, layer)| layer.get() == at && Some(*layer) != top)
+/// +                .any(|_| false)
+/// ```
 pub(crate) fn a_popup_on_the_page_of_another_is_no_part_of_it() {
     let (menu, submenu) = two_popups();
     let mut owner = SceneOwner::new();
@@ -418,6 +463,12 @@ pub(crate) fn a_popup_on_the_page_of_another_is_no_part_of_it() {
 /// A follower on a page is found where one comes before it on its link as their leader moves.
 ///
 /// Red-check: note the followers the patch pairs, alone.
+/// ```diff
+/// src/scene/popups.rs
+/// -                    for (_, entry) in new.followers() {
+/// -                        mark(above.entry(Address { node, entry }));
+/// -                    }
+/// ```
 pub(crate) fn a_follower_on_a_page_is_found_past_one_that_arrives() {
     let (menu, _) = two_popups();
     let link = LayerLink::new();
@@ -461,6 +512,11 @@ pub(crate) fn a_follower_on_a_page_is_found_past_one_that_arrives() {
 /// entries in the same order.
 ///
 /// Red-check: compare the entries of a page without the depth each stands at.
+/// ```diff
+/// src/scene/popups.rs
+/// -            (Some((a, depth)), Some((b, now))) if depth == now && same_entry(old, a, new, b) => {}
+/// +            (Some((a, _)), Some((b, _))) if same_entry(old, a, new, b) => {}
+/// ```
 pub(crate) fn a_page_changes_as_a_recording_leaves_its_effect() {
     let (menu, _) = two_popups();
     let mut owner = SceneOwner::new();
@@ -491,7 +547,19 @@ pub(crate) fn a_page_changes_as_a_recording_leaves_its_effect() {
 /// A new image of a texture draws the page it is on again, and no other: not a page whose popup
 /// shows on it, nor one of a popup the window took out.
 ///
-/// Red-check: answer for every user of the texture, or for the detached ones too.
+/// Red-check: answer for every user of the texture.
+/// ```diff
+/// src/scene/popups.rs
+/// -        .any(|user| geometry.is_attached(user.node) && shown.holds(*user))
+/// +        .any(|user| geometry.is_attached(user.node))
+/// ```
+///
+/// Red-check: answer for the detached users too.
+/// ```diff
+/// src/scene/popups.rs
+/// -        .any(|user| geometry.is_attached(user.node) && shown.holds(*user))
+/// +        .any(|user| shown.holds(*user))
+/// ```
 pub(crate) fn a_texture_draws_the_page_it_is_on() {
     let (menu, submenu) = two_popups();
     let [window, on_menu, on_submenu] = [1, 2, 3].map(TextureId::new);
@@ -535,8 +603,25 @@ pub(crate) fn a_texture_draws_the_page_it_is_on() {
 /// from the corner of the page in device pixels, and a patch that changes it there changes that
 /// page alone: not one it does not meet, nor one it stands beside.
 ///
-/// Red-check: note no page for it, or every page of the window; place it by the page's own space
-/// where a clip above it cuts it in the window.
+/// Red-check: note no page for it.
+/// ```diff
+/// src/scene/popups.rs
+/// -        note_what_is_over((base, next), &mut pages, changes);
+/// ```
+///
+/// Red-check: note every page of the window.
+/// ```diff
+/// src/scene/popups.rs
+/// -        if !kept || before.next().is_some() {
+/// +        if true {
+/// ```
+///
+/// Red-check: place it from the page's corner in the page layer's own space, not in the window.
+/// ```diff
+/// src/scene/geometry/over_page.rs
+/// -        let (left, top) = to_window.project_plane_point(page.left(), page.top())?;
+/// +        let (left, top) = (page.left(), page.top());
+/// ```
 pub(crate) fn what_is_over_the_popups_is_on_the_pages_it_meets() {
     let (menu, other) = two_popups();
     let mut owner = SceneOwner::new();
@@ -672,8 +757,19 @@ pub(crate) fn what_is_over_the_popups_is_on_the_pages_it_meets() {
 /// What moves or is textured over the popups is drawn again on the page it is over, and what is on
 /// the page of a popup itself is that page's alone, though it asks to be over the popups.
 ///
-/// Red-check: answer `popup_moved` and `popup_draws` for the page alone; show a layer under a popup
-/// over the others.
+/// Red-check: answer `popup_moved` and `popup_draws` for the page alone.
+/// ```diff
+/// src/scene/popups.rs
+/// -            over: over.map(|(at, _)| at).collect(),
+/// +            over: SmallVec::new(),
+/// ```
+///
+/// Red-check: show a layer under a popup over the others.
+/// ```diff
+/// src/scene/popups.rs
+/// -                Above::new(geometry).entry(at).is_some()
+/// +                false
+/// ```
 pub(crate) fn what_moves_over_a_popup_moves_its_page() {
     let (menu, submenu) = two_popups();
     let texture = TextureId::new(1);
@@ -732,7 +828,24 @@ pub(crate) fn what_moves_over_a_popup_moves_its_page() {
 /// last, and the page is drawn again where they change places. One inside another is drawn with it,
 /// and one that holds the popup itself lies under its page.
 ///
-/// Red-check: answer them in the order they are indexed; leave out either rule for what is held.
+/// Red-check: answer them in the order they are indexed.
+/// ```diff
+/// src/scene/popups.rs
+/// -                over.sort_by_cached_key(|over| painted_at(geometry, *over));
+/// ```
+///
+/// Red-check: leave out the rule that one inside another is held.
+/// ```diff
+/// src/scene/popups.rs
+/// -                    || (self.over.iter()).any(|over| !under(*over) && geometry.is_inside(at, *over))
+/// ```
+///
+/// Red-check: leave out that one which holds the popup holds nothing.
+/// ```diff
+/// src/scene/popups.rs
+/// -                    || (self.over.iter()).any(|over| !under(*over) && geometry.is_inside(at, *over))
+/// +                    || (self.over.iter()).any(|over| geometry.is_inside(at, *over))
+/// ```
 pub(crate) fn what_is_over_a_popup_is_in_the_order_of_the_window() {
     let (menu, _) = two_popups();
     let mut owner = SceneOwner::new();
@@ -813,6 +926,13 @@ pub(crate) fn what_is_over_a_popup_is_in_the_order_of_the_window() {
 /// as the page is drawn, not as far as it would be in the window.
 ///
 /// Red-check: bound the page by the place it has in the window.
+/// ```diff
+/// src/scene/geometry/over_page.rs
+/// -            shown.width().max(page.width()),
+/// -            shown.height().max(page.height()),
+/// +            shown.width(),
+/// +            shown.height(),
+/// ```
 pub(crate) fn a_page_under_a_scale_is_whole_for_what_is_over_it() {
     let (menu, _) = two_popups();
     let mut owner = SceneOwner::new();

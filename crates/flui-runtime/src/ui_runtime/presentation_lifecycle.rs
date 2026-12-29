@@ -1,4 +1,5 @@
 //! Presentation observations and UI runtime scheduler aggregation.
+use flui_foundation::ShortSort as _;
 use flui_foundation::panic::catch;
 
 use flui_foundation::PresentationId;
@@ -831,7 +832,7 @@ impl UiRuntime {
                     cancel.push(presentation.id());
                 }
             }
-            cancel.sort_unstable();
+            cancel.sort_short();
             cancel.dedup();
             for id in cancel.drain(..) {
                 // A closing presentation's gestures are cancelled by its
@@ -1271,8 +1272,14 @@ mod tests {
     /// and the save see the field (ADR-0142 item 4); asked again, or for a
     /// presentation that is gone, it commits nothing.
     ///
-    /// Red-check: drop the commit from `commit_composition_for_close` — the
-    /// store is still composing.
+    /// Red-check: drop the commit from `commit_composition_for_close`, and the store is still
+    /// composing.
+    /// ```diff
+    /// src/ui_runtime/presentation_lifecycle.rs
+    /// -        if let Some(presentation) = self.presentations.get(id) {
+    /// -            presentation.text_input().complete_composition();
+    /// -        }
+    /// ```
     fn an_accepted_close_commits_the_preedit_before_the_guard() {
         use flui_interaction::testing::InMemoryTextStore;
         use flui_platform::text::store::{
@@ -1327,8 +1334,17 @@ mod tests {
     /// presentation's lifecycle subscribers hear no Detached after it
     /// (ADR-0123), and the close resumes the commit's failure.
     ///
-    /// Red-check: drop the preserving check after the commit — a lifecycle
-    /// subscriber hears Detached.
+    /// Red-check: keep nothing back after the failed commit, neither here nor in the lifecycle
+    /// source, and a lifecycle subscriber hears Detached.
+    /// ```diff
+    /// src/ui_runtime/presentation_lifecycle.rs
+    /// -                if preserving(first_panic.is_held()) {
+    /// +                if false {
+    /// @@
+    /// -        if first_panic.is_held() || failure.is_held() {
+    /// -            self.seed_terminal_lifecycle_recovery();
+    /// -        }
+    /// ```
     fn a_failed_close_commit_withholds_the_detached_notice() {
         use flui_interaction::testing::InMemoryTextStore;
         use flui_platform::text::store::{

@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 use crate::parley_text::inline_box::{self, InlineBoxSpec};
 use crate::text_boundaries::is_line_break;
 use crate::text_layout::TextLayoutError;
-use crate::typography::{TextAlign, TextOverflow, TextStyle};
+use crate::typography::{Hyphens, SharedText, TextAlign, TextOverflow, TextStyle};
 
 /// What one paragraph is shaped from.
 #[derive(Clone, Copy, Debug)]
@@ -15,7 +15,7 @@ use crate::typography::{TextAlign, TextOverflow, TextStyle};
 pub struct ParagraphSpec<'a> {
     /// The styled spans, in order; their texts concatenate to the paragraph.
     /// Each span's style is already merged over its ancestors'.
-    pub spans: &'a [(String, Option<TextStyle>)],
+    pub spans: &'a [(SharedText, Option<TextStyle>)],
     /// The boxes the text holds, in text order: each stands at a U+FFFC of a span, which has the
     /// style it is aligned against.
     pub inline_boxes: &'a [InlineBoxSpec],
@@ -47,6 +47,8 @@ pub struct ParagraphSpec<'a> {
     /// one more, and what stands for it. The kept lines run past the box under
     /// `Visible` and `Clip` alike: whoever paints the paragraph clips it.
     pub overflow: TextOverflow,
+    /// Whether a line that ends at a soft hyphen shows one.
+    pub hyphens: Hyphens,
     /// The greatest height of the box, in logical pixels, which an ellipsis
     /// keeps as many lines as end within, one at least; `None` or an infinite one is no limit.
     pub max_height: Option<f32>,
@@ -57,7 +59,7 @@ impl<'a> ParagraphSpec<'a> {
     /// limits: every line is kept, and starts at the side `direction` says.
     #[must_use]
     pub const fn new(
-        spans: &'a [(String, Option<TextStyle>)],
+        spans: &'a [(SharedText, Option<TextStyle>)],
         font_size: f32,
         direction: TextDirection,
     ) -> Self {
@@ -75,6 +77,7 @@ impl<'a> ParagraphSpec<'a> {
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         }
     }
@@ -146,6 +149,13 @@ impl<'a> ParagraphSpec<'a> {
     #[must_use]
     pub fn overflow(mut self, overflow: TextOverflow) -> Self {
         self.overflow = overflow;
+        self
+    }
+
+    /// Sets [`Self::hyphens`].
+    #[must_use]
+    pub fn hyphens(mut self, hyphens: Hyphens) -> Self {
+        self.hyphens = hyphens;
         self
     }
 

@@ -12,8 +12,8 @@ use flui_painting::testing::{
 };
 use flui_painting::typography::{
     FontWeight, InlineSpan, PlaceholderAlignment, PlaceholderDimensions, PlaceholderOrdinal,
-    PlaceholderSpan, TextAlign, TextBaseline, TextDecoration, TextDecorationSkipInk, TextOverflow,
-    TextPosition, TextSpan, TextStyle,
+    PlaceholderSpan, SharedText, TextAlign, TextBaseline, TextDecoration, TextDecorationSkipInk,
+    TextOverflow, TextPosition, TextSpan, TextStyle,
 };
 use flui_painting::{
     DrawOp, GlyphFill, LongTextPainter, TextConstraints, TextContext, TextLayoutError,
@@ -1378,7 +1378,7 @@ fn the_first_glyph_of_a_text_is_the_first_behind_its_boxes() {
 
 /// A paragraph of `spans` with `boxes` at their U+FFFC, in 16px text, wrapped `width` wide.
 fn spec<'a>(
-    spans: &'a [(String, Option<TextStyle>)],
+    spans: &'a [(SharedText, Option<TextStyle>)],
     boxes: &'a [InlineBoxSpec],
     width: f32,
 ) -> ParagraphSpec<'a> {
@@ -1390,7 +1390,7 @@ fn spec<'a>(
 /// A paragraph built by hand is refused where one of its boxes is none a line can hold.
 #[test]
 fn a_paragraph_spec_with_a_box_no_line_can_hold_is_refused() {
-    let spans = [("a\u{FFFC}".to_owned(), None)];
+    let spans = [("a\u{FFFC}".into(), None)];
     let lower = InlineBoxSpec::new(1, 1.0, 1.0).baseline_offset(-1.0);
     for bad in [
         InlineBoxSpec::new(1, f32::NAN, 1.0),
@@ -1439,7 +1439,7 @@ fn a_geometry_past_f32_is_refused() {
 
     let style = TextStyle::new().with_letter_spacing(f64::from(f32::MAX));
     let spans = [(
-        "aaaa bbbb".to_owned(),
+        "aaaa bbbb".into(),
         Some(
             TextStyle::new()
                 .with_letter_spacing(0.0)
@@ -1593,10 +1593,10 @@ fn a_long_text_answers_for_the_boxes_and_the_sizing_it_is_asked_with() {
 fn paragraph(
     pieces: &[(&str, TextStyle)],
     sizes: &[(f32, f32)],
-) -> (Vec<(String, Option<TextStyle>)>, Vec<InlineBoxSpec>) {
-    let spans: Vec<(String, Option<TextStyle>)> = pieces
+) -> (Vec<(SharedText, Option<TextStyle>)>, Vec<InlineBoxSpec>) {
+    let spans: Vec<(SharedText, Option<TextStyle>)> = pieces
         .iter()
-        .map(|(text, style)| (text.replace('□', "\u{FFFC}"), Some(style.clone())))
+        .map(|(text, style)| (text.replace('□', "\u{FFFC}").into(), Some(style.clone())))
         .collect();
     let joined: String = spans.iter().map(|(text, _)| text.as_str()).collect();
     let boxes = joined
@@ -1870,7 +1870,7 @@ fn a_size_the_laid_out_lines_answer_is_not_cached() {
 /// shaped texts, whichever of its width, height or alignment is the one that changes.
 #[test]
 fn a_box_of_a_new_size_each_time_keeps_nothing() {
-    let spans = [(format!("{PROSE}\u{FFFC}"), None)];
+    let spans = [(format!("{PROSE}\u{FFFC}").into(), None)];
     let first = InlineBoxSpec::new(PROSE.len(), 20.0, 10.0);
     let others = [
         (
@@ -1961,7 +1961,7 @@ fn a_size_asked_of_a_laid_out_text_is_not_kept_beside_the_layout() {
 #[test]
 fn words_cut_apart_stay_counted_when_a_box_changes_its_size() {
     let word = format!("{}\u{FFFC}", "a".repeat(30));
-    let spans = [(word, None)];
+    let spans = [(word.into(), None)];
     let [whole, cut] = [1000.0, 40.0].map(|first| {
         let mut context = context();
         let mut kept_after = |width: f32, boxed: f32| {

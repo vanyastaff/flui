@@ -488,15 +488,7 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
                 },
             );
 
-            let cached = try_cached_sliver_geometry(
-                ctx,
-                index,
-                constraints,
-                child_remaining_paint_extent,
-                child_remaining_cache_extent,
-                sliver_scroll_offset,
-            );
-            let geometry = if let Some(geometry) = cached {
+            let geometry = if let Some(geometry) = settled_geometry(ctx, index, constraints) {
                 geometry
             } else {
                 ctx.layout_sliver_child(index, constraints)?
@@ -723,23 +715,14 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
     }
 }
 
-/// `geometry` as a child's layout returned it, less a scroll offset correction the child did not
-/// measure in that layout.
-///
-fn try_cached_sliver_geometry(
+/// The geometry of sliver child `index`'s last layout, when that layout stands: the child owes none,
+/// it had these constraints, and it asked for no scroll offset correction. A sliver is no relayout
+/// boundary, so a change of one marks the viewport, and this keeps the others out of its pass.
+fn settled_geometry(
     ctx: &BoxLayoutContext<'_, Variable, BoxParentData>,
     index: usize,
     constraints: SliverConstraints,
-    child_remaining_paint_extent: f64,
-    child_remaining_cache_extent: f64,
-    sliver_scroll_offset: f64,
 ) -> Option<SliverGeometry> {
-    if child_remaining_paint_extent > f64::EPSILON
-        || child_remaining_cache_extent > f64::EPSILON
-        || sliver_scroll_offset > f64::EPSILON
-    {
-        return None;
-    }
     let (settled, geometry) = ctx.settled_sliver_child(index)?;
     (settled == constraints && geometry.scroll_offset_correction.is_none()).then_some(geometry)
 }

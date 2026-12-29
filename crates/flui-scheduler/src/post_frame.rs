@@ -22,6 +22,7 @@
 //! parameter, never by reading ambient state.
 
 use flui_foundation::CreationSite;
+use flui_foundation::ShortSort as _;
 use flui_foundation::panic::FirstPanic;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -160,7 +161,7 @@ impl PostFrameStorage {
         lane.closed.set(true);
         let mut entries = lane.queue.take();
         entries.extend(lane.active.take());
-        entries.sort_unstable_by_key(|entry| entry.id);
+        entries.sort_short_by_key(|entry| entry.id);
         entries
     }
 }
@@ -384,7 +385,7 @@ impl OwnerCleanup {
         }
         // Active entries are kept in descending id order and `queue` can mix
         // blocked, re-entrantly ineligible, and newer entries.
-        callbacks.sort_unstable_by_key(|entry| entry.id);
+        callbacks.sort_short_by_key(|entry| entry.id);
         let tasks = self
             .tasks
             .upgrade()
@@ -444,7 +445,7 @@ impl OwnerFrame {
         let mut active = self.post_frame.active.borrow_mut();
         active.extend(queue.extract_if(.., |entry| entry.target.eligible()));
         // Descending id order lets dispatch pop the smallest id from the back in O(1).
-        active.sort_unstable_by_key(|a| std::cmp::Reverse(a.id));
+        active.sort_short_by_key(|a| std::cmp::Reverse(a.id));
         Ok(active.len())
     }
 
@@ -898,7 +899,7 @@ impl PresentationFrameScope {
                     .extract_if(.., |entry| entry.target.belongs_to(&self.state)),
             );
         }
-        retired.sort_unstable_by_key(|entry| entry.id);
+        retired.sort_short_by_key(|entry| entry.id);
         retired
     }
 

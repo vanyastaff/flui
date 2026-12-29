@@ -579,5 +579,9 @@ fn a_button_on_a_turned_card_is_found_where_it_is_drawn() {
     t.expect(&button, matcher::gone());
     click(&mut t, 8.0, 8.0);
     assert_eq!(t.rect(&button), shown, "turned back, it is where it was");
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "the button is a bare detector, with no focus of its own",
+    );
     t.finish();
 }

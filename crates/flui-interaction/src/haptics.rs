@@ -29,6 +29,7 @@
 //! requests: a frame-aligned request that finds it full plays immediately
 //! instead, before a ticket exists.
 
+use flui_foundation::ShortSort as _;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fmt;
@@ -231,7 +232,7 @@ impl Drop for StagedOutcomes<'_> {
                 delivered: Vec::new(),
             }));
         }
-        staged.sort_by_key(|entry| entry.ticket);
+        staged.sort_short_by_key(|entry| entry.ticket);
         state.mailbox.borrow_mut().extend(staged);
         // The presentation closed while a request played: the request, and
         // what the close resolved behind it, reached the mailbox only now,

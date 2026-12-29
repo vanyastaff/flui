@@ -4,7 +4,7 @@
 //!
 //! [`OverflowClip`] is the answer of a box that clips its children to its own size only while
 //! one of them lies outside it (`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`,
-//! `RenderAnimatedSize`, `RenderSingleChildViewport`). A box written as its
+//! `RenderSingleChildViewport`). A box written as its
 //! configuration (ADR-0521) keeps none: its node keeps where the child lies (`Kept`), and its hook
 //! `clip` answers from that through [`clip_to_box`]. [`SliverParts`] is the answer of a sliver
 //! that shows some of the children it lays out, whole or each under a clip of its own
@@ -131,6 +131,7 @@
 //!   there means nothing, and the transform to it answers it all the same: whoever reads one asks
 //!   first whether the child is shown.
 
+use flui_foundation::ShortSort as _;
 use std::ops::Range;
 
 use flui_foundation::geometry::{Axis, Offset, PRECISION_ERROR_TOLERANCE, Point, Rect, Size};
@@ -519,7 +520,7 @@ impl PartsBuilder {
         }
         self.parts.spill_first();
         let parts = &mut self.parts.spill().parts;
-        parts.sort_unstable_by_key(|part| part.slots.start);
+        parts.sort_short_by_key(|part| part.slots.start);
         parts.dedup_by(|next, last| last.absorb(next));
     }
 }

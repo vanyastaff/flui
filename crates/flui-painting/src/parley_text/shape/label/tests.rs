@@ -11,11 +11,11 @@ use crate::parley_text::shape::{
 use crate::styling::Color;
 use crate::text_layout::{FontCollection, TextContext};
 use crate::typography::{
-    FontStyle, FontWeight, TextAffinity, TextAlign, TextOverflow, TextPosition, TextRange,
-    TextStyle,
+    FontStyle, FontWeight, SharedText, TextAffinity, TextAlign, TextOverflow, TextPosition,
+    TextRange, TextStyle,
 };
 
-type Spans = Vec<(String, Option<TextStyle>)>;
+type Spans = Vec<(SharedText, Option<TextStyle>)>;
 
 /// A text, how it is set, and whether it is held as a label in a box it fits.
 struct Case {
@@ -41,7 +41,7 @@ fn fonts() -> FontCollection {
 fn cases() -> Vec<Case> {
     let ltr = |name, text: &str, style: TextStyle, is_label| Case {
         name,
-        spans: vec![(text.to_owned(), Some(style))],
+        spans: vec![(text.into(), Some(style))],
         direction: TextDirection::Ltr,
         is_label,
     };
@@ -124,8 +124,8 @@ fn cases() -> Vec<Case> {
     cases.push(Case {
         name: "two spans",
         spans: vec![
-            ("One ".to_owned(), Some(style())),
-            ("two".to_owned(), Some(style().with_font_size(20.0))),
+            ("One ".into(), Some(style())),
+            ("two".into(), Some(style().with_font_size(20.0))),
         ],
         direction: TextDirection::Ltr,
         is_label: false,
@@ -238,6 +238,7 @@ fn a_label_answers_as_its_lines_do() {
                     max_lines: None,
                     wrap,
                     overflow: TextOverflow::Visible,
+                    hyphens: crate::typography::Hyphens::Manual,
                     max_height: None,
                 };
                 let of = |context: &mut TextContext, within, purpose| {
@@ -283,7 +284,7 @@ fn a_label_answers_as_its_lines_do() {
 }
 
 /// `spans` at the left of a box at most `max_width` wide.
-fn on_the_left(spans: &[(String, Option<TextStyle>)], max_width: f32) -> ParagraphSpec<'_> {
+fn on_the_left(spans: &[(SharedText, Option<TextStyle>)], max_width: f32) -> ParagraphSpec<'_> {
     ParagraphSpec {
         spans,
         inline_boxes: &[],
@@ -298,6 +299,7 @@ fn on_the_left(spans: &[(String, Option<TextStyle>)], max_width: f32) -> Paragra
         max_lines: None,
         wrap: true,
         overflow: TextOverflow::Visible,
+        hyphens: crate::typography::Hyphens::Manual,
         max_height: None,
     }
 }
@@ -309,7 +311,7 @@ fn wide(
     purpose: Purpose,
 ) -> ParagraphLayout {
     let style = TextStyle::new().with_font_family("Roboto");
-    let spans = [(text.to_owned(), Some(style))];
+    let spans = [(text.into(), Some(style))];
     context
         .relayout(&on_the_left(&spans, max_width), None, purpose)
         .expect("the fixture lays out")
@@ -352,7 +354,7 @@ fn a_text_counted_on_two_lines_is_no_label() {
     drop(first);
     let before = Some(Dropped::Shaping(text));
     let style = TextStyle::new().with_font_family("Roboto");
-    let spans = [(TEXT.to_owned(), Some(style))];
+    let spans = [(TEXT.into(), Some(style))];
     let text = context
         .relayout(&on_the_left(&spans, 400.0), before, Purpose::Commit)
         .expect("the fixture lays out");
@@ -364,7 +366,7 @@ fn a_text_counted_on_two_lines_is_no_label() {
 #[test]
 fn a_text_counted_on_one_line_is_a_label() {
     let style = TextStyle::new().with_font_family("Roboto");
-    let spans = [("Margaret Hamilton".to_owned(), Some(style))];
+    let spans = [("Margaret Hamilton".into(), Some(style))];
     let at_the_right = |width| ParagraphSpec {
         text_align: TextAlign::Right,
         min_width: width,

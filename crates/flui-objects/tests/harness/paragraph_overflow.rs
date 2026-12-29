@@ -16,7 +16,7 @@ use flui_objects::{
 };
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
-use flui_painting::typography::{TextOverflow, TextPosition, TextSpan, TextStyle};
+use flui_painting::typography::{Hyphens, TextOverflow, TextPosition, TextSpan, TextStyle};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::audit::MisfitContent;
 use flui_rendering::constraints::BoxConstraints;
@@ -742,4 +742,30 @@ fn a_paragraph_says_when_its_text_has_no_room() {
         });
         assert_eq!(rest, expected, "{overflow:?} in {room:?} of {whole:?}");
     }
+}
+
+/// A paragraph that hides the hyphens of its lines is laid out again, and not twice for the same.
+#[test]
+fn hiding_a_hyphen_lays_the_paragraph_out_again() {
+    let widths = |paragraph: RenderParagraph| {
+        let run = shown(paragraph, Size::new(70.0, 100.0));
+        of_paragraph(&run, |paragraph| {
+            let lines = paragraph.painter().line_metrics();
+            lines.iter().map(|line| line.width).collect::<Vec<_>>()
+        })
+    };
+    let of = || RenderParagraph::new(TextSpan::new("inter\u{ad}national"), TextDirection::Ltr);
+    let (manual, hidden) = (widths(of()), widths(of().with_hyphens(Hyphens::Hidden)));
+    assert!(manual[0] > hidden[0] + 1.0, "{manual:?} and {hidden:?}");
+    assert_eq!(manual[1], hidden[1]);
+
+    let mut changed = of();
+    let impact = changed.set_hyphens(Hyphens::Hidden);
+    assert_eq!(
+        impact,
+        RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS
+    );
+    let again = changed.set_hyphens(Hyphens::Hidden);
+    assert_eq!(again, RenderUpdateImpact::NONE);
+    assert_eq!(widths(changed), hidden);
 }

@@ -1,4 +1,4 @@
-use crate::typography::{TextOverflow, TextStyle};
+use crate::typography::{Hyphens, SharedText, TextOverflow, TextStyle};
 use flui_foundation::TextDirection;
 
 use super::{ParagraphLayout, ParagraphSpec};
@@ -7,7 +7,7 @@ use crate::text_layout::{FontCollection, TextContext};
 const WIDTH: f32 = 400.0;
 
 fn shaped(text: &str, direction: TextDirection) -> ParagraphLayout {
-    let spans: Vec<(String, Option<TextStyle>)> = vec![(text.to_owned(), None)];
+    let spans: Vec<(SharedText, Option<TextStyle>)> = vec![(text.into(), None)];
     TextContext::new(&FontCollection::new())
         .shape(&ParagraphSpec {
             font_weight_adjustment: 0,
@@ -23,6 +23,7 @@ fn shaped(text: &str, direction: TextDirection) -> ParagraphLayout {
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         })
         .expect("valid fixture shapes")
@@ -91,7 +92,7 @@ fn a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection()
     assert!(fonts.holds("Material Icons"), "the icon family is held");
     let width = |family: &str| {
         let style = TextStyle::new().with_font_family(family);
-        let spans: Vec<(String, Option<TextStyle>)> = vec![("Привет".to_owned(), Some(style))];
+        let spans: Vec<(SharedText, Option<TextStyle>)> = vec![("Привет".into(), Some(style))];
         TextContext::new(&fonts)
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
@@ -107,6 +108,7 @@ fn a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection()
                 max_lines: None,
                 wrap: true,
                 overflow: TextOverflow::Visible,
+                hyphens: Hyphens::Manual,
                 max_height: None,
             })
             .expect("valid fixture shapes")
@@ -122,8 +124,8 @@ fn a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection()
 }
 
 fn wrapped(max_lines: Option<usize>) -> ParagraphLayout {
-    let spans: Vec<(String, Option<TextStyle>)> = vec![(
-        "one two three four five six seven eight nine ten".to_owned(),
+    let spans: Vec<(SharedText, Option<TextStyle>)> = vec![(
+        "one two three four five six seven eight nine ten".into(),
         None,
     )];
     TextContext::new(&FontCollection::new())
@@ -141,6 +143,7 @@ fn wrapped(max_lines: Option<usize>) -> ParagraphLayout {
             max_lines,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         })
         .expect("valid fixture shapes")
@@ -180,7 +183,7 @@ fn max_lines_truncates_parley_metrics() {
 /// the first of two equal answers changes the paragraph.
 #[test]
 fn the_last_line_is_left_out_and_taken_back() {
-    let spans = [("one two three four five six\n".to_owned(), None)];
+    let spans = [("one two three four five six\n".into(), None)];
     let mut paragraph = TextContext::new(&FontCollection::new())
         .shape(&ParagraphSpec {
             font_weight_adjustment: 0,
@@ -196,6 +199,7 @@ fn the_last_line_is_left_out_and_taken_back() {
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         })
         .expect("the fixture shapes");
@@ -224,7 +228,7 @@ fn content_widths_bound_every_break_width() {
     let paragraph = wrapped(None);
     let (min, max) = paragraph.content_widths();
     assert!(min > 0.0 && min < max, "min {min}, max {max}");
-    let spans: Vec<(String, Option<TextStyle>)> = vec![("seven".to_owned(), None)];
+    let spans: Vec<(SharedText, Option<TextStyle>)> = vec![("seven".into(), None)];
     let seven = TextContext::new(&FontCollection::new())
         .shape(&ParagraphSpec {
             font_weight_adjustment: 0,
@@ -240,6 +244,7 @@ fn content_widths_bound_every_break_width() {
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             max_height: None,
         })
         .expect("valid fixture shapes")

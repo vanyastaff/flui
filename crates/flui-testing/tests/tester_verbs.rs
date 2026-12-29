@@ -79,13 +79,22 @@ fn a_tap_and_a_long_press_reach_the_element_they_name() {
         (1, 1),
         "a long press, and no tap"
     );
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
 /// A secondary tap is a right click: it reaches the element's secondary-tap recognizer and not
 /// its tap recognizer, and a primary tap reaches the tap recognizer alone.
 ///
-/// Red-check: `secondary_tap` sending the primary button counts a tap and no click.
+/// Red-check: `secondary_tap` sending the primary button counts a tap and no
+/// click.
+/// ```diff
+/// src/scenario/tester.rs
+/// -        params.button = PointerButton::Secondary;
+/// ```
 #[test]
 fn a_secondary_tap_is_a_right_click_and_a_tap_is_not() {
     let (clicks, taps) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
@@ -103,6 +112,10 @@ fn a_secondary_tap_is_a_right_click_and_a_tap_is_not() {
     assert_eq!((clicks.get(), taps.get()), (1, 0), "a right click");
     t.tap(&find::text("Note"));
     assert_eq!((clicks.get(), taps.get()), (1, 1), "a primary tap");
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -110,9 +123,28 @@ fn a_secondary_tap_is_a_right_click_and_a_tap_is_not() {
 /// step as `not_supported`, by its verb, and no click reaches the element; the panicking form
 /// raises that refusal.
 ///
-/// Red-check: `secondary_tap` dropping the error of `try_secondary_tap` returns quietly; a step
-/// named otherwise names another verb; `gestures::tap_action` giving the secondary button an
-/// action answers `action_unsupported` instead.
+/// Red-check: `secondary_tap` dropping the error of `try_secondary_tap`
+/// returns quietly.
+/// ```diff
+/// src/scenario/tester.rs
+/// -        if let Err(error) = self.try_secondary_tap(find) {
+/// -            error.raise();
+/// -        }
+/// +        drop(self.try_secondary_tap(find));
+/// ```
+/// Red-check: a step named otherwise names another verb.
+/// ```diff
+/// src/scenario/tester.rs
+/// -        let step = self.step("secondary_tap", Location::caller());
+/// +        let step = self.step("tap", Location::caller());
+/// ```
+/// Red-check: `gestures::tap_action` giving the secondary button an action
+/// answers `action_unsupported` instead.
+/// ```diff
+/// /crates/flui-protocol/src/input/gestures.rs
+/// -    (button == PointerButton::Primary).then_some(ActionName::Invoke)
+/// +    Some(ActionName::Invoke).filter(|_| button != PointerButton::Middle)
+/// ```
 #[test]
 fn a_secondary_tap_has_no_semantic_form() {
     use flui_protocol::error::ErrorCode;

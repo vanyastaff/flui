@@ -1,9 +1,13 @@
 //! The atoms the clipboard thread speaks.
 
-use x11rb::errors::ReplyOrIdError;
-use x11rb::protocol::xproto::{self, ConnectionExt as _};
+use std::mem::ManuallyDrop;
 
-use super::super::connection::Connection;
+use x11rb::connection::SequenceNumber;
+use x11rb::cookie::Cookie;
+use x11rb::errors::{ConnectionError, ReplyOrIdError};
+use x11rb::protocol::xproto::{self, ConnectionExt as _, InternAtomReply};
+
+use super::super::connection::{Connection, due_reply};
 use crate::clipboard::text::{CONCEALED_HINT, TextForm};
 
 /// The atoms both selections speak.
@@ -116,4 +120,58 @@ pub(super) fn intern<const N: usize>(
         .collect::<Result<Vec<xproto::Atom>, ReplyOrIdError>>()?;
     Ok(<[xproto::Atom; N]>::try_from(atoms)
         .unwrap_or_else(|_| unreachable!("BUG: one atom is interned for each name")))
+}
+
+/// The longest name an atom has: `InternAtom` counts its bytes in 16 bits.
+pub(super) const MAX_NAME: usize = u16::MAX as usize;
+
+/// Atoms asked for by name, their replies not waited for.
+///
+/// The server carries a client's requests out in order, so once it reports
+/// the change of a property asked for behind the names, their replies have
+/// come before the report: a write and a read each take a timestamp that way
+/// and read the names of their formats with it, at no round trip more.
+#[derive(Debug, Default)]
+pub(super) struct Names(Vec<SequenceNumber>);
+
+impl Names {
+    /// Ask for the atoms of `names`, each at most [`MAX_NAME`] bytes.
+    pub(super) fn ask<'a>(
+        connection: &Connection,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, ConnectionError> {
+        let asked = names.into_iter().map(|name| {
+            let cookie = connection.intern_atom(false, name.as_bytes())?;
+            // A cookie dropped gives its reply up.
+            Ok(ManuallyDrop::new(cookie).sequence_number())
+        });
+        Ok(Self(asked.collect::<Result<Vec<_>, ConnectionError>>()?))
+    }
+
+    /// The atoms, in the order asked, once the report of a property changed
+    /// behind them came. `None` when one is late after all: another client can
+    /// change the thread's properties too, and hold the server after it.
+    pub(super) fn answered(
+        self,
+        connection: &Connection,
+    ) -> Result<Option<Vec<xproto::Atom>>, ReplyOrIdError> {
+        let mut atoms = Vec::with_capacity(self.0.len());
+        let mut asked = self.0.into_iter();
+        while let Some(next) = asked.next() {
+            let cookie = Cookie::<'_, _, InternAtomReply>::new(connection, next);
+            let Some(reply) = due_reply(connection, cookie)? else {
+                Self(asked.collect()).discard(connection);
+                return Ok(None);
+            };
+            atoms.push(reply.atom);
+        }
+        Ok(Some(atoms))
+    }
+
+    /// Give the replies up: nothing needs the names any more.
+    pub(super) fn discard(self, connection: &Connection) {
+        for asked in self.0 {
+            Cookie::<'_, _, InternAtomReply>::new(connection, asked).discard_reply_and_errors();
+        }
+    }
 }

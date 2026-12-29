@@ -855,7 +855,7 @@ impl FloatingHeaderMode for FloatingPinnedMode {
 ///
 /// # Snap-animation controller injection
 ///
-/// Like [`RenderAnimatedSize`](crate::RenderAnimatedSize), this render
+/// This render
 /// object never builds its own [`AnimationController`] — it receives one
 /// already-built (or `None`, meaning snapping is unavailable) at
 /// construction, and subscribes to it in [`attach`](RenderSliver::attach).
@@ -1073,8 +1073,8 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M>
         self.floating.attach(handle);
     }
 
-    /// Withdraws the snap subscription. The controller is the widget's, as
-    /// `RenderAnimatedSize::detach` leaves its own: `detach` also runs on a
+    /// Withdraws the snap subscription. The controller is the widget's, and is left running:
+    /// `detach` also runs on a
     /// remove and insert that attaches again.
     fn detach(&mut self) {
         self.floating.detach();

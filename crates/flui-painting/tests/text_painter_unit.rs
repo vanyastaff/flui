@@ -294,7 +294,7 @@ pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights()
         .with_font_family("FLUI Probe Variable")
         .with_font_variation(FontVariation::new(OpenTypeTag::new(*b"wght"), 100.0));
     let color_only = TextStyle::default().with_color(flui_painting::styling::Color::BLACK);
-    let spans = [("AA".to_owned(), Some(color_only))];
+    let spans = [("AA".into(), Some(color_only))];
     let inherited = TextContext::new(&fonts)
         .shape(
             &flui_painting::parley_text::ParagraphSpec::new(&spans, 16.0, TextDirection::Ltr)
@@ -700,7 +700,7 @@ pub(crate) mod parley_measurement {
             through_b.width
         );
 
-        let spans = vec![("AAAA".to_owned(), Some(probe_style()))];
+        let spans = vec![("AAAA".into(), Some(probe_style()))];
         #[expect(
             clippy::cast_possible_truncation,
             reason = "the probe size is exact in f32"
@@ -733,8 +733,8 @@ pub(crate) mod parley_measurement {
             .expect("the probe face loads");
         let mut ctx = TextContext::new(&with_probe);
         let spans = vec![
-            ("AAAA".to_owned(), Some(probe_style())),
-            ("AA".to_owned(), Some(probe_style())),
+            ("AAAA".into(), Some(probe_style())),
+            ("AA".into(), Some(probe_style())),
         ];
         let unused_root = TextStyle::new()
             .with_font_family("FLUI Absent Serif")
@@ -984,7 +984,7 @@ fn a_placeholder_root_lays_out_as_its_box() {
 
 /// A dry measure of a warm paragraph asks the heap for nothing, under exact
 /// sizing as under fixed: the answers it finds sit in the room its requests
-/// take inline, and the span's text the measurement shapes from is copied into
+/// take inline, and the measurement shapes from the spans' own texts, listed in
 /// the room the context kept from the measure before.
 #[test]
 fn an_exact_dry_measure_finds_its_answers_without_a_heap_list() {

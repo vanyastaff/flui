@@ -157,7 +157,8 @@ impl Families {
 
     /// What all the children of `parent` draw, read off `blocks`, those of the
     /// families an effect is a child in; `None` where no block is over them all,
-    /// and where one of them is not known to draw less than everything.
+    /// and where one of them is not known to draw less than everything, or lands where no box can say:
+    /// the union of the two is the second, which hides the first.
     pub(super) fn whole(&self, parent: Option<EntryIndex>, blocks: &Blocks) -> Option<Scope> {
         let family = self.family(parent)?;
         let First::Listed(_) = family.first else {
@@ -166,7 +167,8 @@ impl Families {
         // u32 to usize widens on every target FLUI builds for.
         let (start, count) = (family.blocks as usize, family.count as usize);
         let last = (start + blocks_over(count)).checked_sub(1)?;
-        (blocks.0.get(last).copied()).filter(|whole| whole.local != Reach::Unbounded)
+        (blocks.0.get(last).copied())
+            .filter(|whole| matches!(whole.local, Reach::Nothing | Reach::Rect(_)))
     }
 
     fn children_of(&self, family: &Family) -> Children<'_> {
@@ -401,5 +403,63 @@ impl Siblings<'_> {
             .rev()
             .filter(move |(span, _)| rank.is_multiple_of(*span))
             .filter_map(move |(span, blocks)| Some((*span, *blocks.get(rank / span)?)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use flui_foundation::RenderId;
+    use flui_foundation::geometry::{Matrix4, Rect};
+    use flui_painting::Canvas;
+    use flui_painting::paint::{Clip, Paint};
+    use flui_painting::styling::Color;
+
+    use super::BLOCK;
+    use crate::scene::content::{BoundaryContent, Chunk};
+    use crate::{
+        ClipRectLayer, FollowerLayer, LayerLink, OpacityLayer, SceneOwner, TransformLayer,
+    };
+
+    /// A child that lands nowhere a box can say does not hide, in the union of its siblings, one
+    /// whose drawing its content cannot tell: an effect over many of them is read as one over few.
+    #[test]
+    fn a_child_that_is_not_finite_hides_no_follower_beside_it() {
+        for siblings in [0, BLOCK * 2] {
+            let mut content = BoundaryContent::builder();
+            let clip = ClipRectLayer::new(Rect::from_ltrb(0.0, 0.0, 50.0, 50.0), Clip::HardEdge);
+            content.push_effect(clip, RenderId::new(1), 0);
+            let nowhere = TransformLayer::at_rest(Matrix4::translation(f64::NAN, 0.0, 0.0));
+            content.push_effect(nowhere, RenderId::new(1), 1);
+            let mut canvas = Canvas::new();
+            canvas.draw_rect(
+                Rect::from_ltrb(0.0, 0.0, 9.0, 9.0),
+                &Paint::fill(Color::RED),
+            );
+            let version = SceneOwner::new()
+                .writer()
+                .next_content_version()
+                .expect("a version");
+            content.chunk(Arc::new(Chunk::new(
+                RenderId::new(2),
+                0,
+                version,
+                canvas.finish(),
+            )));
+            content.pop_effect();
+            content.push_effect(FollowerLayer::new(LayerLink::new()), RenderId::new(1), 3);
+            content.pop_effect();
+            for at in 0..u32::try_from(siblings).expect("a small count") {
+                content.push_effect(OpacityLayer::new(0.5), RenderId::new(1), 4 + at);
+                content.pop_effect();
+            }
+            content.pop_effect();
+            let content = content.finish();
+            assert!(
+                content.drawn_inside(Some(0)).is_none(),
+                "beside {siblings} more"
+            );
+        }
     }
 }

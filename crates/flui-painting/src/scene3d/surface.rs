@@ -41,7 +41,7 @@ impl MeshSurfaceId {
 /// A material's surface drawn from the layer subtree named by [`id`](Self::id), laid out at
 /// [`size`](Self::size) logical pixels: a hit at `uv` lands at `uv * size` in that subtree.
 ///
-/// The engine rasterizes the subtree at the device scale of the scene's box, so the texels the
+/// The engine rasterizes the subtree at the size the camera shows it (ADR-0568), so the texels the
 /// material samples are not authored here, unlike a [`SurfaceContent::Picture`]'s
 /// `surface_size`. The offscreen starts transparent: the subtree paints its own background,
 /// which the material's base colour multiplies.

@@ -145,6 +145,12 @@ fn a_subscription_outliving_its_value_detaches_quietly() {
 ///
 /// Red-check: let `deliver` ignore the list's failure latch, and a nested
 /// round's own panic unwinds out of the listener that called it.
+/// ```diff
+/// src/panic.rs
+/// -        if signal.get() {
+/// -            self.inherit_failure();
+/// -        }
+/// ```
 fn a_nested_round_after_a_contained_panic_returns_to_its_caller() {
     let level = Hosted::new(Cell::new(0));
     let seen = Seen::default();
@@ -209,9 +215,28 @@ fn of_two_panicking_listeners_the_first_resumes() {
 /// subscription or returns in a release build.
 ///
 /// Red-check: admit a listener while orphaned, and the list grows by one
-/// entry per listen that no detach removes; deliver while orphaned, and the
-/// listener whose subscription can no longer reach it still runs; drop the
-/// report, and a debug build's `listen` and `notify` pass quietly.
+/// entry per listen that no detach removes.
+/// ```diff
+/// src/notifier/hosted.rs
+/// -            drop(listener);
+/// +            self.listeners.admit(listener);
+/// ```
+/// Red-check: deliver while orphaned, and the listener whose subscription can
+/// no longer reach it still runs.
+/// ```diff
+/// src/notifier/hosted.rs
+/// -            self.listeners.release_all();
+/// +            Notifier::<()>::deliver(&self.listeners, &(), None, &mut PanicRecovery::new().scope(), || {}, None);
+/// +            self.listeners.release_all();
+/// ```
+/// Red-check: drop the report, and a debug build's `listen` and `notify` pass
+/// quietly.
+/// ```diff
+/// src/notifier/hosted.rs
+/// -            orphan_used("listen");
+/// @@
+/// -            orphan_used("notify");
+/// ```
 fn a_value_moved_out_of_its_allocation_is_refused_loudly() {
     let level = Hosted::new(Cell::new(0));
     let runs = Rc::new(Cell::new(0_u32));

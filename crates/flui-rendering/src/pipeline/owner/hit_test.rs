@@ -13,6 +13,7 @@ use crate::{
 
 use super::{
     HitQuery, PipelineOwner,
+    follower_places::FollowerPlace,
     hit_slop::{HitWalk, expanded_probes},
     subtree_arena::ensure_stack,
 };
@@ -142,7 +143,7 @@ impl PipelineOwner {
         }
         let (mut child_id, mut child) = (id, node);
         loop {
-            if child.layout_unsettled() || self.last_hidden_follower_ids.contains(&child_id) {
+            if child.layout_unsettled() || self.follower_places.is_hidden(child_id) {
                 return false;
             }
             let Some(parent_id) = self.render_tree.parent(child_id) else {
@@ -231,24 +232,11 @@ impl PipelineOwner {
         #[cfg(any(test, feature = "testing"))]
         self.probes.hit_test_node_visited();
 
-        // Follower hit-testing: composite-resolved follower transforms. Gated behind
-        // both side tables being empty — true for the overwhelming
-        // majority of trees (followers are rare: tooltips, dropdowns,
-        // overlays), so this whole branch is a single cheap `is_empty`
-        // check away from a no-op for every other tree.
-        let follower_transform = if self.last_follower_transforms.is_empty()
-            && self.last_hidden_follower_ids.is_empty()
-        {
-            None
-        } else if self.last_hidden_follower_ids.contains(&id) {
-            // Correlated as a follower this frame but resolved to hidden
-            // (unlinked and not shown, or its leader clipped out) — mirrors the
-            // render path's `SceneVersion::follower_transform -> None -> don't
-            // descend` (flui-engine's `layers::walk`).
-            // No HitTestEntry, no descent.
-            return false;
-        } else {
-            self.last_follower_transforms.get(&id).copied()
+        let follower_transform = match self.follower_places.get(id) {
+            None => None,
+            // As the engine does, which does not descend into a hidden follower.
+            Some(FollowerPlace::Hidden) => return false,
+            Some(FollowerPlace::At(transform)) => Some(transform),
         };
 
         // Borrowed, not copied: the walk only reads the tree.

@@ -5,7 +5,7 @@ use parley::Layout;
 use super::cutting::CutLine;
 use super::line_boxes::{self, LineBoxes};
 use super::shown::standing;
-use super::{ParagraphLayout, Unpainted};
+use super::{Hyphenated, ParagraphLayout, Unpainted};
 use crate::parley_text::line_ends::Lines;
 
 /// What a paragraph's kept lines measure, read when they are broken and placed:
@@ -107,14 +107,19 @@ impl KeptLines {
         (self.alphabetic_baseline, self.last_baseline)
     }
 
-    /// The lines once `layout` is justified: a line's metrics say how wide its
+    /// The lines of the text `of` once `layout` is justified: a line's metrics say how wide its
     /// text is, and its clusters how wide it is set. The ones cut as `cuts` says end at
     /// hard breaks, and are not stretched.
-    pub(super) fn justified(self, layout: &Layout<Unpainted>, cuts: &[CutLine]) -> Self {
+    pub(super) fn justified(
+        self,
+        layout: &Layout<Unpainted>,
+        of: Hyphenated<'_>,
+        cuts: &[CutLine],
+    ) -> Self {
         let set = layout
             .lines()
             .take(self.count - cuts.len())
-            .map(|line| ParagraphLayout::visible_line_width(&line));
+            .map(|line| ParagraphLayout::visible_line_width(&line, of));
         let cut = cuts.iter().map(|cut| cut.shown);
         Self {
             widest: set.chain(cut).fold(0.0_f32, f32::max),

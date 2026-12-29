@@ -9,6 +9,7 @@
 //! selection in it still falls where its host has it. It is found by no pointer, stepped into by
 //! no key and left out of a copy.
 
+use flui_foundation::ShortSort as _;
 use std::cmp::Ordering;
 use std::ops::Range;
 use std::rc::Rc;
@@ -16,7 +17,7 @@ use std::rc::Rc;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Rect;
 use flui_painting::text_boundaries;
-use flui_painting::typography::{PlaceholderOrdinal, PlaceholderSpan};
+use flui_painting::typography::{PlaceholderOrdinal, PlaceholderSpan, SharedText};
 use flui_rendering::pipeline::PipelineOwner;
 use flui_semantics::{DocumentPosition, DocumentSelection, SemanticsAnchor};
 use rustc_hash::FxHashMap;
@@ -49,7 +50,7 @@ pub(super) struct Ordered {
     pub(super) entry: Rc<SelectableEntry>,
     /// The entry's index in the registry.
     pub(super) index: usize,
-    pub(super) text: Rc<str>,
+    pub(super) text: SharedText,
     pub(super) shown: usize,
     /// Whether the text is presented to who reads the area. Only a nested text can be in the
     /// order and not be.
@@ -648,11 +649,11 @@ fn in_order(entries: &[Rc<SelectableEntry>], laid_out: Option<&LaidOut<'_>>) -> 
                     Some((ordinal, byte, index))
                 })
                 .collect();
-            group.sort_by_key(|&(ordinal, ..)| ordinal);
+            group.sort_short_by_key(|&(ordinal, ..)| ordinal);
             let standing = |(_, byte, index)| (index, Some(Standing { host: rank, byte }));
             next.extend(group.into_iter().rev().map(standing));
         }
-        let text = Rc::clone(&entry.text.borrow());
+        let text = entry.text.borrow().clone();
         let shown = laid_out.and_then(|laid_out| shown_end(laid_out.owner, &entry.subtree));
         texts.push(Ordered {
             entry: Rc::clone(entry),
@@ -717,7 +718,7 @@ impl LaidOut<'_> {
         let (mut placed, unplaced): (Vec<usize>, Vec<usize>) = indices
             .into_iter()
             .partition(|&index| place(index).is_some());
-        placed.sort_by_key(|&index| place(index));
+        placed.sort_short_by_key(|&index| place(index));
         let (empty, unpresented): (Vec<usize>, Vec<usize>) =
             unplaced.into_iter().partition(|&index| presented[index]);
         // The empty texts, which have no place in the publication, go where they are laid out, so

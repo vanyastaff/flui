@@ -595,7 +595,7 @@ mod tests {
     use super::ShapedParagraph;
     use crate::parley_text::ParagraphSpec;
     use crate::text_layout::{FontCollection, TextContext};
-    use crate::typography::{TextAlign, TextOverflow};
+    use crate::typography::{Hyphens, TextAlign, TextOverflow};
 
     /// Lines moved down their box are found where they were moved to, and ink there.
     #[test]
@@ -603,7 +603,7 @@ mod tests {
         let still = TextContext::new(&FontCollection::new())
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
-                spans: &[("line\n".repeat(50), None)],
+                spans: &[("line\n".repeat(50).into(), None)],
                 inline_boxes: &[],
                 default_style: None,
                 font_size: 16.0,
@@ -615,6 +615,7 @@ mod tests {
                 max_lines: None,
                 wrap: true,
                 overflow: TextOverflow::Visible,
+                hyphens: Hyphens::Manual,
                 max_height: None,
             })
             .expect("the lines shape")

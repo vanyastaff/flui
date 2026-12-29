@@ -816,7 +816,8 @@ motion and take only the builder.
 `AnimatedSize` moves during layout, so its owner lives in the view state, not
 the render object (ADR-0190): the state binds the `SizeMotion` to the
 ambient `VsyncScope` in `did_change_dependencies`, and the render object holds
-a non-owning `SizeMotionHandle` it retargets from `perform_layout`. It moves on
+a non-owning `SizeMotionHandle`, by which its layout proposes a run and the end of the
+frame's layout starts it (ADR-0521 §5). It moves on
 a critically damped spring unless told otherwise.
 
 `changing_only_the_duration_preserves_motion_and_sets_a_new_deadline` pins the
@@ -1193,13 +1194,13 @@ around the row's `Focus`, the control's press and the menu item's
 offers them with its custom action; it reads what a call gives into a copy of the
 intent and performs that, and one filled with a value out of its own bounds is
 offered to nobody and does nothing on any path. A command's key that the platform reserves (traversal,
-Escape, Back, closing a window or tab, typing and text editing, including the
+Escape, Back, the context menu, closing a window or tab, typing and text editing, including the
 Cocoa Control-letter bindings) is dropped with a `flui.a11y` warning;
 `ShowContextMenuIntent`'s keys are root bindings of `DefaultFocusTraversal`
-(Menu and Shift+F10, none on Apple platforms), and the in-crate
+(Menu and Shift+F10, Control+Enter on Apple platforms), and the in-crate
 `gesture_key_collision_table` checks every platform's defaults against the
 reserved table, which only the running platform's mounted tree could reach:
-the menu keys and `RefreshIntent`'s keys take nothing reserved, and the keys
+the menu keys open the menu and nothing else, `RefreshIntent`'s keys take nothing reserved, and the keys
 `InteractiveViewer` and `AnchoredDrag` bind themselves (zoom, the anchor
 arrows) take at most what a focused field keeps first, never traversal,
 Escape, Back or closing.

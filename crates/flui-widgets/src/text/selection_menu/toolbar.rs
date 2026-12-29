@@ -9,23 +9,25 @@ use std::rc::Rc;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_layer::LayerLink;
+use flui_platform::TargetPlatform;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::SingleChildLayoutDelegate;
 use flui_rendering::pipeline::PipelineCell;
 use flui_scheduler::{FrameTiming, PostFrameHandle};
+use flui_semantics::HasPopup;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 
 use super::SelectionMenu;
 use super::host::MenuHost;
 use super::placement::{ToolbarPlacementWatch, ToolbarSide};
-use crate::interaction::MenuItem;
+use crate::interaction::{MenuItem, ShowContextMenuIntent, SingleActivator};
 use crate::localization::Directionality;
 use crate::overlay::OverlayHandle;
 use crate::text::selection_area::handles::LinkFollower;
 use crate::{
     AnchoredLayout, CustomSingleChildLayout, NoFit, Placed, PlacementArea, PlacementMemory,
-    PlacementSide, PopupPlacement, Positioned, SizedBox,
+    PlacementSide, PopupPlacement, Positioned, Semantics, SizedBox,
 };
 
 /// How far the toolbar stands off the line it goes over, and off the
@@ -131,6 +133,7 @@ pub(crate) fn toolbar(
             items,
             anchor,
             direction,
+            platform: host.platform(),
         },
     );
     let room = SizedBox::new(room.width, room.height).child(bar);
@@ -161,6 +164,8 @@ struct PlacedToolbar {
     items: Rc<[MenuItem]>,
     anchor: Rect,
     direction: TextDirection,
+    /// The platform the text follows, whose menu key opens the same items.
+    platform: TargetPlatform,
 }
 
 /// The side the toolbar is on and where it stands against the selection,
@@ -211,7 +216,21 @@ impl ViewState<PlacedToolbar> for PlacedToolbarState {
             ),
             watch: self.watch.clone(),
         };
-        CustomSingleChildLayout::new(layout).child(view.look.toolbar(&view.items, &self.watch, ctx))
+        let look = view.look.toolbar(&view.items, &self.watch, ctx);
+        // The keys stay with the text, so no item takes the focus: the menu key pressed there opens
+        // the same items as a popup whose rows do.
+        let keys = ShowContextMenuIntent::default_keys(view.platform)
+            .iter()
+            .map(SingleActivator::aria)
+            .collect::<Vec<String>>()
+            .join(" ");
+        let keyed = Semantics::new()
+            .container(true)
+            .explicit_child_nodes(true)
+            .has_popup(HasPopup::Menu)
+            .keyboard_shortcut(keys)
+            .child(look);
+        CustomSingleChildLayout::new(layout).child(keyed)
     }
 }
 

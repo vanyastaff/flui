@@ -3,7 +3,7 @@
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_rendering::RenderResult;
-use flui_rendering::layout::{BoxLayout, Hooks, KidsOf, Line, One, Render, RenderConfig, Room};
+use flui_rendering::layout::{BoxLayout, Cx, Hooks, KidsOf, Line, One, Render, RenderConfig, Room};
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::traits::TextBaseline;
 
@@ -69,7 +69,12 @@ impl Render for RenderBaseline {
 }
 
 impl BoxLayout for RenderBaseline {
-    fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+    fn layout(
+        &self,
+        room: Room,
+        child: KidsOf<'_, Self>,
+        _: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size> {
         let Some(child) = child else {
             return Ok(room.clamp(Size::ZERO));
         };

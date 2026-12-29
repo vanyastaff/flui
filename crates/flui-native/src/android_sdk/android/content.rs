@@ -11,20 +11,10 @@ bind_java_type! {
     pub ClipData => "android.content.ClipData",
     type_map = {
         crate::android_sdk::android::content::ClipData => "android.content.ClipData",
-        crate::android_sdk::android::content::ClipDataItem => "android.content.ClipData$Item",
     },
     methods {
         fn get_description() -> "android.content.ClipDescription",
-        fn get_item_at(arg0: jint) -> crate::android_sdk::android::content::ClipDataItem,
-        fn get_item_count() -> jint,
         static fn new_plain_text(arg0: "java.lang.CharSequence", arg1: "java.lang.CharSequence") -> crate::android_sdk::android::content::ClipData,
-    },
-}
-
-bind_java_type! {
-    pub ClipDataItem => "android.content.ClipData$Item",
-    methods {
-        fn get_text() -> "java.lang.CharSequence",
     },
 }
 

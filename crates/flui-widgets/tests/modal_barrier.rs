@@ -187,6 +187,10 @@ fn a_dismissible_barrier_publishes_only_where_screen_readers_dismiss_through_it(
             Vec::new()
         };
         assert_eq!(invocable(&mut t), expected, "under {platform:?}");
+        // The key the barrier names closes the popup.
+        t.press_keys(&["Escape"]);
+        t.settle();
+        t.expect(&find::text("Popup body"), matcher::gone());
         t.finish();
     }
 }

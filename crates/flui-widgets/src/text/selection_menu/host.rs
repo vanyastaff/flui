@@ -246,6 +246,14 @@ impl MenuHost {
         self.direction.get()
     }
 
+    /// The platform whose conventions the owner follows as of its last
+    /// [`configure`](Self::configure).
+    pub(crate) fn platform(&self) -> flui_platform::TargetPlatform {
+        self.platform
+            .get()
+            .unwrap_or(flui_platform::TargetPlatform::Unknown)
+    }
+
     /// Every item, offered or not.
     pub(crate) fn items(&self) -> Rc<[MenuItem]> {
         self.items.borrow().clone().unwrap_or_else(|| Rc::from([]))
