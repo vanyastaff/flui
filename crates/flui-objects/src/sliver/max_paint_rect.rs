@@ -12,8 +12,9 @@
 //!   finite, so the rectangle is too. Zero geometry, which Flutter answers with `Rect.zero`, has
 //!   no length, so its rectangle is empty as well;
 //! - its leading edge lies at minus the scroll offset, clamped to
-//!   `0 ..= scroll_extent - max_scroll_obstruction_extent`, so a sliver that pins part of itself
-//!   keeps that part inside the rectangle;
+//!   `0 ..= scroll_extent - pinned_extent`, so a sliver that pins part of itself keeps that part
+//!   inside the rectangle. Flutter takes off `maxScrollObstructionExtent`, which a group has of a
+//!   header that leaves with it too, so a decoration of the group reaches past its end;
 //! - its cross-axis length is the geometry's `cross_axis_extent` where the geometry claims one,
 //!   and the constraints' otherwise;
 //! - where the axis and the growth direction together point up or left, the rectangle is flipped
@@ -39,11 +40,11 @@ impl MaxPaintRect {
         } else {
             geometry.max_paint_extent
         };
-        // Flutter clamps with `clampDouble`, which asserts its bounds are ordered; an obstruction
+        // Flutter clamps with `clampDouble`, which asserts its bounds are ordered; a pinned extent
         // longer than the scroll extent leaves the edge at zero here instead.
         let leading = constraints
             .scroll_offset
-            .min(geometry.scroll_extent - geometry.max_scroll_obstruction_extent)
+            .min(geometry.scroll_extent - geometry.pinned_extent)
             .max(0.0);
         let cross = geometry
             .cross_axis_extent

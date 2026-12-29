@@ -31,7 +31,9 @@ pub enum TableCellVerticalAlignment {
 
     /// Align content based on text baseline.
     ///
-    /// Useful when mixing text of different sizes in a row.
+    /// Useful when mixing text of different sizes in a row. A cell with no baseline of its own, such
+    /// as an image, stands on the line with its bottom edge. In a table that names no text baseline
+    /// these cells stand at the top.
     Baseline,
 
     /// Size the cell to the row's tallest cell.
