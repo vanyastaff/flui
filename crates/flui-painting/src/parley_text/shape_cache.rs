@@ -57,7 +57,9 @@ use super::glyph_fills::SpanFill;
 use super::inline_box::{self, InlineBoxSpec};
 use super::line_ends::LineEnds;
 use super::once_bool::OnceBool;
-use super::shape::{KeptLine, Label, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted};
+use super::shape::{
+    KeptLine, Label, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted, narrowest_with_hyphens,
+};
 use crate::display_list::{InkBox, PlacedGradient, ShapedParagraph};
 use crate::styling::Gradient;
 use crate::text_layout::TextLayoutError;
@@ -323,7 +325,9 @@ impl Shaping {
         if !widths.min.is_finite() || !widths.max.is_finite() {
             return Err(TextLayoutError::NonFiniteGeometry);
         }
-        self.content_widths = (widths.min, widths.max);
+        let (text, widths) = (Arc::clone(&self.text), (widths.min, widths.max));
+        let narrowest = narrowest_with_hyphens(self.layout_mut(), &text, widths);
+        self.content_widths = (narrowest, widths.1);
         Ok(true)
     }
 

@@ -18,7 +18,7 @@ use flui_objects::{
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, GrowthDirection};
 use flui_rendering::testing::{Probe, RenderTester, TreeNode, box_node, sliver_node};
-use flui_rendering::view::{ScrollDirection, ScrollPosition};
+use flui_rendering::view::{ScrollDirection, ScrollPosition, ViewportOffset};
 
 use super::scrolled;
 
@@ -71,6 +71,58 @@ fn at_main_offset(axis: AxisDirection, viewport: Size, along: f64) -> (f64, f64)
         AxisDirection::BottomToTop => (viewport.width / 2.0, viewport.height - along),
         AxisDirection::LeftToRight => (along, viewport.height / 2.0),
         AxisDirection::RightToLeft => (viewport.width - along, viewport.height / 2.0),
+    }
+}
+
+/// A viewport publishes no range while a builder in it was not built, however often it is laid out
+/// before the build: the range of an empty builder would clamp a restored offset for good.
+pub(super) fn harness_sliver_layout_builder_unbuilt_holds_the_range_over_every_pass() {
+    let axis = AxisDirection::TopToBottom;
+    for shrink_wrapping in [false, true] {
+        let position = ScrollPosition::fixed(500.0);
+        let viewport = if shrink_wrapping {
+            box_node(RenderShrinkWrappingViewport::with_offset(
+                axis,
+                AxisDirection::LeftToRight,
+                position.clone(),
+            ))
+        } else {
+            box_node(RenderViewport::with_offset(
+                axis,
+                AxisDirection::LeftToRight,
+                position.clone(),
+            ))
+        };
+        let cell = Rc::new(SliverConstraintsCell::new(SliverBuildInput::Dimensions));
+        let mut run = RenderTester::mount(viewport.label("viewport").children([
+            sliver_node(RenderSliverLayoutBuilder::new(Rc::clone(&cell))),
+            adapted_box(axis, 50.0),
+        ]))
+        .with_size(viewport_size(axis, MAIN, CROSS))
+        .run_layout();
+        let viewport = run.id("viewport");
+        for pass in 0..3 {
+            assert_eq!(
+                position.pixels(),
+                500.0,
+                "shrink-wrapping {shrink_wrapping}, pass {pass}"
+            );
+            run.owner_mut().mark_needs_layout(viewport);
+            run.relayout();
+        }
+
+        // Built, the builder is laid out once more, which drops its mark, and then served.
+        cell.commit();
+        for _ in 0..2 {
+            run.owner_mut().mark_needs_layout(viewport);
+            run.relayout();
+        }
+        assert_eq!(position.pixels(), 0.0, "the range of both slivers is out");
+        let before = run.owner().counters().nodes_laid_out;
+        run.owner_mut().mark_needs_layout(viewport);
+        run.relayout();
+        let laid_out = run.owner().counters().nodes_laid_out - before;
+        assert_eq!(laid_out, 1, "the viewport alone");
     }
 }
 

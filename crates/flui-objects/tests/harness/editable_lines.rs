@@ -333,6 +333,41 @@ pub(super) fn harness_editable_lines_follow_a_position_written_elsewhere() {
     assert!(in_view(&run) && position.pixels() == 0.0);
 }
 
+/// A caret whose line only rounding leaves in view was scrolled out of it: a layout that moves
+/// neither the caret nor the text keeps the place, above the view and below it.
+/// One cut in half is in view, and comes in whole.
+pub(super) fn harness_editable_lines_keep_a_place_a_line_past_the_caret() {
+    let text = numbered(10);
+    let line = line_height();
+    let sliver = 1e-3;
+    for (caret, offset, place) in [
+        ("line 1", 2.0 * line - sliver, 2.0 * line - sliver),
+        ("line 4", line + sliver, line + sliver),
+        ("line 1", 1.5 * line, line),
+    ] {
+        let (position, writer) = ScrollPosition::with_writer(0.0);
+        let mut run = laid_out(
+            field(&text, FieldLines::ONE)
+                .with_lines(FieldLines::many(3..=3), Some(position.clone()))
+                .with_reveals_caret(true),
+            loose(f64::INFINITY),
+        );
+        put_caret(&mut run, text.find(caret).expect("a line"));
+        writer.set_pixels(offset, OffsetWriteCause::Programmatic);
+        run.pump();
+        let root = run.root();
+        update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
+            editable.set_caret_size(3.0, None) | RenderUpdateImpact::LAYOUT
+        });
+        run.pump();
+        let kept = position.pixels();
+        assert!(
+            (kept - place).abs() < 0.1 * sliver,
+            "{caret}: {kept}, not {place}"
+        );
+    }
+}
+
 /// A field that turns from one line to many while it is mounted follows the
 /// position it is given then, and lets go of it when it turns back.
 pub(super) fn harness_editable_lines_change_while_mounted() {
