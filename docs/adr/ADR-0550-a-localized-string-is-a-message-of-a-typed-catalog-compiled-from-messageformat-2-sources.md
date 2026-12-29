@@ -875,6 +875,12 @@ parameters as name and kind (`integer` or `string`) in declaration order. `pack!
 names, not only the kinds: it compiles `{$count}` of a translation into the slot of the
 parameter named `count` and refuses a variable the source message does not declare (§3).
 
+- Only a `pub` catalog's macro carries `#[macro_export]`, since only it is named from another
+  crate. A catalog of any other visibility, one inside a body among them, writes the same
+  `macro_rules!` without it and the same `use`, which names it in the same places: a
+  `#[macro_export]` macro inside a body is refused by the lint on non-local definitions, and a
+  private catalog's would be a public macro at its crate's root
+  (`a_catalog_that_is_not_pub_exports_no_macro`).
 - A `#[macro_export]` macro lives at its crate's root whatever module writes it, so its name
   is unique in the crate: the catalog's name and eight hexadecimal digits of FNV-1a (§5) over
   the file, line and column of that name's span. Two catalogs named `Messages` in two modules
@@ -936,11 +942,11 @@ application's resources that are not messages.
 
 ### §10 Under `flui run` an edited locale file is a reassemble
 
-A locale file is a file of a directory a `catalog!` names, or the file a `pack!` names, where a
-source of a reloadable crate spells the invocation. The tool reads the invocations by the
-macro's name from the tokens it already parses for the shape (ADR-0393 §2), as it reads
-`thread_local!` for ADR-0394 §5, resolves each path against the file that writes it, and counts
-a file as a locale file only if the staged build read it.
+A locale file is a `.toml` file directly in a directory a `catalog!` names (§2), or the file a
+`pack!` names, where a source of a reloadable crate spells the invocation. The tool reads the
+invocations by the macro's name from the tokens it already parses for the shape (ADR-0393 §2), as
+it reads `thread_local!` for ADR-0394 §5, resolves each path against the file that writes it, and
+counts a file as a locale file only if the staged build read it.
 
 - `flui run` watches each of those directories and files as it watches the library's sources:
   `ImageSession::watch_paths` adds what the sources name when the run starts. Without the watch
@@ -949,12 +955,16 @@ a file as a locale file only if the staged build read it.
   start, as for a build script the package gains.
 - A changed locale file is placed at Reassemble. `Shapes` keeps the paths each source names
   beside its statics; `placement::Changed` gains `Locale { path }`, the placer gives it
-  `Tier::Reassemble` with `Reason::Locale { file }`, and `ImageSession::changes` asks first
-  whether a path lies in a directory a `catalog!` names or is the file a `pack!` names. If it
-  does, it is `Changed::Locale` where the staged build read it and no change where it did not
-  (an editor's scratch file, a `README.md` beside the locale files, a locale file just added),
-  and no later question is asked of it. The order is the decision: today the first question is
-  `outside`, which every file of `l10n/` beside `src/` answers yes to, and the answer is a
+  `Tier::Reassemble` with `Reason::Locale { file }`, and `ImageSession::changes` asks its
+  questions in this order. `read_by_cargo` comes first and stays a dependency, so a `Cargo.toml`,
+  a lock file, a build script or a `.cargo` file in a directory a `catalog!` names (one that
+  names the package's root) takes the process restart it takes today. Then it asks whether the
+  path is a locale file: a `.toml` file directly in such a directory, or the file a `pack!`
+  names. If it is, it is `Changed::Locale` where the staged build read it and no change where it
+  did not (a locale file just added), and no later question is asked of it. Any other file of
+  that directory, a `README.md`, an editor's scratch file or a file an `include_str!` reads,
+  goes on to the questions of today. The second place is the decision: today the next question
+  is `outside`, which every file of `l10n/` beside `src/` answers yes to, and the answer is a
   process restart (Context). A locale file under the sources would take ADR-0393 §2's Restart,
   which retires the application. Either way the price of one corrected word would be the state
   of the screen it is on.
@@ -1053,7 +1063,7 @@ not the directory.
 | The packs a build links | the source always; every pack with no declaration; with one, the packs whose language a declared tag names, `iw` naming `he`; a list in another spelling (`DE`, `de_AT`, `en, de`) is no declaration for the catalogs and for the runtime alike | `messages::a_catalog_links_the_packs_of_the_declared_languages`, over fixture catalogs that state `languages`; `flui-platform` `preferences_contract`: `a_declaration_is_read_by_one_parser`; `flui-runtime` `a_declaration_in_another_spelling_declares_nothing`; `flui-cli` `the_languages_flui_writes_are_a_list_the_build_reads` |
 | A catalog over a bound | refused by the macro with the catalog's name and the bound | `flui-macros` `catalog::bounds::a_catalog_over_a_bound_is_refused_by_name` |
 | Binary size with `en` alone | `counter_release_bytes` and `counter_wasm_bytes` each grow by at most 98 304 bytes (96 KiB): 0.40% of 24 546 728 and 0.62% of 15 830 656. The CLDR plural and decimal data of every locale is 66 638 bytes of source literals in `icu_plurals_data` and `icu_decimal_data` 2.4.0 | the two lines of `perf/size.toml`, which the change rewrites from the `size` job's log: the difference of each is the measured growth. The job itself fails only past 2%, so it holds the lines and not the bar |
-| An edited locale file under `flui run` | placed at Reassemble; the edited string shows and a `State` beside it keeps its value | `flui-cli`, in the unit tests a pull request runs: `a_locale_file_the_image_read_is_a_locale_change` over a project directory and `ImageSession::changes` (a file of `l10n/` beside `src/` and one of a directory under `src/`, each read by the build, and the file of a `pack!`, are `Changed::Locale`; a file of `l10n/` the build did not read is no change; a file of another directory beside `src/` is still a dependency change; a file under `src/` that another macro read is still a read change), `the_run_watches_the_locale_files_its_sources_name` over `watch_paths`, and the row `Changed::Locale` of `an_edit_is_placed_by_its_shape` (Reassemble alone, and the higher tier beside a changed shape). On the nightly legs that run `an_edited_counter_keeps_its_count_across_two_images`: `an_edited_locale_file_is_reassembled_with_state_kept` |
+| An edited locale file under `flui run` | placed at Reassemble; the edited string shows and a `State` beside it keeps its value | `flui-cli`, in the unit tests a pull request runs: `a_locale_file_the_image_read_is_a_locale_change` over a project directory and `ImageSession::changes` (a file of `l10n/` beside `src/` and one of a directory under `src/`, each read by the build, and the file of a `pack!`, are `Changed::Locale`; a file of `l10n/` the build did not read is no change; a file of another directory beside `src/` is still a dependency change; a file under `src/` that another macro read is still a read change; a `Cargo.toml` and a `build.rs` in a directory a `catalog!` names at the package's root are dependency changes; a file an `include_str!` reads in a catalog's directory under `src/`, and a `.toml` file in a directory under it, are read changes), `the_run_watches_the_locale_files_its_sources_name` over `watch_paths`, and the row `Changed::Locale` of `an_edit_is_placed_by_its_shape` (Reassemble alone, and the higher tier beside a changed shape). On the nightly legs that run `an_edited_counter_keeps_its_count_across_two_images`: `an_edited_locale_file_is_reassembled_with_state_kept` |
 | A CLDR release that changes a language's integer categories | every file that compiled still compiles, and a file that names the new category compiles | `flui-macros` `catalog::plural::a_row_admits_a_category_before_it_requires_it` |
 | Packages added to the default graph | 5: `icu_plurals`, `icu_plurals_data`, `icu_decimal`, `icu_decimal_data`, `fixed_decimal` | `crates_*` of `perf/size.toml`, the `deps` job |
 | The host's path of every crate | `flui-macros` reaches none of `icu_provider`, `icu_normalizer`, `unicode-normalization`, `mf2-syntax` and `message-format` | `reach-forbid` in its manifest, read by the reach check (ADR-0081 §2) |
@@ -1265,8 +1275,9 @@ not the directory.
   compares `Locale::same_language` with the language `Locale` parses, for every pair of two- and
   three-letter subtags of which one is a deprecated code or its replacement, and for a sample of
   the rest; `a_preferred_tag_is_one_the_parser_gives_back` asks, for every two- and
-  three-letter language, with and without a script and with each two-letter and three-digit
-  region, that `Locale::is_preferred_tag` is true exactly where `Locale` parses the tag to
+  three-letter language alone, with `Latn` and with `Hant-HK`, and for every two-letter and
+  three-digit region under `en` and under `zh-Hant` (each part varied on its own, about 58 000
+  tags), that `Locale::is_preferred_tag` is true exactly where `Locale` parses the tag to
   itself, and that it is false for another case, another separator, a variant (`de-1996`) and
   an extension (`en-US-u-nu-latn`), which `Locale` parses to themselves;
   `a_declaration_is_read_by_one_parser` is a table of lists `LanguageList::parse` reads and

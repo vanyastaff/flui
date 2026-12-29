@@ -704,8 +704,12 @@ pub trait Observable: Sized + 'static {
 }
 
 /// How a `T` is reached in a source's value with the value's type erased: the fields a read
-/// through it names, and the accessor. Private to `read_scope`.
-struct Projection<T: 'static> { fields: FieldSet, get: fn(&dyn Any) -> Option<&T> }
+/// through it names, the accessor, and the type it expects. Private to `read_scope`.
+struct Projection<T: 'static> {
+    fields: FieldSet,
+    get: fn(&dyn Any) -> Option<&T>,
+    expected: fn() -> &'static str,   // `type_name` of `T` for a signal, of `M` for a field
+}
 
 /// One field of `M`: its bit and how to reach it. Made by the derive.
 pub struct FieldOf<M: 'static, T: 'static> {
@@ -767,8 +771,11 @@ source's value as `&dyn Any` (`ReadGraph::read_erased`), calls `get`, and record
 because the derive's constant is. A signal's names `ALL` and downcasts to `T`; it is an
 associated constant of reference type on a private generic type,
 `Whole::<T>::PROJECTION: &'static Projection<T>`, whose initializer names a generic function and
-no closure, so one exists for every `T`. A `get` that answers `None` is a
-handle whose type does not match its slot, `SignalError::Released` as for any stale handle.
+no closure, so one exists for every `T`. A `get` that answers `None` meets a live slot of
+another type, and the read is refused as `SignalError::TypeMismatch` with the type the projection
+expects, the model's for a field and `T`'s for a signal, as ADR-0085 §2 refuses a `Signal<T>`
+(`a_read_signal_of_another_type_names_the_type_it_expected`); `Released` stays the answer for a
+handle whose slot is gone.
 
 `#[derive(Observable)]` (`flui-macros`) takes a non-generic struct with named fields, at most 64,
 and writes:
