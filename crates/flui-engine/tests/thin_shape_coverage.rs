@@ -803,6 +803,26 @@ fn a_sheared_corner_is_cut_by_both_its_sides() {
             rect.inflate(3.0, 3.0),
             Some(rect.inflate(-3.0, -3.0)),
         ),
+        (
+            Shape {
+                name: "elliptical stroked 6".to_owned(),
+                draw: Box::new(|canvas| {
+                    let corner = Radius::elliptical(5.0, 4.0);
+                    let round = RRect::new(
+                        Rect::from_ltrb(-10.0, -7.0, 10.0, 7.0),
+                        corner,
+                        corner,
+                        corner,
+                        corner,
+                    );
+                    canvas.draw_rrect(round, &Paint::stroke(Color::BLACK, 6.0));
+                }),
+                pieces: Vec::new(),
+                device_pieces: Vec::new(),
+            },
+            rect.inflate(3.0, 3.0),
+            Some(rect.inflate(-3.0, -3.0)),
+        ),
     ];
     let mut failures = Vec::new();
     for phase in PHASES {
