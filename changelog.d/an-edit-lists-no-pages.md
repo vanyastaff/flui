@@ -1,2 +1,2 @@
 ### Changed
-- An edit of a `Router` asks each navigator which of its pages left, without listing them: a pop costs the heap the same however deep its run is nested (#3453).
+- A `Router` looks for the pages that left before each edit without a list of every level's pages: a pop inside three nested runs asks the heap for no more than a pop inside one (#3453).

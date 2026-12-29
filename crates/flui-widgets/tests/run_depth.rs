@@ -11,8 +11,8 @@
 //! under. A popup covers the outermost shell. A shell at any level that
 //! mounts no `Outlet` is reported once. A swipe over a shell asks the pages of
 //! every level below it. An `Outlet` of a middle level may leave its shell and
-//! come back: the edits made meanwhile show then, at every level below. An edit
-//! costs the heap the same at every depth.
+//! come back: the edits made meanwhile show then, at every level below. A pop
+//! asks the same of the heap one, two and three levels deep.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -1333,7 +1333,7 @@ fn pop_allocations(stack: &[AppRoute], top: AppRoute) -> u64 {
 /// +             if outlet.is_some_and(|outlet| !outlet.retain_absent(&mut left)) {
 /// ```
 #[test]
-fn perf_a_pop_asks_the_same_of_the_heap_at_every_depth() {
+fn perf_a_pop_asks_the_same_of_the_heap_one_to_three_runs_deep() {
     assert!(CountingAllocator::is_installed());
     let photo = shop(1, item(7, photos(PhotoRoute::Photo { id: 3 })));
     // Each goes from beside the entry below it, so no shell goes with it.
