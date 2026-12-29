@@ -37,8 +37,8 @@
 
 A list wheel draws each item under a transform that depends on where the item stands. An item
 effect (a scale, a fade or a tilt by an item's place in the viewport) does the same for a list
-or a grid. The seam of §1, the wheel sliver of §2 and the plain wheel widget of §3 are built. The
-looping wheel and the effects of the other lazy slivers are still open:
+or a grid. The seam of §1, the wheel sliver of §2 and the wheel widget of §3 with its loop are built. A
+reveal to an item, a position told in items and the effects of the other lazy slivers are still open:
 
 | Fact | Evidence |
 |---|---|
@@ -141,7 +141,7 @@ publishing), and its loop is arithmetic on a slot number.
 | Offscreens of a wheel's frame | none at an off-centre opacity of 1; at any other, 1 at rest and at most 3 while it scrolls | `a_wheel_frame_opens_an_offscreen_for_its_fade_alone` (engine readback suite), `harness_wheel_paints_at_most_three_opacity_groups` |
 | Transforms inverted by a hit test | one per item asked, none for a sliver without transforms | the walk inverts in one place, for the child it is asked about; no count holds it yet |
 | Cost of the seam for a child without a transform | one flag test per reader, no byte in `RenderState` | a `const` size assertion on `RenderState` the seam adds; `list_10k_scroll_one_screen` and `app_start` unchanged |
-| Error of a looping wheel's item position | at most `e / 2^21`, half a millionth of the item extent `e`, anywhere in the run | `a_looping_wheel_rests_on_the_item_at_either_end_of_its_run`, at extents of 32 and 512 |
+| Error of a looping wheel's item position | at most `e / 2^21`, half a millionth of the item extent `e`, anywhere in the run | `a_slot_and_its_offset_answer_each_other`, at either end of the run |
 | Time a fling takes to rest, items up to 300 px | at most 3.2 s, and never longer than a list's fling at the same speed | `a_coasting_wheel_rests_in_bounded_time` |
 | What an application writes for a looping wheel that snaps | item extent, count, builder and `.looping(true)`: no matrix, no modulo, no snap policy | the gallery page of `ListWheelScrollView` |
 
@@ -751,14 +751,14 @@ In `flui-widgets`, through `Tester`:
   `a_wheel_settles_on_an_item`, `a_coasting_wheel_rests_in_bounded_time` and never moves faster than its
   release, at both sides of the threshold for 32, 64, 150 and 300 px;
 - *the run:* `a_wheel_keeps_its_item_when_its_extent_changes` (32 to 40, plain and looping: at rest, in
-  a notch, a fling and a drag), `a_wheel_keeps_its_item_when_it_starts_or_stops_looping`,
+  a notch, a fling and a drag),
   `a_wheel_whose_items_arrive_late_stands_on_its_initial_item` (0 to 7, 7 to 0 to 7, a jump while it is
-  empty), `a_looping_wheel_keeps_its_item_and_its_state_when_the_count_changes`,
+  empty), `a_looping_wheel_keeps_its_item_when_its_extent_count_or_loop_changes`,
   `a_wheel_follows_its_items_key_when_the_order_changes`, `a_restored_wheel_stands_on_its_item`;
 - *the loop:* `a_looping_wheel_scrolls_past_its_last_item_to_its_first`,
-  `a_looping_wheel_rests_on_the_item_at_either_end_of_its_run`,
-  `a_looping_wheel_of_three_items_keeps_a_state_for_each_copy_and_publishes_each_as_its_item`,
-  `a_looping_wheel_goes_to_the_nearest_copy_of_an_item`;
+  `a_slot_and_its_offset_answer_each_other` (at either end of the run),
+  `a_looping_wheel_of_three_items_keeps_a_state_for_each_copy`,
+  `a_looping_wheel_of_three_items_announces_each_copy_as_its_item`;
 - *reveals and the published position:* `focus_on_a_cut_off_wheel_item_centres_it` and
   `an_assistive_reveal_centres_a_cut_off_wheel_item` (item 4 of §3's example, plain and looping),
   `a_wheel_publishes_its_item_and_a_looping_one_no_pixel_position`;

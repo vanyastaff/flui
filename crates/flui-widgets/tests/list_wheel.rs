@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::common::{lay_out, tight};
 use flui_animation::{MotionOverride, SharedCurve, curves};
 use flui_foundation::geometry::{Axis, Size};
 use flui_foundation::{TextDirection, ValueKey, ViewKey as _};
@@ -18,7 +19,7 @@ use flui_view::prelude::*;
 use flui_view::{BuildContext, IntoView};
 use flui_widgets::{
     BouncingScrollPhysics, Column, Directionality, GestureDetector, ListWheelController,
-    ListWheelScrollView, SizedBox, Text,
+    ListWheelScrollView, Semantics, SizedBox, Text,
 };
 
 /// The length of the viewport along the axis, and across it.
@@ -722,7 +723,7 @@ fn stands_on_copy(t: &mut Tester, controller: &ListWheelController, index: usize
 }
 
 #[test]
-fn a_looping_wheel_turns_past_its_last_item_to_the_first() {
+fn a_looping_wheel_scrolls_past_its_last_item_to_its_first() {
     let controller = ListWheelController::with_initial_item(58);
     let mut t = mount(wheel(&controller, 60, ITEM).looping(true).autofocus(true));
     t.pump();
@@ -753,7 +754,7 @@ fn a_looping_wheel_turns_past_its_last_item_to_the_first() {
 }
 
 #[test]
-fn home_and_end_on_a_loop_stay_on_its_turn() {
+fn home_and_end_go_to_the_first_and_last_item_of_a_looping_wheels_turn() {
     let controller = ListWheelController::with_initial_item(3);
     let told = Rc::new(RefCell::new(Vec::new()));
     let heard = Rc::clone(&told);
@@ -778,7 +779,7 @@ fn home_and_end_on_a_loop_stay_on_its_turn() {
 }
 
 #[test]
-fn a_loop_keeps_its_item_when_its_extent_count_or_loop_changes() {
+fn a_looping_wheel_keeps_its_item_when_its_extent_count_or_loop_changes() {
     let controller = ListWheelController::with_initial_item(40);
     let view = |count, extent, looping| wheel(&controller, count, extent).looping(looping);
     let mut t = mount(view(60, ITEM, true));
@@ -804,7 +805,7 @@ fn a_loop_keeps_its_item_when_its_extent_count_or_loop_changes() {
 }
 
 #[test]
-fn a_loop_of_a_few_items_shows_each_copy_a_whole_item_apart() {
+fn a_looping_wheel_of_three_items_shows_each_copy_a_whole_item_apart() {
     let controller = ListWheelController::with_initial_item(1);
     let mut t = mount(wheel(&controller, 3, ITEM).looping(true));
     let off = copies(&mut t, 1);
@@ -844,7 +845,7 @@ impl ViewState<Stamped> for Stamp {
 }
 
 #[test]
-fn copies_of_an_item_keep_a_state_each_when_the_order_changes() {
+fn a_looping_wheel_of_three_items_keeps_a_state_for_each_copy() {
     let controller = ListWheelController::with_initial_item(0);
     let minted = Rc::new(Cell::new(0));
     let view = |names: &'static [u32]| {
@@ -910,4 +911,33 @@ fn a_wheel_pulled_past_its_last_item_stays_on_it_when_more_follow() {
         finger.release(&mut t);
         t.finish();
     }
+}
+
+#[test]
+fn a_looping_wheel_of_three_items_announces_each_copy_as_its_item() {
+    let mut laid = lay_out(
+        ListWheelScrollView::builder(3, ITEM, |index| {
+            Semantics::new()
+                .container(true)
+                .label(format!("item {index}"))
+                .child(SizedBox::new(100.0, ITEM))
+        })
+        .looping(true),
+        tight(VIEW, VIEW),
+    );
+    laid.enable_semantics();
+    laid.tick();
+    laid.tick();
+    let tree = laid.a11y_tree().expect("semantics are enabled");
+    let mut announced = [0; 3];
+    for node in tree.nodes() {
+        let Some(item) = node.label().and_then(|label| label.strip_prefix("item ")) else {
+            continue;
+        };
+        let item: usize = item.parse().expect("a number");
+        let set = (node.position_in_set(), node.size_of_containing_set());
+        assert_eq!(set, (Some(item), Some(3)), "{}", tree.describe());
+        announced[item] += 1;
+    }
+    assert!(announced.iter().all(|&copies| copies >= 2), "{announced:?}");
 }

@@ -3338,7 +3338,9 @@ drag), `a_motion_goes_on_where_the_change_leaves_its_item_its_place`,
 `a_wheel_follows_its_items_key_when_the_order_changes`,
 `a_wheel_reports_its_selected_item_once_per_change`,
 `a_selected_item_the_data_loses_before_the_frame_is_not_told`,
-`a_controller_moved_to_another_mounted_wheel_drives_that_one`; in `flui-rendering`,
+`a_controller_moved_to_another_mounted_wheel_drives_that_one`,
+`a_looping_wheel_keeps_its_item_when_its_extent_count_or_loop_changes`,
+`a_looping_wheel_of_three_items_keeps_a_state_for_each_copy`; in `flui-rendering`,
 `an_offset_said_anew_is_published_and_heard_only_as_an_extent`.
 
 ### `PageView` reports page changes after the frame, in order
@@ -4479,6 +4481,13 @@ before that flush: it finds the page gone and lets its entry go. An unmounted
 navigator completes each still pending after the
 history borrow is released, each contained so that a panicking waker or observer
 leaves the rest to complete. Completion does not pop a route: a pop
+
+A looping wheel is the same wheel over 2^31 slots, begun beside slot 2^30 (`WheelRun`'s `Items::Loop`).
+A slot shows item `(slot - base) mod count` in turn `(slot - base) div count`. A change of the count or the
+order leaves the slot and its turn and moves `base`, so the wheel stands still. The sliver counts slots;
+`scroll/list_wheel/copies.rs` builds a slot's item, keys it by its turn and its own key, so that two copies
+in sight keep a state each, and announces it as its item in a set of `count`. Home and End ask
+`ScrollViewConfig::ends`, which a looping wheel answers with the ends of its turn.
 through a handle that outlived the navigator still runs the route's `did_pop`,
 so local history severs what it owes, and a value it carries comes back as
 undelivered.
