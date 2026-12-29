@@ -6,6 +6,7 @@ use flui_foundation::geometry::{Matrix4, Offset, PRECISION_ERROR_TOLERANCE, Poin
 
 use super::{Kept, One, Render};
 use crate::protocol::BoxProtocol;
+use crate::traits::PaintTransform;
 
 /// What a mounted node shows, lent to the hooks that draw or measure: its configuration and what
 /// its last layout committed.
@@ -171,8 +172,7 @@ impl Presented {
     /// Whether nothing of the child can be seen: its plane is drawn as a line or a point, or
     /// nowhere.
     pub(super) fn is_collapsed(&self) -> bool {
-        let determinant = self.matrix.flattened().determinant();
-        determinant == 0.0 || !determinant.is_finite()
+        PaintTransform::at_rest(self.matrix).is_collapsed()
     }
 
     /// The move the matrix is, which needs no layer of its own.

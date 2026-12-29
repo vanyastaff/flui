@@ -4,7 +4,6 @@
 //! only measures it take every node through both, so the two agree on what it draws.
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Offset, Size};
 
 use super::super::{PaintPanicSite, PipelineOwner};
 use super::caught::PassPaint;
@@ -12,7 +11,7 @@ use super::composer::FragmentComposer;
 use super::effect_layers::own_effect_layers;
 use super::own_reach::OwnReach;
 use super::reach::Reach;
-use super::{AnchorFrame, PaintInputs};
+use super::{PaintInputs, PaintSite};
 use crate::storage::RenderNode;
 
 /// What a walk does with a node it reached.
@@ -55,8 +54,9 @@ pub(super) struct Recorded {
     /// Whether the paint read its anchor: it recorded, and may have placed its
     /// children, where the anchor is, which no flag of the node follows.
     pub(super) read_anchor: bool,
-    /// The paint-anchor frame in force for the node's children.
-    pub(super) anchor: Option<AnchorFrame>,
+    /// Where the node's drawing and its children are painted: its site with the node's own move,
+    /// and with the frame of the node where it is a paint anchor.
+    pub(super) inside: PaintSite,
 }
 
 impl PipelineOwner {
@@ -211,7 +211,7 @@ impl PipelineOwner {
         })
     }
 
-    /// Records the fragment of `node_id` at `origin`, or `None` when its paint panicked: the
+    /// Records the fragment of `node_id` at `site`, or `None` when its paint panicked: the
     /// panic is caught into the pass and the node's box is to be filled.
     ///
     /// The panic of a painter that read back the commands it drew is not the node's where the
@@ -219,13 +219,15 @@ impl PipelineOwner {
     /// not reported and poisons nothing, and the paint that follows calls the painter again.
     ///
     /// The layers of the node's own effects are left in the pass's scratch.
+    /// They are placed where the node lies, and what they hold where its own move puts it
+    /// ([`RenderObject::own_move`](crate::traits::RenderObject::own_move)), as inside the
+    /// transform layer the move stands for.
     pub(super) fn record_node(
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
         node_id: RenderId,
         render_node: &RenderNode,
-        origin: Offset,
-        anchor: Option<AnchorFrame>,
+        site: PaintSite,
         recorded_for: RecordedFor,
     ) -> Option<Recorded> {
         let children = render_node.children().len();
@@ -256,17 +258,6 @@ impl PipelineOwner {
         // view over the `dyn RenderObject` state) and writes into the pass's
         // recorder, which `abandon` returns to where the node began. The node
         // is poisoned and not painted again until its own state changes.
-        // The anchor this node and its subtree measure from: itself when it is
-        // one, otherwise the one its parent passed down.
-        let anchor = if render_node.is_paint_anchor() {
-            Some(AnchorFrame {
-                base: -origin,
-                size: render_node.geometry_box().unwrap_or(Size::ZERO),
-                local: true,
-            })
-        } else {
-            anchor
-        };
         let kind = render_node.kind();
         // The node records after its ancestors' unreplayed operations in the
         // pass's one recorder, and its children record after its own, so a
@@ -275,9 +266,9 @@ impl PipelineOwner {
         // before it interned.
         let recorder = &mut composer.work.recorder.0;
         recorder.begin(
-            origin,
+            site.origin,
             self.device_pixel_ratio(),
-            anchor.map(|frame| frame.at(origin)),
+            None,
             recorded_for == RecordedFor::Measure,
         );
         let own_effects = &mut composer.work.own_effects;
@@ -295,12 +286,15 @@ impl PipelineOwner {
         )
         .source(node_id);
         let painted = flui_foundation::panic::catch(|| {
+            let inside = site.inside(render_node);
+            let anchor = inside.anchor.map(|frame| frame.at(inside.origin));
+            recorder.move_to(inside.origin, anchor);
             render_node.paint_raw(recorder, text, children);
             let start = recorder.end();
-            own_effect_layers(render_node.paint_effects(), origin, own_effects);
-            (start, OwnReach::of(own_effects))
+            own_effect_layers(render_node.paint_effects(), site.origin, own_effects);
+            (start, OwnReach::of(own_effects), inside)
         });
-        let (start, own) = match painted {
+        let (start, own, inside) = match painted {
             Ok(recorded) => {
                 // Of a paint: a measure calls no poisoned node.
                 if self.paint_poison.contains(node_id) {
@@ -349,7 +343,7 @@ impl PipelineOwner {
             end,
             own,
             read_anchor,
-            anchor,
+            inside,
         })
     }
 

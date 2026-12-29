@@ -679,6 +679,14 @@ impl RenderNode {
         effects
     }
 
+    /// How far this node's whole drawing is shown from where it lies, at its committed size
+    /// ([`RenderObject::own_move`](crate::traits::RenderObject::own_move)).
+    #[inline]
+    pub(crate) fn own_move(&self) -> Option<flui_foundation::geometry::Offset> {
+        let size = self.laid_out_size()?;
+        with_entry!(self, entry => entry.render_object().own_move(size))
+    }
+
     fn draws_itself(&self) -> bool {
         with_entry!(self, entry => entry.render_object().draws_itself())
     }

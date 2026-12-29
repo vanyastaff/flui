@@ -64,13 +64,10 @@ use flui_rendering::{
     },
     layout::Room,
     parent_data::BoxParentData,
-    traits::{Motion, PaintEffects, RenderBox, TextBaseline},
+    traits::{Motion, PaintEffects, PaintTransform, RenderBox, TextBaseline},
 };
 
 use crate::decoration_paint::paint_decoration;
-use crate::layout::transform::{
-    matrix_collapses, offset_of_unlayered, paint_transform, transform_owns_layer,
-};
 
 /// A render object that composes `Container`'s optional layers in one node.
 ///
@@ -363,7 +360,7 @@ impl RenderContainer {
     /// never called (ADR-0425 §2).
     ///
     /// Impact matches [`crate::RenderTransform::set_motion`]: a statement that keeps a layer on
-    /// both sides patches it, and one that crosses `transform_owns_layer` repaints.
+    /// both sides patches it, and one that crosses `PaintTransform::needs_layer` repaints.
     pub fn set_transform_motion(&mut self, motion: Motion) -> RenderUpdateImpact {
         if self.transform_motion == motion {
             return RenderUpdateImpact::NONE;
@@ -378,16 +375,15 @@ impl RenderContainer {
         }
     }
 
-    /// Whether [`paint_effects`](RenderBox::paint_effects) currently owns a
-    /// `TransformLayer`.
-    ///
-    /// True only for a matrix [`transform_owns_layer`] carries as a layer with
-    /// the stated motion. Unlike `RenderTransform`, a child is not required: a
-    /// childless container still paints its chrome, so the layer wraps that
-    /// fragment too.
-    fn owns_effect_layer(&self) -> bool {
+    /// What the whole box is shown through.
+    fn shown_through(&self) -> Option<PaintTransform> {
         self.transform()
-            .is_some_and(|matrix| transform_owns_layer(&matrix, self.transform_motion))
+            .map(|matrix| PaintTransform::new(matrix, self.transform_motion))
+    }
+
+    fn owns_effect_layer(&self) -> bool {
+        self.shown_through()
+            .is_some_and(|shown| shown.needs_layer())
     }
 
     /// Builder form of [`set_alignment`](Self::set_alignment).
@@ -524,20 +520,6 @@ impl RenderContainer {
             self.margin.left + padding.left + align_offset.dx,
             self.margin.top + padding.top + align_offset.dy,
         )
-    }
-
-    /// The translation the transform contributes directly in `paint`.
-    ///
-    /// A matrix [`transform_owns_layer`] does not carry as a layer (a
-    /// translation at rest, or the identity while moving) is applied as a
-    /// plain offset with no compositing layer: the same fork `RenderTransform`
-    /// takes, and the reason `Container(transform: translate)` does not pay
-    /// for a layer. Anything else goes through
-    /// [`paint_effects`](RenderBox::paint_effects).
-    fn paint_translation(&self) -> Offset {
-        self.transform()
-            .and_then(|matrix| offset_of_unlayered(&matrix, self.transform_motion))
-            .unwrap_or(Offset::ZERO)
     }
 }
 
@@ -781,16 +763,15 @@ impl RenderBox for RenderContainer {
         // recording draw commands for it produces output that cannot occupy a
         // pixel.
         self.transform()
-            .is_some_and(|matrix| matrix_collapses(&matrix))
+            .is_some_and(|matrix| PaintTransform::at_rest(matrix).is_collapsed())
     }
 
     /// Paints the decoration, then the color, then the child — the order of
     /// the stack this collapses, where `DecoratedBox` encloses `ColoredBox`,
     /// which encloses the content.
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
-        let shift = self.paint_translation();
         let rect = Rect::from_origin_size(
-            Point::new(self.margin.left + shift.dx, self.margin.top + shift.dy),
+            Point::new(self.margin.left, self.margin.top),
             self.inner_size,
         );
 
@@ -813,7 +794,7 @@ impl RenderBox for RenderContainer {
             }
         }
         if self.has_child {
-            ctx.paint_child_at(self.child_offset + shift);
+            ctx.paint_child();
         }
     }
 
@@ -830,42 +811,17 @@ impl RenderBox for RenderContainer {
 
     /// Reports the transform, with its stated motion, for the pipeline to wrap
     /// the whole recorded fragment, decoration included, in a `TransformLayer`.
-    ///
-    /// A matrix [`paint`](RenderBox::paint) applies as a plain offset
-    /// (`paint_translation`) is excluded: reporting
-    /// it here too would translate the content twice.
     fn paint_effects(&self, _size: Size) -> PaintEffects {
-        match self.transform() {
-            Some(matrix) if offset_of_unlayered(&matrix, self.transform_motion).is_none() => {
-                PaintEffects::NONE.with_transform(paint_transform(matrix, self.transform_motion))
+        match self.shown_through() {
+            Some(shown) if shown.move_without_layer().is_none() => {
+                PaintEffects::NONE.with_transform(shown)
             }
             _ => PaintEffects::NONE,
         }
     }
 
-    /// The whole transform, a translation at rest included: `paint` applies that
-    /// one to the decoration and color as an offset rather than a layer.
-    fn drawn_transform(&self, _size: Size) -> Option<Matrix4> {
-        self.transform()
-    }
-
-    /// Folds the transform and the child's offset into a child-to-parent
-    /// mapping.
-    ///
-    /// Unconditional in the transform, unlike `paint_effects` above: a pure
-    /// translation still moves the child, and `local_to_global` and every
-    /// hero flight built on it need that term in both branches.
-    fn apply_paint_transform(
-        &self,
-        _child: usize,
-        child_offset: Offset,
-        _size: Size,
-        transform: &mut Matrix4,
-    ) {
-        if let Some(matrix) = self.transform() {
-            *transform *= matrix;
-        }
-        *transform *= Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
+    fn own_move(&self, _size: Size) -> Option<Offset> {
+        self.shown_through()?.move_without_layer()
     }
 
     fn hit_test_transform(&self, _size: Size, _at: flui_layer::TrackTime) -> Option<Matrix4> {

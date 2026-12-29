@@ -45,6 +45,7 @@ mod intrinsics_cache;
 mod layout_cycle_guard;
 #[path = "layout_dirty_root.rs"]
 mod layout_dirty_root;
+mod own_moves;
 #[path = "snapshot_paints.rs"]
 mod snapshot_paints;
 #[path = "subscriber_panics.rs"]
