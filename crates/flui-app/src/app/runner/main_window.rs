@@ -17,7 +17,7 @@ use crate::app::{
     application::WindowErrorObserver,
     application::{DesktopRun, StartupWindow},
     application_control::{AppHandle, AppWindowError, Ingress, contain},
-    hot_reload::{DevReload, LoopReload},
+    hot_reload::LoopReload,
 };
 use flui_engine::RasterPlacement;
 use flui_foundation::panic::catch;
@@ -865,11 +865,7 @@ where
         );
         APP_RUNTIME.with(|slot| slot.borrow_mut().pending_registration = pending);
     }
-    let draws_scenes = application
-        .config
-        .dev_reload
-        .as_ref()
-        .is_some_and(DevReload::draws_scenes);
+    let scene_hook = application.config.dev_scene.is_some();
     let started = start_or_forward(
         application,
         move || {
@@ -883,7 +879,7 @@ where
             #[cfg(not(native_journal))]
             let backend = None;
             let journal = super::journal_start::JournalStart::begin(backend);
-            let placement = super::raster_host::desktop_placement(host, draws_scenes);
+            let placement = super::raster_host::desktop_placement(host, scene_hook);
             let started = start_host(host, app_id.as_ref(), one_instance)?;
             if started.is_some() {
                 journal.release_to_loop();
@@ -1285,7 +1281,7 @@ where
 pub(in crate::app) struct DesktopLoop {
     /// The development reload the loop attached: the tool's, not the
     /// application's, so a restart does not install the later application's
-    /// `AppConfig::dev_reload`.
+    /// `AppConfig::dev_reload` or `dev_scene`.
     pub(super) reload: LoopReload,
     /// What the driver agent's disconnect quits; each composed application
     /// arms it with its own ingress.
@@ -2318,10 +2314,6 @@ mod tests {
         }
         struct Counting(Arc<Counts>);
         impl flui_view::dev_reload::DevReloadHook for Counting {
-            fn draws_scenes(&self) -> bool {
-                false
-            }
-
             fn attach(&mut self, _wake: flui_view::dev_reload::ReloadWake) {
                 self.0.attaches.fetch_add(1, Ordering::SeqCst);
             }

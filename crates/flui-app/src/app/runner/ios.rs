@@ -475,7 +475,7 @@ pub(super) struct IosFrameDriver {
     /// The colour the window was last told.
     uncovered: Option<flui_painting::styling::OpaqueColor>,
     code_reload: RuntimeReload,
-    /// The same hook's scene plugin, which may draw this scene's frame in
+    /// The loop's scene hook, which may draw this scene's frame in
     /// place of the widget tree (ADR-0391).
     scene_plugin: ScenePlugin,
 }

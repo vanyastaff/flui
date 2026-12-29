@@ -92,10 +92,6 @@ impl Scripted {
 }
 
 impl DevReloadHook for Scripted {
-    fn draws_scenes(&self) -> bool {
-        false
-    }
-
     fn attach(&mut self, wake: ReloadWake) {
         let mut script = self.0.lock();
         script.attaches += 1;
@@ -180,10 +176,6 @@ struct Panics {
 }
 
 impl DevReloadHook for Panics {
-    fn draws_scenes(&self) -> bool {
-        false
-    }
-
     fn attach(&mut self, _wake: ReloadWake) {
         self.calls.fetch_add(1, Ordering::SeqCst);
         assert!(!self.in_attach, "attach panics");
@@ -1068,7 +1060,7 @@ fn a_retired_ui_runtime_leaves_the_record() {
     let (ui_runtime, handle) = registered(&reload);
     let record_holds = |id| {
         reload
-            .0
+            .reload
             .as_ref()
             .expect("the hook is installed")
             .0

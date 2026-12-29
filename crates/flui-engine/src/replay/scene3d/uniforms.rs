@@ -114,6 +114,7 @@ pub(super) const SHADOW_VIEW_STRIDE: u64 = 256;
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct MeshInstance {
     pub(super) model: [f32; 16],
+    /// `w` how much of the occlusion map is applied.
     pub(super) normal_col0: [f32; 4],
     pub(super) normal_col1: [f32; 4],
     pub(super) normal_col2: [f32; 4],

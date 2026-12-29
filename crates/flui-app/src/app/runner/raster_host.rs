@@ -749,7 +749,7 @@ fn damage_mode() -> DamageMode {
 /// Win32's start a frame once its swap chain does not hold it back (ADR-0495), so what a
 /// thread takes off the owner there is the encoding and the submission, not a
 /// wait. The headless host stays inline, as ADR-0305 §10 places it, and so does
-/// every host whose development hook draws scenes (`draws_scenes`, ADR-0391 §2):
+/// every host of an application with a scene hook (`scene_hook`, ADR-0391 §2):
 /// a scene lent for one call is drawn within it.
 #[cfg_attr(
     all(
@@ -760,10 +760,10 @@ fn damage_mode() -> DamageMode {
 )]
 pub(crate) fn desktop_placement(
     host: flui_native::CurrentHost,
-    draws_scenes: bool,
+    scene_hook: bool,
 ) -> RasterPlacement {
     match host {
-        _ if draws_scenes => RasterPlacement::Inline,
+        _ if scene_hook => RasterPlacement::Inline,
         #[cfg(target_os = "linux")]
         flui_native::CurrentHost::Wayland | flui_native::CurrentHost::X11 => {
             RasterPlacement::Threaded

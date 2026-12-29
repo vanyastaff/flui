@@ -35,9 +35,14 @@ where
 
     tracing::info!("Starting Android platform via flui-native");
 
-    // The application's development reload hook may own frames with a scene
-    // plugin (`flui run --scene`); inert unless one is installed.
-    let hot_reload = ScenePlugin::from_config(&config, app.internal_data_path().as_deref());
+    // The application's scene hook may own frames (`flui run --scene`); inert unless one is
+    // installed.
+    let scene_plugin = ScenePlugin::build(&config);
+    crate::app::hot_reload::log_undriven_hooks(&config);
+    crate::app::hot_reload::warn_of_an_unloaded_plugin(
+        &config,
+        app.internal_data_path().as_deref(),
+    );
     // Before the platform, whose registries report only to a capture already installed; ended
     // if the platform fails to start or nobody serves the agent.
     let journal = super::journal_start::JournalStart::begin(Some(
@@ -98,7 +103,7 @@ where
     fn bootstrap_android<V>(
         root: V,
         config: AppConfig,
-        hot_reload: ScenePlugin,
+        scene_plugin: ScenePlugin,
     ) -> anyhow::Result<()>
     where
         V: View + Clone + 'static,
@@ -260,7 +265,10 @@ where
         install_input_wiring(owner_dispatch, window.as_ref());
 
         let frame = installation.frame_driver(super::frame_driver::FrameDriver::Android(
-            AndroidFrameDriver { raster, hot_reload },
+            AndroidFrameDriver {
+                raster,
+                scene_plugin,
+            },
         ))?;
         let binding = frame.binding;
         routes.route_frame_requested(move |request| {
@@ -400,7 +408,7 @@ where
             // `?` converts `bootstrap_android`'s `anyhow::Error` into the
             // callback's opaque `BootstrapError` (anyhow's own `From` impl),
             // exactly as `run_desktop`'s closure does.
-            bootstrap_android(root, config, hot_reload).inspect_err(|error| {
+            bootstrap_android(root, config, scene_plugin).inspect_err(|error| {
                 refusal.set(
                     error
                         .downcast_ref::<flui_engine::Error>()
@@ -445,7 +453,7 @@ where
 
 pub(super) struct AndroidFrameDriver {
     raster: RasterSlot,
-    hot_reload: crate::app::hot_reload::ScenePlugin,
+    scene_plugin: crate::app::hot_reload::ScenePlugin,
 }
 
 impl AndroidFrameDriver {
@@ -465,7 +473,7 @@ impl AndroidFrameDriver {
         presentation: flui_foundation::PresentationId,
     ) {
         let raster = &self.raster;
-        let hot_reload = &self.hot_reload;
+        let scene_plugin = &self.scene_plugin;
         // The gate half of the wake runs inside one ui_runtime entry
         // and decides; the pump below enters the ui_runtime itself.
         let raster_deadline = raster.frame_deadline();
@@ -482,7 +490,7 @@ impl AndroidFrameDriver {
             // A live scene plugin owns this presentation's frame
             // (`ScenePlugin::own_frame`, the rule every native runner
             // follows, ADR-0391).
-            if let Some(owned) = hot_reload.own_frame(ui_runtime, raster) {
+            if let Some(owned) = scene_plugin.own_frame(ui_runtime, raster) {
                 return (WakeAction::Skip, now, None, Some(owned));
             }
 
