@@ -48,7 +48,12 @@ impl CubeLevel {
             for row in 0..half {
                 for column in 0..half {
                     let at = 2 * (row * whole + column);
-                    let four = [side[at], side[at + 1], side[at + whole], side[at + whole + 1]];
+                    let four = [
+                        side[at],
+                        side[at + 1],
+                        side[at + whole],
+                        side[at + whole + 1],
+                    ];
                     texels.push(mean(four));
                 }
             }
@@ -58,7 +63,7 @@ impl CubeLevel {
 
     /// The radiance from `direction`, of any length, between the four texels about it. A texel past
     /// the edge of a face is the one of the next face it looks through, so no edge shows.
-    fn sample(&self, direction: [f32; 3]) -> [f32; 3] {
+    pub(super) fn sample(&self, direction: [f32; 3]) -> [f32; 3] {
         let (face, u, v) = face_of(direction);
         let side = self.face as f32;
         let (x, y) = ((u + 1.0) * 0.5 * side - 0.5, (v + 1.0) * 0.5 * side - 0.5);
@@ -95,19 +100,6 @@ impl CubeLevel {
         let side = self.face as usize;
         self.texels[(face * side + row as usize) * side + column as usize]
     }
-}
-
-/// The radiance from `direction` between the two of `levels` about `level`.
-pub(super) fn sample_between(levels: &[CubeLevel], level: f32, direction: [f32; 3]) -> [f32; 3] {
-    let last = levels.len() - 1;
-    let lower = (level as usize).min(last);
-    let near = levels[lower].sample(direction);
-    if lower == last {
-        return near;
-    }
-    let far = levels[lower + 1].sample(direction);
-    let share = level - lower as f32;
-    std::array::from_fn(|channel| near[channel] + (far[channel] - near[channel]) * share)
 }
 
 /// The unit direction the texel `index` of a level with faces of `face` texels looks in.

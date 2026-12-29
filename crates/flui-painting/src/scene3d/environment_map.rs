@@ -22,11 +22,13 @@ const MIN_FACE: u32 = 64;
 /// The texels a side of a face of the last level has, which roughness 1 reads: its lobe is far
 /// wider than one of them.
 const LAST_FACE: u32 = 8;
-/// A level with faces of this side or less is integrated over every texel of the source level with
-/// this side, and a larger one from [`LOBE_SAMPLES`] of its lobe.
+/// The roughness from which a level is summed over every texel of the source level with faces of
+/// [`INTEGRATED_FACE`]; a sharper level reads [`LOBE_SAMPLES`] of its lobe.
+const INTEGRATED_ROUGHNESS: f32 = 0.5;
+/// The texels a side of a face of that source level has: 5.6 degrees each, narrow beside the lobe.
 const INTEGRATED_FACE: u32 = 16;
 /// The directions a texel of a level reads its lobe from.
-const LOBE_SAMPLES: usize = 48;
+const LOBE_SAMPLES: usize = 32;
 /// How much wider than its share of the lobe a sample reads: the constant `K` of Filament's
 /// pre-filtered importance sampling.
 const SAMPLE_OVERLAP: f32 = 4.0;
@@ -105,7 +107,7 @@ impl EnvironmentMap {
             let alpha = roughness * roughness;
             let filtered = match level {
                 0 => None,
-                _ if side <= INTEGRATED_FACE => {
+                _ if roughness >= INTEGRATED_ROUGHNESS => {
                     let source = &sources[(face / INTEGRATED_FACE).ilog2() as usize];
                     Some(integrated(source, side, alpha))
                 }
@@ -180,11 +182,11 @@ fn texels_of(face: u32, levels: u32) -> usize {
         .sum()
 }
 
-/// One direction of a lobe around `+Z`, and the level of the source it reads.
+/// One direction of a lobe around `+Z`, and the level of the source it reads there.
 struct LobeSample {
     direction: [f32; 3],
     weight: f32,
-    level: f32,
+    level: usize,
 }
 
 /// The directions a texel of one level reads: the light a surface seen head on reflects under the
@@ -217,7 +219,9 @@ impl Lobe {
             samples.push(LobeSample {
                 direction: [sin_l * phi.cos(), sin_l * phi.sin(), n_dot_l],
                 weight: n_dot_l,
-                level: (0.5 * (SAMPLE_OVERLAP * solid_angle / texel).log2()).max(0.0),
+                level: (0.5 * (SAMPLE_OVERLAP * solid_angle / texel).log2())
+                    .round()
+                    .max(0.0) as usize,
             });
         }
         let total: f32 = samples.iter().map(|sample| sample.weight).sum();
@@ -237,7 +241,7 @@ impl Lobe {
                 let direction = std::array::from_fn(|axis| {
                     tangent[axis] * x + bitangent[axis] * y + normal[axis] * z
                 });
-                let radiance = cube::sample_between(sources, sample.level, direction);
+                let radiance = sources[sample.level.min(sources.len() - 1)].sample(direction);
                 for (sum, radiance) in sum.iter_mut().zip(radiance) {
                     *sum += radiance * sample.weight;
                 }

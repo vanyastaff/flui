@@ -49,12 +49,17 @@ fn measure() {
         let image = panorama(width, |d| [(window(d) * 255.0) as u8; 3]);
         let start = std::time::Instant::now();
         let map = EnvironmentMap::try_from_equirect(&image).expect("a map");
-        println!("{width}: {:?} {map:?} {} bytes", start.elapsed(), map.texels().len() * 4);
+        println!(
+            "{width}: {:?} {map:?} {} bytes",
+            start.elapsed(),
+            map.texels().len() * 4
+        );
         for level in 1..map.level_count() {
             let roughness = level as f32 / (map.level_count() - 1) as f32;
-            let source = CubeLevel::from_directions(64, |d| [window(d); 3]);
+            let source =
+                CubeLevel::from_directions(if level == 1 { 256 } else { 64 }, |d| [window(d); 3]);
             let texels = level_of(&map, level);
-            let stride = (texels.len() / 300).max(1);
+            let stride = (texels.len() / 100).max(1);
             let side = map.face_size() >> level;
             let _ = side;
             let (mut worst, mut sum, mut n) = (0.0_f32, 0.0_f32, 0);
