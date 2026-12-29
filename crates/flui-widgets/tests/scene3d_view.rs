@@ -14,6 +14,7 @@ use flui_painting::scene3d::{
 };
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
+use flui_semantics::SemanticsRole;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{Tester, find, matcher};
@@ -473,6 +474,7 @@ impl ViewState<TurnedCard> for TurnedCardState {
     fn build(&self, view: &TurnedCard, ctx: &dyn BuildContext) -> impl IntoView {
         let turn = self.turn;
         let taps = Rc::clone(&view.taps);
+        let now = turn.get(ctx);
         let scene = Scene3d::new(Camera3d::perspective(
             [0.0, 0.0, 4.0],
             [0.0, 0.0, 0.0],
@@ -481,19 +483,23 @@ impl ViewState<TurnedCard> for TurnedCardState {
         .with_instance(MeshInstance3d::new(
             Mesh3d::quad(2.0, 2.0),
             PbrMaterial::from_color(Color::WHITE, 0.5),
-            Matrix4::rotation_y(turn.get(ctx)),
+            Matrix4::rotation_y(now),
         ));
-        let button = Semantics::new().label("Buy").button(true).child(
-            GestureDetector::new()
-                .behavior(HitTestBehavior::Opaque)
-                .on_tap(move |_ctx| taps.set(taps.get() + 1))
-                .child(SizedBox::new(80.0, 40.0)),
-        );
+        let button = Semantics::new()
+            .container(true)
+            .role(SemanticsRole::Button)
+            .label("Buy")
+            .child(
+                GestureDetector::new()
+                    .behavior(HitTestBehavior::Opaque)
+                    .on_tap(move |_ctx| taps.set(taps.get() + 1))
+                    .child(SizedBox::new(80.0, 40.0)),
+            );
         let (left, top) = BUTTON_ORIGIN;
         Stack::new((
             GestureDetector::new()
                 .behavior(HitTestBehavior::Opaque)
-                .on_tap(move |ctx| turn.set(ctx, turn.get(ctx) + std::f64::consts::PI))
+                .on_tap(move |ctx| turn.set(ctx, now + std::f64::consts::PI))
                 .child(SizedBox::expand()),
             Scene3dView::new(scene).surface(
                 0,
