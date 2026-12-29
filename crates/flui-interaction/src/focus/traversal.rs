@@ -265,7 +265,18 @@ pub(super) fn linear_step(
     direction: TraversalDirection,
 ) -> ResolvedStep {
     let Some(current) = current else {
-        return scope.step(None, direction);
+        // A scope that holds the focus with nothing in it to enter has no place in
+        // the order around it, so the scope around it is entered as if anew.
+        let mut scope = Rc::clone(scope);
+        loop {
+            let step = scope.step(None, direction);
+            let leaves = matches!(step, ResolvedStep::None)
+                && scope.traversal_edge_behavior() == TraversalEdgeBehavior::ParentScope;
+            match scope.as_focus_node().enclosing_scope() {
+                Some(around) if leaves => scope = around,
+                _ => return step,
+            }
+        }
     };
     let transitions = manager.transitions();
     let current_generation = current.attachment_generation();

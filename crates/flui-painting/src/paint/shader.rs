@@ -216,6 +216,7 @@ impl Shader {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct ImageShader {
     /// Optional image tiled by this shader.
     #[cfg_attr(feature = "serde", serde(skip))]
@@ -460,7 +461,9 @@ struct FragmentProgramInner {
 /// Reusable custom WGSL fragment program definition.
 ///
 /// User WGSL code defines `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`
-/// returning straight RGBA (`0.0..=1.0`), and reads custom uniforms from
+/// returning straight RGBA in extended sRGB, whose colour may lie past `0.0..=1.0` as a
+/// [`Color`]'s may (an HDR highlight, a colour outside sRGB) and whose alpha is clamped to it,
+/// and reads custom uniforms from
 /// `flui_uniform(index: u32) -> vec4<f32>`. `uv` is `0.0` to `1.0` over the box of
 /// what is filled; over a mesh of `Canvas::draw_vertices` it is the texture
 /// coordinate in that box, past the ends where the coordinate is. The engine wraps the function with
@@ -710,6 +713,8 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "screenDerivatives"
             | "normalPixel"
             | "edgeCoverage"
+            | "sideCoverage"
+            | "isUneven"
             | "spanInPixel"
             | "CIRCLE_CORNER_CUT"
             | "SQUIRCLE_CORNER_CUT"
@@ -770,12 +775,36 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "magnifies_for_cubic"
             | "MITCHELL_B"
             | "MITCHELL_C"
-            | "clamp_premultiplied"
+            | "ColorSpan"
+            | "unit_span"
+            | "span_with"
+            | "clamp_to_span"
             | "VertexOutput"
             | "FilterVertexOutput"
             | "buildHostVertexOutput"
+            | "answeredColor"
             | "programUv"
             | "withVertexColor"
+            | "shapeCoverage"
+            | "path_sheet"
+            | "PATH_SHEET_WIDTH_SHIFT"
+            | "PATH_SHEET_WIDTH_MASK"
+            | "PATH_TILE"
+            | "PATH_REACH"
+            | "PATH_MAX_HALF_BOX"
+            | "PATH_UPRIGHT"
+            | "PATH_FIRST_BITS"
+            | "PATH_RIGHT_SHIFT"
+            | "PATH_BOTTOM_SHIFT"
+            | "PATH_EVEN_ODD"
+            | "PATH_HARD"
+            | "PATH_POINT"
+            | "PATH_TIE"
+            | "pathCornerInReach"
+            | "pathHalfBox"
+            | "pathPieceArea"
+            | "pathCoverage"
+            | "vs_tiles"
             | "blendVertexColor"
             | "vs_main"
             | "vs_mesh"

@@ -92,10 +92,10 @@ fn version() -> flui_layer::SceneVersion {
         content: Arc::new(content.finish()),
     });
     owner
-        .apply(SurfaceKey {
-            size: (SIDE, SIDE),
-            generation: flui_foundation::SurfaceGeneration::ZERO,
-        })
+        .apply(SurfaceKey::new(
+            (SIDE, SIDE),
+            flui_foundation::SurfaceGeneration::ZERO,
+        ))
         .expect("the scene applies");
     owner.current().clone()
 }

@@ -143,6 +143,7 @@ impl UiRuntime {
             floor_owed,
             window_snapshot,
             track_ticks,
+            tracks_in_frames,
         } = services;
 
         // The ui_runtime's scheduler fires the SAME platform wake its presentation
@@ -252,10 +253,12 @@ impl UiRuntime {
             input_taps: crate::InputTaps::new(Arc::clone(&wake)),
             decision_recorder: super::recording::DecisionRecorder::default(),
             agent_side: Cell::new(None),
+            agent_dialogs: std::cell::OnceCell::new(),
             composes_host_half,
             floor_owed,
             window_snapshot,
             track_ticks,
+            tracks_in_frames,
             native_lines: RefCell::new(None),
             wake,
             owner_turn,

@@ -23,15 +23,28 @@ use std::time::Duration;
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use flui_native::testing::app::{AppCall, AppLog};
-use flui_native::{AppHandler, MacOSPlatform, Platform as _, QuitAnswer};
-use flui_platform::Launch;
+use flui_native::{
+    AppHandler, MacOSPlatform, OwnerPlatform, Platform as _, QuitAnswer, WindowOpen,
+};
+use flui_platform::input::keyboard::{Key, Modifiers};
+use flui_platform::menu::{
+    BarPlace, MenuBarEvent, MenuBarMenus, MenuBarPicture, MenuCommand, MenuEntryId, MenuKey,
+    MenuTable,
+};
+use flui_platform::{Launch, WindowCommand, WindowOptions};
+use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, class, msg_send};
-use objc2_app_kit::{NSApplication, NSApplicationDidFinishLaunchingNotification};
-use objc2_foundation::{
-    NSError, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString, NSURL,
+use objc2_app_kit::{
+    NSApplication, NSApplicationDidFinishLaunchingNotification, NSEvent, NSEventModifierFlags,
+    NSEventType,
 };
+use objc2_foundation::{
+    NSError, NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSString, NSURL,
+};
+
+use super::cases;
 
 /// `kCoreEventClass`, the class of the events every application answers.
 const CORE_EVENT: u32 = u32::from_be_bytes(*b"aevt");
@@ -226,6 +239,129 @@ pub(super) fn the_standard_menus_are_there_while_the_loop_runs() {
 
     assert!(!patience.ran_out(), "Quit reached no one: {log:?}");
     assert!(app.mainMenu().is_none(), "the bar goes with the loop");
+}
+
+/// The entries of a window join the standard ones while it is the one in front, and
+/// one of them is chosen by the pointer and by its key once, where the window says it
+/// can be (ADR-0557 §7 to §11).
+pub(super) fn the_bar_has_the_entries_of_the_window_in_front() {
+    let main = MainThreadMarker::new().expect("the cases run on the main thread");
+    let app = cases::launched(main);
+    let platform = MacOSPlatform::try_new().expect("the AppKit platform");
+    let log = AppLog::new();
+    log.bootstrap(move |owner| {
+        work_the_bar(&app, &owner);
+        owner.quit();
+        Ok(())
+    });
+    log.answer_quit_with(|| QuitAnswer::Quit);
+    Box::new(platform)
+        .run(Rc::clone(&log) as Rc<dyn AppHandler>)
+        .expect("the loop ran");
+}
+
+fn work_the_bar(app: &NSApplication, owner: &OwnerPlatform) {
+    let picture = |label: &'static str| {
+        let key = MenuKey::new(Key::character("j"), Modifiers::META);
+        let entry = MenuCommand::new(label, label).key(key).into();
+        let menus = [(BarPlace::File, "File".into(), vec![entry])];
+        let menus = MenuBarMenus::try_new(None, None, menus).expect("a well formed menu");
+        MenuTable::new().draw_bar(&menus).expect("ids left")
+    };
+    let open = |picture: &MenuBarPicture| {
+        let handler = RecordingWindowHandler::new();
+        let opened = owner.open_window(WindowOptions::default(), Rc::clone(&handler) as _);
+        let WindowOpen::Ready(window) = opened.expect("a window opens") else {
+            panic!("a window opens at once in the bootstrap");
+        };
+        let menus = WindowCommand::MenuBar(Some(Box::new(picture.clone())));
+        cases::command_to(&*window, menus);
+        (window, handler)
+    };
+    let file = || {
+        let bar = app.mainMenu().expect("the host installs a menu bar");
+        let file = bar.itemAtIndex(1).and_then(|item| item.submenu());
+        file.expect("the File menu")
+    };
+    let shows = |first: &str| {
+        cases::run_until(|| {
+            let entry = file().itemAtIndex(0);
+            entry.is_some_and(|entry| entry.title().to_string() == first)
+        })
+    };
+    let chosen = |handler: &RecordingWindowHandler| -> Vec<MenuEntryId> {
+        let calls = handler.take_calls().into_iter();
+        let events = calls.filter_map(|call| match call {
+            HandlerCall::MenuBar(MenuBarEvent::Chosen(id)) => Some(id),
+            _ => None,
+        });
+        events.collect()
+    };
+    let (save, export) = (picture("Save"), picture("Export"));
+    let [saves, exports] = [&save, &export].map(|bar| bar.menus[0].menu.entries()[0].id);
+    let (first, first_heard) = open(&save);
+    let (second, second_heard) = open(&export);
+    let key = || {
+        let letter = NSString::from_str("j");
+        let key = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,
+            NSPoint::new(0.0, 0.0),
+            NSEventModifierFlags::Command,
+            0.0,
+            cases::ns_window_of(&*first).windowNumber(),
+            None,
+            &letter,
+            &letter,
+            false,
+            0x26,
+        );
+        key.expect("AppKit makes a key event")
+    };
+    let press = || {
+        let bar = app.mainMenu().expect("the host installs a menu bar");
+        bar.performKeyEquivalent(&key())
+    };
+
+    cases::key_window_notice(&cases::ns_window_of(&*second), true);
+    assert!(shows("Export"), "the second window is in front");
+    cases::key_window_notice(&cases::ns_window_of(&*first), true);
+    assert!(shows("Save"), "the first one is");
+    assert_eq!(file().numberOfItems(), 3, "a line, and the standard Close");
+
+    // The entry is off until the window says it can be chosen.
+    let _ = press();
+    assert_eq!(chosen(&first_heard), []);
+    first_heard.react_to_menu_entry(move |id| id == saves);
+    second_heard.react_to_menu_entry(move |id| id == exports);
+    file().update();
+    let entry = file().itemAtIndex(0).expect("the entry");
+    assert!(entry.isEnabled());
+    file().performActionForItemAtIndex(0);
+    assert!(press(), "the key belongs to the entry");
+    assert_eq!(chosen(&first_heard), [saves, saves]);
+    assert_eq!(chosen(&second_heard), []);
+
+    // The key by way of the window: its content hears it, and leaves it on purpose.
+    let window = cases::ns_window_of(&*first);
+    let view = cases::ns_view_of(&*first);
+    assert!(window.makeFirstResponder(Some(&view)));
+    view.performKeyEquivalent(&key());
+    assert_eq!(chosen(&first_heard), []);
+
+    // Another window is in front already, and the entries are the first one's until
+    // the loop draws the bar anew.
+    cases::key_window_notice(&cases::ns_window_of(&*second), true);
+    file().performActionForItemAtIndex(0);
+    assert_eq!(chosen(&first_heard), [saves]);
+    cases::key_window_notice(&cases::ns_window_of(&*first), true);
+
+    // The bar is empty of them once the window closed, and the other one's as it
+    // comes to the front.
+    cases::command_to(&*first, WindowCommand::Close);
+    cases::key_window_notice(&cases::ns_window_of(&*second), true);
+    assert!(shows("Export"));
+    cases::command_to(&*second, WindowCommand::Close);
+    assert!(shows("Close"), "the standard menus alone");
 }
 
 /// The Dock's Quit asks the application and does not end it: an application

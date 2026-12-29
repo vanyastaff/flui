@@ -881,6 +881,14 @@ fn path_geometry_contract() {
                 path_geometry::a_quadratic_with_its_control_on_an_end_points_along_the_chord,
             ),
             (
+                "a_cubic_with_controls_on_an_end_points_at_the_next_control",
+                path_geometry::a_cubic_with_controls_on_an_end_points_at_the_next_control,
+            ),
+            (
+                "a_query_answers_where_a_cut_at_its_distance_ends",
+                path_geometry::a_query_answers_where_a_cut_at_its_distance_ends,
+            ),
+            (
                 "transform_maps_the_curves_and_refuses_perspective",
                 path_geometry::transform_maps_the_curves_and_refuses_perspective,
             ),
@@ -1707,6 +1715,10 @@ fn damage_extent_contract() {
                 damage_extent::a_shadows_extent_is_carried_by_a_scale_of_the_axes_apart,
             ),
             (
+                "a_border_extent_is_its_outer_edge",
+                damage_extent::a_border_extent_is_its_outer_edge,
+            ),
+            (
                 "a_box_shadow_extent_is_its_moved_silhouette_and_its_blur",
                 damage_extent::a_box_shadow_extent_is_its_moved_silhouette_and_its_blur,
             ),
@@ -1946,8 +1958,20 @@ fn decoration_contract() {
                 decoration_unit::overlapping_radii_are_fitted_once_for_every_edge,
             ),
             (
-                "a_circle_border_of_uneven_widths_is_one_ring",
-                decoration_unit::a_circle_border_of_uneven_widths_is_one_ring,
+                "a_circle_border_of_sides_that_differ_is_one_band",
+                decoration_unit::a_circle_border_of_sides_that_differ_is_one_band,
+            ),
+            (
+                "a_side_below_zero_leaves_the_hole_in_its_box",
+                decoration_unit::a_side_below_zero_leaves_the_hole_in_its_box,
+            ),
+            (
+                "a_border_of_several_colors_is_one_band_where_its_sides_meet",
+                decoration_unit::a_border_of_several_colors_is_one_band_where_its_sides_meet,
+            ),
+            (
+                "a_table_border_of_two_colors_has_round_corners",
+                decoration_unit::a_table_border_of_two_colors_has_round_corners,
             ),
             (
                 "a_circle_cuts_its_image_where_it_stands",
@@ -1956,6 +1980,26 @@ fn decoration_contract() {
             (
                 "decoration_image_filter_quality_propagates_to_display_list",
                 decoration_unit::decoration_image_filter_quality_propagates_to_display_list,
+            ),
+            (
+                "a_border_stands_where_its_alignment_says",
+                decoration_unit::a_border_stands_where_its_alignment_says,
+            ),
+            (
+                "each_side_of_a_border_has_its_own_alignment",
+                decoration_unit::each_side_of_a_border_has_its_own_alignment,
+            ),
+            (
+                "a_border_around_a_small_box_may_be_wider_than_it",
+                decoration_unit::a_border_around_a_small_box_may_be_wider_than_it,
+            ),
+            (
+                "a_side_that_fades_in_keeps_its_alignment",
+                decoration_unit::a_side_that_fades_in_keeps_its_alignment,
+            ),
+            (
+                "a_rounded_box_cuts_its_image",
+                decoration_unit::a_rounded_box_cuts_its_image,
             ),
             (
                 "a_decoration_stays_in_the_bounds_it_states",
@@ -2091,6 +2135,10 @@ fn text_context_contract() {
             (
                 "two_ui_runtimes_shape_in_parallel",
                 text_context::two_ui_runtimes_shape_in_parallel,
+            ),
+            (
+                "runs_between_rows_are_the_ones_that_ink_there",
+                text_context::runs_between_rows_are_the_ones_that_ink_there,
             ),
             (
                 "a_face_registered_after_the_fork_shapes_in_every_ui_runtime",
@@ -2298,6 +2346,10 @@ fn golden_store_contract() {
             (
                 "a_record_that_is_missing_or_misspelled_is_refused",
                 gs::a_record_that_is_missing_or_misspelled_is_refused,
+            ),
+            (
+                "a_store_begins_with_the_adapter_of_its_first_run",
+                gs::a_store_begins_with_the_adapter_of_its_first_run,
             ),
             (
                 "a_reference_that_does_not_decode_is_an_error",

@@ -221,7 +221,9 @@ impl super::FramePainter {
         );
 
         // No instance blurs an arc: its path does, a shader through the blur included.
-        if paint.mask_filter.is_some() && arc_draws(rect, sweep_angle) {
+        // `DrawBatcher::draw_arc` refuses an arc that is not finite, blurred or not.
+        let is_finite = rect.is_finite() && start_angle.is_finite() && sweep_angle.is_finite();
+        if paint.mask_filter.is_some() && is_finite && arc_draws(rect, sweep_angle) {
             let arc = arc_path(rect, start_angle, sweep_angle, use_center);
             self.draw_path(&arc, paint);
             return;
@@ -282,6 +284,14 @@ impl super::FramePainter {
             ..
         } = self.recording();
         batcher.draw_drrect(&mut target, state, outer, inner, paint);
+    }
+
+    /// Draw the band of a border whose sides differ, one `EllipticalRectInstance`.
+    pub(crate) fn draw_border(&mut self, band: &flui_painting::BorderBand) {
+        let super::RecordBorrows {
+            mut target, state, ..
+        } = self.recording();
+        super::DrawBatcher::draw_border(&mut target, state, band);
     }
 
     /// Draw a line segment from `p1` to `p2`.
@@ -363,7 +373,7 @@ impl super::FramePainter {
             glyph_atlas,
             ..
         } = self.recording();
-        crate::record::batches::DrawBatcher::draw_paragraph(
+        let drawn = crate::record::batches::DrawBatcher::draw_paragraph(
             &mut target,
             state,
             glyph_atlas,
@@ -372,6 +382,7 @@ impl super::FramePainter {
             &fill,
             how,
         );
+        self.note_paragraph(drawn);
     }
 
     /// Draws the shadow `paragraph`'s glyphs cast, the paragraph's top-left
@@ -411,7 +422,7 @@ impl super::FramePainter {
             glyph_atlas,
             ..
         } = self.recording();
-        crate::record::batches::DrawBatcher::draw_paragraph(
+        let drawn = crate::record::batches::DrawBatcher::draw_paragraph(
             &mut target,
             state,
             glyph_atlas,
@@ -420,6 +431,7 @@ impl super::FramePainter {
             &flui_painting::GlyphFill::Color(color),
             how,
         );
+        self.note_paragraph(drawn);
         if blur.is_some() {
             self.restore_layer();
         }

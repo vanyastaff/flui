@@ -220,6 +220,9 @@ fn only_these_rows_change_the_app() {
             "app.launch",
             "app.reload",
             "clock.set",
+            "dialog.answer",
+            "dialog.answer_path",
+            "dialog.set_answerer",
             "element.double_tap",
             "element.drag_to",
             "element.fling",
@@ -506,7 +509,6 @@ fn every_gesture_is_a_window_method_held_for_its_act_timeout_and_its_play() {
         driver_composed,
         [
             "app.launch",
-            "audit.screen",
             "input.perform_actions",
             "perf.expect",
             "session.attach",

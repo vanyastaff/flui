@@ -575,12 +575,12 @@ const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 ///   [`Dialog`]/[`AlertDialog`] content this function builds) when either
 ///   needs to vary. A custom barrier label is reachable through no route:
 ///   a public one waits for `show_dialog` to need it.
-/// - Flutter's `InheritedTheme` capture/replay (`CapturedThemes`), which shows
-///   a dialog the `Theme` of the context that opened it. A FLUI dialog is
-///   built under the navigator that holds it, so it reads the `Theme` above
-///   that navigator: a `Theme` the page, or the shell around its `Outlet`,
-///   wraps itself in does not reach the dialog. Read it in `build` and wrap
-///   the dialog's content in it.
+///
+/// Local [`InheritedTheme`](flui_sdk::widgets::InheritedTheme) overrides
+/// (`Theme`, `CupertinoTheme`) active where `page` was acquired via
+/// [`PageHandle::of`] are captured into [`CapturedThemes`](flui_sdk::widgets::CapturedThemes)
+/// and replayed around the dialog, including overrides on an `Outlet`'s shell
+/// page, while themes mounted above the navigator remain live.
 pub fn show_dialog<T, F, W>(page: &PageHandle, builder: F) -> Result<RouteResult<T>, PageError>
 where
     T: 'static,

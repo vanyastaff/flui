@@ -548,6 +548,10 @@
           "type": "string"
         },
         {
+          "const": "unblocked",
+          "type": "string"
+        },
+        {
           "const": "editable",
           "type": "string"
         }
@@ -727,6 +731,33 @@
       },
       "required": [
         "window"
+      ],
+      "type": "object"
+    },
+    "Answerer": {
+      "oneOf": [
+        {
+          "const": "system",
+          "type": "string"
+        },
+        {
+          "const": "client",
+          "type": "string"
+        }
+      ]
+    },
+    "AnswererParams": {
+      "properties": {
+        "answerer": {
+          "$ref": "#/$defs/Answerer"
+        },
+        "window": {
+          "$ref": "#/$defs/WindowId"
+        }
+      },
+      "required": [
+        "window",
+        "answerer"
       ],
       "type": "object"
     },
@@ -1435,6 +1466,23 @@
       ],
       "type": "object"
     },
+    "ButtonOffered": {
+      "properties": {
+        "button": {
+          "$ref": "#/$defs/DialogButton"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "button"
+      ],
+      "type": "object"
+    },
     "Cancel": {
       "properties": {
         "cancel": {
@@ -1972,6 +2020,18 @@
         {
           "additionalProperties": false,
           "properties": {
+            "dialog": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "dialog"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "all": {
               "items": {
                 "$ref": "#/$defs/Condition"
@@ -2290,6 +2350,227 @@
           "type": "string"
         }
       ]
+    },
+    "DialogAnswer": {
+      "oneOf": [
+        {
+          "const": "cancelled",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "button": {
+              "$ref": "#/$defs/DialogButton"
+            }
+          },
+          "required": [
+            "button"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "files": {
+              "items": {
+                "$ref": "#/$defs/FileGiven"
+              },
+              "maxItems": 1024,
+              "type": "array"
+            }
+          },
+          "required": [
+            "files"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "folder": {
+              "$ref": "#/$defs/FolderGiven"
+            }
+          },
+          "required": [
+            "folder"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "save_as": {
+              "$ref": "#/$defs/SaveAs"
+            }
+          },
+          "required": [
+            "save_as"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DialogAnswerParams": {
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/DialogAnswer"
+        },
+        "dialog": {
+          "$ref": "#/$defs/DialogId"
+        },
+        "window": {
+          "$ref": "#/$defs/WindowId"
+        }
+      },
+      "required": [
+        "window",
+        "dialog",
+        "answer"
+      ],
+      "type": "object"
+    },
+    "DialogAnswerPathParams": {
+      "properties": {
+        "dialog": {
+          "$ref": "#/$defs/DialogId"
+        },
+        "filter": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1024,
+          "type": "array"
+        },
+        "window": {
+          "$ref": "#/$defs/WindowId"
+        }
+      },
+      "required": [
+        "window",
+        "dialog",
+        "paths"
+      ],
+      "type": "object"
+    },
+    "DialogAnswered": {
+      "properties": {
+        "saved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SavedContents"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "DialogButton": {
+      "oneOf": [
+        {
+          "const": "ok",
+          "type": "string"
+        },
+        {
+          "const": "cancel",
+          "type": "string"
+        },
+        {
+          "const": "yes",
+          "type": "string"
+        },
+        {
+          "const": "no",
+          "type": "string"
+        }
+      ]
+    },
+    "DialogEvent": {
+      "properties": {
+        "dialog": {
+          "$ref": "#/$defs/DialogId"
+        },
+        "window": {
+          "$ref": "#/$defs/WindowId"
+        }
+      },
+      "required": [
+        "window",
+        "dialog"
+      ],
+      "type": "object"
+    },
+    "DialogFilter": {
+      "properties": {
+        "all_files": {
+          "type": "boolean"
+        },
+        "extensions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "file_names": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mime_types": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "extensions",
+        "file_names",
+        "mime_types",
+        "all_files"
+      ],
+      "type": "object"
+    },
+    "DialogId": {
+      "pattern": "^d[1-9][0-9]*$",
+      "type": "string"
+    },
+    "DialogReading": {
+      "properties": {
+        "answerer": {
+          "$ref": "#/$defs/Answerer"
+        },
+        "open": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpenDialog"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "answerer"
+      ],
+      "type": "object"
     },
     "Direction": {
       "oneOf": [
@@ -3276,6 +3557,38 @@
         {
           "properties": {
             "event": {
+              "const": "window.dialog_opened",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/DialogEvent"
+            }
+          },
+          "required": [
+            "event",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "window.dialog_closed",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/DialogEvent"
+            }
+          },
+          "required": [
+            "event",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
               "const": "window.log_entry_added",
               "type": "string"
             },
@@ -3412,6 +3725,14 @@
         },
         {
           "const": "window.announcement_added",
+          "type": "string"
+        },
+        {
+          "const": "window.dialog_opened",
+          "type": "string"
+        },
+        {
+          "const": "window.dialog_closed",
           "type": "string"
         },
         {
@@ -3681,6 +4002,25 @@
         }
       ]
     },
+    "FileBytes": {
+      "contentEncoding": "base64",
+      "type": "string"
+    },
+    "FileGiven": {
+      "properties": {
+        "contents": {
+          "$ref": "#/$defs/FileBytes"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "contents"
+      ],
+      "type": "object"
+    },
     "FocusPlace": {
       "oneOf": [
         {
@@ -3696,6 +4036,25 @@
           "type": "string"
         }
       ]
+    },
+    "FolderGiven": {
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/FileGiven"
+          },
+          "maxItems": 1024,
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "files"
+      ],
+      "type": "object"
     },
     "FoundFailure": {
       "properties": {
@@ -4281,6 +4640,10 @@
         },
         {
           "const": "subscription",
+          "type": "string"
+        },
+        {
+          "const": "dialog",
           "type": "string"
         },
         {
@@ -6912,6 +7275,60 @@
         }
       ]
     },
+    "MessageLevel": {
+      "oneOf": [
+        {
+          "const": "info",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "type": "string"
+        }
+      ]
+    },
+    "MessageQuestion": {
+      "properties": {
+        "buttons": {
+          "items": {
+            "$ref": "#/$defs/ButtonOffered"
+          },
+          "type": "array"
+        },
+        "default": {
+          "$ref": "#/$defs/DialogButton"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "level": {
+          "$ref": "#/$defs/MessageLevel"
+        },
+        "message": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "message",
+        "level",
+        "buttons",
+        "default"
+      ],
+      "type": "object"
+    },
     "Modifier": {
       "oneOf": [
         {
@@ -8762,6 +9179,87 @@
       ],
       "type": "object"
     },
+    "OpenDialog": {
+      "properties": {
+        "answerable": {
+          "type": "boolean"
+        },
+        "dialog": {
+          "$ref": "#/$defs/DialogId"
+        },
+        "question": {
+          "$ref": "#/$defs/Question"
+        },
+        "shown": {
+          "type": "boolean"
+        },
+        "text_omitted": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "dialog",
+        "question",
+        "shown",
+        "answerable",
+        "text_omitted"
+      ],
+      "type": "object"
+    },
+    "OpenQuestion": {
+      "properties": {
+        "accept_label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "directory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filters": {
+          "items": {
+            "$ref": "#/$defs/DialogFilter"
+          },
+          "type": "array"
+        },
+        "folders": {
+          "type": "boolean"
+        },
+        "max_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_entries": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "multiple": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "filters",
+        "folders",
+        "multiple",
+        "max_bytes",
+        "max_entries"
+      ],
+      "type": "object"
+    },
     "Outcome": {
       "oneOf": [
         {
@@ -10193,6 +10691,61 @@
       "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
       "type": "string"
     },
+    "Question": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/OpenQuestion",
+          "properties": {
+            "kind": {
+              "const": "open",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SaveQuestion",
+          "properties": {
+            "kind": {
+              "const": "save",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/MessageQuestion",
+          "properties": {
+            "kind": {
+              "const": "message",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "RawMotion": {
       "properties": {
         "at": {
@@ -10628,12 +11181,6 @@
           ]
         },
         "numbering": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "numeric_region": {
           "type": [
             "string",
             "null"
@@ -11453,6 +12000,88 @@
         "t",
         "x",
         "y"
+      ],
+      "type": "object"
+    },
+    "SaveAs": {
+      "properties": {
+        "filter": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "SaveQuestion": {
+      "properties": {
+        "accept_label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contents_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "directory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filters": {
+          "items": {
+            "$ref": "#/$defs/DialogFilter"
+          },
+          "type": "array"
+        },
+        "suggested_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "filters"
+      ],
+      "type": "object"
+    },
+    "SavedContents": {
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "bytes",
+        "sha256"
       ],
       "type": "object"
     },
@@ -14755,6 +15384,9 @@
             "null"
           ]
         },
+        "dialogs": {
+          "type": "boolean"
+        },
         "gesture": {
           "type": "boolean"
         },
@@ -14801,7 +15433,8 @@
         "span",
         "recordings",
         "subscriptions",
-        "build_status"
+        "build_status",
+        "dialogs"
       ],
       "type": "object"
     },
@@ -15434,6 +16067,10 @@
       {
         "const": "attach",
         "type": "string"
+      },
+      {
+        "const": "files",
+        "type": "string"
       }
     ],
     "title": "Authority"
@@ -15590,6 +16227,10 @@
       },
       {
         "const": "overlay",
+        "type": "string"
+      },
+      {
+        "const": "dialog",
         "type": "string"
       }
     ],
@@ -17221,6 +17862,45 @@
       "served_by": "agent",
       "tier": "control"
     },
+    "dialog.answer": {
+      "effect": "acts",
+      "leaves": "nothing",
+      "output": {
+        "$ref": "#/$defs/DialogAnswered"
+      },
+      "params": {
+        "$ref": "#/$defs/DialogAnswerParams"
+      },
+      "served_by": "agent",
+      "tier": "control"
+    },
+    "dialog.answer_path": {
+      "effect": "acts",
+      "leaves": "nothing",
+      "needs": "files",
+      "output": {
+        "$ref": "#/$defs/DialogAnswered"
+      },
+      "params": {
+        "$ref": "#/$defs/DialogAnswerPathParams"
+      },
+      "served_by": "agent",
+      "tier": "control"
+    },
+    "dialog.set_answerer": {
+      "effect": "acts",
+      "leaves": {
+        "touches": "dialog"
+      },
+      "output": {
+        "$ref": "#/$defs/Empty"
+      },
+      "params": {
+        "$ref": "#/$defs/AnswererParams"
+      },
+      "served_by": "agent",
+      "tier": "control"
+    },
     "element.actionability": {
       "effect": "read_only",
       "leaves": "nothing",
@@ -17729,6 +18409,18 @@
       },
       "served_by": "agent",
       "tier": "record"
+    },
+    "window.dialog": {
+      "effect": "read_only",
+      "leaves": "nothing",
+      "output": {
+        "$ref": "#/$defs/DialogReading"
+      },
+      "params": {
+        "$ref": "#/$defs/WindowParams"
+      },
+      "served_by": "agent",
+      "tier": "control"
     },
     "window.environment": {
       "effect": "read_only",

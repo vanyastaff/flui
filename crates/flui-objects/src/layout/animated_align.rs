@@ -1,4 +1,4 @@
-//! `RenderAnimatedAlign` — a [`RenderAlign`] one of whose properties follows
+//! `RenderAnimatedAlign`: a [`RenderAlign`](super::RenderAlign) one of whose properties follows
 //! an animation, so an alignment or size-factor transition relayouts this
 //! node on each tick without rebuilding the element tree.
 //!
@@ -22,7 +22,7 @@ use flui_foundation::Single;
 use flui_foundation::geometry::{Axis, Size};
 use flui_painting::Alignment;
 use flui_rendering::{
-    RenderUpdateImpact,
+    RenderResult, RenderUpdateImpact,
     constraints::BoxConstraints,
     context::{
         BoxDryBaselineContext, BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext,
@@ -34,7 +34,8 @@ use flui_rendering::{
 };
 
 use crate::animation_sample::AnimationSample;
-use crate::layout::RenderAlign;
+use crate::layout::align::extent_around;
+use crate::layout::shifted_box::{AligningShiftedBox, aligned_offset, saturate};
 
 /// The property of a [`RenderAnimatedAlign`] that follows an animation.
 ///
@@ -69,11 +70,11 @@ fn finite_factor(factor: &f64) -> bool {
     factor.is_finite()
 }
 
-/// Positions its child like [`RenderAlign`], with one property sampled from
+/// Positions its child like [`RenderAlign`](super::RenderAlign), with one property sampled from
 /// an animation (see [`AlignMotion`]).
 #[derive(Debug)]
 pub struct RenderAnimatedAlign {
-    inner: RenderAlign,
+    inner: AligningShiftedBox,
     source: Source,
     alignment: Alignment,
     width_factor: Option<f64>,
@@ -95,7 +96,7 @@ impl RenderAnimatedAlign {
             }
         };
         Self {
-            inner: RenderAlign::new(Alignment::CENTER),
+            inner: AligningShiftedBox::new(Alignment::CENTER),
             source,
             alignment: Alignment::CENTER,
             width_factor: None,
@@ -161,13 +162,20 @@ impl RenderAnimatedAlign {
         }
     }
 
-    /// A [`RenderAlign`] carrying the resolved configuration, for the
-    /// queries that take `&self`.
-    fn configured(&self) -> RenderAlign {
-        let mut align = self.inner.clone();
-        let (alignment, width_factor, height_factor) = self.resolved();
-        let _ = align.update_configuration(alignment, width_factor, height_factor);
-        align
+    /// The size of the box around `content`, with the factors in effect.
+    fn extent(&self, constraints: BoxConstraints, content: Size) -> Size {
+        let (_, width_factor, height_factor) = self.resolved();
+        extent_around(constraints.into(), content, width_factor, height_factor)
+    }
+
+    /// The answer to a question about the content along `axis`: the child's, times the factor.
+    fn scaled(&self, axis: Axis, child: RenderResult<f64>) -> RenderResult<f64> {
+        let (_, width_factor, height_factor) = self.resolved();
+        let factor = match axis {
+            Axis::Horizontal => width_factor,
+            Axis::Vertical => height_factor,
+        };
+        Ok((child? * factor.unwrap_or(1.0)).min(f64::MAX))
     }
 }
 
@@ -196,59 +204,82 @@ impl RenderBox for RenderAnimatedAlign {
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
-    ) -> flui_rendering::RenderResult<Size> {
-        let (alignment, width_factor, height_factor) = self.resolved();
-        let _ = self
-            .inner
-            .update_configuration(alignment, width_factor, height_factor);
-        self.inner.perform_layout(ctx)
+    ) -> RenderResult<Size> {
+        let constraints = *ctx.constraints();
+        if ctx.child_count() == 0 {
+            self.inner.clear_child_baselines();
+            return Ok(self.extent(constraints, Size::ZERO));
+        }
+        let content = ctx.layout_single_child_loose()?;
+        let size = self.extent(constraints, content);
+        self.inner.set_alignment(self.resolved().0);
+        self.inner.align_child(ctx, size, content);
+        self.inner.record_child_baselines(ctx)?;
+        Ok(size)
     }
 
     fn compute_distance_to_actual_baseline(
         &self,
         baseline: TextBaseline,
-    ) -> flui_rendering::RenderResult<Option<f64>> {
-        self.inner.compute_distance_to_actual_baseline(baseline)
+    ) -> RenderResult<Option<f64>> {
+        Ok(self.inner.actual_baseline(baseline))
     }
 
     fn compute_min_intrinsic_width(
         &self,
         height: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        self.configured().compute_min_intrinsic_width(height, ctx)
+    ) -> RenderResult<f64> {
+        if ctx.child_count() == 0 {
+            return Ok(0.0);
+        }
+        self.scaled(Axis::Horizontal, ctx.child_min_intrinsic_width(0, height))
     }
 
     fn compute_max_intrinsic_width(
         &self,
         height: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        self.configured().compute_max_intrinsic_width(height, ctx)
+    ) -> RenderResult<f64> {
+        if ctx.child_count() == 0 {
+            return Ok(0.0);
+        }
+        self.scaled(Axis::Horizontal, ctx.child_max_intrinsic_width(0, height))
     }
 
     fn compute_min_intrinsic_height(
         &self,
         width: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        self.configured().compute_min_intrinsic_height(width, ctx)
+    ) -> RenderResult<f64> {
+        if ctx.child_count() == 0 {
+            return Ok(0.0);
+        }
+        self.scaled(Axis::Vertical, ctx.child_min_intrinsic_height(0, width))
     }
 
     fn compute_max_intrinsic_height(
         &self,
         width: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        self.configured().compute_max_intrinsic_height(width, ctx)
+    ) -> RenderResult<f64> {
+        if ctx.child_count() == 0 {
+            return Ok(0.0);
+        }
+        self.scaled(Axis::Vertical, ctx.child_max_intrinsic_height(0, width))
     }
 
     fn compute_dry_layout(
         &self,
         constraints: BoxConstraints,
         ctx: &mut BoxDryLayoutContext<'_>,
-    ) -> flui_rendering::RenderResult<Size> {
-        self.configured().compute_dry_layout(constraints, ctx)
+    ) -> RenderResult<Size> {
+        let content = if ctx.child_count() == 0 {
+            Size::ZERO
+        } else {
+            ctx.child_dry_layout(0, constraints.loosen())?
+        };
+        Ok(self.extent(constraints, content))
     }
 
     fn compute_dry_baseline(
@@ -256,9 +287,18 @@ impl RenderBox for RenderAnimatedAlign {
         constraints: BoxConstraints,
         baseline: TextBaseline,
         ctx: &mut BoxDryBaselineContext<'_>,
-    ) -> flui_rendering::RenderResult<Option<f64>> {
-        self.configured()
-            .compute_dry_baseline(constraints, baseline, ctx)
+    ) -> RenderResult<Option<f64>> {
+        if ctx.child_count() == 0 {
+            return Ok(None);
+        }
+        let loose = constraints.loosen();
+        let Some(line) = ctx.child_dry_baseline(0, loose, baseline)? else {
+            return Ok(None);
+        };
+        let content = ctx.child_dry_layout(0, loose)?;
+        let size = self.extent(constraints, content);
+        let top = aligned_offset(self.resolved().0, size, content).dy;
+        Ok(Some(saturate(line + top)))
     }
 
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {

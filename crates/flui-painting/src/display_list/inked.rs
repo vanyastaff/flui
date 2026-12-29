@@ -47,6 +47,7 @@ impl DrawCommand<'_> {
             | DrawOp::Path { .. }
             | DrawOp::Arc { .. }
             | DrawOp::DRRect { .. }
+            | DrawOp::Border { .. }
             | DrawOp::Points { .. }
             | DrawOp::Shadow { .. }
             | DrawOp::BoxShadow { .. }

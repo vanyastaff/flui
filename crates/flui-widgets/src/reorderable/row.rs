@@ -327,7 +327,7 @@ impl StatelessView for ReorderRow {
             Some(((first, _, _), more)) if menu => {
                 let area = ContextMenuArea::try_new(
                     first.clone(),
-                    more.iter().map(|(command, _, _)| command.clone()),
+                    more.iter().map(|(command, _, _)| command.clone().into()),
                 )
                 .expect("BUG: the move commands have distinct labels and keys");
                 match &label {

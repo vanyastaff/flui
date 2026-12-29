@@ -20,6 +20,7 @@
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderColoredBox, RenderPadding};
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 
 use crate::common::fresh_layout_pipeline;
 
@@ -85,7 +86,7 @@ pub(crate) fn descendant_err_preserves_parent_needs_layout() {
     // stale id.
     let padding_id = flui_rendering::testing::raw_tree::insert_box(
         &mut pipeline,
-        Box::new(RenderPadding::all(5.0)),
+        Box::new(Mounted::new(RenderPadding::all(5.0))),
     );
     let child_id = flui_rendering::testing::raw_tree::insert_box_child(
         &mut pipeline,

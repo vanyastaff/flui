@@ -90,8 +90,8 @@ fn paint_shadow(canvas: &mut Canvas, card: Rect<f64>) {
     );
 }
 
-/// What a shader fills in each way it can: a box, a path and a textured mesh by an image, and a
-/// stroke by a program.
+/// What a shader fills in each way it can: a box, a textured mesh and a path by an image, and a
+/// stroke by a program, each path as its tiles and as its triangles.
 fn paint_shader_fills(canvas: &mut Canvas, at: Offset<f64>) {
     use flui_foundation::geometry::Point;
     use flui_painting::{
@@ -119,6 +119,9 @@ fn paint_shader_fills(canvas: &mut Canvas, at: Offset<f64>) {
     triangle.line_to(corner(20.0, 10.0));
     triangle.close();
     canvas.draw_path(&triangle, &tiled);
+    let in_triangles = tiled.clone().with_shared_edges(true);
+    let below = Offset::new(0.0, 4.0);
+    canvas.draw_path(&triangle.translate(below), &in_triangles);
 
     let quad = VertexMesh::new(
         VertexMode::TriangleFan,
@@ -170,10 +173,10 @@ fn paint_shader_fills(canvas: &mut Canvas, at: Offset<f64>) {
     hook.move_to(corner(18.0, 14.0));
     hook.line_to(corner(30.0, 14.0));
     hook.line_to(corner(22.0, 22.0));
-    canvas.draw_path(
-        &hook,
-        &Paint::stroke(Color::WHITE, 3.0).with_shader(Shader::fragment(program.shader())),
-    );
+    let programmed =
+        Paint::stroke(Color::WHITE, 3.0).with_shader(Shader::fragment(program.shader()));
+    canvas.draw_path(&hook, &programmed);
+    canvas.draw_path(&hook.translate(below), &programmed.with_shared_edges(true));
 }
 
 /// Pairs of rectangles that lie over each other, which a rounded clip at the corner cuts, each
@@ -1631,10 +1634,7 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
         target,
     } in rows
     {
-        let surface = SurfaceKey {
-            size: target,
-            generation: flui_foundation::SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new(target, flui_foundation::SurfaceGeneration::ZERO);
         let place = |writer: &mut SceneWriter<'_>, node, (x, y): Move| {
             writer.push(SceneOp::Place {
                 node,
@@ -1977,7 +1977,7 @@ fn a_renderer_frame_of_another_owners_version_drops_the_first_owners_recordings(
 }
 
 /// One chunk drawn under two clips, each cutting its text on another side,
-/// is kept once and spliced under each: its recording holds every glyph,
+/// is kept once and spliced under each: its recording holds every glyph of a text this short,
 /// and each splice culls the ones outside its own scissor, which is the IR
 /// and the pixels a frame that records the chunk twice builds (ADR-0306 §2).
 ///
@@ -2071,6 +2071,280 @@ fn a_chunk_under_two_clips_draws_each_from_one_recording() {
         inked(&fresh.pixels, 8..30, 10..30) && inked(&fresh.pixels, 60..82, 30..70),
         "precondition: each clip shows a part of the text"
     );
+}
+
+/// What fills a chunk.
+type Painting = fn(&mut Canvas);
+
+/// Three hundred lines, each its number and `rest`.
+fn numbered_lines(rest: &str) -> String {
+    use std::fmt::Write;
+
+    (0..300).fold(String::new(), |mut lines, line| {
+        writeln!(lines, "{line}{rest}").expect("a string takes every line");
+        lines
+    })
+}
+
+/// Three hundred numbered lines, far taller than the target.
+fn paint_long_text(canvas: &mut Canvas) {
+    paint_text(canvas, &numbered_lines(" long"), Offset::ZERO);
+}
+
+/// [`paint_long_text`] in a colour under a shadow of another, so far to its right that the two do
+/// not meet.
+fn paint_long_shadowed_text(canvas: &mut Canvas) {
+    use flui_painting::styling::Shadow;
+    use flui_painting::typography::{TextSpan, TextStyle};
+
+    let shadow = Shadow::new(Color::RED, Offset::new(60.0, 0.0), 0.0);
+    let style = TextStyle::new()
+        .with_font_size(14.0)
+        .with_color(Color::BLUE);
+    let text = TextSpan::styled(numbered_lines(""), style.with_shadow(shadow));
+    paint_span(canvas, text, Offset::ZERO);
+}
+
+/// Texts of a line each, three targets apart, so that the ones beside the one that shows lie
+/// wholly outside the window.
+fn paint_scattered_texts(canvas: &mut Canvas) {
+    for (index, word) in ["first", "second", "third"].into_iter().enumerate() {
+        let down = 3.0 * f64::from(SIDE) * index as f64;
+        paint_text(canvas, word, Offset::new(0.0, down));
+    }
+}
+
+/// A text of a line under a shadow three targets below it, which alone lies outside the window.
+fn paint_text_over_a_far_shadow(canvas: &mut Canvas) {
+    use flui_painting::styling::Shadow;
+    use flui_painting::typography::{TextSpan, TextStyle};
+
+    let shadow = Shadow::new(Color::RED, Offset::new(0.0, 3.0 * f64::from(SIDE)), 0.0);
+    let style = TextStyle::new()
+        .with_font_size(14.0)
+        .with_color(Color::BLUE);
+    let text = TextSpan::styled("first", style.with_shadow(shadow));
+    paint_span(canvas, text, Offset::ZERO);
+}
+
+/// What a chunk of [`publish_scrolled`] stands in.
+#[derive(Clone, Copy)]
+enum Within {
+    Root,
+    Clip(Rect<f64>),
+    Opacity,
+}
+
+/// A root that draws `chunk` once at each of `places`, moved down, one of `nodes` at each. The
+/// first call mints the nodes.
+fn publish_scrolled(
+    owner: &mut SceneOwner,
+    nodes: &mut Vec<SceneNodeId>,
+    chunk: &Arc<Chunk>,
+    places: &[(f64, Within)],
+) -> SceneVersion {
+    use flui_layer::{ClipRectLayer, Effect, OpacityLayer};
+    use flui_painting::paint::Clip;
+
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    nodes.resize_with(places.len(), || writer.mint_node());
+    let mut top = BoundaryContent::builder();
+    for (index, (&node, &(down, within))) in nodes.iter().zip(places).enumerate() {
+        let mut content = BoundaryContent::builder();
+        content.chunk(Arc::clone(chunk));
+        writer.push(SceneOp::Publish {
+            node,
+            content: Arc::new(content.finish()),
+        });
+        writer.push(SceneOp::Place {
+            node,
+            placement: Placement::try_new(Offset::new(4.0, down)).expect("a finite offset"),
+        });
+        let effect = match within {
+            Within::Root => None,
+            Within::Clip(clip) => Some(Effect::from(ClipRectLayer::new(clip, Clip::HardEdge))),
+            Within::Opacity => Some(Effect::from(OpacityLayer::new(0.5))),
+        };
+        let is_within = effect.is_some();
+        if let Some(effect) = effect {
+            top.push_effect(effect, RenderId::new(10 + index), 0);
+        }
+        top.slot(node);
+        if is_within {
+            top.pop_effect();
+        }
+    }
+    writer.push(SceneOp::Publish {
+        node: root,
+        content: Arc::new(top.finish()),
+    });
+    owner.apply(SURFACE).expect("the root applies");
+    owner.current().clone()
+}
+
+/// A text far taller than the target is kept over what shows of it and a margin (ADR-0562):
+/// scrolled within the margin it is replayed, scrolled past it it is recorded again once, and on
+/// every frame its draws and pixels are those of a frame that records it in place. What is recorded
+/// for the cache is a few times what shows, however long the text. In a layer it is recorded whole,
+/// and that recording serves every scroll after it.
+///
+/// Red-check: let `ChunkRecording::shows` always answer `true`: the text ends where the window
+/// does.
+#[test]
+fn a_long_text_is_kept_where_it_shows() {
+    use flui_layer::FullReason;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    // The clip shows the rows 10 to 110 of a target of 128, whose margin is 64: the window reaches
+    // from 64 rows above the target to 64 below it.
+    let clip = Within::Clip(Rect::from_xywh(0.0, 10.0, 128.0, 100.0));
+    let steps = [
+        ("captured", -1000.0, clip, (1, 0)),
+        ("in place", -1000.0, clip, (0, 1)),
+        ("down within the margin", -1082.0, clip, (0, 1)),
+        ("up within the margin", -926.0, clip, (0, 1)),
+        ("a row past it", -925.0, clip, (1, 0)),
+        ("in place again", -925.0, clip, (0, 1)),
+        ("within the new margin", -1007.0, clip, (0, 1)),
+        ("past the new margin", -1008.0, clip, (1, 0)),
+        ("far away", -3000.0, clip, (1, 0)),
+        ("under no clip", -3000.0, Within::Root, (0, 1)),
+        (
+            "past the margin under no clip",
+            -2900.0,
+            Within::Root,
+            (1, 0),
+        ),
+        ("in a layer", -2900.0, Within::Opacity, (1, 0)),
+        ("in a layer in place", -2900.0, Within::Opacity, (0, 1)),
+        ("far away, kept whole", -200.0, clip, (0, 1)),
+    ];
+    let paintings: [(&str, Painting); 2] = [
+        ("a text", paint_long_text),
+        ("a text and its shadow", paint_long_shadowed_text),
+    ];
+    for (painting, paint) in paintings {
+        let mut owner = SceneOwner::new();
+        let chunk = chunk_of(&mut owner.writer(), 2, paint);
+        let mut nodes = Vec::new();
+        let mut cached = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        cached.keep_recorded_ir();
+        let mut recorded = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        recorded.keep_recorded_ir();
+        let first = publish_scrolled(&mut owner, &mut nodes, &chunk, &[(-1000.0, clip)]);
+        draw_until_admitted(&mut cached, &first);
+        for (row, down, within, counts) in steps {
+            let version = publish_scrolled(&mut owner, &mut nodes, &chunk, &[(down, within)]);
+            let kept = full_frame(&mut cached, &version, FullReason::FirstFrame);
+            let fresh = full_frame(&mut recorded, &version, FullReason::DamageOff);
+            let made = &kept.counters;
+            assert_eq!(
+                (made.chunks_recorded, made.recording_cache_hits),
+                counts,
+                "{painting}, {row}: recorded and replayed"
+            );
+            if counts == (0, 1) {
+                assert!(
+                    kept.ir == fresh.ir,
+                    "{painting}, {row}: the draws of a fresh recording"
+                );
+            } else if !matches!(within, Within::Opacity) {
+                assert!(
+                    kept.ir.len() < 4 * fresh.ir.len(),
+                    "{painting}, {row}: {} bytes are recorded where {} show",
+                    kept.ir.len(),
+                    fresh.ir.len()
+                );
+            }
+            assert_eq!(
+                pixels_differing(&kept.pixels, &fresh.pixels),
+                0,
+                "{painting}, {row}"
+            );
+            assert!(shows_ink(&fresh), "{painting}, {row}: precondition");
+        }
+    }
+}
+
+/// Whether a pixel of the middle rows of `frame` is drawn on.
+fn shows_ink(frame: &Drawn) -> bool {
+    (10..110).any(|y| (0..SIDE).any(|x| px(&frame.pixels, x, y) != WHITE))
+}
+
+/// A chunk of several texts kept while one of them shows draws another once it scrolls into view:
+/// a text, or a shadow, the window holds none of is left out as one it cuts is.
+///
+/// Red-check: answer `Whole` for a paragraph the cull rect misses: only the first text ever shows.
+#[test]
+fn a_text_outside_the_window_shows_once_scrolled_to() {
+    use flui_layer::FullReason;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let paintings: [(&str, Painting, &[f64]); 2] = [
+        ("texts", paint_scattered_texts, &[0.0, 1.0, 2.0, 0.0]),
+        ("a shadow", paint_text_over_a_far_shadow, &[0.0, 1.0, 0.0]),
+    ];
+    let clip = Within::Clip(Rect::from_xywh(0.0, 10.0, 128.0, 100.0));
+    for (painting, paint, shown) in paintings {
+        let mut owner = SceneOwner::new();
+        let chunk = chunk_of(&mut owner.writer(), 2, paint);
+        let mut nodes = Vec::new();
+        let mut cached = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        cached.keep_recorded_ir();
+        let mut recorded = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        recorded.keep_recorded_ir();
+        let first = publish_scrolled(&mut owner, &mut nodes, &chunk, &[(40.0, clip)]);
+        draw_until_admitted(&mut cached, &first);
+        full_frame(&mut cached, &first, FullReason::FirstFrame);
+        for text in shown {
+            let down = 40.0 - 3.0 * f64::from(SIDE) * text;
+            let version = publish_scrolled(&mut owner, &mut nodes, &chunk, &[(down, clip)]);
+            let kept = full_frame(&mut cached, &version, FullReason::FirstFrame);
+            let fresh = full_frame(&mut recorded, &version, FullReason::DamageOff);
+            assert!(shows_ink(&fresh), "{painting}: precondition: {text} shows");
+            let differing = pixels_differing(&kept.pixels, &fresh.pixels);
+            assert_eq!(differing, 0, "{painting}: the one at {text}");
+        }
+    }
+}
+
+/// A long text drawn at two places of one frame, further apart than its window, is kept for the
+/// first and recorded for the second: neither draw pushes the other's recording out, so no frame
+/// captures it again.
+///
+/// Red-check: answer `Elsewhere { drawn: true }` as the other: each frame captures it twice.
+#[test]
+fn a_long_text_at_two_places_keeps_one_recording() {
+    use flui_layer::FullReason;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut owner = SceneOwner::new();
+    let chunk = chunk_of(&mut owner.writer(), 2, paint_long_text);
+    let mut nodes = Vec::new();
+    let half = |top: f64| Within::Clip(Rect::from_xywh(0.0, top, 128.0, 60.0));
+    let places = [(-400.0, half(0.0)), (-2400.0, half(64.0))];
+    let version = publish_scrolled(&mut owner, &mut nodes, &chunk, &places);
+    let mut cached = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    cached.keep_recorded_ir();
+    let mut recorded = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    recorded.keep_recorded_ir();
+    draw_until_admitted(&mut cached, &version);
+    full_frame(&mut cached, &version, FullReason::FirstFrame);
+    let fresh = full_frame(&mut recorded, &version, FullReason::DamageOff);
+    for _ in 0..3 {
+        let kept = full_frame(&mut cached, &version, FullReason::FirstFrame);
+        let made = &kept.counters;
+        assert_eq!((made.chunks_recorded, made.recording_cache_hits), (1, 1));
+        assert_eq!(made.recording_cache_evictions, 0, "the recording stays");
+        assert_eq!(pixels_differing(&kept.pixels, &fresh.pixels), 0);
+    }
 }
 
 /// A draw of each kind that names its clip, its stops or its triangles by an

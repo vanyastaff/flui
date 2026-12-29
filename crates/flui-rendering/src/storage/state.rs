@@ -42,6 +42,11 @@ pub type BoxRenderState = RenderState<BoxProtocol>;
 /// SliverConstraints).
 pub type SliverRenderState = RenderState<SliverProtocol>;
 
+/// Every node of the tree holds one. What few nodes have, such as the transform a sliver placed a
+/// child under, is a bit here and a record beside the slab.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<BoxRenderState>() == 128 && size_of::<SliverRenderState>() == 72);
+
 /// The state the pipeline keeps for one render object of protocol `P`.
 ///
 /// Every node occupies a render-slab slot as large as the larger of the
@@ -307,7 +312,12 @@ where
 {
     fn clone(&self) -> Self {
         Self {
-            flags: RenderFlagsCell::new(self.flags.load()),
+            // The tree holds the transform for the node, not for a copy of its state.
+            flags: RenderFlagsCell::new(
+                self.flags
+                    .load()
+                    .difference(RenderFlags::PLACED_UNDER_TRANSFORM),
+            ),
             layout: self.layout.clone(),
             offset: OffsetCell::new(self.offset.load()),
             layout_generation: Cell::new(self.layout_generation.get()),

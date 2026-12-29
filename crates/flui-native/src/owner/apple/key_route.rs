@@ -179,8 +179,25 @@ pub(crate) struct KeyRoute<E> {
     took_press: Cell<bool>,
     /// The key the content is hearing on this stack.
     press: RefCell<Option<Rc<Press<E>>>>,
-    /// The key as the handler left it, while the menu bar is offered it.
-    offered: RefCell<Option<Chord>>,
+    /// The key the menu bar is offered now.
+    offered: RefCell<Option<Offered>>,
+}
+
+/// A key the menu bar is offered, by what the handler had of it.
+#[derive(Debug)]
+enum Offered {
+    /// Nothing yet: it is given the key where the bar leaves it.
+    Early,
+    /// The key, which it left.
+    Left(Chord),
+    /// Nothing: the input method passed the key over in silence.
+    Unheard,
+}
+
+impl Offered {
+    fn after(given: Option<Chord>) -> Self {
+        given.map_or(Self::Unheard, Self::Left)
+    }
 }
 
 impl<E> Default for KeyRoute<E> {
@@ -227,7 +244,7 @@ impl<E: Clone + PartialEq> KeyRoute<E> {
         let mut bar = (!is_the_contents).then_some(bar);
         if kind == KeyKind::HeldWithFn
             && let Some(bar) = bar.take()
-            && self.offer(None, || bar(&event))
+            && self.offer(Offered::Early, || bar(&event))
         {
             self.took_press.set(false);
             return true;
@@ -239,7 +256,7 @@ impl<E: Clone + PartialEq> KeyRoute<E> {
         let taken = took
             || bar.is_some_and(|bar| {
                 let given = press.given.borrow().clone();
-                self.offer(given, || bar(&event))
+                self.offer(Offered::after(given), || bar(&event))
             });
         if !taken {
             self.record(event, true);
@@ -263,7 +280,7 @@ impl<E: Clone + PartialEq> KeyRoute<E> {
     /// Offer the menu bar a key the handler left after the view answered for it.
     pub(crate) fn offer_late(&self, press: &Press<E>, bar: impl FnOnce(&E) -> bool) {
         let given = press.given.borrow().clone();
-        self.offer(given, || bar(&press.event));
+        self.offer(Offered::after(given), || bar(&press.event));
     }
 
     /// The key the content is hearing on this stack.
@@ -274,7 +291,14 @@ impl<E: Clone + PartialEq> KeyRoute<E> {
     /// Whether an entry of the menu that presses `chord` presses it now: not where the
     /// bar runs the entry for that very key, which the handler has just left.
     pub(crate) fn may_press(&self, chord: &Chord) -> bool {
-        self.offered.borrow().as_ref() != Some(chord)
+        !matches!(&*self.offered.borrow(), Some(Offered::Left(left)) if left == chord)
+    }
+
+    /// Whether the bar is offered a key that is the handler's as well: it left the
+    /// key, or is given it next.
+    pub(crate) fn offers_the_handlers_key(&self) -> bool {
+        let offered = self.offered.borrow();
+        matches!(&*offered, Some(Offered::Early | Offered::Left(_)))
     }
 
     fn record(&self, event: E, declined: bool) {
@@ -305,8 +329,8 @@ impl<E: Clone + PartialEq> KeyRoute<E> {
         press
     }
 
-    fn offer(&self, given: Option<Chord>, bar: impl FnOnce() -> bool) -> bool {
-        let _before = PutBack::hold(&self.offered, given);
+    fn offer(&self, key: Offered, bar: impl FnOnce() -> bool) -> bool {
+        let _before = PutBack::hold(&self.offered, Some(key));
         bar()
     }
 }
@@ -492,6 +516,9 @@ mod tests {
         assert_eq!(rig.heard(), ["handler 1", "bar 1"]);
         rig.down(2);
         assert_eq!(rig.heard(), ["down 2"], "another key is heard");
+        assert!(rig.ask(3, Content::Takes, true));
+        assert!(rig.ask(3, Content::Leaves, false), "a yes stands too");
+        assert_eq!(rig.heard(), ["handler 3"]);
     }
 
     /// Command-period comes again as Escape while it is still the event at hand.
@@ -606,6 +633,7 @@ mod tests {
         );
         rig.route.offer_late(&press, |key| {
             assert!(!rig.route.may_press(&Chord::command("c", false)));
+            assert!(rig.route.offers_the_handlers_key());
             rig.say(format!("bar {key}"));
             true
         });
@@ -654,6 +682,35 @@ mod tests {
         );
         assert!(presses(4, None), "the input method passed it over");
         assert!(route.may_press(&copy), "the offer is over");
+        assert!(!route.offers_the_handlers_key());
+    }
+
+    /// A key held with Fn comes to the bar first and to the handler next; one that an
+    /// input method passed over never does.
+    #[test]
+    fn the_bar_knows_whether_the_handler_has_the_key_too() {
+        let route = KeyRoute::<u32>::default();
+        let offers = |event, kind| {
+            let is_the_handlers = Cell::new(None);
+            let key = KeyEquivalent {
+                event,
+                kind,
+                repeats: false,
+                composing: false,
+            };
+            route.key_equivalent(
+                key,
+                None,
+                || {},
+                |_| {
+                    is_the_handlers.set(Some(route.offers_the_handlers_key()));
+                    true
+                },
+            );
+            is_the_handlers.get()
+        };
+        assert_eq!(offers(1, KeyKind::HeldWithFn), Some(true));
+        assert_eq!(offers(2, KeyKind::Plain), Some(false));
     }
 
     /// One key an input method binds to two commands is given once.

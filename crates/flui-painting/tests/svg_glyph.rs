@@ -435,13 +435,7 @@ fn placed_quarter_right(
 pub(crate) fn a_vector_colour_glyph_keeps_its_subpixel_offset() {
     let text = document(&format!(r##"<rect id="glyph1" {SQUARE} fill="#f00"/>"##));
     let green = [0, 255, 0, 255].repeat(32 * 32);
-    let strike = SbixStrike {
-        ppem: 32,
-        width: 32,
-        height: 32,
-        origin: (0, 0),
-        rgba: &green,
-    };
+    let strike = SbixStrike::new(32, 32, 32, &green);
     let rows = [
         (
             "SVG over a strike",

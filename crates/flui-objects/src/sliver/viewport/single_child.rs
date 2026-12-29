@@ -24,7 +24,7 @@ use flui_rendering::{
     view::{ScrollPosition, ViewportLayout as _, ViewportOffset},
 };
 
-use super::core::{DEFAULT_CACHE_EXTENT, grow_along_axis};
+use super::core::{DEFAULT_CACHE_EXTENT, ScrollRange, grow_along_axis};
 use super::subscribed_offset::SubscribedOffset;
 use crate::shown::OverflowClip;
 
@@ -43,6 +43,8 @@ pub struct RenderSingleChildViewport<O = ScrollPosition> {
     scroll: SubscribedOffset<O>,
     /// The scroll offset the last layout placed the child at.
     scroll_offset: f64,
+    /// The scroll range the last layout published.
+    range: ScrollRange,
     /// Whether paint and the paint clip cut the child to this box.
     overflow: OverflowClip,
 }
@@ -65,6 +67,7 @@ impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
             axis_direction,
             scroll: SubscribedOffset::new(offset),
             scroll_offset: 0.0,
+            range: ScrollRange::UNKNOWN,
             overflow: OverflowClip::new(),
         }
     }
@@ -177,12 +180,15 @@ impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
             let _ = proposal.apply_viewport_dimension(viewport_extent);
             if !ctx.descendant_layout_provisional() {
                 let left_to_scroll = self.main_axis_extent(content) - viewport_extent;
-                let _ = proposal.apply_content_dimensions(0.0, left_to_scroll.max(0.0));
+                self.range = ScrollRange::new(0.0, left_to_scroll.max(0.0));
+                let _ = proposal.apply_content_dimensions(self.range.min(), self.range.max());
             }
             self.scroll.offset.accept_layout(proposal)?;
         }
 
-        self.scroll_offset = self.scroll.offset.pixels();
+        self.scroll_offset = self
+            .range
+            .layout_pixels(self.scroll.offset.pixels(), ctx.device_pixel_ratio());
         if !ctx.has_children() {
             return Ok((size, false));
         }

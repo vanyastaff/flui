@@ -459,7 +459,7 @@ fn codegen_asserts_every_check_that_held() {
             "unsatisfied",
         ),
         (
-            "audit.accessibility",
+            "audit.screen",
             json!({ "window": "w5" }),
             "verdict",
             "pass",
@@ -959,7 +959,7 @@ fn codegen_sends_no_handle_of_the_recorded_run() {
         assert_eq!(code(&test), NOTHING, "{params}: {test}");
         assert!(
             test.contains(&format!(
-                "// not generated: {method} (seq 2): it names an element or a window by the \
+                "// not generated: {method} (seq 2): it names an element, a window or a dialog by the \
                  recorded run's handle"
             )),
             "{params}: {test}"
@@ -1031,7 +1031,7 @@ fn codegen_names_an_element_by_the_locator_its_trace_holds() {
         "t.drag(&find::button(\"Card\"), &find::id(\"bin\"));"
     );
 
-    let by_handle = "it names an element or a window by the recorded run's handle";
+    let by_handle = "it names an element, a window or a dialog by the recorded run's handle";
     let marked = [
         // Another window's element, which the main window does not have.
         (

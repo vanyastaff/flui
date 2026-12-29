@@ -282,7 +282,11 @@ fn a_window_frame_without_a_texture_answers_its_acquisition() {
             };
             let holds_surface = match context.slots.get(slot).map(|record| &record.target) {
                 Some(super::super::ContextSlot::Window(window)) => window.surface().is_some(),
-                Some(super::super::ContextSlot::Offscreen(_)) | None => {
+                Some(
+                    super::super::ContextSlot::Offscreen(_)
+                    | super::super::ContextSlot::Standing(_),
+                )
+                | None => {
                     panic!("{acquire:?}: the frame left no window in its slot")
                 }
             };
@@ -1170,7 +1174,10 @@ fn a_window_frame_presents_the_damage_its_plan_redrew() {
         }
         let presented = match context.slots.get_mut(slot).map(|record| &mut record.target) {
             Some(super::super::ContextSlot::Window(window)) => window.take_presented_damage(),
-            Some(super::super::ContextSlot::Offscreen(_)) | None => {
+            Some(
+                super::super::ContextSlot::Offscreen(_) | super::super::ContextSlot::Standing(_),
+            )
+            | None => {
                 panic!("{row}: no window in its slot")
             }
         };
@@ -1233,10 +1240,7 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
             .writer()
             .set_background(SceneBackground::for_window(OpaqueColor::BLACK, true));
         owner
-            .apply(SurfaceKey {
-                size: (32, 16),
-                generation: SurfaceGeneration::ZERO,
-            })
+            .apply(SurfaceKey::new((32, 16), SurfaceGeneration::ZERO))
             .expect("a background is a patch");
         Scene::from_version(owner.current().clone())
     };

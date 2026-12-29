@@ -79,7 +79,8 @@ use flui_sdk::platform::text_store::TextInputOptions;
 use flui_sdk::view::RebuildHandle;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    EditableText, FieldLines, Listener, SubmitCallback, TextEditingController,
+    AnchoredText, EditableText, FieldLines, Listener, SubmitCallback, TextAnchor,
+    TextEditingController,
 };
 
 use crate::input_decorator::{InputDecoration, InputDecorator};
@@ -155,6 +156,8 @@ pub struct TextField {
     on_submitted: Option<SubmitCallback>,
     /// Forwarded to [`EditableText::on_changed`] — see [`Self::on_changed`].
     on_changed: Option<TextChanged>,
+    /// Forwarded to [`EditableText::anchor`].
+    anchors: Vec<(TextAnchor, AnchoredText)>,
     site: CreationSite,
 }
 
@@ -179,6 +182,7 @@ impl std::fmt::Debug for TextField {
             .field("identifier", &self.identifier)
             .field("on_submitted", &self.on_submitted.is_some())
             .field("on_changed", &self.on_changed.is_some())
+            .field("anchors", &self.anchors)
             .finish_non_exhaustive()
     }
 }
@@ -240,6 +244,15 @@ impl TextField {
         self
     }
 
+    /// Mark `place` of the field's text as where `anchor` is, for a `TextFollower` to stand by and a
+    /// `TextAnchorObserver` to report. Forwards to [`EditableText::anchor`], whose doc says what
+    /// its offsets count.
+    #[must_use]
+    pub fn anchor(mut self, anchor: &TextAnchor, place: AnchoredText) -> Self {
+        self.anchors.push((anchor.clone(), place));
+        self
+    }
+
     /// Create a `TextField` driven by `controller`, with no decoration
     /// (label/hint/helper/error all unset — see [`InputDecoration::default`])
     /// and no `enabled` override (falls through to
@@ -261,6 +274,7 @@ impl TextField {
             identifier: None,
             on_submitted: None,
             on_changed: None,
+            anchors: Vec::new(),
             site: CreationSite::here(),
         }
     }
@@ -518,6 +532,9 @@ impl ViewState<TextField> for MaterialTextFieldState {
             .required(view.required);
         if let Some(identifier) = &view.identifier {
             editable = editable.identifier(std::sync::Arc::clone(identifier));
+        }
+        for (anchor, place) in &view.anchors {
+            editable = editable.anchor(anchor, place.clone());
         }
         if let Some(label) = &view.decoration.label_text {
             editable = editable.semantic_label(label.clone());

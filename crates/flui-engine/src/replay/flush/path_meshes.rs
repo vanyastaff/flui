@@ -213,7 +213,9 @@ impl GpuReplay {
         // segment's instances.
         let on_gpu = |batch: &ResidentMeshBatch| match batch.geometry {
             PathGeometry::Mesh => cache.resident_mesh(batch.slot, batch.generation).is_some(),
-            PathGeometry::Tiles => cache.placed_tiles(batch.slot, batch.generation).is_some(),
+            PathGeometry::Tiles | PathGeometry::HardTiles => {
+                cache.placed_tiles(batch.slot, batch.generation).is_some()
+            }
         };
         let instances = segment.resident_mesh_batches.iter().any(on_gpu).then(|| {
             ctx.resources
@@ -312,7 +314,7 @@ impl GpuReplay {
             let batch = &batches[index];
             let geometry = match batch.geometry {
                 PathGeometry::Mesh => prepared.geometry(index, batch).map(DrawnPath::Mesh),
-                PathGeometry::Tiles => prepared
+                PathGeometry::Tiles | PathGeometry::HardTiles => prepared
                     .tiles(batch)
                     .map(|(tiles, instances)| DrawnPath::Tiles { tiles, instances }),
             };
@@ -418,8 +420,8 @@ fn has_baked_form(batch: &ResidentMeshBatch) -> bool {
 /// The group that binds the stops of a path's gradient (`PATH_FILL_GRADIENT`).
 const STOPS_GROUP: u32 = 2;
 
-/// The group of `path_tiles.wgsl` that binds the sheet of a page's pieces.
-const SHEET_GROUP: u32 = 3;
+/// The group that binds the sheet of a page's pieces (`include/path_coverage.wgsl`).
+pub(super) const SHEET_GROUP: u32 = 3;
 
 /// Whose vertices and indices are bound, by the pages they lie in. Tiles bind
 /// their sheet beside them.

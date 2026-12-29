@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 85);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 88);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -457,6 +457,26 @@ pub const BREAKING: &[Break] = &[
         // answered `ran`: an older client reads no other effect than those it knows, so an app
         // speaking 0.74 refuses it.
         renamed: &[],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 85),
+        adr: "ADR-0558",
+        // A window says which dialog it has open, and its driver may answer it. The vocabularies of what
+        // a row leaves, of what a person grants and of the events gain a value each reads alone
+        // (`dialog`, `files`, `window.dialog_opened`, `window.dialog_closed`), as a condition does: an app
+        // speaking 0.85 refuses older clients, which know none of them.
+        renamed: &[],
+        removed: &[],
+        required: &["/$defs/WindowHolds/required/dialogs"],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 86),
+        adr: "ADR-0238",
+        // One method runs every rule over a window's screen, those of layout among them, and the app
+        // answers it.
+        renamed: &[("audit.accessibility", "audit.screen")],
         removed: &[],
         required: &[],
     },

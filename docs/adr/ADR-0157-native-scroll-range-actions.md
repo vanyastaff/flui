@@ -8,6 +8,9 @@
   [ADR-0273](ADR-0273-a-scroll-position-reaches-platforms-from-the-top-or-left-edge.md) for the
   second paragraph of the decision: the range carries an `AxisDirection`, and a reversed one is
   published from the top or left edge.
+- **Superseded-by:** [ADR-0544](ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md) §3,
+  for the first paragraph of the decision, for a list wheel only: its adjustable node ranges over items,
+  and the viewport of a looping one publishes no offset and no bounds.
 - **Related:** ADR-0155
 
 ## Decision

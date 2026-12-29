@@ -13,17 +13,12 @@ use super::font_file::{GLYPH_COUNT, be_i16, be_u16, be_u32, square_glyph_font};
 /// When `rgba` is not `width × height × 4` bytes.
 #[must_use]
 pub fn sbix_strike_font(ppem: u16, width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
-    sbix_strikes_font(&[SbixStrike {
-        ppem,
-        width,
-        height,
-        origin: (0, 0),
-        rgba,
-    }])
+    sbix_strikes_font(&[SbixStrike::new(ppem, width, height, rgba)])
 }
 
 /// One `sbix` strike of [`sbix_strikes_font`]'s `'A'`.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct SbixStrike<'a> {
     /// The strike's pixels per em.
     pub ppem: u16,
@@ -36,6 +31,27 @@ pub struct SbixStrike<'a> {
     pub origin: (i16, i16),
     /// The `width × height` straight-alpha RGBA8 texels.
     pub rgba: &'a [u8],
+}
+
+impl<'a> SbixStrike<'a> {
+    /// The image of `width` by `height` texels a face draws at `ppem`, at the origin.
+    #[must_use]
+    pub const fn new(ppem: u16, width: u32, height: u32, rgba: &'a [u8]) -> Self {
+        Self {
+            ppem,
+            width,
+            height,
+            origin: (0, 0),
+            rgba,
+        }
+    }
+
+    /// This image placed `origin` texels from the glyph's origin.
+    #[must_use]
+    pub const fn with_origin(mut self, origin: (i16, i16)) -> Self {
+        self.origin = origin;
+        self
+    }
 }
 
 /// Builds a minimal spec-valid OpenType font whose `'A'` has one `sbix`

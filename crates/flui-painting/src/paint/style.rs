@@ -19,19 +19,14 @@ use crate::{
 /// use flui_painting::paint::DashPattern;
 ///
 /// // Simple dashed line: 10px dash, 5px gap
-/// let dashes = DashPattern {
-///     intervals: vec![10.0, 5.0],
-///     phase: 0.0,
-/// };
+/// let dashes = DashPattern::new(vec![10.0, 5.0], 0.0);
 ///
 /// // Dash-dot pattern: 10px dash, 3px gap, 2px dot, 3px gap
-/// let dash_dot = DashPattern {
-///     intervals: vec![10.0, 3.0, 2.0, 3.0],
-///     phase: 0.0,
-/// };
+/// let dash_dot = DashPattern::new(vec![10.0, 3.0, 2.0, 3.0], 0.0);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct DashPattern {
     /// Alternating dash/gap lengths.
     ///
@@ -147,6 +142,7 @@ impl MaskFilter {
 /// stroke/fill style, blend mode, and optional shader (gradient, pattern).
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct Paint {
     /// Paint style (fill or stroke).
     pub style: PaintStyle,
@@ -175,7 +171,8 @@ pub struct Paint {
     /// Blend mode.
     pub blend_mode: BlendMode,
 
-    /// Anti-aliasing enabled.
+    /// Whether an edge between pixels is smooth: a pixel it cuts is drawn by the part covered. Two
+    /// shapes or images that share such an edge leave a part of what is under them along it.
     pub anti_alias: bool,
 
     /// Draws a filled path so that fills that share an edge leave no seam

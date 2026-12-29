@@ -248,6 +248,22 @@ fn an_owed_frame_is_refused_by_its_own_settlement_only() {
     );
 }
 
+/// A covered window's owed frame that its host dropped undrawn is still owed: no surface refused
+/// it. Fails when a skip ends the owing as a refusal does.
+#[test]
+fn a_skipped_owed_frame_is_drawn_after_the_next_quiet_period() {
+    let mut sink = Queues::holding(2);
+    let mut covering = Covering::open(OccludedSurface::Kept, &mut sink);
+    covering.settle(sink.last(), SubmitVerdict::Presented);
+    covering.cover();
+    covering.change();
+    covering.serve_after(Duration::from_millis(1100), &mut sink);
+    assert_eq!(sink.epochs.len(), 2, "the owed frame is handed out");
+    covering.settle(sink.last(), SubmitVerdict::Skipped);
+    covering.serve_after(Duration::from_secs(2), &mut sink);
+    assert_eq!(sink.epochs.len(), 3, "and handed out again");
+}
+
 /// A hold on the owed frame (here a sink holding as many frames as it may)
 /// leaves it due: while the sink is full the window is asked for nothing, and
 /// once the hold ends it is asked for the frame now, not after another quiet

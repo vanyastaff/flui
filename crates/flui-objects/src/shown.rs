@@ -8,9 +8,9 @@
 //! `RenderAnimatedInset`, `RenderSingleChildViewport`). [`SliverParts`] is the answer of a sliver
 //! that shows some of the children it lays out, whole or each under a clip of its own
 //! (`RenderSliverList`, `RenderSliverVariedExtentList`, `RenderSliverFixedExtentList`,
-//! `RenderSliverGrid`, `RenderSliverCarousel`, `RenderSliverResizingHeader`). [`InlineParts`] is
+//! `RenderSliverGrid`, `RenderSliverCarousel`, `RenderSliverWheel`, `RenderSliverResizingHeader`). [`InlineParts`] is
 //! the answer of a text that places the children its spans embed on its lines
-//! (`RenderParagraph`, ADR-0452 §5): shown whole or absent. The sliver clips
+//! (`RenderParagraph`, `RenderEditable`, ADR-0452 §5): shown whole or absent. The sliver clips
 //! keep a shown record of their own, `ShownClip`, beside their render object (`sliver/sliver_clip.rs`):
 //! one child under one shape, read in a [`SliverFrame`].
 //!
@@ -110,7 +110,9 @@
 //!   take `&self`: only a layout writes the record, so a child's hit test that the walk runs
 //!   cannot change it.
 //!
-//! A child's offset is not in the record: it stays the parent data's committed offset.
+//! A child's offset is not in the record, nor the transform a wheel places it under: both are its
+//! placement, which the pipeline commits (ADR-0544 §1). A part's opacity is, since it moves nothing and
+//! paint alone reads it.
 //!
 //! # The placed inline children
 //!
@@ -126,9 +128,10 @@
 //!   until the object lays out again, in the frame the child recovers in.
 //! - **Readers delegate.** Paint, hit testing and `visits_child_for_semantics` read
 //!   [`InlineParts::shows`].
-//! - **No rectangle.** A shown child's place is its parent data's committed offset, which the same pass
-//!   writes. What a child that is not shown holds there means nothing, and the transform to it answers
-//!   it all the same: whoever reads one asks first whether the child is shown.
+//! - **No rectangle.** A shown child's place is its parent data's committed offset, which the same
+//!   pass writes; a field's readers take its scroll off it. What a child that is not shown holds
+//!   there means nothing, and the transform to it answers it all the same: whoever reads one asks
+//!   first whether the child is shown.
 
 use std::ops::Range;
 
@@ -140,6 +143,7 @@ use flui_rendering::constraints::{
 };
 use flui_rendering::context::{PaintContext, SliverHitTestContext};
 use flui_rendering::parent_data::BoxParentData;
+use flui_rendering::traits::PaintOpacity;
 use flui_rendering::{BoxLayoutContext, BoxProtocol, ParentData, Protocol, RenderResult};
 
 /// Whether a box must clip its children to its size: `true` until a layout that returned `Ok`,
@@ -303,6 +307,8 @@ pub(crate) struct Part {
     slots: Range<usize>,
     /// In the object's paint coordinates; `None` draws the children whole.
     clip: Option<Rect>,
+    /// How opaque the children are drawn, from 0 to 1.
+    opacity: f64,
 }
 
 impl Part {
@@ -316,11 +322,29 @@ impl Part {
         })
     }
 
+    /// Whether the children are drawn whole and opaque.
+    fn is_plain(&self) -> bool {
+        self.clip.is_none() && self.opacity == 1.0
+    }
+
+    /// Paints the children in the order of their slots, under the clip and without the opacity.
+    fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
+        let slots = self.slots.clone();
+        match self.clip {
+            Some(clip) => ctx.with_clip_rect(clip, Clip::HardEdge, |ctx| {
+                slots.for_each(|slot| ctx.paint_child(slot));
+            }),
+            None => slots.for_each(|slot| ctx.paint_child(slot)),
+        }
+    }
+
     /// Takes `next` into this part when it shows the slot right after this part's last, whole
-    /// as this part does, and says whether it did.
+    /// and as opaque as this part does, and says whether it did.
     fn absorb(&mut self, next: &Self) -> bool {
-        let joins =
-            self.clip.is_none() && next.clip.is_none() && self.slots.end == next.slots.start;
+        let joins = self.clip.is_none()
+            && next.clip.is_none()
+            && self.opacity == next.opacity
+            && self.slots.end == next.slots.start;
         if joins {
             self.slots.end = next.slots.end;
         }
@@ -331,12 +355,12 @@ impl Part {
 /// The parts and announced slots of one pass, in as little room as the common case needs. A
 /// lazy sliver's render object is one heap block, which every frame that mounts one asks for
 /// and the application start's heap baseline counts to the byte (`SliverParts` holds the size):
-/// the first part, when it draws its slots whole and they fit in `u32`, lives inline, and only
+/// the first part, when it draws its slots whole and opaque and they fit in `u32`, lives inline, and only
 /// a pass with another part or an announced slot spills into a block the record keeps from then
 /// on.
 #[derive(Debug, Clone, Default)]
 struct Parts {
-    /// The first part, drawn whole; empty when the first part is clipped or there is none.
+    /// The first part, drawn whole and opaque; empty when the first part is not or there is none.
     first: Range<u32>,
     /// The parts after `first` (all of them while `first` is empty), and the announced slots.
     spill: Option<Box<Spill>>,
@@ -374,7 +398,11 @@ impl Parts {
     /// The inline first part, if there is one.
     fn first(&self) -> Option<Part> {
         let slots = self.first.start as usize..self.first.end as usize;
-        (!slots.is_empty()).then_some(Part { slots, clip: None })
+        (!slots.is_empty()).then_some(Part {
+            slots,
+            clip: None,
+            opacity: 1.0,
+        })
     }
 
     /// Every part, in paint order.
@@ -387,7 +415,7 @@ impl Parts {
     /// Adds `part` after the others, joined to the last one when it continues it.
     fn push(&mut self, part: Part) {
         if self.spilled().is_empty() {
-            if part.clip.is_none()
+            if part.is_plain()
                 && let (Ok(start), Ok(end)) = (
                     u32::try_from(part.slots.start),
                     u32::try_from(part.slots.end),
@@ -441,6 +469,17 @@ impl PartsBuilder {
         self.parts.push(Part {
             slots: slot..slot + 1,
             clip,
+            opacity: 1.0,
+        });
+    }
+
+    /// Shows the child in `slot` whole, at an opacity of 0 to 1. It moves nothing and hides
+    /// nothing from a hit or a reader: at 0 the child is hit and published, and only not seen.
+    pub(crate) fn show_faded(&mut self, slot: usize, opacity: f64) {
+        self.parts.push(Part {
+            slots: slot..slot + 1,
+            clip: None,
+            opacity,
         });
     }
 
@@ -548,21 +587,21 @@ impl SliverParts {
             .and_then(|part| part.clip)
     }
 
-    /// Paints the children in order, each part's under its clip as a hard edge.
+    /// Paints the children in order, each part's under its clip as a hard edge. Consecutive parts
+    /// of one opacity below 1 are composited as one group.
     pub(crate) fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
-        for part in self.parts.iter() {
-            match part.clip {
-                Some(clip) => ctx.with_clip_rect(clip, Clip::HardEdge, |ctx| {
-                    for slot in part.slots.clone() {
-                        ctx.paint_child(slot);
-                    }
-                }),
-                None => {
-                    for slot in part.slots {
-                        ctx.paint_child(slot);
-                    }
-                }
+        let mut parts = self.parts.iter().peekable();
+        while let Some(part) = parts.next() {
+            if part.opacity == 1.0 {
+                part.paint(ctx);
+                continue;
             }
+            ctx.with_opacity(PaintOpacity::new(part.opacity), |ctx| {
+                part.paint(ctx);
+                while let Some(next) = parts.next_if(|next| next.opacity == part.opacity) {
+                    next.paint(ctx);
+                }
+            });
         }
     }
 

@@ -36,6 +36,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
+use flui_platform::menu::{MenuBarEvent, MenuEntryId};
 use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, PlatformWindow,
@@ -137,17 +138,23 @@ struct Held {
     frame: Option<FrameRequest>,
     /// The newest surface change.
     surface: Option<SurfaceChange>,
-    /// System Back requests that arrived before the route was set.
-    backs: usize,
-    /// Platform-shell location requests that arrived before the route was set.
-    locations: VecDeque<String>,
-    /// Predictive-back gesture events that arrived before the route was set.
-    back_gestures: VecDeque<flui_platform::BackGestureEvent>,
+    /// System Back requests, platform-shell location requests, and predictive-back
+    /// gestures held in one causal FIFO queue before their routes are set or
+    /// while a navigation route is running.
+    navigation: VecDeque<HeldNavigation>,
     /// Reports of popups the route was not there for, in order: one the host
     /// makes from inside the route, and none before the route is first set,
     /// since a popup is shown by what the presentation mounts. What bounds them
     /// is how long the route is out: the one call it is running.
     popups: VecDeque<(PopupId, PopupEvent)>,
+    /// What the user did in the system's menu bar, held as `popups` is.
+    menu_bar: VecDeque<MenuBarEvent>,
+}
+
+enum HeldNavigation {
+    Back,
+    Location(String),
+    BackGesture(flui_platform::BackGestureEvent),
 }
 
 /// Input of a window, with the popup of it that reported it or `None` for the window itself: one
@@ -176,10 +183,13 @@ pub(crate) struct WindowRoutes {
     back_requested: Slot<(), ()>,
     location_requested: Slot<String, ()>,
     back_gesture: Slot<flui_platform::BackGestureEvent, ()>,
+    delivering_navigation: Cell<bool>,
     popup: Slot<(PopupId, PopupEvent), ()>,
     /// Shared, not taken out for a call: a popup may lose its surface from inside the call that
     /// gives another one its own, and is destroyed as this returns.
     popup_surface: RefCell<Option<PopupSurfaceRoute>>,
+    menu_bar: Slot<MenuBarEvent, ()>,
+    menu_entry: Slot<MenuEntryId, bool>,
     held: RefCell<Held>,
 }
 
@@ -339,62 +349,67 @@ impl WindowRoutes {
     /// was installed are delivered in order.
     pub(crate) fn route_back_requested(&self, mut route: impl FnMut() + 'static) {
         self.back_requested.set(Box::new(move |()| route()));
-        self.deliver_held_backs();
-    }
-
-    fn deliver_held_backs(&self) {
-        while self.back_requested.is_set() {
-            let has_back = {
-                let mut held = self.held.borrow_mut();
-                if held.backs == 0 {
-                    false
-                } else {
-                    held.backs -= 1;
-                    true
-                }
-            };
-            if !has_back {
-                break;
-            }
-            let _ = self.back_requested.call(());
-        }
+        self.deliver_held_navigation();
     }
 
     /// Route platform-shell location traversal requests (browser Forward /
     /// history jumps, ADR-0546); any received before the route was installed
-    /// are delivered in order.
+    /// are delivered in causal FIFO order alongside Back and back-gesture events.
     pub(crate) fn route_location_requested(&self, route: impl FnMut(String) + 'static) {
         self.location_requested.set(Box::new(route));
-        self.deliver_held_locations();
-    }
-
-    fn deliver_held_locations(&self) {
-        while self.location_requested.is_set() {
-            let next = self.held.borrow_mut().locations.pop_front();
-            let Some(loc) = next else {
-                break;
-            };
-            let _ = self.location_requested.call(loc);
-        }
+        self.deliver_held_navigation();
     }
 
     /// Route live predictive-back gesture events (ADR-0547); any received
-    /// before the route was installed are delivered in order.
+    /// before the route was installed are delivered in causal FIFO order
+    /// alongside Back and location requests.
     pub(crate) fn route_back_gesture(
         &self,
         route: impl FnMut(flui_platform::BackGestureEvent) + 'static,
     ) {
         self.back_gesture.set(Box::new(route));
-        self.deliver_held_back_gestures();
+        self.deliver_held_navigation();
     }
 
-    fn deliver_held_back_gestures(&self) {
-        while self.back_gesture.is_set() {
-            let next = self.held.borrow_mut().back_gestures.pop_front();
-            let Some(event) = next else {
-                break;
+    fn deliver_held_navigation(&self) {
+        struct DeliveringNavigation<'a>(&'a Cell<bool>);
+        impl Drop for DeliveringNavigation<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+
+        if self.delivering_navigation.replace(true) {
+            return;
+        }
+        let _delivering = DeliveringNavigation(&self.delivering_navigation);
+        loop {
+            let next = {
+                let mut held = self.held.borrow_mut();
+                let ready = match held.navigation.front() {
+                    Some(HeldNavigation::Back) => self.back_requested.is_set(),
+                    Some(HeldNavigation::Location(_)) => self.location_requested.is_set(),
+                    Some(HeldNavigation::BackGesture(_)) => self.back_gesture.is_set(),
+                    None => false,
+                };
+                if ready {
+                    held.navigation.pop_front()
+                } else {
+                    None
+                }
             };
-            let _ = self.back_gesture.call(event);
+            match next {
+                Some(HeldNavigation::Back) => {
+                    let _ = self.back_requested.call(());
+                }
+                Some(HeldNavigation::Location(loc)) => {
+                    let _ = self.location_requested.call(loc);
+                }
+                Some(HeldNavigation::BackGesture(event)) => {
+                    let _ = self.back_gesture.call(event);
+                }
+                None => break,
+            }
         }
     }
 
@@ -426,6 +441,26 @@ impl WindowRoutes {
             let next = self.held.borrow_mut().popups.pop_front();
             let Some(report) = next else { break };
             let _ = self.popup.call(report);
+        }
+    }
+
+    /// Route the system's menu bar: what the user does there to `event`, and
+    /// the question whether an entry can be chosen to `is_enabled`.
+    pub(crate) fn route_menu_bar(
+        &self,
+        event: impl FnMut(MenuBarEvent) + 'static,
+        is_enabled: impl FnMut(MenuEntryId) -> bool + 'static,
+    ) {
+        self.menu_bar.set(Box::new(event));
+        self.menu_entry.set(Box::new(is_enabled));
+        self.deliver_held_menu_bar();
+    }
+
+    fn deliver_held_menu_bar(&self) {
+        while self.menu_bar.is_set() {
+            let next = self.held.borrow_mut().menu_bar.pop_front();
+            let Some(event) = next else { break };
+            let _ = self.menu_bar.call(event);
         }
     }
 }
@@ -522,36 +557,46 @@ impl WindowHandler for WindowRoutes {
         });
     }
 
+    fn menu_bar(&self, event: MenuBarEvent) {
+        contained((), "window menu bar", || {
+            self.held.borrow_mut().menu_bar.push_back(event);
+            self.deliver_held_menu_bar();
+        });
+    }
+
+    fn is_menu_entry_enabled(&self, id: MenuEntryId) -> bool {
+        contained(false, "window menu entry", || {
+            self.menu_entry.call(id).unwrap_or(false)
+        })
+    }
+
     fn back_requested(&self) {
         contained((), "window back request", || {
-            if self.held.borrow().backs == 0 && self.back_requested.is_set() {
-                let _ = self.back_requested.call(());
-                return;
-            }
-            self.held.borrow_mut().backs += 1;
-            self.deliver_held_backs();
+            self.held
+                .borrow_mut()
+                .navigation
+                .push_back(HeldNavigation::Back);
+            self.deliver_held_navigation();
         });
     }
 
     fn location_requested(&self, location: String) {
         contained((), "window location request", || {
-            if self.held.borrow().locations.is_empty() && self.location_requested.is_set() {
-                let _ = self.location_requested.call(location);
-                return;
-            }
-            self.held.borrow_mut().locations.push_back(location);
-            self.deliver_held_locations();
+            self.held
+                .borrow_mut()
+                .navigation
+                .push_back(HeldNavigation::Location(location));
+            self.deliver_held_navigation();
         });
     }
 
     fn back_gesture(&self, event: flui_platform::BackGestureEvent) {
         contained((), "window back gesture", || {
-            if self.held.borrow().back_gestures.is_empty() && self.back_gesture.is_set() {
-                let _ = self.back_gesture.call(event);
-                return;
-            }
-            self.held.borrow_mut().back_gestures.push_back(event);
-            self.deliver_held_back_gestures();
+            self.held
+                .borrow_mut()
+                .navigation
+                .push_back(HeldNavigation::BackGesture(event));
+            self.deliver_held_navigation();
         });
     }
 }
@@ -636,6 +681,8 @@ pub(crate) struct Jammed<'a> {
     _location_requested: std::cell::RefMut<'a, Option<Route<String, ()>>>,
     _back_gesture: std::cell::RefMut<'a, Option<Route<flui_platform::BackGestureEvent, ()>>>,
     _popup: std::cell::RefMut<'a, Option<Route<(PopupId, PopupEvent), ()>>>,
+    _menu_bar: std::cell::RefMut<'a, Option<Route<MenuBarEvent, ()>>>,
+    _menu_entry: std::cell::RefMut<'a, Option<Route<MenuEntryId, bool>>>,
     _held: std::cell::RefMut<'a, Held>,
 }
 
@@ -654,6 +701,8 @@ impl WindowRoutes {
             _location_requested: self.location_requested.0.borrow_mut(),
             _back_gesture: self.back_gesture.0.borrow_mut(),
             _popup: self.popup.0.borrow_mut(),
+            _menu_bar: self.menu_bar.0.borrow_mut(),
+            _menu_entry: self.menu_entry.0.borrow_mut(),
             _held: self.held.borrow_mut(),
         }
     }

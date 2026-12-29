@@ -19,7 +19,7 @@
   `RegionalFormats::numeric_region`, `with_numeric_region` and `number_region`, and
   `RegionalParts::numeric_region`. The Linux host reports `LC_NUMERIC`'s region as the numeric
   region where it differs from the formats' region.
-- **`flui-protocol`**: protocol 0.85, the optional `numeric_region` of a recording's `Regional`;
+- **`flui-protocol`**: protocol 0.88, the optional `numeric_region` of a recording's `Regional`;
   a recording made before reads with none.
 - **`flui-material`**: a `NavigationBar` destination says its place among the tabs as its hint
   ("Tab 2 of 3"), and an `AlertDialog` without a title is named "Alert".

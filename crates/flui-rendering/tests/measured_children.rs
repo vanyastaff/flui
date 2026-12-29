@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_foundation::{RenderId, TextDirection, Variable};
-use flui_layer::{LayerLink, MotionTrack, Spring, SpringTrack, TrackTime, TransformTrack};
+use flui_layer::{
+    LayerLink, LeaderLayer, MotionTrack, Spring, SpringTrack, TrackTime, TransformTrack,
+};
 use flui_objects::{RenderClipRect, RenderOpacity, RenderRepaintBoundary};
 use flui_painting::paint::{Clip, Paint};
 use flui_painting::styling::{Color, Shadow};
@@ -647,11 +649,7 @@ pub(crate) fn a_row_that_reads_back_its_drawing_is_painted() {
             !ctx.canvas().display_list().is_empty()
         }),
         ("the count, after a shadow", |ctx| {
-            let shadow = Shadow {
-                color: Color::BLACK,
-                offset: Offset::ZERO,
-                blur_radius: 0.0,
-            };
+            let shadow = Shadow::new(Color::BLACK, Offset::ZERO, 0.0);
             let shadowed = TextStyle::new().with_shadow(shadow);
             draw_text(ctx, TextSpan::styled("Ag", shadowed));
             !ctx.canvas().is_empty()
@@ -874,7 +872,9 @@ pub(crate) fn a_row_a_track_moves_is_painted_wherever_it_is_laid_out() {
 pub(crate) fn a_measure_stops_at_what_the_scene_reads() {
     let mut strips = Strips::default();
     let led = drawn(|ctx| {
-        ctx.with_leader(LayerLink::new(), Size::ZERO, |ctx| ctx.paint_child(0));
+        ctx.with_leader(LeaderLayer::new(LayerLink::new(), Size::ZERO), |ctx| {
+            ctx.paint_child(0);
+        });
     })
     .child(strips.next());
     let root = box_node(far())

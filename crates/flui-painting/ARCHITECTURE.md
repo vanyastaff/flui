@@ -32,7 +32,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha, extended-range sRGB encoding, `display_p3` for a wide colour; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, `ColorRamp` (decision 13) and the gradients that hold one, shadows |
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
-| Decorations | `styling/box_decoration_paint.rs`, `styling/{box_shadow_paint,circle_ring,table_border_paint}.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
+| Decorations | `styling/box_decoration_paint.rs`, `styling/{box_shadow_paint,table_border_paint}.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
 | Test support | `testing.rs`, `testing/colr_font.rs`, `testing/bitmap_font.rs`, `testing/svg_font.rs`, `testing/font_file.rs` | `record`, the collection and host-scan queries tests read, `EVERY_BLEND_MODE`, a list a compile-time match keeps complete, and generated fonts that draw a colour glyph on any host: `colrv1_gradient_font` (a `COLRv1` gradient), `colrv1_foreground_font` (a `COLRv1` glyph painting the foreground), `colrv1_large_font` (a `COLRv1` glyph wider than the compositor draws at 256 px), `colrv1_variable_font` (a `COLRv1` glyph whose paint varies with `wght`), `sbix_strike_font` (an `sbix` bitmap strike), `sbix_strikes_font` (several, each with its origin offset), `svg_glyph_font` (an `SVG ` table of `SvgDocument`s, plain, gzip, stored as given or a prefix of the document before, with an optional `CPAL` palette), `svg_glyph_font_over_strike` (an `SVG ` glyph over an `sbix` strike), `svg_glyph_font_over_colr` (an `SVG ` glyph under `colrv1_large_font`'s paint), `svg_paths_font` (a glyph of many paths, for timing) and `gzip_member`, written by the `font_file.rs` table writer (`testing` feature) |
 | Pixel comparison | `pixels.rs`, `pixels/{diff,golden}.rs` | `compare_rgba8`, the one per-channel metric of two RGBA8 frames, and `GoldenStore`, a directory of reference PNGs beside the `goldens.toml` that names the adapter they were drawn on and its tolerance, which compares, blesses and writes the actual, expected and diff images (`pixels` feature, ADR-0400 §6) |
 
@@ -169,7 +169,7 @@ A stored command is its `DrawOp` and one word for its transform id. The
 payloads larger than the rest (a path, a rounded rectangle, a rounded
 superellipse, `DRRect`'s two rounded rectangles, an image region's placement,
 an image nine-slice placement, a texture placement, a vertex mesh, a sprite
-atlas, and a colour filter) live in the list's payload buffer, which `clear`
+atlas, a border's band and a colour filter) live in the list's payload buffer, which `clear`
 empties and keeps, and the op holds a `PayloadId<T>` that
 `DrawCommand::payload` resolves; a payload equal to the last one stored, known
 without building it, is stored once (ADR-0333). `const` assertions in
@@ -942,7 +942,7 @@ to explicit left or right alignment of each line in the allocated box
 lays out a right-to-left paragraph that starts with Latin or neutrals in the
 wrong run order. The shaping cache keys on the direction, so a flip shapes
 again. Locked by `the_direction_sets_the_base_direction_and_the_line_start`
-(`src/parley_text/shape.rs`).
+(`src/parley_text/shape/tests.rs`).
 
 ### 13. `Color::lerp` interpolates in Oklab, premultiplied
 
@@ -1030,7 +1030,7 @@ The painter shapes with:
   glyphs while the min-content width stays the widest word;
 - an explicit size on every styled run, the default 14 px where no ancestor
   sets one, so a run's letter spacing and line height apply at the size it
-  shapes at (the `default_size` of `validate_request` in `parley_text/shape.rs`);
+  shapes at (the `default_size` of `validate_request` in `parley_text/shape/spec.rs`);
 - `max_lines` of zero as no limit (`TextPainter::set_max_lines`,
   `ParagraphSpec::max_lines`).
 
@@ -1300,7 +1300,7 @@ host names exactly among them, never are),
 `platform_tables_match_the_recorded_lists` and
 `a_platform_chain_picks_han_by_locale` (`src/text_layout/fallback_chain.rs`),
 `a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection`
-(`src/parley_text/shape.rs`),
+(`src/parley_text/shape/tests.rs`),
 the table `family_resolution` (`src/text_layout/collection/tests.rs`: the rule's
 answers over a collection, and the emoji face a host fallback order puts
 first kept out of a Latin run),
@@ -1493,7 +1493,7 @@ shortcut; no approximate hint admission is used.
 ### 21. Hidden borders contribute neither paint nor neighboring edge insets
 
 `BorderStyle::None` skips uniform rectangle and circle borders and contributes
-zero width to the strip painter for nonuniform borders. The shared rectangle
+zero width to a border whose sides differ. The shared border
 painter applies the same rule to table outer edges. The existing handling of
 zero-width solid borders is unchanged; it is distinct from a hidden style.
 
@@ -1800,16 +1800,23 @@ width is not finite makes the painters refuse the border as the canvas refuses a
 geometry is not finite. `BoxDecoration::paint` and `TableBorder::paint` take the
 `DevicePixelRatio` and resolve once, so the inset shadow's padding edge and the band are one
 width, and a render object that resolved the same border in layout (`RenderContainer`) lays its
-child out at `ResolvedBorder::insets`. Each band's inner edge is its outer edge moved by the
-resolved width, so the engine, which fits both edges, draws them that many pixels apart at any
-fractional offset. A uniform border is one ring; a border whose painting sides share one colour,
-under a radius or on a circle, is one ring too, its inner shape inset per side with each corner's
-radii shrunk by the sides beside it (`ResolvedBorder::inner_edge`), as Flutter's
-`paintNonUniformBorder` does. A circle's is a path about the circle's centre
-(`styling/circle_ring.rs`): the engine fits a rounded ring's edges to the device grid and draws a
-circle where it stands (ADR-0425 §4), so a fitted ring would leave the circle's fill off centre. A
-circle whose sides differ in colour paints no border and logs it once; any other border is four
-rectangles, square. A table's interior lines are lines parallel to an axis with butt caps at the
+child out at `ResolvedBorder::insets`.
+
+`BorderSide::stroke_align` is the share of a side's width outside the box: 0 inside it, 1 around it.
+It resolves with the width, to a whole number of device pixels on each side of the edge, and of an
+odd width centred on the edge the extra pixel lies inside. The insets are the part inside, an inset
+shadow is cast from it, and `BoxDecoration::ink_bounds` counts the part outside. Each band's inner
+edge is its outer edge moved by the resolved width, so the engine, which fits both edges, draws them
+that many pixels apart at any fractional offset.
+
+A uniform border is one ring; a border whose painting sides share one colour, under a radius, is one
+ring too, its two shapes the box's moved per side with each round corner grown or
+shrunk by the sides beside it (`ResolvedBorder::outer_edge`, `inner_edge`), as Flutter's
+`paintNonUniformBorder` does. Sides of different colours under a radius, or that meet in a corner,
+and the sides of a circle's border that differ at all, are one `DrawOp::Border`, whose `BorderBand`
+holds the outer edge, the widths and the four colours (ADR-0561). A circle's band is not on the
+grid: the engine draws a circle where it stands (ADR-0425 §4), so a fitted band would leave its fill
+off centre. Any other border is a rectangle for each side. A table's interior lines are lines parallel to an axis with butt caps at the
 resolved width, which the engine fits like a rectangle; a stroked path is never fitted.
 `a_one_logical_pixel_border_is_one_device_pixel` and
 `a_divider_and_a_line_of_one_logical_pixel_are_whole_device_pixels`
@@ -1820,12 +1827,15 @@ resolved width, which the engine fits like a rectangle; a stroked path is never 
 
 `BoxDecoration::paint` records each `BoxShadow` whose silhouette has an area as one op, a
 `DrawOp::BoxShadow` in every case but one: a silhouette, the side of it the shadow falls on
-(`BoxShadowSide::Outer`, or `Inset` with the spread its hole is drawn in by), the offset, a
+(`BoxShadowSide::Outer`, or `Inset` with the spread its hole is drawn in by and the
+`EdgePlacement` of the fill it is cut with: `AsRecorded` for a circle without a gradient,
+`DeviceGrid` for the rest), the offset, a
 `BlurSigma` and the colour. The one is the outer shadow of a `BoxShape::Circle` without a blur,
 which is a `DrawOp::Circle`: a sharp box shadow is a rounded fill, whose edges the engine fits to
 the device grid, and a circle is drawn where it stands (ADR-0425 §4), so the shadow and the circle
-over it keep one centre. A circle's image is clipped to the circle's path for the same reason, and
-`RawMagnifier` cuts its glass out of its shadows by it.
+over it keep one centre. A circle's image is clipped to the circle's path for the same reason, a
+rounded box's to the rounded rectangle its fill is drawn as, and `RawMagnifier` cuts its glass out of
+its shadows by the path.
 
 No value of the op is derived from an elevation: `DrawOp::Shadow`, whose sigma, downward shift and
 alpha are a function of its elevation, is what `PhysicalModel` and `Material` cast (ADR-0428), and

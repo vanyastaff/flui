@@ -5,6 +5,7 @@
 //! the menu, and nothing of the page.
 
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -21,8 +22,9 @@ use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{
-    Actions, CallbackAction, Column, Directionality, Expanded, GestureCommand, Intent, MenuAnchor,
-    MenuStyle, Padding, RawButton, SingleChildScrollView, SizedBox, Text, WidgetsApp,
+    Actions, CallbackAction, Column, Directionality, Expanded, Focus, GestureCommand, Intent,
+    MenuAnchor, MenuHandle, MenuStyle, Padding, RawButton, SingleChildScrollView, SizedBox, Text,
+    WidgetsApp,
 };
 
 /// Export the page as CSV.
@@ -651,4 +653,66 @@ fn an_item_takes_the_hover_colour_under_the_mouse() {
         .expect("the window is drawn")
         .rects_of(hover);
     assert!(drawn.is_empty(), "the item gave the colour up: {drawn:?}");
+}
+
+/// The application closes a menu as it hears that the menu takes the focus,
+/// and panics: the page of the menu, which is not built yet, does not stay.
+///
+/// Red-check: build the page of a menu nobody has open.
+#[test]
+fn a_menu_closed_as_it_opens_does_not_stay_after_a_panic() {
+    let menu: Rc<RefCell<Option<MenuHandle>>> = Rc::default();
+    let armed = Rc::new(Cell::new(false));
+    let (handle, fails) = (Rc::clone(&menu), Rc::clone(&armed));
+    let anchor = MenuAnchor::new(move |menu, _ctx| {
+        handle.replace(Some(menu.clone()));
+        SizedBox::new(100.0, 40.0)
+            .child(RawButton::new(Text::new("Export")).on_pressed(move |ctx| menu.open(ctx)))
+    })
+    .item(GestureCommand::new(CSV, ExportCsv));
+    let page = Focus::new(anchor)
+        .can_request_focus(false)
+        .on_focus_change(move |ctx, _has| {
+            if fails.take() {
+                menu.borrow().as_ref().expect("built").close(ctx);
+                panic!("the application's");
+            }
+        });
+    let mut t = Tester::mount_in(
+        WidgetsApp::new(page),
+        TestWindow::new(WindowSpec::new(400, 300)),
+    );
+    t.pump_for(Duration::from_millis(16));
+    t.press_keys(&["Tab"]);
+    armed.set(true);
+    let _ = catch_unwind(AssertUnwindSafe(|| t.press_keys(&["Enter"])));
+    assert!(!armed.get(), "the listener ran");
+    for _ in 0..4 {
+        t.pump_for(Duration::from_millis(16));
+    }
+    let item = Find::from_locator(Locator::role(Role::MenuItem).name(CSV));
+    let shown = t.find_all(&item.all()).len();
+    assert_eq!(shown, 0);
+    t.finish_unchecked("the application's own panic is in the log");
+}
+
+/// A menu closes as the user goes to another window, and the focus is where it
+/// was as they come back.
+///
+/// Red-check: leave the menu's page without a word of its window.
+#[test]
+fn a_menu_closes_as_the_user_leaves_the_window() {
+    let mut live = Scene::new().mount();
+    live.t.press_keys(&["Tab", "Enter"]);
+    live.settle();
+    assert!(live.menu().is_some());
+    live.t.platform().set_window_focused(false);
+    live.settle();
+    assert!(live.menu().is_none());
+    live.t.platform().set_window_focused(true);
+    live.t.press_keys(&["Enter"]);
+    live.settle();
+    assert!(live.menu().is_some(), "the button has the focus again");
+    live.t.press_keys(&["Escape"]);
+    live.t.finish();
 }

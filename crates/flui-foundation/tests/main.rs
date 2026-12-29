@@ -103,6 +103,9 @@ mod window_metrics;
 // The `testing` feature's wakers.
 mod testing_kit;
 
+mod goals;
+mod schedules;
+
 // The owner thread's seams carry no thread bound (ADR-0323 §4).
 mod owner_local;
 

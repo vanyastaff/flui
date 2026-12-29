@@ -15,6 +15,7 @@ use flui_foundation::geometry::{Rect, Size};
 use flui_objects::RenderParagraph;
 use flui_painting::typography::TextStyle;
 use flui_platform::SystemPreferences;
+use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::HeldPointer;
@@ -1007,9 +1008,6 @@ pub(crate) fn a_tap_on_a_link_reaches_on_link_at_the_current_text_scale() {
 ///
 /// Red-check: drop the cursor from the paragraph's hit (every position shows
 /// the arrow).
-///
-/// Stays on the widget harness: the scenario tester reads no cursor of the
-/// window.
 pub(crate) fn a_link_shows_a_pointing_hand_and_a_span_its_own_cursor() {
     use flui_platform::{Cursor, CursorIcon};
 
@@ -1547,6 +1545,7 @@ pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
         ["app://shown", "app://shown"],
         "the stop before the button is the kept link still"
     );
+    t.expect_finding(AuditRule::TextCut, "the text is cut on purpose");
     t.finish();
 }
 
@@ -1631,6 +1630,7 @@ pub(crate) fn a_link_is_a_stop_while_the_layout_shows_it() {
         ["app://cut", "app://terms"],
         "a link that comes into sight is a stop"
     );
+    t.expect_finding(AuditRule::TextCut, "the text is cut on purpose");
     t.finish();
 }
 

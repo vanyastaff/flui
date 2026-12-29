@@ -330,6 +330,7 @@ pub(super) fn rrect_strictly_nests(outer: &RRect, inner: &RRect) -> bool {
 #[cfg(test)]
 mod tests {
     use flui_foundation::geometry::{Point, RRect, Radius, Rect};
+    use flui_foundation::testing::goals::Goals;
 
     use super::{fitted_hole, fitted_rrect, reaches_past_a_side, ring_path, rrect_strictly_nests};
     use crate::{record::state_stack::NotSnapped, tests::support::Numbers};
@@ -517,7 +518,8 @@ mod tests {
     fn a_border_nests_in_its_box_whatever_side_a_corner_takes() {
         let mut numbers = Numbers::new(0x2545_F491_4F6C_DD1D);
         let mut below = |bound: u32| f64::from(numbers.below(bound * 16)) / 16.0;
-        let mut cut = 0;
+        let goals = Goals::new();
+        let cut = goals.must_times(60, "a side cut an arc of a hole");
         for _ in 0..600 {
             let mut corner = || match below(3) {
                 kind if kind < 1.0 => Radius::ZERO,
@@ -544,7 +546,7 @@ mod tests {
                 less(outer.bottom_left, left, bottom),
             );
             let hole = fitted_hole(&outer, &outer.normalized(), &inner, inner.rect);
-            cut += u32::from(reaches_past_a_side(&hole));
+            cut.reach_if(reaches_past_a_side(&hole));
             assert!(rrect_strictly_nests(&outer, &hole), "{hole:?} in {outer:?}");
             let ring = ring_path(&outer, &inner, Err(NotSnapped::Grid)).expect("a ring");
             for _ in 0..24 {
@@ -567,7 +569,6 @@ mod tests {
                 );
             }
         }
-        assert!(cut > 60, "only {cut} holes had an arc cut by a side");
     }
 
     /// A radius no band leaves is fitted to the hole's side, as a shape's own corner is: one longer

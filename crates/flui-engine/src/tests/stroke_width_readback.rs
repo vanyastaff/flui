@@ -131,7 +131,7 @@ fn side(color: Color) -> BorderSide {
 /// A border of one logical pixel on a box at fractional edges: at ratios 1.25, 1.5 and 1.75
 /// each side covers one device row or column, at 2.0 two, at four device origins, with no
 /// pixel blended at an edge. A uniform border (one ring), a rounded one (a ring under a
-/// radius), one whose sides differ in colour (four rectangles) and a border of a table's outer
+/// radius), one whose sides differ in colour (one band) and a border of a table's outer
 /// edge alike: every side has the same device width. Drawn from the authored width, at 1.5 a
 /// side covers one and a half pixels and its edges blend or round to one pixel on one side
 /// and two on the other.
@@ -171,7 +171,7 @@ fn a_one_logical_pixel_border_is_one_device_pixel() {
                 );
             }
 
-            // A border whose sides differ in colour: four rectangles.
+            // A border whose sides differ in colour: one band.
             let case = format!("four colours, ratio {scale}, origin {origin}");
             let decoration = BoxDecoration::new().set_border(Some(Border::new(
                 Some(side(sides[0])),

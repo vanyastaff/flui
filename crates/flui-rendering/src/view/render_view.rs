@@ -19,6 +19,7 @@ use crate::traits::HitTestOutcome;
 /// lays every child out tight at that size and origin, draws nothing itself and
 /// claims no hit of its own. It is a repaint and a relayout boundary.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct RenderView;
 
 impl RenderView {

@@ -514,11 +514,13 @@ pub fn local_cupertino_theme_is_captured_by_popup_opened_from_page_handle() {
     #[derive(Clone, StatelessView)]
     struct CapturePage {
         slot: Rc<RefCell<Option<PageHandle>>>,
+        resolved: Rc<RefCell<Option<Rc<flui_cupertino::ResolvedCupertinoTheme>>>>,
     }
 
     impl StatelessView for CapturePage {
         fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
             *self.slot.borrow_mut() = PageHandle::of(ctx);
+            *self.resolved.borrow_mut() = Some(CupertinoTheme::of(ctx));
             SizedBox::new(20.0, 20.0)
         }
     }
@@ -526,6 +528,9 @@ pub fn local_cupertino_theme_is_captured_by_popup_opened_from_page_handle() {
     let local_color = Color::rgb(255, 45, 85);
     let page_slot: Rc<RefCell<Option<PageHandle>>> = Rc::default();
     let ps = Rc::clone(&page_slot);
+    let page_resolved: Rc<RefCell<Option<Rc<flui_cupertino::ResolvedCupertinoTheme>>>> =
+        Rc::default();
+    let pr = Rc::clone(&page_resolved);
 
     let router = Router::new(Route::Home, move |_route: &Route, _ctx| {
         let mut local_theme = CupertinoThemeData::default();
@@ -534,6 +539,7 @@ pub fn local_cupertino_theme_is_captured_by_popup_opened_from_page_handle() {
             local_theme,
             CapturePage {
                 slot: Rc::clone(&ps),
+                resolved: Rc::clone(&pr),
             },
         )
         .boxed()
@@ -542,21 +548,62 @@ pub fn local_cupertino_theme_is_captured_by_popup_opened_from_page_handle() {
     let mut t = Tester::mount_in(root, TestWindow::default());
     t.wait_settled();
 
-    let seen_primary = Rc::new(RefCell::new(None));
-    let sp = Rc::clone(&seen_primary);
+    let popup_resolved: Rc<RefCell<Option<Rc<flui_cupertino::ResolvedCupertinoTheme>>>> =
+        Rc::default();
+    let pop_res = Rc::clone(&popup_resolved);
+    let popup1_page_slot: Rc<RefCell<Option<PageHandle>>> = Rc::default();
+    let p1_slot = Rc::clone(&popup1_page_slot);
     let handle = page_slot.borrow().clone().expect("home page handle");
     let _result = handle
         .push_popup(PopupRoute::<()>::new(move |ctx, _, _| {
-            *sp.borrow_mut() = Some(CupertinoTheme::of(ctx).primary_color);
+            *pop_res.borrow_mut() = Some(CupertinoTheme::of(ctx));
+            *p1_slot.borrow_mut() = PageHandle::of(ctx);
             SizedBox::new(10.0, 10.0).boxed()
         }))
         .expect("push popup");
     t.wait_settled();
 
+    let page_theme = page_resolved
+        .borrow()
+        .clone()
+        .expect("page resolved CupertinoTheme");
+    let popup_theme = popup_resolved
+        .borrow()
+        .clone()
+        .expect("popup resolved CupertinoTheme");
     assert_eq!(
-        *seen_primary.borrow(),
-        Some(local_color),
+        popup_theme.primary_color, local_color,
         "popup opened from PageHandle must inherit local CupertinoTheme primary_color"
+    );
+    assert!(
+        Rc::ptr_eq(&page_theme, &popup_theme),
+        "captured CupertinoTheme must share the page's ThemeSource resolution cache"
+    );
+
+    // Opening a nested second popup via `PageHandle::of(ctx)` inside `popup_1`
+    // must keep re-capturing `CupertinoTheme` and sharing the same `ThemeSource`.
+    let nested_popup_resolved: Rc<RefCell<Option<Rc<flui_cupertino::ResolvedCupertinoTheme>>>> =
+        Rc::default();
+    let npr = Rc::clone(&nested_popup_resolved);
+    let popup1_page = popup1_page_slot
+        .borrow()
+        .clone()
+        .expect("popup 1 PageHandle::of");
+    let _result2 = popup1_page
+        .push_popup(PopupRoute::<()>::new(move |ctx, _, _| {
+            *npr.borrow_mut() = Some(CupertinoTheme::of(ctx));
+            SizedBox::new(10.0, 10.0).boxed()
+        }))
+        .expect("push nested popup 2");
+    t.wait_settled();
+    let nested_theme = nested_popup_resolved
+        .borrow()
+        .clone()
+        .expect("nested popup resolved CupertinoTheme");
+    assert_eq!(nested_theme.primary_color, local_color);
+    assert!(
+        Rc::ptr_eq(&page_theme, &nested_theme),
+        "nested popup must retain local CupertinoTheme and share the ThemeSource cache"
     );
     t.finish();
 }

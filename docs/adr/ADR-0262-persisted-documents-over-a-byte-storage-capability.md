@@ -243,11 +243,12 @@ the last confirmed write is lost if the process is killed before the application
 ### §6. The router's stack is restorable
 
 `Router::new(floor, page).restore(Restore::new(stack))` opens on the whole stack, bottom to top,
-over the Router's floor (ADR-0443 §5), and `RouterHandle::stack(&self) -> Vec<R>` reads it as every
+over the Router's floor (ADR-0443 §5), and `RouterHandle::save(&self) -> Restore<R>` reads it as every
 committed edit left it; an empty stack restores nothing. The
 application stores the stack as paths (`Routable::to_path`) in its own document and parses them
 back with `from_path`, falling back to its home route when a path no longer parses or names an item
-that is gone. This is the whole of the router's stack restoration; web history, query and fragment
+that is gone. The stacks of the branches it does not show, and where a run starts that the routes
+do not show, are parts of the same value (ADR-0443 §4). Web history, query and fragment
 belong to ADR-0330.
 
 ### Consequences

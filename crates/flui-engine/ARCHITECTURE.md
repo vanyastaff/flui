@@ -142,8 +142,8 @@ will not be drawn. Every other accepted frame settles once, on every exit, under
 
 ### A slot's frame
 
-`GpuContext::draw_slot` is the one sequence for a window's frame and tick, a scene lent to a window, an
-offscreen slot's frame and a headless capture:
+`GpuContext::draw_slot` is the one sequence for a window's frame and tick, a scene lent to a window, a
+standing or an offscreen slot's frame and a headless capture:
 
 1. **Refuse** a lost device, a slot that is not attached and a draw the slot does not take, before any
    work. A slot with no surface or no size answers `NotShown`.
@@ -235,8 +235,10 @@ which is not backpressure.
 - **Release waits for the GPU.** What a holder drops is retired until the last submission that may read
   it completes.
 
-**External textures.** The scene names a `TextureId`; each slot keeps its own table, uploads only when it
-draws, and lends it to the painter for its frame. A registration is checked before a view exists, and a
+**External textures.** The scene names a `TextureId`; each slot keeps its own table, or draws that of the
+slot it was attached to draw for (`SlotConfig::textures_of`), whose waiting frame gives its images up to a
+draw of the other. The images are uploaded only when a slot draws, and the table is lent to the painter for its
+frame. A registration is checked before a view exists, and a
 refused replacement keeps the old entry. A producer's surface is imported as textures of the slot's
 device, and the producer hears that its access ended when the last lease drops, after every submission
 that sampled it ([ADR-0444]).
@@ -310,6 +312,9 @@ threads share is behind a `CrossThreadMutex`.
   scrolled under a fixed clip and one drawn under two clips.
 - **A hit checks what the recording rests on**: the generation of each image and of each glyph tile, and
   whether the clip cuts pixels the way a stroke's depth step assumed. One that moved is a miss.
+- **A long text is kept over a window**, the target and half of it on each side ([ADR-0562]). Its recording
+  holds the lines there and is made again, at once, where the chunk can show past the window. A chunk whose
+  text lies in the window, or one in a layer without a scissor, is kept whole.
 - **A content version compares only within its lineage.** Entries of a lineage no target draws go that frame.
 
 ### Rounding to the device grid
@@ -323,7 +328,7 @@ What a rectangle is for decides how it becomes whole pixels:
 
 | Purpose | Rule | Gives |
 |---|---|---|
-| A content edge: a fill, an image, a tile, a slice, a clip | `fit_edges`: the nearest boundary, ties toward +∞ | `Fitted`, which only the fits construct and the carriers that draw on the grid take |
+| A content edge: a fill, an image, a tile, a slice, a clip, a saved layer's bounds, the box of an inset shadow, the top of a paragraph | `fit_edges`: the nearest boundary, ties toward +∞ (`PixelFrame::fit` for a paragraph, which has one such edge) | `Fitted`, which only the fits construct and the carriers that draw on the grid take |
 | A ring, a stroke of a box | `fit_ring`: both edges, at least one pixel a side | `Fitted` |
 | An axis-parallel hairline | `fit_hairline`: the row or column that holds its centre line | `Fitted` |
 | Bounds of a read, a copy or an offscreen | `fit_cover`: floor and ceiling | a box that loses no partly covered pixel |
@@ -340,7 +345,7 @@ box they fill is fitted.
   geometry that is not finite is a typed error, never a clamped shape.
 - **The form of a chain says what cuts by it** (`ClipForm`, [ADR-0489]): a scissor where every link is an
   upright rectangle on whole pixels, a slot of the clip table where there is one other shape, a mask for the
-  rest. Every reader of a chain asks the same form.
+  rest. A recorded run starts at its chain's form and keeps what is left of it for its draws.
 - **A slot is a shape a draw carries** (`ClipSlot`), made in one place for a rounded rectangle, a superellipse
   or a turned rectangle. It gives a pixel the area the shape covers. A shape it cannot hold near enough (a
   corner far longer than wide, sides that lean into a square corner) takes a mask.
@@ -348,7 +353,10 @@ box they fill is fitted.
   chain, over the bounds of the draws that read it. The work of a frame's masks is bounded, and the one that
   would pass the bound is refused before it is done.
 - **A clip costs its edge.** Draws a clip holds whole are cut by a scissor or by nothing, and a pixel in the
-  middle of a slot's shape reads nothing of it.
+  middle of a slot's shape reads nothing of it. Of several shapes, one in another, a draw names the one that
+  cuts it (`DrawSegment::name_what_cuts`). The draws of a run read a mask where two shapes cut one of them, a
+  link of the chain is a path, a cut-out or a shape without a slot, or the clip table of the segment is full;
+  and, but for the fills of shaders, where a shape cuts draws that keep their coverage apart from their colour.
 - **Hard clips that share a side share no pixel and leave none out**, at any angle, and where one is a scissor
   and the other a slot.
 
@@ -373,11 +381,13 @@ box they fill is fitted.
 |---|---|
 | A rectangle, circle, oval, rounded rectangle or superellipse, and the path made as one | an analytic instance: one draw at one sample ([ADR-0427]) |
 | A ring or a solid stroke whose corners are analytic | an instance that measures both edges |
-| Any other solid or gradient fill of a path | tiles of its contour, covered by area at one sample ([ADR-0512]) |
-| Any other solid stroke | the tiles of its outline ([ADR-0520]) |
-| A frame whose tiles would cost more than a four-sample pass | triangles, cached on the GPU ([ADR-0466], [ADR-0515]) |
-| An image or program fill, an aliased paint, a blend tiles have no key for | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
-| A drop shadow | an analytic instance, or the silhouette blurred by the graph ([ADR-0428]) |
+| Any other fill of a path, whatever shades it | tiles of its contour, covered by area at one sample, or by whole pixels where the paint asks for no anti-aliasing ([ADR-0512], [ADR-0555]) |
+| Any other stroke | the tiles of its outline ([ADR-0520]) |
+| The solid and gradient fills of a frame whose tiles would cost more than a four-sample pass | triangles, cached on the GPU ([ADR-0466], [ADR-0515]) |
+| A blend tiles have no key for | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
+| A path in an image or a program that no tiles draw | triangles at one sample ([ADR-0524]) |
+| An image or a video | a quad on whole pixels, or one that covers its own sides where it lies between them ([ADR-0559]); the sprites of an atlas keep hard sides |
+| A drop shadow | an analytic instance, or a mask of the path's tiles blurred by the graph ([ADR-0428]) |
 
 `PathShape::of` (`record/path_shape.rs`) answers the shape a path was made as, and the fill, the stroke and the clip
 of a path read it, so they end at one edge. A path's tiles and triangles are cut once for its commands, fill
@@ -460,6 +470,10 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
 - **A partial frame never draws into the swapchain**, whose images have no age. It draws into the slot's
   retained image, in place, which is then copied whole to the surface ([ADR-0464]). A full frame draws into the
   surface, unless the surface cannot be read or shows another encoding.
+- **A standing slot shows the retained image itself** (`SlotTarget::Standing`, [ADR-0554] §5): no surface, no blit,
+  and `GpuContext::standing_image` lends the view. A frame of a new size is drawn into an image of its own, and the
+  old one stays lent until that frame is committed. A fault leaves the image lent and its next frame whole; one a
+  browser tells after the frame has the next frame drawn into another image.
 - **The present names the rectangles** the frame redrew, measured against the last present.
 - **A clear writes the window's background** ([ADR-0469]).
 
@@ -505,6 +519,13 @@ frame's `FrameStatus`, which the owner acts on, and what became of the slot's su
   holds `Error::GpuFaultPersists`.
 - **A lost device is rebuilt on a backoff and given up** ([ADR-0267]). Every frame meanwhile settles as
   `DeviceLost`. A rebuild uploads each slot's external textures again and starts its caches empty.
+- **On a device an application lent, the engine hears through its `DeviceWatch`** ([ADR-0554] §6). The device's
+  handlers stay the application's. `DeviceWatch::takes` reads a mark the thread carries while it runs a call of the
+  engine (`DeviceDomain::enter`), which names the context whose `FrameErrors` the error goes to, so two contexts
+  draw on one device and neither reads the other's fault. A submission wgpu did not take is told from a loss by an
+  empty one after it. Such a context asks for no device: its frames settle as `DeviceLost` until
+  `GpuContext::replace_host_device`. A new entry of `GpuContext` that creates, writes or submits holds a mark, and
+  so does a thread the engine starts that calls the device.
 - **A list that panics is left out as one that is refused** ([ADR-0540]). The painter the panic tore goes, and the
   frame is drawn again at once by a new one, without the list or the effect layer it unwound in. The slot's
   `PoisonedEntries` hold that entry out of later frames until something it is recorded from changes. Its owner
@@ -531,7 +552,7 @@ time of day ages nothing; seconds measure only how long nothing was drawn.
 |---|---|---|
 | The end of a turn that drew | the memory pass | what is over the budget, and what no draw used for its holder's number of draws |
 | A chunk recorded over the budget | `FramePainter::hold_budget` | entries of earlier draws |
-| A pressure notice | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache down to half the budget. `Critical`: both classes, and what is not in them: scratch, unregistered programs, the blitter's pipelines, the retained images of hidden windows |
+| A pressure notice | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache down to half the budget. `Critical`: both classes, and what is not in them: scratch, unregistered programs, the blitter's pipelines, the retained images of hidden windows. A hidden standing image stays, since the application may sample it |
 | No window is shown | `FramePainter::release_transient` | the transient class |
 | Nothing drawn for `IDLE_RECLAIM_AFTER` | `RasterBackend::reclaim_transient`, once a stretch | the transient class, which a frame refills without recording anything again |
 
@@ -581,7 +602,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | Executor, slots, threads | [ADR-0091], [ADR-0287], [ADR-0305], [ADR-0323], [ADR-0432] |
 | Scene, damage, retained image, snapshots | [ADR-0068], [ADR-0304], [ADR-0306], [ADR-0464], [ADR-0469], [ADR-0472] |
 | Motion tracks | [ADR-0439], [ADR-0530] |
-| Errors, faults, device loss | [ADR-0101], [ADR-0267], [ADR-0460], [ADR-0463], [ADR-0540] |
+| Errors, faults, device loss | [ADR-0101], [ADR-0267], [ADR-0460], [ADR-0463], [ADR-0540], [ADR-0554] |
 | Memory and admission | [ADR-0100], [ADR-0461], [ADR-0511] |
 | Measurement | [ADR-0388], [ADR-0459], [ADR-0516] |
 | Pipelines and their warm-up | [ADR-0456], [ADR-0513], [ADR-0519] |
@@ -589,9 +610,9 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | Device grid | [ADR-0425] |
 | Clips | [ADR-0489], [ADR-0499] |
 | Coverage and blending | [ADR-0057], [ADR-0103], [ADR-0527] |
-| Shapes, paths, shadows | [ADR-0427], [ADR-0428], [ADR-0466], [ADR-0512], [ADR-0515], [ADR-0520] |
+| Shapes, paths, shadows | [ADR-0427], [ADR-0428], [ADR-0466], [ADR-0512], [ADR-0515], [ADR-0520], [ADR-0555] |
 | Gradients | [ADR-0066], [ADR-0116], [ADR-0470], [ADR-0509], [ADR-0522], [ADR-0525] |
-| Images | [ADR-0115], [ADR-0431], [ADR-0457], [ADR-0474], [ADR-0477], [ADR-0501] |
+| Images | [ADR-0115], [ADR-0431], [ADR-0457], [ADR-0474], [ADR-0477], [ADR-0501], [ADR-0559] |
 | Text | [ADR-0067], [ADR-0309], [ADR-0413], [ADR-0416], [ADR-0430], [ADR-0471], [ADR-0476], [ADR-0528] |
 | Layers, filters, backdrops | [ADR-0099], [ADR-0230], [ADR-0437], [ADR-0447], [ADR-0468], [ADR-0506] |
 | 3D scenes | [ADR-0434], [ADR-0435], [ADR-0473], [ADR-0542] |
@@ -689,3 +710,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0530]: ../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md
 [ADR-0540]: ../../docs/adr/ADR-0540-a-display-list-whose-recording-panics-is-left-out-and-its-frame-is-drawn-again-at-once.md
 [ADR-0542]: ../../docs/adr/ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md
+[ADR-0554]: ../../docs/adr/ADR-0554-an-application-that-runs-its-own-loop-turns-an-interface-and-draws-it-on-its-own-device.md
+[ADR-0555]: ../../docs/adr/ADR-0555-a-path-filled-by-an-image-or-a-program-is-the-tiles-a-solid-one-is.md
+[ADR-0559]: ../../docs/adr/ADR-0559-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md
+[ADR-0562]: ../../docs/adr/ADR-0562-a-recording-of-a-long-text-holds-the-lines-in-a-window-around-the-target.md

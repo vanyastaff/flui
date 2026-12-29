@@ -225,6 +225,9 @@ fn a_popup_page_is_published_whole_past_the_window() {
         let (rect, node) = published(&run, name);
         assert_eq!((rect, node.config().is_hidden()), (PAGE, false), "{name}");
     }
+    for (name, on_popup) in [("page", true), ("popup", true), ("holder", false)] {
+        assert_eq!(run.owner().is_on_popup(run.id(name)), on_popup, "{name}");
+    }
     for name in ["route", "holder"] {
         assert!(!published(&run, name).1.clips_children(), "{name}");
     }
@@ -284,9 +287,9 @@ fn a_row_past_the_edge_is_hidden_again_when_its_popup_goes() {
         .child(page());
     // Of a fixed size, so a change of the stack's children lays out nothing above it.
     let inner = container("inner").child(
-        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-            40.0, 10.0,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(40.0, 10.0)),
+        )))
         .child(
             box_node(RenderStack::new().with_clip_behavior(Clip::None))
                 .label("stack")
@@ -413,4 +416,89 @@ fn a_popup_that_is_not_shown_is_laid_out_alone() {
         .tree()
         .find_by_accessibility_id(run.id("page").into());
     assert_eq!(page, None);
+}
+
+/// What `at`, a point of the window's content, meets first, and the point of it.
+fn met(run: &FrameRun, at: Point) -> Option<(RenderId, (f64, f64))> {
+    let mut result = HitTestResult::new();
+    let offset = Offset::new(at.x, at.y);
+    let hit = run
+        .owner()
+        .hit_test_with_popups(offset, PointerKind::Mouse, &mut result);
+    assert_eq!(hit, !result.is_empty());
+    let first = result.path().first()?;
+    let to_target = first.transform.expect("an entry has its transform");
+    Some((first.target, to_target.transform_point(at.x, at.y)))
+}
+
+/// A point of the window meets the page shown over it, past the window's edge too, at the window's
+/// scale whatever scale the page is laid out under, and the window's content beside the page.
+///
+/// Red-check: walk the window's tree alone, or place the page by the whole of its transform.
+#[test]
+fn a_point_of_the_window_meets_the_page_over_it() {
+    let run = run();
+    let (ink, content) = (run.id("ink"), run.id("content"));
+    let on_page = |x, y| Point::new(PAGE.left() + x, PAGE.top() + y);
+    for (x, y) in [(10.0, 20.0), (110.0, 20.0), (110.0, 110.0)] {
+        assert_eq!(met(&run, on_page(x, y)), Some((ink, (x, y))));
+    }
+    let corner = Some(Offset::new(PAGE.left(), PAGE.top()));
+    assert_eq!(run.owner().surface_corner(ink), corner);
+    assert_eq!(run.owner().surface_corner(content), Some(Offset::ZERO));
+
+    assert_eq!(
+        met(&run, Point::new(10.0, 20.0)),
+        Some((content, (10.0, 20.0)))
+    );
+    let past = PAGE.bottom_right();
+    assert!(!run.owner().shows_popup_at(Offset::new(past.x, past.y)));
+    assert_eq!(met(&run, past), None);
+
+    let waiting = mounted(window(PAGE.origin(), false));
+    let content = waiting.id("content");
+    let at = on_page(10.0, 20.0);
+    assert_eq!(
+        met(&waiting, at),
+        Some((content, (at.x, at.y))),
+        "not placed yet"
+    );
+}
+
+/// Of two pages the newer is over the older, and one hides what is under it where it holds nothing
+/// to hit too.
+///
+/// Red-check: try the pages in the order they were inserted, or go on where one is not hit.
+#[test]
+fn a_page_hides_what_is_under_it() {
+    let ids = IdMint::<PopupId>::new();
+    let page = |corner, label, child| {
+        let popup = RenderPopup::new(ids.next().expect("an id"));
+        at(corner, box_node(Mounted::new(popup)).child(child)).label(label)
+    };
+    let older = box_node(RenderColoredBox::red(60.0, 60.0)).label("older");
+    let newer = box_node(RenderStack::new())
+        .child(box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(60.0, 60.0)),
+        ))))
+        .child(at(
+            Point::ZERO,
+            box_node(RenderColoredBox::red(20.0, 20.0)).label("newer"),
+        ));
+    let run = mounted(
+        box_node(RenderStack::new())
+            .child(box_node(RenderColoredBox::green(
+                WINDOW.width,
+                WINDOW.height,
+            )))
+            .child(page(Point::ZERO, "menu", older))
+            .child(page(Point::new(30.0, 30.0), "submenu", newer)),
+    );
+    let first = |x, y| met(&run, Point::new(x, y)).map(|(target, _)| target);
+    assert_eq!(first(10.0, 10.0), Some(run.id("older")));
+    assert_eq!(first(40.0, 40.0), Some(run.id("newer")));
+    for (x, y) in [(55.0, 55.0), (80.0, 80.0)] {
+        assert_eq!(first(x, y), None, "an empty part of the newer page");
+        assert!(run.owner().shows_popup_at(Offset::new(x, y)));
+    }
 }

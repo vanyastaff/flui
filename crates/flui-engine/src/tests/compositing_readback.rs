@@ -1554,7 +1554,7 @@ fn tiled_blurs_inside_clipped_opacity_retain_disjoint_source_domain() {
 }
 
 #[test]
-fn rotated_subpixel_and_sheared_rects_under_clip_keep_group_isolation_and_full_fringe() {
+fn rotated_subpixel_and_sheared_rects_under_clip_are_cut_as_their_group_and_keep_full_fringe() {
     use crate::painter::FramePainter;
     use flui_foundation::geometry::{Matrix4, Offset, Rect};
     use flui_painting::{
@@ -1603,9 +1603,9 @@ fn rotated_subpixel_and_sheared_rects_under_clip_keep_group_isolation_and_full_f
 
     // 1. Rotated subpixel-thin rect under `scale(1.5, 1.5)` and fractional
     // `ClipRect(13.9, 14.0, 60.0, 60.0, HardEdge)` (device `left = 20.85`,
-    // `axis_aligned_interior.left = 21.0`, hardware scissor `x >= 20`).
+    // `axis_aligned_interior.left = 21.0`, scissor `x >= 21`).
     // Unexpanded `raw_aabb.left ~ 21.1 >= 21.0`, yet `subpixelShape` widens the
-    // thin axis to 1 device px + AA feather reaching column `x = 20`.
+    // thin axis to 1 device px + AA feather reaching column `x = 20`, which the scissor cuts.
     let draw_rotated_subpixel = |painter: &mut FramePainter, force: bool| {
         painter.save();
         painter.scale(1.5, 1.5);
@@ -1623,14 +1623,15 @@ fn rotated_subpixel_and_sheared_rects_under_clip_keep_group_isolation_and_full_f
     let (rot_actual, rot_layers) = run(&|p| draw_rotated_subpixel(p, false));
     let (rot_ref, _) = run(&|p| draw_rotated_subpixel(p, true));
     assert_eq!(
-        rot_layers, 1,
-        "rotated subpixel rect near fractional hard clip edge must keep its OpacityLayer"
+        rot_layers, 0,
+        "the scissor of a hard clip cuts a rotated subpixel rect without its OpacityLayer"
     );
+    // A level apart at most: the group's target rounds what it holds to eight bits.
     assert_rgba_buffers_match(
         "rotated subpixel rect under fractional clip",
         &rot_actual,
         &rot_ref,
-        0,
+        1,
     );
     for y in 20..80_u32 {
         let off = ((y * side + 20) * 4) as usize;
@@ -1643,30 +1644,35 @@ fn rotated_subpixel_and_sheared_rects_under_clip_keep_group_isolation_and_full_f
 
     // 2. Non-conformal sheared rects (`M = [[1, 2], [0, 1]]` and strong shear
     // `M = [[1, 1], [0, 0.05]]`) whose unexpanded `raw_aabb.left >= 21.0` still
-    // shade pixels in `x = 20`: must refuse opacity elision under `ClipRect` and
-    // must keep their full corner fringe in content-sized offscreens.
+    // reach `x = 20`: elided under `ClipRect`, the scissor cuts them there as it cuts their layer,
+    // and content-sized offscreens keep their full corner fringe.
     let mut shear_matrix = Matrix4::IDENTITY;
     shear_matrix.m[4] = 2.0; // column 1 x = 2.0 -> x' = x + 2*y, y' = y
-    let draw_sheared_clipped = |painter: &mut FramePainter, force: bool| {
+    let draw_sheared_clipped = |painter: &mut FramePainter, grouped: bool| {
         painter.save();
         painter.clip_rect(Rect::from_xywh(20.9, 20.0, 80.0, 80.0), Clip::HardEdge);
-        painter.save_group(None, group(0.6, force));
+        if grouped {
+            painter.save_group(None, group(0.6, false));
+        }
         painter.transform(&shear_matrix);
         // At y in [20, 40], x_local = -19 -> x_device = -19 + 2*20 = 21.0 >= cb_left (21.0).
         painter.draw_rect(
             Rect::from_xywh(-19.0, 20.0, 24.0, 20.0),
-            &Paint::fill(Color::rgba(0, 60, 230, 255)),
+            &Paint::fill(Color::rgba(0, 60, 230, if grouped { 255 } else { 153 })),
         );
-        painter.restore_layer();
+        if grouped {
+            painter.restore_layer();
+        }
         painter.restore();
     };
-    let (shear_actual, shear_layers) = run(&|p| draw_sheared_clipped(p, false));
-    let (shear_ref, _) = run(&|p| draw_sheared_clipped(p, true));
+    let (shear_actual, shear_layers) = run(&|p| draw_sheared_clipped(p, true));
+    // The same rect drawn translucent with no group.
+    let (shear_ref, _) = run(&|p| draw_sheared_clipped(p, false));
     assert_eq!(
-        shear_layers, 1,
-        "sheared rect touching hard clip interior edge must keep its OpacityLayer"
+        shear_layers, 0,
+        "the scissor of a hard clip cuts a sheared rect without its OpacityLayer"
     );
-    assert_rgba_buffers_match("sheared rect under hard clip", &shear_actual, &shear_ref, 0);
+    assert_rgba_buffers_match("sheared rect under hard clip", &shear_actual, &shear_ref, 1);
     for y in 20..50_u32 {
         let off = ((y * side + 20) * 4) as usize;
         assert_eq!(

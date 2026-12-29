@@ -162,11 +162,12 @@ placed by that record's procedure.
 | input | instrument | `input.perform_actions` (D: chooses the path); `input.inject` (A, synthetic); `input.journal`, `input.release_actions` (A) |
 | events | instrument | `events.subscribe`, `events.unsubscribe` (A) |
 | clock | instrument | `clock.set` (A; ADR-0176's operation) |
+| dialog | instrument | `dialog.answer`, `dialog.answer_path`, `dialog.set_answerer` (A; ADR-0558) |
 | overlay | instrument | `overlay.show_build_status` (A; ADR-0395) |
 | perf | instrument | `perf.start`, `perf.stop` (A: frame and journal samples over the span); `perf.expect` (D: budget assertion) |
 | recording | instrument | `recording.start`, `recording.stop` (A, for the input and native layers) |
 | inspect | examination | `inspect.widget_tree`, `inspect.render_tree`, `inspect.layer_tree` (A) |
-| audit | examination | `audit.accessibility` (A: static rules over the published tree); `audit.alternatives` (D, acts: performs each gesture's alternative and compares effects); `audit.layout` (A); `audit.text_scale` (D, acts: it changes the text scale and restores it); `audit.screen` (D: layout and accessibility, with checked and not-checked lists) |
+| audit | examination | `audit.screen` (A: every static rule, of accessibility and layout, with checked and not-checked lists); `audit.alternatives` (D, acts: performs each gesture's alternative and compares effects); `audit.text_scale` (D, acts: it changes the text scale and restores it) |
 | wait | examination | `wait.until` (A for app conditions; D adds a wall-clock or virtual deadline); `wait.settled`, `wait.frames` (A) |
 | os | lane | `os.snapshot`, `os.compare_projection`, `os.perform_actions`, `os.screenshot` (L) |
 | device | lane | `device.list`, `device.create`, `device.boot`, `device.wipe`, `device.shutdown` (L) |
@@ -733,8 +734,8 @@ Text is redacted unless `keep_text` is set, and the captures that show it are le
 
 ### Accessibility audit
 
-`audit.accessibility` runs in the agent over the published tree in one frame. Its rules are pure
-functions in `flui-semantics::audit`:
+`audit.screen` runs in the agent over one window in one frame. The rules over the published tree are
+pure functions in `flui-semantics::audit`, the ones of layout and contrast in `flui-rendering::audit`:
 
 - **unnamed:** an interactive role or a node with actions has no name and no labelled-by;
 - **focus order:** traversal by the focus manager's order visits every focusable node once and
@@ -789,7 +790,7 @@ below is one `layout.expect` check:
 The default tolerance is 0.5 logical px. A failure says what was measured: "ink centre (164.0,
 22.5) vs container centre (158.0, 22.0): 6.0 px right, 0.5 px down".
 
-**Lint** (`audit.layout`, A). The rules live in `flui-rendering::audit` (geometry) and
+**Lint** (rules of `audit.screen`, A). The rules live in `flui-rendering::audit` (geometry) and
 `flui-semantics::audit` (roles), as pure functions over facts:
 
 | Rule | Fires when | Default threshold |
@@ -797,8 +798,7 @@ The default tolerance is 0.5 logical px. A failure says what was measured: "ink 
 | `off_centre` | text whose `TextAlign` or parent alignment is centre has ink centre ≠ container content centre | > 0.5 px |
 | `near_miss_alignment` | sibling leading or trailing edges, centres or baselines differ but by little | tolerance (0.5 px, shared with assertions) < Δ ≤ 4 px |
 | `uneven_gap` | in a row, column or wrap, one gap differs from the others while the rest are equal | > 0.5 px |
-| `overlap` | sibling boxes intersect outside a stack, overlay or explicit z-order | area > 1 px² |
-| `clipped_text` / `truncated_text` | ink bounds exceed the clip, or the paragraph ellipsized or exceeded `max_lines` unexpectedly | any |
+| `text_cut` | lines are clipped or left out past `max_lines` with no ellipsis; a text that is painted past its box is `content_overflow` (siblings that overlap and an ellipsis are no rule: ADR-0238 §10) | more than a tenth of a line, or 0.5 px at a side |
 | `outside_window` / `outside_safe_area` | content past the window or the safe-area insets | > 0 px |
 | `low_contrast` | WCAG 2.2 relative-luminance contrast below 4.5, or 3 for large text: ≥ 24 logical px, or ≥ 18.66 logical px bold (18 pt and 14 pt, a logical px taken as a CSS px). Disabled controls are skipped and listed in `not_checked` | ratio, compared exactly: the colours come from the scene, not from sampled pixels |
 | `non_text_contrast` (optional) | control boundary or focus indicator below 3:1 against its surroundings (WCAG 1.4.11) | ratio |
@@ -824,8 +824,8 @@ These follow ATF's result types (ERROR, WARNING, NOT_RUN, SUPPRESSED) and axe's 
 **Text scale** (`audit.text_scale`, D). The driver sets the app's text scale through the
 system-preferences override (`HeadlessHost::set_system_preferences` headless; the agent's
 `preferences` override live). It lays the window out at each scale of a list (default 1.0, 1.5,
-2.0 and the platform's largest accessibility size), runs the `clipped_text`, `truncated_text`,
-`overlap` and `outside_window` rules at each, and restores the scale. Findings carry the scale at
+2.0 and the platform's largest accessibility size), runs the `text_cut`, `content_overflow`
+and `outside_window` rules at each, and restores the scale. Findings carry the scale at
 which they first appear.
 
 **Benchmark.** The planted-defect fixtures (each defect with its corrected twin) live in
@@ -850,8 +850,8 @@ presented or rendered capture: boxes, centre lines, baselines, gap measurements,
 finding's rule and numbers, coloured by severity. It is meant for a person or a vision model to
 look at. Findings never come from looking at it.
 
-**Claim discipline.** `audit.screen` (core in MCP as `audit_screen`) runs `audit.layout` and
-`audit.accessibility` on a window. It answers the findings, an annotated capture's blob reference, and the
+**Claim discipline.** `audit.screen` (core in MCP as `audit_screen`) runs the rules of layout and
+of accessibility on a window. It answers the findings, an annotated capture's blob reference, and the
 lists of `checked` and `not_checked` rules with reasons. `Report` carries the same two lists for
 every check in a scenario. The verdict rule adds one clause: a check that was requested but did not
 run makes the verdict at best `cannot_verify`, never `pass`. A design-agent workflow on FLUI is
@@ -941,8 +941,8 @@ becomes a cannot-verify check, never a failure.
   lines within a budget; any other has an output schema and structured content (ADR-0486).
   - **Core (listed by default):** `window_log`, `window_list`, `window_snapshot`, `element_locate`,
     `element_perform_action`, `element_tap`, `element_type_text`, `element_press_keys`,
-    `element_scroll_into_view`, `wait_until`, `window_screenshot`, and `session_close` and
-    `audit_screen` once the driver composes them (`docs/gaps.md`). Acting tools answer a snapshot
+    `element_scroll_into_view`, `wait_until`, `window_screenshot`, `audit_screen`, and `session_close`
+    once the driver composes it (`docs/gaps.md`). Acting tools answer a snapshot
     delta by default.
   - **Groups (`--caps a,b`):** `control` (`app_launch`, `session_attach`, `session_capabilities`,
     `app_reload`, `window_placement`, `wait_frames`, `wait_settled`, `clock_set`,
@@ -1152,7 +1152,7 @@ fixture, with an identifier on every interactive widget.
     they are taken again.
 - **Layout and parity.**
   - Layout rules: one table over fixtures with a label off centre by 6 px, near-miss leading edges
-    2 px apart, one uneven gap, sibling overlap in a column, an ellipsized title, content past the
+    2 px apart, one uneven gap, a text clipped with no ellipsis, content past the
     safe area, and contrast 4.4 vs 4.6 at the WCAG boundary. Each fixture also has a corrected
     twin, which must produce no finding.
   - Assertions report measured numbers.

@@ -1,9 +1,9 @@
 //! What a paragraph holds for its links and its selection.
 
-use flui_layer::LayerLink;
 use flui_painting::styling::Color;
 use flui_semantics::SemanticsAnchor;
 
+use super::super::leaders::TextLeaders;
 use super::links::{ShownLinksListener, SpanRuns, TextLinkFocus, TextLinkRoute};
 
 /// What answers the links of a paragraph and shows its selection. Most text has neither, so a
@@ -29,10 +29,8 @@ pub(super) struct Interaction {
     pub(super) selection: Option<std::ops::Range<usize>>,
     /// The highlight behind the selected glyphs.
     pub(super) selection_color: Color,
-    /// Where the selection's start is published for a handle, if anywhere.
-    pub(super) start_handle: Option<LayerLink>,
-    /// Where the selection's end is published for a handle, if anywhere.
-    pub(super) end_handle: Option<LayerLink>,
+    /// The places in the text it publishes: a selection's ends for their handles among them.
+    pub(super) leaders: TextLeaders,
 }
 
 impl Interaction {
@@ -59,8 +57,7 @@ impl Interaction {
             selectable: None,
             selection: None,
             selection_color: Color::TRANSPARENT,
-            start_handle: None,
-            end_handle: None,
+            leaders: TextLeaders::NONE,
         }
     }
 }

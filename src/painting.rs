@@ -14,6 +14,10 @@
 //! and paints it onto the [`Canvas`] or draws a [`ShapedParagraph`] with
 //! [`Canvas::draw_paragraph`].
 
+/// The motion of a colour a painter states once and the raster side draws
+/// ([`CustomPaintContext::draw_in_moving_color`]); [`ColorMotion`](crate::widgets::ColorMotion)
+/// makes one.
+pub use flui_layer::{ColorTrack, TrackTime};
 /// 3D scenes a `Scene3dView` paints and picks from (ADR-0436): meshes, PBR materials, lights,
 /// cameras, the `.glb` loader and the raycast a pick answers with.
 pub use flui_painting::scene3d;
@@ -21,9 +25,10 @@ pub use flui_painting::{
     Alignment, AlignmentDirectional, AlignmentGeometry, BoxFit, BoxShape, FittedSizes, TextSizing,
 };
 pub use flui_painting::{
-    BlurSigma, BoxShadowSide, Canvas, DisplayList, DrawCommand, DrawCommandBuf, DrawCommands,
-    DrawOp, ImagePlacement, ImageRegionPlacement, LiveValue, NestedRRects, PaintField, PaintRecord,
-    PaintSource, PaintValue, Payload, PayloadId, RecordField,
+    BlurSigma, BorderBand, BoxShadowSide, Canvas, DisplayList, DrawCommand, DrawCommandBuf,
+    DrawCommands, DrawOp, EdgePlacement, ImagePlacement, ImageRegionPlacement, LiveValue,
+    NestedRRects, PaintField, PaintRecord, PaintSource, PaintValue, Payload, PayloadId,
+    RecordField,
 };
 pub use flui_painting::{
     Invalidation, ShapedParagraph, TextConstraints, TextLayoutError, TextMeasurement,

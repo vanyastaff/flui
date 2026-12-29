@@ -893,7 +893,8 @@ impl ViewState<Scrollable> for ScrollableState {
         let outgoing = self.env.motion.replace(motion);
         drop(outgoing);
         // An anchored drag and a control publish their own node and are no
-        // reveal scope: neither is a view onto content of its own.
+        // reveal scope: the first is no view onto content of its own, and a
+        // control reveals what it shows itself (`ScrollReveal::of_control`).
         let move_to = if view.anchored.is_some() || view.part_of_control {
             self.reveal.configure(None, ctx);
             None
@@ -1872,19 +1873,53 @@ fn unobstructed_span(
 /// chain, then hands what of the rectangle lies in its viewport to the
 /// scope above. The viewport's geometry is the scrollable's own focus node,
 /// whose `Focus` wraps the whole scroll view.
-struct ScrollReveal {
-    viewport: Rc<FocusNode>,
+///
+/// A control that scrolls its own content, as a text field scrolls its text, is
+/// the scope of the focus inside it in the same way ([`Self::of_control`]).
+pub(crate) struct ScrollReveal {
+    viewport: RefCell<Rc<FocusNode>>,
     motion: RefCell<Option<RevealMove>>,
     parent: RefCell<Option<SharedRevealTarget>>,
 }
 
 impl ScrollReveal {
-    fn new(viewport: Rc<FocusNode>) -> Self {
+    pub(crate) fn new(viewport: Rc<FocusNode>) -> Self {
         Self {
-            viewport,
+            viewport: RefCell::new(viewport),
             motion: RefCell::new(None),
             parent: RefCell::new(None),
         }
+    }
+
+    /// Take the configuration of a build of a control that shows its content
+    /// through `controller` along `axis`, in the box of `viewport`.
+    pub(crate) fn of_control(
+        &self,
+        viewport: &Rc<FocusNode>,
+        controller: &ScrollController,
+        axis: Axis,
+        ctx: &dyn BuildContext,
+    ) {
+        let replaced = self.viewport.replace(Rc::clone(viewport));
+        let moved = controller.clone();
+        let motion = RevealMove {
+            move_to: Rc::new(move |target, _cause| {
+                let to = match target {
+                    SemanticTarget::Offset(offset) => offset,
+                    SemanticTarget::Reveal(by) | SemanticTarget::Step(by) => moved.pixels() + by,
+                };
+                match moved.jump_to(to) {
+                    Ok(()) => ActionOutcome::Performed,
+                    Err(_) => ActionOutcome::NotPerformed,
+                }
+            }),
+            controller: controller.clone(),
+            pipeline: None,
+            axis,
+            reversed: false,
+        };
+        self.configure(Some(motion), ctx);
+        drop(replaced);
     }
 
     /// Take the configuration of a build: how to move (none for a scrollable
@@ -1900,7 +1935,8 @@ impl RevealTarget for ScrollReveal {
     fn reveal(&self, rect: Rect<f64>, target: Option<RenderId>) {
         let motion = self.motion.borrow().clone();
         let parent = self.parent.borrow().clone();
-        let viewport = self.viewport.rect();
+        let viewport = Rc::clone(&self.viewport.borrow());
+        let viewport = viewport.rect();
         let mut shown = rect;
         if let Some(motion) = motion
             && viewport.width() > 0.0

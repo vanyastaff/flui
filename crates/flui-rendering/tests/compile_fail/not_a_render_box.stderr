@@ -11,7 +11,7 @@ help: the trait `RenderBox` is not implemented for `NotABox`
    |
  6 | struct NotABox;
    | ^^^^^^^^^^^^^^
-   = note: render objects implement the protocol trait instead: `RenderBox` (box protocol) or `RenderSliver` (sliver protocol), plus `flui_foundation::inspect::Inspect`; `RenderObject<P>` then follows from a blanket impl
+   = note: render objects implement the protocol trait instead: `RenderBox` (box protocol) or `RenderSliver` (sliver protocol), plus `flui_foundation::inspect::Inspect`; `RenderObject<P>` then follows from a blanket impl. A configuration (`#[derive(RenderConfig)]`) becomes one in `flui_rendering::layout::Mounted::new`
 help: the following other types implement trait `RenderBox`
   --> src/testing/stale.rs
    |

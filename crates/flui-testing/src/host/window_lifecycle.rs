@@ -398,6 +398,35 @@ impl HeadlessHost {
         }
     }
 
+    /// Play the user going to the system's menu bar with the menus of `window`
+    /// in it ([`HeadlessWindow::menu_bar`]).
+    pub fn menu_bar_opened(&self, window: HeadlessWindowId) {
+        let opened = flui_platform::menu::MenuBarEvent::Opened;
+        self.ui_runtime().handle_menu_bar(window.0, opened);
+    }
+
+    /// What the simulated system is answered as it asks whether entry `id` of
+    /// those menus can be chosen.
+    #[must_use]
+    pub fn is_menu_entry_enabled(
+        &self,
+        window: HeadlessWindowId,
+        id: flui_platform::menu::MenuEntryId,
+    ) -> bool {
+        self.ui_runtime().is_menu_entry_enabled(window.0, id)
+    }
+
+    /// Play the user choosing entry `id` of those menus. What it changes is
+    /// built by the next [`pump`](Self::pump).
+    pub fn choose_menu_entry(
+        &self,
+        window: HeadlessWindowId,
+        id: flui_platform::menu::MenuEntryId,
+    ) {
+        let chosen = flui_platform::menu::MenuBarEvent::Chosen(id);
+        self.ui_runtime().handle_menu_bar(window.0, chosen);
+    }
+
     /// Open `url` in `window`, as a runner opens a URL the platform hands
     /// that window: split, admitted by the declarations
     /// [`set_open_declarations`](Self::set_open_declarations) set, and
@@ -616,10 +645,34 @@ impl HeadlessHost {
     /// window it is stamped for, and the window that held focus loses it. A
     /// window that closed hears nothing, as on a real host.
     pub fn focus_window(&self, window: HeadlessWindowId) {
+        self.report_focus(window.0, true);
+    }
+
+    /// Say in the states of the windows that the user came to `window` or left
+    /// it, then report it.
+    fn report_focus(&self, window: PresentationId, focused: bool) {
+        if !self.open.iter().any(|open| open.id == window) {
+            return;
+        }
+        let mut changed = Vec::new();
+        for open in &self.open {
+            let has_it = if open.id == window {
+                focused
+            } else {
+                open.window.focused.get() && !focused
+            };
+            if open.window.focused.replace(has_it) != has_it {
+                open.window.advance_revision();
+                changed.push(open.id);
+            }
+        }
         self.observe(
-            window.0,
-            flui_runtime::owner::WindowObservation::Focus(true),
+            window,
+            flui_runtime::owner::WindowObservation::Focus(focused),
         );
+        for id in changed {
+            self.observe(id, flui_runtime::owner::WindowObservation::State);
+        }
     }
 
     /// The accessibility tree `window` last published to its platform
@@ -664,10 +717,7 @@ impl HeadlessHost {
     /// its tree stays where it was. [`focus_window`](Self::focus_window)
     /// moves the OS focus between windows this host opened.
     pub fn set_window_focused(&self, focused: bool) {
-        self.observe(
-            self.primary.id,
-            flui_runtime::owner::WindowObservation::Focus(focused),
-        );
+        self.report_focus(self.primary.id, focused);
     }
 
     /// Report whether the platform lets `window` run, as a phone's host

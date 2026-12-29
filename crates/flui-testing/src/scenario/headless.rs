@@ -134,7 +134,7 @@ impl DevAgentHook for Windows {
 ///
 /// # Panics
 ///
-/// When a registration of `window` conflicts with another.
+/// When a registration of `window` conflicts with another, or its launch URL is refused.
 fn open(window: &TestWindow) -> HeadlessHost {
     let storage = match &window.storage {
         WindowStorage::Fresh => Some(MemoryStorage::new()),
@@ -153,6 +153,12 @@ fn open(window: &TestWindow) -> HeadlessHost {
     // The mount pumps twice: a paint or destructor panic of its frames is raised by the test's first verb
     // ([`Headless::raise_contained_panic`]), not by the second pump.
     host.raise_contained_panics_elsewhere();
+    host.set_open_declarations(window.declarations);
+    if let Some(url) = &window.launch_url
+        && let Err(refused) = host.open_url(host.primary_window(), url)
+    {
+        panic!("the application was launched with a URL it refuses, {url:?}: {refused}");
+    }
     host
 }
 

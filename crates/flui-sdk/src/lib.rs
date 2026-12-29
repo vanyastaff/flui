@@ -32,6 +32,8 @@
 //! preferences have no consumer in this repository. `tests/surface.rs` pins
 //! the list.
 
+#![deny(unsafe_code)]
+
 // Derive expansions use the same absolute owner path in library and integration targets.
 #[allow(
     unused_extern_crates,
@@ -352,6 +354,7 @@ pub mod interaction {
 /// `DrawOp` is here for packages' paint tests, which read back the recorded
 /// operations; no package names it outside its tests.
 pub mod painting {
+    pub use flui_layer::{ColorTrack, TrackTime};
     pub use flui_painting::Alignment;
     pub use flui_painting::AlignmentDirectional;
     pub use flui_painting::AlignmentGeometry;
@@ -359,6 +362,7 @@ pub mod painting {
     pub use flui_painting::BoxShadowSide;
     pub use flui_painting::Canvas;
     pub use flui_painting::DrawOp;
+    pub use flui_painting::EdgePlacement;
     pub use flui_painting::LiveValue;
     pub use flui_painting::PaintField;
     pub use flui_painting::PaintRecord;

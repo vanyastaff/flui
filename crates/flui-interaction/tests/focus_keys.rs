@@ -15,7 +15,9 @@ use flui_interaction::focus::{
 use flui_interaction::ids::FocusNodeId;
 use flui_platform::{
     EventTime,
-    input::keyboard::{Code, ImeComposition, Key, KeyEvent, KeyPress, KeyState, NamedKey},
+    input::keyboard::{
+        Code, ImeComposition, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
+    },
 };
 
 fn run_rows(rows: &[(&str, fn())]) {
@@ -1801,4 +1803,90 @@ fn modality_change_notifies_the_focused_node() {
     assert!(manager.focus_next(), "Tab wraps onto the only node");
     assert_eq!(notified.get(), 2, "and shows its focus again");
     assert!(nodes[0].has_visible_focus());
+}
+
+/// A key is tapped when its press stands alone until its release.
+#[test]
+fn a_tap_is_a_press_nothing_went_with() {
+    let down = |named, code| key(KeyState::Down(KeyPress::First), Key::Named(named), code);
+    let up = |named, code| key(KeyState::Up, Key::Named(named), code);
+    let alt = || down(NamedKey::Alt, Code::AltLeft).with_modifiers(Modifiers::ALT);
+    let release = || up(NamedKey::Alt, Code::AltLeft);
+    let manager = FocusManager::new();
+    let taps = |between: &dyn Fn()| {
+        let _ = manager.dispatch_key_event(&alt());
+        between();
+        manager.is_tap(&release())
+    };
+    assert!(taps(&|| {}));
+    assert!(!manager.is_tap(&alt()), "a press ends nothing");
+    assert!(!manager.is_tap(&up(NamedKey::Alt, Code::AltRight)));
+    let again = key(
+        KeyState::Down(KeyPress::AutoRepeat),
+        Key::Named(NamedKey::Alt),
+        Code::AltLeft,
+    );
+    let hold = || {
+        let _ = manager.dispatch_key_event(&again);
+    };
+    assert!(taps(&hold), "held");
+
+    assert!(!taps(&|| manager.note_pointer_input()), "a press with it");
+    assert!(!taps(&|| manager.interrupt_tap()), "a wheel with it");
+    assert!(!taps(&|| manager.forget_pressed_keys()), "the window left");
+    let tab = down(NamedKey::Tab, Code::Tab).with_modifiers(Modifiers::ALT);
+    let tab_up = up(NamedKey::Tab, Code::Tab).with_modifiers(Modifiers::ALT);
+    assert!(!taps(&|| {
+        let _ = manager.dispatch_key_event(&tab);
+        let _ = manager.dispatch_key_event(&tab_up);
+    }));
+    let screenshot = up(NamedKey::PrintScreen, Code::PrintScreen);
+    assert!(
+        !taps(&|| {
+            let _ = manager.dispatch_key_event(&screenshot);
+        }),
+        "a chord the system took leaves its release"
+    );
+    assert!(taps(&|| {}));
+    let _ = manager.dispatch_key_event(&release());
+    assert!(!manager.is_tap(&release()), "a tap ends once");
+    let with_control = alt().with_modifiers(Modifiers::ALT | Modifiers::CONTROL);
+    let _ = manager.dispatch_key_event(&with_control);
+    assert!(!manager.is_tap(&release()), "Control was held");
+    let _ = manager.dispatch_key_event(&release());
+
+    let letter = |state| key(state, Key::character("a"), Code::KeyA);
+    let _ = manager.dispatch_key_event(&letter(KeyState::Down(KeyPress::First)));
+    assert!(!taps(&|| {}), "a letter was held");
+    let _ = manager.dispatch_key_event(&letter(KeyState::Up));
+    let _ = manager.dispatch_key_event(&release());
+    let repeat = letter(KeyState::Down(KeyPress::AutoRepeat));
+    assert!(
+        !taps(&|| {
+            let _ = manager.dispatch_key_event(&repeat);
+        }),
+        "a letter pressed in another window is held"
+    );
+    let right = down(NamedKey::Alt, Code::AltRight).with_modifiers(Modifiers::ALT);
+    assert!(!taps(&|| {
+        let _ = manager.dispatch_key_event(&right);
+        assert!(!manager.is_tap(&up(NamedKey::Alt, Code::AltRight)));
+        let _ = manager.dispatch_key_event(&up(NamedKey::Alt, Code::AltRight));
+    }));
+}
+
+/// A tap ends with its release though a handler of that panics.
+#[test]
+fn a_tap_ends_as_a_handler_of_its_release_panics() {
+    let alt = |state| key(state, Key::Named(NamedKey::Alt), Code::AltLeft);
+    let manager = FocusManager::new();
+    manager.add_global_key_handler(Rc::new(|event: &KeyEvent| {
+        assert_ne!(event.state, KeyState::Up, "the handler's own failure");
+        KeyEventResult::Ignored
+    }));
+    let _ = manager.dispatch_key_event(&alt(KeyState::Down(KeyPress::First)));
+    assert!(manager.is_tap(&alt(KeyState::Up)));
+    let release = std::panic::AssertUnwindSafe(|| manager.dispatch_key_event(&alt(KeyState::Up)));
+    assert!(std::panic::catch_unwind(release).is_err());
+    assert!(!manager.is_tap(&alt(KeyState::Up)));
 }

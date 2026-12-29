@@ -7,7 +7,7 @@ use flui_foundation::{PopupId, Single};
 use flui_interaction::events::PointerKind;
 use flui_semantics::SemanticsConfiguration;
 
-use super::{Hit, SubtreeAnchor, Targets};
+use super::{Hit, Room, SubtreeAnchor, Targets};
 use crate::context::PaintContext;
 use crate::input_regions::InputRegionSink;
 use crate::traits::{PaintClip, PaintEffects};
@@ -96,9 +96,11 @@ pub struct Hooks<T> {
     pub(super) clip: Option<fn(&Shown<'_, T>) -> PaintClip>,
     pub(super) paint: Option<Paint<T>>,
     pub(super) skip_paint: Option<fn(&T) -> bool>,
+    pub(super) offstage: Option<fn(&T) -> bool>,
     pub(super) boundary: Option<Boundary>,
     pub(super) popup: Option<fn(&T) -> PopupId>,
     pub(super) line: Line,
+    pub(super) same_room: Option<fn(&T, Room, Room) -> bool>,
     pub(super) fills_without_child: bool,
     pub(super) hit: Option<fn(&T) -> Hit>,
     pub(super) hit_shape: Option<fn(&Shown<'_, T>, Offset) -> bool>,
@@ -122,9 +124,11 @@ impl<T> Hooks<T> {
         clip: None,
         paint: None,
         skip_paint: None,
+        offstage: None,
         boundary: None,
         popup: None,
         line: Line::Child,
+        same_room: None,
         fills_without_child: false,
         hit: None,
         hit_shape: None,
@@ -238,6 +242,18 @@ impl<T> Hooks<T> {
         self
     }
 
+    /// Whether the node is out of the picture with its child: it is not painted, not hit, adds no
+    /// input region and leaves its descendants out of the semantics. The child is still laid out
+    /// as it would be shown, so it keeps its state and its geometry can be read, while the node
+    /// takes the least room: the smallest size of a box, which has no line of text then, and no
+    /// extent in a sliver, whatever scroll correction the child asked for. A field that changes
+    /// the answer marks a layout and the semantics. Without the hook, the node is in the picture.
+    #[must_use]
+    pub const fn offstage(mut self, hook: fn(&T) -> bool) -> Self {
+        self.offstage = Some(hook);
+        self
+    }
+
     /// The node's part in how the paint of its subtree is kept. Without it, none.
     #[must_use]
     pub const fn boundary(mut self, boundary: Boundary) -> Self {
@@ -261,6 +277,16 @@ impl<T> Hooks<T> {
     #[must_use]
     pub const fn line(mut self, line: Line) -> Self {
         self.line = line;
+        self
+    }
+
+    /// Whether a layout in one room is the layout in another: the box that was laid out in the
+    /// first and fits the second is then not laid out again. For a box that holds its child to
+    /// limits of its own and so cannot tell a window resized around it. Without the hook, no two
+    /// rooms are the same.
+    #[must_use]
+    pub const fn same_room(mut self, hook: fn(&T, Room, Room) -> bool) -> Self {
+        self.same_room = Some(hook);
         self
     }
 
@@ -440,9 +466,11 @@ impl<T> fmt::Debug for Hooks<T> {
             .field("clip", &self.clip.is_some())
             .field("paint", &self.paint.is_some())
             .field("skip_paint", &self.skip_paint.is_some())
+            .field("offstage", &self.offstage.is_some())
             .field("boundary", &self.boundary)
             .field("popup", &self.popup.is_some())
             .field("line", &self.line)
+            .field("same_room", &self.same_room.is_some())
             .field("fills_without_child", &self.fills_without_child)
             .field("hit", &self.hit.is_some())
             .field("hit_shape", &self.hit_shape.is_some())

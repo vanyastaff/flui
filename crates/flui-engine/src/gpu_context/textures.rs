@@ -40,6 +40,7 @@ impl GpuContext {
         slot: SlotId,
         updates: TextureUpdates,
     ) -> Result<()> {
+        let _engine = self.domain.enter();
         let Some(record) = self.slots.get_mut(slot) else {
             return Err(not_attached());
         };
@@ -47,7 +48,15 @@ impl GpuContext {
         if updates.frames.is_empty() && updates.surfaces.is_empty() && record.textures.is_none() {
             return Ok(());
         }
-        record.poisoned.textures_changed();
+        // A list that panicked as it drew one is recorded again, on whichever slot draws these.
+        for (id, drawing) in self.slots.iter_mut() {
+            if id == slot || drawing.textures_of == Some(slot) {
+                drawing.poisoned.textures_changed();
+            }
+        }
+        let Some(record) = self.slots.get_mut(slot) else {
+            return Err(not_attached());
+        };
         record
             .textures
             .get_or_insert_default()
@@ -59,11 +68,7 @@ impl GpuContext {
     /// panics, and hand any bounds newly registered textures owed this slot to
     /// its damage tracker (ADR-0463 §3).
     pub(super) fn prepare_textures(&mut self, slot: SlotId, size: (u32, u32)) -> bool {
-        let Some(kept) = self
-            .slots
-            .get_mut(slot)
-            .and_then(|record| record.textures.as_mut())
-        else {
+        let Some(kept) = self.slots.textures_mut(slot) else {
             return false;
         };
         #[cfg(test)]
@@ -75,7 +80,7 @@ impl GpuContext {
         let domain = &self.domain;
         let mut caught = FirstPanic::new();
         let wrote = caught.contain(|| {
-            let wrote = kept.prepare(domain, Some(slot));
+            let wrote = kept.prepare(domain);
             #[cfg(test)]
             assert!(!upload_panics, "injected panic after a slot's uploads");
             wrote
@@ -85,13 +90,14 @@ impl GpuContext {
             caught.resume();
         }
         let wrote = wrote.unwrap_or(true);
-        if let Some(record) = self.slots.get_mut(slot)
-            && let Some(kept) = record.textures.as_mut()
+        let owed = self
+            .slots
+            .textures_mut(slot)
+            .map_or_else(Vec::new, |kept| kept.drain_owed_damage(slot));
+        if !owed.is_empty()
+            && let Some(record) = self.slots.get_mut(slot)
         {
-            let owed = kept.drain_owed_damage(slot);
-            if !owed.is_empty() {
-                record.target.mark_owed_pixel_rects(&owed, size);
-            }
+            record.target.mark_owed_pixel_rects(&owed, size);
         }
         #[cfg(test)]
         {
@@ -140,12 +146,7 @@ impl GpuContext {
         slot: SlotId,
         painter: &mut FramePainter,
     ) -> Option<ExternalTextureRegistry> {
-        let mut lent = self
-            .slots
-            .get_mut(slot)?
-            .textures
-            .as_mut()?
-            .lend(&self.domain);
+        let mut lent = self.slots.textures_mut(slot)?.lend(&self.domain);
         painter.swap_external_textures(&mut lent);
         Some(lent)
     }
@@ -164,18 +165,15 @@ impl GpuContext {
         painter.set_active_slot(None);
         if let Some(mut registry) = own {
             painter.swap_external_textures(&mut registry);
-            if let Some(kept) = self
-                .slots
-                .get_mut(slot)
-                .and_then(|record| record.textures.as_mut())
-            {
+            if let Some(kept) = self.slots.textures_mut(slot) {
                 kept.take_back(registry);
             }
             return;
         }
         let owed = painter.take_slot_owed_textures(Some(slot));
         if !owed.is_empty()
-            && let Some(record) = self.slots.get_mut(slot)
+            && let owner = self.slots.texture_owner(slot)
+            && let Some(record) = self.slots.get_mut(owner)
         {
             record
                 .textures

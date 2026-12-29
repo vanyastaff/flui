@@ -7,9 +7,8 @@
 //! the outer border (`top`/`right`/`bottom`/`left`) — painted last so it sits
 //! on top of the interior grid lines.
 //!
-//! [`TableBorder::border_radius`] rounds the outer border when it is uniform or its painted
-//! sides share one colour: the corners are handed to the box decoration's border painter as
-//! a fitted rounded rect, which rounds those two cases and ignores the radius on the four-edge path.
+//! [`TableBorder::border_radius`] rounds the outer border: the corners are handed to the box
+//! decoration's border painter as a fitted rounded rect.
 
 use crate::{paint::Paint, styling::TableBorder};
 use flui_foundation::geometry::{DevicePixelRatio, Point, Rect, resolve_stroke_width};
@@ -58,8 +57,8 @@ impl TableBorder {
         if border.horizontal_inside.style.is_solid() {
             let width = resolve_stroke_width(border.horizontal_inside.width, ratio);
             let paint = Paint::stroke(border.horizontal_inside.color, width.get());
-            let left = rect.min.x + outer.left.logical();
-            let right = rect.max.x - outer.right.logical();
+            let left = rect.min.x + outer.left.inside();
+            let right = rect.max.x - outer.right.inside();
             // The sides of a table narrower than both of them leave the line no room.
             for &y in rows.iter().filter(|_| left < right) {
                 canvas.draw_line(

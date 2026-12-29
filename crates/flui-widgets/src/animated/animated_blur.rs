@@ -2,13 +2,15 @@
 
 use std::rc::Rc;
 
-use flui_animation::{MotionSpec, ProxyAnimation};
+use flui_animation::{Animation, MotionSpec};
 use flui_foundation::CreationSite;
 use flui_layer::MotionTrack;
-use flui_objects::{RenderAnimatedBlur, ValueTrack};
+use flui_objects::RenderAnimatedBlur;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
-use flui_view::{Child, IntoView, RenderObjectContext, RenderView, ViewState, impl_render_view};
+use flui_view::{
+    Child, ConfiguredView, IntoView, RenderObjectContext, ViewState, impl_render_view,
+};
 
 use crate::animated::implicitly_animated::MotionBuilder;
 use crate::animated::tracked_motion::TrackedMotion;
@@ -84,7 +86,7 @@ impl std::fmt::Debug for AnimatedBlur {
 #[derive(Debug)]
 pub struct AnimatedBlurState {
     motion: TrackedMotion<f64>,
-    proxy: ProxyAnimation<f64>,
+    source: Rc<dyn Animation<f64>>,
     child: Child,
 }
 
@@ -93,10 +95,10 @@ impl StatefulView for AnimatedBlur {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let motion = TrackedMotion::new("AnimatedBlur", self.sigma, 0.0, &self.motion, ctx);
-        let proxy = ProxyAnimation::new(Rc::new(motion.stream()));
+        let source = Rc::new(motion.stream());
         AnimatedBlurState {
             motion,
-            proxy,
+            source,
             child: self.child.clone(),
         }
     }
@@ -113,7 +115,7 @@ impl ViewState<AnimatedBlur> for AnimatedBlurState {
 
     fn build(&self, _view: &AnimatedBlur, _ctx: &dyn BuildContext) -> impl IntoView {
         AnimatedBlurRenderView {
-            proxy: self.proxy.clone(),
+            source: Rc::clone(&self.source),
             track: self.motion.track(),
             child: self.child.clone(),
         }
@@ -132,8 +134,8 @@ impl ViewState<AnimatedBlur> for AnimatedBlurState {
 /// The persistent render object over the state's value stream.
 #[derive(Clone)]
 struct AnimatedBlurRenderView {
-    proxy: ProxyAnimation<f64>,
-    track: Option<ValueTrack>,
+    source: Rc<dyn Animation<f64>>,
+    track: Option<MotionTrack>,
     child: Child,
 }
 
@@ -144,31 +146,16 @@ impl std::fmt::Debug for AnimatedBlurRenderView {
     }
 }
 
-impl AnimatedBlurRenderView {
-    fn sigma(&self) -> Option<MotionTrack> {
-        match self.track? {
-            ValueTrack::Scalar(track) => Some(track),
-            ValueTrack::Pair(..) => None,
-        }
-    }
-}
-
-impl RenderView for AnimatedBlurRenderView {
+impl ConfiguredView for AnimatedBlurRenderView {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderAnimatedBlur;
+    type Render = RenderAnimatedBlur;
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut blur = RenderAnimatedBlur::new(self.proxy.clone());
-        let _ = blur.set_track(self.sigma());
-        blur
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         _ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_track(self.sigma())
+        _shown: Option<&RenderAnimatedBlur>,
+    ) -> RenderAnimatedBlur {
+        RenderAnimatedBlur::new(Rc::clone(&self.source)).with_track(self.track)
     }
 
     flui_view::single_child_view_children!();

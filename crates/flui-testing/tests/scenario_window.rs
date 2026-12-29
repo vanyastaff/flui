@@ -15,6 +15,7 @@ use flui_protocol::geometry::{LogicalInsets, LogicalSize};
 use flui_protocol::method::{WindowEnvironment, WindowPlacement};
 use flui_protocol::session::{Platform, WindowParams};
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_semantics::SemanticsRole;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{TestError, TestWindow, Tester, WindowSpec, find};
@@ -163,7 +164,7 @@ fn laid_out(constrain: Constrain) -> Option<Size> {
     let mut t = Tester::mount(constrain.child(child()));
     let size = t
         .frame()
-        .geometry::<RenderConstrainedBox>(&find::id("child"))
+        .geometry::<Mounted<RenderConstrainedBox>>(&find::id("child"))
         .expect("one sized box under the group")
         .size;
     t.finish();
@@ -381,4 +382,132 @@ fn scenario_tester_composes_commits_and_cancels_ime_text() {
     t.cancel_composition();
     assert_eq!(controller.text(), "日本");
     t.finish();
+}
+
+/// A window opened under a keyboard is laid out over it from the first frame, its safe area kept.
+#[test]
+fn a_window_opens_under_the_keyboard_it_is_given() {
+    use flui_platform::{KeyboardPlacement, SoftKeyboard};
+
+    let keyboard = SoftKeyboard::try_at_rest(KeyboardPlacement::Docked {
+        inset: EdgeInsets::new(0.0, 0.0, 300.0, 0.0),
+    })
+    .expect("a docked keyboard");
+    let seen = Rc::new(RefCell::new(None));
+    let t = Tester::mount_in(
+        Reader {
+            seen: Rc::clone(&seen),
+        },
+        TestWindow::new(notched_phone()).keyboard(keyboard),
+    );
+    let (media, _) = seen.borrow_mut().take().expect("built");
+    assert_eq!(media.view_insets.bottom, 300.0, "in the first build");
+    assert_eq!(media.view_padding, SAFE_AREA);
+    t.finish();
+}
+
+/// What the system sends and the user's own verbs cannot say reaches a field: assistive
+/// technology's request, a raw key and an input method's commit. The window says that it takes
+/// text once the field has the focus.
+#[test]
+fn a_field_hears_the_systems_own_requests_and_events() {
+    use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState};
+    use flui_platform::{EventTime, ImeEvent, PlatformInput};
+    use flui_testing::a11y::{Action, ActionRequest, NodeId, TreeId};
+    use flui_widgets::{RawTextField, TextEditingController};
+
+    let controller = TextEditingController::new();
+    let mut t = Tester::mount(
+        Semantics::new()
+            .label("Input")
+            .identifier("input")
+            .child(RawTextField::new(controller.clone())),
+    );
+    assert!(!t.platform().takes_text(), "nothing has the focus");
+    let listener = t.platform().accessibility_listener();
+    // Before a request for the field, one for a node that is not there.
+    listener(ActionRequest {
+        action: Action::Focus,
+        target_tree: TreeId::ROOT,
+        target_node: NodeId(u64::MAX),
+        data: None,
+    });
+    t.pump();
+    assert!(!t.platform().takes_text());
+
+    let field = t.read(&find::id("input")).id;
+    listener(ActionRequest {
+        action: Action::Focus,
+        target_tree: TreeId::ROOT,
+        target_node: NodeId(field.as_u64()),
+        data: None,
+    });
+    t.pump();
+    assert!(t.platform().takes_text(), "the field has the focus");
+    t.platform()
+        .deliver(PlatformInput::Keyboard(KeyEvent::new(
+            KeyState::Down(KeyPress::First),
+            Key::character("a"),
+            Code::KeyA,
+            EventTime::from_nanos(1),
+        )))
+        .deliver(PlatformInput::Ime(ImeEvent::Commit("日".into())));
+    assert_eq!(controller.text(), "a日");
+    t.finish();
+}
+
+/// The pages of an application that opens `myapp:` links.
+#[derive(flui_widgets::Routable, Debug, Clone, PartialEq)]
+enum Place {
+    #[route("/")]
+    Home,
+    #[route("/note/:id")]
+    Note { id: u32 },
+}
+
+/// A `Router` over [`Place`], and the pages it built, in order.
+fn places() -> (impl IntoView, Rc<RefCell<Vec<Place>>>) {
+    let built = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&built);
+    let router = flui_widgets::Router::new(Place::Home, move |place: &Place, _| {
+        seen.borrow_mut().push(place.clone());
+        SizedBox::new(10.0, 10.0).boxed()
+    });
+    (router, built)
+}
+
+/// A URL the application was launched with is its first page, one opened later is the next
+/// frame's, and one it does not declare is refused.
+#[test]
+fn a_url_opens_its_page_at_launch_and_in_a_running_application() {
+    use flui_view::navigation::{OpenDeclarations, OpenUrlRefused};
+
+    let window = || TestWindow::default().opens(OpenDeclarations::new().url_schemes(&["myapp"]));
+    let (router, built) = places();
+    let mut t = Tester::mount_in(router, window().launched_with("myapp:///note/3"));
+    assert!(built.borrow().contains(&Place::Note { id: 3 }), "{built:?}");
+    built.take();
+    assert_eq!(t.platform().open_url("myapp:///note/4"), Ok(()));
+    t.pump();
+    assert!(built.borrow().contains(&Place::Note { id: 4 }), "{built:?}");
+    let refused = t.platform().open_url("other:///note/5");
+    assert!(
+        matches!(refused, Err(ref refused) if !matches!(refused, OpenUrlRefused::Navigation(_))),
+        "{refused:?}"
+    );
+    t.finish();
+
+    let (router, built) = places();
+    Tester::mount_in(router, window()).finish();
+    assert!(!built.borrow().contains(&Place::Note { id: 3 }));
+}
+
+#[test]
+#[should_panic(expected = "launched with a URL it refuses")]
+fn a_launch_url_the_application_does_not_declare_fails_the_mount() {
+    let (router, _) = places();
+    let _t = Tester::mount_in(
+        router,
+        TestWindow::default().launched_with("myapp:///note/3"),
+    );
 }

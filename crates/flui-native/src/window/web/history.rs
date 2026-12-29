@@ -4,14 +4,19 @@
 //! altering `history.scrollRestoration` (ADR-0330 §5, ADR-0546).
 
 use std::cell::RefCell;
+use std::num::NonZeroU64;
 use std::rc::{Rc, Weak};
 
-use flui_platform::{PlatformSystemNavigation, SystemNavigationState};
-use wasm_bindgen::{JsCast, JsValue};
+use flui_platform::{MAX_OPENED_URL_LEN, PlatformSystemNavigation, SystemNavigationState};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
+use crate::owner::web_url::{
+    bounded_page_origin, detect_url_strategy, extract_bounded_href_before_hash,
+    read_bounded_js_string,
+};
 use crate::owner::window_delivery::WindowDelivery;
 use crate::window::web_history::{
-    HistoryCommand, HistoryEntryKind, MultiEntryHistory, PopStateOutcome, WebUrlStrategy,
+    HistoryCommand, HistoryEntryKind, MultiEntryHistory, PopStateOutcome,
 };
 
 const ENTRY_KEY: &str = "__flui_entry";
@@ -21,32 +26,11 @@ const ENTRY_MULTI: &str = "multi";
 const SESSION_KEY: &str = "__flui_session";
 const INDEX_KEY: &str = "__flui_index";
 const PATH_KEY: &str = "__flui_path";
-
-/// Resolve the cold-start browser location into an `origin + route_path + fragment` URL
-/// using the active [`WebUrlStrategy`] (`<base href>` or hash mode) so
-/// `OpenedUrl::parse` hands the router the exact route path on initial load.
-pub(crate) fn initial_route_url() -> Option<String> {
-    let location = web_sys::window()?.location();
-    let origin = location.origin().ok()?;
-    let pathname = location.pathname().ok().unwrap_or_default();
-    let search = location.search().ok().unwrap_or_default();
-    let hash = location.hash().ok().unwrap_or_default();
-    let strategy = detect_url_strategy();
-    let route_path = strategy.parse_location(&pathname, &search, &hash);
-    // A hash URL carries its route there; any other fragment is the application's to read.
-    let fragment = match strategy {
-        WebUrlStrategy::Path { .. } => hash.as_str(),
-        WebUrlStrategy::Hash => "",
-    };
-    if origin == "null" || origin.is_empty() {
-        location.href().ok()
-    } else {
-        Some(format!("{origin}{route_path}{fragment}"))
-    }
-}
+const MAX_ENTRY_TAG_UNITS: usize = 16;
 
 /// Owner-local system-navigation facet for `WebWindow`.
 pub(super) struct WebSystemNavigation {
+    weak_self: Weak<Self>,
     history: RefCell<MultiEntryHistory>,
     /// The window's delivery: a user's browser Back or Forward is asked of its
     /// handler in the window's FIFO (ADR-0254 §4, ADR-0546).
@@ -55,10 +39,13 @@ pub(super) struct WebSystemNavigation {
 
 impl WebSystemNavigation {
     pub(super) fn new(delivery: &Rc<WindowDelivery>) -> Rc<Self> {
-        Rc::new(Self {
-            history: RefCell::new(MultiEntryHistory::with_session_id(
+        let initial_entry = current_history_entry_kind();
+        Rc::new_cyclic(|weak_self| Self {
+            weak_self: weak_self.clone(),
+            history: RefCell::new(MultiEntryHistory::with_initial_entry(
                 detect_url_strategy(),
                 generate_web_session_id(),
+                initial_entry,
             )),
             delivery: Rc::downgrade(delivery),
         })
@@ -67,9 +54,14 @@ impl WebSystemNavigation {
     /// Handle a `window` `popstate` event.
     pub(super) fn handle_popstate(&self, event: &web_sys::Event) {
         let kind = entry_kind_of(event);
-        let outcome = self.history.borrow_mut().on_popstate(kind);
+        let (outcome, go_ticket) = {
+            let mut history = self.history.borrow_mut();
+            let outcome = history.on_popstate(kind);
+            let ticket = history.pending_go_ticket();
+            (outcome, ticket)
+        };
         match outcome {
-            PopStateOutcome::Commands(commands) => apply_commands(&commands),
+            PopStateOutcome::Commands(commands) => self.apply_commands(&commands, go_ticket),
             PopStateOutcome::RequestBack => {
                 if let Some(delivery) = self.delivery.upgrade() {
                     delivery.dispatch_back_requested();
@@ -83,42 +75,249 @@ impl WebSystemNavigation {
         }
     }
 
+    fn handle_traverse_rejected(&self, ticket: NonZeroU64) {
+        let (commands, go_ticket) = {
+            let mut history = self.history.borrow_mut();
+            let commands = history.on_traverse_rejected(ticket);
+            let next_ticket = history.pending_go_ticket();
+            (commands, next_ticket)
+        };
+        self.apply_commands(&commands, go_ticket);
+    }
+
     /// Stop writing browser history on close.
     pub(super) fn retire(&self) {
         self.history.borrow_mut().retire();
+    }
+
+    fn apply_commands(&self, commands: &[HistoryCommand], go_ticket: Option<NonZeroU64>) {
+        if commands.is_empty() {
+            return;
+        }
+        let Some(history) = browser_history() else {
+            return;
+        };
+        let origin = bounded_page_origin();
+        let href_base = bounded_href_before_hash();
+        for command in commands {
+            match command {
+                HistoryCommand::ReplaceBase { url } => {
+                    let resolved = url.as_deref().map(|u| {
+                        resolve_same_origin_url(u, origin.as_deref(), href_base.as_deref())
+                    });
+                    write_state(
+                        &history,
+                        &state_object(ENTRY_BASE),
+                        resolved.as_deref(),
+                        false,
+                    );
+                }
+                HistoryCommand::PushSentinel { url } => {
+                    let resolved = url.as_deref().map(|u| {
+                        resolve_same_origin_url(u, origin.as_deref(), href_base.as_deref())
+                    });
+                    write_state(
+                        &history,
+                        &state_object(ENTRY_SENTINEL),
+                        resolved.as_deref(),
+                        true,
+                    );
+                }
+                HistoryCommand::ReplaceSentinel { url } => {
+                    let resolved = url.as_deref().map(|u| {
+                        resolve_same_origin_url(u, origin.as_deref(), href_base.as_deref())
+                    });
+                    write_state(
+                        &history,
+                        &state_object(ENTRY_SENTINEL),
+                        resolved.as_deref(),
+                        false,
+                    );
+                }
+                HistoryCommand::PushMulti {
+                    session,
+                    index,
+                    path,
+                    url,
+                } => {
+                    let resolved =
+                        resolve_same_origin_url(url, origin.as_deref(), href_base.as_deref());
+                    write_state(
+                        &history,
+                        &multi_state_object(*session, *index, path),
+                        Some(resolved.as_str()),
+                        true,
+                    );
+                }
+                HistoryCommand::ReplaceMulti {
+                    session,
+                    index,
+                    path,
+                    url,
+                } => {
+                    let resolved =
+                        resolve_same_origin_url(url, origin.as_deref(), href_base.as_deref());
+                    write_state(
+                        &history,
+                        &multi_state_object(*session, *index, path),
+                        Some(resolved.as_str()),
+                        false,
+                    );
+                }
+                HistoryCommand::Back => {
+                    let _ = history.back();
+                }
+                HistoryCommand::Go(delta) => {
+                    self.traverse_delta(&history, *delta, go_ticket);
+                }
+            }
+        }
+    }
+
+    /// Prefer `window.navigation` (Baseline 2026) for programmatic `go(delta)`
+    /// traversal when available, falling back to `window.history.go(delta)`.
+    fn traverse_delta(
+        &self,
+        history: &web_sys::History,
+        delta: i32,
+        go_ticket: Option<NonZeroU64>,
+    ) {
+        if delta == 0 {
+            return;
+        }
+        if let Some(window) = web_sys::window()
+            && let Ok(nav) = js_sys::Reflect::get(&window, &JsValue::from_str("navigation"))
+            && nav.is_object()
+            && let Ok(entries_fn) = js_sys::Reflect::get(&nav, &JsValue::from_str("entries"))
+            && let Ok(entries_fn) = entries_fn.dyn_into::<js_sys::Function>()
+            && let Ok(entries_val) = entries_fn.call0(&nav)
+            && let Ok(current) = js_sys::Reflect::get(&nav, &JsValue::from_str("currentEntry"))
+            && current.is_object()
+            && let Ok(cur_idx_val) = js_sys::Reflect::get(&current, &JsValue::from_str("index"))
+            && let Some(cur_idx) = cur_idx_val.as_f64()
+            && cur_idx.is_finite()
+            && cur_idx >= 0.0
+            && cur_idx.fract() == 0.0
+            && cur_idx <= f64::from(u32::MAX)
+            && let Ok(traverse_fn) = js_sys::Reflect::get(&nav, &JsValue::from_str("traverseTo"))
+            && let Ok(traverse_fn) = traverse_fn.dyn_into::<js_sys::Function>()
+        {
+            let cur_idx_i64 = cur_idx as i64;
+            if let Some(target_idx) = cur_idx_i64.checked_add(i64::from(delta))
+                && target_idx >= 0
+            {
+                let entries = js_sys::Array::from(&entries_val);
+                if let Ok(idx_u32) = u32::try_from(target_idx)
+                    && idx_u32 < entries.length()
+                {
+                    let target = entries.get(idx_u32);
+                    if let Ok(key) = js_sys::Reflect::get(&target, &JsValue::from_str("key"))
+                        && !key.is_undefined()
+                        && !key.is_null()
+                        && let Ok(result) = traverse_fn.call1(&nav, &key)
+                    {
+                        if let Some(ticket) = go_ticket {
+                            self.history
+                                .borrow_mut()
+                                .mark_pending_go_uses_navigation_api(ticket);
+                        }
+                        if let Ok(committed_val) =
+                            js_sys::Reflect::get(&result, &JsValue::from_str("committed"))
+                            && let Ok(committed) = committed_val.dyn_into::<js_sys::Promise>()
+                        {
+                            let weak = self.weak_self.clone();
+                            observe_promise_rejection(&committed, move || {
+                                if let Some(ticket) = go_ticket
+                                    && let Some(nav) = weak.upgrade()
+                                {
+                                    nav.handle_traverse_rejected(ticket);
+                                }
+                            });
+                        }
+                        if let Ok(finished_val) =
+                            js_sys::Reflect::get(&result, &JsValue::from_str("finished"))
+                            && let Ok(finished) = finished_val.dyn_into::<js_sys::Promise>()
+                        {
+                            observe_promise_rejection(&finished, || {});
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        let _ = history.go_with_delta(delta);
     }
 }
 
 impl PlatformSystemNavigation for WebSystemNavigation {
     fn set_state(&self, state: &SystemNavigationState) {
-        let commands = self.history.borrow_mut().set_state(
-            state.handles_back,
-            state.location.as_deref(),
-            &state.stack,
-        );
-        apply_commands(&commands);
+        let (commands, go_ticket) = {
+            let mut history = self.history.borrow_mut();
+            let commands =
+                history.set_state(state.handles_back, state.location.as_deref(), &state.stack);
+            let ticket = history.pending_go_ticket();
+            (commands, ticket)
+        };
+        self.apply_commands(&commands, go_ticket);
     }
 }
 
-/// Detect `<meta name="flui-url-strategy" content="hash">` or `<base href="...">`
-/// from the host document without touching `history.scrollRestoration`.
-fn detect_url_strategy() -> WebUrlStrategy {
-    let Some(document) = web_sys::window().and_then(|w| w.document()) else {
-        return WebUrlStrategy::default();
-    };
-    if let Ok(Some(meta)) = document.query_selector(r#"meta[name="flui-url-strategy"]"#)
-        && meta
-            .get_attribute("content")
-            .is_some_and(|v| v.eq_ignore_ascii_case("hash"))
+/// Attach self-dropping settlement handlers to `promise` so an aborted
+/// `navigation.traverseTo` never fires `unhandledrejection`, without using
+/// process-global/thread-local closures (ADR-0097) or `new Function(...)`
+/// (CSP-safe), and without dropping a JS callback before the promise settles.
+fn observe_promise_rejection(promise: &js_sys::Promise, on_rejected: impl FnOnce() + 'static) {
+    type Pair = (Closure<dyn FnMut(JsValue)>, Closure<dyn FnMut(JsValue)>);
+    let slot: Rc<RefCell<Option<Pair>>> = Rc::new(RefCell::new(None));
+    let slot_ok = Rc::clone(&slot);
+    let slot_err = Rc::clone(&slot);
+    let mut on_rejected = Some(on_rejected);
+    let fulfill = Closure::new(move |_: JsValue| {
+        let taken = slot_ok.borrow_mut().take();
+        drop(taken);
+    });
+    let reject = Closure::new(move |_: JsValue| {
+        let taken = slot_err.borrow_mut().take();
+        if let Some(run) = on_rejected.take() {
+            run();
+        }
+        drop(taken);
+    });
+    let _ = promise.then2(&fulfill, &reject);
+    *slot.borrow_mut() = Some((fulfill, reject));
+}
+
+/// Format `url` as an explicit same-origin URL when `origin` is known so a
+/// cross-origin `<base href>` in `document.baseURI` (e.g. a CDN asset base)
+/// never causes `history.pushState` / `replaceState` to throw `SecurityError`.
+fn resolve_same_origin_url(url: &str, origin: Option<&str>, href_base: Option<&str>) -> String {
+    if url.starts_with('#') {
+        if let Some(base) = href_base {
+            return format!("{base}{url}");
+        }
+    } else if url.starts_with('/')
+        && let Some(origin) = origin
     {
-        return WebUrlStrategy::Hash;
+        return format!("{origin}{url}");
     }
-    let base_href = document
-        .query_selector("base[href]")
-        .ok()
-        .flatten()
-        .and_then(|el| el.get_attribute("href"));
-    WebUrlStrategy::from_base_href(base_href.as_deref())
+    url.to_owned()
+}
+
+fn bounded_href_before_hash() -> Option<String> {
+    let window = web_sys::window()?;
+    let location = js_sys::Reflect::get(&window, &JsValue::from_str("location")).ok()?;
+    let href_val = js_sys::Reflect::get(&location, &JsValue::from_str("href")).ok()?;
+    extract_bounded_href_before_hash(read_bounded_js_string(&href_val, MAX_OPENED_URL_LEN)?)
+}
+
+fn current_history_entry_kind() -> HistoryEntryKind {
+    let Some(history) = browser_history() else {
+        return HistoryEntryKind::External;
+    };
+    let Ok(state) = history.state() else {
+        return HistoryEntryKind::External;
+    };
+    classify_state_value(state)
 }
 
 fn entry_kind_of(event: &web_sys::Event) -> HistoryEntryKind {
@@ -126,12 +325,20 @@ fn entry_kind_of(event: &web_sys::Event) -> HistoryEntryKind {
         .dyn_ref::<web_sys::PopStateEvent>()
         .map(web_sys::PopStateEvent::state)
         .or_else(|| js_sys::Reflect::get(event, &JsValue::from_str("state")).ok());
-    let Some(state) = state.filter(JsValue::is_object) else {
+    let Some(state) = state else {
         return HistoryEntryKind::External;
     };
+    classify_state_value(state)
+}
+
+fn classify_state_value(state: JsValue) -> HistoryEntryKind {
+    if !state.is_object() {
+        return HistoryEntryKind::External;
+    }
     let tag = js_sys::Reflect::get(&state, &JsValue::from_str(ENTRY_KEY))
         .ok()
-        .and_then(|val| val.as_string());
+        .and_then(|val| read_bounded_js_string(&val, MAX_ENTRY_TAG_UNITS))
+        .and_then(Result::ok);
     match tag.as_deref() {
         Some(ENTRY_BASE) => HistoryEntryKind::Base,
         Some(ENTRY_SENTINEL) => HistoryEntryKind::Sentinel,
@@ -150,7 +357,11 @@ fn entry_kind_of(event: &web_sys::Event) -> HistoryEntryKind {
                 .map(|v| v as usize);
             let path = js_sys::Reflect::get(&state, &JsValue::from_str(PATH_KEY))
                 .ok()
-                .and_then(|v| v.as_string());
+                .and_then(|v| read_bounded_js_string(&v, MAX_OPENED_URL_LEN))
+                .map(|res| match res {
+                    Ok(ok) => ok,
+                    Err(oversized_prefix) => oversized_prefix,
+                });
             match (index, path) {
                 (Some(index), Some(path)) => HistoryEntryKind::Multi {
                     session,
@@ -237,68 +448,6 @@ fn generate_web_session_id() -> u64 {
     if raw == 0 { 1 } else { raw }
 }
 
-thread_local! {
-    /// Cached no-op rejection handler for `window.navigation.traverseTo`
-    /// promises without invoking `new Function(...)` (which fails under CSP
-    /// policies that disallow `'unsafe-eval'`).
-    static NOOP_REJECTION: wasm_bindgen::closure::Closure<dyn FnMut(JsValue)> =
-        wasm_bindgen::closure::Closure::new(|_: JsValue| {});
-}
-
-/// Prefer `window.navigation` (Baseline 2026) for programmatic `go(delta)`
-/// traversal when available, falling back to `window.history.go(delta)`.
-fn traverse_delta(history: &web_sys::History, delta: i32) {
-    if delta == 0 {
-        return;
-    }
-    if let Some(window) = web_sys::window()
-        && let Ok(nav) = js_sys::Reflect::get(&window, &JsValue::from_str("navigation"))
-        && nav.is_object()
-        && let Ok(entries_fn) = js_sys::Reflect::get(&nav, &JsValue::from_str("entries"))
-        && let Ok(entries_fn) = entries_fn.dyn_into::<js_sys::Function>()
-        && let Ok(entries_val) = entries_fn.call0(&nav)
-        && let Ok(current) = js_sys::Reflect::get(&nav, &JsValue::from_str("currentEntry"))
-        && current.is_object()
-        && let Ok(cur_idx_val) = js_sys::Reflect::get(&current, &JsValue::from_str("index"))
-        && let Some(cur_idx) = cur_idx_val.as_f64()
-        && cur_idx.is_finite()
-        && cur_idx >= 0.0
-        && cur_idx.fract() == 0.0
-        && let Ok(traverse_fn) = js_sys::Reflect::get(&nav, &JsValue::from_str("traverseTo"))
-        && let Ok(traverse_fn) = traverse_fn.dyn_into::<js_sys::Function>()
-    {
-        let target_idx = cur_idx as i64 + i64::from(delta);
-        if target_idx >= 0 {
-            let entries = js_sys::Array::from(&entries_val);
-            if let Ok(idx_u32) = u32::try_from(target_idx)
-                && idx_u32 < entries.length()
-            {
-                let target = entries.get(idx_u32);
-                if let Ok(key) = js_sys::Reflect::get(&target, &JsValue::from_str("key"))
-                    && !key.is_undefined()
-                    && !key.is_null()
-                    && let Ok(result) = traverse_fn.call1(&nav, &key)
-                {
-                    // Attach no-op rejection handlers to `committed` and `finished`
-                    // promises so an aborted traversal never fires `unhandledrejection`.
-                    NOOP_REJECTION.with(|noop| {
-                        for field in ["committed", "finished"] {
-                            if let Ok(promise_val) =
-                                js_sys::Reflect::get(&result, &JsValue::from_str(field))
-                                && let Ok(promise) = promise_val.dyn_into::<js_sys::Promise>()
-                            {
-                                let _ = promise.catch(noop);
-                            }
-                        }
-                    });
-                    return;
-                }
-            }
-        }
-    }
-    let _ = history.go_with_delta(delta);
-}
-
 fn write_state(history: &web_sys::History, state: &JsValue, url: Option<&str>, push: bool) {
     let written = if push {
         history.push_state_with_url(state, "", url)
@@ -311,69 +460,5 @@ fn write_state(history: &web_sys::History, state: &JsValue, url: Option<&str>, p
         } else {
             history.replace_state(state, "")
         };
-    }
-}
-
-fn apply_commands(commands: &[HistoryCommand]) {
-    if commands.is_empty() {
-        return;
-    }
-    let Some(history) = browser_history() else {
-        return;
-    };
-    for command in commands {
-        match command {
-            HistoryCommand::ReplaceBase { url } => {
-                write_state(&history, &state_object(ENTRY_BASE), url.as_deref(), false);
-            }
-            HistoryCommand::PushSentinel { url } => {
-                write_state(
-                    &history,
-                    &state_object(ENTRY_SENTINEL),
-                    url.as_deref(),
-                    true,
-                );
-            }
-            HistoryCommand::ReplaceSentinel { url } => {
-                write_state(
-                    &history,
-                    &state_object(ENTRY_SENTINEL),
-                    url.as_deref(),
-                    false,
-                );
-            }
-            HistoryCommand::PushMulti {
-                session,
-                index,
-                path,
-                url,
-            } => {
-                write_state(
-                    &history,
-                    &multi_state_object(*session, *index, path),
-                    Some(url.as_str()),
-                    true,
-                );
-            }
-            HistoryCommand::ReplaceMulti {
-                session,
-                index,
-                path,
-                url,
-            } => {
-                write_state(
-                    &history,
-                    &multi_state_object(*session, *index, path),
-                    Some(url.as_str()),
-                    false,
-                );
-            }
-            HistoryCommand::Back => {
-                let _ = history.back();
-            }
-            HistoryCommand::Go(delta) => {
-                traverse_delta(&history, *delta);
-            }
-        }
     }
 }

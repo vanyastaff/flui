@@ -18,12 +18,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::fmt;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use flui_foundation::ListenerCallback;
 use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Point, Rect, Size};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ChangeNotifier, Listenable, ListenerObserver};
-use flui_layer::{LayerLink, SceneVersion, WatchedLeaders};
+use flui_layer::{LayerLink, LeaderParts, SceneVersion, WatchedLeaders};
 use flui_scheduler::PostFrameHandle;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -84,6 +85,8 @@ struct WatchEntry {
     /// Its place among the watches of its pipeline, in the order they were made.
     place: u64,
     geometry: Cell<Option<LeaderGeometry>>,
+    /// The parts of the leader `geometry` was read of.
+    parts: RefCell<Option<Arc<LeaderParts>>>,
     /// Incremented each time the leader leaves the painted scene (`Some` to
     /// `None`), so listeners whose delivery was deferred past an offstage round
     /// trip still observe that the leader left and returned.
@@ -110,6 +113,13 @@ impl LeaderWatch {
     #[must_use]
     pub fn geometry(&self) -> Option<LeaderGeometry> {
         self.0.geometry.get()
+    }
+
+    /// The ends and the boxes of the place in a text the leader stands over, in the leader's own
+    /// space, in the frame [`Self::geometry`] is of; `None` where it stands over none.
+    #[must_use]
+    pub fn parts(&self) -> Option<Arc<LeaderParts>> {
+        self.0.parts.borrow().clone()
     }
 
     /// How many times the leader has left the painted scene since this watch
@@ -186,11 +196,12 @@ impl LiveWatches {
 
 impl LeaderWatches {
     pub(crate) fn watch(self: &Rc<Self>, link: LayerLink, lane: PostFrameHandle) -> LeaderWatch {
-        let geometry = self
+        let (geometry, parts) = self
             .committed
             .borrow()
             .as_ref()
-            .and_then(|(version, dpr, window)| leader_geometry(version, link, *dpr, *window));
+            .and_then(|(version, dpr, window)| leader_geometry(version, link, *dpr, *window))
+            .unzip();
         let mut live = self.live.borrow_mut();
         live.let_go(self.ended.borrow_mut().drain(..));
         let place = live.made;
@@ -199,6 +210,7 @@ impl LeaderWatches {
             link,
             place,
             geometry: Cell::new(geometry),
+            parts: RefCell::new(parts.flatten()),
             absence_epoch: Cell::new(0),
             queued: Cell::new(false),
             lane,
@@ -333,11 +345,14 @@ impl AppliedScene {
 }
 
 impl WatchEntry {
-    /// Holds `geometry`, the reading of a scene just applied, where it is
+    /// Holds `reading`, of a scene just applied, where it is
     /// another than the one held, and answers whether it was.
-    fn take(&self, geometry: Option<LeaderGeometry>) -> bool {
+    fn take(&self, reading: Option<Reading>) -> bool {
+        let (geometry, parts) = reading.unzip();
+        let parts = parts.flatten();
         let previous = self.geometry.get();
-        if same_reading(previous, geometry) {
+        // The parts are in the leader's own space, which no scale factor changes: equal is exact.
+        if same_reading(previous, geometry) && *self.parts.borrow() == parts {
             return false;
         }
         if previous.is_some() && geometry.is_none() {
@@ -345,6 +360,7 @@ impl WatchEntry {
                 .set(self.absence_epoch.get().wrapping_add(1));
         }
         self.geometry.set(geometry);
+        self.parts.replace(parts);
         true
     }
 
@@ -379,6 +395,9 @@ impl Drop for WatchEntry {
     }
 }
 
+/// A leader's geometry, and the parts of the leader it was read of.
+type Reading = (LeaderGeometry, Option<Arc<LeaderParts>>);
+
 /// The logical geometry `version` gives the leader publishing `link` at
 /// `device_pixel_ratio` in a window of `window` logical pixels, `None`
 /// without an attached one.
@@ -396,8 +415,8 @@ fn leader_geometry(
     link: LayerLink,
     device_pixel_ratio: DevicePixelRatio,
     window: Size<f64>,
-) -> Option<LeaderGeometry> {
-    let size = version.leader_size(link)?;
+) -> Option<Reading> {
+    let leader = version.leader(link)?;
     let scale = device_pixel_ratio.get();
     let logical = |value: f64| value / scale;
     let placement = version.leader_placement(link);
@@ -441,14 +460,15 @@ fn leader_geometry(
         .unwrap_or(Rect::ZERO);
         Some((transform, clip))
     });
-    Some(LeaderGeometry {
-        size,
+    let geometry = LeaderGeometry {
+        size: leader.size(),
         origin: origin
             .map(|origin| Point::new(logical(origin.x), logical(origin.y)))
             .filter(|origin| origin.x.is_finite() && origin.y.is_finite()),
         transform: placed.map(|(transform, _)| transform),
         clip: placed.map_or(Rect::ZERO, |(_, clip)| clip),
-    })
+    };
+    Some((geometry, leader.parts().cloned()))
 }
 
 /// Whether `a` and `b` are one reading of the leader: equal, or apart only by

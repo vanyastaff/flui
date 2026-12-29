@@ -4,7 +4,7 @@ use flui_foundation::geometry::{RSuperellipse, Rect};
 use flui_painting::paint::Clip;
 
 use super::clip_shape::LayerClip;
-use crate::track::{CornerTrack, TrackTime};
+use crate::track::{ClipTrack, TrackTime};
 
 /// Layer that clips children to a superellipse (squircle) shape.
 ///
@@ -48,8 +48,8 @@ pub struct ClipSuperellipseLayer {
 }
 
 impl ClipSuperellipseLayer {
-    /// Clips the subtree to a superellipse, one that stands still or one whose corners follow a
-    /// [`CornerTrack`]; `Clip::None` is accepted and lowered as no clip.
+    /// Clips the subtree to a superellipse, one that stands still or one that follows a
+    /// [`ClipTrack`]; `Clip::None` is accepted and lowered as no clip.
     #[inline]
     #[must_use]
     pub fn new(shape: impl Into<LayerClip<RSuperellipse>>, clip_behavior: Clip) -> Self {
@@ -87,10 +87,10 @@ impl ClipSuperellipseLayer {
         self.shape.at(at)
     }
 
-    /// The track the corners follow, `None` for a shape that does not move.
+    /// The track the shape follows, `None` for a shape that does not move.
     #[inline]
     #[must_use]
-    pub const fn track(&self) -> Option<&CornerTrack> {
+    pub const fn track(&self) -> Option<&ClipTrack> {
         self.shape.track()
     }
 

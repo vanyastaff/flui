@@ -3,7 +3,8 @@
 //! The list pins the package imports, plus `painting::DrawOp`,
 //! which the design systems' paint tests read, `painting::Shadow` and
 //! `painting::BlurSigma`, which a text style's shadows and the op a
-//! paragraph's shadow records name (ADR-0309), `painting::BoxShadowSide`, which the op a box's
+//! paragraph's shadow records name (ADR-0309), `painting::BoxShadowSide` and
+//! `painting::EdgePlacement`, which the op a box's
 //! shadow records names, `painting::scene3d`, the 3D scene a
 //! `Scene3dView` paints (ADR-0436 §4), the four decoration types
 //! `TextStyle::decoration` names (ADR-0310), `view::dev_reload`, the
@@ -24,6 +25,8 @@
 //! `rendering::layout` is where a render object written as its configuration lives (ADR-0521).
 //! `rendering::Motion` and `rendering::PaintTransform` let a package state a transform's
 //! motion (ADR-0425 §2).
+//! `painting::ColorTrack` and `painting::TrackTime` are what a package's painter that states a
+//! moving colour names (ADR-0439 §2).
 //! `custom_recognizer` proves the extension surface with a recognizer written
 //! against the SDK alone, and `behavioural_widget` a gesture widget whose
 //! gesture and alternatives perform one intent, checked by
@@ -120,6 +123,7 @@ mod measured {
     // A text style's shadows and the op a paragraph's shadow records (ADR-0309).
     use flui_sdk::painting::BlurSigma as _;
     use flui_sdk::painting::BoxShadowSide as _;
+    use flui_sdk::painting::EdgePlacement as _;
     use flui_sdk::painting::styling::Shadow as _;
     // A text style's decoration (ADR-0310).
     use flui_sdk::foundation::TextDirection as _;
@@ -167,7 +171,7 @@ mod measured {
         ButtonChange as _, DragEndDetails as _, MultiTapCount as _, MultiTapCountError as _,
         PointerDispatch as _, PointerEvent as _,
     };
-    use flui_sdk::painting::CustomPainter as _;
+    use flui_sdk::painting::{ColorTrack as _, CustomPainter as _, TrackTime as _};
     use flui_sdk::platform::capability::{
         Activity as _, ActivityResult as _, DataRefused as _, IntentFrame as _,
         InvalidResultKey as _, JniFrame as _, ResultCode as _, ResultIntent as _, ResultKey as _,
@@ -442,6 +446,7 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(flui::painting::scene3d::SceneHit) -> flui_sdk::painting::scene3d::SceneHit = |x| x;
     let _: fn(flui::painting::BlurSigma) -> flui_sdk::painting::BlurSigma = |x| x;
     let _: fn(flui::painting::BoxShadowSide) -> flui_sdk::painting::BoxShadowSide = |x| x;
+    let _: fn(flui::painting::EdgePlacement) -> flui_sdk::painting::EdgePlacement = |x| x;
     let _: fn(flui::painting::styling::Shadow) -> flui_sdk::painting::styling::Shadow = |x| x;
     let _: fn(
         flui::painting::typography::TextDecoration,
@@ -674,6 +679,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_layer::LayerTree;",
         "pub use flui_layer::Scene;",
         "pub use flui_layer::SceneError;",
+        "pub use flui_layer::{ColorTrack, TrackTime};",
         "pub use flui_objects::CarouselLayout;",
         "pub use flui_objects::CrossAxisAlignment;",
         "pub use flui_objects::FloatingHeaderSnapConfiguration;",
@@ -691,6 +697,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_painting::BoxShadowSide;",
         "pub use flui_painting::Canvas;",
         "pub use flui_painting::DrawOp;",
+        "pub use flui_painting::EdgePlacement;",
         "pub use flui_painting::LiveValue;",
         "pub use flui_painting::PaintField;",
         "pub use flui_painting::PaintRecord;",

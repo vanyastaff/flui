@@ -5,7 +5,9 @@
 - **Revised:** 2026-12-23 (§4: how the app's generational id is written, `e12.3`), 2026-12-24 (§4:
   a bare string is a text criterion; §10:
   exploration is a type of the driver over its methods, what it finds is kept as steps, and a run
-  serves it as `app.explore`)
+  serves it as `app.explore`), 2026-12-28 (§10:
+  one method, `audit.screen`, runs every rule over a window, those of layout among them, and the app
+  answers it)
 - **Supersedes in part:** [ADR-0080](ADR-0080-agent-protocol-desktop-contract.md): the desktop
   MCP server as the backend of the wire contract (retired), the closed error-code list (four codes
   added), and the session-handle spelling of elements across windows. The rest of ADR-0080 stays:
@@ -32,7 +34,7 @@
   resending and tool hints follow each method's `leaves` (ADR-0421 §12); and
   [ADR-0531](ADR-0531-the-driver-speaks-to-chrome-over-its-own-pipes.md)
   for §12 only: Chrome alone is needed, no ChromeDriver, and the driver has no network client; and
-  [ADR-0548](ADR-0548-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
+  [ADR-0565](ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
   for §4's sentence on a handle's suffix only: the suffix is the element's count, where that is
   not 1
 - **Settles:** the still-Proposed items of [ADR-0095](ADR-0095-agent-protocol-schema-crate.md)
@@ -150,20 +152,37 @@ API, a CLI and MCP.
       its frame (ADR-0347), the views that took the longest to build and what asked for them
       (ADR-0448 §4), per-target budgets. A target without a
       budget is cannot-verify.
-    - `audit.a11y` and `audit.alternatives`: names, focus order, target size, gesture
-      alternatives. The rules live in `flui-semantics` and `flui-testing` shares them.
+    - `audit.screen`: every rule that reads one window as it stands, in one method the app answers.
+      The caller names the rules, none meaning all, and the report says what was checked and what was
+      not: a rule asked for that did not run keeps it from `pass`. A rule lives with its facts:
+      - names, target size and a control nobody can reach in `flui-semantics`, over the published
+        tree;
+      - text contrast in `flui-rendering`, over the frame's draw commands;
+      - content with no room and a cut text in `flui-rendering`, over the committed layout. A box
+        answers `RenderBox::content_fit`: whether its children are meant to stand inside it, or
+        that a text of its own has no room and nothing says so. The walk compares the children's
+        laid-out rects with the box, over what the last frame shows. A box that answers nothing is
+        not judged, so a `Stack` with a badge past its corner, an `OverflowBox` and an
+        `UnconstrainedBox` raise nothing.
+      A text painted past its box is content with no room; one its own overflow clips is cut. A control is
+      out of reach only where the tree is sure of it: no size, or outside the window with no scrollable
+      above and no popup under it.
+      The end of every test runs four of them (`EndChecks::RULES`): `unnamed`, `content_overflow`,
+      `text_cut` and `unreachable`. Not rules, since each reports what screens do on purpose:
+      siblings that overlap (a floating button over a list) and an ellipsis, which says itself that
+      the text goes on. A test that breaks one on purpose names it (`Tester::expect_finding`), and fails
+      once the rule finds nothing.
+    - `audit.alternatives`: performs each gesture's alternative and compares the effects.
     - Exploration (`flui_driver::Explore`): steps nobody wrote with what must hold after each, and the
       failing ones shortened to those the failure needs. It starts the app for each of its runs, so it is
       a type over the methods and no method of a running app; the steps reproduce what it found, not the
       seed. `flui drive explore` runs it over a project's application, and `flui run --agent` serves it as
       `app.explore`, a method of the run as `app.reload` is (ADR-0401), over processes of its own.
-    - `layout.*` and `audit.layout`: exact geometry facts from the render tree and text layout
+    - `layout.*`: exact geometry facts from the render tree and text layout
       (boxes, clips, ink bounds, baselines, colours), assertions such as `to_be_centered_in`, a lint
-      for off-centre text, near-miss alignment, uneven gaps, overlap, truncation and contrast, a
+      for off-centre text, near-miss alignment, uneven gaps, a
       layout-snapshot golden diffed in numbers, and annotated captures as evidence. Findings come
       from facts, never from looking at an image.
-    - `audit.screen`: the layout and accessibility audits together, answering what was checked
-      and what was not. A requested check that did not run keeps a report from `pass`.
     - Scenarios declare the parity rows they prove, and `cargo xtask parity` refuses a ✅ cell in
       `docs/platform-parity.md` that cites no scenario run.
 11. **OS-lane determinism is a rule.**

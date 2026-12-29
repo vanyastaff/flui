@@ -144,6 +144,12 @@ impl LongTextPainter {
         &self.text
     }
 
+    /// The byte offset of each measured placeholder of the text, in text order.
+    #[must_use]
+    pub fn placeholders(&self) -> &[usize] {
+        &self.placeholders
+    }
+
     /// The text's style, as it was authored.
     #[must_use]
     pub fn style(&self) -> &TextStyle {

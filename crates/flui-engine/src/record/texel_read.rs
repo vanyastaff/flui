@@ -200,7 +200,10 @@ const READ_KERNEL_SHIFT: u32 = 7;
 const READ_OPAQUE: u32 = 512;
 const READ_RANGED: u32 = 1024;
 const READ_MODE_SHIFT: u32 = 11;
-const READ_SHARE_SHIFT: u32 = 16;
+const READ_SIDES_SHIFT: u32 = 16;
+const READ_SHARE_SHIFT: u32 = 20;
+/// The steps a share is told in: those of the bits from `READ_SHARE_SHIFT` up.
+const SHARE_STEPS: f64 = 4096.0;
 const KERNEL_NEAREST: u32 = 1;
 const KERNEL_CUBIC: u32 = 2;
 
@@ -250,6 +253,21 @@ impl TexelRead {
             bits: self.bits | if ranged { READ_RANGED } else { 0 },
             ..self
         }
+    }
+
+    /// This read by a quad whose `sides`, one bit each, leave parts of pixels uncovered
+    /// (ADR-0559 §1).
+    #[must_use]
+    pub(crate) const fn within_sides(self, sides: u32) -> Self {
+        Self {
+            bits: self.bits | (sides << READ_SIDES_SHIFT),
+            ..self
+        }
+    }
+
+    /// Whether a read packed in `bits` is by a quad with such a side ([`Self::within_sides`]).
+    pub(crate) const fn has_smooth_sides(bits: u32) -> bool {
+        bits & (15 << READ_SIDES_SHIFT) != 0
     }
 
     /// This read in a draw under `mode`, which a pipeline of two blend sources asks the draw for
@@ -323,7 +341,7 @@ impl TexelRead {
             bits: level
                 | ((points as u32 - 1) << READ_POINTS_SHIFT)
                 | along
-                | (((share * 65536.0) as u32) << READ_SHARE_SHIFT),
+                | (((share * SHARE_STEPS) as u32) << READ_SHARE_SHIFT),
             near: near.centres(),
             far: far.map_or([0.0; 4], |far| far.centres()),
         }
@@ -346,6 +364,7 @@ mod tests {
             ("READ_OPAQUE", READ_OPAQUE),
             ("READ_RANGED", READ_RANGED),
             ("READ_MODE_SHIFT", READ_MODE_SHIFT),
+            ("READ_SIDES_SHIFT", READ_SIDES_SHIFT),
             ("READ_SHARE_SHIFT", READ_SHARE_SHIFT),
             ("KERNEL_BILINEAR", 0),
             ("KERNEL_NEAREST", KERNEL_NEAREST),
@@ -373,7 +392,7 @@ mod tests {
     fn unpacked(read: TexelRead) -> Unpacked {
         Unpacked {
             level: read.bits & READ_LEVEL_MASK,
-            share: f64::from(read.bits >> READ_SHARE_SHIFT) / 65536.0,
+            share: f64::from(read.bits >> READ_SHARE_SHIFT) / SHARE_STEPS,
             points: ((read.bits >> READ_POINTS_SHIFT) & 3) + 1,
             along_y: read.bits & READ_ALONG_Y != 0,
             kernel: (read.bits >> READ_KERNEL_SHIFT) & 3,
@@ -472,7 +491,7 @@ mod tests {
         }
         let between = at(100.0);
         assert_eq!((between.level, between.points), (1, 1));
-        assert!((between.share - 2.56_f64.log2().fract()).abs() < 1e-4);
+        assert!((between.share - 2.56_f64.log2().fract()).abs() < 1.0 / SHARE_STEPS);
         // `Low` and `None` keep to level zero, whatever the scale.
         for (quality, kernel) in [(FilterQuality::Low, 0), (FilterQuality::None, 1)] {
             let read = scaled(quality, [256, 256], whole, [32.0, 32.0]);

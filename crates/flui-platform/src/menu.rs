@@ -4,11 +4,15 @@
 //! and submenus. The system gets a [`MenuPicture`] of it, labels and ids alone,
 //! and answers with an id, which [`MenuTable`] turns back into the command.
 
+mod bar;
 mod table;
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use crate::input::keyboard::{Key, Modifiers};
+
+pub use bar::{BarMenuPicture, BarPlace, MenuBarEvent, MenuBarMenus, MenuBarPicture};
 pub use table::{MenuChoice, MenuTable};
 
 /// A native menu: a value, compared, cloned and tested as data.
@@ -200,6 +204,27 @@ pub struct MenuCommand<C> {
     is_enabled: bool,
     mark: Option<MenuMark>,
     is_default: bool,
+    key: Option<MenuKey>,
+}
+
+/// The key a menu shows beside a command. The application listens for it. The system
+/// writes it, and acts on it itself only where the application could not hear it, as
+/// with a panel of the system in front (ADR-0557 §7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MenuKey {
+    /// The key.
+    pub key: Key,
+    /// What is held with it.
+    pub modifiers: Modifiers,
+}
+
+impl MenuKey {
+    /// `key` with `modifiers` held.
+    #[must_use]
+    pub const fn new(key: Key, modifiers: Modifiers) -> Self {
+        Self { key, modifiers }
+    }
 }
 
 impl<C> MenuCommand<C> {
@@ -212,7 +237,15 @@ impl<C> MenuCommand<C> {
             is_enabled: true,
             mark: None,
             is_default: false,
+            key: None,
         }
+    }
+
+    /// Show `key` beside it, where the system's menu has a place for one.
+    #[must_use]
+    pub fn key(mut self, key: MenuKey) -> Self {
+        self.key = Some(key);
+        self
     }
 
     /// Whether it can be chosen; one that can not is drawn dimmed.
@@ -356,6 +389,8 @@ pub enum PictureKind {
         mark: Option<MenuMark>,
         /// Whether a press on what the menu belongs to performs it.
         is_default: bool,
+        /// The key written beside it.
+        key: Option<MenuKey>,
     },
     /// A line between groups.
     Separator,

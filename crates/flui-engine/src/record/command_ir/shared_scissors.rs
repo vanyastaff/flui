@@ -170,7 +170,8 @@ impl DrawSegment {
             elliptical_rect_scissors: EllipticalRect,
             arc_scissors: Arc,
             shadow_scissors: Shadow,
-            glyph_scissors: Glyph | GradientGlyph,
+            glyph_scissors: Glyph,
+            placed_glyph_scissors: PlacedGlyph | GradientGlyph,
             linear_gradient_runs: LinearGradient,
             radial_gradient_runs: RadialGradient,
             sweep_gradient_runs: SweepGradient

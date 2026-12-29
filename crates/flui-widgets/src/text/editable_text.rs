@@ -27,7 +27,7 @@ use flui_interaction::focus::{
 };
 use flui_interaction::pointer::PressProbe;
 use flui_interaction::text_input::{ClientToken, ClipboardHandle, TextInputHandle};
-use flui_objects::FieldLines;
+use flui_objects::{AnchoredText, FieldLines};
 use flui_painting::{
     styling::Color,
     typography::{TextAlign, TextStyle},
@@ -43,8 +43,11 @@ use crate::interaction::actions::{
     CopySelectionTextIntent, DismissIntent, EnclosingActions, FocusRecord, PasteTextIntent,
     SelectAllTextIntent, ShowContextMenuIntent, TextHistoryIntent, erased_action, layered_chain,
 };
+use crate::scroll::ScrollReveal;
 use crate::support::command_modifiers;
+use crate::text::anchor::{AnchorClaims, AnchoredPlaces, TextAnchor};
 use crate::text::controller::TextEditingController;
+use crate::text::placeholder_press::PlaceholderPress;
 use crate::text::primary_selection::PrimarySelectionOwner;
 use crate::text::selection_style::SelectionStyle;
 use crate::text::text_store::EditableTextStore;
@@ -101,8 +104,14 @@ struct SelectionDrag {
 /// What a contact in the field does as it moves.
 #[derive(Clone, Copy, PartialEq)]
 enum ContactMotion {
-    /// Extends the selection from where the press placed the caret.
-    Selects { source_anchor: usize },
+    /// Extends the selection from where the press placed the caret. A press at
+    /// `held_at` that a widget of a placeholder takes selects nothing while it
+    /// can still be that widget's tap: `None` for any other, and once it moved
+    /// out of a tap's reach.
+    Selects {
+        source_anchor: usize,
+        held_at: Option<Offset<f64>>,
+    },
     /// Scrolls a field of many lines. It places the caret when it lifts within
     /// a tap's reach of `tap`, where it went down: `None` once it left that
     /// reach, and for a contact that caught the field still scrolling.
@@ -323,6 +332,7 @@ pub struct EditableText {
     pub(super) menu: MenuSettings,
     pub(super) magnifier: Option<MagnifierChoice>,
     pub(super) long_press: Option<LongPressSelection>,
+    pub(super) anchors: AnchoredPlaces,
     #[view(site)]
     site: CreationSite,
 }
@@ -367,6 +377,7 @@ impl EditableText {
             menu: MenuSettings::default(),
             magnifier: None,
             long_press: None,
+            anchors: AnchoredPlaces::default(),
             site: CreationSite::here(),
         }
     }
@@ -446,6 +457,28 @@ impl EditableText {
     #[must_use]
     pub fn selection_style(mut self, style: SelectionStyle) -> Self {
         self.selection_style = Some(style);
+        self
+    }
+
+    /// Marks `place` of the field's text as where `anchor` is, for a
+    /// [`TextFollower`](crate::TextFollower) to stand by and a
+    /// [`TextAnchorObserver`](crate::TextAnchorObserver) to report. A field takes any number of
+    /// anchors, and an anchor given twice marks the later place.
+    ///
+    /// Its offsets count the bytes of [`TextEditingController::text`], what an input method composes
+    /// included, as the controller's caret and selection do. An obscured field puts the place at
+    /// the characters it shows for them. The place does not follow an edit: whoever anchors a word
+    /// listens to the controller and gives the new range with the new text.
+    #[must_use]
+    pub fn anchor(mut self, anchor: &TextAnchor, place: AnchoredText) -> Self {
+        self.anchors.add(anchor, place);
+        self
+    }
+
+    /// The places of `anchors`, in place of its own: how a decorated field forwards its own.
+    #[must_use]
+    pub(crate) fn anchored(mut self, anchors: AnchoredPlaces) -> Self {
+        self.anchors = anchors;
         self
     }
 
@@ -652,6 +685,9 @@ impl EditableText {
     /// composition is left out, and a session that only composes or
     /// cancels a composition does not call it. For an input-method edit it
     /// runs after the method's lock is released, so it may edit the field.
+    ///
+    /// It also runs where the text is the same and a placeholder of it is another, as after an
+    /// undo of one put in another's place: read [`TextEditingController::value`] for those.
     #[must_use]
     #[track_caller]
     pub fn on_changed<F, R>(mut self, callback: F) -> Self
@@ -691,6 +727,7 @@ impl std::fmt::Debug for EditableText {
             .field("field_semantics", &self.field_semantics)
             .field("handles", &self.handles.is_some())
             .field("caret_handle", &self.caret_handle)
+            .field("anchors", &self.anchors)
             .finish_non_exhaustive()
     }
 }
@@ -858,9 +895,12 @@ pub struct EditableTextState {
     /// the accessibility edits and the text store's status, and kept current
     /// by `did_update_view`.
     lines: Rc<Cell<FieldLines>>,
-    /// Where a field of many lines is scrolled to. One for as long as the
+    /// Where the field's text is scrolled to. One for as long as the
     /// field is mounted, so a rebuild keeps the place.
     scroll: ScrollController,
+    /// Brings a chip that takes the shown focus into the field's view, and hands what the field
+    /// shows of it to the scroll view around the field.
+    chip_reveal: Rc<ScrollReveal>,
     /// Whether the focused field brings its caret into view: not while a
     /// contact in the field gave it the focus, until the caret moves, so a
     /// press does not scroll the text from under the finger.
@@ -895,6 +935,8 @@ pub struct EditableTextState {
     /// The touch handles: shown by a touch, taken by a key, a mouse, the
     /// focus leaving or a change they did not make.
     touch_handles: Rc<FieldHandles>,
+    /// The field's claims to the anchors of its view.
+    claims: AnchorClaims,
     /// The platform whose conventions the field followed as of its last
     /// build, which the key handler reads at dispatch: the word-jump
     /// modifier and the chords left to the route.
@@ -926,6 +968,7 @@ impl StatefulView for EditableText {
         focus_node.set_can_request_focus(self.enabled);
         EditableTextState {
             focus_node: Rc::clone(&focus_node),
+            chip_reveal: Rc::new(ScrollReveal::new(Rc::clone(&focus_node))),
             observed_focus_node: Rc::new(RefCell::new(focus_node)),
             accepts_semantics_actions: Rc::new(Cell::new(self.enabled)),
             focus_manager: ctx.focus_manager(),
@@ -953,6 +996,7 @@ impl StatefulView for EditableText {
             cursor_area_alive: Rc::new(RefCell::new(None)),
             writer: ctx.writer_source(),
             touch_handles: FieldHandles::new(),
+            claims: AnchorClaims::of(&self.anchors),
             platform: Rc::new(Cell::new(TargetPlatform::Unknown)),
             direction: Rc::new(Cell::new(TextDirection::Ltr)),
             long_press: FieldLongPress::new(),
@@ -1110,6 +1154,15 @@ impl EditableTextState {
             primary: Rc::clone(&self.primary),
             edits: self.edit_observer(),
             commit: self.composition_commit(),
+        }
+    }
+
+    /// Asks the widgets at this field's placeholders whether they take a press.
+    fn placeholder_press(&self) -> PlaceholderPress {
+        PlaceholderPress {
+            pipeline: self.pipeline_owner.clone(),
+            inner_anchor: self.inner_anchor.clone(),
+            probe: Rc::clone(&self.press_probe),
         }
     }
 

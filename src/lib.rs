@@ -71,6 +71,7 @@
 //! }
 //! ```
 //!
+#![deny(unsafe_code)]
 #![cfg_attr(
     all(
         not(target_os = "android"),

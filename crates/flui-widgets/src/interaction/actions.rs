@@ -45,6 +45,8 @@ pub use flui_semantics::ActionOutcome;
 use flui_semantics::arguments::{ArgumentForm, ArgumentValues, WrongArguments};
 use flui_view::handler::Handler;
 
+use super::page_actions::MarkedContent;
+
 /// Something the user wants to happen, with the operation's parameters as its fields; an [`Action`] bound
 /// to its type performs it.
 ///
@@ -334,6 +336,11 @@ impl ErasedAction {
         (self.table.invoke)(&*self.action, ctx, intent)
     }
 
+    /// Whether this is the binding `other` is, not merely one like it.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.action, &other.action)
+    }
+
     /// Invoke inside the key event's dispatch, then report what the key
     /// dispatch should do — **one** call, so the key result cannot disagree
     /// with what actually ran.
@@ -384,6 +391,20 @@ impl ActionChain {
             }
             link = &link.enclosing.as_ref()?.0;
         }
+    }
+
+    /// How many scopes of the chain are nearer than the nearest one of
+    /// `outer`; `None` where that one is not of this chain.
+    pub(crate) fn scopes_to(&self, outer: &Self) -> Option<usize> {
+        let links = std::iter::successors(Some(self), |link| link.enclosing());
+        links
+            .into_iter()
+            .position(|link| Rc::ptr_eq(&link.0.own, &outer.0.own))
+    }
+
+    /// Whether the nearest scope of the chain itself declares `intent_type`.
+    pub(crate) fn binds_nearest(&self, intent_type: TypeId) -> bool {
+        self.0.own.iter().any(|(bound, _)| *bound == intent_type)
     }
 
     /// Whether any scope of the chain declares `intent_type`.
@@ -470,6 +491,7 @@ pub struct Actions {
     /// no list.
     own: Bindings,
     child: BoxedView,
+    of_page: bool,
     site: CreationSite,
 }
 
@@ -480,6 +502,7 @@ impl Actions {
         Self {
             own: Rc::default(),
             child: BoxedView::new(child.into_view()),
+            of_page: false,
             site: CreationSite::here(),
         }
     }
@@ -490,6 +513,7 @@ impl Actions {
     pub(crate) fn sharing(bindings: Bindings, child: BoxedView) -> Self {
         Self {
             own: bindings,
+            of_page: false,
             child,
             site: CreationSite::here(),
         }
@@ -502,6 +526,37 @@ impl Actions {
     #[must_use]
     pub fn action<T: Intent>(mut self, action: impl Action<T> + 'static) -> Self {
         Rc::make_mut(&mut self.own).push(erased_action(action));
+        self
+    }
+
+    /// Say that these actions are the page's: a [`MenuBar`](crate::MenuBar)
+    /// performs their intents with them, by an entry and by its key, also
+    /// where no widget below them has the focus, as in a window nobody has
+    /// clicked into. They count while their page is the one the user sees: not
+    /// under a dialog, and not in a tab of a [`Router`](crate::Router) that is
+    /// not shown. A page a [`PageView`](crate::PageView) has scrolled away
+    /// counts as shown. An action around the focused widget still comes first.
+    ///
+    /// Of two such scopes that bind one intent on one page the one that had
+    /// the focus last counts, and neither before either had it. Scopes are
+    /// marked or not for good: a scope that changes builds its child anew.
+    ///
+    /// ```
+    /// use flui_widgets::prelude::*;
+    /// use flui_widgets::{Actions, CallbackAction, Intent, Text};
+    ///
+    /// #[derive(Debug)]
+    /// struct Save;
+    /// impl Intent for Save {}
+    ///
+    /// let editor = Actions::new(Text::new("Chapter one"))
+    ///     .action(CallbackAction::new(|_ctx, _: &Save| {}))
+    ///     .of_page();
+    /// # let _ = editor;
+    /// ```
+    #[must_use]
+    pub fn of_page(mut self) -> Self {
+        self.of_page = true;
         self
     }
 }
@@ -531,7 +586,11 @@ impl StatelessView for Actions {
     /// If `own` binds the same type twice, the later call wins, same as a
     /// duplicate key in a map literal.
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        self.child.clone()
+        if self.of_page {
+            MarkedContent::new(self.child.clone()).boxed()
+        } else {
+            self.child.clone()
+        }
     }
 
     fn provide(&self, ctx: &dyn BuildContext, values: &mut Provided<'_>) {

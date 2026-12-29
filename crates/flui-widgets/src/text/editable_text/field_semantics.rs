@@ -50,7 +50,7 @@ pub(super) struct FieldSemanticsActions {
     pub(super) lines: Rc<Cell<FieldLines>>,
     pub(super) edits: EditObserver,
     pub(super) store: Option<Rc<EditableTextStore>>,
-    /// A selection set or replaced from assistive technology commits the
+    /// An edit or a selection from assistive technology commits the
     /// composition first.
     pub(super) commit: CompositionCommit,
 }
@@ -58,12 +58,10 @@ pub(super) struct FieldSemanticsActions {
 /// What a semantics action changes in the field.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Edit {
-    /// The whole text, replaced with no composition to commit first.
+    /// The text, whole or the selected part.
     Text,
-    /// The selection alone, after any composition is committed.
+    /// The selection alone.
     Selection,
-    /// The selected text, after any composition is committed.
-    SelectedText,
 }
 
 impl FieldSemanticsActions {
@@ -83,9 +81,12 @@ impl FieldSemanticsActions {
             .map_or(ActionOutcome::NotPerformed, |node| focus_as_asked(&node))
     }
 
+    /// Makes the whole text `text`, as the user would by typing it: one step of the history, which
+    /// takes out only the placeholders whose characters `text` leaves out. A text the field holds
+    /// already changes nothing but that a composition ends, as before every edit here.
     pub(super) fn set_text(&self, ctx: &EventContext<'_>, text: &str) -> ActionOutcome {
         let text = admitted(text, self.lines.get());
-        self.edit(ctx, Edit::Text, |controller| controller.set_text(text))
+        self.edit(ctx, Edit::Text, |controller| controller.rewrite(&text))
     }
 
     /// The selection a platform set, in bytes of the published value: the
@@ -100,7 +101,7 @@ impl FieldSemanticsActions {
         self.edit(ctx, Edit::Selection, |controller| {
             let source = |offset: usize| match obscuring {
                 Some(mask) => {
-                    source_offset_for_masked_offset(&controller.shared_text(), offset, mask)
+                    source_offset_for_masked_offset(controller.value().as_str(), offset, mask)
                 }
                 None => offset,
             };
@@ -116,19 +117,18 @@ impl FieldSemanticsActions {
         text: &str,
     ) -> ActionOutcome {
         let text = admitted(text, self.lines.get());
-        self.edit(ctx, Edit::SelectedText, |controller| {
+        self.edit(ctx, Edit::Text, |controller| {
             controller.insert_str(&text);
         })
     }
 
     /// Runs `f` on the current controller through the keyboard's edit
-    /// path, unless the field is read-only and `edit` changes its text: the
-    /// composition committed first unless `edit` replaces the whole text,
-    /// accepted platform grants before the edit, `on_changed` around it and
-    /// the text store told after it. Each step runs though an earlier one
-    /// failed: the platform hears of the edit before the first failure is
-    /// resumed. Answers whether `f` ran: a composition committed for one that
-    /// did not is no part of what was asked.
+    /// path, unless the field is read-only and `edit` changes its text: any
+    /// composition committed first, accepted platform grants before the
+    /// edit, `on_changed` around it and the text store told after it. Each
+    /// step runs though an earlier one failed: the platform hears of the edit
+    /// before the first failure is resumed. Answers whether `f` ran: a
+    /// composition committed for one that did not is no part of what was asked.
     pub(super) fn edit(
         &self,
         ctx: &EventContext<'_>,
@@ -144,11 +144,9 @@ impl FieldSemanticsActions {
         }
         let mut did = ActionOutcome::NotPerformed;
         let mut calls = OwnerCalls::new();
-        // The composition keeps its text and ends before the selection moves
+        // The composition keeps its text and ends before the text or the selection changes
         // from under it, as on a pointer-down or a paste (ADR-0142 item 4).
-        if edit != Edit::Text {
-            self.commit.run(&mut calls);
-        }
+        self.commit.run(&mut calls);
         // Accepted platform grants precede app edits, just as they precede a
         // key edit. A grant can re-enter and replace or detach the field.
         if let Some(store) = &self.store {

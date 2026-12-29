@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::{EdgeInsets, Matrix4};
+use flui_layer::ColorTrack;
 use flui_objects::RenderContainer;
 use flui_painting::Alignment;
 use flui_painting::styling::BoxDecoration;
@@ -62,8 +63,9 @@ use flui_view::{Child, IntoView, RenderView, impl_render_view};
 ///
 /// # A border insets the child
 ///
-/// A [`BoxDecoration`] border's widths are folded into the padding, as Flutter's
-/// `Container` does: the child sits inside the band the border paints. Layout resolves
+/// What a [`BoxDecoration`] border has inside the box (`BorderSide::stroke_align`: all of its
+/// widths by default, none of a border around it) is folded into the padding, as Flutter's
+/// `Container` does: the child starts where the band the border paints ends. Layout resolves
 /// each width to whole device pixels at the presentation's ratio (ADR-0425 §5), so a
 /// border of one logical pixel is one device pixel wide at 1.25, 1.5 and 1.75, and the
 /// child meets its inner edge.
@@ -79,6 +81,7 @@ pub struct Container {
     alignment: Option<Alignment>,
     padding: Option<EdgeInsets>,
     color: Option<Color>,
+    color_track: Option<ColorTrack>,
     /// Shared with the [`RenderContainer`] it configures, so a mounted container holds its
     /// decoration once.
     decoration: Option<Arc<BoxDecoration>>,
@@ -107,6 +110,7 @@ impl Container {
             alignment: None,
             padding: None,
             color: None,
+            color_track: None,
             decoration: None,
             width: None,
             height: None,
@@ -203,6 +207,13 @@ impl Container {
         self
     }
 
+    /// States the motion of the background colour toward [`color`](Self::color), for the raster
+    /// side to draw.
+    pub(crate) fn color_track(mut self, track: Option<ColorTrack>) -> Self {
+        self.color_track = track;
+        self
+    }
+
     /// Hands over an optional child as it is, for a widget that wraps this
     /// one and keeps its own child slot.
     pub(crate) fn child_slot(mut self, child: Child) -> Self {
@@ -240,6 +251,7 @@ impl RenderView for Container {
         let _ = render_object.set_padding(self.padding);
         let _ = render_object.set_margin(self.margin.unwrap_or_default());
         let _ = render_object.set_color(self.color);
+        let _ = render_object.set_color_track(self.color_track.clone());
         let _ = render_object.set_shared_decoration(self.decoration.clone());
         let _ = render_object.set_additional_constraints(self.effective_constraints());
         let _ = render_object.set_transform(self.transform);
@@ -257,6 +269,7 @@ impl RenderView for Container {
         impact |= render_object.set_padding(self.padding);
         impact |= render_object.set_margin(self.margin.unwrap_or_default());
         impact |= render_object.set_color(self.color);
+        impact |= render_object.set_color_track(self.color_track.clone());
         impact |= render_object.set_shared_decoration(self.decoration.clone());
         impact |= render_object.set_additional_constraints(self.effective_constraints());
         impact |= render_object.set_transform(self.transform);

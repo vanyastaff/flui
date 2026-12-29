@@ -27,6 +27,12 @@ dismiss_menu = 'Dismiss menu'
 loading = 'Loading'
 look_up = 'Look Up'
 maximize_window = 'Maximize'
+# The titles of the menus every desktop knows, in a menu bar.
+menu_edit = 'Edit'
+menu_file = 'File'
+menu_help = 'Help'
+menu_view = 'View'
+menu_window = 'Window'
 minimize_window = 'Minimize'
 # A toolbar's button that shows the commands its row has no room for.
 more = 'More'

@@ -11,6 +11,7 @@
 //! name="Save, then close"          a text with a comma is quoted
 //! ```
 
+use flui_protocol::dialog::{DialogId, FileGiven, MAX_ANSWER_BYTES};
 use flui_protocol::framing::MAX_LINE;
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::inspect::InspectHandle;
@@ -109,6 +110,13 @@ pub(super) fn trail_entry(text: &str) -> Result<Value, String> {
     })
 }
 
+/// A dialog of a window.
+pub(super) fn dialog(text: &str) -> Result<Value, String> {
+    handle::<DialogId>(text).ok_or_else(|| {
+        format!("`{text}` is not a dialog; `flui drive window dialog` names it (`d3@7f2m`)")
+    })
+}
+
 /// A node of an inspected tree.
 pub(super) fn inspect_node(text: &str) -> Result<Value, String> {
     handle::<InspectHandle>(text).ok_or_else(|| {
@@ -165,6 +173,30 @@ pub(super) fn json_text(text: &str) -> Result<Value, String> {
             .map_err(|error| format!("could not read {path}: {error}"))?,
     };
     serde_json::from_str::<Value>(&read).map_err(|error| error.to_string())
+}
+
+/// The file at the path `text`, by its own name and with what it holds, or JSON as [`json_text`]
+/// reads it where `text` opens an object.
+pub(super) fn file(text: &str) -> Result<Value, String> {
+    if text.starts_with('{') {
+        return json_text(text);
+    }
+    let path = std::path::Path::new(text);
+    let name = (path.file_name().and_then(|name| name.to_str()))
+        .ok_or_else(|| format!("`{text}` does not end in the name of a file"))?;
+    let mut contents = Vec::new();
+    let limit = u64::try_from(MAX_ANSWER_BYTES).unwrap_or(u64::MAX);
+    std::fs::File::open(path)
+        .and_then(|file| file.take(limit + 1).read_to_end(&mut contents))
+        .map_err(|error| format!("could not read {text}: {error}"))?;
+    if contents.len() > MAX_ANSWER_BYTES {
+        return Err(format!(
+            "{text} is longer than the {MAX_ANSWER_BYTES} bytes an answer may hold: \
+             `flui drive dialog answer-path` has the application open it by its path"
+        ));
+    }
+    serde_json::to_value(FileGiven::new(name.to_owned(), contents))
+        .map_err(|error| error.to_string())
 }
 
 /// The text of `source`, at most what one line of the protocol carries: a call with more could

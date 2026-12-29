@@ -126,6 +126,16 @@ pub(crate) enum BuildPass {
     Repeat,
 }
 
+/// Whether the frame of a [`WidgetsBinding::draw_frame_impl`] goes on to lay
+/// its tree out, which may still claim what the build took out of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layout {
+    /// The build is all of the frame.
+    None,
+    /// [`WidgetsBinding::settle_layout_with_builders`] comes next.
+    Follows,
+}
+
 /// Inner mutable state of WidgetsBinding
 struct WidgetsBindingInner {
     /// The build owner manages dirty elements and rebuild scheduling.
@@ -877,21 +887,28 @@ impl WidgetsBinding {
     /// [`with_element_tree`](Self::with_element_tree) or
     /// [`with_element_tree_mut`](Self::with_element_tree_mut) closure.
     pub fn draw_frame(&self) {
-        self.draw_frame_impl(BuildPass::FrameEntry, || {});
+        self.draw_frame_impl(BuildPass::FrameEntry, Layout::None, || {});
     }
 
     /// Rebuild what owner code dirtied after this frame's build and layout
-    /// settled, and finalize what that removed, inside the same frame.
+    /// settled, inside the same frame. [`Self::settle_layout_with_builders`]
+    /// comes after it, and unmounts what this removed where a layout builder
+    /// or a lazy host may still claim it. Elsewhere it is unmounted here.
     ///
     /// Unlike [`Self::draw_frame`] this does not open a frame: the recovered
     /// lifecycle panics the frame's first build left stay for the frame's
     /// drain. [`BuildOwner::last_frame_build_report`] then describes this
     /// pass.
     pub fn rebuild_within_frame(&self) {
-        self.draw_frame_impl(BuildPass::Repeat, || {});
+        self.draw_frame_impl(BuildPass::Repeat, Layout::Follows, || {});
     }
 
-    pub(crate) fn draw_frame_impl(&self, pass: BuildPass, before_finalize: impl FnOnce()) {
+    pub(crate) fn draw_frame_impl(
+        &self,
+        pass: BuildPass,
+        layout: Layout,
+        before_finalize: impl FnOnce(),
+    ) {
         let mut inner = self.inner.write_in(TreePhase::Building);
 
         #[cfg(debug_assertions)]
@@ -962,8 +979,9 @@ impl WidgetsBinding {
         before_finalize();
 
         // Finalization phase: unmount inactive elements, and build what their
-        // disposals scheduled.
-        {
+        // disposals scheduled. A layout that builds children may still claim
+        // them, so it unmounts them once it settled.
+        if layout == Layout::None || !inner.build_owner.layout_builds_children() {
             let WidgetsBindingInner {
                 ref mut build_owner,
                 ref mut element_tree,
@@ -1040,7 +1058,8 @@ impl WidgetsBinding {
     /// [`Self::run_frame_with_layout_builders`]'s build-during-layout
     /// fixpoint alone, released before it returns, so the caller can run
     /// owner code against the settled tree before
-    /// [`PipelineCell::run_frame`] paints it.
+    /// [`PipelineCell::run_frame`] paints it. [`Self::service_child_requests`]
+    /// ends the frame after either: it verifies the `GlobalKey` declarations.
     ///
     /// # Errors
     ///
