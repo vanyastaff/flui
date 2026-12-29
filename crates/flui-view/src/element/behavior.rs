@@ -994,11 +994,6 @@ impl<V: StatefulView> StatefulBehavior<V> {
         self.state.as_ref()
     }
 
-    /// The state, mutably, once the element's first build has created it.
-    pub fn state_mut(&mut self) -> Option<&mut V::State> {
-        self.state.as_mut()
-    }
-
     /// The state of an initialized element.
     fn initialized_state(&mut self) -> &mut V::State {
         self.state
@@ -1680,11 +1675,6 @@ where
     /// The state, once the element's first build has created it.
     pub fn state(&self) -> Option<&V::State> {
         self.stateful.state()
-    }
-
-    /// The state, mutably, once the element's first build has created it.
-    pub fn state_mut(&mut self) -> Option<&mut V::State> {
-        self.stateful.state_mut()
     }
 }
 

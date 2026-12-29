@@ -186,7 +186,7 @@ impl ElementNode {
     ///
     /// Panics on the same extracted-element hole as [`Self::element`] — see
     /// its `# Panics` note.
-    pub fn element_mut(&mut self) -> &mut dyn ElementBase {
+    pub(crate) fn element_mut(&mut self) -> &mut dyn ElementBase {
         self.kind
             .as_mut()
             .expect(Self::ELEMENT_PRESENT)

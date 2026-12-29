@@ -561,6 +561,22 @@ const PLACE: Offset = Offset::new(70.0, 40.0);
 ///
 /// Red-check: leave the child's transform out of `RenderTree::child_step`, of the sliver's hit
 /// walk or of the paint walk.
+/// ```diff
+/// src/storage/tree.rs
+/// -            Some(placed_under) => step * placed_under,
+/// +            Some(_) => step,
+/// ```
+/// ```diff
+/// src/pipeline/owner/hit_test.rs
+///  .with_paint_offset(child_offset, |result| {
+/// -                        let transform = self.render_tree.child_transform(child_id, child_node);
+/// +                        let transform = self.render_tree.child_transform(child_id, child_node).filter(|_| false);
+/// ```
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// -                        let matrix = Matrix4::translation(place.dx, place.dy, 0.0) * transform;
+/// +                        let matrix = Matrix4::translation(place.dx, place.dy, 0.0) * transform * transform.try_inverse().unwrap_or(transform);
+/// ```
 #[test]
 fn every_reader_of_a_placed_transform_answers_the_same_corner() {
     for axis in AXES {
@@ -737,7 +753,18 @@ fn a_child_placed_plainly_drops_its_transform() {
 /// that lays it out and names no position, with one that is refused the first place it names, and
 /// with a box.
 ///
-/// Red-check: stamp a refused child and keep its old placement; let a box keep the transform.
+/// Red-check: keep the old placement of a refused child; let a box keep the transform.
+/// ```diff
+/// src/pipeline/owner/subtree_arena.rs
+/// -                    if node.is_placed_by_another(frame.id()) {
+/// +                    if false {
+/// ```
+/// ```diff
+/// src/pipeline/owner/subtree_arena.rs
+///  fn transform(&self) -> StagedTransform {
+/// -        StagedTransform::Cleared
+/// +        StagedTransform::Kept
+/// ```
 #[test]
 fn a_child_another_parent_took_over_drops_its_transform() {
     let taken_over = |other: TreeNode| {
@@ -787,6 +814,21 @@ fn a_child_another_parent_took_over_drops_its_transform() {
 /// the last good one committed stands.
 ///
 /// Red-check: write the transform where the layout states it.
+/// ```diff
+/// src/pipeline/owner/subtree_arena.rs
+///  reason = "ADR-0287: a sliver's perform_layout runs contained; a panic poisons the node"
+///  )]
+///  let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+///  render_object.perform_layout_raw(&mut ctx)
+///  }));
+/// let geometry = match unwind_result {
+/// -            Ok(inner) => inner?,
+/// +            Ok(Ok(inner)) => inner,
+/// +            Ok(Err(error)) => {
+/// +                child_states.commit_placement(&frame, &staged_transforms);
+/// +                return Err(error);
+/// +            }
+/// ```
 #[test]
 fn a_failed_layout_commits_no_transform() {
     for panics in [false, true] {
@@ -826,6 +868,10 @@ fn a_failed_layout_commits_no_transform() {
 /// good one. Its siblings stand, and it is back once it is placed.
 ///
 /// Red-check: leave the refused child's stamp alone, and it shows at its last place.
+/// ```diff
+/// src/context/layout.rs
+/// -            self.walk.unplace_child(index);
+/// ```
 #[test]
 fn a_non_finite_transform_places_no_child() {
     let with = |index: usize, value: f64| {
@@ -963,6 +1009,15 @@ fn a_child_whose_transform_changed_keeps_its_recording() {
 /// from the frames before says it is outside.
 ///
 /// Red-check: leave out a child under a transform by the clip of its parent.
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// +                        if painted_box(child_node).is_some_and(|own| {
+/// +                            !Reach::Within(own.translate_offset(place)).shows_through(reach.cull())
+/// +                        }) {
+/// +                            continue;
+/// +                        }
+///  let matrix = Matrix4::translation(place.dx, place.dy, 0.0) * transform;
+/// ```
 #[test]
 fn a_child_a_clip_hides_only_at_its_untransformed_place_is_painted() {
     let past = Offset::new(10.0, 150.0);
@@ -1010,6 +1065,11 @@ fn a_child_a_clip_hides_only_at_its_untransformed_place_is_painted() {
 /// child under a transform is painted, since a measure bounds nothing under a transform.
 ///
 /// Red-check: let the measure walk through a child under a transform.
+/// ```diff
+/// src/pipeline/owner/paint/measure.rs
+/// -                    if child.is_repaint_boundary() || child.is_placed_under_transform() {
+/// +                    if child.is_repaint_boundary() {
+/// ```
 #[test]
 fn a_sliver_past_the_clip_is_painted_when_a_transform_brings_its_child_in() {
     let own = Offset::new(10.0, 0.0);
@@ -1101,6 +1161,11 @@ fn a_block_of_hidden_children_is_not_stepped_over_when_a_transform_brings_one_in
 /// the transform is not in.
 ///
 /// Red-check: let a block learn the reach of a child under a transform.
+/// ```diff
+/// src/pipeline/owner/paint.rs
+///  && offset_override.is_none()
+/// -                    && transform.is_none()
+/// ```
 #[test]
 fn a_block_learned_where_nothing_shows_holds_no_child_under_a_transform() {
     let mount = |clip| {
@@ -1134,6 +1199,16 @@ fn a_block_learned_where_nothing_shows_holds_no_child_under_a_transform() {
 ///
 /// Red-check: leave the place of the transform's layer out of the anchor's frame, or out of the
 /// record a boundary served alone derives it from.
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// -                            anchor: anchor.map(|frame| frame.moved(place)),
+/// +                            anchor,
+/// ```
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// -                .or_else(|| frame.map(|anchor| anchor.moved(placed.space)));
+/// +                .or(frame);
+/// ```
 #[test]
 fn a_paint_anchor_is_measured_through_the_place_of_a_transformed_child() {
     for apart in [false, true] {
@@ -1214,6 +1289,11 @@ impl RenderBox for RatioBlind {
 /// with nothing else marked.
 ///
 /// Red-check: answer the ratio without recording the node.
+/// ```diff
+/// src/pipeline/text_context.rs
+/// -        readers.note(node);
+/// +        let _ = (readers, node);
+/// ```
 #[test]
 fn a_sliver_that_read_the_ratio_is_laid_out_again_when_it_changes() {
     let ratio = |value| DevicePixelRatio::try_new(value).expect("a ratio in range");

@@ -14,10 +14,12 @@
 //! and paints it onto the [`Canvas`] or draws a [`ShapedParagraph`] with
 //! [`Canvas::draw_paragraph`].
 
-/// The motion of a colour a painter states once and the raster side draws
-/// ([`CustomPaintContext::draw_in_moving_color`]); [`ColorMotion`](crate::widgets::ColorMotion)
-/// makes one.
-pub use flui_layer::{ColorTrack, TrackTime};
+/// Motion a painter states once and the raster side draws: of a colour
+/// ([`CustomPaintContext::draw_in_moving_color`], which [`ColorMotion`](crate::widgets::ColorMotion)
+/// makes), and of a drawing's place, size and alpha ([`InkMotion`]).
+pub use flui_layer::{
+    ColorTrack, CubicBezier, CubicBezierTrack, MotionTrack, TrackError, TrackTime, TransformTrack,
+};
 /// 3D scenes a `Scene3dView` paints and picks from (ADR-0436): meshes, PBR materials, lights,
 /// cameras, the `.glb` loader and the raycast a pick answers with.
 pub use flui_painting::scene3d;
@@ -36,7 +38,7 @@ pub use flui_painting::{
 };
 /// Paint, style and text values: paths, shaders, colours, borders, decorations, text styles.
 pub use flui_painting::{paint, styling, typography};
-pub use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+pub use flui_rendering::delegates::{CustomPaintContext, CustomPainter, InkMotion};
 pub use flui_semantics::{
     InterleavedRegion, SemanticsRegion, SemanticsRegionId, SemanticsRegionKey, SemanticsRegions,
 };
