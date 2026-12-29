@@ -47,10 +47,13 @@
 use std::cell::Cell;
 use std::marker::PhantomData;
 use std::ops::Range;
+use std::sync::Arc;
 
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
-use flui_layer::{ColorTrack, FollowerLayer, LayerFilter, LeaderLayer};
+use flui_layer::{
+    ColorTrack, FollowerLayer, LayerFilter, LeaderLayer, MotionTrack, TransformTrack,
+};
 use flui_painting::paint::{BlendMode, Clip, Shader};
 use flui_painting::{Canvas, DamageExtent, DisplayList, MeasuringCanvas, RecordingCanvas};
 
@@ -183,6 +186,10 @@ pub enum FragmentScope {
     },
     /// Gives everything drawn inside the colour of a track, in place of its own (ADR-0439 §2).
     Tint(ColorTrack),
+    /// Composites everything drawn inside as one group at the alpha of a track (ADR-0439 §2).
+    Fade(Arc<MotionTrack>),
+    /// Moves everything drawn inside by a track in the node's own space (ADR-0439 §2).
+    Move(Arc<TransformTrack>),
     /// Backdrop filter (`RenderBackdropFilter`) — samples and filters
     /// whatever was already painted behind this scope before the scope's
     /// own content (the child) is painted on top.
@@ -565,9 +572,24 @@ impl FragmentRecorder {
 
     /// [`PaintContext::with_tint`], for a painter that is lent the recorder alone.
     pub(crate) fn with_tint(&mut self, track: ColorTrack, f: impl FnOnce(&mut Self)) {
-        self.push_scope(FragmentScope::Tint(track));
+        self.within([FragmentScope::Tint(track)], f);
+    }
+
+    /// Records what `f` draws inside `scopes`, the outermost first.
+    pub(crate) fn within(
+        &mut self,
+        scopes: impl IntoIterator<Item = FragmentScope>,
+        f: impl FnOnce(&mut Self),
+    ) {
+        let mut opened = 0usize;
+        for scope in scopes {
+            self.push_scope(scope);
+            opened += 1;
+        }
         f(self);
-        self.pop_scope();
+        for _ in 0..opened {
+            self.pop_scope();
+        }
     }
 
     fn push_transform_scope(&mut self, transform: PaintTransform) {
