@@ -15,7 +15,7 @@
 use smallvec::SmallVec;
 
 use super::content::EntryIndex;
-use super::geometry::Scope;
+use super::geometry::{Reach, Scope};
 use super::marks::Marks;
 
 /// How many children a block covers at the first level, and how many blocks
@@ -40,7 +40,7 @@ enum First {
     /// so none holds an entry of its own, and the stream holds the blocks.
     Position(u32),
     /// At this place of [`Families::listed`], as an effect is one of the
-    /// children; the layers' indexes hold the blocks.
+    /// children; the content holds the blocks beside its layers.
     Listed(u32),
 }
 
@@ -146,9 +146,27 @@ impl Families {
 
     /// The finest block over the child of `parent` at `position`, `None` where
     /// the parent has [`BLOCK`] children or fewer.
-    fn finest_block(&self, parent: Option<EntryIndex>, position: usize) -> Option<usize> {
+    pub(super) fn finest_block(
+        &self,
+        parent: Option<EntryIndex>,
+        position: usize,
+    ) -> Option<usize> {
         let family = self.family(parent)?;
         Some(family.blocks as usize + self.children_of(family).rank(position) / BLOCK)
+    }
+
+    /// What all the children of `parent` draw, read off `blocks`, those of the
+    /// families an effect is a child in; `None` where no block is over them all,
+    /// and where one of them is not known to draw less than everything.
+    pub(super) fn whole(&self, parent: Option<EntryIndex>, blocks: &Blocks) -> Option<Scope> {
+        let family = self.family(parent)?;
+        let First::Listed(_) = family.first else {
+            return None;
+        };
+        // u32 to usize widens on every target FLUI builds for.
+        let (start, count) = (family.blocks as usize, family.count as usize);
+        let last = (start + blocks_over(count)).checked_sub(1)?;
+        (blocks.0.get(last).copied()).filter(|whole| whole.local != Reach::Unbounded)
     }
 
     fn children_of(&self, family: &Family) -> Children<'_> {
@@ -278,33 +296,30 @@ impl Blocks {
         }
     }
 
-    /// Becomes `base`, the blocks of the families an effect is a child in,
-    /// with what covers each of `changed` read again: children, each by its
-    /// parent and its position, that draw otherwise than when `base` was
-    /// read. It reads the siblings in the blocks of the changed ones and no
-    /// others.
-    pub(super) fn refill_from(
-        &mut self,
-        base: &Self,
-        families: &Families,
-        changed: impl IntoIterator<Item = (Option<EntryIndex>, usize)>,
-        mut draws: impl FnMut(usize) -> Scope,
-    ) {
+    /// Becomes a copy of `base`.
+    pub(super) fn copy_from(&mut self, base: &Self) {
         self.clear();
         self.0.reserve_exact(base.0.len());
         self.0.extend_from_slice(&base.0);
-        let mut stale = Marks::over(self.0.len());
-        let mut any = false;
-        for (parent, position) in changed {
-            if let Some(block) = families.finest_block(parent, position) {
-                stale.mark(block);
-                any = true;
-            }
-        }
-        if any {
-            for (children, start) in families.children(true) {
-                self.read(children, start, Some(&mut stale), &mut draws);
-            }
+    }
+
+    /// Reads again the blocks `stale` holds over the children of `parent`, a
+    /// family an effect is a child in, and those over each that draws otherwise:
+    /// it reads the siblings in the stale blocks and no others. Does nothing for
+    /// a parent of too few children to have blocks, or of no effect.
+    pub(super) fn refresh(
+        &mut self,
+        families: &Families,
+        parent: Option<EntryIndex>,
+        stale: &mut Marks,
+        mut draws: impl FnMut(usize) -> Scope,
+    ) {
+        if let Some(family) = families.family(parent)
+            && let First::Listed(_) = family.first
+        {
+            // u32 to usize widens on every target FLUI builds for.
+            let start = family.blocks as usize;
+            self.read(families.children_of(family), start, Some(stale), &mut draws);
         }
     }
 

@@ -546,6 +546,10 @@ fn text_fill_contract() {
                 tf::a_new_gradient_shapes_and_lays_out_nothing,
             ),
             (
+                "a_colour_given_at_paint_fills_what_names_none",
+                tf::a_colour_given_at_paint_fills_what_names_none,
+            ),
+            (
                 "two_trees_over_one_shaping_keep_their_gradients",
                 tf::two_trees_over_one_shaping_keep_their_gradients,
             ),

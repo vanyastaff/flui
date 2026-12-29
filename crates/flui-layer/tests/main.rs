@@ -586,6 +586,22 @@ fn scene_patch_damage() {
                 popup_changes::a_page_changes_as_a_recording_leaves_its_effect,
             ),
             (
+                "what_is_over_the_popups_is_on_the_pages_it_meets",
+                popup_changes::what_is_over_the_popups_is_on_the_pages_it_meets,
+            ),
+            (
+                "what_is_over_a_popup_is_in_the_order_of_the_window",
+                popup_changes::what_is_over_a_popup_is_in_the_order_of_the_window,
+            ),
+            (
+                "a_page_under_a_scale_is_whole_for_what_is_over_it",
+                popup_changes::a_page_under_a_scale_is_whole_for_what_is_over_it,
+            ),
+            (
+                "what_moves_over_a_popup_moves_its_page",
+                popup_changes::what_moves_over_a_popup_moves_its_page,
+            ),
+            (
                 "a_texture_draws_the_page_it_is_on",
                 popup_changes::a_texture_draws_the_page_it_is_on,
             ),
@@ -1254,4 +1270,16 @@ fn watched_leaders() {
             ),
         ],
     );
+}
+
+/// A content of many effects updated a few at a time equals it built anew with the same layers
+/// ([`scene_effect_update::updates_of_a_crowded_content_equal_it_built_anew`]).
+#[test]
+fn updates_of_a_crowded_content_equal_it_built_anew() {
+    for mut run in [
+        scene_effect_update::Run::shared(),
+        scene_effect_update::Run::unshared(),
+    ] {
+        scene_effect_update::updates_of_a_crowded_content_equal_it_built_anew(&mut run);
+    }
 }
