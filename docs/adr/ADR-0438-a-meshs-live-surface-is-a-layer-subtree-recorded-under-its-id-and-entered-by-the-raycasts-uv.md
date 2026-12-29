@@ -146,9 +146,10 @@ base transform that maps the bounds onto it (`painter/mesh_surface.rs`). The chu
 is bypassed inside it, so no chunk recorded for the window is replayed into the surface or the
 reverse. Leaving the layer closes the recording and keeps it, keyed by id, for the frame. A
 `DrawOp::Spatial` whose scene binds `SurfaceContent::Layer(surface)` takes the recording of that
-id into its live surfaces, once per id, which replay rasterises before the scene's pass as it does
-a picture surface (ADR-0432), into a pool texture as a picture's offscreen is until a scene's
-surfaces lower onto the frame graph (the ADR-0429 entry in `docs/gaps.md`). A refused surface (no
+id into its live surfaces, once per id. Before the scene's pass, replay rasterises each of them that an
+instance shows the camera, as it does a picture surface (ADR-0432), into a pool texture as a picture's
+offscreen is until a scene's surfaces lower onto the frame graph (the ADR-0429 entry in
+`docs/gaps.md`). A refused surface (no
 texel, a non-finite transform, more than eight surfaces nested) skips its subtree, and a scene
 that names an id no walk recorded binds the material's fallback texture. A guard in `record_scene` ends every surface still open when the walk
 leaves, a panic included, and drops recordings no scene took; the same call runs when a walk
@@ -186,8 +187,8 @@ and the engine draws no fragment of it, so the button seen through a card is the
 The children share the scene's depth buffer, so the faces of a cube and cards that cross each other cover
 each other at each pixel where their surfaces are opaque. This is what an application writes where CSS has
 `transform-style: preserve-3d`: that puts nested boxes in one 3D space by sorting and splitting their
-planes. A pixel that a child covers in part, a soft corner or a translucent ground, is not ordered by
-distance (Consequences).
+planes. A pixel that a child covers in part, a soft corner or a translucent ground, takes the order of its
+mesh as a whole, not of its own depth (Consequences).
 
 A binding whose size is not finite or has no area is left out of the scene shown, since the engine draws
 no scene that names such a surface: its instance keeps its own texture and the other children show.
@@ -215,13 +216,18 @@ Scene3dView::new(scene)
   its flat layout at the view's origin, not where the mesh shows it: the surface is not projected
   for assistive technology, and an input method's caret rectangle under it is wrong.
 - Good, because several children stand in one 3D space, seen and hit by the depth the scene draws by.
-- Bad, because every child is recorded and rasterised in each frame that draws the scene, one on a face
-  that is culled included, and stays among the nodes of assistive technology.
-- Bad, because a pixel a child covers in part shows what is behind its mesh only when that was drawn before
-  it: an opaque material writes depth there, and the scene draws its batches by mesh and material, not by
-  distance. A translucent material (`PbrMaterial::alpha_blend`) writes none, and mixes by weight.
+- Bad, because every child is recorded in each frame that draws the scene, one on a face that is culled
+  included, and stays among the nodes of assistive technology. A surface that no instance shows the camera,
+  each turned away or beside the view, is not rasterised (`surfaces_seen`,
+  `crates/flui-engine/src/replay/scene3d/visibility.rs`).
+- Bad, because a pixel a child covers in part writes the depth of its mesh, so it shows what is behind only
+  where that is opaque and its mesh, taken as a whole, is farther
+  ([ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md) §1):
+  where two meshes cross or a small one stands over the far part of a large one, and before a translucent
+  mesh, the soft pixels may show the background. A translucent material (`PbrMaterial::alpha_blend`) writes
+  no depth, and mixes by weight.
 - Bad, because the surface's resolution is the device scale of the view: a surface shown larger than its
-  size is magnified. Its levels cost a pass each in every frame that draws the scene, five for a surface
+  size is magnified. Its levels cost a pass each in every frame that shows it, five for a surface
   of 32 texels a side or more.
 - Neutral, because a `Card3d` whose content is `SurfaceContent::Layer` draws nothing: a card scene
   has no view to hold the child, and live content on a card is `Transform3d` (ADR-0436 §1).
@@ -252,5 +258,7 @@ Scene3dView::new(scene)
   outside the view); it fails when the scene does not take the recorded surface.
 - `flui-engine`: `a_live_surface_shown_small_is_the_mean_of_its_texels` (a detail of one texel at a fifth
   of its size) and `a_turned_face_keeps_the_detail_it_does_not_shorten` (`src/tests/surface_levels_readback.rs`).
+- `flui-engine`: `scene3d_instancing::a_face_turned_away_from_the_camera_draws_no_surface` counts the passes of a cube's
+  faces.
 - `flui-gallery`: the `scene3d-view` page's "A counter drawn on the cube's faces" story, under
   `every_page_opens_at_its_route_and_settles`.

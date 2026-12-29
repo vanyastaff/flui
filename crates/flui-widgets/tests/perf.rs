@@ -84,6 +84,9 @@ mod gradient_text;
 #[path = "perf/long_field.rs"]
 mod long_field;
 
+#[path = "perf/wheel_scroll.rs"]
+mod wheel_scroll;
+
 #[path = "perf/baseline.rs"]
 mod baseline;
 
@@ -2029,11 +2032,13 @@ struct SpinnerScreen {
     loading: SharedSignal<bool>,
     rows: usize,
     heard: Option<std::rc::Rc<std::cell::Cell<usize>>>,
+    /// Whether the spinner is the first of the rows, in the boundary that paints them.
+    among: bool,
 }
 
 impl StatelessView for SpinnerScreen {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        let rows: Vec<BoxedView> = (0..self.rows)
+        let mut rows: Vec<BoxedView> = (0..self.rows)
             .map(|row| {
                 let shade = (row % 200) as u8;
                 let label = SizedBox::new(WIDTH, ROW_HEIGHT).child(
@@ -2053,13 +2058,18 @@ impl StatelessView for SpinnerScreen {
                 }
             })
             .collect();
-        Column::new(vec![
-            LoadingSlot {
-                loading: self.loading.clone(),
-            }
-            .boxed(),
-            Expanded::new(SingleChildScrollView::new().child(Column::new(rows))).boxed(),
-        ])
+        let spinner = LoadingSlot {
+            loading: self.loading.clone(),
+        }
+        .boxed();
+        let mut column = Vec::with_capacity(2);
+        if self.among {
+            rows.insert(0, spinner);
+        } else {
+            column.push(spinner);
+        }
+        column.push(Expanded::new(SingleChildScrollView::new().child(Column::new(rows))).boxed());
+        Column::new(column)
     }
 }
 
@@ -2070,6 +2080,7 @@ impl StatelessView for SpinnerScreen {
 fn spinner_cost(
     rows: usize,
     heard: Option<std::rc::Rc<std::cell::Cell<usize>>>,
+    among: bool,
 ) -> (FrameReport, Cost) {
     let loading = SharedSignal::new(true);
     let mut t = Tester::mount_unobserved(
@@ -2077,6 +2088,7 @@ fn spinner_cost(
             loading: loading.clone(),
             rows,
             heard: heard.clone(),
+            among,
         },
         TestWindow::default(),
     );
@@ -2114,8 +2126,8 @@ fn spinner_cost(
 #[test]
 fn perf_scaling_a_spinner_costs_the_same_on_any_screen_size() {
     let [small_rows, large_rows] = SPINNER_ROWS;
-    let (small, small_cost) = spinner_cost(small_rows, None);
-    let (large, large_cost) = spinner_cost(large_rows, None);
+    let (small, small_cost) = spinner_cost(small_rows, None, false);
+    let (large, large_cost) = spinner_cost(large_rows, None, false);
     let _baseline = baseline::baselines().hold_scaling(
         ("spinner_over_100_rows", &small.counters(), &small_cost),
         ("spinner_over_1000_rows", &large.counters(), &large_cost),
@@ -2160,9 +2172,11 @@ fn perf_scaling_observers_under_a_spinner_report_nothing_while_nothing_moves() {
     let [small_rows, large_rows] = OBSERVED_ROWS;
     let small_heard = std::rc::Rc::new(std::cell::Cell::new(0));
     let large_heard = std::rc::Rc::new(std::cell::Cell::new(0));
-    let (small, small_cost) = spinner_cost(small_rows, Some(std::rc::Rc::clone(&small_heard)));
-    let (large, large_cost) = spinner_cost(large_rows, Some(std::rc::Rc::clone(&large_heard)));
-    let (plain, plain_cost) = spinner_cost(small_rows, None);
+    let (small, small_cost) =
+        spinner_cost(small_rows, Some(std::rc::Rc::clone(&small_heard)), false);
+    let (large, large_cost) =
+        spinner_cost(large_rows, Some(std::rc::Rc::clone(&large_heard)), false);
+    let (plain, plain_cost) = spinner_cost(small_rows, None, false);
     let _baseline = baseline::baselines().hold_scaling(
         ("spinner_over_100_observed_rows", &[], &small_cost),
         ("spinner_over_300_observed_rows", &[], &large_cost),
@@ -2204,6 +2218,38 @@ fn perf_scaling_observers_under_a_spinner_report_nothing_while_nothing_moves() {
         (HeapCounts::default(), HeapCounts::default()),
         "a steady spinner frame over observed rows allocates nothing either"
     );
+}
+
+/// A spinner that is one of the rows: its transform and the leaders of a hundred, or of three
+/// hundred, observed rows are effects of one boundary. A tick replaces one of them, and the
+/// frame costs the same whatever stands beside it.
+#[test]
+fn perf_scaling_a_spinner_among_observed_rows_costs_the_one_effect_it_turns() {
+    let [small_rows, large_rows] = OBSERVED_ROWS;
+    let [small, large] = [small_rows, large_rows]
+        .map(|rows| spinner_cost(rows, Some(std::rc::Rc::new(std::cell::Cell::new(0))), true));
+    let _baseline = baseline::baselines().hold_scaling(
+        ("spinner_among_100_observed_rows", &[], &small.1),
+        ("spinner_among_300_observed_rows", &[], &large.1),
+    );
+
+    let frames = SPINNER_FRAMES as u64;
+    for (report, cost) in [&small, &large] {
+        assert_eq!(
+            (
+                counter(report, "scene_ops"),
+                counter(report, "damage_rects")
+            ),
+            (frames, frames),
+            "each frame patched the spinner's transform and nothing else: {report:#?}"
+        );
+        assert_eq!(report.probes.leaders_read, 0, "no leader turns with it");
+        assert_eq!(
+            cost.heap(),
+            HeapCounts::default(),
+            "a steady frame allocates nothing"
+        );
+    }
 }
 
 /// Scroll steps each window of [`scroll_cost`] measures.

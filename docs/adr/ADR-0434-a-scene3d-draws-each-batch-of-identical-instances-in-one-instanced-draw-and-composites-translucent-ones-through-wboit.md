@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
+- **Revised:** 2026-12-29: §1, textured opaque batches are drawn from the farthest.
 - **Supersedes:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   §3 only (per-instance uniforms at dynamic offsets, a bind group per material created each frame)
 - **Related:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md)
@@ -66,6 +67,15 @@ shadow pass, which reads the model matrix alone, draws each mesh once over the r
 The instance buffer is bound from the batch's first record, so every draw's instance range starts
 at zero and no backend needs `first_instance`.
 
+The opaque pass draws the batches without a base colour texture first, then the others from the
+farthest: an opaque material writes depth where its texture covers a pixel in part (a soft edge of a
+live surface, a cut-out of an image), and what is behind has to be there by then. The instances of such
+a batch lie from the farthest as well. The distance of an instance is that of its mesh's middle along the
+camera's sight, and that of a batch is its farthest. Meshes are ordered as wholes, so an order that
+differs from pixel to pixel, as of two that cross or of a small one over the far part of a large one, and
+two batches whose instances interleave, are not right at every pixel. A translucent instance behind a
+partly covered pixel does not show there: its pass comes after the opaque one and tests that depth.
+
 ### §2 One region per scene in a persistent frame buffer
 
 ```rust
@@ -128,6 +138,7 @@ two targets; where those formats cannot multisample, a scene with translucent in
 - `scene3d_readback::a_thousand_instances_of_one_mesh_draw_what_a_thousand_meshes_draw` and
   `scene3d_readback::translucent_meshes_composite_through_wboit_whatever_their_order`, at 1x and
   4x.
+- `soft_surface_readback::a_soft_surface_shows_the_face_behind_it`.
 - `scene3d::batches::tests::interleaved_instances_are_placed_contiguous_per_batch_and_mesh`,
   `scene3d::resources::tests::a_dropped_shadow_map_or_wboit_target_drops_the_groups_over_it`
   and `scene3d::resources::tests::a_replaced_frame_buffer_drops_the_groups_over_it`.
