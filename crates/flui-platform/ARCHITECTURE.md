@@ -532,7 +532,9 @@ and resumes it once the state is whole (ADR-0287).
 
 What only the host owns reaches a provider through its `ProviderContext`
 (ADR-0152 §2, item 6; ADR-0154 §9), which grows by methods: `owner()`,
-`window()`, and `activity()`, the running Android Activity, read from the
+`window()`, `bell()`, the bell of a Linux desktop's window server (a `Bell` the
+host installs, `None` where there is none to ring), and `activity()`, the running
+Android Activity, read from the
 `HostBridge` the composition root fills for each run's host and `None`
 elsewhere. The Activity is scoped by the `CapabilityId` the registrar minted
 for the provider's registration, which only its `RegisteredProvider` puts in

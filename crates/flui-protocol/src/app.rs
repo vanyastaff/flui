@@ -279,7 +279,7 @@ vocabulary! {
     )]
     #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
     pub enum StorageDir {
-        /// None: it stores nothing.
+        /// None: its widgets store nothing.
         None => "none",
         /// The one the platform gives it: by its identifier, or the sandbox's own.
         Default => "default",

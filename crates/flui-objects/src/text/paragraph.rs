@@ -41,7 +41,7 @@ use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{
     Hyphens, InlineSpan, LineMetrics, PlaceholderSpan, SharedText, TextAffinity, TextAlign,
-    TextBox, TextIndent, TextLanguage, TextOverflow, TextPosition, TextSpan, TextWrap,
+    TextBox, TextIndent, TextLanguage, TextOverflow, TextPosition, TextSpan, TextStyle, TextWrap,
 };
 use flui_painting::{
     Canvas, Invalidation, PaintValue, TextConstraints, TextPainter, paint::Paint,
@@ -73,7 +73,7 @@ use crate::text::live_color::LiveColor;
 use crate::text::runs::{LaidLines, text_runs};
 
 use interaction::Interaction;
-use links::{ShownGlyphs, SpanRuns};
+use links::{Ambient, Cuts, ShownGlyphs, SpanRuns, has_words};
 
 /// How assistive technology reads a paragraph.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -437,7 +437,7 @@ impl RenderParagraph {
             return None;
         }
         let mut cuts = if self.reading() == Reading::Regions {
-            self.interaction().runs.region_edges()
+            self.interaction().runs.region_edges(self.cuts())
         } else {
             Vec::new()
         };
@@ -457,15 +457,18 @@ impl RenderParagraph {
     ///
     /// It is read through regions of its own instead of one label when it routes links, when it
     /// embeds inline children, which are read among them, or when it is selectable and a span's
-    /// accessibility override reads part of it differently from its glyphs
+    /// accessibility override reads part of it differently from its glyphs, or part of it is in
+    /// another language
     /// (ADR-0282, and its amendment for overrides; ADR-0452 §6). A link and a child are read also
     /// where the text says nothing.
     ///
     /// It reads the spans and not the layout: a text whose one child an ellipsis hides at some
     /// width keeps its regions, and the nodes assistive technology is on.
     fn reading(&self) -> Reading {
-        let is_overridden = || {
-            self.interaction().selectable.is_some() && self.interaction().runs.override_count() > 0
+        let is_read_in_parts = || {
+            let runs = &self.interaction().runs;
+            self.interaction().selectable.is_some()
+                && (runs.override_count() > 0 || runs.is_in_several_languages(self.cuts()))
         };
         if self.routes_links() || self.embeds_children() {
             Reading::Regions
@@ -475,11 +478,32 @@ impl RenderParagraph {
             .is_none_or(InlineSpan::semantics_text_is_empty)
         {
             Reading::Nothing
-        } else if is_overridden() {
+        } else if is_read_in_parts() {
             Reading::Regions
         } else {
             Reading::Label
         }
+    }
+
+    /// Where the text is cut for its reading, while its regions hold no runs.
+    fn cuts(&self) -> Cuts {
+        Cuts {
+            hosting: false,
+            routes: self.interaction().link_routes.len(),
+            ambient: self.painter.language(),
+        }
+    }
+
+    /// The language the text's words state, where all of them state one.
+    fn language_of_words(&self) -> Option<TextLanguage> {
+        let runs = &self.interaction().runs;
+        if *runs != SpanRuns::NONE {
+            return runs.one_language();
+        }
+        // No span in the text names another than the outermost one does.
+        let style = self.painter.text().and_then(InlineSpan::style);
+        let stated = style.and_then(TextStyle::language)?;
+        has_words(&self.plain_text()).then_some(stated)
     }
 
     /// Whether a span of the text leaves its box to a child.
@@ -1476,8 +1500,22 @@ impl RenderBox for RenderParagraph {
     /// child a text gains changes the identity of none before it. Selectable,
     /// each region holds the paragraph's runs in its bytes, and each span
     /// whose accessibility override replaces its text is a region too.
+    ///
+    /// A text that is one label and is written in several languages publishes a part of the label
+    /// for each stretch in one, which is read where the label has a node of its own (ADR-0590 §2).
     fn semantics_regions(&self, size: Size) -> SemanticsRegions {
-        if self.reading() != Reading::Regions || !self.painter.has_layout() {
+        let reading = self.reading();
+        let ambient = Ambient {
+            direction: self.painter.text_direction(),
+            language: self.painter.language(),
+        };
+        let interaction = self.interaction();
+        let is_in_parts = match reading {
+            Reading::Nothing => false,
+            Reading::Label => interaction.runs.is_in_several_languages(self.cuts()),
+            Reading::Regions => true,
+        };
+        if !is_in_parts || !self.painter.has_layout() {
             return SemanticsRegions::default();
         }
         let run_ranges: Vec<std::ops::Range<usize>> =
@@ -1488,24 +1526,33 @@ impl RenderBox for RenderParagraph {
                     .map(flui_semantics::TextRun::byte_range)
                     .collect()
             });
-        SemanticsRegions {
-            before_children: Vec::new(),
-            among_children: self.interaction().runs.semantics_regions(
-                &self.shown_glyphs(size),
-                &self.interaction().link_routes,
-                self.interaction().link_focus.map(|focus| focus.link),
-                self.painter.text_direction(),
-                flui_foundation::geometry::Rect::from_ltwh(0.0, 0.0, size.width, size.height),
-                &run_ranges,
-            ),
-            after_children: Vec::new(),
+        let regions = interaction.runs.semantics_regions(
+            &self.shown_glyphs(size),
+            &interaction.link_routes,
+            interaction.link_focus.map(|focus| focus.link),
+            ambient,
+            flui_foundation::geometry::Rect::from_ltwh(0.0, 0.0, size.width, size.height),
+            &run_ranges,
+        );
+        if reading == Reading::Label {
+            // Each stop has its language, and a button takes the label for its name.
+            SemanticsRegions {
+                label_parts: regions.into_iter().map(|entry| entry.region).collect(),
+                ..SemanticsRegions::default()
+            }
+        } else {
+            SemanticsRegions {
+                among_children: regions,
+                ..SemanticsRegions::default()
+            }
         }
     }
 
     /// The label uses each span's accessibility override in place of its own text,
     /// preserving children. The text direction is the paragraph's.
     ///
-    /// A paragraph with inline children, with routed links, or selectable with a span's
+    /// A paragraph with inline children, with routed links, or selectable with words in several
+    /// languages or a span's
     /// accessibility override, is instead a boundary whose children are its
     /// [`semantics_regions`](Self::semantics_regions) and the nodes of its inline children: its
     /// links, overridden spans and the text between them, read in order, so no text is read
@@ -1521,7 +1568,12 @@ impl RenderBox for RenderParagraph {
     fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
         let reading = self.reading();
         match (reading, self.painter.text()) {
-            (Reading::Label, Some(span)) => config.set_label(span.to_semantics_text()),
+            (Reading::Label, Some(span)) => {
+                config.set_label(span.to_semantics_text());
+                if let Some(language) = self.language_of_words() {
+                    config.set_words_language(language.to_string());
+                }
+            }
             (Reading::Regions, _) => {
                 config.set_semantics_boundary(true);
                 config.set_explicit_child_nodes(true);

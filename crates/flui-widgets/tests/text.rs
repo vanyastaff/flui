@@ -1037,7 +1037,7 @@ pub(crate) fn a_link_shows_a_pointing_hand_and_a_span_its_own_cursor() {
 /// Red-check: drop the paragraph's semantics regions (no link node).
 /// ```diff
 /// /crates/flui-objects/src/text/paragraph.rs
-/// -if self.reading() != Reading::Regions || !self.painter.has_layout() {
+/// -if !is_in_parts || !self.painter.has_layout() {
 /// +if true {
 /// ```
 /// Red-check: keep the whole-text label beside them (the link is read twice).
@@ -1442,7 +1442,7 @@ pub(crate) fn tab_to_a_link_below_the_view_scrolls_it_into_view() {
 /// published).
 /// ```diff
 /// /crates/flui-objects/src/text/paragraph/links.rs
-/// -None if range.is_empty() => bounds,
+/// -None if range.is_empty() || (goes_on && is_shown) => bounds,
 /// ```
 pub(crate) fn a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read() {
     use flui_painting::typography::TextSpan;

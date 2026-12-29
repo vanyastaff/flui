@@ -23,6 +23,7 @@ use flui_sdk::geometry::Point;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::platform::TargetPlatform;
+use flui_sdk::rendering::layout::Mounted;
 use flui_sdk::view::BuildContext;
 use flui_sdk::view::environment::{PlatformConvention, VsyncScope};
 use flui_sdk::view::prelude::*;
@@ -677,8 +678,8 @@ fn a_theme_keeps_one_transition_per_platform_and_compares_by_content() {
 /// an offset states none.
 fn stated_motions(t: &mut flui_testing::scenario::Tester) -> Vec<flui_sdk::rendering::Motion> {
     t.frame()
-        .read_all::<flui_objects::RenderTransform, Option<flui_sdk::rendering::Motion>>(|node| {
-            flui_rendering::traits::RenderBox::paint_effects(
+        .read_all::<Mounted<flui_objects::RenderTransform>, Option<flui_sdk::rendering::Motion>>(|node| {
+            flui_rendering::RenderObject::<flui_rendering::protocol::BoxProtocol>::paint_effects(
                 node,
                 flui_sdk::geometry::Size::new(WIDTH, HEIGHT),
             )

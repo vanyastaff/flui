@@ -2532,7 +2532,7 @@ pub(super) fn harness_transform_and_fractional_translation_move_only_paint() {
         // translate(50, 10): origin at (50, 10); (60, 20) is child (10, 10)
         (
             "translate",
-            box_node(RenderTransform::translate(50.0, 10.0)),
+            box_node(Mounted::new(RenderTransform::translate(50.0, 10.0))),
             (50.0, 10.0),
             (60.0, 20.0),
             (5.0, 5.0),
@@ -2541,7 +2541,7 @@ pub(super) fn harness_transform_and_fractional_translation_move_only_paint() {
         // spans (−20, −20)…(60, 60); (55, 55) is child (37.5, 37.5)
         (
             "scale about the centre",
-            box_node(RenderTransform::uniform_scale(2.0)),
+            box_node(Mounted::new(RenderTransform::uniform_scale(2.0))),
             (-20.0, -20.0),
             (55.0, 55.0),
             (75.0, 75.0),

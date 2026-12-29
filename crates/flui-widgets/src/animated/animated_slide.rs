@@ -8,7 +8,7 @@ use flui_foundation::CreationSite;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
 
-use flui_objects::{TranslationFraction, ValueTrack};
+use flui_objects::TranslationFraction;
 
 use crate::SlideTransition;
 use crate::animated::implicitly_animated::MotionBuilder;
@@ -122,7 +122,7 @@ impl ViewState<AnimatedSlide> for AnimatedSlideState {
 
     fn build(&self, _view: &AnimatedSlide, _ctx: &dyn BuildContext) -> impl IntoView {
         SlideTransition::new(Rc::new(self.proxy.clone()))
-            .track(self.motion.track().map(|(x, y)| ValueTrack::Pair(x, y)))
+            .track(self.motion.track())
             .child_slot(self.child.clone())
     }
 

@@ -1,12 +1,15 @@
 //! `PipelineOwner::presented_placement` answers one node by the walk
 //! `presented_nodes` makes: the same gates, transform and clip.
 
-use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point, Rect, Size};
-use flui_layer::{MotionTrack, Spring, SpringTrack, TrackTime, TransformTrack};
+use std::rc::Rc;
+
+use flui_animation::ConstantAnimation;
+use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size};
+use flui_layer::{MotionTrack, Spring, SpringTrack, TrackTime};
 use flui_objects::{
-    RenderClipRect, RenderColoredBox, RenderFlex, RenderFollowerLayer, RenderLeaderLayer,
-    RenderOffstage, RenderPadding, RenderRepaintBoundary, RenderSizedOverflowBox,
-    RenderSliverToBoxAdapter, RenderTransform, RenderViewport,
+    RenderAnimatedTransform, RenderClipRect, RenderColoredBox, RenderFlex, RenderFollowerLayer,
+    RenderLeaderLayer, RenderOffstage, RenderPadding, RenderRepaintBoundary,
+    RenderSizedOverflowBox, RenderSliverToBoxAdapter, RenderViewport, Shifting,
 };
 use flui_painting::paint::Clip;
 use flui_rendering::layout::Mounted;
@@ -258,10 +261,11 @@ fn a_tracked_node_is_presented_where_its_child_is() {
     let axis = |to: f64| {
         MotionTrack::from(SpringTrack::try_new(spring, start, 0.0, to, 0.25).expect("an axis"))
     };
-    let mut slid = RenderTransform::new(Matrix4::IDENTITY);
-    let _ = slid.set_track(Some(TransformTrack::translation(axis(30.0), axis(0.0))));
+    let slid =
+        RenderAnimatedTransform::<Shifting>::new(Rc::new(ConstantAnimation::new(Offset::ZERO)))
+            .with_track(Some((axis(30.0), axis(0.0))));
     let (owner, labels) = laid_out_and_painted(
-        box_node(slid)
+        box_node(Mounted::new(slid))
             .label("slid")
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     );

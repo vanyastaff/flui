@@ -156,7 +156,7 @@ use std::sync::Arc;
 use std::thread::ThreadId;
 
 use flui_foundation::{ClaimHandle, ClaimOutcome};
-use flui_platform::capability::{DockMenu, WayBack};
+use flui_platform::capability::{Bell, DockMenu, WayBack};
 use flui_platform::text::store::TextStoreHost;
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 
@@ -411,6 +411,14 @@ impl OwnerPlatform {
     /// own, as they are whenever the user opens it. Only macOS has a Dock.
     pub fn keep_dock_menu(&self, menu: DockMenu) {
         self.platform.keep_dock_menu(menu);
+    }
+
+    /// The desktop's bell, where it is rung through the connection to the window
+    /// server: X11, and Wayland under a compositor that offers
+    /// `xdg_system_bell_v1`. It rings nothing once the platform is gone.
+    #[must_use]
+    pub fn bell(&self) -> Option<Bell> {
+        self.platform.bell()
     }
 
     /// Where the application `app` keeps its data on this platform.

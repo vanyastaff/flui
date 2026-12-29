@@ -132,7 +132,7 @@ impl Selection {
         }
     }
 
-    const fn is_collapsed(self) -> bool {
+    pub(super) const fn is_collapsed(self) -> bool {
         self.anchor == self.caret
     }
 

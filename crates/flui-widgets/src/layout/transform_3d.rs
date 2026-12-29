@@ -7,7 +7,7 @@ use flui_objects::RenderTransform;
 use flui_painting::{Alignment, AlignmentGeometry};
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::traits::Motion;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 use crate::Directionality;
 
@@ -136,10 +136,6 @@ impl Transform3d {
             None => turn,
         }
     }
-
-    fn resolved_alignment(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Alignment {
-        Directionality::resolve_alignment(ctx, self.alignment)
-    }
 }
 
 impl Default for Transform3d {
@@ -149,25 +145,18 @@ impl Default for Transform3d {
     }
 }
 
-impl RenderView for Transform3d {
+impl ConfiguredView for Transform3d {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderTransform;
+    type Render = RenderTransform;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut render_object =
-            RenderTransform::new(self.matrix()).with_alignment(self.resolved_alignment(ctx));
-        let _ = render_object.set_motion(self.motion);
-        render_object
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_transform(self.matrix())
-            | render_object.set_alignment(Some(self.resolved_alignment(ctx)))
-            | render_object.set_motion(self.motion)
+        ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderTransform>,
+    ) -> RenderTransform {
+        RenderTransform::new(self.matrix())
+            .with_alignment(Directionality::resolve_alignment(ctx, self.alignment))
+            .with_motion(self.motion)
     }
 
     flui_view::single_child_view_children!();

@@ -303,11 +303,11 @@ impl RenderBox for RenderCustomPaint {
                 .painter
                 .as_ref()
                 .map_or_else(Vec::new, |p| p.semantics_regions(size)),
-            among_children: Vec::new(),
             after_children: self
                 .foreground_painter
                 .as_ref()
                 .map_or_else(Vec::new, |p| p.semantics_regions(size)),
+            ..flui_semantics::SemanticsRegions::default()
         }
     }
 
