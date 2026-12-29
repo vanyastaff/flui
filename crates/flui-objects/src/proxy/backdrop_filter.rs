@@ -12,7 +12,7 @@
 //! painting only the child.
 
 use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
-use flui_layer::BackdropGroupKey;
+use flui_layer::{BackdropGroupKey, LensTrack};
 use flui_painting::paint::{BlendMode, GlassLens, ImageFilter};
 use flui_rendering::context::PaintContext;
 use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
@@ -120,7 +120,7 @@ impl Render for RenderBackdropFilter {
                 node.filter.clone(),
                 node.blend_mode,
                 node.group.clone(),
-                node.lens,
+                node.lens.map(LensTrack::from),
                 PaintContext::paint_children_in_order,
             );
         }

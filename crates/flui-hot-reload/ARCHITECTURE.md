@@ -179,8 +179,8 @@ restarts the process instead) and then forgets the library, since an element, a 
 vtable an image made may run its code until the process exits (ADR-0111). The adopter table is
 read only once the library can no longer close, so a panic in it unwinds through mapped code.
 
-The hook is `Send` (`DevReloadHook` requires it), so a mapped image is plain data behind an
-`Arc`, and the `ImageCode` it lends a build owner (`image::LentImage`) holds that image and the
+The hook stays on the thread of the loop that built it, so a mapped image is plain data behind an
+`Rc`, and the `ImageCode` it lends a build owner (`image::LentImage`) holds that image and the
 images mapped up to it: an address in that image is current, one in an earlier image is behind,
 and one in no image it knows is current, both the development dylib's, which no reload replaces,
 and an image mapped after it, whose code is newer. The watcher compares the image the manifest

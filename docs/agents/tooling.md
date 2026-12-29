@@ -34,7 +34,7 @@ For `.github/`, `tools/`, `.claude/`, the Cargo manifests and the configuration 
 - **Manifests.** A new crate, edge or exception follows [crates](../crates.md#adding-a-new-crate). An
   official package's normal and build dependencies on FLUI are `flui-sdk` and the contract crates
   `flui-platform` and `flui-protocol` (ADR-0088); the framework reaches `flui-hot-reload` only through
-  `DevReloadHook`.
+  `DevReloadHook` and `DevSceneHook`.
 - **`.claude/`.** What each file there does is in [its README](../../.claude/README.md). An agent file
   states what an agent cannot find out for itself ([`AGENTS.md`](../../AGENTS.md), "Changing this
   file").
