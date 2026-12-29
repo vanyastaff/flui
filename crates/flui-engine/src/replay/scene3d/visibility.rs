@@ -80,8 +80,8 @@ impl Camera {
         faces && beyond == [false; 4]
     }
 
-    /// Whether the camera sees the back of a triangle at `corners` of the camera's space, counterclockwise from
-    /// the front.
+    /// Whether the camera sees the back of a triangle at `corners` of its space, given
+    /// counterclockwise from the front.
     fn is_behind(&self, [a, b, c]: [[f64; 4]; 3]) -> bool {
         let side = |to: [f64; 4]| [to[0] - a[0], to[1] - a[1], to[2] - a[2]];
         let normal = cross(side(b), side(c));

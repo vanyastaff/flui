@@ -215,8 +215,10 @@ Scene3dView::new(scene)
   its flat layout at the view's origin, not where the mesh shows it: the surface is not projected
   for assistive technology, and an input method's caret rectangle under it is wrong.
 - Good, because several children stand in one 3D space, seen and hit by the depth the scene draws by.
-- Bad, because every child is recorded and rasterised in each frame that draws the scene, one on a face
-  that is culled included, and stays among the nodes of assistive technology.
+- Bad, because every child is recorded in each frame that draws the scene, one on a face that is culled
+  included, and stays among the nodes of assistive technology. A surface that no instance shows the camera,
+  each turned away or beside the view, is not rasterised (`surfaces_seen`,
+  `crates/flui-engine/src/replay/scene3d/visibility.rs`).
 - Bad, because a pixel a child covers in part shows what is behind its mesh only where the meshes are
   ordered as wholes ([ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md) §1):
   where two cross, the soft pixels of one side show the background. A translucent material
@@ -253,5 +255,7 @@ Scene3dView::new(scene)
   outside the view); it fails when the scene does not take the recorded surface.
 - `flui-engine`: `a_live_surface_shown_small_is_the_mean_of_its_texels` (a detail of one texel at a fifth
   of its size) and `a_turned_face_keeps_the_detail_it_does_not_shorten` (`src/tests/surface_levels_readback.rs`).
+- `flui-engine`: `scene3d_instancing::a_face_turned_away_from_the_camera_draws_no_surface` counts the passes of a cube's
+  faces.
 - `flui-gallery`: the `scene3d-view` page's "A counter drawn on the cube's faces" story, under
   `every_page_opens_at_its_route_and_settles`.
