@@ -14,7 +14,7 @@
 use flui_foundation::geometry::Lerp;
 
 use crate::Alignment;
-use crate::styling::{BoxDecoration, Color};
+use crate::styling::{BoxDecoration, Color, MeshGradient};
 
 impl Lerp for Color {
     #[inline]
@@ -46,6 +46,15 @@ impl Lerp for BoxDecoration {
     #[inline]
     fn lerp_to(&self, other: &Self, t: f64) -> Self {
         BoxDecoration::lerp(self, other, t)
+    }
+}
+
+/// [`MeshGradient::lerp`]; between grids of different sizes, the first half way and the second from
+/// there.
+impl Lerp for MeshGradient {
+    fn lerp_to(&self, other: &Self, t: f64) -> Self {
+        let switched = || if t < 0.5 { self } else { other };
+        Self::lerp(self, other, t).unwrap_or_else(|| switched().clone())
     }
 }
 
