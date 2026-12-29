@@ -79,7 +79,8 @@ change still rebuild?
 Option 3.
 
 1. **One paint source per control.** A control family's painted fields are one `Copy` tuple
-   record (`(Color, f64, Color)` for the buttons: background, elevation and foreground), held in a `Cell` inside the
+   record (`(Color, f64, Color)` for the buttons: background, elevation and foreground), held in a
+   `Cell` inside the
    one allocation the control's state shares with its controller's listener: a
    `flui_painting::PaintSource<R, O>`, which is `flui_foundation::Hosted<PaintRecord<R, O>>`, the
    record beside the family's owner data `O` and the listener list of that allocation.

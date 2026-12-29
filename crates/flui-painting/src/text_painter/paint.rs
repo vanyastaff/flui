@@ -211,8 +211,9 @@ impl TextPainter {
     /// fill: every span that names one keeps it, one that names the very colour of a text
     /// without a fill among them. A root that names a fill is painted in it.
     ///
-    /// The colour may differ at each paint, and nothing is laid out or collected again for it: a
-    /// control's label takes the colour of the control's state this way (ADR-0423 §4).
+    /// The colour may differ at each paint, and no glyph is laid out or collected again for it: a
+    /// control's label takes the colour of the control's state this way (ADR-0423 §4). The lines of a
+    /// decorated text are kept for the first colour it is painted in, and ruled again for another.
     ///
     /// # Panics
     ///
@@ -276,9 +277,9 @@ impl TextPainter {
         if let Some(decor) = &cache.decor {
             decor.paint_backgrounds(canvas, &cache.layout, offset);
             decor.paint_shadows(canvas, &cache.layout, offset);
-            stretches = std::borrow::Cow::Borrowed(decor.decorated(&cache.layout, &cache.fills));
+            stretches = decor.decorated(&cache.layout, &cache.fills, &fill);
         }
-        let ranged = Ruled::along_ranges(&cache.layout, 0, ranges, &cache.fills);
+        let ranged = Ruled::along_ranges(&cache.layout, 0, ranges, &cache.fills, &fill);
         if !ranged.is_empty() {
             stretches.to_mut().extend(ranged);
         }

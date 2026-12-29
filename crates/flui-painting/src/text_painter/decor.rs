@@ -2,6 +2,7 @@
 //! shadows spans cast (ADR-0309 §2) and the lines their decorations draw
 //! (ADR-0310).
 
+use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use flui_foundation::geometry::{Offset, Rect};
@@ -10,7 +11,7 @@ use super::built_once;
 use super::decoration::{Drawn, Ruled};
 use super::footprint::Footprint;
 use crate::canvas::Canvas;
-use crate::display_list::{BlurSigma, ShapedParagraph};
+use crate::display_list::{BlurSigma, GlyphFill, ShapedParagraph};
 use crate::paint::Paint;
 use crate::parley_text::{GlyphFills, ParagraphLayout};
 use crate::styling::{Color, Shadow};
@@ -18,7 +19,8 @@ use crate::typography::SpanPaint;
 use crate::typography::{TextDecoration, TextStyle};
 
 type CachedBackgrounds = Box<[(Rect<f64>, Color)]>;
-type CachedDecorations = Box<[Ruled]>;
+/// The stretches, and the colour of the paragraph they were found in, where it is one.
+type CachedDecorations = (Option<Color>, Box<[Ruled]>);
 
 #[derive(Debug, Default)]
 struct DecorCache {
@@ -160,21 +162,32 @@ impl SpanDecor {
     }
 
     /// The stretches the spans' decorations are drawn along, over glyphs painted as `fills`
-    /// says. The fills of one layout stand while its decor does, whatever the paragraph is painted in.
-    pub(super) fn decorated(&self, layout: &ParagraphLayout, fills: &GlyphFills) -> &[Ruled] {
+    /// says in a paragraph drawn with `root`. The fills of one layout stand while its decor does.
+    pub(super) fn decorated(
+        &self,
+        layout: &ParagraphLayout,
+        fills: &GlyphFills,
+        root: &GlyphFill,
+    ) -> Cow<'_, [Ruled]> {
         if self.decorations.is_empty() {
-            return &[];
+            return Cow::Borrowed(&[]);
         }
         let stretches = || {
             Ruled::along(layout, &|site| {
                 let decoration = self.decorations.get(site.span).copied().flatten()?;
-                Drawn::of(decoration, site.span, fills)
+                Drawn::of(decoration, site.span, fills, root)
             })
         };
+        // A stretch names the paragraph's gradient and holds none of it.
+        let root = root.color();
         let cache = self.cache.get_or_init(Box::default);
-        cache
+        let (cached_root, cached_stretches) = cache
             .decorations
-            .get_or_init(|| stretches().into_boxed_slice())
+            .get_or_init(|| (root, stretches().into_boxed_slice()));
+        if *cached_root == root {
+            return Cow::Borrowed(cached_stretches);
+        }
+        Cow::Owned(stretches())
     }
 
     /// Whether some span has a background.
