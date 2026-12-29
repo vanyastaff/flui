@@ -382,8 +382,7 @@ reason only.
 **One rule for every change: the wheel keeps the item it is heading for.** The run and the offset are
 one fact, replaced together: `WheelRun::standing_on` opens a wheel, new or given another controller, on an
 item, and `succeeded_by` answers a change of the view in `did_update_view`. A controller writes the run
-in one case, the item `wanted` of a wheel
-without items; nothing else writes a `WheelRun`. For a change of the view:
+in one case, the item `wanted` of a wheel without items; nothing else writes a `WheelRun`. For a change of the view:
 
 1. *The item* is the one at the target of the run in flight, a notch's, a release's or a programmatic
    one's; with none, the one nearest to the offset, with the offset's distance from it in items; with
