@@ -35,7 +35,7 @@ use proptest::{collection::vec, prelude::*, sample::select};
 
 const MARK: char = '\u{FFFC}';
 
-/// One call of the controller. A place is a share of the text in 255ths, so that it lands inside
+/// One call of the controller. A place is a share of the text of 255, so that it lands inside
 /// characters too and stays in the text as the text shrinks.
 #[derive(Clone, Copy, Debug)]
 enum Step {
@@ -406,7 +406,7 @@ struct Reached {
     whole_history: Goal,
 }
 
-/// The share `part` of `whole`, in 255ths.
+/// The share `part` of `whole`, of 255.
 fn share(part: u8, whole: usize) -> usize {
     usize::from(part) * whole / 255
 }
@@ -456,6 +456,7 @@ fn both(
             };
             let (at, id) = held[share(part, last)];
             answers.0 = controller.remove_placeholder(id);
+            assert!(!controller.remove_placeholder(id), "it is gone");
             model.remove_placeholder(at);
         }
         Step::Backspace => {
@@ -500,14 +501,22 @@ fn both(
             // One past the end is a place an application may name too.
             let whole = model.field.text.len() + 1;
             let (anchor, caret) = (share(anchor, whole), share(caret, whole));
-            controller.set_selection(anchor, caret);
+            if anchor == caret {
+                controller.set_caret_byte_offset(caret);
+            } else {
+                controller.set_selection(anchor, caret);
+            }
             reached
                 .inside
                 .reach_if(caret < whole && model.field.snapped(caret) != caret);
             model.field.select(anchor, caret);
         }
         Step::SetText(text) => {
-            controller.set_text(text);
+            if text.is_empty() {
+                controller.clear();
+            } else {
+                controller.set_text(text);
+            }
             model.begin_anew(Field {
                 text: text.to_owned(),
                 ..Field::default()
@@ -603,6 +612,10 @@ fn follow(steps: &[Step], reached: &Reached) {
             "undone after {steps:?}"
         );
     }
+    assert!(
+        !controller.can_undo(),
+        "a step before the first of {steps:?}"
+    );
     while model.redo() {
         assert!(controller.redo(), "an undone step of {steps:?} is missing");
         assert_eq!(
@@ -611,6 +624,7 @@ fn follow(steps: &[Step], reached: &Reached) {
             "redone after {steps:?}"
         );
     }
+    assert!(!controller.can_redo(), "a step past the last of {steps:?}");
     reached.whole_history.reach_if(end > 2);
 }
 
