@@ -595,7 +595,7 @@ fn a_tick_of_a_lens_draws_what_a_full_frame_does() {
         .expect("a curve track");
     for filter in [
         clear,
-        BlurTrack::with_tile_mode(brief, TileMode::Mirror).into(),
+        BlurTrack::with_tile_mode(brief.into(), TileMode::Mirror).into(),
     ] {
         tick_to_rest(1, |content, writer| {
             for bar in 0..6 {
