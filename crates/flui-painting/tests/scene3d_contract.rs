@@ -438,6 +438,54 @@ pub fn a_ray_answers_every_instance_nearest_first() {
     );
 }
 
+/// Every mesh the crate makes faces outwards: its triangles wind counter-clockwise about their
+/// normals, so none is culled for its far side, and across each the tangent follows `u` and the
+/// bitangent goes against `v`, so a picture on it is not mirrored.
+///
+/// Red-check: let `u` run the other way about `uv_sphere` (`nz` and the tangent's `z` without
+/// their minus) and the sphere shows its inside.
+pub fn the_made_meshes_face_outwards_and_carry_pictures_unmirrored() {
+    let sub = |to: [f32; 3], from: [f32; 3]| -> [f32; 3] {
+        std::array::from_fn(|axis| to[axis] - from[axis])
+    };
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    for (name, mesh) in [
+        ("quad", Mesh3d::quad(2.0, 1.0)),
+        ("cube", Mesh3d::cube(1.0)),
+        ("sphere", Mesh3d::uv_sphere(1.0, 24, 12)),
+    ] {
+        for triangle in mesh.indices().as_chunks::<3>().0 {
+            let [first, second, third] = triangle.map(|index| mesh.vertices()[index as usize]);
+            let (along, up) = (
+                sub(second.position, first.position),
+                sub(third.position, first.position),
+            );
+            let facing = cross(along, up);
+            for vertex in [first, second, third] {
+                assert!(dot(facing, vertex.normal) > 0.0, "{name} {triangle:?}");
+            }
+            let [u1, v1] = [second.uv[0] - first.uv[0], second.uv[1] - first.uv[1]];
+            let [u2, v2] = [third.uv[0] - first.uv[0], third.uv[1] - first.uv[1]];
+            let area = u1 * v2 - u2 * v1;
+            let toward_u: [f32; 3] =
+                std::array::from_fn(|axis| (along[axis] * v2 - up[axis] * v1) / area);
+            let toward_v: [f32; 3] =
+                std::array::from_fn(|axis| (up[axis] * u1 - along[axis] * u2) / area);
+            let [x, y, z, side] = first.tangent;
+            let bitangent = cross(first.normal, [x, y, z]).map(|axis| axis * side);
+            assert!(dot(toward_u, [x, y, z]) > 0.0, "{name} {triangle:?}");
+            assert!(dot(toward_v, bitangent) < 0.0, "{name} {triangle:?}");
+        }
+    }
+}
+
 /// A scene's punctual lights and environment radiance reach its equality and
 /// its display list's fingerprint, field by field, so a retained frame never
 /// shows the lighting of the scene before; an invalid light makes the scene

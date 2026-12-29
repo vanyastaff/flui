@@ -416,6 +416,10 @@ fn scene3d_contract() {
                 s3d::glb_roundtrip_and_malformed_chunk_rejection,
             ),
             (
+                "the_made_meshes_face_outwards_and_carry_pictures_unmirrored",
+                s3d::the_made_meshes_face_outwards_and_carry_pictures_unmirrored,
+            ),
+            (
                 "bvh_sah_split_and_watertight_raycast",
                 s3d::bvh_sah_split_and_watertight_raycast,
             ),

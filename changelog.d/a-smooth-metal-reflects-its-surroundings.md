@@ -6,3 +6,7 @@
 ### Changed
 
 - **`flui-painting`**: `EnvironmentLight3d` has a `reflection` and is `Clone`, no longer `Copy`.
+
+### Fixed
+
+- **`flui-painting`**: `Mesh3d::uv_sphere` faces outwards. Its triangles were wound the other way, so a scene showed the inside of its far half, lit from below where the light is above, and a picture on it was mirrored.

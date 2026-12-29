@@ -235,5 +235,9 @@ fn radiance_past_white_is_kept_and_below_zero_is_none() {
         texels.iter().map(|(_, rgb)| rgb[0]).fold(0.0, f32::max)
     };
     assert!((brightest(0) - 4.0).abs() < 0.02, "{}", brightest(0));
-    assert!(brightest(3) > 3.0 && brightest(3) < 4.02, "{}", brightest(3));
+    assert!(
+        brightest(3) > 3.0 && brightest(3) < 4.02,
+        "{}",
+        brightest(3)
+    );
 }
