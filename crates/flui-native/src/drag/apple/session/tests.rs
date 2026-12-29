@@ -159,6 +159,7 @@ fn a_drags_data_is_served_by_its_type_until_nobody_can_ask() {
     let text = "public.utf8-plain-text";
     let drag = own_drag(Box::new(|_| ()));
     assert_eq!(drag.promised().collect::<Vec<_>>(), [text]);
+    assert_eq!(drag.allowed, MOVE_OR_COPY);
     assert_eq!(drag.serve_type("public.html"), None);
     // Another application reads after the session ended.
     drag.session_ended(Some(TransferActions::COPY));
