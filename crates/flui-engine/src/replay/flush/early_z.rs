@@ -2,7 +2,8 @@
 //!
 //! Strictly opaque, pixel-aligned axis-aligned rectangles, each cut by its
 //! scissor, get monotonically decreasing depths in `(0.0, 1.0)` and draw front
-//! to back in one compact 36-byte instanced draw, so hardware Hi-Z rejects what
+//! to back in one compact 36-byte instanced draw, and with them the solid part of each opaque
+//! rounded box ([`solid_part`]), so hardware Hi-Z rejects what
 //! they hide. Every other draw then tests that depth, in the order of its run in
 //! the segment. Recording has joined the runs of a kind (`record::run_order`),
 //! so a page comes to about one draw a kind (ADR-0510).
@@ -99,6 +100,13 @@ impl EarlyZState {
         self.passes
     }
 
+    /// The opaque rectangles of the last early-Z pass, those of solid parts among them, `None`
+    /// where no pass was drawn.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn opaque_rects_drawn(&self) -> Option<usize> {
+        (self.passes > 0).then_some(self.opaque_rects.len())
+    }
+
     /// Whether an early-Z pass since this state was made, or since a critical
     /// reclaim, drew a box or a circle through the compact rounded shader
     /// (`rect_rounded_z.wgsl`): each pass clears its arena and keeps its capacity.
@@ -148,6 +156,33 @@ fn is_compact_rounded_rect(inst: &RectInstance) -> bool {
         && inst.transform_translate[0] == 0.0
         && inst.transform_translate[1] == 0.0
         && inst.shape_flags == 0
+}
+
+/// The least area of [`solid_part`] worth a rectangle of its own, in device pixels: a smaller one
+/// hides less than its vertices cost.
+const LEAST_SOLID_AREA: f32 = 1024.0;
+
+/// The whole pixels a compact rounded box covers with its opaque colour, as one rectangle
+/// `[x, y, width, height]`: the box inset at each side by what its longer corner there takes,
+/// `r (1 - 1/√2)`, where a square between two arcs touches both. The centre of a pixel within it
+/// lies half a pixel or more inside every side and arc, which is where coverage is whole.
+///
+/// `None` for a box that hides nothing: a translucent one, a band, one its clip may cut, and one
+/// under [`LEAST_SOLID_AREA`].
+fn solid_part(inst: &RectInstance) -> Option<[f32; 4]> {
+    const CORNER: f32 = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
+    if inst.color[3] < 1.0 || inst.stroke_width != 0.0 || inst.clip_id != 0 {
+        return None;
+    }
+    let [x, y, width, height] = inst.bounds;
+    let [top_left, top_right, bottom_right, bottom_left] = inst.corner_radii;
+    let left = (x + top_left.max(bottom_left) * CORNER).ceil();
+    let top = (y + top_left.max(top_right) * CORNER).ceil();
+    let right = (x + width - top_right.max(bottom_right) * CORNER).floor();
+    let bottom = (y + height - bottom_right.max(bottom_left) * CORNER).floor();
+    let (width, height) = (right - left, bottom - top);
+    (width > 0.0 && height > 0.0 && width * height >= LEAST_SOLID_AREA)
+        .then_some([left, top, width, height])
 }
 
 /// Whether the compact glyph shader draws `glyph`: an axis-aligned quad, and
@@ -281,7 +316,8 @@ impl EarlyZState {
         self.clear_batches();
         let texels = |scissor: ScissorRect| scissor_texels(scissor, size, origin);
         // Decreasing depths in (0.0, 1.0) in the order the runs are drawn in.
-        let steps = segment.rect_batch.len() + segment.runs.len();
+        // A box takes two, its own and one before it for its solid part.
+        let steps = 2 * segment.rect_batch.len() + segment.runs.len();
         let mut step = 0_usize;
         let mut next_depth = || {
             step += 1;
@@ -309,6 +345,17 @@ impl EarlyZState {
                                     });
                                 }
                                 continue;
+                            }
+                            // Nearer than the box itself, so the box draws its edge alone, and
+                            // farther than whatever stands on it.
+                            let solid = solid_part(rect)
+                                .and_then(|part| cut_by_scissor(part, scissor, origin));
+                            if let Some(bounds) = solid {
+                                self.opaque_rects.push(CompactOpaqueRectInstance {
+                                    bounds,
+                                    color: rect.color,
+                                    depth_z: next_depth(),
+                                });
                             }
                             self.rounded_rects.push(CompactRoundedRectInstance {
                                 bounds: rect.bounds,

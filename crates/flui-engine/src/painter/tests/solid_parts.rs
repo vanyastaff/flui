@@ -1,0 +1,106 @@
+//! The solid part of an opaque rounded box hides what lies beneath it in a
+//! painter's-order early-Z pass (ADR-0427 §3), and changes no pixel.
+
+use super::*;
+use flui_foundation::geometry::{Point, RRect};
+use flui_painting::{paint::Paint, styling::Color};
+
+const SIZE: u32 = 128;
+
+/// The frame `draw` records, read back, and the opaque rectangles its early-Z pass drew.
+fn render(draw: impl FnOnce(&mut FramePainter)) -> (Vec<u8>, Option<usize>) {
+    let (device, queue) = test_device_and_queue();
+    let (target, _view) = crate::tests::support::create_target(
+        &device,
+        "Solid parts",
+        SIZE,
+        SIZE,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        (SIZE, SIZE),
+    );
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    painter.begin_frame().expect("frame begins");
+    draw(&mut painter);
+    painter
+        .render_to_texture(&target, &mut encoder)
+        .expect("frame renders");
+    painter.submit_encoder(encoder).expect("frame submits");
+    painter.finish_frame();
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, SIZE, SIZE);
+    (pixels, painter.replay.opaque_rects_drawn())
+}
+
+/// Boxes, circles and bands of every opacity that lie on each other, some cut by a rectangle.
+fn stack(painter: &mut FramePainter) {
+    let round = |left, top, right, bottom, radius| {
+        RRect::from_rect_circular(Rect::from_ltrb(left, top, right, bottom), radius)
+    };
+    let fill = |red, green, blue| Paint::fill(Color::rgb(red, green, blue));
+    painter.draw_rect(
+        Rect::from_ltrb(0.0, 0.0, 128.0, 128.0),
+        &fill(240, 240, 240),
+    );
+    painter.draw_rrect(round(8.0, 8.0, 120.0, 100.0, 24.0), &fill(200, 30, 30));
+    painter.draw_circle(Point::new(40.0, 50.0), 28.0, &fill(30, 160, 60));
+    painter.draw_rrect(
+        round(20.0, 30.0, 110.0, 90.0, 9.0),
+        &Paint::fill(Color::rgba(20, 20, 200, 120)),
+    );
+    painter.draw_rrect(round(50.0, 40.0, 116.0, 120.0, 16.0), &fill(250, 210, 40));
+    painter.draw_rrect(
+        round(54.0, 44.0, 112.0, 116.0, 12.0),
+        &Paint::stroke(Color::BLACK, 3.0),
+    );
+    painter.save();
+    painter.clip_rect(
+        Rect::from_ltrb(60.0, 60.0, 100.0, 126.0),
+        flui_painting::paint::Clip::HardEdge,
+    );
+    painter.draw_rrect(round(56.0, 70.0, 108.0, 124.0, 20.0), &fill(90, 90, 90));
+    painter.restore();
+}
+
+/// The stack draws alike in the early-Z pass, where a box hides what is under its solid part, and
+/// in the ordered one, where a path at the corner sends it and nothing is hidden.
+///
+/// Red-check: leave the corners out of `solid_part`, and the pixels past an arc take its colour.
+#[test]
+fn a_solid_part_hides_what_is_under_it_and_changes_no_pixel() {
+    let (hidden, solid) = render(stack);
+    let (ordered, none) = render(|painter| {
+        stack(painter);
+        let mut path = flui_painting::paint::Path::new();
+        path.move_to(Point::new(120.0, 128.0));
+        path.line_to(Point::new(128.0, 120.0));
+        path.line_to(Point::new(128.0, 128.0));
+        path.close();
+        painter.draw_path(&path, &Paint::fill(Color::WHITE));
+    });
+    assert_eq!(none, None, "a path takes the ordered route");
+    // The page, and the solid parts of the red box, the green circle, the yellow box and the grey
+    // one.
+    assert!(
+        solid.is_some_and(|solid| solid >= 5),
+        "{solid:?} opaque rectangles"
+    );
+    let differing: Vec<_> = (0..SIZE * SIZE)
+        .map(|at| (at % SIZE, at / SIZE))
+        .filter(|&(x, y)| x < 116 || y < 116)
+        .filter(|&(x, y)| {
+            let at = ((y * SIZE + x) * 4) as usize;
+            hidden[at..at + 4] != ordered[at..at + 4]
+        })
+        .collect();
+    assert!(
+        differing.is_empty(),
+        "{} pixels: {:?}",
+        differing.len(),
+        &differing[..8.min(differing.len())]
+    );
+}
