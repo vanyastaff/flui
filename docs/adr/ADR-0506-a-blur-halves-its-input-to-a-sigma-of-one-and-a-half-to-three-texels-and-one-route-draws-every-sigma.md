@@ -151,10 +151,10 @@ times its sigma. A kernel with an oblique line reaches `BlurKernel::reach()`, a 
   `blur_reduced_sigma` and `blur_renderer_reach`, and `MAX_BLUR_RADIUS`, are gone.
 - Good, because the reach no longer steps up where a pyramid takes over.
 - Bad, because a blur of sigma 3.3 to 12 runs 4 or 6 render passes where it ran 2, and one of 26 to 66 runs 10 or 12
-  where it ran 6 to 10. The passes past the first are a quarter of the frame and less. A tile-based GPU pays for each
-  pass it loads and stores; no phone has been timed.
-- Bad, because each pass rounds to the format of its target: in an 8-bit target a blur of sigma 100 rounds 12 times,
-  and a step at sigma 30, after 10 roundings, is drawn up to 2.5 codes off.
+  where it ran 6 to 10, each one fewer where its chain ends in it (§3). The passes past the first are a quarter of the
+  frame and less. A tile-based GPU pays for each pass it loads and stores; no phone has been timed.
+- Bad, because each pass rounds to the format of its target: in an 8-bit target a blur of sigma 100 rounds 11 times, and
+  12 with a step after it, and a step at sigma 30 was drawn up to 2.5 codes off after 10 roundings.
 - Bad, because the passes of one blur share few textures: each level has a size of its own, and the halving to it is
   read while the doubling from it is written. Seven panels of sigma 20 to 60 hold more than sixty. While a sigma
   animates or a panel changes its size the textures change with it, and those of the frame before are held until the

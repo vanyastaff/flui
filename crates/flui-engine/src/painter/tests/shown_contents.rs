@@ -285,6 +285,20 @@ fn a_page_of_contents_costs_one_pass_of_the_page() {
     assert_eq!(blurs(24), 24 * 4 + 1);
 }
 
+/// A blur holds the texels it leaves, a quarter of the pixels it shows, until its segment draws it: four
+/// blurs whose pixels are more than the window has are shown by one pass.
+#[test]
+fn a_blur_is_held_as_the_texels_it_leaves() {
+    let mut stage = Stage::new(WINDOW);
+    let drawn = frame(&mut stage, false, |painter| {
+        for at in 0..4 {
+            let area = Rect::from_xywh(20.0 + f64::from(at) * 20.0, 20.0, 400.0, 300.0);
+            blurred(painter, 6.0, |painter| label(painter, area));
+        }
+    });
+    assert_eq!(drawn.work.render_passes, 4 * 4 + 1);
+}
+
 /// The last segment of a frame shows contents of each kind from one texture each: the shadows from
 /// one.
 #[test]

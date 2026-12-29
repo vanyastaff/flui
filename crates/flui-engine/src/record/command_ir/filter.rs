@@ -505,7 +505,7 @@ impl ChainStep {
 /// Nested items replay in the same signed root-to-attachment coordinate system.
 ///
 /// Each stage framebuffer has an integer origin and extent. The final composite uses
-/// cropped UVs from [`Self::output_fb`]'s texel lattice, independently of its visible
+/// cropped UVs on the texels [`Self::makes`] names, independently of its visible
 /// bounds and inherited composite membership. Textures and preparation permits are
 /// acquired during replay and retain the existing completion ownership.
 pub(crate) struct FilterOp {
