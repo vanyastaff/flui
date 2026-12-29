@@ -1054,7 +1054,7 @@ found by its own locator and by no other. Debug builds resolve each answer befor
 
 ### Accessibility rules read the published tree and name its elements
 
-**Rule.** `SemanticsOwner::audit_unnamed`, `audit_target_size` and `audit_unreachable` walk the nodes an agent reads
+**Rule.** `SemanticsOwner::audit_unnamed`, `audit_target_size`, `audit_unreachable` and `audit_no_keyboard` walk the nodes an agent reads
 (the agent filter, past a scroll view's edge included) and answer the protocol's `AuditFinding`s
 with each element's `ElementRef`. An element is interactive when it advertises `invoke`,
 `toggle`, `set_value`, `select`, `expand` or `collapse`, not `show_context_menu`, which a
@@ -1072,6 +1072,8 @@ reaches the minimum. A target a fixed clip cuts is judged by what the clip leave
 names the bounds it was cut from. An element laid out with no size, or wholly outside the window with no
 node above it that publishes a scroll and not on a popup, is `unreachable`; a scrollable itself never is (a closed
 panel), nor is one a clip hides whole, which is published hidden and no agent reads.
+An element that takes no focus and is not disabled is `no_keyboard`, unless it or a node above it publishes a
+keyboard shortcut: a modal barrier names Escape, a selection toolbar the key that opens the same commands as a menu.
 
 **Why.** WCAG 2.5.8 exempts a target set in a sentence or held to the line-height of the text
 around it, which is what a paragraph's link region is: no change to the link fixes a height the

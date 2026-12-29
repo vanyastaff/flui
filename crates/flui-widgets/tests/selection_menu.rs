@@ -1308,6 +1308,35 @@ pub(crate) fn the_menu_key_and_assistive_technology_open_the_popup() {
     assert!(scene.field_focus.has_focus(), "the menu focused the field");
 }
 
+/// The key each platform opens a context menu with opens the popup of the focused field: a Mac's
+/// keyboard has no Menu key, so Control+Enter does it there, and it types no line.
+pub(crate) fn each_platforms_key_opens_the_popup() {
+    use flui_platform::TargetPlatform;
+    use flui_view::environment::PlatformConvention;
+
+    for (platform, key) in [
+        (TargetPlatform::MacOS, "Control+Enter"),
+        (TargetPlatform::iOS, "Control+Enter"),
+        (TargetPlatform::Android, "ContextMenu"),
+        (TargetPlatform::Windows, "Shift+F10"),
+    ] {
+        let mut scene = Scene::framed(
+            |field| field,
+            None,
+            |page| PlatformConvention::new(platform, page).boxed(),
+        );
+        let _ = scene.parts.field_focus.request_focus();
+        scene.parts.controller.set_selection(0, 5);
+        scene.settle();
+        scene.key(key);
+        assert_eq!(scene.popup(), strings(&EDITING), "{platform:?}: {key}");
+        assert_eq!(scene.parts.controller.text(), WORDS, "{platform:?}");
+        scene.key("Escape");
+        assert_eq!(scene.popup(), Vec::<String>::new(), "{platform:?}");
+        scene.t.finish();
+    }
+}
+
 /// Assistive technology cuts and pastes in a field that does not hold the
 /// focus: it opens the field's popup, which focuses the field, and clicks
 /// Cut, then Paste. The cut deletes once the clipboard took the text, and

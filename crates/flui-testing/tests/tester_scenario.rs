@@ -1451,6 +1451,7 @@ fn counting_button(
     Semantics::new()
         .role(SemanticsRole::Button)
         .label(label)
+        .on_focus(|_ctx| {})
         .on_click(move |_ctx| clicks.set(clicks.get() + 1))
         .child(SizedBox::new(width, height))
 }
@@ -1476,6 +1477,7 @@ fn a_semantics_action_reaches_the_handler_an_element_published() {
         Semantics::new()
             .role(SemanticsRole::TextInput)
             .label("Name")
+            .on_focus(|_ctx| {})
             .on_set_value(move |_ctx, value: &str| sink.borrow_mut().push(value.to_owned()))
             .child(SizedBox::new(80.0, 48.0)),
     )));
@@ -1582,6 +1584,10 @@ fn an_element_that_did_nothing_fails_the_step() {
         assert!(matches!(declined, TestError::Declined { .. }), "{declined}");
         assert_eq!(declined.diagnosis().verb, verb);
     }
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -1613,6 +1619,10 @@ fn an_error_says_in_words_what_it_was_about() {
         assert!(said.starts_with(start), "{said}");
         assert!(!said.contains("Locator {"), "{said}");
     }
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 

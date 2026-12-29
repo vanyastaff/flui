@@ -112,6 +112,12 @@ pub fn each_item_is_one_node_its_click_reaches_on_tap() {
                 assert_eq!(tapped.get(), None, "{name}: {label}");
             }
         }
+        if !tappable {
+            t.expect_finding(
+                flui_protocol::audit::AuditRule::NoKeyboard,
+                "an item without a tap lists `select` and refuses it",
+            );
+        }
         t.finish();
     }
 }

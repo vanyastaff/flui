@@ -12,6 +12,8 @@
 //!   reaches less than the minimum target once it is scrolled into view.
 //! - [`SemanticsOwner::audit_unreachable`]: an interactive element with no size, or outside the
 //!   window with nothing to scroll it in.
+//! - [`SemanticsOwner::audit_no_keyboard`]: an interactive element that takes no focus and has no
+//!   keys elsewhere.
 //!
 //! An element is interactive when it advertises an action that operates it
 //! (`invoke`, `toggle`, `set_value`, `select`, `expand`, `collapse`); focus and
@@ -39,6 +41,12 @@
 //! The slider that stands for a scroll view's position is no target: it covers
 //! the whole view, assistive technology sets its value, and a pointer in it
 //! reaches the content. It is neither judged nor what a missed target lands on.
+//!
+//! The keyboard operates an element that takes the focus. One that does not is spared where it, or
+//! an element above it, publishes the keys that do the same (`keyboard_shortcut`, the web's
+//! `aria-keyshortcuts`): a dialog's barrier names Escape, and the toolbar of a text selection, which
+//! leaves the focus in the text, names the key that opens the same commands as a menu. A disabled
+//! element is spared too. WCAG 2.1.1 asks for a way to operate by keys, not for a stop of Tab.
 //!
 //! Two kinds of target are not judged, from what the tree publishes:
 //!
@@ -322,8 +330,8 @@ impl SemanticsOwner {
         })
     }
 
-    /// Every interactive element the keyboard does not reach, in tree order: it takes no focus,
-    /// so Tab passes it by, and nothing above it acts for it (module docs).
+    /// Every interactive element the keyboard does not operate, in tree order: it takes no focus,
+    /// and neither it nor an element above it publishes the keys that do the same (module docs).
     ///
     /// # Errors
     ///
@@ -351,8 +359,8 @@ impl SemanticsOwner {
                     AuditRule::NoKeyboard,
                     ElementRef::new(placement.window, id),
                     format!(
-                        "this {} answers a pointer and takes no focus, so the keyboard does not \
-                         reach it: give it a `Focus` and the action its key runs",
+                        "this {} takes no focus, so no key does what a pointer does here: use a `RawButton` or \
+                         a `Focus` with actions, or name the keys (`Semantics::keyboard_shortcut`)",
                         role_name(wire.role)
                     ),
                 ));
@@ -406,6 +414,15 @@ fn scrolls(node: &NodeRef<'_>) -> bool {
     .any(Option::is_some)
 }
 
+/// Whether `node`, a slider, stands for a scroll view's position. That of a view that loops has no end
+/// to publish, so it is told by the view it is in.
+fn stands_for_a_scroll(node: &NodeRef<'_>) -> bool {
+    scrolls(node)
+        || node
+            .parent()
+            .is_some_and(|above| above.role() == accesskit::Role::ScrollView)
+}
+
 /// Whether `node`, of `role`, is a link set inline in text (module docs): a
 /// `link` with a sibling the agent reads that has a name and operates nothing.
 fn is_inline_link(node: &NodeRef<'_>, role: Role, filter: AgentFilter) -> bool {
@@ -447,7 +464,7 @@ fn has_keys_elsewhere(node: &NodeRef<'_>) -> bool {
 /// Whether a pointer operates `node`, which reads as `wire`: an interactive element but the slider
 /// that stands for a scroll view's position (module docs).
 fn is_target(node: &NodeRef<'_>, wire: &Node) -> bool {
-    is_interactive(&wire.actions) && !(wire.role == Role::Slider && scrolls(node))
+    is_interactive(&wire.actions) && !(wire.role == Role::Slider && stands_for_a_scroll(node))
 }
 
 /// Whether `actions` include one that operates the control (module docs).

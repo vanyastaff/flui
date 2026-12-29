@@ -544,6 +544,11 @@ fn the_slider_of_a_scroll_view_is_neither_judged_nor_a_larger_target() {
     f.add(Some(6), 7, (10.0, 210.0, 20.0, 20.0), |c| {
         button(c, Some("Small in a slider"));
     });
+    f.add(Some(1), 8, (200.0, 200.0, 100.0, 100.0), |c| {
+        c.set_role(SemanticsRole::ScrollView);
+        c.set_label("A wheel that loops");
+    });
+    f.add(Some(8), 9, (0.0, 0.0, 20.0, 20.0), |c| slider(c, false));
     f.flush();
     let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
     let findings = f
@@ -634,6 +639,60 @@ fn a_minimum_target_is_a_finite_positive_extent() {
         assert!(
             !minimum.admits(width, height),
             "a {width} × {height} region is not admitted"
+        );
+    }
+}
+
+/// The keyboard reaches a control that takes the focus, and one that publishes, itself or by what is
+/// above it, the keys that do the same. Spared too: a disabled control, and what operates nothing.
+#[test]
+fn a_control_with_no_focus_and_no_keys_is_out_of_the_keyboards_reach() {
+    let mut f = Fixture::new();
+    f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| c.set_label("Page"));
+    f.add(Some(1), 2, (0.0, 0.0, 48.0, 48.0), |c| {
+        button(c, Some("Pointer only"));
+    });
+    f.add(Some(1), 3, (50.0, 0.0, 48.0, 48.0), |c| {
+        button(c, Some("Focusable"));
+        c.add_action(
+            SemanticsAction::Focus,
+            flui_semantics::SemanticsActionHandler::new(|_| {}),
+        );
+    });
+    f.add(Some(1), 4, (100.0, 0.0, 48.0, 48.0), |c| {
+        button(c, Some("Disabled"));
+        c.set_enabled(Some(false));
+    });
+    f.add(Some(1), 5, (150.0, 0.0, 48.0, 48.0), |c| {
+        button(c, Some("Dismiss"));
+        c.set_keyboard_shortcut("Escape");
+    });
+    f.add(Some(1), 6, (0.0, 50.0, 200.0, 48.0), |c| {
+        c.set_role(SemanticsRole::Toolbar);
+        c.set_keyboard_shortcut("Shift+F10");
+    });
+    f.add(Some(6), 7, (0.0, 0.0, 48.0, 48.0), |c| {
+        button(c, Some("Copy"));
+    });
+    f.add(Some(1), 8, (0.0, 100.0, 200.0, 48.0), |c| {
+        c.set_role(SemanticsRole::Toolbar);
+    });
+    f.add(Some(8), 9, (0.0, 0.0, 48.0, 48.0), |c| {
+        button(c, Some("Share"));
+    });
+    f.flush();
+    let findings = f
+        .owner
+        .audit_no_keyboard(placement())
+        .expect("the published tree reads");
+    let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
+    assert_eq!(nodes, [element(2), element(9)], "{findings:#?}");
+    for finding in &findings {
+        assert_eq!(finding.rule, AuditRule::NoKeyboard);
+        assert!(
+            finding.detail.starts_with("this button takes no focus"),
+            "{}",
+            finding.detail
         );
     }
 }

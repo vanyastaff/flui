@@ -79,6 +79,10 @@ fn a_tap_and_a_long_press_reach_the_element_they_name() {
         (1, 1),
         "a long press, and no tap"
     );
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -103,6 +107,10 @@ fn a_secondary_tap_is_a_right_click_and_a_tap_is_not() {
     assert_eq!((clicks.get(), taps.get()), (1, 0), "a right click");
     t.tap(&find::text("Note"));
     assert_eq!((clicks.get(), taps.get()), (1, 1), "a primary tap");
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -527,6 +535,10 @@ fn each_matcher_holds_exactly_where_its_name_says() {
         Vec::<&str>::new(),
         "rows whose matcher held otherwise"
     );
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -561,6 +573,10 @@ fn the_reads_answer_from_the_published_tree() {
         settled.frame,
         flui_protocol::client::Connection::now(t.connection()).frame
     );
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -573,6 +589,10 @@ fn settle_names_a_repeating_animation_and_freeze_at_holds_its_frame() {
     assert_eq!(
         still,
         flui_protocol::client::Connection::now(t.connection()).frame
+    );
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
     );
     t.finish();
 

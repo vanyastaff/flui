@@ -14,7 +14,6 @@ use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::SingleChildLayoutDelegate;
 use flui_rendering::pipeline::PipelineCell;
 use flui_scheduler::{FrameTiming, PostFrameHandle};
-use flui_semantics::SemanticsRole;
 use flui_view::BoxedView;
 use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
@@ -220,7 +219,6 @@ impl ViewState<PlacedToolbar> for PlacedToolbarState {
         let keyed = Semantics::new()
             .container(true)
             .explicit_child_nodes(true)
-            .role(SemanticsRole::Toolbar)
             .keyboard_shortcut(menu_keys(PlatformConvention::of(ctx)))
             .child(look);
         CustomSingleChildLayout::new(layout).child(keyed)
