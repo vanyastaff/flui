@@ -4,8 +4,11 @@
 //! line shows the hyphen of the face that glyph is in in its place, and is as wide as with it, so
 //! a break whose hyphen leaves the box is not taken.
 
+use std::ops::Range;
+
 use parley::layout::{BreakReason, LineBreakData, YieldData};
 use parley::{Alignment, AlignmentOptions, Cluster, Layout, Line, Run};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::breaking::longest_line;
@@ -46,7 +49,8 @@ impl Hyphen {
     /// The hyphen `cluster` of `text` shows where a line ends with it; `None` for one that is no
     /// soft hyphen.
     fn of(cluster: &Cluster<'_, Unpainted>, text: &str) -> Option<Self> {
-        if !is_soft_hyphen(cluster, text) {
+        // It has a glyph for the hyphen to stand in for.
+        if !is_soft_hyphen(cluster.text_range(), text) || cluster.glyphs().count() != 1 {
             return None;
         }
         let (glyph, advance) = hyphen_of(&cluster.run())?;
@@ -55,15 +59,12 @@ impl Hyphen {
     }
 }
 
-/// Whether `cluster` of `text` is a soft hyphen alone, with a glyph for the hyphen to stand in for.
-fn is_soft_hyphen(cluster: &Cluster<'_, Unpainted>, text: &str) -> bool {
-    let mut characters = text
-        .get(cluster.text_range())
-        .into_iter()
-        .flat_map(str::chars);
-    characters.next() == Some(SOFT_HYPHEN)
-        && characters.next().is_none()
-        && cluster.glyphs().count() == 1
+/// Whether the cluster of `range` of `text` is a soft hyphen alone.
+fn is_soft_hyphen(range: Range<usize>, text: &str) -> bool {
+    let cluster = text
+        .get(range)
+        .and_then(|text| text.strip_prefix(SOFT_HYPHEN));
+    cluster.is_some_and(str::is_empty)
 }
 
 /// The hyphen of the face `run` is in and how wide it is there: U+2010, or the hyphen-minus
@@ -120,13 +121,12 @@ pub(super) fn fit_hyphens(
     hyphenated
 }
 
-/// Where the lines of a text may end, by which a line is told from its width alone: Parley says
-/// how wide the line it broke is, and which text it holds once all of them are broken.
+/// Where the lines of a text may end, by which a line is told from its width: Parley says how wide
+/// the line it broke is, and which text it holds only once all of them are broken.
 struct ClusterEnds {
     ends: Vec<ClusterEnd>,
-    /// The ends the widths told wrong: of a line, by the cluster it starts at and the width it was
-    /// broken in, the clusters before its end.
-    corrected: Vec<((usize, u32), usize)>,
+    /// The ends the widths told wrong, each a byte of the text.
+    corrected: FxHashMap<Broken, usize>,
 }
 
 /// The end of a cluster, in the order of the text.
@@ -137,12 +137,25 @@ struct ClusterEnd {
     sum: f64,
     /// Whether a line may end there and keep its words whole.
     is_place: bool,
+    is_hard_break: bool,
     /// How wide the hyphen is that a line ends with there.
     hyphen: Option<f32>,
 }
 
+/// What a line is broken from, which says where it ends: the byte it starts at, and the bits of
+/// the width it is broken in.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Broken {
+    start: usize,
+    most: u32,
+}
+
 impl ClusterEnds {
-    fn of(layout: &Layout<Unpainted>, text: &str) -> Self {
+    /// Those of `text`, whose `layout` is left with no line wrapped or stretched, so that its
+    /// clusters are as wide as they are among the others.
+    fn of(layout: &mut Layout<Unpainted>, text: &str) -> Self {
+        layout.set_alignment(Alignment::Start, AlignmentOptions::default());
+        layout.break_all_lines(None);
         let mut places = line_segmenter().segment_str(text).peekable();
         let mut ends = Vec::with_capacity(text.len());
         let mut sum = 0.0;
@@ -154,18 +167,21 @@ impl ClusterEnds {
                 let mut of_run = None;
                 for cluster in run.clusters() {
                     let range = cluster.text_range();
+                    let byte = range.end;
                     sum += f64::from(cluster.advance());
-                    while places.next_if(|&place| place < range.end).is_some() {}
-                    let is_place = places.peek() == Some(&range.end);
-                    let is_soft = is_place && is_soft_hyphen(&cluster, text);
-                    let hyphen = is_soft
+                    while places.next_if(|&place| place < byte).is_some() {}
+                    let is_place = places.peek() == Some(&byte);
+                    // No hyphen is shown where the text ends. A soft hyphen inside a ligature has no
+                    // glyph until a line ends there.
+                    let hyphen = (is_place && byte < text.len() && is_soft_hyphen(range, text))
                         .then(|| *of_run.get_or_insert_with(|| hyphen_of(&run)))
                         .flatten();
                     ends.push(ClusterEnd {
-                        byte: range.end,
+                        byte,
                         advance: cluster.advance(),
                         sum,
                         is_place,
+                        is_hard_break: cluster.is_hard_line_break(),
                         hyphen: hyphen.map(|(_, advance)| advance),
                     });
                 }
@@ -173,7 +189,7 @@ impl ClusterEnds {
         }
         Self {
             ends,
-            corrected: Vec::new(),
+            corrected: FxHashMap::default(),
         }
     }
 
@@ -189,9 +205,9 @@ impl ClusterEnds {
         if let Some((alignment, _)) = aligned {
             layout.set_alignment(alignment, AlignmentOptions::default());
         }
-        let mut told: Vec<ToldLine> = Vec::new();
+        let mut told: Vec<(Broken, usize)> = Vec::new();
         let mut breaker = layout.break_lines();
-        let mut start = 0;
+        let (mut start, mut before) = (0, 0.0);
         for index in 0_usize.. {
             let mut most = if index < above { width } else { f32::MAX };
             let mut reach = f32::INFINITY;
@@ -202,98 +218,102 @@ impl ClusterEnds {
                 let Some(YieldData::LineBreak(line)) = breaker.break_next() else {
                     break None;
                 };
-                let end = self.end_of(start, &line, most);
-                let hyphen = self.hyphen_at(end, line.reason);
+                let broken = Broken {
+                    start,
+                    most: most.to_bits(),
+                };
+                let end = self.end_of(broken, before, &line);
+                let hyphen = self.hyphen_at(end, &line);
                 let advance = line.metrics.advance;
                 // A line that is as wide shaped again at its new end has no place before.
-                if advance + hyphen <= width || hyphen == 0.0 || advance >= reach {
-                    break Some((end, hyphen));
-                }
-                if !breaker.revert() {
-                    break Some((end, hyphen));
+                if advance + hyphen <= width
+                    || hyphen == 0.0
+                    || advance >= reach
+                    || !breaker.revert()
+                {
+                    break Some((broken, end, hyphen, advance));
                 }
                 reach = advance;
                 most = advance.next_down();
             };
-            let Some((end, hyphen)) = line else {
+            let Some((broken, end, hyphen, advance)) = line else {
                 break;
             };
             // Confines Parley's public line-width escape hatch to allocation alignment.
             if let Some((_, box_width)) = aligned {
                 breaker.set_prior_line_width(box_width - hyphen);
             }
-            told.push(ToldLine { start, end, most });
+            told.push((broken, end));
+            before = self
+                .at(end)
+                .map_or(before + f64::from(advance), |end| end.sum);
             start = end;
         }
         breaker.finish();
-        let wrong = told.iter().zip(layout.lines()).find_map(|(told, line)| {
-            let byte = line.text_range().end;
-            let is_told = told.end.checked_sub(1).and_then(|last| self.ends.get(last));
-            (is_told.is_some_and(|end| end.byte != byte)).then_some((told, byte))
-        });
-        let Some((line, byte)) = wrong else {
-            return true;
-        };
-        let end = self.ends.partition_point(|end| end.byte < byte) + 1;
-        self.corrected
-            .push(((line.start, line.most.to_bits()), end));
-        false
+        let ended = layout.lines().map(|line| line.text_range().end);
+        let wrong = told
+            .into_iter()
+            .zip(ended)
+            .find(|((_, told), ended)| told != ended);
+        // The lines before it are broken alike the next time, and so is it: an end is corrected
+        // once.
+        wrong.is_none_or(|((broken, _), ended)| self.corrected.insert(broken, ended).is_some())
     }
 
-    /// How wide the hyphen of a line is that ends for `reason` with the first `end` clusters.
-    fn hyphen_at(&self, end: usize, reason: BreakReason) -> f32 {
-        let last = end.checked_sub(1).and_then(|last| self.ends.get(last));
-        last.filter(|_| reason == BreakReason::Regular)
-            .and_then(|end| end.hyphen)
-            .unwrap_or(0.0)
+    /// The cluster that ends at `byte`; `None` where that is inside one, as Parley may end a line.
+    fn at(&self, byte: usize) -> Option<&ClusterEnd> {
+        let index = self.ends.binary_search_by_key(&byte, |end| end.byte);
+        index.ok().and_then(|index| self.ends.get(index))
     }
 
-    /// How many clusters stand before the end of `line`, which starts after `start` of them and was
-    /// broken `most` wide: up to the end its width comes nearest to.
-    fn end_of(&self, start: usize, line: &LineBreakData, most: f32) -> usize {
-        if line.reason == BreakReason::None {
-            return self.ends.len();
+    /// How wide the hyphen of `line` is, which ends at the byte `end`.
+    fn hyphen_at(&self, end: usize, line: &LineBreakData) -> f32 {
+        // One that white space hangs from ends with that.
+        let may = line.reason == BreakReason::Regular && line.metrics.hanging_advance == 0.0;
+        let end = may.then(|| self.at(end)).flatten();
+        end.and_then(|end| end.hyphen).unwrap_or(0.0)
+    }
+
+    /// The byte `line` ends at, `broken` with text `before` wide in front of it: the end its width
+    /// comes nearest to, where no hard break says it.
+    fn end_of(&self, broken: Broken, before: f64, line: &LineBreakData) -> usize {
+        if let Some(&end) = self.corrected.get(&broken) {
+            return end;
         }
-        let known = (start, most.to_bits());
-        if let Some((_, end)) = self.corrected.iter().rev().find(|(line, _)| *line == known) {
-            return *end;
-        }
-        let before = start.checked_sub(1).map_or(0.0, |last| self.ends[last].sum);
-        let reach = before + f64::from(line.metrics.advance);
-        let rest = &self.ends[start.min(self.ends.len())..];
-        let near = rest.partition_point(|end| end.sum < reach);
-        let may_end = |end: &ClusterEnd| end.is_place || line.reason == BreakReason::Emergency;
-        let after = rest[near..].iter().position(may_end).map(|at| near + at);
-        let earlier = rest[..near].iter().rposition(may_end);
-        let off = |at: &usize| (rest[*at].sum - reach).abs();
-        // Of the places at one width the breaker takes the last.
-        let after = after.map(|at| {
-            let level = |end: &&ClusterEnd| end.sum == rest[at].sum;
-            let level = rest[at..].iter().take_while(level).count();
-            at + rest[at..at + level].iter().rposition(may_end).unwrap_or(0)
-        });
-        let nearest = match (earlier, after) {
-            (Some(earlier), Some(after)) if off(&earlier) < off(&after) => earlier,
-            (earlier, after) => after.or(earlier).unwrap_or(0),
+        let first = self.ends.partition_point(|end| end.byte <= broken.start);
+        let rest = &self.ends[first..];
+        let last = self.ends.last().map_or(0, |end| end.byte);
+        let ends_there = |end: &&ClusterEnd| match line.reason {
+            BreakReason::Regular => end.is_place,
+            _ => true,
         };
-        start + nearest + 1
+        let end = match line.reason {
+            BreakReason::None => None,
+            BreakReason::Explicit => rest.iter().find(|end| end.is_hard_break),
+            BreakReason::Regular | BreakReason::Emergency => {
+                let reach = before + f64::from(line.metrics.advance);
+                let off = |end: &ClusterEnd| (end.sum - reach).abs();
+                let (short, long) = rest.split_at(rest.partition_point(|end| end.sum < reach));
+                let short = short.iter().rfind(ends_there);
+                // Of the places at one width the breaker takes the last.
+                let long = long.iter().find(ends_there).map(|first| {
+                    let level = long.iter().take_while(|end| end.sum <= first.sum);
+                    level.filter(ends_there).last().unwrap_or(first)
+                });
+                match (short, long) {
+                    (Some(short), Some(long)) if off(short) < off(long) => Some(short),
+                    (short, long) => long.or(short),
+                }
+            }
+        };
+        end.map_or(last, |end| end.byte)
     }
-}
-
-/// A line as its width told it.
-struct ToldLine {
-    /// How many clusters stand before it,
-    start: usize,
-    /// and before its end.
-    end: usize,
-    /// The width it was broken in.
-    most: f32,
 }
 
 /// The narrowest width of `text`, laid out as `layout`, whose narrowest and widest are `widths`
-/// with nothing drawn at a soft hyphen.
+/// with nothing drawn at a soft hyphen. The layout of a text with one is left with no line wrapped.
 pub(in crate::parley_text) fn narrowest_with_hyphens(
-    layout: &Layout<Unpainted>,
+    layout: &mut Layout<Unpainted>,
     text: &str,
     (narrowest, widest): (f32, f32),
 ) -> f32 {

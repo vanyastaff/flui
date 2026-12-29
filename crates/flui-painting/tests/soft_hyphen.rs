@@ -8,7 +8,7 @@ use flui_painting::styling::Color;
 use flui_painting::typography::{TextAlign, TextOverflow, TextSpan, TextStyle};
 use flui_painting::{TextContext, TextPainter};
 
-use super::text_rewrap::{fonts, painted, painter};
+use super::text_rewrap::{everything, fonts, keeping_nothing, painted, painter};
 
 /// The glyphs `painter` paints that ink, line after line: each baseline, id and place.
 fn inked(painter: &TextPainter) -> Vec<(f32, u16, f32)> {
@@ -196,4 +196,68 @@ fn a_cut_line_has_no_hyphen_inside_it() {
     soft.layout(&mut ctx, 0.0, 60.0).expect("lays out");
     plain.layout(&mut ctx, 0.0, 60.0).expect("lays out");
     assert_eq!(inked(&soft), inked(&plain));
+}
+
+/// Texts whose lines are not told by their width alone: blank lines after a hyphen, a mark on the
+/// space a line ends with, a soft hyphen inside a ligature, two in a row, one that ends the text.
+///
+/// Red-check: tell a line that ends at a hard break by its width, which that of blank lines is too.
+/// ```diff
+/// src/parley_text/shape/hyphen.rs
+/// -            BreakReason::Explicit => rest.iter().find(|end| end.is_hard_break),
+/// +            BreakReason::Explicit => rest.iter().rfind(|end| end.is_hard_break),
+/// ```
+#[test]
+fn every_text_stands_in_every_box_as_it_does_laid_out_there() {
+    let texts = [
+        "inter\u{ad}national\n\n\n",
+        "inter\u{ad}national\r\n\r\n\n\nin\u{ad}ter",
+        "an inter\u{ad}na \u{301}yyyy",
+        "stuf\u{ad}fy of\u{ad}fice waf\u{ad}fle ef\u{ad}fi\u{ad}cient",
+        "in\u{ad}\u{ad}ter \u{200b}\u{ad}na",
+        "a b international\u{ad}",
+        "AV\u{ad}AV To\u{ad}To \u{62f}\u{627}\u{631}\u{ad}\u{62f}\u{627} in\u{ad}ter",
+        "\u{ad}inter\u{ad} national\u{ad}\nly",
+    ];
+    let fonts = fonts();
+    for text in texts {
+        for align in [
+            TextAlign::Start,
+            TextAlign::Center,
+            TextAlign::End,
+            TextAlign::Justify,
+        ] {
+            let set = || painter(TextSpan::new(text)).with_text_align(align);
+            let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
+            let mut moved = set();
+            for step in 0..60 {
+                let width = f64::from(step).mul_add(2.7, 1.0);
+                let mut fresh = set();
+                moved.layout(&mut ctx, 0.0, width).expect("lays out");
+                fresh.layout(&mut fresh_ctx, 0.0, width).expect("lays out");
+                assert_eq!(
+                    everything(&moved, &mut ctx, text.len()),
+                    everything(&fresh, &mut fresh_ctx, text.len()),
+                    "{text:?} {align:?} at {width}"
+                );
+                let narrowest = fresh.min_intrinsic_width(&mut fresh_ctx).expect("measures");
+                let lines = fresh.line_metrics();
+                let widest = lines.iter().map(|line| line.width).fold(0.0, f64::max);
+                assert!(
+                    width < narrowest || widest <= width + 0.01,
+                    "{text:?} {align:?}: a line {widest} wide in a box of {width}"
+                );
+            }
+        }
+    }
+}
+
+/// A soft hyphen that ends the text shows nothing, and takes no room.
+#[test]
+fn a_soft_hyphen_at_the_end_of_the_text_takes_no_room() {
+    let mut ctx = TextContext::new(&fonts());
+    let mut soft = painter(TextSpan::new("a b international\u{ad}"));
+    soft.layout(&mut ctx, 0.0, 500.0).expect("lays out");
+    let narrowest = soft.min_intrinsic_width(&mut ctx).expect("measures");
+    assert_eq!(narrowest, width_of("international", &mut ctx));
 }

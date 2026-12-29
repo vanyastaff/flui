@@ -671,12 +671,12 @@ impl TextContext {
         if !widths.min.is_finite() || !widths.max.is_finite() {
             return Err(TextLayoutError::NonFiniteGeometry);
         }
+        let of_text = (widths.min, widths.max);
+        let narrowest = narrowest_with_hyphens(into.layout_mut(), &text, of_text);
         into.layout_mut().break_all_lines(paragraph.shaped_width());
         into.forget();
         into.text = text;
-        let widths = (widths.min, widths.max);
-        let narrowest = narrowest_with_hyphens(into.laid_out(), &into.text, widths);
-        into.content_widths = (narrowest, widths.1);
+        into.content_widths = (narrowest, widths.max);
         into.set_closer = sets_closer(paragraph);
         into.one_line_box = set_one_line_box(paragraph);
         Ok(())

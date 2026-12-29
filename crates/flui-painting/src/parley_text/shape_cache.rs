@@ -325,8 +325,8 @@ impl Shaping {
         if !widths.min.is_finite() || !widths.max.is_finite() {
             return Err(TextLayoutError::NonFiniteGeometry);
         }
-        let widths = (widths.min, widths.max);
-        let narrowest = narrowest_with_hyphens(self.laid_out(), &self.text, widths);
+        let (text, widths) = (Arc::clone(&self.text), (widths.min, widths.max));
+        let narrowest = narrowest_with_hyphens(self.layout_mut(), &text, widths);
         self.content_widths = (narrowest, widths.1);
         Ok(true)
     }

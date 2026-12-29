@@ -298,7 +298,7 @@ glyph without advance the character has, in its run, size and fill, and nothing 
 as wide as with it, for the break, the alignment, the caret and the least intrinsic width alike: a break
 whose hyphen leaves the box is not taken. Parley does not say where a line it has just broken ends, so
 `ClusterEnds` tells it from the line's width and asks the broken layout once at the end; an end told wrong
-is corrected and the lines are broken again. Such a text is broken at each new width, since no range of
+is corrected and the lines are broken again. A text with such a line is broken at each new width, since no range of
 widths is known to keep its lines.
 
 A text on one line, left to right, of one style and a glyph a cluster, is kept as a `Label`

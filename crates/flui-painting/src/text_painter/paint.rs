@@ -181,7 +181,8 @@ impl TextPainter {
     /// ink its glyphs put outside it. It is read off the lines, and nothing is built for it.
     ///
     /// `None` before a layout and where only the painting tells: a span has a background, a
-    /// shadow or a decoration, a line is cut or was taken over from a layout at another width, or
+    /// shadow or a decoration, a line is cut, ends with the hyphen of a soft one or was taken over from
+    /// a layout at another width, or
     /// a face gives no bounds.
     #[must_use]
     pub fn ink_bounds(&self) -> Option<Rect<f64>> {
