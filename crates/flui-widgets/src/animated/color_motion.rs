@@ -146,7 +146,7 @@ impl ColorMotion {
         self.motion.settle(at)
     }
 
-    /// Draws with `draw`, all of it in the one colour it is handed, as
+    /// Draws with `draw`, all of it in the one colour it is handed, from the origin of the box, as
     /// [`CustomPaintContext::draw_in_moving_color`] says. A colour at rest that shows nothing
     /// draws nothing.
     pub fn draw(&self, ctx: &mut CustomPaintContext<'_>, draw: impl FnOnce(&mut Canvas, Color)) {
@@ -155,7 +155,7 @@ impl ColorMotion {
             None => {
                 let color = self.value();
                 if !color.is_transparent() {
-                    draw(ctx.canvas(), color);
+                    ctx.draw_apart(|canvas| draw(canvas, color));
                 }
             }
         }

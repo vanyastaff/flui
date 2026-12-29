@@ -14,8 +14,9 @@ use flui_foundation::{ChangeNotifier, Listenable, Subscription};
 use flui_layer::{ColorTrack, TrackTime, TransformTrack};
 use flui_objects::{
     RenderAnimatedBackdropBlur, RenderAnimatedBlur, RenderAnimatedClipRRect, RenderAnimatedOpacity,
-    RenderAnimatedTransform, RenderContainer, TranslationFraction,
+    RenderAnimatedTransform, RenderContainer, RenderCustomPaint, TranslationFraction,
 };
+use flui_painting::DrawOp;
 use flui_painting::paint::{ImageFilter, Paint};
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
@@ -668,7 +669,7 @@ pub(crate) fn a_container_changes_its_colour_with_no_frame_of_the_tree() {
     assert_eq!(shown(&mut t), (None, false));
 }
 
-/// A disc a [`ColorMotion`] moves the colour of, black or white, with no view rebuilt for it.
+/// A square a [`ColorMotion`] moves the colour of, black or white, with no view rebuilt for it.
 #[derive(Clone, StatefulView)]
 struct Lamp {
     /// Set by the state, for the test to retarget through.
@@ -692,6 +693,9 @@ impl LampMotion {
     }
 }
 
+/// How far to the right a [`LampPainter`] leaves its canvas before it draws the square.
+const SHIFT: f64 = 7.0;
+
 #[derive(Debug)]
 struct LampPainter(Rc<LampMotion>);
 
@@ -699,6 +703,7 @@ impl CustomPainter for LampPainter {
     fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
         self.0.paints.set(self.0.paints.get() + 1);
         let whole = Rect::from_origin_size(Point::ZERO, ctx.size());
+        ctx.canvas().translate(SHIFT, 0.0);
         self.0.color.borrow().draw(ctx, |canvas, color| {
             canvas.draw_rect(whole, &Paint::fill(color));
         });
@@ -760,8 +765,8 @@ impl ViewState<Lamp> for LampState {
 
 /// A painter's colour goes to each target with no frame from the tree between, from the colour
 /// shown where it is turned back, and is plain ink at rest; the painter lets the run go there. A
-/// curve the raster side is not told calls the painter at each frame, and a stopped clock and a
-/// tree without one are drawn as they stand.
+/// curve the raster side is not told calls the painter at each frame. The ink stands at the origin
+/// of the box all along, whatever transform the painter left.
 ///
 /// Red-check: follow without the clock of the runtime, and no track is stated.
 /// ```diff
@@ -783,10 +788,22 @@ pub(crate) fn a_painters_colour_moves_with_no_frame_of_the_tree() {
     t.settle();
     let lamp = switch.borrow().clone().expect("a mounted lamp");
     let light = |color: Color| f64::from(color.to_premultiplied_oklab().l);
+    let left = (t.frame().only::<RenderCustomPaint>())
+        .expect("one square")
+        .to_window
+        .expect("a placed square")
+        .translation_component()
+        .0;
     // The lightness shown now, and whether a track draws it.
     let shown = |t: &mut Tester| {
         let tints = t.frame().tints();
-        let fills = t.frame().draw_list().colors();
+        let drawn = t.frame().draw_list();
+        for command in &drawn {
+            if matches!(command.op, DrawOp::Rect { .. }) {
+                assert_eq!(command.transform.translation_component().0, left);
+            }
+        }
+        let fills = drawn.colors();
         match (&tints[..], &fills[..]) {
             ([tint], [Color::WHITE]) => (light(*tint), true),
             ([], [fill]) => (light(*fill), false),

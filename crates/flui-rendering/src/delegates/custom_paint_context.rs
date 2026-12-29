@@ -103,7 +103,7 @@ impl<'a> CustomPaintContext<'a> {
                 canvas.save_count(),
                 count,
                 "a painter must pair every canvas.save()/save_layer() with a matching restore() \
-                 before paint() returns and before it draws in a moving colour",
+                 before paint() returns and before it draws apart",
             );
             canvas.restore();
             self.own_save = OwnSave::Due;
@@ -199,10 +199,9 @@ impl<'a> CustomPaintContext<'a> {
     /// (ADR-0439 §2). When the track settles the host tells the painter
     /// ([`CustomPainter::motion_settled`]) and paints again.
     ///
-    /// Draws stated from the origin of the box: a transform or a clip the painter left on
-    /// [`Self::canvas`] ends here, and it draws outside of its own saves. `draw` is handed the
-    /// colour the track rests at where the track is not to be drawn: once it has settled, and on
-    /// a canvas apart from a scene ([`Self::draw_within`], [`Self::without_text`]).
+    /// `draw` stands apart from the rest of the painting, as in [`Self::draw_apart`]. It is handed
+    /// the colour the track rests at where the track is not to be drawn: once it has settled, and
+    /// on a canvas apart from a scene ([`Self::draw_within`], [`Self::without_text`]).
     ///
     /// # Panics
     ///
@@ -212,16 +211,36 @@ impl<'a> CustomPaintContext<'a> {
         track: &ColorTrack,
         draw: impl FnOnce(&mut Canvas, Color),
     ) {
-        self.end_own_save();
         let settled = self.settled.is_some_and(|at| track.settles_at() <= at);
-        match &mut self.surface {
-            Surface::Node(recorder) if !settled => {
+        if !settled && matches!(self.surface, Surface::Node(_)) {
+            self.end_own_save();
+            if let Surface::Node(recorder) = &mut self.surface {
                 recorder.with_tint(track.clone(), |recorder| {
                     draw(recorder.canvas(), Color::WHITE);
                 });
             }
-            _ => draw(self.canvas(), track.color_at(TrackTime::REST)),
+        } else {
+            let rest = track.color_at(TrackTime::REST);
+            self.draw_apart(|canvas| draw(canvas, rest));
         }
+    }
+
+    /// Draws with `draw` from the origin of the box: a transform or a clip the painter left on
+    /// [`Self::canvas`] ends before it, and one that `draw` leaves ends with it. On the canvas of
+    /// [`Self::draw_within`] and of [`Self::without_text`] what was left before still holds.
+    ///
+    /// # Panics
+    ///
+    /// In a build with debug assertions, inside a save of the painter.
+    pub fn draw_apart(&mut self, draw: impl FnOnce(&mut Canvas)) {
+        self.end_own_save();
+        let canvas = match &mut self.surface {
+            Surface::Node(recorder) => recorder.canvas(),
+            Surface::Canvas(canvas) => canvas,
+        };
+        canvas.save();
+        draw(canvas);
+        canvas.restore();
     }
 
     /// The size of the box to paint; paint stays inside it.

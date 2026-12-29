@@ -109,7 +109,7 @@ impl TrackedValue for Color {
 /// The owner of one implicitly animated value, for a widget over
 /// `RenderAnimatedTransform`, `RenderAnimatedOpacity`, `RenderAnimatedBlur`,
 /// `RenderAnimatedBackdropBlur` or `RenderAnimatedClip`, and for the colour of a
-/// `RenderContainer`.
+/// `RenderContainer` or of a painter ([`ColorMotion`](super::ColorMotion)).
 ///
 /// A new target is stated as a track, with the animation held at that target, when its motion
 /// has a closed form the raster side evaluates (a spring, a [`Cubic`](flui_animation::Cubic)
@@ -124,7 +124,8 @@ pub(crate) struct TrackedMotion<T: TrackedValue> {
     /// to no runtime.
     clock: Option<ClockSource>,
     vsync: Option<Vsync>,
-    /// The run stated last, kept after it settles until the animation runs instead.
+    /// The run stated last, kept after it settles until the animation runs instead or
+    /// [`settle`](Self::settle) lets go of it.
     run: Option<TrackedRun<T>>,
 }
 

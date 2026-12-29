@@ -278,6 +278,23 @@ impl IndicationStyle {
     }
 }
 
+/// The place of the strongest interaction state of `states` among them, in the order of
+/// [`StateLayerAlpha`]; 0 for none.
+fn strength(states: WidgetStates) -> u8 {
+    [
+        WidgetState::Hovered,
+        WidgetState::FocusVisible,
+        WidgetState::Pressed,
+        WidgetState::Dragged,
+    ]
+    .into_iter()
+    .zip(1..)
+    .filter(|&(state, _)| states.contains_state(state))
+    .map(|(_, place)| place)
+    .last()
+    .unwrap_or(0)
+}
+
 /// The state layer's fade into `states`.
 fn enter_duration(states: WidgetStates) -> Duration {
     if states.contains_state(WidgetState::Dragged)
@@ -426,6 +443,8 @@ pub(crate) struct Indication {
     layer: RefCell<Option<ColorMotion>>,
     /// Whether the layer is moving toward a colour that shows.
     layer_wanted: Cell<bool>,
+    /// The states whose colour the layer moves toward or shows.
+    layer_states_shown: Cell<WidgetStates>,
     waves: RefCell<Vec<Wave>>,
     /// The layer's repaint listener, held for its drop; `None` until the layer starts.
     layer_listening: RefCell<Option<Subscription>>,
@@ -466,6 +485,7 @@ impl Indication {
             style: RefCell::new(style),
             layer: RefCell::new(None),
             layer_wanted: Cell::new(false),
+            layer_states_shown: Cell::new(WidgetStates::default()),
             waves: RefCell::new(Vec::new()),
             layer_listening: RefCell::new(None),
             contacts: RefCell::new(Vec::new()),
@@ -623,7 +643,8 @@ impl Indication {
         if let Some(layer) = self.layer.borrow_mut().as_mut()
             && layer.target() != target
         {
-            let duration = if target.opacity() > layer.value().opacity() {
+            let entered = strength(effective) >= strength(self.layer_states_shown.get());
+            let duration = if entered && !target.is_transparent() {
                 enter_duration(effective)
             } else {
                 STATE_EXIT
@@ -631,7 +652,9 @@ impl Indication {
             let motion = MotionSpec::default()
                 .duration(duration)
                 .curve(curves::LINEAR);
-            layer.retarget(target, &motion);
+            if layer.retarget(target, &motion) {
+                self.layer_states_shown.set(effective);
+            }
         }
         self.repaint.notify_listeners();
         self.detach_when_idle();

@@ -24,7 +24,8 @@ use flui_sdk::painting::{Alignment, DrawOp};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, GestureDetector, OverflowBox, Row, SizedBox, Text, WidgetState, WidgetStatesController,
+    Align, GestureDetector, OverflowBox, Row, SizedBox, Text, WidgetState, WidgetStateProperty,
+    WidgetStatesController,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
@@ -685,6 +686,60 @@ pub fn a_hover_fades_with_no_frame_of_the_tree() {
     hover(&mut t, 500.0, 500.0);
     t.pump_for(ms(300));
     assert!(!painted(&mut t), "the painter came off");
+    t.finish();
+}
+
+/// A state of another colour is entered in its own time at an equal strength, and left through the
+/// colours between: 45 ms to a drag, 150 ms back to the hover.
+///
+/// Red-check: tell an entry by the strength of the colour, and the drag is on its way at 100 ms.
+/// ```diff
+/// src/ripple.rs
+/// -            let entered = strength(effective) >= strength(self.layer_states_shown.get());
+/// +            let entered = target.opacity() > layer.value().opacity();
+/// ```
+pub fn a_state_of_another_colour_is_entered_in_its_own_time() {
+    let (hovered, dragged) = (Color::BLUE.with_opacity(0.1), Color::RED.with_opacity(0.1));
+    let states = WidgetStatesController::default();
+    let mut t = mount(well().states_controller(states.clone()).overlay_color(
+        WidgetStateProperty::resolve_with(move |states| {
+            if states.contains_state(WidgetState::Dragged) {
+                Some(dragged)
+            } else {
+                (states.contains_state(WidgetState::Hovered)).then_some(hovered)
+            }
+        }),
+    ));
+    // The state layer at rest, `None` while it moves.
+    let resting = |t: &mut Tester| {
+        assert!(t.frame().tints().len() <= 1);
+        if !t.frame().tints().is_empty() {
+            return None;
+        }
+        t.frame()
+            .draw_list()
+            .iter()
+            .find_map(|command| match &command.op {
+                DrawOp::RRect { paint, .. } => Some(paint.color),
+                _ => None,
+            })
+    };
+    states.update(WidgetState::Hovered, true);
+    t.pump_for(ms(100));
+    assert_eq!(resting(&mut t), Some(hovered));
+    states.update(WidgetState::Dragged, true);
+    t.pump_for(ms(100));
+    assert_eq!(resting(&mut t), Some(dragged));
+
+    states.update(WidgetState::Dragged, false);
+    t.pump_for(ms(30));
+    let [between] = t.frame().tints()[..] else {
+        panic!("a moving layer");
+    };
+    assert!(
+        between.red_f32() > 0.1 && between.blue_f32() > 0.1,
+        "{between:?}"
+    );
     t.finish();
 }
 

@@ -1,7 +1,8 @@
 ### Added
 
 - **`flui-rendering`**: `CustomPaintContext::draw_in_moving_color` draws a part of a painter's picture in a colour that follows a
-  `ColorTrack`, with no call of the painter on the way, and `CustomPainter::motion_settled` tells it that the track rests.
+  `ColorTrack`, with no call of the painter on the way, `CustomPainter::motion_settled` tells it that the track rests, and
+  `CustomPaintContext::draw_apart` draws from the origin of the box whatever the painter left on the canvas.
 - **`flui-widgets`**: `ColorMotion`, a colour for a painter that goes to each target by a track where the raster side can draw it,
   and `MotionScope`, the clocks it runs on.
 - **`flui-testing`**: `Frame::tints`, the moving colours of the presented scene as they are drawn.

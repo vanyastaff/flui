@@ -5358,6 +5358,13 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
 /// -            CustomPaintContext::paint_with(ctx, background.as_ref(), self.settled);
 /// +            CustomPaintContext::paint_with(ctx, background.as_ref(), None);
 /// ```
+/// Red-check: do not wrap the settled ink, and the ink after it stands at 5.
+/// ```diff
+/// ../flui-rendering/src/delegates/custom_paint_context.rs
+/// -        canvas.save();
+///          draw(canvas);
+/// -        canvas.restore();
+/// ```
 /// Red-check: leave out the mark a panic would lose, and the painters are not painted again.
 /// ```diff
 /// src/proxy/custom_paint.rs
@@ -5392,7 +5399,12 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
                 ctx.draw_within(INK, |ctx| ctx.draw_in_moving_color(&self.track, ink));
             } else {
                 ctx.canvas().translate(5.0, 0.0);
-                ctx.draw_in_moving_color(&self.track, ink);
+                ctx.draw_in_moving_color(&self.track, |canvas, color| {
+                    ink(canvas, color);
+                    canvas.translate(5.0, 0.0);
+                });
+                // Nothing of the above is left for what the painter draws next.
+                ctx.canvas().draw_rect(INK, &Paint::fill(Color::RED));
             }
         }
         fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
@@ -5448,7 +5460,8 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
     for fails in [false, true] {
         let (mut run, told) = mount(false, fails);
         assert_eq!(tints(&run), [dims.color_at(half); 2]);
-        assert_eq!(ink(&run), [(0.0, Color::WHITE); 2]);
+        let beside = |ink| [(0.0, ink), (0.0, Color::RED), (0.0, ink), (0.0, Color::RED)];
+        assert_eq!(ink(&run), beside(Color::WHITE));
         assert_eq!(run.owner_mut().settle_tracks(half), 0, "on its way");
         let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             run.owner_mut().settle_tracks(end)
@@ -5457,7 +5470,7 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
         assert_eq!(*told.borrow(), [end; 2]);
         run.pump();
         assert_eq!(tints(&run), [], "the colour alone");
-        assert_eq!(ink(&run), [(0.0, Color::BLACK); 2]);
+        assert_eq!(ink(&run), beside(Color::BLACK));
         assert_eq!(run.owner_mut().settle_tracks(end), 0, "told once");
     }
 

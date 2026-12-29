@@ -426,6 +426,10 @@ fn ink_feedback_contracts() {
             ink_ripple::a_hover_fades_with_no_frame_of_the_tree,
         ),
         (
+            "ink_ripple::a state of another colour is entered in its own time",
+            ink_ripple::a_state_of_another_colour_is_entered_in_its_own_time,
+        ),
+        (
             "ink_ripple::a resting well holds no state layer animation",
             ink_ripple::a_resting_well_holds_no_state_layer_animation,
         ),
