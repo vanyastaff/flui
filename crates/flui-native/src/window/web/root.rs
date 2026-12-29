@@ -30,7 +30,7 @@
 
 use flui_foundation::geometry::EdgeInsets;
 use wasm_bindgen::{JsCast as _, JsValue};
-use web_sys::{Document, HtmlCanvasElement, HtmlElement};
+use web_sys::{Document, Element, HtmlCanvasElement, HtmlElement};
 
 use crate::owner::web::{CanvasWrites, HostSlots};
 
@@ -163,6 +163,15 @@ impl PageRoot {
     /// Whether the canvas is the page's, whose layout the page owns.
     pub(crate) fn is_page_canvas(&self) -> bool {
         matches!(self.owner, Owner::Page { .. })
+    }
+
+    /// What fills the screen when the window does: all the host put in the page, or the page's
+    /// canvas, whose surroundings are the page's.
+    pub(crate) fn filling(&self) -> Element {
+        match &self.owner {
+            Owner::Host { root } => root.clone().into(),
+            Owner::Page { .. } => self.canvas.clone().into(),
+        }
     }
 
     pub(crate) fn canvas(&self) -> &HtmlCanvasElement {

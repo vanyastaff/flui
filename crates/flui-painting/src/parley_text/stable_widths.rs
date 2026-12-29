@@ -105,6 +105,14 @@ impl StableWidths {
         }
     }
 
+    /// The same widths, and the ones down to `min`.
+    pub(super) fn down_to(self, min: f32) -> Self {
+        Self {
+            min: min.min(self.min),
+            ..self
+        }
+    }
+
     /// Whether breaking at `width` is known to end every line where it ends now.
     pub(super) fn holds(&self, width: f32) -> bool {
         self.min <= width && width <= self.max

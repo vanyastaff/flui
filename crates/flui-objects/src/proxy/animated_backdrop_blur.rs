@@ -2,9 +2,9 @@
 
 use std::rc::Rc;
 
-use flui_animation::Animation;
-use flui_foundation::inspect::{Fields, Inspect, Unit};
-use flui_layer::{BackdropGroupKey, BlurTrack, MotionTrack};
+use flui_animation::{Animation, ConstantAnimation};
+use flui_foundation::inspect::{Fields, Inspect, Unit, Untyped, Value};
+use flui_layer::{BackdropGroupKey, BlurTrack, LensMix, LensTrack, MotionTrack};
 use flui_painting::paint::{BlendMode, TileMode};
 use flui_rendering::context::PaintContext;
 use flui_rendering::layout::{Hooks, Render, RenderConfig, Through, Tracked};
@@ -24,7 +24,8 @@ const EDGES: TileMode = TileMode::Mirror;
 ///
 /// Past the edges of the surface behind it the blur reads that surface mirrored, so glass at the edge
 /// of a window is as opaque as elsewhere. A deviation that is not finite is not taken. At zero or
-/// under it the child is painted alone and no backdrop is read, but for a pane of a group: the first
+/// under it the child is painted alone and no backdrop is read, but for one with a
+/// [lens](Self::with_lens) and for a pane of a group: the first
 /// of a group reads the backdrop for all, and its leaving would change what the others show. Layout
 /// and hit testing are the child's. With no child it paints nothing. Another filter, or one that
 /// does not move, is [`RenderBackdropFilter`](super::RenderBackdropFilter)'s.
@@ -34,6 +35,8 @@ pub struct RenderAnimatedBackdropBlur {
     sigma: Tracked<f64, BlurTrack>,
     #[affects(paint)]
     group: Option<BackdropGroupKey>,
+    #[affects(paint)]
+    lens: Tracked<Option<LensMix>, LensTrack>,
 }
 
 impl RenderAnimatedBackdropBlur {
@@ -44,6 +47,7 @@ impl RenderAnimatedBackdropBlur {
         Self {
             sigma: Sigma::new(sigma),
             group: None,
+            lens: Tracked::new(Rc::new(ConstantAnimation::new(None))),
         }
     }
 
@@ -53,6 +57,44 @@ impl RenderAnimatedBackdropBlur {
     pub fn with_group(mut self, group: impl Into<Option<BackdropGroupKey>>) -> Self {
         self.group = group.into();
         self
+    }
+
+    /// Shows the blurred backdrop through the pane of glass `lens` holds, flat while it holds `None`, the
+    /// default, and through `shown` until the node is mounted. Behind glass the backdrop is read at a
+    /// blur of zero too.
+    #[must_use]
+    pub fn with_lens(
+        mut self,
+        lens: Rc<dyn Animation<Option<LensMix>>>,
+        shown: Option<LensMix>,
+    ) -> Self {
+        self.lens = Tracked::showing(lens, shown);
+        self
+    }
+
+    /// The whole motion of the lens, drawn in place of the value given to [`Self::with_lens`], which is
+    /// held where `track` rests; state it after that.
+    #[must_use]
+    pub fn with_lens_track(mut self, track: Option<LensTrack>) -> Self {
+        self.lens = self.lens.with_track(track);
+        self
+    }
+
+    /// The lens the animation states, where a drawn track rests.
+    #[must_use]
+    pub fn lens(&self) -> Option<&LensMix> {
+        self.lens.value().as_ref()
+    }
+
+    /// The motion of the lens the node's layer carries, as [`Self::drawn_track`] is that of the blur.
+    #[must_use]
+    pub fn drawn_lens_track(&self) -> Option<&LensTrack> {
+        self.lens.track()
+    }
+
+    /// What the node's layer sees the backdrop through.
+    fn glass(&self) -> Option<LensTrack> {
+        (self.lens.track().cloned()).or_else(|| self.lens().map(|lens| LensTrack::still(*lens)))
     }
 
     /// The whole motion of the standard deviation, as
@@ -86,6 +128,10 @@ impl Inspect for RenderAnimatedBackdropBlur {
         out.field("sigma", &self.sigma())
             .unit(Unit::LogicalPx)
             .default(&0.0_f64);
+        if let Some(lens) = self.lens() {
+            #[expect(deprecated, reason = "a lens is a composite with no typed value")]
+            out.value("lens", Value::Debug(Untyped::new(lens)));
+        }
     }
 }
 
@@ -94,7 +140,9 @@ impl Render for RenderAnimatedBackdropBlur {
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.paint(|shown, ctx| {
         let node = shown.node;
-        if ctx.child_count() == 0 || (blur_motion::is_clear(&node.sigma) && node.group.is_none()) {
+        let glass = node.glass();
+        let shows_all = glass.is_none() && node.group.is_none();
+        if ctx.child_count() == 0 || (blur_motion::is_clear(&node.sigma) && shows_all) {
             ctx.paint_child();
             return;
         }
@@ -102,7 +150,7 @@ impl Render for RenderAnimatedBackdropBlur {
             blur_motion::filter(&node.sigma, EDGES),
             BlendMode::SrcOver,
             node.group.clone(),
-            None,
+            glass,
             PaintContext::paint_children_in_order,
         );
     });

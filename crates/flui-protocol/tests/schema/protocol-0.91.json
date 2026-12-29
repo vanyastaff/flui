@@ -5250,6 +5250,10 @@
           "$ref": "#/$defs/Availability",
           "default": "unavailable"
         },
+        "native_views": {
+          "$ref": "#/$defs/Availability",
+          "default": "unavailable"
+        },
         "outgoing_drag": {
           "$ref": "#/$defs/Availability"
         },
@@ -7580,6 +7584,9 @@
           "$ref": "#/$defs/Capability"
         },
         "minimizes": {
+          "$ref": "#/$defs/Capability"
+        },
+        "native_views": {
           "$ref": "#/$defs/Capability"
         },
         "observes_minimized": {
@@ -11210,12 +11217,6 @@
           ]
         },
         "numbering": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "numeric_region": {
           "type": [
             "string",
             "null"

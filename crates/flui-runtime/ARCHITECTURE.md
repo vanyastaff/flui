@@ -673,7 +673,9 @@ The popups follow the acknowledged tree just before that refresh (`follow_popups
 at a later settlement: each shows the page the tree holds for it, and what it had open over a page it lost
 ends before the new one shows (ADR-0536 §6, `a_queued_page_takes_input_once_its_frame_settles`,
 `a_page_that_takes_a_popup_over_ends_the_press_on_the_last`).
-Between the layout of a frame and its paint `show_popups` asks the window for each popup whose page was laid
+Between the layout of a frame and its paint `show_laid_out` asks the window for each native view whose node
+has an area for the first time (ADR-0577 §5, `a_view_is_made_at_its_size_and_shown_once_ready` of
+`flui-widgets`) and for each popup whose page was laid
 out or stands elsewhere since it was asked last (ADR-0536 §3), at the point the tree puts the page's corner
 (`a_menu_at_the_window_edge_opens_past_it`). A minimized window is asked for nothing: the page rebuilds as
 the window comes back, and that frame asks (`a_popup_opened_while_minimized_is_shown_on_return`).

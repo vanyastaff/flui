@@ -105,6 +105,7 @@ impl GpuReplay {
                 clip: Some(&op.clip),
                 scissor: op.scissor,
                 foreground_is_coverage: false,
+                never_clamps: false,
             },
             &mut ctx.for_attachment((backing.width(), backing.height())),
             target,

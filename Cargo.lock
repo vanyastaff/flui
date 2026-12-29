@@ -2207,6 +2207,8 @@ version = "0.1.0-dev"
 dependencies = [
  "flui",
  "toml",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

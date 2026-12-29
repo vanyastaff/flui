@@ -991,6 +991,7 @@ pub(crate) mod support {
                     locks_orientation: WindowCapability::NOT_ON_THIS_PLATFORM,
                     popups: WindowCapability::Native,
                     menu_bar: WindowCapability::NOT_ON_THIS_PLATFORM,
+                    native_views: WindowCapability::NOT_ON_THIS_PLATFORM,
                     reports_presentation: WindowCapability::Absent(
                         CapabilityAbsence::NOT_ON_THIS_DEVICE
                     ),

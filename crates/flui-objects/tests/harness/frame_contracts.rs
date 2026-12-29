@@ -393,6 +393,10 @@ const DRAWN_TO_BE_MEASURED: &[(&str, &str)] = &[
     ("RenderIcon", "it draws one glyph"),
     ("RenderEditable", "a field draws in many parts"),
     (
+        "RenderNativeView",
+        "it draws one command, whose box is known",
+    ),
+    (
         "RenderSkeleton",
         "its band is laid over the anchor, which a paint alone reads",
     ),

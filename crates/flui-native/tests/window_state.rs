@@ -645,18 +645,8 @@ fn a_command_admitted_before_a_capability_change_is_superseded() {
         "focus, then the capabilities"
     );
 
-    assert_eq!(
-        window.apply(early_title),
-        Err(ApplyError::Superseded {
-            command: title.clone()
-        })
-    );
-    assert_eq!(
-        window.apply(early_maximize),
-        Err(ApplyError::Superseded {
-            command: maximize.clone()
-        })
-    );
+    assert_eq!(window.apply(early_title), Err(ApplyError::Superseded));
+    assert_eq!(window.apply(early_maximize), Err(ApplyError::Superseded));
     assert_eq!(
         window.state(),
         after,
@@ -692,12 +682,7 @@ fn a_command_admitted_for_another_window_is_superseded() {
         .clone()
         .admit(&first.state().capabilities)
         .expect("the first window takes titles");
-    assert_eq!(
-        second.apply(for_first),
-        Err(ApplyError::Superseded {
-            command: title.clone()
-        })
-    );
+    assert_eq!(second.apply(for_first), Err(ApplyError::Superseded));
     assert_eq!(
         title.admit(&WindowCapabilities::ALL),
         Err(AdmissionError::Unpublished),

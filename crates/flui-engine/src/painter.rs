@@ -146,6 +146,9 @@ pub struct FramePainter {
     /// track at rest, until the frame names one.
     track_time: flui_layer::TrackTime,
 
+    /// The native views the frame shows (ADR-0577).
+    native_views: native_views::NativeViews,
+
     /// The order of the stripes the frame's display has, for its text to take (ADR-0528);
     /// `None` for one without, and for every frame no display shows.
     stripes: Option<flui_platform::SubpixelOrder>,
@@ -636,6 +639,7 @@ impl FramePainter {
             suppressed_layer_depth: 0,
             region_pass: 0,
             track_time: flui_layer::TrackTime::REST,
+            native_views: native_views::NativeViews::default(),
             stripes: None,
             memory_pass_deferred: false,
             draw_memory_closed: false,
@@ -1883,6 +1887,7 @@ mod image_filter;
 mod layer;
 mod mask_blur;
 mod mesh_surface;
+pub(crate) mod native_views;
 mod opacity_elision;
 pub(crate) mod overlay_marks;
 pub(crate) mod poisoned;

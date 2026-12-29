@@ -95,10 +95,10 @@ pub use proxy::{
     RenderClipRSuperellipse, RenderClipRect, RenderColorFiltered, RenderColoredBox,
     RenderCustomPaint, RenderDecoratedBox, RenderErrorBox, RenderFollowerLayer,
     RenderIgnoreBaseline, RenderImageFiltered, RenderLeaderLayer, RenderMask, RenderMeshGradient,
-    RenderOpacity, RenderOverPopups, RenderPaintAnchor, RenderPhysicalModel, RenderPhysicalShape,
-    RenderPopup, RenderRepaintBoundary, RenderSemanticsAnnotations, RenderShaderMask,
-    RenderShimmerMask, RenderSkeleton, RenderSubtreeAnchor, RenderVisibility, ScrollItems,
-    ScrolledItem, TransformMotion, ValueTrack,
+    RenderNativeView, RenderOpacity, RenderOverPopups, RenderPaintAnchor, RenderPhysicalModel,
+    RenderPhysicalShape, RenderPopup, RenderRepaintBoundary, RenderSemanticsAnnotations,
+    RenderShaderMask, RenderShimmerMask, RenderSkeleton, RenderSubtreeAnchor, RenderVisibility,
+    ScrollItems, ScrolledItem, TransformMotion, ValueTrack,
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,

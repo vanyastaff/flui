@@ -21,6 +21,7 @@ use crate::observation::{Observation, Phase, Subscription, WeakObservation};
 
 mod fullscreen_hold;
 mod menu_bar;
+mod native_view;
 mod orientation_hold;
 mod popup;
 mod screen_hold;
@@ -29,6 +30,8 @@ pub use fullscreen_hold::FullscreenHold;
 use fullscreen_hold::FullscreenHolds;
 use menu_bar::MenuBarClaims;
 pub use menu_bar::WindowMenuBar;
+pub use native_view::WindowNativeView;
+use native_view::WindowNativeViews;
 pub use orientation_hold::OrientationHold;
 use orientation_hold::OrientationHolds;
 use popup::Popups;
@@ -80,6 +83,7 @@ struct Shared {
     fullscreen: FullscreenHolds,
     popups: Popups,
     menu_bar: MenuBarClaims,
+    native_views: WindowNativeViews,
 }
 
 impl Shared {
@@ -561,6 +565,7 @@ impl WindowSource {
                 fullscreen: FullscreenHolds::default(),
                 popups: Popups::default(),
                 menu_bar: MenuBarClaims::default(),
+                native_views: WindowNativeViews::default(),
             }),
             states: Observation::transient(),
             published: Cell::new(None),
@@ -684,7 +689,7 @@ impl WindowSource {
     }
 
     /// Close the window's handles: later calls answer closed and every
-    /// subscription and what hears of a popup or of the menu bar is released.
+    /// subscription and what hears of a popup, a native view or the menu bar is released.
     /// Idempotent.
     pub fn close(&self) {
         self.shared.closed.set(true);
@@ -694,6 +699,7 @@ impl WindowSource {
         first.contain(|| self.drain());
         self.shared.popups.release(&mut first);
         self.shared.menu_bar.release(&mut first);
+        self.shared.native_views.release(&mut first);
         first.resume();
     }
 }
@@ -705,6 +711,7 @@ impl Drop for WindowSource {
         self.states.release(&mut first);
         self.shared.popups.release(&mut first);
         self.shared.menu_bar.release(&mut first);
+        self.shared.native_views.release(&mut first);
     }
 }
 

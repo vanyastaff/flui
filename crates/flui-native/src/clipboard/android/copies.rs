@@ -40,7 +40,7 @@ pub(super) struct Copy {
 
 impl Copies {
     /// Write `media`, a file each. A type too long for a file's name, or one
-    /// that is no `type/subtype`, is left out.
+    /// that is no `type/subtype`, is left out; a copy of none has no folder.
     ///
     /// # Errors
     ///
@@ -48,7 +48,6 @@ impl Copies {
     pub(super) fn store(&self, media: &[Media]) -> io::Result<Copy> {
         let name = fresh_name();
         let folder = self.folder.join(&name);
-        std::fs::create_dir_all(&folder)?;
         let mut types = Vec::with_capacity(media.len());
         for (mime, bytes) in media {
             // The number keeps the order: `FluiClips` answers a reader that
@@ -60,6 +59,9 @@ impl Copies {
                     "a clipboard format has no name a file takes"
                 );
                 continue;
+            }
+            if types.is_empty() {
+                std::fs::create_dir_all(&folder)?;
             }
             if let Err(error) = std::fs::write(folder.join(&file), bytes) {
                 let _ = std::fs::remove_dir_all(&folder);
@@ -367,5 +369,9 @@ mod tests {
                 .is_file(),
             "its separators are part of a name"
         );
+        copies.keep_only(None);
+        let none = copies.store(&[media("..", b"2")]).expect("nothing fails");
+        assert_eq!(none.types, [""; 0]);
+        assert!(!copies.folder.join(&none.name).exists(), "no folder for it");
     }
 }

@@ -244,6 +244,7 @@ support = [
     "Messages",
     "MotionBuilder",
     "MotionScope",
+    "NativeViewState",
     "Navigation",
     "NavigationBlockerState",
     "NavigationCause",

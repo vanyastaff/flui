@@ -3,7 +3,7 @@
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Lerp;
 use flui_painting::parley_text::{InlineBoxSpec, ParagraphLayout, ParagraphSpec};
-use flui_painting::typography::{BaselineShift, SharedText, TextOverflow, TextStyle};
+use flui_painting::typography::{BaselineShift, FontWeight, SharedText, TextOverflow, TextStyle};
 use flui_painting::{FontCollection, TextContext, TextLayoutError};
 
 const ROBOTO: &[u8] = include_bytes!("../assets/fonts/Roboto-Regular.ttf");
@@ -244,6 +244,19 @@ pub(crate) fn a_shift_that_is_no_number_is_refused() {
             refused.map(|_| ())
         );
     }
+    // The paragraph's shift is one of the size of the phrase that inherits it.
+    let root = roboto().with_font_size(1.0);
+    let root = root.with_baseline_shift(BaselineShift::Em(1e38));
+    let spans = [(
+        SharedText::from("x"),
+        Some(TextStyle::new().with_font_size(10.0)),
+    )];
+    let spec = ParagraphSpec::new(&spans, SIZE, TextDirection::Ltr).default_style(&root);
+    let refused = context_of(ROBOTO).shape(&spec).map(|_| ());
+    assert!(
+        matches!(refused, Err(TextLayoutError::InvalidBaselineShift { .. })),
+        "{refused:?}"
+    );
 }
 
 /// The paragraph's own style shifts what no span's does, the ellipsis that cuts it too, and a span
@@ -284,6 +297,33 @@ pub(crate) fn a_script_asks_the_font_it_is_drawn_in() {
         panic!("one run: {found:?}")
     };
     assert!((size / SIZE - 2.0 / 3.0).abs() < 0.001, "{size}");
+}
+
+/// A phrase drawn in the heavier face of its family is placed by the numbers of that one.
+pub(crate) fn a_script_asks_the_face_of_its_weight() {
+    const LIGHT: &[u8] = include_bytes!("../assets/fonts/probe-mono-100.ttf");
+    const HEAVY: &[u8] = include_bytes!("../assets/fonts/probe-mono-600.ttf");
+    let fonts = FontCollection::new();
+    let heavy = with_script(HEAVY, BaselineShift::Superscript, 500, 250);
+    for font in [LIGHT, heavy] {
+        fonts.register_font(font).expect("the fixture font loads");
+    }
+    let script = |weight, adjustment| {
+        let style = TextStyle::new()
+            .with_font_family("FLUI Probe Mono")
+            .with_baseline_shift(BaselineShift::Superscript);
+        let spans = [(SharedText::from("A"), Some(style))];
+        let root = TextStyle::new().with_font_weight(weight);
+        let spec = ParagraphSpec::new(&spans, SIZE, TextDirection::Ltr).default_style(&root);
+        let spec = spec.font_weight_adjustment(adjustment);
+        let layout = TextContext::new(&fonts).shape(&spec).expect("it shapes");
+        runs(&layout)[0].0 / SIZE
+    };
+    let (light, heavy) = (script(FontWeight::W100, 0), script(FontWeight::W600, 0));
+    assert!((light - 2.0 / 3.0).abs() < 0.001, "{light}");
+    assert!((heavy - light).abs() > 0.05, "{heavy}");
+    // The weight a reader asks all text to have more of.
+    assert_eq!(script(FontWeight::W100, 500), heavy);
 }
 
 /// A line that a shift by hand makes higher is as high where an ellipsis cuts it.
