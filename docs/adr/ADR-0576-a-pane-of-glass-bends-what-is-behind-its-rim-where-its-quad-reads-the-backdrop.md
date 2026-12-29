@@ -58,7 +58,8 @@ even map that keeps its area.
 (`ClipSlot`): the norm of its corner and the gradient of it, for circles and superellipses. A lens takes
 corners and slopes that slot refuses as too sharp to cover a pixel by; a mask then cuts the pane. The normals of a
 shape with small corners break along its diagonals. The direction is taken from the same shape with
-corners as round as the bevel is wide, which agrees with it along the sides and has no break.
+corners as round as the bevel is wide, which agrees with it along the sides and has no break. The light takes it with corners as round as the light is wide where
+that is wider, and the bend does not.
 
 **§4 The reads.** The flat part takes one. A bent pixel shows a stretch of the backdrop, longest at the
 edge; eight reads are spread from the near end of the stretch of red to the far end of that of blue, and
@@ -75,7 +76,8 @@ segment's table of clips, beside the one that cuts the pane. A pane the pass of 
 ### Consequences
 
 - Good, because a pane with a lens takes the passes and textures of one without, in a group too.
-- Good, because the lens can move: its numbers are instance data, and no kept texture depends on them.
+- Good, because the lens can move: its numbers are instance data, and no kept texture depends on them. A
+  `LensTrack` moves them with no frame of the tree (ADR-0439 §2).
 - Bad, because a corner longer than half of a side is cut where an `RRect` whose opposite corner is short keeps
   it: a decoration with those radii has another outline than its glass.
 - Bad, because the filter covers the whole pane where a clip shows a sliver of it: the rim may show what the
@@ -96,6 +98,7 @@ segment's table of clips, beside the one that cuts the pane. A pane the pass of 
   a pane grown and one squeezed; a turned pane against an upright one, one drawn in the
   pass of its neighbours against one in its own and one under two clips, the light, and the passes of a group.
 - `a_box_under_glass_repaints_the_rim_that_bends_it` holds the partial frame.
+- `track_damage_readback.rs` holds a tick of a moving lens to a full frame.
 - `text_stripes_readback.rs` holds that text a lens reads has no stripes.
 - `warm_up_tests.rs` draws a lens in each kind of pass and builds no pipeline.
 

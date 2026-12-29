@@ -1124,6 +1124,39 @@ mod mesh {
         play("many of each", &mixed, 1.1);
     }
 
+    /// Numbers a track may hold and a mesh may not: it shows some mesh, and none of NaN.
+    #[test]
+    fn a_mesh_moved_by_huge_numbers_is_a_mesh() {
+        let moved = mesh(Color::BLUE, Point::new(0.7, 0.5));
+        let still = MeshTrack::still(mesh(Color::RED, Point::new(0.2, 0.5)));
+        let huge = RepeatTrack::try_new(after(0), SECOND, 0.0, 1e308).expect("a finite way");
+        let sways = still.try_swaying(&moved, huge).expect("one grid");
+        let _ = sways.mesh_at(after(500));
+
+        let steep = |out| {
+            let curve = CubicBezier::try_new(0.3, out, 0.6, -out).expect("finite controls");
+            let fade = CubicBezierTrack::try_new(curve, after(0), SECOND, 1.0, 0.0);
+            still.try_sent(moved.clone(), after(0), fade.expect("a fade"))
+        };
+        assert_eq!(steep(1e308), Err(TrackError::Fade), "no value at its start");
+        let sent = steep(1e300).expect("one grid");
+        for at in [100, 500, 900] {
+            let _ = sent.mesh_at(after(at));
+            let short =
+                CubicBezierTrack::try_new(CubicBezier::LINEAR, after(at), SECOND / 20, 1.0, 0.0);
+            let turned = sent
+                .try_sent(still.rest().clone(), after(at), short.expect("a fade"))
+                .expect("one grid");
+            let _ = turned.mesh_at(after(at + 25));
+            assert_eq!(turned.mesh_at(after(at + 50)), *still.rest());
+        }
+        // One that is under way already would jump.
+        assert_eq!(
+            still.try_sent(moved, after(500), self::fade(after(0))),
+            Err(TrackError::Fade)
+        );
+    }
+
     #[test]
     fn a_run_between_other_grids_or_without_an_end_is_refused() {
         let still = MeshTrack::still(mesh(Color::RED, Point::new(0.5, 0.5)));
@@ -1145,5 +1178,223 @@ mod mesh {
             still.try_sent(moved(), after(0), back),
             Err(TrackError::Fade)
         );
+    }
+}
+
+mod lens {
+    use std::f64::consts::TAU;
+    use std::time::Duration;
+
+    use flui_foundation::geometry::{Corners, Lerp, Radius, Rect};
+    use flui_layer::{
+        BackdropFilterLayer, CubicBezier, CubicBezierTrack, Layer, LensMix, LensTrack, Spring,
+        SpringTrack, TrackSample, TrackTime,
+    };
+    use flui_painting::paint::{
+        BlendMode, CornerCurve, FilterLength, GlassLens, ImageFilter, RimLight, UnitAmount,
+    };
+
+    const SECOND: Duration = Duration::from_secs(1);
+    /// A pane whose own bevel is 8 wide and 14.4 deep.
+    fn pane() -> Rect<f64> {
+        Rect::from_xywh(0.0, 0.0, 200.0, 40.0)
+    }
+
+    fn after(millis: u64) -> TrackTime {
+        TrackTime::ZERO.saturating_add(Duration::from_millis(millis))
+    }
+
+    fn fade(start: u64) -> CubicBezierTrack {
+        CubicBezierTrack::try_new(CubicBezier::LINEAR, after(start), SECOND, 1.0, 0.0)
+            .expect("a second from one to zero")
+    }
+
+    /// Radii along x and y, bevel, depth, dispersion, angle, strength and width.
+    fn numbers(track: &LensTrack, at: u64) -> [f64; 8] {
+        let parts = track.mix_at(after(at)).over(pane()).parts();
+        let (angle, strength, width) = parts.light.parts();
+        [
+            parts.corners.bottom_right.x,
+            parts.corners.bottom_right.y,
+            parts.bevel.expect("stated").get(),
+            parts.depth.expect("stated").get(),
+            f64::from(parts.dispersion.get()),
+            angle,
+            f64::from(strength.get()),
+            width.get(),
+        ]
+    }
+
+    fn assert_near(is: [f64; 8], wanted: [f64; 8]) {
+        let near = std::iter::zip(is, wanted).all(|(is, wanted)| (is - wanted).abs() < 1e-6);
+        assert!(near, "{is:?}, not {wanted:?}");
+    }
+
+    fn lit(angle: f64, strength: f32, width: f64) -> RimLight {
+        RimLight::DEFAULT
+            .from_angle(angle)
+            .strength(UnitAmount::new(strength))
+            .width(FilterLength::new(width))
+    }
+
+    /// Every number goes its own way; those a lens leaves to its pane blend with stated ones, and the
+    /// light turns the short way round.
+    #[test]
+    fn the_numbers_of_a_lens_go_between_two() {
+        let plain = GlassLens::new(f64::INFINITY)
+            .dispersion(UnitAmount::ZERO)
+            .light(lit(3.0, 0.0, 1.0));
+        let stated = GlassLens::new(4.0)
+            .bevel(FilterLength::new(16.0))
+            .depth(FilterLength::new(0.0))
+            .dispersion(UnitAmount::new(0.5))
+            .light(lit(-3.0, 1.0, 3.0))
+            .curve(CornerCurve::Circular);
+        let track = LensTrack::still(plain)
+            .try_sent(stated, after(0), fade(0))
+            .expect("a run");
+        assert_near(
+            numbers(&track, 0),
+            [20.0, 20.0, 8.0, 14.4, 0.0, 3.0 - TAU, 0.0, 1.0],
+        );
+        let short = std::f64::consts::PI - 3.0;
+        // The share of the depth left is of the bevel at that time, 12.
+        assert_near(
+            numbers(&track, 500),
+            [12.0, 12.0, 12.0, 10.8, 0.25, -3.0 - short, 0.5, 2.0],
+        );
+        assert_eq!(track.mix_at(after(1_000)), LensMix::from(stated));
+        let curve = track.mix_at(after(1)).over(pane()).parts().curve;
+        assert_eq!(curve, CornerCurve::Circular, "at once");
+
+        let between = LensMix::from(plain).lerp_to(&LensMix::from(stated), 0.5);
+        let mut shown = numbers(&LensTrack::still(between), 0);
+        shown[5] -= if shown[5] > 0.0 { TAU } else { 0.0 };
+        assert_near(shown, numbers(&track, 500));
+        assert_eq!(
+            LensTrack::from(plain)
+                .mix_at(after(7))
+                .over(pane())
+                .parts()
+                .corners
+                .top_left
+                .x,
+            20.0
+        );
+    }
+
+    /// Turned midway, each number keeps its value and its speed, and no angle takes a round.
+    #[test]
+    fn a_lens_sent_elsewhere_midway_goes_on() {
+        // In the order of `numbers`, the radius for both of its axes.
+        let ends = [
+            [2.0, 2.0, 6.0, 10.0, 0.25, 3.0, 0.25, 1.0],
+            [12.0, 12.0, 20.0, 4.0, 1.0, -3.0, 0.75, 5.0],
+            [5.0, 5.0, 9.0, 30.0, 0.5, 0.5, 0.0, 2.0],
+        ];
+        let [start, away, end] =
+            ends.map(|[radius, _, bevel, depth, parts, angle, strength, width]| {
+                GlassLens::new(radius)
+                    .bevel(FilterLength::new(bevel))
+                    .depth(FilterLength::new(depth))
+                    .dispersion(UnitAmount::new(parts as f32))
+                    .light(lit(angle, strength as f32, width))
+            });
+        let first = LensTrack::still(start)
+            .try_sent(away, after(0), fade(0))
+            .expect("a run");
+        let second = first.try_sent(end, after(400), fade(400)).expect("a run");
+        let turned = |mut numbers: [f64; 8]| {
+            numbers[5] = numbers[5].rem_euclid(TAU);
+            numbers
+        };
+        assert_near(turned(numbers(&first, 400)), turned(numbers(&second, 400)));
+        let speeds = |track: &LensTrack| {
+            let (was, is) = (numbers(track, 400), numbers(track, 401));
+            std::array::from_fn(|n| is[n] - was[n])
+        };
+        // The new run is linear: it adds its own even speed to that of the first, and the light goes from
+        // -3.0 to 0.5 the short way, back past the left.
+        let was: [f64; 8] = speeds(&first);
+        let added: [f64; 8] = std::array::from_fn(|n| {
+            let way = ends[2][n] - ends[1][n];
+            was[n] + if n == 5 { way - TAU } else { way } / 1_000.0
+        });
+        assert_near(speeds(&second), added);
+        assert_eq!(*second.rest(), second.mix_at(after(1_400)));
+        assert_eq!(second.settles_at(), after(1_400));
+    }
+
+    /// The layer of a moving lens tells when it moves and when it rests; that of a still one states no
+    /// motion.
+    #[test]
+    fn a_layer_moves_with_its_lens() {
+        let clear = ImageFilter::blur(FilterLength::ZERO);
+        let layer = |lens: LensTrack| {
+            BackdropFilterLayer::new(clear.clone(), BlendMode::SrcOver, pane())
+                .with_lens(Some(lens))
+        };
+        let still = LensTrack::from(GlassLens::new(4.0));
+        assert_eq!(Layer::from(layer(still.clone())).track_settles_at(), None);
+        let moving = still
+            .try_sent(GlassLens::new(9.0), after(0), fade(0))
+            .expect("a run");
+        let moving = layer(moving);
+        assert_eq!(moving.settles_at(), Some(after(1_000)));
+        assert!(moving.moves_between(after(100), after(200)));
+        assert!(!moving.moves_between(after(1_000), after(1_200)));
+        let radius = |at| {
+            moving
+                .lens_at(after(at))
+                .expect("a lens")
+                .parts()
+                .corners
+                .top_left
+                .x
+        };
+        assert!((radius(400) - 6.0).abs() < 1e-9);
+    }
+
+    /// A spring damped past the critical rounds at its start, and is a fade all the same.
+    #[test]
+    fn a_lens_is_sent_by_springs_of_any_damping() {
+        let whole = TrackSample {
+            value: 1.0,
+            velocity: 0.0,
+        };
+        for stiffness in [100.0, 170.0, 300.0, 400.0] {
+            for damping in [0.4, 1.0, 1.05, 1.2, 1.5, 2.0] {
+                let spring = Spring::try_with_damping_ratio(1.0, stiffness, damping);
+                let spring = spring.expect("a spring");
+                let fade = SpringTrack::try_released(spring, after(300), whole, 0.0, 1e-4);
+                let sent = LensTrack::still(GlassLens::new(4.0)).try_sent(
+                    GlassLens::new(8.0),
+                    after(300),
+                    fade.expect("a spring track"),
+                );
+                assert!(sent.is_ok(), "{stiffness}, {damping}");
+            }
+        }
+    }
+
+    /// Numbers near the end of their range stay long, and a corner endless one way alone is cut as it
+    /// is where nothing moves.
+    #[test]
+    fn a_lens_of_huge_numbers_is_a_lens() {
+        let huge = GlassLens::new(4.0)
+            .bevel(FilterLength::new(1e308))
+            .light(lit(f64::MAX, 1.0, 1e308));
+        let over = |lens: GlassLens| LensTrack::still(lens).mix_at(after(0)).over(pane()).parts();
+        assert!(over(huge).depth.expect("stated").get() > 1e17);
+        let sent = LensTrack::still(huge)
+            .try_sent(huge.light(lit(f64::MIN, 1.0, 1.0)), after(0), fade(0))
+            .expect("a run");
+        assert!(numbers(&sent, 500).iter().all(|number| number.is_finite()));
+        assert!(numbers(&sent, 500)[3] > 1e17);
+        assert_eq!(sent, sent.clone(), "no way that is no number");
+
+        let wide = Corners::all(Radius::elliptical(f64::INFINITY, 10.0));
+        let corner = over(GlassLens::with_corners(wide)).corners.top_left;
+        assert!(corner.x > 1e9 && corner.y == 10.0, "{corner:?}");
     }
 }

@@ -118,14 +118,14 @@ pub(crate) fn a_backdrop_filter_hands_its_lens_to_its_layer() {
     let lens_of = |laid: &crate::common::LaidOut| {
         let tree = laid.layer_tree().expect("a pumped frame composites a tree");
         tree.iter().find_map(|(_, node)| match node.layer() {
-            flui_layer::Layer::BackdropFilter(layer) => Some(layer.lens().copied()),
+            flui_layer::Layer::BackdropFilter(layer) => Some(layer.lens().cloned()),
             _ => None,
         })
     };
     let lens = GlassLens::new(5.0).depth(FilterLength::new(9.0));
     let mut laid = lay_out(glass(Some(lens)), tight(60.0, 10.0));
     laid.pump();
-    assert_eq!(lens_of(&laid), Some(Some(lens)));
+    assert_eq!(lens_of(&laid), Some(Some(lens.into())));
     laid.pump_widget(glass(None));
     assert_eq!(lens_of(&laid), Some(None));
 }
