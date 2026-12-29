@@ -8,8 +8,6 @@
 //! with the large tiles first, so every tile is aligned and none is refused:
 //! the most lights a scene shades with fill the atlas exactly.
 
-use std::num::NonZeroU64;
-
 use flui_foundation::geometry::Matrix4;
 use flui_painting::scene3d::{
     DirectionalLight3d, MAX_PUNCTUAL_LIGHTS, MeshInstance3d, PunctualLight3d, Scene3d, SpotLight3d,
@@ -18,6 +16,7 @@ use flui_painting::scene3d::{
 use rustc_hash::FxHashMap;
 
 use super::{
+    bent::DrawnMesh,
     lighting::MAX_DIRECTIONAL_LIGHTS,
     uniforms::{GpuLightShadow, MAX_SHADOW_LIGHTS},
 };
@@ -90,7 +89,7 @@ impl WorldBox {
 
     /// What `instance`'s mesh fills.
     pub(super) fn of(instance: &MeshInstance3d) -> Self {
-        let (low, high) = instance.mesh.bounds();
+        let (low, high) = instance.bounds();
         let local = Self {
             low: low.map(f64::from),
             high: high.map(f64::from),
@@ -222,7 +221,7 @@ impl<'s> Caster<'s> {
 #[derive(Default)]
 pub(super) struct ShadowPlan {
     /// What the instances of each mesh fill.
-    meshes: FxHashMap<NonZeroU64, WorldBox>,
+    meshes: FxHashMap<DrawnMesh, WorldBox>,
     size: (u32, u32),
     views: Vec<ShadowView>,
     lights: [GpuLightShadow; MAX_SHADOW_LIGHTS],
@@ -238,10 +237,10 @@ impl ShadowPlan {
             return;
         }
         let mut bounds = WorldBox::EMPTY;
-        for instance in drawn {
+        for (index, instance) in drawn.iter().enumerate() {
             let filled = WorldBox::of(instance);
             bounds = bounds.union(filled);
-            (self.meshes.entry(instance.mesh.id()))
+            (self.meshes.entry(DrawnMesh::of(index, instance)))
                 .and_modify(|mesh| *mesh = mesh.union(filled))
                 .or_insert(filled);
         }
@@ -338,7 +337,7 @@ impl ShadowPlan {
     }
 
     /// What the instances of `mesh` fill, where a light casts a shadow of them.
-    pub(super) fn bounds_of(&self, mesh: NonZeroU64) -> WorldBox {
+    pub(super) fn bounds_of(&self, mesh: DrawnMesh) -> WorldBox {
         self.meshes.get(&mesh).copied().unwrap_or(WorldBox::EMPTY)
     }
 

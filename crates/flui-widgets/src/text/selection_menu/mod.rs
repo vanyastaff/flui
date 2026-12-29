@@ -16,6 +16,7 @@ mod placement;
 mod toolbar;
 mod toolbar_items;
 mod toolbar_pages;
+mod unfold;
 
 pub(crate) use self::host::{
     MenuHost, MenuOpening, MenuSettings, ShowSelectionMenu, show_menu_action,
@@ -27,6 +28,7 @@ pub use self::placement::{ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide};
 pub(crate) use self::toolbar::{ToolbarAnchors, toolbar};
 pub use self::toolbar_items::{ToolbarItems, ToolbarItemsController, ToolbarItemsState};
 pub use self::toolbar_pages::{ToolbarPageStep, ToolbarPages, ToolbarPagesState};
+pub use self::unfold::{ToolbarUnfold, ToolbarUnfoldState};
 
 use std::fmt;
 use std::rc::Rc;

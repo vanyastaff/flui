@@ -97,6 +97,7 @@ pub(in super::super) fn listen(
         records_native,
         config: composed.config,
         serves_window_screenshot: true,
+        read_heap: Some(super::super::read_heap),
         token: launch.token.clone(),
         epoch,
         app: composed.app,

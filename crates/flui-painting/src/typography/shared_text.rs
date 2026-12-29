@@ -1,34 +1,48 @@
 //! The text of a span.
 //!
-//! One string serves the widget that shows a text, the paragraph it configures and the layout
-//! shaped from it: a copy costs a reference count, not an allocation. A layout travels with the
-//! painter that made it, which may move between threads, so the sharing is `Arc`.
+//! One string serves the widget that shows a text, the paragraph it configures, the layout shaped
+//! from it and the paragraph the display list holds. A label, a number or a cell of a table is
+//! kept in the value itself, so making one and copying it ask nothing of the heap; a longer text
+//! is allocated once and a copy costs a reference count. A layout travels with the painter that
+//! made it, which may move between threads, so the sharing is `Arc`.
 
 use std::borrow::{Borrow, Cow};
 use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
 
-/// Text that every copy shares.
+use smol_str::SmolStr;
+
+/// Text that a copy never allocates for.
 ///
-/// Where a widget or a span takes `impl Into<SharedText>`, a `&str`, a `String` and an
-/// `Arc<str>` all do; the last is taken as it is, without a copy.
+/// A text of up to [`Self::IN_PLACE`] bytes is held in the value; a longer one is shared by its
+/// copies, except a run of white space, which is read from a table in the program. Where a widget
+/// or a span takes `impl Into<SharedText>`, a `&str`, a `String` and an `Arc<str>` all do; the last
+/// keeps its block where the text needs one.
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(transparent))]
-pub struct SharedText(Arc<str>);
+pub struct SharedText(SmolStr);
+
+const _: () = assert!(size_of::<Option<SharedText>>() == 24);
 
 impl SharedText {
+    /// How many bytes of UTF-8 are held without an allocation.
+    pub const IN_PLACE: usize = SmolStr::INLINE_CAP;
+
     /// The text.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// The shared text, for a consumer that keeps it as an `Arc<str>`.
-    #[must_use]
-    pub fn as_arc(&self) -> &Arc<str> {
-        &self.0
+    /// The bytes of the text its copies share a block for; none for a text held in the value.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        if self.0.is_heap_allocated() {
+            self.len()
+        } else {
+            0
+        }
     }
 }
 
@@ -54,13 +68,8 @@ impl Borrow<str> for SharedText {
 }
 
 impl From<&str> for SharedText {
-    /// An empty text is the one every empty text shares.
     fn from(text: &str) -> Self {
-        if text.is_empty() {
-            Self::default()
-        } else {
-            Self(Arc::from(text))
-        }
+        Self(SmolStr::new(text))
     }
 }
 
@@ -96,7 +105,7 @@ impl From<char> for SharedText {
 
 impl From<Arc<str>> for SharedText {
     fn from(text: Arc<str>) -> Self {
-        Self(text)
+        Self(SmolStr::from(text))
     }
 }
 
@@ -142,15 +151,9 @@ impl From<SharedText> for String {
     }
 }
 
-impl From<SharedText> for Arc<str> {
-    fn from(text: SharedText) -> Self {
-        text.0
-    }
-}
-
 impl fmt::Debug for SharedText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&*self.0, f)
+        fmt::Debug::fmt(self.as_str(), f)
     }
 }
 
