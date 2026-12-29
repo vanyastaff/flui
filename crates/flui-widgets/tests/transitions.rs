@@ -789,7 +789,7 @@ pub(crate) fn a_slide_that_stops_where_it_is_states_it() {
     assert_eq!(matrix(&mut t, 0), half, "where it stopped");
 }
 
-/// A scale whose reading panics keeps the last one, picture and hits alike, and takes the next one
+/// A scale whose reading panics stays where the last one put it, and takes the next one
 /// that can be read.
 pub(crate) fn a_reading_that_panics_leaves_the_transition_where_it_was() {
     #[derive(Clone, Debug)]

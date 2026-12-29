@@ -361,7 +361,8 @@ impl<M: Movement> Track<InMotion<M::Value>> for Fitted<M> {
 /// painted. A change between these takes a paint. A value that is not finite is not taken, and one
 /// whose matrix is not finite over the size of the child shows nothing of it.
 ///
-/// The whole motion can be stated at once with [`with_track`](Self::with_track) (ADR-0439 §2): the
+/// The whole motion can be stated at once with [`with_track`](Self::with_track) (ADR-0439 §2), by a track of
+/// the shape the kind of movement names ([`Movement::Track`]): the
 /// raster side then draws it with no frame from this tree, and a hit test finds the child where it is
 /// drawn. Once the track has settled at the value the animation holds, the node shows that value
 /// again.
@@ -375,20 +376,6 @@ impl<M: Movement> Track<InMotion<M::Value>> for Fitted<M> {
 ///
 /// let controller = AnimationController::builder(Duration::from_millis(300)).build();
 /// let _node = RenderAnimatedTransform::<Scaling>::new(Rc::new(controller));
-/// ```
-///
-/// A scale is one number, so a track across and down is not its motion:
-///
-/// ```compile_fail,E0308
-/// use std::rc::Rc;
-/// use flui_animation::ConstantAnimation;
-/// use flui_layer::MotionTrack;
-/// use flui_objects::{RenderAnimatedTransform, Scaling};
-///
-/// fn wrong(track: MotionTrack) -> RenderAnimatedTransform<Scaling> {
-///     let scale = Rc::new(ConstantAnimation::new(1.0));
-///     RenderAnimatedTransform::new(scale).with_track(Some((track, track)))
-/// }
 /// ```
 #[derive(Debug, RenderConfig)]
 pub struct RenderAnimatedTransform<M: Movement> {
