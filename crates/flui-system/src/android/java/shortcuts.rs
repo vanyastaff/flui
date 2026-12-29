@@ -17,12 +17,11 @@ use crate::android_sdk::java::util::{ArrayList, Collection, List};
 use crate::quick_actions::lane::ActionList;
 use crate::quick_actions::{QuickAction, QuickActionChange, QuickActionError};
 
-/// Whether this Android has shortcuts.
-pub(super) fn has_shortcuts(activity: &Activity) -> bool {
+/// Whether this Android has shortcuts (7.1); none where the activity is gone or did not say.
+pub(super) fn has_shortcuts(activity: &Activity) -> Option<bool> {
     activity
         .with_java(|frame| in_frame(frame, |env, _| Ok(BuildVERSION::SDK_INT(env)? >= 25)))
         .and_then(Result::ok)
-        .unwrap_or(false)
 }
 
 /// The application's dynamic shortcuts.

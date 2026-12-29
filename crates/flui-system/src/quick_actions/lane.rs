@@ -4,7 +4,7 @@
 use flui_platform::capability::{ProviderContext, Resolver};
 use flui_platform::{Unsupported, UnsupportedReason};
 
-use super::{QuickAction, QuickActionBackend, QuickActionChange};
+use super::{QuickAction, QuickActionBackend, QuickActionCapability, QuickActionChange};
 use crate::lane::{self, Lane, Service};
 use crate::off_owner::OffOwner;
 
@@ -22,7 +22,7 @@ pub(crate) struct Change {
 
 impl lane::Request for Change {
     fn refuse(self) {
-        let refusal = Unsupported::new(UnsupportedReason::Unavailable);
+        let refusal = Unsupported::of::<QuickActionCapability>(UnsupportedReason::Unavailable);
         // The owner retiring first leaves nothing waiting for the answer.
         let _ = self.answer.resolve(Err(refusal.into()));
     }

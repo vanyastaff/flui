@@ -433,7 +433,10 @@ impl OpenDialogs {
     /// ones are read off the owner thread while a place is free, on a target that has threads.
     #[cfg_attr(
         target_arch = "wasm32",
-        expect(clippy::unused_self, reason = "a page has no thread to read on")
+        expect(
+            clippy::unused_self,
+            reason = "the threads that read a long one are its"
+        )
     )]
     fn tell_digest(&self, contents: Arc<[u8]>, heard: Heard) {
         let digest = |contents: &[u8]| {

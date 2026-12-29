@@ -206,7 +206,7 @@ The families split into two closed sets:
 
 - Built at both counts: the pipelines a segment's runs bind, one per `DrawRun` kind (`Rect`,
   `EllipticalRect`, `Arc`, `Shadow`, the three gradients and their meshes, `Tess`,
-  `ResidentMesh`, `CachedImage`, `ExternalImage`, `Glyph`, `GradientGlyph`) under the modes each kind is
+  `ResidentMesh`, `CachedImage`, `ExternalImage`, `Glyph`, `PlacedGlyph`, `GradientGlyph`) under the modes each kind is
   drawn in directly, and the isolations of a path and of a gradient, whose shape has an edge or has none
   (§4).
 - Built at `Four` only, the seeding draw and the empty draw of §3. At `One` only, every other family: the early-Z

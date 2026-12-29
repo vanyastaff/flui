@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use super::Placing;
+use super::{Kept, Placing};
 use crate::record::budget::{BudgetVec, RecordingBudget};
 use crate::record::cache::capture::{ArenaBases, ChunkRecording};
 use crate::record::clip_chain::ClipChain;
@@ -237,7 +237,7 @@ impl DrawSegment {
                 resident.follow(self, at, named, ink, &mut joins);
             }
             match rebased_run(&run, bases, tess.absorbed, resident.absorbed, at.kept) {
-                None if matches!(run, DrawRun::Glyph(_) | DrawRun::GradientGlyph(_)) => {
+                None if run.is_of_glyphs() => {
                     joins = Joins::AfterCull;
                 }
                 None => {}
@@ -285,14 +285,11 @@ fn rebased_run(
     bases: ArenaBases,
     absorbed: usize,
     resident_absorbed: usize,
-    kept: Option<&[usize]>,
+    kept: Option<Kept<'_>>,
 ) -> Option<DrawRun> {
-    let range = match (kept, run) {
-        (Some(kept), DrawRun::Glyph(range) | DrawRun::GradientGlyph(range)) => {
-            kept[range.start]..kept[range.end]
-        }
-        _ => run.range(),
-    };
+    let range = kept
+        .and_then(|kept| kept.of(run))
+        .unwrap_or_else(|| run.range());
     if range.is_empty() {
         return None;
     }

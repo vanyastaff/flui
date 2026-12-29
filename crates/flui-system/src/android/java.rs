@@ -717,17 +717,14 @@ pub(crate) fn providers() -> Providers {
         taskbar: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         quick_actions: Provision::provided(|ctx: &ProviderContext<'_>| {
             let (activity, java) = host::<QuickActionCapability>(ctx, Reach::FrameworkOnly)?;
-            if !shortcuts::has_shortcuts(&activity) {
-                return Err(Unsupported::of::<QuickActionCapability>(
-                    UnsupportedReason::NotOnThisPlatform,
-                ));
+            let refusal = Unsupported::of::<QuickActionCapability>;
+            let has_them = shortcuts::has_shortcuts(&activity)
+                .ok_or(refusal(UnsupportedReason::Unavailable))?;
+            if !has_them {
+                return Err(refusal(UnsupportedReason::NotOnThisDevice));
             }
-            let list =
-                shortcuts::DynamicShortcuts::of(java, &activity).ok_or(Unsupported::of::<
-                    QuickActionCapability,
-                >(
-                    UnsupportedReason::Unavailable,
-                ))?;
+            let list = shortcuts::DynamicShortcuts::of(java, &activity)
+                .ok_or(refusal(UnsupportedReason::Unavailable))?;
             QuickActions::try_new(
                 LaneQuickActions::new(ctx, OffOwner::clone(&OffOwner::of(ctx)), move || {
                     list.clone()

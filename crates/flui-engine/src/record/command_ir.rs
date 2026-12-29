@@ -16,11 +16,12 @@ use smallvec::SmallVec;
 
 use crate::{
     record::effects::GradientStop,
+    record::glyph_quad::GlyphInstance,
     record::ink::PixelBox,
     record::instancing::{
-        ArcInstance, EllipticalRectInstance, GlyphInstance, InstanceBatch, LinearGradientInstance,
-        RadialGradientInstance, RectInstance, ShadowInstance, SweepGradientInstance,
-        TextureInstance,
+        ArcInstance, EllipticalRectInstance, InstanceBatch, LinearGradientInstance,
+        PlacedGlyphInstance, RadialGradientInstance, RectInstance, ShadowInstance,
+        SweepGradientInstance, TextureInstance,
     },
     record::{run_order::RunOrder, vertex::Vertex},
     resources::{generation::Generation, texture_cache::TextureKey},
@@ -559,12 +560,15 @@ pub(crate) struct DrawSegment {
     /// (ADR-0466 §2), in runs of [`DrawRun::ResidentMesh`], and the tiles of
     /// fills (ADR-0512), in runs of [`DrawRun::PathTiles`].
     pub(crate) resident_mesh_batches: crate::record::budget::BudgetVec<ResidentMeshBatch>,
-    /// Glyph quads, sampled from the painter's glyph atlas. Text is a batch
+    /// Letters, sampled from the painter's glyph atlas. Text is a batch
     /// like any other, so it takes its place in the segment's phase order
     /// and in every offscreen path a segment can replay through.
     pub(crate) glyph_batch: InstanceBatch<GlyphInstance>,
-    /// Scissor regions for the glyph batch.
     pub(crate) glyph_scissors: crate::record::budget::BudgetVec<ScissorRegion>,
+    /// Glyphs that are mapped, read off a distance field or drawn in a gradient, and those of
+    /// one paragraph with them.
+    pub(crate) placed_glyph_batch: InstanceBatch<PlacedGlyphInstance>,
+    pub(crate) placed_glyph_scissors: crate::record::budget::BudgetVec<ScissorRegion>,
     /// Scissor regions for rect instanced batch
     pub(crate) rect_scissors: crate::record::budget::BudgetVec<ScissorRegion>,
     /// Scissor regions for the elliptical rounded box batch
@@ -765,8 +769,11 @@ pub(crate) enum DrawRun {
     ExternalImage(std::ops::Range<usize>),
     /// Fills by image shaders and fragment programs.
     ShaderFill(std::ops::Range<usize>),
+    /// Letters on whole device pixels, in one colour each or a colour image.
     Glyph(std::ops::Range<usize>),
-    /// Glyphs of the same arena as [`Self::Glyph`], some of which are drawn in a
+    /// Glyphs that are mapped or read off a distance field, and those of one paragraph with them.
+    PlacedGlyph(std::ops::Range<usize>),
+    /// Glyphs of the same arena as [`Self::PlacedGlyph`], some of which are drawn in a
     /// gradient whose stops the segment holds (ADR-0509).
     GradientGlyph(std::ops::Range<usize>),
 }
@@ -787,8 +794,17 @@ impl DrawRun {
             | Self::CachedImage(_)
             | Self::ExternalImage(_)
             | Self::ShaderFill(_)
+            | Self::PlacedGlyph(_)
             | Self::GradientGlyph(_) => false,
         }
+    }
+
+    /// Whether it draws glyphs of either arena.
+    pub(crate) const fn is_of_glyphs(&self) -> bool {
+        matches!(
+            self,
+            Self::Glyph(_) | Self::PlacedGlyph(_) | Self::GradientGlyph(_)
+        )
     }
 
     /// The instances or batches the run draws, in the arena of its kind.
@@ -808,12 +824,13 @@ impl DrawRun {
             | Self::ExternalImage(range)
             | Self::ShaderFill(range)
             | Self::Glyph(range)
+            | Self::PlacedGlyph(range)
             | Self::GradientGlyph(range) => range.clone(),
         }
     }
 
     /// This run and `next`, one of its kind whose range begins where its own ends, as one
-    /// run. Glyphs in colours and in gradients come to a run in gradients, whose pipeline
+    /// run. Placed glyphs in colours and in gradients come to a run in gradients, whose pipeline
     /// draws both.
     pub(crate) fn joined_by(&self, next: &Self) -> Self {
         let (own, next_range) = (self.range(), next.range());
@@ -842,6 +859,7 @@ impl DrawRun {
             Self::ExternalImage(_) => Self::ExternalImage(range),
             Self::ShaderFill(_) => Self::ShaderFill(range),
             Self::Glyph(_) => Self::Glyph(range),
+            Self::PlacedGlyph(_) => Self::PlacedGlyph(range),
             Self::GradientGlyph(_) => Self::GradientGlyph(range),
         }
     }
@@ -912,6 +930,7 @@ impl DrawSegment {
             | DrawRun::ExternalImage(_)
             | DrawRun::ShaderFill(_)
             | DrawRun::Glyph(_)
+            | DrawRun::PlacedGlyph(_)
             | DrawRun::GradientGlyph(_) => false,
         }
     }
@@ -1034,7 +1053,9 @@ impl DrawSegment {
             textured_mesh_vertices: crate::record::budget::BudgetVec::new(),
             textured_mesh_indices: crate::record::budget::BudgetVec::new(),
             glyph_batch: InstanceBatch::new(0),
+            placed_glyph_batch: InstanceBatch::new(0),
             glyph_scissors: crate::record::budget::BudgetVec::new(),
+            placed_glyph_scissors: crate::record::budget::BudgetVec::new(),
             takes_stripes: false,
             clip_table: crate::record::clip_table::ClipTable::default(),
             runs: crate::record::budget::BudgetVec::new(),
@@ -1058,6 +1079,7 @@ impl DrawSegment {
         self.resident_mesh_instances.reset_with_budget(b);
         self.resident_mesh_batches.reset_with_budget(b);
         self.glyph_scissors.reset_with_budget(b);
+        self.placed_glyph_scissors.reset_with_budget(b);
         self.rect_scissors.reset_with_budget(b);
         self.elliptical_rect_scissors.reset_with_budget(b);
         self.arc_scissors.reset_with_budget(b);
@@ -1079,6 +1101,7 @@ impl DrawSegment {
         self.radial_gradient_batch.instances.reset_with_budget(b);
         self.sweep_gradient_batch.instances.reset_with_budget(b);
         self.glyph_batch.instances.reset_with_budget(b);
+        self.placed_glyph_batch.instances.reset_with_budget(b);
     }
     /// Reset this segment for a fresh frame, keeping its heap arenas and
     /// charging their retained capacities against a fresh default frame budget.
@@ -1095,6 +1118,7 @@ impl DrawSegment {
             + self.resident_mesh_instances.clear_for_new_frame()
             + self.resident_mesh_batches.clear_for_new_frame()
             + self.glyph_scissors.clear_for_new_frame()
+            + self.placed_glyph_scissors.clear_for_new_frame()
             + self.rect_scissors.clear_for_new_frame()
             + self.elliptical_rect_scissors.clear_for_new_frame()
             + self.arc_scissors.clear_for_new_frame()
@@ -1115,7 +1139,8 @@ impl DrawSegment {
             + self.linear_gradient_batch.instances.clear_for_new_frame()
             + self.radial_gradient_batch.instances.clear_for_new_frame()
             + self.sweep_gradient_batch.instances.clear_for_new_frame()
-            + self.glyph_batch.instances.clear_for_new_frame();
+            + self.glyph_batch.instances.clear_for_new_frame()
+            + self.placed_glyph_batch.instances.clear_for_new_frame();
         self.budget = crate::record::budget::RecordingBudget::default_frame();
         self.budget.reset_for_new_frame(retained);
     }
@@ -1189,8 +1214,9 @@ impl DrawSegment {
             }
             DrawRun::Arc(range) => pieces(&self.arc_scissors, range, region, visit),
             DrawRun::Shadow(range) => pieces(&self.shadow_scissors, range, region, visit),
-            DrawRun::Glyph(range) | DrawRun::GradientGlyph(range) => {
-                pieces(&self.glyph_scissors, range, region, visit);
+            DrawRun::Glyph(range) => pieces(&self.glyph_scissors, range, region, visit),
+            DrawRun::PlacedGlyph(range) | DrawRun::GradientGlyph(range) => {
+                pieces(&self.placed_glyph_scissors, range, region, visit);
             }
             DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
                 for (_, span) in self.gradient_spans(run) {
@@ -1246,6 +1272,7 @@ impl DrawSegment {
         add(self.resident_mesh_instances.charged_footprint());
         add(self.resident_mesh_batches.charged_footprint());
         add(self.glyph_scissors.charged_footprint());
+        add(self.placed_glyph_scissors.charged_footprint());
         add(self.rect_scissors.charged_footprint());
         add(self.elliptical_rect_scissors.charged_footprint());
         add(self.arc_scissors.charged_footprint());
@@ -1267,6 +1294,7 @@ impl DrawSegment {
         add(self.radial_gradient_batch.instances.charged_footprint());
         add(self.sweep_gradient_batch.instances.charged_footprint());
         add(self.glyph_batch.instances.charged_footprint());
+        add(self.placed_glyph_batch.instances.charged_footprint());
         (bytes, elems)
     }
     pub(crate) fn seal(self) -> SealedSegment {
@@ -1342,7 +1370,8 @@ impl DrawSegment {
         use crate::device::samples::SingleCoverage;
         use DrawRun::{
             Arc, CachedImage, EllipticalRect, ExternalImage, Glyph, GradientGlyph, LinearGradient,
-            PathTiles, RadialGradient, Rect, ResidentMesh, ShaderFill, Shadow, SweepGradient, Tess,
+            PathTiles, PlacedGlyph, RadialGradient, Rect, ResidentMesh, ShaderFill, Shadow,
+            SweepGradient, Tess,
         };
         let incoming_steps = self.run_single_coverage_steps(&run);
         let drawn_alike = (self.runs.last()).is_none_or(|previous| {
@@ -1373,6 +1402,7 @@ impl DrawSegment {
                 | (ExternalImage(a), ExternalImage(b))
                 | (ShaderFill(a), ShaderFill(b))
                 | (Glyph(a), Glyph(b))
+                | (PlacedGlyph(a), PlacedGlyph(b))
                 | (GradientGlyph(a), GradientGlyph(b))
                     if a.end == b.start =>
                 {
@@ -1595,6 +1625,7 @@ impl DrawSegment {
             && self.external_images.is_empty()
             && self.shader_fills.is_empty()
             && self.glyph_batch.is_empty()
+            && self.placed_glyph_batch.is_empty()
     }
 }
 

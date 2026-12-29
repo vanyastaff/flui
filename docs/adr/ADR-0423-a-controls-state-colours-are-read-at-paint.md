@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-08
-- **Revised:** 2026-12-24: the colour a style paints its glyphs with is its `fill` (ADR-0509 §1).
+- **Revised:** 2026-12-24: the colour a style paints its glyphs with is its `fill` (ADR-0509 §1);
+  2026-12-29: §5 says where a painter's control reads the theme
 - **Related:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §3 (the
   states this record reads at paint, and its painter form, which this keeps),
   [ADR-0013](ADR-0013-render-object-attach-self-dirty-handle.md) (a render object's self-dirty
@@ -93,7 +94,7 @@ Option 3.
    owner stores the record and then notifies when a field changed (ADR-0287), and the
    source is the `Listenable` its readers subscribe to: a commit that changes any field notifies
    once, the source holds one listener entry per render object that reads it, and a reader's
-   subscription costs its relay. The buttons' owner data (`ButtonStyleOwner`) keeps the default
+   subscription costs its relay. The buttons' owner data (`StyleTiers`) keeps the default
    style it computed inline too, so a button's painted state is that one allocation.
    `ValueNotifier` does not serve: its `set_value` takes `&mut self` and its `value` lends a
    reference, so no reader can hold it beside the writer. A cell with a `ChangeNotifier` of its
@@ -174,6 +175,8 @@ Option 3.
 5. **The `CustomPaint` families keep the painter form.** Checkbox, radio and switch painters read
    their family's record at paint and return the control's source from `repaint`: one
    listenable per control, made once, as ADR-0322 §3 lets a painter return the controller.
+   A control that paints this way reads the theme in its own state's build and adds no element for
+   it; the states its `did_update_view` writes resolve in the build that follows.
    `IconButton` resolves its icon colour in the core's state, which owns the controller.
    `InputDecorator` resolves its decoration colours into its record on hover.
 6. **What stays at build.** Padding, sizes, shape and the text style without its colour are read

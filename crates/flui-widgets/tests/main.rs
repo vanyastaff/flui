@@ -39,6 +39,7 @@ mod keyboard_modifiers;
 mod motion_tracks;
 mod nested_scroll;
 mod pointer_vocabulary;
+mod random_trees;
 mod refresh_indicator;
 mod reorderable;
 mod reorderable_grid;
@@ -364,6 +365,8 @@ mod sliver_table;
 mod sliver_table_reveal;
 #[path = "sliver_visibility.rs"]
 mod sliver_visibility;
+#[path = "snap_step.rs"]
+mod snap_step;
 #[path = "stack_positioned.rs"]
 mod stack_positioned;
 #[path = "sticky_rows.rs"]

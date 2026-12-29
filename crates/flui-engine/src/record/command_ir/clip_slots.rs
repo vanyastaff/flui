@@ -29,10 +29,13 @@ impl DrawSegment {
             DrawRun::Shadow(range) => self.shadow_batch.instances[range.clone()]
                 .iter()
                 .all(|draw| draw.clip_id() != 0),
-            DrawRun::Glyph(range) | DrawRun::GradientGlyph(range) => self.glyph_batch.instances
-                [range.clone()]
-            .iter()
-            .all(|draw| draw.clip_id != 0),
+            DrawRun::Glyph(range) => self.glyph_batch.instances[range.clone()]
+                .iter()
+                .all(|draw| draw.clip_id() != 0),
+            DrawRun::PlacedGlyph(range) | DrawRun::GradientGlyph(range) => {
+                (self.placed_glyph_batch.instances[range.clone()].iter())
+                    .all(|draw| draw.clip_id != 0)
+            }
             DrawRun::LinearGradient(range) => self.linear_gradient_batch.instances[range.clone()]
                 .iter()
                 .all(|draw| draw.clip_id != 0),
@@ -224,9 +227,18 @@ impl DrawSegment {
                     },
                 );
             }
-            DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => {
+            DrawRun::Glyph(_) => {
                 each(
                     &mut self.glyph_batch.instances[range],
+                    name,
+                    |draw, name| {
+                        *draw = draw.with_clip_id(name.id);
+                    },
+                );
+            }
+            DrawRun::PlacedGlyph(_) | DrawRun::GradientGlyph(_) => {
+                each(
+                    &mut self.placed_glyph_batch.instances[range],
                     name,
                     |draw, name| {
                         draw.clip_id = name.id;
@@ -310,6 +322,7 @@ const fn has_a_box_a_draw(run: &DrawRun) -> bool {
         | DrawRun::PathTiles(_)
         | DrawRun::ShaderFill(_)
         | DrawRun::Glyph(_)
+        | DrawRun::PlacedGlyph(_)
         | DrawRun::GradientGlyph(_) => false,
     }
 }
