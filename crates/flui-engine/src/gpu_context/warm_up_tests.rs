@@ -705,6 +705,7 @@ fn builds_of_every_scene(context: &mut GpuContext, slot: SlotId, program: &Fragm
         card_scene(),
         filtered_scene(),
         wide_mipmap_scene(),
+        mesh_gradient_scene(),
     ];
     scenes.extend(everyday_scenes());
     scenes.extend(covered_scenes());
@@ -803,6 +804,20 @@ fn wide_mipmap_scene() -> Scene {
     let paint = Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::High);
     picture(|canvas| {
         canvas.draw_image(wide, Rect::from_xywh(4.0, 4.0, 2.0, 2.0), Some(&paint));
+    })
+}
+
+fn mesh_gradient_scene() -> Scene {
+    use flui_painting::styling::MeshGradient;
+
+    let corners = vec![Color::RED, Color::GREEN, Color::BLUE, Color::WHITE];
+    let mesh = MeshGradient::try_even(2, corners).expect("two rows of two colours");
+    picture(|canvas| {
+        canvas.draw_mesh_gradient(
+            &mesh,
+            Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
+            &Paint::default(),
+        );
     })
 }
 

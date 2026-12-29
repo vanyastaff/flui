@@ -72,6 +72,7 @@ use crate::interaction::hidden_scope::HiddenScope;
 
 use crate::{Overlay, OverlayEntry, OverlayEntryId, OverlayHandle};
 use flui_view::environment::VsyncScope;
+use smallvec::SmallVec;
 
 // A child module, so the admission rules and the `Router`'s doors can reach
 // `NavigatorShared` without widening it (`navigator/navigator/addressing.rs`).
@@ -1899,11 +1900,14 @@ impl NavigatorHandle {
         self.shared.history.borrow().present_ids().collect()
     }
 
-    /// [`present_route_ids`](Self::present_route_ids); `None` inside a flush of
-    /// this navigator, which holds its history.
-    pub(crate) fn try_present_route_ids(&self) -> Option<Vec<RouteId>> {
-        let history = self.shared.history.try_borrow().ok()?;
-        Some(history.present_ids().collect())
+    /// Keep in `ids` those that name no present route here. `false`, with `ids`
+    /// as they were, inside a flush of this navigator, which holds its history.
+    pub(crate) fn retain_absent<const N: usize>(&self, ids: &mut SmallVec<[RouteId; N]>) -> bool {
+        let Ok(history) = self.shared.history.try_borrow() else {
+            return false;
+        };
+        ids.retain(|id| !history.is_present(*id));
+        true
     }
 
     /// The route stack, bottom → top.

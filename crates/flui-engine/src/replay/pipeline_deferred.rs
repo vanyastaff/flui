@@ -52,6 +52,8 @@ pub(crate) enum DeferredPipeline {
     /// A gradient over a vertex mesh under `SrcOver`, in a pass with no stroke depth. The other
     /// modes of one are built as a frame asks: next to no draw does.
     MeshGradient,
+    /// A gradient over a grid of points, as [`Self::MeshGradient`] is.
+    GradientPatches,
     /// The clear a partial frame opens with.
     BackgroundClear,
     /// The clip mask.
@@ -228,6 +230,7 @@ impl DeferredPipeline {
             }
             Self::EarlyZ(_)
             | Self::MeshGradient
+            | Self::GradientPatches
             | Self::BackgroundClear
             | Self::ClipMasks
             | Self::Filter(_)
@@ -394,7 +397,7 @@ impl DeferredPipeline {
                 depth_use,
             }));
         }
-        list.push(Self::MeshGradient);
+        list.extend([Self::MeshGradient, Self::GradientPatches]);
         list.extend(PASSES.map(|(samples, depth_use)| Self::ExternalYuv(samples, depth_use)));
         list.push(Self::Scene3d);
         if can_isolate && can_filter_image {
@@ -555,6 +558,10 @@ impl PipelineSet {
             DeferredPipeline::MeshGradient => {
                 let (gpu, programs) = self.fragment_programs_on(device);
                 _ = programs.mesh_gradient(gpu, FillOutput::Folded(BlendMode::SrcOver));
+            }
+            DeferredPipeline::GradientPatches => {
+                let (gpu, programs) = self.fragment_programs_on(device);
+                _ = programs.gradient_patches(gpu, FillOutput::Folded(BlendMode::SrcOver));
             }
             DeferredPipeline::BackgroundClear => _ = self.background_clear(device),
             DeferredPipeline::ClipMasks => _ = self.clip_mask().find(self.frame_device(device)),
@@ -741,8 +748,8 @@ mod tests {
     /// (ADR-0527 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, the modes of a
     /// source factor sharing one. Its only one more is the shape's four-sample `SingleCoverage`
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
-    const UNLIKELY_ENTRIES: usize = 477;
-    const UNLIKELY_PIPELINES: u32 = 496;
+    const UNLIKELY_ENTRIES: usize = 478;
+    const UNLIKELY_PIPELINES: u32 = 497;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial
