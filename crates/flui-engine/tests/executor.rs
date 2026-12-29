@@ -2066,6 +2066,10 @@ fn a_window_shown_again_with_no_frame_between_redraws_in_full() {
     let at = attached(&mut rig, 1);
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
     let _ = rig.executor.step();
+    assert_eq!(
+        verdicts(&rig.sender, at.slot),
+        [(1, FrameStatus::Presented)]
+    );
     for visibility in [SlotVisibility::Hidden, SlotVisibility::Shown] {
         let _ = rig
             .sender
