@@ -10,6 +10,9 @@ use std::rc::Rc;
 use flui_foundation::geometry::{Point, Rect, Size};
 use flui_foundation::{IdMint, PressId, TextDirection};
 use flui_objects::RenderSizedBox;
+use flui_platform::menu::{
+    BarPlace, MenuBarEvent, MenuBarMenus, MenuBarPicture, MenuCommand, MenuTable,
+};
 use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
     PopupPlacement, WorkAreas,
@@ -1513,4 +1516,98 @@ fn a_failed_request_is_made_again_and_costs_no_other_popup() {
     assert!(std::panic::catch_unwind(report).is_err());
     assert_eq!(*heard.borrow(), [gone]);
     answers.replace(None);
+}
+
+/// A picture of one menu whose one command says `label`.
+fn menus(label: &str) -> MenuBarPicture {
+    let entry = MenuCommand::new(label, label.to_owned()).into();
+    let bar = MenuBarMenus::try_new(None, None, [(BarPlace::File, "File".into(), vec![entry])]);
+    let bar = bar.expect("a well formed menu");
+    MenuTable::new().draw_bar(&bar).expect("ids left")
+}
+
+/// The window is given a picture once for as long as it stays the same, that of
+/// the claim made last, the one before when that goes, and at last none.
+#[test]
+fn the_menu_bar_shows_the_claim_made_last() {
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (source.expect("window"), handle.expect("window"));
+    let sent = || {
+        let sent = submitted.take().into_iter().map(|command| match command {
+            WindowCommand::MenuBar(picture) => picture.map(|picture| *picture),
+            other => panic!("only menus are asked for, not {other:?}"),
+        });
+        sent.collect::<Vec<_>>()
+    };
+    let heard: Rc<RefCell<Vec<&str>>> = Rc::default();
+    let claim = |name: &'static str, offers: bool| {
+        let heard = Rc::clone(&heard);
+        let claim = handle.claim_menu_bar(move |_| heard.borrow_mut().push(name), move |_| offers);
+        claim.expect("the window has a bar")
+    };
+    let (first, second) = (menus("first"), menus("second"));
+
+    let page = claim("page", true);
+    assert_eq!(sent(), [], "nothing to show yet");
+    page.show(first.clone()).expect("accepted");
+    page.show(first.clone()).expect("accepted");
+    assert_eq!(sent(), [Some(first.clone())]);
+
+    let id = first.menus[0].menu.entries()[0].id;
+    let next = claim("next page", false);
+    next.show(second.clone()).expect("accepted");
+    page.show(menus("behind")).expect("accepted");
+    assert_eq!(sent(), [Some(second)], "one that is behind waits");
+    source.menu_bar(MenuBarEvent::Opened);
+    assert!(!source.is_menu_entry_enabled(id));
+    page.show(first.clone()).expect("accepted");
+    drop(next);
+    assert_eq!(sent(), [Some(first)]);
+    source.menu_bar(MenuBarEvent::Opened);
+    assert!(source.is_menu_entry_enabled(id));
+    assert_eq!(*heard.borrow(), ["next page", "page"]);
+
+    drop(page);
+    assert_eq!(sent(), [None]);
+    source.menu_bar(MenuBarEvent::Opened);
+    assert!(!source.is_menu_entry_enabled(id));
+    assert_eq!(heard.borrow().len(), 2);
+}
+
+/// A window without such a bar refuses the claim, and one that closed lets go
+/// of what heard of it and is asked for nothing more.
+#[test]
+fn the_menu_bar_ends_with_its_window() {
+    let control = StubControl {
+        capabilities: WindowCapabilities::NONE
+            .publish()
+            .expect("the process has publications left"),
+        ..StubControl::default()
+    };
+    let (_source, handle) = mount(Some(control));
+    let refused = handle.expect("window").claim_menu_bar(|_| {}, |_| true);
+    assert!(matches!(refused, Err(SubmitError::Admission(_))));
+
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (source.expect("window"), handle.expect("window"));
+    let held = Rc::new(());
+    let kept = Rc::downgrade(&held);
+    let heard = move |_| {
+        let _ = &held;
+    };
+    let bar = handle.claim_menu_bar(heard, |_| true);
+    let bar = bar.expect("the window has a bar");
+    bar.show(menus("Save")).expect("accepted");
+    submitted.take();
+    source.close();
+    let id = menus("Save").menus[0].menu.entries()[0].id;
+    assert!(!source.is_menu_entry_enabled(id));
+    assert_eq!(bar.show(menus("Open")), Err(SubmitError::Closed));
+    drop(bar);
+    assert_eq!(kept.strong_count(), 0);
+    assert_eq!(*submitted.borrow(), []);
 }

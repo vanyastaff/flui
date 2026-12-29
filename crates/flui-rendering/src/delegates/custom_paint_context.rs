@@ -7,7 +7,9 @@
 
 use flui_foundation::Arity;
 use flui_foundation::geometry::{Rect, Size};
+use flui_layer::{ColorTrack, TrackTime};
 use flui_painting::Canvas;
+use flui_painting::styling::Color;
 
 use super::CustomPainter;
 use crate::context::{FragmentRecorder, PaintContext};
@@ -28,6 +30,8 @@ pub struct CustomPaintContext<'a> {
     text: Option<TextSource<'a>>,
     size: Size,
     own_save: OwnSave,
+    /// Tracks that rest by then have been drawn to their end.
+    settled: Option<TrackTime>,
 }
 
 /// Where a painter's canvas comes from.
@@ -63,6 +67,9 @@ impl<'a> CustomPaintContext<'a> {
     /// Has `painter` paint what `paint`'s node delegates to it, at the node's laid-out size, on its
     /// canvas and in a save of its own: the transform and the clips the painter leaves end with it.
     ///
+    /// A track that rests by `settled` was drawn to its end, and is not stated again
+    /// ([`Self::draw_in_moving_color`]).
+    ///
     /// The save is made when the painter first asks for the canvas, so one that bounds all it
     /// draws ([`Self::draw_within`]) costs a paint out of view no canvas.
     ///
@@ -70,7 +77,11 @@ impl<'a> CustomPaintContext<'a> {
     ///
     /// In a build with debug assertions, if the painter leaves a save open or restores one more
     /// than it made.
-    pub fn paint_with<A: Arity>(paint: &mut PaintContext<'_, A>, painter: &dyn CustomPainter) {
+    pub fn paint_with<A: Arity>(
+        paint: &mut PaintContext<'_, A>,
+        painter: &dyn CustomPainter,
+        settled: Option<TrackTime>,
+    ) {
         let size = paint.size();
         let (recorder, text) = paint.recorder_and_text();
         let mut ctx = CustomPaintContext {
@@ -78,17 +89,24 @@ impl<'a> CustomPaintContext<'a> {
             text: Some(text),
             size,
             own_save: OwnSave::Due,
+            settled,
         };
         painter.paint(&mut ctx);
-        if let OwnSave::Made(count) = ctx.own_save {
-            let canvas = ctx.canvas();
+        ctx.end_own_save();
+    }
+
+    /// Ends the save made for the painter; its next use of the canvas makes another.
+    fn end_own_save(&mut self) {
+        if let OwnSave::Made(count) = self.own_save {
+            let canvas = self.canvas();
             debug_assert_eq!(
                 canvas.save_count(),
                 count,
-                "{painter:?} must pair every canvas.save()/save_layer() with a \
-                 matching restore() before paint() returns",
+                "a painter must pair every canvas.save()/save_layer() with a matching restore() \
+                 before paint() returns and before it draws apart",
             );
             canvas.restore();
+            self.own_save = OwnSave::Due;
         }
     }
 
@@ -101,6 +119,7 @@ impl<'a> CustomPaintContext<'a> {
             text: None,
             size,
             own_save: OwnSave::None,
+            settled: None,
         }
     }
 
@@ -159,19 +178,76 @@ impl<'a> CustomPaintContext<'a> {
         bounds: Rect<f64>,
         draw: impl FnOnce(&mut CustomPaintContext<'_>),
     ) {
-        let (text, size) = (self.text, self.size);
+        let (text, size, settled) = (self.text, self.size, self.settled);
         let draw = |canvas: &mut Canvas| {
             draw(&mut CustomPaintContext {
                 surface: Surface::Canvas(canvas),
                 text,
                 size,
                 own_save: OwnSave::None,
+                settled,
             });
         };
         match &mut self.surface {
             Surface::Node(recorder) => recorder.draw_within(bounds, draw),
             Surface::Canvas(canvas) => canvas.draw_within(bounds, draw),
         }
+    }
+
+    /// Draws with `draw`, all of it in the one colour it is handed, which moves by `track`: stated
+    /// once and drawn by the raster side at each tick, with no call of the painter between
+    /// (ADR-0439 §2). When the track settles the host tells the painter
+    /// ([`CustomPainter::motion_settled`]) and paints again.
+    ///
+    /// `draw` stands apart from the rest of the painting, as in [`Self::draw_apart`]. It is handed
+    /// the colour the track rests at where the track is not to be drawn: once it has settled, and
+    /// on a canvas apart from a scene ([`Self::draw_within`], [`Self::without_text`]).
+    ///
+    /// # Panics
+    ///
+    /// In a build with debug assertions, inside a save of the painter.
+    pub fn draw_in_moving_color(
+        &mut self,
+        track: &ColorTrack,
+        draw: impl FnOnce(&mut Canvas, Color),
+    ) {
+        let settled = self.settled.is_some_and(|at| track.settles_at() <= at);
+        if !settled && matches!(self.surface, Surface::Node(_)) {
+            self.end_own_save();
+            if let Surface::Node(recorder) = &mut self.surface {
+                recorder.with_tint(track.clone(), |recorder| {
+                    draw(recorder.canvas(), Color::WHITE);
+                });
+            }
+        } else {
+            let rest = track.color_at(TrackTime::REST);
+            self.draw_apart(|canvas| draw(canvas, rest));
+        }
+    }
+
+    /// Draws with `draw` from the origin of the box: a transform or a clip the painter left on
+    /// [`Self::canvas`] ends before it, and one that `draw` leaves ends with it. On the canvas of
+    /// [`Self::draw_within`] and of [`Self::without_text`] what was left before still holds.
+    ///
+    /// # Panics
+    ///
+    /// In a build with debug assertions, inside a save of the painter, or where `draw` leaves one.
+    pub fn draw_apart(&mut self, draw: impl FnOnce(&mut Canvas)) {
+        self.end_own_save();
+        let canvas = match &mut self.surface {
+            Surface::Node(recorder) => recorder.canvas(),
+            Surface::Canvas(canvas) => canvas,
+        };
+        canvas.save();
+        let count = canvas.save_count();
+        draw(canvas);
+        debug_assert_eq!(
+            canvas.save_count(),
+            count,
+            "a painter must pair every canvas.save()/save_layer() with a matching restore() \
+             before it ends drawing apart",
+        );
+        canvas.restore();
     }
 
     /// The size of the box to paint; paint stays inside it.

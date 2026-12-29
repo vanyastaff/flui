@@ -2,7 +2,8 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-23
-- **Revised:** 2026-12-24: a gradient's colours are a `ColorRamp`, which has no stops a text refuses
+- **Revised:** 2026-12-24: a gradient's colours are a `ColorRamp`, which has no stops a text refuses; 2026-12-29: §5, the
+  letters of ordinary text are a kind of run of their own
 - **Supersedes:** [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md) §1's clause that a
   `TextStyle` paints its glyphs with `color`,
   [ADR-0310](ADR-0310-a-text-decoration-is-drawn-where-its-font-puts-it.md) §1's and §3's clause that a decoration without a
@@ -189,7 +190,8 @@ lines, and a run names its fill by the same place, so a run's record is 36 bytes
 
 ### §5 In the engine
 
-- A quad of a gradient run is a `GlyphInstance` like any other, 80 bytes in the same arena, so that capture, splice,
+- A quad of a gradient run is a `PlacedGlyphInstance`, 80 bytes, in the list of the glyphs that are mapped or read off
+  a distance field, so that capture, splice,
   cull, ink and run order carry it as they do a glyph. A bit of its page lane says that its colour lanes hold the
   place of the quad's corner in the box, the index of a header, and an alpha. The alpha stays in the lane a colour
   has it in, so an opacity group that is folded into its instances folds into these. Both routes of ADR-0430 record
@@ -202,7 +204,7 @@ lines, and a run names its fill by the same place, so a run's record is 36 bytes
   adds one, after the stops of the gradient where the segment holds them for another size and after its own where it
   does not. A segment without room for them is sealed before that run.
 - The vertex stage reads the header once per corner and hands on the place in the box. The fragment stage moves the
-  place into the box (§2), takes the coverage as `glyph_instanced.wgsl` does and the colour as `gradients/*.wgsl` do,
+  place into the box (§2), takes the coverage as `glyph_placed.wgsl` does and the colour as `gradients/*.wgsl` do,
   corrects the coverage for that colour, and dithers. What both need of a gradient (the tile modes, the parameter
   of each kind) is in `gradients/parameter.wgsl`, and what both need of a glyph page in `include/glyph_page.wgsl`.
 - The pipeline has the three bind groups of the plain glyph's. The second, the atlas, has the stops texture beside
@@ -214,9 +216,11 @@ lines, and a run names its fill by the same place, so a run's record is 36 bytes
 - A recording spliced moved by whole pixels moves its quads. Their places in the box are their own, so neither they
   nor the header change.
 - Gradient glyphs are drawn through a pipeline that is built with the deferred ones or by the first frame that draws
-  one. The plain glyph's pipelines are as they were. In the order of the runs both are one kind, glyphs, and where
-  nothing between them holds them apart their runs join, through the gradient's pipeline: a list with prices in
-  gradients among its labels is one draw, as it is with prices in colours.
+  one. In the order of the runs a gradient's glyphs and placed ones are one kind, and where nothing between them holds
+  them apart their runs join, through the gradient's pipeline. The letters of ordinary text are another kind
+  (`GlyphInstance`, 28 bytes: whole device pixels, one colour of 16 bits a channel): a list with prices in
+  gradients among its labels is two draws and its labels stay short, where one kind for both would have every letter
+  of the segment take 80 bytes.
 
 ### Consequences
 
@@ -260,7 +264,7 @@ lines, and a run names its fill by the same place, so a run's record is 36 bytes
   mode, radial and sweep, on both routes, against the gradient drawn as a box),
   `ink_past_the_box_takes_its_nearest_colour` (each tile mode), `a_gradient_text_fades_with_its_group` (in no pass of
   its own), `a_colour_glyph_keeps_its_colours`, `a_glyph_that_reads_the_texts_colour_reads_one`,
-  `a_gradient_text_adds_no_pass_and_no_draw`, `a_list_with_prices_in_gradients_is_drawn_as_one_in_colours`,
+  `a_gradient_text_adds_no_pass_and_no_draw`, `prices_in_gradients_cost_a_list_one_draw`,
   `texts_in_two_segments_read_the_stops_of_their_own`. Beside them,
   `a_paragraph_goes_on_in_the_next_segment_where_its_stops_find_no_room`,
   `the_group_over_the_glyph_pages_goes_when_they_do` and `a_gradient_of_one_colour_is_corrected_as_the_colour_is`.

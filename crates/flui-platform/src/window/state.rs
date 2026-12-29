@@ -33,6 +33,7 @@
 
 use flui_foundation::geometry::{Size, WindowMetrics};
 
+use crate::menu::MenuBarPicture;
 use crate::window::capabilities::Publication;
 use crate::window::popup::{PopupArea, PopupCommand};
 use crate::{
@@ -893,6 +894,13 @@ pub enum WindowCommand {
     /// screen with the window. Not a
     /// fact of the snapshot.
     Popup(PopupCommand),
+    /// Show these menus in the system's menu bar while the user works in this
+    /// window, in place of those it was given before (ADR-0557 §3). `None`, as
+    /// at open, leaves the system's standard menus alone. The host asks and
+    /// tells of them through [`WindowHandler::menu_bar`](crate::WindowHandler::menu_bar)
+    /// and [`WindowHandler::is_menu_entry_enabled`](crate::WindowHandler::is_menu_entry_enabled).
+    /// Not a fact of the snapshot.
+    MenuBar(Option<Box<MenuBarPicture>>),
 }
 
 impl WindowCommand {
@@ -934,6 +942,7 @@ impl WindowCommand {
             | Self::RequestAttention(_)
             | Self::ExcludeFromCapture(_)
             | Self::KeepScreenOn(_)
+            | Self::MenuBar(_)
             | Self::Popup(PopupCommand::Close(_)) => Ok(()),
         }
         .map_err(AdmissionError::InvalidGeometry)

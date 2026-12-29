@@ -10,6 +10,7 @@
 
 use flui_foundation::PopupId;
 
+use crate::menu::{MenuBarEvent, MenuEntryId};
 use crate::popup::{PopupEvent, PopupSurfaceChange};
 use crate::{DispatchEventResult, FrameRequest, PlatformInput};
 
@@ -180,6 +181,19 @@ pub trait WindowHandler {
     /// it answers. A popup that left because its window was hidden, minimized
     /// or closed, or lost the capability, is not reported: the snapshot is.
     fn popup(&self, id: PopupId, event: PopupEvent);
+
+    /// The user went to the system's menu bar, or chose an entry of the menus
+    /// this window has there
+    /// ([`WindowCommand::MenuBar`](crate::WindowCommand::MenuBar), ADR-0557 §9).
+    ///
+    /// Delivered in the window's causal FIFO, a choice after the menu closed.
+    fn menu_bar(&self, event: MenuBarEvent);
+
+    /// Whether entry `id` of this window's menus in the system's bar can be
+    /// chosen now (ADR-0557 §8). The system asks inside its own call as a menu
+    /// opens, so the answer is not queued: it is no while the application runs
+    /// a handler, and for an entry the window does not have.
+    fn is_menu_entry_enabled(&self, id: MenuEntryId) -> bool;
 
     /// Popup `id` of this window has a surface to be drawn on, or is about to lose it
     /// (ADR-0536 §5).

@@ -1,7 +1,8 @@
 //! How a key is written in a menu.
 
 use flui_platform::TargetPlatform;
-use flui_platform::input::keyboard::{Key, NamedKey};
+use flui_platform::input::keyboard::{Key, Modifiers, NamedKey};
+use flui_platform::menu::MenuKey;
 
 use super::shortcuts::SingleActivator;
 
@@ -61,6 +62,21 @@ impl SingleActivator {
         }
         label.push_str(&trigger);
         label
+    }
+}
+
+impl SingleActivator {
+    /// The key for a menu the system draws, which writes it itself.
+    pub(crate) fn menu_key(&self) -> MenuKey {
+        let held = [
+            (self.control, Modifiers::CONTROL),
+            (self.shift == Some(true), Modifiers::SHIFT),
+            (self.alt, Modifiers::ALT),
+            (self.meta, Modifiers::META),
+        ];
+        let held = held.into_iter().filter(|(is_held, _)| *is_held);
+        let modifiers = held.fold(Modifiers::NONE, |all, (_, one)| all | one);
+        MenuKey::new(self.trigger.clone(), modifiers)
     }
 }
 

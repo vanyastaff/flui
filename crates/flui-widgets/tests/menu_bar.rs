@@ -548,7 +548,8 @@ fn a_command_is_before_the_title_of_its_letter() {
     let app = Actions::new(bar).action(CallbackAction::new(move |_ctx, _: &Save| {
         saved.borrow_mut().push("saved");
     }));
-    let mut live = live(WidgetsApp::new(app), log, SharedSignal::new(true));
+    let app = PlatformConvention::new(TargetPlatform::Linux, WidgetsApp::new(app));
+    let mut live = live(app, log, SharedSignal::new(true));
     live.press(&["Alt+e"]);
     assert_eq!(live.log(), ["saved"]);
     assert_eq!(live.entries(), [""; 0]);

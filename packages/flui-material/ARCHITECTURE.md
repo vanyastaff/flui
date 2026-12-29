@@ -27,7 +27,9 @@ off. `ink_well_a11y_tree_matches_wrappers`,
 pin it.
 
 Each `InkWell` owns its feedback (Compose's `Indication` model): a state layer
-whose alpha animates toward `StateLayerAlpha` for the strongest active state,
+whose colour goes to the one of the strongest active state at its `StateLayerAlpha`
+(a `ColorMotion`: the well states the run and the raster side draws it, so a
+fade costs a paint at its start and one at its end),
 and a short queue of waves, painted by a background `CustomPaint` under the
 child and clipped to the well's shape. There is no registry on an ancestor
 `Material`, so ink never bleeds into a neighbour. While ripples run, the wave

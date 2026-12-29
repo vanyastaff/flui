@@ -38,6 +38,11 @@ impl WindowHandler for Counting {
     fn location_requested(&self, _: String) {}
     fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
 
+    fn menu_bar(&self, _: flui_platform::menu::MenuBarEvent) {}
+    fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
+        false
+    }
+
 fn popup_input(&self, _: flui_foundation::PopupId, _: flui_platform::PlatformInput) -> flui_platform::DispatchEventResult { flui_platform::DispatchEventResult::default() }
     fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
     fn popup_surface_changed(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupSurfaceChange) {}

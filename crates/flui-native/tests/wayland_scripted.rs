@@ -273,6 +273,10 @@ mod cases {
                 popups::a_press_on_the_surface_of_a_popup_is_its_input,
             ),
             (
+                "a_drag_over_a_popup_is_its_windows",
+                popups::a_drag_over_a_popup_is_its_windows,
+            ),
+            (
                 "a_popup_is_drawn_at_the_scale_of_its_window",
                 popups::a_popup_is_drawn_at_the_scale_of_its_window,
             ),

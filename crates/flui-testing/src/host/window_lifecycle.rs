@@ -398,6 +398,35 @@ impl HeadlessHost {
         }
     }
 
+    /// Play the user going to the system's menu bar with the menus of `window`
+    /// in it ([`HeadlessWindow::menu_bar`]).
+    pub fn menu_bar_opened(&self, window: HeadlessWindowId) {
+        let opened = flui_platform::menu::MenuBarEvent::Opened;
+        self.ui_runtime().handle_menu_bar(window.0, opened);
+    }
+
+    /// What the simulated system is answered as it asks whether entry `id` of
+    /// those menus can be chosen.
+    #[must_use]
+    pub fn is_menu_entry_enabled(
+        &self,
+        window: HeadlessWindowId,
+        id: flui_platform::menu::MenuEntryId,
+    ) -> bool {
+        self.ui_runtime().is_menu_entry_enabled(window.0, id)
+    }
+
+    /// Play the user choosing entry `id` of those menus. What it changes is
+    /// built by the next [`pump`](Self::pump).
+    pub fn choose_menu_entry(
+        &self,
+        window: HeadlessWindowId,
+        id: flui_platform::menu::MenuEntryId,
+    ) {
+        let chosen = flui_platform::menu::MenuBarEvent::Chosen(id);
+        self.ui_runtime().handle_menu_bar(window.0, chosen);
+    }
+
     /// Open `url` in `window`, as a runner opens a URL the platform hands
     /// that window: split, admitted by the declarations
     /// [`set_open_declarations`](Self::set_open_declarations) set, and
@@ -622,6 +651,9 @@ impl HeadlessHost {
     /// Say in the states of the windows that the user came to `window` or left
     /// it, then report it.
     fn report_focus(&self, window: PresentationId, focused: bool) {
+        if !self.open.iter().any(|open| open.id == window) {
+            return;
+        }
         let mut changed = Vec::new();
         for open in &self.open {
             let has_it = if open.id == window {

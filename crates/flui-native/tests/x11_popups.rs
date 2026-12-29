@@ -18,11 +18,14 @@ use flui_platform::popup::{
     PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
 };
 use flui_platform::transfer::data::{
-    RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
+    DropFeedback, RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
 };
-use flui_platform::transfer::drag::{DragSessionKey, OsDragRequest, OsDragTerms, ProcessNonce};
+use flui_platform::transfer::drag::{
+    DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
+};
 use flui_platform::{
-    AppTitleBar, CursorGrab, PlatformInput, WindowCommand, WindowExtent, WindowFrame, WindowOptions,
+    AppTitleBar, CursorGrab, DragDropEvent, PlatformInput, WindowCommand, WindowExtent,
+    WindowFrame, WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::WindowFixture as _;
@@ -106,6 +109,10 @@ pub(crate) const CASES: &[(&str, fn())] = &[
     (
         "a_drag_begun_under_an_x11_menu_drops",
         a_drag_begun_under_an_x11_menu_drops,
+    ),
+    (
+        "an_os_drag_over_an_x11_popup_is_its_windows",
+        an_os_drag_over_an_x11_popup_is_its_windows,
     ),
 ];
 
@@ -915,7 +922,29 @@ fn a_drag_begun_under_an_x11_menu_drops() {
     xtest.move_to(430, 30);
     xtest.send(BUTTON_PRESS_EVENT, 1, (0, 0));
     let ended = Rc::new(RefCell::new(None));
-    let end = Rc::clone(&ended);
+    start_drag(&fixture, &ended);
+    handler.take_calls();
+    xtest.move_to_root(1000, 900);
+    assert_eq!(
+        of_popups(&handler),
+        [released(7), dismissed(7, PopupDismissal::System)]
+    );
+    assert!(ended.borrow().is_none(), "the button is down");
+    assert!(fixture.pointer_grabbed_elsewhere(), "for the drag");
+    xtest.send(BUTTON_RELEASE_EVENT, 1, (0, 0));
+    run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
+    assert!(ended.borrow().is_some(), "it heard the release");
+    assert!(!fixture.pointer_grabbed_elsewhere());
+    handler.take_calls();
+    xtest.move_to(50, 60);
+    xtest.click(1);
+    let at = Point::new(50.0, 60.0);
+    assert_eq!(pressed(&handler), [(None, "down", at), (None, "up", at)]);
+}
+
+/// A drag session of the window's own, whose end `ended` hears.
+fn start_drag(fixture: &X11Fixture, ended: &Rc<RefCell<Option<OsDragEnd>>>) {
+    let end = Rc::clone(ended);
     let key = DragSessionKey::new(
         ProcessNonce::from_raw(NonZeroU64::MIN),
         UiRuntimeId::new(1),
@@ -934,21 +963,65 @@ fn a_drag_begun_under_an_x11_menu_drops() {
             Box::new(move |outcome| *end.borrow_mut() = Some(outcome)),
         ))
         .expect("the session starts");
-    handler.take_calls();
-    xtest.move_to_root(1000, 900);
-    assert_eq!(
-        of_popups(&handler),
-        [released(7), dismissed(7, PopupDismissal::System)]
+}
+
+/// An OS drag over a popup is told to its window, at the point of the window's content the pointer
+/// is past the edge of; one over a popup that goes leaves the window.
+///
+/// Red-check: leave out the call of `LoopDrag::popup_opened`, or of `popup_closed`.
+fn an_os_drag_over_an_x11_popup_is_its_windows() {
+    let (fixture, handler) = focused("dragged over a popup");
+    let xtest = Xtest::new(&fixture);
+    xtest.move_to(30, 40);
+    xtest.send(BUTTON_PRESS_EVENT, 1, (0, 0));
+    let ended = Rc::new(RefCell::new(None));
+    start_drag(&fixture, &ended);
+    // A place the pointer rests over opens one: no press did.
+    show(
+        &fixture,
+        PopupShow::new(popup(7), page((300.0, 250.0), (180.0, 90.0))),
     );
-    assert!(ended.borrow().is_none(), "the button is down");
-    assert!(fixture.pointer_grabbed_elsewhere(), "for the drag");
+    let drags = || {
+        let drag = |call| match call {
+            HandlerCall::Input(PlatformInput::DragDrop(event)) => Some(event),
+            _ => None,
+        };
+        (handler.take_calls().into_iter().filter_map(drag)).collect::<Vec<_>>()
+    };
+    drags();
+    xtest.move_to(430, 320);
+    run_for(&fixture.platform, Duration::from_millis(40)).expect("the loop turns");
+    let over = drags();
+    assert!(
+        matches!(
+            over.last(),
+            Some(
+                DragDropEvent::Entered { position: Some(at), .. }
+                | DragDropEvent::Moved { position: at, .. }
+            ) if *at == Point::new(430.0, 320.0)
+        ),
+        "{over:?}"
+    );
+    let entered = over.iter().find_map(|event| match event {
+        DragDropEvent::Entered { offer, .. } => Some(offer.id()),
+        _ => None,
+    });
+    let accept = DropFeedback {
+        accept: Some(TransferActions::COPY),
+    };
+    let transfer = flui_native::testing::data_transfer(&fixture.platform);
+    transfer.update_drop_feedback(entered.expect("the drag entered"), accept);
+    // The source hears it as the pointer moves, and lets go where the popup was with no move after.
+    xtest.move_to(431, 320);
+    run_for(&fixture.platform, Duration::from_millis(40)).expect("the loop turns");
+    drags();
+    apply(&fixture, PopupCommand::Close(popup(7)));
+    let gone = drags();
+    assert!(
+        matches!(gone[..], [DragDropEvent::Exited { .. }]),
+        "{gone:?}"
+    );
     xtest.send(BUTTON_RELEASE_EVENT, 1, (0, 0));
     run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
-    assert!(ended.borrow().is_some(), "it heard the release");
-    assert!(!fixture.pointer_grabbed_elsewhere());
-    handler.take_calls();
-    xtest.move_to(50, 60);
-    xtest.click(1);
-    let at = Point::new(50.0, 60.0);
-    assert_eq!(pressed(&handler), [(None, "down", at), (None, "up", at)]);
+    assert_eq!(*ended.borrow(), Some(OsDragEnd::Cancelled));
 }

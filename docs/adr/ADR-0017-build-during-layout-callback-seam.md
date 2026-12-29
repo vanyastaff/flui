@@ -7,6 +7,7 @@
 - **Revised:** 2026-09-26 (a LayoutCallbackScope spike; the decision stands)
 - **Revised:** 2026-12-23 (§3: the element registers in its first build, where its render object is
   created, and not in `on_mount`)
+- **Revised:** 2026-12-29 (§3: the fixpoint unmounts what left the tree after its last pass, not each service)
 - **Amended:** 2026-09-30 — the R1/R2 landing conditions no longer ask for `## Mapping decisions` entries; FLUI records no divergence from Flutter as such ([`AGENTS.md`](../../AGENTS.md) Design stance). The decision is unchanged.
 - **Superseded-by:** [ADR-0308](ADR-0308-layout-build-fixpoint-charges-only-passes-without-progress.md)
   for §7 only (the convergence bound and its debug panic) and the §8 sentence on the `BUG:` bound;
@@ -99,7 +100,8 @@ Its `debug_assert!(pipeline.is_free())` rejects servicing with an active checkou
 registered builder whose cell has `needs_build`, `service_layout_builders` marks the element dirty,
 runs one `build_scope` for the batch (the builder reads `cell.constraints()`; the returned view is
 reconciled through the ordinary `update` path), commits the cell, marks the render object
-`needs_layout`, finalizes the tree, and returns whether anything rebuilt. The element registers in its
+`needs_layout`, and returns whether anything rebuilt. The fixpoint unmounts what left the tree once, after its
+last pass: a later builder may claim by its `GlobalKey` what an earlier one let go. The element registers in its
 first build, right after it created the render object it registers
 ([ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md)), and
 deregisters in `on_unmount`, before the render object is disposed.

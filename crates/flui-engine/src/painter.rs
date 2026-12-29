@@ -875,7 +875,8 @@ impl FramePainter {
         self.current_segment.recording_result()?;
 
         // Log rendering stats before finalising (so counts reflect pre-drain state).
-        let glyph_count = self.current_segment.glyph_batch.len();
+        let glyph_count =
+            self.current_segment.glyph_batch.len() + self.current_segment.placed_glyph_batch.len();
         let rect_count = self.current_segment.rect_batch.len();
         let buffer_stats = self.resources.buffer_pool_mut().stats();
 
@@ -1744,10 +1745,22 @@ impl FramePainter {
         )
     }
 
-    /// The glyph instances recorded so far in the open segment.
+    /// The letters recorded so far in the open segment.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn current_glyph_instances(&self) -> &[crate::record::instancing::GlyphInstance] {
+    pub(crate) fn current_letters(&self) -> &[crate::record::glyph_quad::GlyphInstance] {
         &self.current_segment.glyph_batch.instances
+    }
+
+    /// The glyphs recorded so far in the open segment: the letters in their longer form, then
+    /// the placed ones.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn current_glyphs(&self) -> Vec<crate::record::instancing::PlacedGlyphInstance> {
+        let letters = self.current_letters().iter();
+        let placed = &self.current_segment.placed_glyph_batch.instances;
+        letters
+            .map(crate::record::glyph_quad::GlyphInstance::as_placed)
+            .chain(placed.iter().copied())
+            .collect()
     }
 
     /// How many rounded boxes the open segment holds: those with circular
