@@ -3815,7 +3815,8 @@ A `PopScope<T>` hears the value the page leaves with, lent as `&T` (ADR-0443
 §6), before the page's result completes. The scopes of one pop are the leaving
 route's, and, for a shell that leaves with its run's last entry, those of the
 pages its `Outlet`s show, innermost first; a refusal of the shell's reaches both
-too. A `go` that takes a whole run off tells the shell's scopes alone
+too. A `go` that takes a whole run off tells the scopes of every page of the run, from
+the top one down, then the shell's; in a branched run `Branches` shows, not of every slot
 ([gap](../../docs/gaps.md#accepted-adr-sections-not-built-yet)). Each runs under
 one `FirstPanic`, so a scope that panics keeps neither the next one nor the
 result from its turn. A scope of another type than its page returns hears no

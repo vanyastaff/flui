@@ -193,3 +193,50 @@ fn held(settled: &FrameCapture, recomputed: &FrameCapture, parted: &Divergences)
         .filter(|seam| recomputed.record(*seam).is_some() && !parted.absent.contains(seam))
         .collect::<Vec<Seam>>()
 }
+
+#[cfg(test)]
+mod tests {
+    use flui_painting::styling::Color;
+    use flui_widgets::{ColoredBox, SizedBox};
+
+    use super::Seam;
+    use crate::scenario::{TestError, Tester};
+
+    /// A scene that lost what a patch published is the frame before it under a tree that has
+    /// moved on: its records are those of a window mounted with the new tree but `Scene`, and the
+    /// recomputation blames `Scene` alone, by the line of the layer's draw record
+    /// that kept the earlier colour, and mends it.
+    ///
+    /// Fails if a capture's `Scene` is read from the tree instead of the scene the window was
+    /// presented, or if a reassemble publishes nothing where the tree paints what it painted.
+    #[test]
+    fn a_stale_scene_node_is_named_at_the_scene() {
+        let shaded = |red| SizedBox::new(40.0, 20.0).child(ColoredBox::new(Color::rgb(red, 0, 0)));
+        let mut t = Tester::mount(shaded(0));
+        let host = t.connection().host().expect("the window is open");
+        host.plant_stale_scene(host.primary_window());
+        t.replace_root(shaded(255));
+        drop(t.settle());
+
+        let whole = Tester::mount(shaded(255)).frame().capture();
+        let stale = t.frame().capture();
+        let moved = whole.seams().iter();
+        let moved = moved.filter(|seam| whole.record(**seam) != stale.record(**seam));
+        assert_eq!(moved.collect::<Vec<&Seam>>(), [&Seam::Scene]);
+
+        let error = t.try_recompute();
+        let Err(TestError::Stale { divergences, .. }) = &error else {
+            panic!("the recomputation answered {error:?}");
+        };
+        let [parted] = divergences.blamed.as_slice() else {
+            panic!("one seam is blamed, not {divergences:?}");
+        };
+        assert_eq!(parted.seam, Seam::Scene, "{parted}");
+        assert!(
+            parted.ours.contains("r: 0.0") && parted.theirs.contains("r: 1.0"),
+            "the line is the box's: {parted}"
+        );
+        drop(error);
+        assert!(t.recompute().held.contains(&Seam::Scene), "mended");
+    }
+}

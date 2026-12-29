@@ -7,15 +7,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::ValueKey;
 use flui_foundation::ViewKey;
-use flui_view::element::ElementKind;
+use flui_rendering::lazy::MAX_BUILT_PER_SERVICE;
+use flui_view::element::{ElementKind, ItemBuilder};
 use flui_view::testing::lazy_page::LazyPage;
 use flui_view::testing::lazy_window::{LazyWindow, lazy_window};
 use flui_view::{
-    BoxedView, BuildContext, GlobalKey, IntoView, LifecycleContext, StatefulView, View, ViewExt,
-    ViewState,
+    BoxedView, BuildContext, GlobalKey, IntoView, LifecycleContext, StatefulView, StatelessView,
+    View, ViewExt, ViewState,
 };
 
-use crate::lazy_rows::{Adapter, Component, Leases, Row, datum_at, numbered, rows};
+use crate::lazy_rows::{Adapter, Component, Leases, Row, Shown, datum_at, numbered, rows};
 
 /// A sliver that commits `window` over a row for each datum of `data`, keyed by it, which finds a
 /// moved row through its key.
@@ -227,6 +228,80 @@ fn a_kept_key_is_built_and_kept_by_the_region_alone() {
     page.frame();
     assert_eq!(page.rows(0), [5, 6]);
     assert!(page.tree.get(kept).is_none());
+}
+
+/// New data may replace every row at once. A service mounts no more of the new ones than its cap,
+/// evicts all of the old ones, and the keys it left go to the next.
+#[test]
+fn data_replaced_whole_is_mounted_over_as_many_services_as_the_cap_asks() {
+    const ROWS: usize = MAX_BUILT_PER_SERVICE + 500;
+    let leases = Leases::default();
+    let list = |first: usize| {
+        let data: Vec<_> = (first..first + ROWS).collect();
+        vec![keyed(LazyWindow::new(0..ROWS), &data, &leases)]
+    };
+    let mut page = LazyPage::new(list(0));
+    page.layout();
+    while page.service() {
+        page.layout();
+    }
+    assert_eq!(page.rows(0).len(), ROWS, "premise: the window is full");
+
+    page.show(list(ROWS));
+    page.layout();
+    assert!(page.service());
+    assert_eq!(page.rows(0), (0..MAX_BUILT_PER_SERVICE).collect::<Vec<_>>());
+    assert_eq!(
+        page.wanted(0),
+        Some((MAX_BUILT_PER_SERVICE..ROWS).collect::<Vec<_>>())
+    );
+
+    assert!(page.service());
+    let shown: Vec<_> = page
+        .residents(0)
+        .iter()
+        .map(|&(_, row)| datum_at(&page, row))
+        .collect();
+    assert_eq!(shown, (ROWS..2 * ROWS).collect::<Vec<_>>());
+}
+
+/// A row that skips its rebuild when it is given again with the same datum.
+#[derive(Clone, PartialEq, StatelessView)]
+struct Settled {
+    datum: usize,
+}
+
+impl StatelessView for Settled {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Shown { datum: self.datum }
+    }
+}
+
+/// A service that brings new data evicts nothing by a region that keeps a row, since the region is
+/// of the old data. It says that it has work left when a row is to leave, so that a layout follows.
+#[test]
+fn a_service_that_puts_an_eviction_off_asks_for_the_next_layout() {
+    let list = |window| {
+        let builder: ItemBuilder<usize> = Rc::new(|datum| Some(Settled { datum }.boxed()));
+        vec![lazy_window(window, 9, builder).boxed()]
+    };
+    let wide = || LazyWindow::new(3..6).keeping(1);
+    let mut page = LazyPage::new(list(wide()));
+    page.frame();
+    assert_eq!(page.rows(0), [1, 3, 4, 5]);
+
+    page.show(list(wide()));
+    page.layout();
+    assert!(!page.service(), "no row changes and none is to leave");
+
+    page.show(list(LazyWindow::new(3..5).keeping(1)));
+    page.layout();
+    assert!(page.service(), "the row at 5 is to leave");
+    assert_eq!(page.rows(0), [1, 3, 4, 5], "not by this region");
+    page.mark_needs_layout(0);
+    page.layout();
+    page.service();
+    assert_eq!(page.rows(0), [1, 3, 4]);
 }
 
 /// A page may be laid out before the data moves and served after it, which is what a layout builder
