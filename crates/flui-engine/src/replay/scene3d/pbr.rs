@@ -1,4 +1,4 @@
-//! `3D-in-2D` Cook-Torrance GGX PBR scenes with a directional PCF shadow map,
+//! `3D-in-2D` Cook-Torrance GGX PBR scenes with shadows,
 //! instanced batches and WBOIT translucency, prepared into a recording.
 
 use std::sync::Arc;
@@ -16,14 +16,14 @@ use super::{
     IsolatedSurface, PreparedScene3d, SpatialViewport,
     bindings::{GroupLayouts, SceneBinding, SceneSamplers},
     cleared_image,
-    instances::{SceneInstances, drawn_instances},
+    instances::{SceneInstances, drawn_instances, instances_at},
     kept::{ResolvedImage, SceneImageKey},
-    lighting::{scene_uniforms, shadow_light},
+    lighting::scene_uniforms,
     passes::{ScenePass, SceneShape, SceneTargets},
     pipelines::{MeshSampledPipelines, Scene3dPipelines},
     recording::{Scene3dRecording, SceneDraws},
     resources::Scene3dResources,
-    uniforms::SCENE_UNIFORMS_STRIDE,
+    shadows::ShadowPlan,
     visibility::surfaces_seen,
 };
 
@@ -122,7 +122,6 @@ impl GpuReplay {
         let scenes = replay_resources.scene3d_mut();
 
         let drawn = drawn_instances(scene, device);
-        let shadow_light = shadow_light(scene).filter(|_| !drawn.is_empty());
         // Whether the recording draws every instance with every texture its
         // material names at the samples the scene asks for and the device has:
         // only such an image may be kept.
@@ -154,7 +153,9 @@ impl GpuReplay {
             scenes.ensure_mesh(device, &inst.mesh);
         }
         let fallbacks = scenes.ensure_fallbacks(device, queue).clone();
-        let shadow_map = shadow_light.map(|_| scenes.ensure_shadow_map(device));
+        let mut shadows = std::mem::take(&mut scenes.shadows);
+        shadows.plan(scene, drawn);
+        let atlas = (shadows.atlas()).map(|size| scenes.ensure_shadow_atlas(device, size));
         let environment = (scene.environment().reflection.as_ref())
             .map(|map| scenes.ensure_environment(device, queue, map));
 
@@ -166,11 +167,12 @@ impl GpuReplay {
         let region = instances.region(
             &scene_uniforms(
                 scene,
-                shadow_light,
+                shadows.lights(),
                 viewport.aspect(),
                 surface_format,
                 self.output_headroom,
             ),
+            shadows.views(),
             drawn,
             surface_format.has_srgb_suffix()
                 || matches!(surface_format, wgpu::TextureFormat::Rgba16Float),
@@ -187,10 +189,10 @@ impl GpuReplay {
             &mut recording,
             &instances,
             SceneInputs {
-                casts: shadow_map.is_some(),
+                shadows: &shadows,
                 binding: SceneBinding {
                     buffer: region.buffer,
-                    shadow: shadow_map.clone().unwrap_or(fallbacks.no_shadow),
+                    shadow: atlas.clone().unwrap_or(fallbacks.no_shadow),
                     environment: environment.unwrap_or(fallbacks.no_environment),
                 },
                 offset: region.offset,
@@ -201,6 +203,7 @@ impl GpuReplay {
         );
         instances.release();
         scenes.instances = instances;
+        scenes.shadows = shadows;
 
         let translucent = !recording.translucent_batches.is_empty();
         let four = four_sample_pipelines(scene, translucent, pipes_3d);
@@ -243,11 +246,11 @@ impl GpuReplay {
             )),
         };
         let scenes = replay_resources.scene3d_mut();
-        if let Some(map) = shadow_map {
-            let pipeline = pipes_3d.shadow.pipeline.clone();
+        if let Some(atlas) = atlas {
+            let pipelines = pipes_3d.shadow.pipelines.clone();
             recording.push_pass(
-                ScenePass::shadow("Scene3d Shadow Pass", map),
-                SceneDraws::Shadow { pipeline },
+                ScenePass::shadow("Scene3d Shadow Pass", atlas),
+                SceneDraws::Shadow { pipelines },
                 encoder,
             );
         }
@@ -299,8 +302,8 @@ struct SceneInputs<'a> {
     binding: SceneBinding,
     /// Where the scene's region starts in the binding's buffer.
     offset: u64,
-    /// Whether the binding's shadow view is a map a pass draws.
-    casts: bool,
+    /// The shadows drawn into the atlas of the binding.
+    shadows: &'a ShadowPlan,
     dfg: &'a wgpu::TextureView,
 }
 
@@ -316,15 +319,16 @@ fn fill_recording(
     let SceneInputs {
         binding,
         offset,
-        casts,
+        shadows,
         dfg,
     } = inputs;
     recording.scene_offset = u32::try_from(offset)
         .expect("BUG: the frame buffer is at most u32::MAX bytes, so a region offset fits");
-    recording.instance_offset = offset + SCENE_UNIFORMS_STRIDE;
+    recording.instance_offset = offset + instances_at(shadows.views().len());
     let layouts = gpu.layouts(&scenes.samplers);
     let groups = &mut scenes.bind_groups;
-    recording.shadow_group = casts.then(|| groups.shadow(gpu.device, &layouts, &binding.buffer));
+    recording.shadow_group =
+        (shadows.atlas()).map(|_| groups.shadow(gpu.device, &layouts, &binding.buffer));
     recording.scene_group =
         Some(groups.scene(gpu.device, &layouts, &binding, dfg, scenes.current_frame));
     let batcher = instances.batcher();
@@ -332,7 +336,7 @@ fn fill_recording(
         let group = groups.material(gpu.device, &layouts, material, scenes.current_frame);
         recording.material_groups.push(group);
     }
-    recording.fill_batches(batcher, casts, |mesh| {
+    recording.fill_batches(batcher, shadows, |mesh| {
         scenes
             .mesh_buffers(mesh)
             .expect("BUG: a batched mesh was resident when it was batched")
