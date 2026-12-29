@@ -1,24 +1,28 @@
-//! A path's drop shadow as a chain of the frame's `RenderGraph` (ADR-0428,
+//! The drop shadows of paths as a chain of the frame's `RenderGraph` (ADR-0428,
 //! ADR-0429).
 //!
-//! The silhouette's triangles are drawn into an `R8Unorm` coverage mask, two
-//! passes of a normalized Gaussian blur it (`BlurPass::pair`), the first along a
-//! device axis and the second along the other or, where the blur leans, along a
-//! line across both, into a premultiplied white tile, and the tile is composited
-//! tinted by the shadow's colour at the shadow's offset, under the clip and scissor
-//! the shadow was recorded with. The mask, the first blur and the tile are
-//! transients of the frame graph, which the lowering declared before replay:
-//! they alias with every other offscreen stage of the frame.
+//! The silhouettes are drawn into an `R8Unorm` coverage mask, two passes of a
+//! normalized Gaussian blur it (`BlurPass::pair`), the first along a device axis
+//! and the second along the other or, where the blur leans, along a line across
+//! both, into a premultiplied white tile, and a quad shows the tile tinted by the
+//! shadow's colour at the shadow's offset, under the clip and scissor the shadow
+//! was recorded with: one of the segment around it, or a composite of its own. The
+//! tiles of the shadows one segment shows lie side by side in a sheet and take
+//! the three passes together ([`shadow_sheet`](crate::record::shadow_sheet)). The mask, the first
+//! blur and the white sheet are transients of the frame graph, which the lowering
+//! declared before replay: they alias with every other offscreen stage of the
+//! frame.
 //!
-//! The tile covers the shadow's visible part padded by the blur's reach, so
+//! A tile covers the shadow's visible part padded by the blur's reach, so
 //! every tap of a visible pixel reads inside it and a texel past it is zero.
 //! A blur wider than [`MAX_SIGMA_TEXELS`](crate::record::stage_geometry::MAX_SIGMA_TEXELS) texels runs at a coarser texel (a
 //! whole number of device pixels per texel), which keeps the taps per pixel
-//! bounded; the composite samples the tile bilinearly back to device pixels.
+//! bounded; the quad samples the tile bilinearly back to device pixels.
 
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
+use flui_painting::paint::BlurStyle;
 
 use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec};
 use crate::{
@@ -31,75 +35,113 @@ use crate::{
         shader::Shader,
     },
     error::{Error, Result},
-    graph::frame::{COVERAGE_FORMAT, PassTarget},
-    record::{
-        command_ir::{PathShadowOp, Silhouette, TilePlacement},
-        path_tiles::{TileVertex, pages::PlacedTiles},
-        stage_geometry::{BlurPass, ShadowTile},
+    graph::{
+        FrameGraph, PassTarget,
+        frame::{COVERAGE_FORMAT, ShadowSheet},
     },
-    resources::{GpuResources, uniform_pool::UniformPool},
+    pixel_space::TexelRect,
+    record::{
+        command_ir::{DrawItem, PathShadowOp, Silhouette},
+        path_cache::PathCache,
+        path_tiles::TileVertex,
+        shadow_sheet::SheetTile,
+        stage_geometry::{BlurPass, ShadowTile},
+        vertex::Vertex,
+    },
+    resources::GpuResources,
 };
 
-/// `MaskUniforms` of `path_shadow.wgsl`.
+/// Where a silhouette lies in the mask of a sheet: the instance both mask shaders read.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct MaskUniforms {
-    origin: [f32; 2],
-    ndc_scale: [f32; 2],
-}
-
-impl MaskUniforms {
-    /// Device pixels in the mask of `tile`.
-    fn new(tile: &ShadowTile) -> Self {
-        let (columns, rows) = tile.extent;
-        let [across, down] = tile.texel;
-        let span = [across * f64::from(columns), down * f64::from(rows)];
-        Self {
-            origin: tile.origin.map(|value| value as f32),
-            ndc_scale: span.map(|value| (2.0 / value) as f32),
-        }
-    }
-}
-
-/// `TileMaskUniforms` of `path_shadow_tiles.wgsl`.
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct TileMaskUniforms {
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct MaskPlace {
+    /// `[xx, xy, yx, yy]`: the texels a unit of the silhouette's space takes along x and then
+    /// along y.
     linear: [f32; 4],
+    /// The texel that space starts at.
     origin: [f32; 2],
+    /// 2 / the sheet's extent in texels.
     ndc_scale: [f32; 2],
 }
 
-impl TileMaskUniforms {
-    /// The path placed by `place` on the device, in the texels of `tile`.
-    fn new(place: &TilePlacement, tile: &ShadowTile) -> Self {
-        let [xx, xy, yx, yy] = place.linear;
-        let [across, down] = tile.texel;
-        let origin =
-            [0, 1].map(|axis| ((place.origin[axis] - tile.origin[axis]) / tile.texel[axis]) as f32);
-        let (columns, rows) = tile.extent;
+impl MaskPlace {
+    /// `silhouette` in `placed`, a tile of a sheet of `size`.
+    fn new(silhouette: &Silhouette, placed: &SheetTile, size: (u32, u32)) -> Self {
+        let (linear, start) = match silhouette {
+            Silhouette::Tiles { place, .. } => (place.linear, place.origin),
+            Silhouette::Triangles { .. } => ([1.0, 0.0, 0.0, 1.0], [0.0; 2]),
+        };
+        let [xx, xy, yx, yy] = linear;
+        let ShadowTile { origin, texel, .. } = placed.tile;
+        let [across, down] = texel;
+        let first =
+            |axis: usize| (start[axis] - origin[axis]) / texel[axis] + f64::from(placed.at[axis]);
         Self {
             linear: [xx / across, xy / down, yx / across, yy / down].map(|part| part as f32),
-            origin,
-            ndc_scale: [2.0 / columns as f32, 2.0 / rows as f32],
+            origin: [first(0) as f32, first(1) as f32],
+            ndc_scale: [2.0 / size.0 as f32, 2.0 / size.1 as f32],
         }
     }
+
+    const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+        wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x2, 7 => Float32x2];
 }
 
-/// `BlurUniforms` of `path_shadow.wgsl`.
+/// One blur pass over a tile: the instance `vs_blur` of `path_shadow.wgsl` reads.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct BlurUniforms {
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct BlurTile {
+    /// The first texel of the tile and its extent.
+    tile: [i32; 4],
     step: [f32; 2],
     radius: i32,
+    blur_style: i32,
     inv_two_sigma_sq: f32,
-    blur_style: u32,
-    _pad: [u32; 3],
 }
 
-const _: () = assert!(std::mem::size_of::<MaskUniforms>() == 16);
-const _: () = assert!(std::mem::size_of::<TileMaskUniforms>() == 32);
-const _: () = assert!(std::mem::size_of::<BlurUniforms>() == 32);
+impl BlurTile {
+    /// `pass` over `placed`, whose result is combined with the silhouette as `style`.
+    fn new(placed: &SheetTile, pass: BlurPass, style: BlurStyle) -> Self {
+        let blur_style = match style {
+            BlurStyle::Normal => 0,
+            BlurStyle::Solid => 1,
+            BlurStyle::Outer => 2,
+            BlurStyle::Inner => 3,
+        };
+        // A pass that has nothing left to blur keeps its centre tap alone.
+        let sigma = pass.sigma.max(1.0e-3);
+        let ([left, top], (width, height)) = (placed.at, placed.tile.extent);
+        Self {
+            tile: [left, top, width, height].map(u32::cast_signed),
+            step: pass.step,
+            radius: pass.radius,
+            blur_style,
+            inv_two_sigma_sq: 1.0 / (2.0 * sigma * sigma),
+        }
+    }
+
+    const ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+        wgpu::vertex_attr_array![0 => Sint32x4, 1 => Float32x2, 2 => Sint32x2, 3 => Float32];
+}
+
+const _: () = assert!(size_of::<MaskPlace>() == 32);
+const _: () = assert!(size_of::<BlurTile>() == 36);
+
+/// The instances of the sheets being drawn. Empty between draws.
+#[derive(Default)]
+pub(super) struct ShadowInstances {
+    masks: Vec<MaskPlace>,
+    blurs: Vec<BlurTile>,
+    /// The meshes of the silhouettes no tiles draw, in the order of the tiles.
+    meshes: Vec<(wgpu::Buffer, wgpu::Buffer)>,
+}
+
+impl ShadowInstances {
+    #[cfg(all(test, feature = "testing"))]
+    pub(super) fn capacity(&self) -> usize {
+        self.masks.capacity() + self.blurs.capacity() + self.meshes.capacity()
+    }
+}
 
 /// The four pipelines of a path shadow for one tile format.
 #[derive(Clone)]
@@ -112,8 +154,6 @@ pub(crate) struct PathShadowPipeline {
     blur_coverage: wgpu::RenderPipeline,
     /// One blur pass from coverage into the premultiplied tile.
     blur_tile: wgpu::RenderPipeline,
-    tile_mask_layout: GroupLayout,
-    mask_layout: GroupLayout,
     blur_layout: GroupLayout,
 }
 
@@ -125,62 +165,22 @@ impl PathShadowPipeline {
         tile_format: wgpu::TextureFormat,
         sheet: &GroupLayout,
     ) -> Self {
-        let uniform = |binding: u32, visibility: wgpu::ShaderStages, size: usize| {
-            wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(size as u64),
-                },
-                count: None,
-            }
+        let coverage = |binding: u32, visibility: wgpu::ShaderStages| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
         };
-        let tile_mask_layout = gpu.bind_group_layout(
-            "Path Shadow Tile Mask Bind Group Layout",
-            &[uniform(
-                0,
-                wgpu::ShaderStages::VERTEX,
-                std::mem::size_of::<TileMaskUniforms>(),
-            )],
-        );
-        let mask_layout = gpu.bind_group_layout(
-            "Path Shadow Mask Bind Group Layout",
-            &[uniform(
-                2,
-                wgpu::ShaderStages::VERTEX,
-                std::mem::size_of::<MaskUniforms>(),
-            )],
-        );
         let blur_layout = gpu.bind_group_layout(
             "Path Shadow Blur Bind Group Layout",
             &[
-                uniform(
-                    0,
-                    wgpu::ShaderStages::FRAGMENT,
-                    std::mem::size_of::<BlurUniforms>(),
-                ),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
+                // The vertex stage asks its size, which the target shares.
+                coverage(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                coverage(1, wgpu::ShaderStages::FRAGMENT),
             ],
         );
         let shader = gpu.shader("Path Shadow Shader", crate::shaders::PATH_SHADOW);
@@ -188,23 +188,29 @@ impl PathShadowPipeline {
             "Path Shadow Tiles Shader",
             crate::shaders::PATH_SHADOW_TILES,
         );
-        let layout_of = |layout: &GroupLayout| {
-            gpu.pipeline_layout("Path Shadow Pipeline Layout", &[Some(layout)])
+        let tile_mask_pipeline_layout =
+            gpu.pipeline_layout("Path Shadow Tile Mask Pipeline Layout", &[Some(sheet)]);
+        let mask_pipeline_layout = gpu.pipeline_layout("Path Shadow Mask Pipeline Layout", &[]);
+        let blur_pipeline_layout =
+            gpu.pipeline_layout("Path Shadow Blur Pipeline Layout", &[Some(&blur_layout)]);
+        let places = wgpu::VertexBufferLayout {
+            array_stride: size_of::<MaskPlace>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &MaskPlace::ATTRIBUTES,
         };
-        let tile_mask_pipeline_layout = gpu.pipeline_layout(
-            "Path Shadow Tile Mask Pipeline Layout",
-            &[Some(&tile_mask_layout), Some(sheet)],
-        );
-        let mask_pipeline_layout = layout_of(&mask_layout);
-        let blur_pipeline_layout = layout_of(&blur_layout);
-        let vertex_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<crate::record::vertex::Vertex>() as u64,
+        let triangles = wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &[wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x2,
-                offset: std::mem::offset_of!(crate::record::vertex::Vertex, position) as u64,
+                offset: std::mem::offset_of!(Vertex, position) as u64,
                 shader_location: 0,
             }],
+        };
+        let blurs = [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<BlurTile>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &BlurTile::ATTRIBUTES,
         })];
         let build = |label: &'static str,
                      layout: &PipelineLayout,
@@ -237,7 +243,10 @@ impl PathShadowPipeline {
                 "Path Shadow Tile Mask Pipeline",
                 &tile_mask_pipeline_layout,
                 &tile_shader,
-                ("vs_mask_tiles", &[Some(TileVertex::layout())]),
+                (
+                    "vs_mask_tiles",
+                    &[Some(TileVertex::layout()), Some(places.clone())],
+                ),
                 "fs_mask_tiles",
                 COVERAGE_FORMAT,
             ),
@@ -245,7 +254,7 @@ impl PathShadowPipeline {
                 "Path Shadow Mask Pipeline",
                 &mask_pipeline_layout,
                 &shader,
-                ("vs_mask", &vertex_buffers),
+                ("vs_mask", &[Some(triangles), Some(places)]),
                 "fs_mask",
                 COVERAGE_FORMAT,
             ),
@@ -253,7 +262,7 @@ impl PathShadowPipeline {
                 "Path Shadow Blur Coverage Pipeline",
                 &blur_pipeline_layout,
                 &shader,
-                ("vs_fullscreen", &[]),
+                ("vs_blur", &blurs),
                 "fs_blur",
                 COVERAGE_FORMAT,
             ),
@@ -261,268 +270,269 @@ impl PathShadowPipeline {
                 "Path Shadow Blur Tile Pipeline",
                 &blur_pipeline_layout,
                 &shader,
-                ("vs_fullscreen", &[]),
+                ("vs_blur", &blurs),
                 "fs_blur",
                 tile_format,
             ),
-            tile_mask_layout,
-            mask_layout,
             blur_layout,
         }
     }
 }
 
-/// The uniforms of `pass`, whose result is combined with the silhouette as `style`.
-fn shadow_blur_uniforms(pass: BlurPass, style: flui_painting::paint::BlurStyle) -> BlurUniforms {
-    let blur_style = match style {
-        flui_painting::paint::BlurStyle::Normal => 0,
-        flui_painting::paint::BlurStyle::Solid => 1,
-        flui_painting::paint::BlurStyle::Outer => 2,
-        flui_painting::paint::BlurStyle::Inner => 3,
-    };
-    // A pass that has nothing left to blur keeps its centre tap alone.
-    let sigma = pass.sigma.max(1.0e-3);
-    BlurUniforms {
-        step: pass.step,
-        radius: pass.radius,
-        inv_two_sigma_sq: 1.0 / (2.0 * sigma * sigma),
-        blur_style,
-        _pad: [0; 3],
+/// Admits the passes of `sheet` over `tiles`, those that lie in it: its three targets, the coverage
+/// pair and the white one, and the taps of its passes.
+fn admit_sheet<'a>(
+    sheet: &ShadowSheet,
+    tiles: impl Iterator<Item = &'a SheetTile>,
+    resources: &mut GpuResources,
+) -> Result<()> {
+    resources.admit_foreground_target(sheet.size, 3)?;
+    for SheetTile { tile, .. } in tiles {
+        let (columns, rows) = tile.extent;
+        let taps = tile.passes.map(BlurPass::taps).iter().sum::<usize>() + 1;
+        let work = (columns as usize)
+            .checked_mul(rows as usize)
+            .and_then(|texels| texels.checked_mul(taps))
+            .ok_or(Error::PreparedResourceOverflow)?;
+        resources.admit_effect_work(work)?;
     }
+    Ok(())
 }
 
-/// What the mask pass of a path shadow binds and draws.
-enum MaskDraw<'a> {
-    Tiles(PlacedTiles<'a>, TileMaskUniforms),
-    Triangles {
-        vertices: wgpu::Buffer,
-        indices: wgpu::Buffer,
-        drawn: Range<u32>,
-        uniforms: MaskUniforms,
-    },
-}
-
-/// Admits a shadow over `tile`: its three targets, the coverage pair and the
-/// tile, and the taps of its passes.
-fn admit_shadow(tile: &ShadowTile, resources: &mut GpuResources) -> Result<()> {
-    let (columns, rows) = tile.extent;
-    resources.admit_foreground_target((columns, rows), 3)?;
-    let taps = tile.passes.map(BlurPass::taps).iter().sum::<usize>() + 1;
-    let work = (columns as usize)
-        .checked_mul(rows as usize)
-        .and_then(|texels| texels.checked_mul(taps))
-        .ok_or(Error::PreparedResourceOverflow)?;
-    resources.admit_effect_work(work)
-}
-
-/// The passes of a path shadow, encoded one after another.
+/// What the passes of path shadows are encoded with.
 struct ShadowPasses<'a> {
     device: &'a wgpu::Device,
     encoder: &'a mut FrameEncoder,
-    uniforms: &'a mut UniformPool,
+    resources: &'a mut GpuResources,
+    graph: &'a FrameGraph,
+    /// Holds the tiles of the silhouettes.
+    path_cache: Option<&'a PathCache>,
     pipeline: &'a PathShadowPipeline,
 }
 
 impl ShadowPasses<'_> {
-    /// Draws the silhouette's coverage into `target`.
-    fn mask(&mut self, target: &PassTarget, draw: &MaskDraw<'_>) {
-        let (layout, binding, uniform, pipeline) = match draw {
-            MaskDraw::Tiles(_, uniforms) => (
-                &self.pipeline.tile_mask_layout,
-                0,
-                self.uniforms.alloc(bytemuck::bytes_of(uniforms)),
-                &self.pipeline.mask_tiles,
-            ),
-            MaskDraw::Triangles { uniforms, .. } => (
-                &self.pipeline.mask_layout,
-                2,
-                self.uniforms.alloc(bytemuck::bytes_of(uniforms)),
-                &self.pipeline.mask,
-            ),
-        };
-        self.encoder.count_bind_group_creations(1);
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Path Shadow Mask Bind Group"),
-            layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding,
-                resource: uniform.as_binding_resource(),
-            }],
-        });
-        let mut pass = self.begin("Path Shadow Mask Pass", target, pipeline, &bind_group);
-        let (vertices, indices, drawn) = match draw {
-            MaskDraw::Tiles(tiles, _) => {
-                pass.set_bind_group(1, tiles.sheet, &[]);
-                (tiles.vertices, tiles.indices, &tiles.drawn)
-            }
-            MaskDraw::Triangles {
-                vertices,
-                indices,
-                drawn,
-                ..
-            } => (vertices, indices, drawn),
-        };
-        pass.set_vertex_buffer(0, vertices.slice(..));
-        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(drawn.clone(), 0, 0..1);
-    }
-
-    /// Blurs `source` into `target` as `blur` says, with `pipeline`, which writes that
-    /// target's format. `mask` is the silhouette a style combines the blur with.
+    /// Blurs `source` into `target` as the `tiles` of `instances`, [`BlurTile`]s, say, with `pipeline`, which writes that
+    /// target's format. `mask` holds the silhouettes a style combines the blur with.
     fn blur(
         &mut self,
         (label, target): (&'static str, &PassTarget),
         pipeline: &wgpu::RenderPipeline,
         (source, mask): (&PassTarget, &PassTarget),
-        blur: BlurUniforms,
+        (instances, tiles): (&wgpu::Buffer, Range<u32>),
     ) {
-        let uniform = self.uniforms.alloc(bytemuck::bytes_of(&blur));
         self.encoder.count_bind_group_creations(1);
+        let entry = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Path Shadow Blur Bind Group"),
             layout: &self.pipeline.blur_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform.as_binding_resource(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&source.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&mask.view),
-                },
-            ],
+            entries: &[entry(0, &source.view), entry(1, &mask.view)],
         });
-        self.begin(label, target, pipeline, &bind_group)
-            .draw(0..3, 0..1);
-    }
-
-    /// A pass into `target` that draws with `pipeline` and `bind_group`.
-    fn begin(
-        &mut self,
-        label: &'static str,
-        target: &PassTarget,
-        pipeline: &wgpu::RenderPipeline,
-        bind_group: &wgpu::BindGroup,
-    ) -> CountedPass<'_> {
-        let mut pass = self.encoder.begin_named_pass(
-            label,
-            &wgpu::RenderPassDescriptor {
-                label: Some(label),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: target.ops,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            },
-        );
+        let mut pass = begin(self.encoder, label, target);
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, bind_group, &[]);
-        pass
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_vertex_buffer(0, instances.slice(..));
+        pass.draw(0..6, tiles);
+    }
+    /// Draws the tiles `of_sheet` answers, which lie in `sheet`.
+    fn draw_sheet<'t, Tiles: Iterator<Item = &'t SheetTile>>(
+        &mut self,
+        sheet: &ShadowSheet,
+        items: &[DrawItem],
+        of_sheet: impl Fn() -> Tiles,
+        instances: &mut ShadowInstances,
+    ) {
+        let ShadowInstances {
+            masks,
+            blurs,
+            meshes,
+        } = instances;
+        masks.clear();
+        blurs.clear();
+        meshes.clear();
+        for placed in of_sheet() {
+            let op = cast_by(items, placed);
+            masks.push(MaskPlace::new(&op.silhouette, placed, sheet.size));
+            blurs.push(BlurTile::new(
+                placed,
+                placed.tile.passes[0],
+                BlurStyle::Normal,
+            ));
+            if let Silhouette::Triangles { vertices, indices } = &op.silhouette {
+                let (vertices, indices) = self
+                    .resources
+                    .buffer_pool_mut()
+                    .acquire_vertex_and_index_buffers_with_belt(
+                        self.device,
+                        self.encoder.untallied(),
+                        "Path Shadow Vertex Buffer",
+                        bytemuck::cast_slice(vertices),
+                        "Path Shadow Index Buffer",
+                        bytemuck::cast_slice(indices),
+                    );
+                meshes.push((vertices.clone(), indices.clone()));
+            }
+        }
+        blurs.extend(of_sheet().map(|placed| {
+            let style = cast_by(items, placed).blur_style;
+            BlurTile::new(placed, placed.tile.passes[1], style)
+        }));
+        let mut upload = |label, bytes: &[u8]| {
+            let pool = self.resources.buffer_pool_mut();
+            let encoder = self.encoder.untallied();
+            pool.acquire_vertex_buffer_with_belt(self.device, encoder, label, bytes)
+                .clone()
+        };
+        let places = upload("Path Shadow Mask Places", bytemuck::cast_slice(masks));
+        let passes = upload("Path Shadow Blur Tiles", bytemuck::cast_slice(blurs));
+
+        let [mask, blurred, shadow] = sheet.steps.map(|step| self.graph.target(step));
+        {
+            let mut pass = begin(self.encoder, "Path Shadow Mask Pass", &mask);
+            pass.set_vertex_buffer(1, places.slice(..));
+            let mut meshes = meshes.drain(..);
+            // The pages of path tiles bound, `None` while a mesh is.
+            let mut bound = None;
+            for (place, placed) in (0_u32..).zip(of_sheet()) {
+                let ([left, top], (width, height)) = (placed.at, placed.tile.extent);
+                if let Some(rect) = TexelRect::try_new(left, top, width, height) {
+                    pass.set_scissor(rect);
+                }
+                match &cast_by(items, placed).silhouette {
+                    Silhouette::Tiles {
+                        slot, generation, ..
+                    } => {
+                        // The path cache keeps what the frame draws, as for the fills drawn from it.
+                        let Some(tiles) = (self.path_cache)
+                            .and_then(|cache| cache.placed_tiles(*slot, *generation))
+                        else {
+                            continue;
+                        };
+                        if bound.is_none() {
+                            pass.set_pipeline(&self.pipeline.mask_tiles);
+                        }
+                        if bound != Some(tiles.pages) {
+                            pass.set_bind_group(0, tiles.sheet, &[]);
+                            pass.set_vertex_buffer(0, tiles.vertices.slice(..));
+                            pass.set_index_buffer(
+                                tiles.indices.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                            bound = Some(tiles.pages);
+                        }
+                        pass.draw_indexed(tiles.drawn, 0, place..place + 1);
+                    }
+                    Silhouette::Triangles { indices, .. } => {
+                        let Some((vertex_buffer, index_buffer)) = meshes.next() else {
+                            continue;
+                        };
+                        pass.set_pipeline(&self.pipeline.mask);
+                        pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+                        pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..indices.len() as u32, 0, place..place + 1);
+                        bound = None;
+                    }
+                }
+            }
+        }
+        let count = masks.len() as u32;
+        self.blur(
+            ("Path Shadow First Blur Pass", &blurred),
+            &self.pipeline.blur_coverage,
+            (&mask, &mask),
+            (&passes, 0..count),
+        );
+        self.blur(
+            ("Path Shadow Second Blur Pass", &shadow),
+            &self.pipeline.blur_tile,
+            (&blurred, &mask),
+            (&passes, count..2 * count),
+        );
+    }
+}
+
+fn begin<'e>(
+    encoder: &'e mut FrameEncoder,
+    label: &'static str,
+    target: &PassTarget,
+) -> CountedPass<'e> {
+    encoder.begin_named_pass(
+        label,
+        &wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: target.ops,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        },
+    )
+}
+
+/// The path shadow `placed` is of, among the `items` from the first of its plan on.
+fn cast_by<'a>(items: &'a [DrawItem], placed: &SheetTile) -> &'a PathShadowOp {
+    match &items[placed.item as usize] {
+        DrawItem::PathShadow(op) => op,
+        _ => panic!("BUG: a tile is of a path shadow"),
     }
 }
 
 impl GpuReplay {
-    /// Replay a [`crate::record::command_ir::DrawItem::PathShadow`] onto
-    /// `target`: mask, two blur passes and the tinted composite, into the
-    /// textures the frame graph bound to the op's stage.
-    pub(crate) fn render_path_shadow(
+    /// Replays the shadow `op`, the first of `items`, and those of `items` that share its passes: the
+    /// masks and blurs of their tiles, into the textures the frame graph bound to the op's stage, and
+    /// the tinted composite onto `target`, unless a segment shows it. One whose passes an earlier shadow
+    /// drew has its failure to report alone.
+    pub(super) fn replay_path_shadows(
         &mut self,
         op: &PathShadowOp,
+        items: &[DrawItem],
         ctx: &mut ReplayContext<'_>,
         target: RenderTarget<'_>,
     ) -> Result<()> {
         if let Some(error) = op.record_error.clone() {
             return Err(error.into_error());
         }
-        let Some((tile, steps)) = ctx
-            .replay_resources
-            .frame_graph()
-            .path_shadow(op.stage, (self.attachment_origin, ctx.viewport_size))
-        else {
+        if op
+            .shown_as
+            .is_some_and(|shown| shown.content != shown.sheet)
+        {
+            return Ok(());
+        }
+        let mut instances = std::mem::take(&mut self.shadow_instances);
+        let drawn = self.draw_shadow_sheets(op, items, &mut instances, ctx);
+        instances.masks.clear();
+        instances.blurs.clear();
+        self.shadow_instances = instances;
+        drawn?;
+
+        if op.shown_as.is_some() {
+            return Ok(());
+        }
+        let graph = ctx.replay_resources.frame_graph();
+        let attachment = (self.attachment_origin, ctx.viewport_size);
+        let (&[placed], &[sheet]) = graph.path_shadows(op.stage, attachment) else {
             return Ok(());
         };
-        if self.filter_attachment_depth != 0 {
-            admit_shadow(&tile, ctx.resources)?;
-        }
-        // Three buffers of uniforms and three groups, which bind seven resources.
-        ctx.resources
-            .reserve_prepared(crate::device::domain::PreparedCost::objects(5))?;
-
-        let device = ctx.device;
-        let pipeline = ctx.pipelines.path_shadow(device).clone();
-        let mask_draw = match &op.silhouette {
-            Silhouette::Tiles {
-                slot,
-                generation,
-                place,
-            } => {
-                // The path cache keeps what the frame draws, as for the fills drawn from it.
-                let placed =
-                    (ctx.path_cache).and_then(|cache| cache.placed_tiles(*slot, *generation));
-                let Some(tiles) = placed else {
-                    return Ok(());
-                };
-                MaskDraw::Tiles(tiles, TileMaskUniforms::new(place, &tile))
-            }
-            Silhouette::Triangles { vertices, indices } => {
-                let (vertex_buffer, index_buffer) = ctx
-                    .resources
-                    .buffer_pool_mut()
-                    .acquire_vertex_and_index_buffers_with_belt(
-                        device,
-                        ctx.encoder.untallied(),
-                        "Path Shadow Vertex Buffer",
-                        bytemuck::cast_slice(vertices),
-                        "Path Shadow Index Buffer",
-                        bytemuck::cast_slice(indices),
-                    );
-                MaskDraw::Triangles {
-                    vertices: vertex_buffer.clone(),
-                    indices: index_buffer.clone(),
-                    drawn: 0..indices.len() as u32,
-                    uniforms: MaskUniforms::new(&tile),
-                }
-            }
-        };
-        let frame = ctx.replay_resources.frame_graph();
-        let [mask, blurred, shadow] = steps.map(|step| frame.target(step));
-        let [first, second] = tile.passes;
-        let mut passes = ShadowPasses {
-            device,
-            encoder: &mut *ctx.encoder,
-            uniforms: ctx.resources.uniform_pool_mut(),
-            pipeline: &pipeline,
-        };
-        passes.mask(&mask, &mask_draw);
-        passes.blur(
-            ("Path Shadow First Blur Pass", &blurred),
-            &pipeline.blur_coverage,
-            (&mask, &mask),
-            shadow_blur_uniforms(first, flui_painting::paint::BlurStyle::Normal),
-        );
-        passes.blur(
-            ("Path Shadow Second Blur Pass", &shadow),
-            &pipeline.blur_tile,
-            (&blurred, &mask),
-            shadow_blur_uniforms(second, op.blur_style),
-        );
-
+        let shadow = graph.target(sheet.steps[2]);
+        let holds = placed.shown_as(&placed.tile, sheet.size);
         let [red, green, blue, alpha] = op.color;
         self.composite_group_texture(
             &shadow.view,
             GroupCompositeSpec {
-                bounds: tile.output,
-                uv: tile.uv,
-                foreground_sampling: wgpu::FilterMode::Linear,
+                bounds: placed.tile.output,
+                uv: holds.uv(placed.tile.output),
+                foreground_sampling: if holds.is_reduced() {
+                    wgpu::FilterMode::Linear
+                } else {
+                    wgpu::FilterMode::Nearest
+                },
                 opacity: alpha,
                 tint: [red, green, blue],
                 mode: op.blend_mode,
@@ -534,16 +544,73 @@ impl GpuReplay {
             target,
         )
     }
+
+    /// Draws the tiles of the shadows lowered with `op`, the first of `items`.
+    fn draw_shadow_sheets(
+        &self,
+        op: &PathShadowOp,
+        items: &[DrawItem],
+        instances: &mut ShadowInstances,
+        ctx: &mut ReplayContext<'_>,
+    ) -> Result<()> {
+        let attachment = (self.attachment_origin, ctx.viewport_size);
+        if (ctx
+            .replay_resources
+            .frame_graph()
+            .path_shadows(op.stage, attachment)
+            .1)
+            .is_empty()
+        {
+            // None of them shows: no pipeline is built for it.
+            return Ok(());
+        }
+        let pipeline = ctx.pipelines.path_shadow(ctx.device).clone();
+        let ReplayContext {
+            device,
+            encoder,
+            resources,
+            replay_resources,
+            path_cache,
+            ..
+        } = ctx.reborrow();
+        let graph = replay_resources.frame_graph();
+        let (tiles, sheets) = graph.path_shadows(op.stage, attachment);
+        let mut passes = ShadowPasses {
+            device,
+            encoder,
+            resources,
+            graph,
+            path_cache,
+            pipeline: &pipeline,
+        };
+        for (number, sheet) in (0_u32..).zip(sheets) {
+            let of_sheet = || tiles.iter().filter(move |tile| tile.sheet == number);
+            if self.filter_attachment_depth != 0 {
+                admit_sheet(sheet, of_sheet(), passes.resources)?;
+            }
+            // Two buffers of instances and two groups.
+            (passes.resources).reserve_prepared(crate::device::domain::PreparedCost::objects(4))?;
+            passes.draw_sheet(sheet, items, of_sheet, instances);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::BlurPass;
+    use super::{BlurPass, SheetTile};
     use crate::record::stage_geometry::{MAX_LINE_SIGMA_TEXELS, MAX_SIGMA_TEXELS, ShadowTile};
     use flui_foundation::geometry::{Matrix4, Rect};
     use flui_painting::paint::{DeviceKernel, FilterLength, ImageFilter};
 
     const VISIBLE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 200.0, 200.0);
+
+    /// The part of a sheet of its own `tile` shows.
+    fn uv_of(tile: &ShadowTile) -> [f32; 4] {
+        SheetTile::new(*tile, 0)
+            .shown_as(tile, tile.extent)
+            .uv(tile.output)
+    }
 
     /// A Gaussian of `sigma` device pixels along x and y.
     fn on_device(sigma: [f64; 2]) -> DeviceKernel {
@@ -555,19 +622,19 @@ mod tests {
         ImageFilter::device_sigma(sigma.map(FilterLength::new), map)
     }
 
-    /// The tile pads the visible shadow by the blur's reach on every side,
-    /// shows the silhouette's side of it at the offset, and runs at one
-    /// device pixel per texel while sigma fits [`MAX_SIGMA_TEXELS`].
+    /// The tile of a shadow that shows whole holds what the blur reaches and no more, shows the
+    /// silhouette's side of it at the offset, and runs at one device pixel per texel while sigma fits
+    /// [`MAX_SIGMA_TEXELS`].
     #[test]
-    fn a_tile_pads_the_visible_shadow_by_the_blur_reach() {
+    fn a_tile_holds_what_the_blur_reaches() {
         let silhouette = Rect::from_ltrb(50.0, 60.0, 90.0, 100.0);
         let tile = ShadowTile::plan(silhouette, on_device([4.0, 4.0]), [0.0, 2.0], VISIBLE, 8192)
             .expect("a visible shadow has a tile");
         // reach = ceil(3 * 4) + 1 = 13
         assert_eq!(tile.output, Rect::from_ltrb(37.0, 49.0, 103.0, 115.0));
-        assert_eq!(tile.origin, [24.0, 34.0]);
+        assert_eq!(tile.origin, [37.0, 47.0]);
         assert_eq!(tile.texel, [1.0, 1.0]);
-        assert_eq!(tile.extent, (92, 92));
+        assert_eq!(tile.extent, (66, 66));
         assert_eq!(
             tile.passes,
             [
@@ -583,17 +650,7 @@ mod tests {
                 },
             ]
         );
-        let source_left = (37.0 - 24.0) / 92.0;
-        let source_top = (47.0 - 34.0) / 92.0;
-        assert_eq!(
-            tile.uv,
-            [
-                source_left as f32,
-                source_top as f32,
-                ((103.0 - 24.0) / 92.0) as f32,
-                ((113.0 - 34.0) / 92.0) as f32
-            ]
-        );
+        assert_eq!(uv_of(&tile), [0.0, 0.0, 1.0, 1.0]);
     }
 
     /// A shadow cut by the visible rectangle composites only what shows, and
@@ -654,9 +711,9 @@ mod tests {
         assert_eq!(tile.texel, [5.0, 1.0]);
         assert_eq!(tile.passes.map(|pass| pass.sigma), [MAX_SIGMA_TEXELS, 2.0]);
         assert_eq!(tile.passes.map(|pass| pass.radius), [24, 6]);
-        // The padded source is 442 x 68 device pixels: 89 texels of 5 across.
-        assert_eq!(tile.origin, [-121.0, 46.0]);
-        assert_eq!(tile.extent, (89, 68));
+        // What the blur reaches, and a texel of 5 more across: 292 x 54 device pixels.
+        assert_eq!(tile.origin, [-76.0, 53.0]);
+        assert_eq!(tile.extent, (59, 54));
     }
 
     /// Two passes hold the covariance of a blur the map turned or sheared: the squares of what
@@ -751,7 +808,7 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            let first = output - f64::from(tile.uv[axis]) * extent[axis];
+            let first = output - f64::from(uv_of(&tile)[axis]) * extent[axis];
             assert!(
                 (first - first.round()).abs() < 1.0e-4,
                 "{first} of {tile:?}"
@@ -786,5 +843,18 @@ mod tests {
             .expect("a visible shadow has a tile");
         assert!(tile.extent.0 <= 64 && tile.extent.1 <= 64, "{tile:?}");
         assert!(tile.texel[0] > 1.0 && tile.texel[1] > 1.0, "{tile:?}");
+    }
+
+    /// A tile only the device's limit makes coarse ends a texel past what the blur reaches too, so its
+    /// last pixel is read from no other tile of the sheet.
+    #[test]
+    fn a_tile_the_device_makes_coarse_ends_a_texel_later() {
+        let silhouette = Rect::from_ltrb(50.0, -200.0, 90.0, 2016.0);
+        let visible = Rect::from_ltrb(0.0, 0.0, 200.0, 3000.0);
+        let tile = ShadowTile::plan(silhouette, on_device([8.0, 8.0]), [0.0, 0.0], visible, 2048)
+            .expect("a visible shadow has a tile");
+        assert_eq!((tile.texel, tile.output.bottom()), ([1.0, 2.0], 2041.0));
+        let end = tile.corner[1] + f64::from(tile.extent.1) * tile.texel[1];
+        assert!(end >= tile.output.bottom() + tile.texel[1], "{tile:?}");
     }
 }

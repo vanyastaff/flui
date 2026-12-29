@@ -12,7 +12,7 @@ use crate::{
     device::RenderTarget,
     error::Result,
     graph::PassTarget,
-    record::blur_plan::MAX_PASSES,
+    record::blur_plan::{MAX_PASSES, Texels},
     record::command_ir::{ChainStep, FilterOp, ImageFilterPass},
     resources::GpuResources,
 };
@@ -38,22 +38,22 @@ impl GpuReplay {
             // A program filter pass failed closed (missing slot image or
             // pipeline failure): draw nothing for the content it covers
             // (ADR-0467 §3).
+            if let Some(content) = op.shown_as {
+                ctx.replay_resources.frame_graph_mut().withhold(content);
+            }
             return Ok(());
         };
 
-        let out_fb = op.output_fb();
+        if op.shown_as.is_some() {
+            return Ok(());
+        }
+
         let dst_rect = op.output_support;
-        let uv = [
-            ((dst_rect.left() - out_fb.origin.x as f64) / f64::from(out_fb.dim.0)) as f32,
-            ((dst_rect.top() - out_fb.origin.y as f64) / f64::from(out_fb.dim.1)) as f32,
-            ((dst_rect.right() - out_fb.origin.x as f64) / f64::from(out_fb.dim.0)) as f32,
-            ((dst_rect.bottom() - out_fb.origin.y as f64) / f64::from(out_fb.dim.1)) as f32,
-        ];
         self.composite_group_texture(
             &output.view,
             GroupCompositeSpec {
                 bounds: dst_rect,
-                uv,
+                uv: Texels::of(op.output_fb()).map().uv(dst_rect),
                 foreground_sampling: wgpu::FilterMode::Nearest,
                 opacity: 1.0,
                 tint: [1.0; 3],

@@ -56,23 +56,28 @@ impl CardPass {
         self.instances.is_empty()
     }
 
-    /// Writes the instances into a region of `frame_data` for [`Self::draw`] to read.
+    /// Writes the instances into a region of `frame_data` for [`Self::draw`] to read, `None` where
+    /// there are none.
     pub(super) fn upload(
         &self,
         frame_data: &mut FrameData,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Region {
-        frame_data.write(device, queue, cast_slice(&self.instances))
+    ) -> Option<Region> {
+        let instances = cast_slice(&self.instances);
+        (!self.is_empty()).then(|| frame_data.write(device, queue, instances))
     }
 
     /// Draws every run from `region`, each with the pipeline of its sides.
     pub(super) fn draw(
         &self,
         pass: &mut CountedPass<'_>,
-        region: &Region,
+        region: Option<&Region>,
         pipelines: &SidedPipelines,
     ) {
+        let Some(region) = region else {
+            return;
+        };
         let mut bound = None;
         for run in &self.runs {
             if bound != Some(run.double_sided) {

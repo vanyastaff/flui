@@ -444,7 +444,7 @@ runs only while its element's build is armed, when every write is refused (ADR-0
 armed, and can read: `create_state`, `init_state`, `apply_view` and `did_change_dependencies`.
 `did_update_view` and `activate` receive none. `apply_view` receives the `BuildContext` that
 `provide` and `build` receive, so the type of the context does not tell a hook's read from a
-build's. The two routines that run these calls do, `first_state` and `armed_state_hook`
+build's. The two routines that run these calls do, `start_state` and `armed_state_hook`
 (`element/behavior.rs`): each holds a `HookWindow` for the call, in place of the tag they put
 today on the records a hook pushed. A read made inside the window is a hook's. A render
 element's `create_render_object` and `update_render_object` are its build and run outside a
@@ -1097,7 +1097,7 @@ finishes in its own change").
   of `begin_element_build` and the `completed` argument of `end_element_build`;
   `Inner::owned_by_element`; `Inner::scheduler`, which becomes a `BuildAdmission`;
   `ElementOwner::notify_dependents`; the hash map `BuildOwner::dirty_reasons`; the three reads
-  of `ExternalBuildInbox::has_pending` named in §1; and the tag `first_state` and
+  of `ExternalBuildInbox::has_pending` named in §1; and the tag `start_state` and
   `armed_state_hook` put on a hook's records (`lifecycle_sink_len`, `mark_lifecycle_records`),
   which becomes the `HookWindow`. `ReaderSink::subscribe` takes a second argument, in
   `flui-view`'s sinks and `flui-foundation`'s tests.

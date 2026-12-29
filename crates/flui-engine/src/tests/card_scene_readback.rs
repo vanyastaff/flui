@@ -539,7 +539,7 @@ fn cards_of_one_picture_draw_what_cards_of_its_copies_draw() {
             // Turned away: the first shows nothing, the second its back.
             (place(0.0, 2.8), 1.0, false),
             (place(30.0, 2.8), 1.0, true),
-            (place(60.0, 0.0), 0.4, true),
+            (place(60.0, 0.0), 0.4, false),
         ];
         rows.into_iter()
             .fold(CardScene3d::new(), |scene, (at, opacity, double_sided)| {

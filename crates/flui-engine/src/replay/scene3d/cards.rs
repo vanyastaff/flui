@@ -239,7 +239,7 @@ fn encode_passes(
                 wgpu::Color::TRANSPARENT,
             )
             .begin(encoder),
-        &opaque,
+        opaque.as_ref(),
         &gpu.pipelines.cards.opaque,
     );
     let Some(translucent) = targets.translucent() else {
@@ -250,7 +250,7 @@ fn encode_passes(
         &mut translucent
             .accumulation("CardScene3d WBOIT Accum Pass")
             .begin(encoder),
-        &region,
+        region.as_ref(),
         &gpu.pipelines.cards.translucent,
     );
     let (composite, sampled) = translucent.composite("CardScene3d WBOIT Resolve Pass", image);

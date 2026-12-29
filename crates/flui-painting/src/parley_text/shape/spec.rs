@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 use crate::parley_text::inline_box::{self, InlineBoxSpec};
 use crate::text_boundaries::is_line_break;
 use crate::text_layout::TextLayoutError;
-use crate::typography::{Hyphens, SharedText, TextAlign, TextOverflow, TextStyle};
+use crate::typography::{Hyphens, SharedText, TextAlign, TextLanguage, TextOverflow, TextStyle};
 
 /// What one paragraph is shaped from.
 #[derive(Clone, Copy, Debug)]
@@ -38,6 +38,8 @@ pub struct ParagraphSpec<'a> {
     /// The paragraph's bidi base direction, and the side Start/End alignment
     /// resolves to (mapping decision 12).
     pub direction: TextDirection,
+    /// The language of the text no style names one for.
+    pub language: Option<TextLanguage>,
     /// The lines the paragraph keeps; `None` or `Some(0)` keeps every line.
     /// Lines past it are dropped, and the metrics report `truncated`.
     pub max_lines: Option<usize>,
@@ -74,6 +76,7 @@ impl<'a> ParagraphSpec<'a> {
             text_align: TextAlign::Start,
             line_height: None,
             direction,
+            language: None,
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
@@ -128,6 +131,13 @@ impl<'a> ParagraphSpec<'a> {
     #[must_use]
     pub fn line_height(mut self, line_height: impl Into<Option<f32>>) -> Self {
         self.line_height = line_height.into();
+        self
+    }
+
+    /// Sets [`Self::language`].
+    #[must_use]
+    pub fn language(mut self, language: impl Into<Option<TextLanguage>>) -> Self {
+        self.language = language.into();
         self
     }
 
