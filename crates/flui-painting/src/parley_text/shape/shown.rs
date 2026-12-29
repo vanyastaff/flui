@@ -10,6 +10,7 @@ use parley::Layout;
 
 use super::cutting::{CutLine, Hidden};
 use super::display::Placed;
+use super::hyphen::Hyphen;
 use super::kept_line::{KeptCluster, KeptLine};
 use super::label::Label;
 use super::{ParagraphLayout, Unpainted};
@@ -81,6 +82,13 @@ pub(super) fn standing<'l>(
         })
 }
 
+/// How much wider `cluster` is for the `hyphen` its line ends with.
+fn advance_beside(hyphen: Option<Hyphen>, cluster: &KeptCluster<'_>) -> f32 {
+    hyphen
+        .filter(|hyphen| hyphen.at == cluster.text_range().start)
+        .map_or(0.0, |hyphen| hyphen.advance)
+}
+
 /// The line of `label`, which starts at `start`.
 fn alone(label: &Label, start: f32) -> Standing<'_> {
     let line = label.line;
@@ -109,6 +117,8 @@ pub(in crate::parley_text) struct ShownLine<'l> {
     pub(in crate::parley_text) hang: f32,
     pub(super) hidden: Option<&'l Hidden>,
     pub(super) ellipsis_width: f32,
+    /// The hyphen it ends with, in the place of the soft one.
+    pub(super) hyphen: Option<Hyphen>,
 }
 
 /// What stands beside each other on a line.
@@ -120,6 +130,7 @@ pub(in crate::parley_text) struct Piece<'l> {
 }
 
 pub(in crate::parley_text) enum Shows<'l> {
+    /// A cluster, as wide as the hyphen where it is the soft one that shows it.
     Cluster(KeptCluster<'l>),
     /// The ellipsis, for these bytes of the text.
     Ellipsis(&'l Range<usize>),
@@ -128,7 +139,7 @@ pub(in crate::parley_text) enum Shows<'l> {
 impl<'l> ShownLine<'l> {
     /// What the line shows, from the left.
     pub(in crate::parley_text) fn pieces(&self) -> impl Iterator<Item = Piece<'l>> + use<'l> {
-        let (hidden, ellipsis_width) = (self.hidden, self.ellipsis_width);
+        let (hidden, ellipsis_width, hyphen) = (self.hidden, self.ellipsis_width, self.hyphen);
         let mut right = self.start;
         self.line.clusters().filter_map(move |cluster| {
             let rtl = cluster.is_rtl();
@@ -142,7 +153,10 @@ impl<'l> ShownLine<'l> {
                 Some(hidden) if hidden.carriage_return == Some(cluster.text_range().start) => {
                     (0.0, Shows::Cluster(cluster))
                 }
-                _ => (cluster.advance(), Shows::Cluster(cluster)),
+                _ => (
+                    advance_beside(hyphen, &cluster) + cluster.advance(),
+                    Shows::Cluster(cluster),
+                ),
             };
             let left = right;
             right += advance;
@@ -168,6 +182,7 @@ impl<'l> ShownLine<'l> {
         let mut ellipsis_at = None;
         let mut set = self.start - across;
         for cluster in self.line.clusters() {
+            let after = advance_beside(self.hyphen, &cluster);
             let (start, advance) = (cluster.text_range().start, cluster.advance());
             let hidden = self.hidden.filter(|hidden| hidden.bytes.contains(&start));
             if let Some(hidden) = hidden {
@@ -179,7 +194,12 @@ impl<'l> ShownLine<'l> {
             }
             set += advance;
             let to = hidden.is_none().then(|| place(start, across)).flatten();
+            let to = to.map(|to| Placed {
+                hyphen: self.hyphen.filter(|hyphen| hyphen.at == start),
+                ..to
+            });
             placed.extend((0..cluster.glyph_count()).map(|_| to));
+            across += after;
             let is_carriage_return = |hidden: &Hidden| hidden.carriage_return == Some(start);
             if self.hidden.is_some_and(is_carriage_return) {
                 across -= advance;
@@ -215,11 +235,15 @@ impl ParagraphLayout {
             .label()
             .map(|label| alone(label, self.line_start(label.line.advance)));
         set.chain(label).map(move |stands| {
+            let hyphen = match (stands.cut, &stands.line) {
+                (None, KeptLine::Set(line)) => Hyphen::ending(line, &self.shaping.text),
+                _ => None,
+            };
             let (start, width, hang) = match (stands.cut, &stands.line) {
                 (Some(cut), _) => (self.start_of(cut), cut.shown, cut.hang),
                 (None, KeptLine::Set(line)) => (
                     stands.line.origin().0,
-                    Self::visible_line_width(line),
+                    Self::visible_line_width(line, &self.shaping.text),
                     line.metrics().hanging_advance,
                 ),
                 (None, KeptLine::Label { label, start }) => (*start, label.advances(), 0.0),
@@ -234,6 +258,7 @@ impl ParagraphLayout {
                 hang,
                 hidden: stands.cut.and_then(|cut| cut.hidden.as_ref()),
                 ellipsis_width,
+                hyphen,
             }
         })
     }
