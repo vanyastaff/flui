@@ -5525,6 +5525,16 @@ with the host's own loop and window, XTest holding and moving the pointer:
 that the window's press ends cancelled and its next click arrives whole, and
 `an_xtest_escape_cancels_a_drag_after_the_focus_moved`.
 
+### The desktop's bell is rung on the host's own connection
+
+`OwnerPlatform::bell` is a `flui_platform::capability::Bell` over the connection of the loop, and
+the composition root hands it to the capability crates (ADR-0154 §9). X11 sends the core `Bell`
+request at the volume the user set; a sound server or a window manager hears it as XKB's bell event.
+Wayland rings `xdg_system_bell_v1` for no surface in particular, and answers `None` where the
+compositor has no such global. Both send the ring at once, since a turn that ends the loop does not
+wait again. A bell holds no connection alive, so one kept past the loop rings
+nothing (`the_desktops_bell_is_the_servers`, `the_desktops_bell_is_the_compositors`).
+
 ### A popup of an X11 window is an override-redirect window the owner's turn brings to the server
 
 `window::linux::x11::window::popups` holds what ADR-0536 §3, §5 and §9 ask of this host, and

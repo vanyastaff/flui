@@ -1135,6 +1135,10 @@ fn toolbar_pages() {
                 crate::toolbar_pages::a_toolbar_s_page_buttons_step_between_its_pages as fn(),
             ),
             (
+                "toolbar_pages::a_page_button_s_look_is_given_its_states",
+                crate::toolbar_pages::a_page_button_s_look_is_given_its_states,
+            ),
+            (
                 "toolbar_pages::a_toolbar_starts_from_its_first_page_when_its_items_change",
                 crate::toolbar_pages::a_toolbar_starts_from_its_first_page_when_its_items_change,
             ),
@@ -1994,6 +1998,14 @@ fn transitions_follow_the_painted_transform() {
             (
                 "a_decoration_transition_swaps_its_animation_in_place",
                 crate::transitions::swapping_the_decoration_keeps_the_render_object,
+            ),
+            (
+                "a_slide_that_stops_states_it",
+                crate::transitions::a_slide_that_stops_where_it_is_states_it,
+            ),
+            (
+                "a_reading_that_panics_leaves_the_transition",
+                crate::transitions::a_reading_that_panics_leaves_the_transition_where_it_was,
             ),
             (
                 "transition_unmounted_during_a_tick_marks_nothing",

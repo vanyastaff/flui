@@ -192,10 +192,12 @@ decoration of a track can be a motion without end between two, evenly or there a
 side table of animations keyed by node: the track is content of the scene version, published and
 retired with it, and a patch that replaces the layer replaces the track.
 
-`RenderTransform::set_track` states a track from the render tree. A change of track on a layer
-that stays is `COMPOSITED_LAYER_UPDATE`: the layer is patched and its subtree is not repainted.
-`RenderAnimatedTransform::set_track` states a `ValueTrack`, the motion of the animated value in its
-own units, which takes the animation's place until it settles, and `RenderAnimatedOpacity::with_track`
+A configuration states a track from the render tree by the hook `transform`, whose `Pose` carries it in
+place of the matrix (ADR-0521 §6), and `RenderObject::paint_effects` does in the old form. A change of
+track on a layer that stays is `COMPOSITED_LAYER_UPDATE`: the layer is patched and its subtree is not
+repainted. `RenderAnimatedTransform::with_track` states the motion of the animated value in its own
+units, one track or a pair as the kind of movement asks, which takes the animation's place until it
+settles, and `RenderAnimatedOpacity::with_track`
 the motion of an alpha in the same way (`PaintEffects::fade`). `RenderAnimatedBlur::with_track` states
 the one of a blur (`PaintFilter::image`),
 and `RenderAnimatedBackdropBlur::with_track` the one of the glass it paints (`PaintContext::with_backdrop_filter`), a fragment scope, so
@@ -301,7 +303,7 @@ trait RenderObject { fn hit_test_transform(&self, size: Size, at: TrackTime) -> 
 ```
 
 The walk hands the query's time to each node's `hit_test_transform`, and a tracked
-`RenderTransform` answers `TransformLayer::sample`'s matrix for it: the function the painter
+node answers `TransformLayer::sample`'s matrix for it: the function the painter
 draws from. Where a raster thread draws the ticks the owner maps an event's time through the cadence
 it stated last (`TrackCadence::tick_drawn_at`), so the hit test reads the tick drawn at that time and
 not a time between two frames. Where the windows' frames draw them it reads the time of the last

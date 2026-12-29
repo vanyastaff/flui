@@ -53,7 +53,7 @@ mod cases {
     };
     use flui_native::{HostWindow, Platform as _, WaylandPlatform};
     use flui_platform::PortalParent;
-    use flui_platform::capability::{ForwardToken, WayBack};
+    use flui_platform::capability::{Bell, ForwardToken, WayBack};
     use flui_platform::input::keyboard::{KeyPress, KeyState};
     use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
     use flui_platform::{
@@ -251,6 +251,10 @@ mod cases {
             (
                 "a_window_keeps_its_output_from_idling",
                 a_window_keeps_its_output_from_idling,
+            ),
+            (
+                "the_desktops_bell_is_the_compositors",
+                the_desktops_bell_is_the_compositors,
             ),
             (
                 "a_reactive_configure_moves_the_page",
@@ -1231,6 +1235,55 @@ mod cases {
             2,
             "once each"
         );
+    }
+
+    /// An alert is the compositor's bell where it has one, which rings no more
+    /// once the loop ended; a compositor without one gives the application
+    /// none.
+    fn the_desktops_bell_is_the_compositors() {
+        use flui_native::testing::app::AppLog;
+
+        for (offer, rings) in [(Offer::default().bell(), 2), (Offer::default(), 0)] {
+            let compositor = ScriptedCompositor::start(offer).expect("the compositor starts");
+            let platform = WaylandPlatform::try_new_at(compositor.socket())
+                .expect("the host connects to the compositor");
+            let kept: Rc<RefCell<Option<Bell>>> = Rc::default();
+            let log = AppLog::new();
+            let keep = Rc::clone(&kept);
+            log.bootstrap(move |owner| {
+                if let Some(bell) = owner.bell() {
+                    bell.ring();
+                    bell.ring();
+                    keep.replace(Some(bell));
+                }
+                // In the turn of the bell: what rang is sent before the loop ends.
+                let _ = owner.proxy().request_quit();
+                Ok(())
+            });
+            Box::new(platform)
+                .run(Rc::clone(&log) as _)
+                .expect("the run ends");
+            let bell = kept.take();
+            assert_eq!(bell.is_some(), rings > 0, "the bell the compositor offers");
+            let deadline = Instant::now() + PATIENCE;
+            while compositor.heard().bells != rings {
+                assert!(Instant::now() < deadline, "{:?}", compositor.heard());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if let Some(bell) = bell {
+                while compositor.heard().clients != 0 {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the bell keeps a connection open"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                bell.ring();
+                std::thread::sleep(Duration::from_millis(50));
+                assert_eq!(compositor.heard().bells, rings, "rung after the loop ended");
+            }
+            assert_eq!(compositor.heard().errors, []);
+        }
     }
 
     /// A window keeps its screen on by one inhibitor on its surface, however

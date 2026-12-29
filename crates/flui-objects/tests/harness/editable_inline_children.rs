@@ -12,6 +12,7 @@ use flui_painting::text_boundaries;
 use flui_painting::typography::{PlaceholderSpan, TextPosition, TextStyle};
 use flui_painting::{DrawOp, TextLayoutError};
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{
     BoxQueryRun as _, FrameRun, Probe, RenderReads as _, RenderTester, TreeNode, box_node,
     update_render_object,
@@ -402,7 +403,10 @@ pub(super) fn harness_editable_child_scrolled_out_takes_no_press_it_reaches_for(
     let asked = moved.asked();
     let field = box_node(field(&format!("*{words}"), FieldLines::ONE))
         .label("field")
-        .child(box_node(RenderTransform::translate(50.0, 0.0)).child(box_node(moved).label("c0")));
+        .child(
+            box_node(Mounted::new(RenderTransform::translate(50.0, 0.0)))
+                .child(box_node(moved).label("c0")),
+        );
     let mut run = RenderTester::mount(field)
         .with_constraints(room(100.0))
         .run_frame();
