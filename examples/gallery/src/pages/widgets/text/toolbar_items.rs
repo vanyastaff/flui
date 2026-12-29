@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use flui::prelude::*;
-use flui::widgets::{ToolbarItemsController, ToolbarPlacementWatch};
+use flui::widgets::{AnimatedBuilder, ToolbarItemsController, ToolbarPlacementWatch};
 
 use crate::page::{Page, Story};
 use crate::pages::stage;
