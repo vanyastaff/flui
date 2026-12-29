@@ -31,7 +31,7 @@ use crate::{
         clip_chain::ClipForm,
         command_ir::{FillPass, PathFill, RecordedRun, ResidentMeshDraw, TessEdges, spans_within},
         effects::{LinearGradientInstance, RadialGradientInstance, SweepGradientInstance},
-        instancing::GlyphInstance,
+        instancing::PlacedGlyphInstance,
         path_cache::PathCache,
     },
     replay::clip::MaskFootprint,
@@ -125,7 +125,7 @@ pub(super) struct PreparedSegment<'a> {
     pub(super) path_tiles: Option<&'a PreparedResidentMeshes<'a>>,
     cached_images: Option<&'a super::PreparedCachedImages>,
     external_images_buffer: Option<&'a wgpu::Buffer>,
-    pub(super) buffers: &'a [Option<wgpu::Buffer>; 8],
+    pub(super) buffers: &'a [Option<wgpu::Buffer>; 9],
     pub(super) gradient_mesh: Option<&'a MeshBuffers>,
     pub(super) textured_mesh: Option<&'a MeshBuffers>,
     /// What each fill of a shader binds, by its place in the segment.
@@ -256,7 +256,7 @@ pub(crate) struct GradientStopRamp {
     linear_scratch: Vec<LinearGradientInstance>,
     radial_scratch: Vec<RadialGradientInstance>,
     sweep_scratch: Vec<SweepGradientInstance>,
-    glyph_scratch: Vec<GlyphInstance>,
+    glyph_scratch: Vec<PlacedGlyphInstance>,
     path_scratch: Vec<ResidentMeshDraw>,
 }
 
@@ -492,7 +492,7 @@ impl GradientStopRamp {
         segment: &'a DrawSegment,
         base_stop: u32,
     ) -> [&'a [u8]; 4] {
-        let glyphs = &segment.glyph_batch.instances;
+        let glyphs = &segment.placed_glyph_batch.instances;
         if base_stop == 0 {
             return [
                 bytemuck::cast_slice(&segment.linear_gradient_batch.instances),
@@ -871,8 +871,9 @@ fn arena_slot(run: &DrawRun) -> Option<usize> {
         DrawRun::Rect(_) => Some(0),
         DrawRun::Arc(_) => Some(1),
         DrawRun::Shadow(_) => Some(2),
-        DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => Some(6),
+        DrawRun::PlacedGlyph(_) | DrawRun::GradientGlyph(_) => Some(6),
         DrawRun::EllipticalRect(_) => Some(7),
+        DrawRun::Glyph(_) => Some(8),
         gradient => gradient_arena(gradient).map(|(_, slot)| slot),
     }
 }
@@ -1104,10 +1105,10 @@ impl GpuReplay {
         segment: &DrawSegment,
         base_stop: u32,
         ctx: &mut ReplayContext<'_>,
-    ) -> [Option<wgpu::Buffer>; 8] {
+    ) -> [Option<wgpu::Buffer>; 9] {
         let [linear_bytes, radial_bytes, sweep_bytes, glyph_bytes] =
             self.gradient_stops.rebased_arenas(segment, base_stop);
-        let arenas: [&[u8]; 8] = [
+        let arenas: [&[u8]; 9] = [
             bytemuck::cast_slice(&segment.rect_batch.instances),
             bytemuck::cast_slice(&segment.arc_batch.instances),
             bytemuck::cast_slice(&segment.shadow_batch.instances),
@@ -1116,6 +1117,7 @@ impl GpuReplay {
             sweep_bytes,
             glyph_bytes,
             bytemuck::cast_slice(&segment.elliptical_rect_batch.instances),
+            bytemuck::cast_slice(&segment.glyph_batch.instances),
         ];
         arenas.map(|bytes| {
             (!bytes.is_empty()).then(|| {
@@ -1689,6 +1691,7 @@ impl GpuReplay {
                 | DrawRun::Arc(_)
                 | DrawRun::Shadow(_)
                 | DrawRun::Glyph(_)
+                | DrawRun::PlacedGlyph(_)
                 | DrawRun::GradientGlyph(_)
                 | DrawRun::LinearGradient(_)
                 | DrawRun::RadialGradient(_)
@@ -1794,9 +1797,19 @@ impl GpuReplay {
             (DrawRun::Shadow(r), false) => (RunPipeline::Shadow, &segment.shadow_scissors, r),
             (DrawRun::Glyph(r), true) => (RunPipeline::GlyphUnclipped, &segment.glyph_scissors, r),
             (DrawRun::Glyph(r), false) => (RunPipeline::Glyph, &segment.glyph_scissors, r),
-            (DrawRun::GradientGlyph(r), _) => {
-                (RunPipeline::GlyphGradient, &segment.glyph_scissors, r)
+            (DrawRun::PlacedGlyph(r), true) => (
+                RunPipeline::PlacedGlyphUnclipped,
+                &segment.placed_glyph_scissors,
+                r,
+            ),
+            (DrawRun::PlacedGlyph(r), false) => {
+                (RunPipeline::PlacedGlyph, &segment.placed_glyph_scissors, r)
             }
+            (DrawRun::GradientGlyph(r), _) => (
+                RunPipeline::GlyphGradient,
+                &segment.placed_glyph_scissors,
+                r,
+            ),
             _ => return,
         };
         let kind = if segment.takes_stripes {
@@ -1813,7 +1826,7 @@ impl GpuReplay {
         let target_family = match (run, unclipped) {
             (DrawRun::Rect(_) | DrawRun::Shadow(_), false)
             | (DrawRun::Arc(_) | DrawRun::EllipticalRect(_), _) => Some(1),
-            (DrawRun::Glyph(_), false) => Some(2),
+            (DrawRun::Glyph(_) | DrawRun::PlacedGlyph(_), false) => Some(2),
             (DrawRun::GradientGlyph(_), _) => Some(5),
             _ => None,
         };
@@ -1826,7 +1839,9 @@ impl GpuReplay {
             state.clip_table_family = None;
         }
         let glyphs = match run {
-            DrawRun::Glyph(_) => Some((1, self.glyph_bindings.as_ref().map(GlyphBindings::group))),
+            DrawRun::Glyph(_) | DrawRun::PlacedGlyph(_) => {
+                Some((1, self.glyph_bindings.as_ref().map(GlyphBindings::group)))
+            }
             DrawRun::GradientGlyph(_) => Some((3, inputs.glyph_gradient_binding)),
             _ => None,
         };

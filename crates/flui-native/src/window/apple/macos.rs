@@ -29,6 +29,7 @@ pub(crate) mod backdrop;
 pub(crate) mod cursor;
 pub(crate) mod delegate;
 pub(crate) mod ext;
+mod menus;
 mod popups;
 mod redraw;
 mod screen;
@@ -227,6 +228,9 @@ pub struct MacOSWindow {
     snapshot: Arc<WindowStateCell>,
 
     popups: popups::Popups,
+
+    /// What it has in the application's menu bar.
+    menus: menus::Menus,
 
     /// The read the window owes when the snapshot's wait for a mode change
     /// ends (`read_when_the_mode_wait_ends`).
@@ -429,7 +433,7 @@ impl MacOSWindow {
     }
 
     /// `window` as the AppKit window it is, where one of this host opened it.
-    fn among(window: &dyn HostWindow) -> Option<&Self> {
+    pub(crate) fn among(window: &dyn HostWindow) -> Option<&Self> {
         let window: &dyn Any = window;
         window.downcast_ref::<Self>()
     }
@@ -816,6 +820,7 @@ impl MacOSWindow {
             displays: OnceCell::new(),
             snapshot,
             popups: popups::Popups::default(),
+            menus: menus::Menus::default(),
             wait_end_read: Cell::new(WaitEndRead::default()),
         });
 
@@ -920,6 +925,7 @@ impl UnshownWindow {
         window.install_loop_control(Arc::downgrade(&owner.loop_control));
         window.install_wake_pump(owner.wake_pump.downgrade_ticks());
         window.bind_displays(Arc::clone(&owner.displays));
+        window.menus.bind(&owner.menu_bar);
 
         // The registry is the owner thread's, where the window is made.
         let tracked: Rc<dyn HostWindow> = Rc::clone(&window) as _;
@@ -1513,7 +1519,11 @@ impl PlatformWindow for MacOSWindow {
                 self.exclude_from_capture(excluded);
                 return Ok(());
             }
-            // Neither is a popup, which the runtime hears of apart.
+            // Neither are the menus, nor a popup, which the runtime hears of apart.
+            WindowCommand::MenuBar(menus) => {
+                self.set_menus(menus.map(|menus| *menus));
+                return Ok(());
+            }
             WindowCommand::Popup(command) => {
                 self.ask_popup(command);
                 return Ok(());

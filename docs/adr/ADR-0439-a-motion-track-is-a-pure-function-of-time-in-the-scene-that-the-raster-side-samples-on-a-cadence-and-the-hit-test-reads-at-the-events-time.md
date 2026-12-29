@@ -201,7 +201,7 @@ refresh the frame is seen at, where the host names it
 (`FrameRequest::target_present`; an interval after the frame's time otherwise). While a track of the frame
 still moves, the slot keeps the frame (`executor::tracks::TrackedScene`) and draws it again once per tick,
 until the tick at or past `SceneVersion::tracks_settle_at()`. The tracks stand where the frame's animations
-do and move by whole refreshes beside them, in one of two ways:
+do and move by whole refreshes beside them, in one of three ways:
 
 - **A raster thread** draws by its clock (`Ticks::Due`): it waits for a ring or for the next tick,
   whichever is first, so it draws at the cadence while the owner sends nothing. A turn that comes several
@@ -217,6 +217,9 @@ do and move by whole refreshes beside them, in one of two ways:
   scene once. No timer
   does either: one that ends as a refresh begins races the display's callback of that refresh, and a frame
   it asks for too late waits for the next.
+- **Frames alone** move them where the host draws when it likes and has no clock beside its frames
+  (`RuntimeHostServices::with_tracks_in_frames`, an interface in an application's own loop, ADR-0554 §4). While
+  a track is on its way each frame at a later time publishes the scene again, painting nothing.
 
 A raster thread asks the slot's window before each tick but the last whether it has room
 (`RasterBackend::tick_has_room`), and draws none without. The window refuses while its swap chain is
@@ -265,7 +268,8 @@ draws from. Where a raster thread draws the ticks the owner maps an event's time
 it stated last (`TrackCadence::tick_drawn_at`), so the hit test reads the tick drawn at that time and
 not a time between two frames. Where the windows' frames draw them it reads the time of the last
 frame that did: while the owner stands still, or a draw fails, the picture does not move, and an
-event that waited meanwhile finds it so. A `PointerKind` alone converts to a query at rest, so a
+event that waited meanwhile finds it so. Where frames alone move them it reads the time of the frame
+settled as drawn last. A `PointerKind` alone converts to a query at rest, so a
 caller that names no time keeps the answer it had.
 
 A position outside an ancestor's box does not reach its children, tracked or not: a track moves a

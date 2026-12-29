@@ -28,6 +28,9 @@ mod carousel_view;
 #[path = "checkbox.rs"]
 mod checkbox;
 
+#[path = "checkbox_states_at_paint.rs"]
+mod checkbox_states_at_paint;
+
 #[path = "child_form.rs"]
 mod child_form;
 
@@ -203,6 +206,30 @@ fn action_component_contracts() {
         (
             "button_states_at_paint::a button removed while pressed resolves nothing as it goes",
             button_states_at_paint::a_button_removed_while_pressed_resolves_nothing_as_it_goes,
+        ),
+        (
+            "checkbox_states_at_paint::hovering and pressing a checkbox repaints without building",
+            checkbox_states_at_paint::hovering_and_pressing_a_checkbox_repaints_without_building,
+        ),
+        (
+            "checkbox_states_at_paint::a checkbox changed with no state change repaints",
+            checkbox_states_at_paint::a_checkbox_changed_with_no_state_change_repaints,
+        ),
+        (
+            "checkbox_states_at_paint::a resolver that panics on hover reaches the error view",
+            checkbox_states_at_paint::a_checkbox_resolver_that_panics_on_hover_reaches_the_error_view,
+        ),
+        (
+            "checkbox_states_at_paint::a checkbox paints each colour of its theme",
+            checkbox_states_at_paint::a_checkbox_paints_each_colour_of_its_theme,
+        ),
+        (
+            "checkbox_states_at_paint::a replaced theme never resolves the states of the new view",
+            checkbox_states_at_paint::a_replaced_theme_never_resolves_the_states_of_the_new_view,
+        ),
+        (
+            "checkbox_states_at_paint::a checkbox removed while pressed resolves nothing",
+            checkbox_states_at_paint::a_checkbox_removed_while_pressed_resolves_nothing,
         ),
         (
             "elevated_button::a button rebuilt under another theme takes its defaults",

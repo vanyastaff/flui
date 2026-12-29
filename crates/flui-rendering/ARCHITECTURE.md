@@ -1649,6 +1649,27 @@ viewport), and a finding that is wrong once is a finding nobody reads.
 
 **Test.** `a_screen_is_judged_by_the_room_its_content_has` (`crates/flui-testing/tests/screen_audit.rs`).
 
+### A target's size is what scrolling can show of it, and the clip says whether it scrolls
+
+**Rule.** `PipelineOwner::revealed_size` answers how much of a rect a pointer reaches once every
+viewport above has shown what it can of it. It follows the clips from the render object up, in the
+window's coordinates. A clip that stays put cuts, as the window's edge does. A viewport, which declares
+`SemanticsClip::ScrollCache` with the axis it scrolls, cuts across that axis alone; along it the rect is
+held to what it is so far, and the viewport's own extent is followed from there. The clip a sliver puts on
+its children is the edge of a pinned header or of the viewport, so it goes with the scroll position
+along that axis. A popup has a surface of its own, and nothing above it cuts.
+A viewport is taken to bring any part of its content into all of its length: a pinned header's height and
+content no scroll position reaches are not taken off, so the audit may pass a target there
+([#4939](https://github.com/vanyastaff/flui/issues/4939)).
+
+**Why.** The published rects are cut to what shows now, by every clip alike, so a row of which 4 px show
+reads as one 4 px high. Keeping a third rect a node, or marking which clip cut it, would be paid at each
+semantics pass for a question only the screen audit asks; walking up from the few elements it judges
+costs a frame nothing.
+
+**Test.** `revealed_size.rs` in `tests/`; over real scroll views, `a_target_is_judged_by_the_size_scrolling_gives_it`
+(`crates/flui-testing/tests/screen_audit.rs`).
+
 ### Text contrast is read from a finished frame's scene, and an unknown background is not a pass
 
 **Rule.** `audit` reads a frame the pipeline already produced and changes nothing.

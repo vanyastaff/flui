@@ -4658,6 +4658,9 @@ status icon keeps its state this way, which a closed window's runtime does not.
   first as its parent, or the compositor ends the connection. The compositor moves the keyboard and the
   seat's text input to the popup that grabs, and the seats read both as in its window; the caret is told
   from the popup's corner (`SeatText::popup_placed`).
+- **A drag over a popup is its window's** (ADR-0536 §6). The drag (`WaylandDrag::popup_placed`) keeps where
+  each popup's surface is on the content and tells the window a point of that; a popup that goes with a drag
+  over it tells the window the drag left, before the compositor does.
 - A shell before version 3 cannot place a popup again: there a window reports `PopupArea::Inside`, and
   menus stay in it.
 
@@ -5543,6 +5546,9 @@ that the window's press ends cancelled and its next click arrives whole, and
   the pointer the same way, and the menu goes.
 - **Keys stay the window's.** The focus does not move, and a key the grab reports on the popup goes to
   its parent window.
+- **A drag over a popup is its window's** (ADR-0536 §6). The popup says it is XDND aware
+  (`LoopDrag::popup_opened`), the answers to the source name the popup, and the window hears the point of its
+  content, past its edge too.
 - **An X window lives as long as its last holder** (`PopupWindow`): a popup that goes is unmapped at
   once and destroyed when the renderer let go of the surface, so a late present meets a live window.
 
@@ -5574,11 +5580,36 @@ that places popups itself shares (`window::popups`).
   another application is next under it the popup takes the press itself, as one outside, and what is
   there does not hear that press.
 - **A screen reader finds the page in the window's tree:** the popup hands `WM_GETOBJECT` to its window.
+- **A drag over a popup is its window's** (ADR-0536 §6). A popup shown is a drop target of its own
+  (`WindowStep::PopupOpened`, `DropTarget::for_popup`), which tells the window the point of its content; to OLE
+  a drag that crosses from one to the other leaves one target and enters another, so the window hears a new
+  offer. A popup hidden (`WindowStep::PopupHidden`) is revoked, and a drag over it leaves.
 - **The popup's window is destroyed with no method of the handler running**, since a renderer that draws
   inside one lets go of the surface only as the method returns.
 - **A renderer that did not let go keeps the popup's window.** `keep_past_close` records it, and the
   window is then hidden and given no owner, so that it outlives its window, and stays until the
   process ends.
+
+### The menu bar of macOS is drawn from values, for the last key window
+
+`owner::apple::standard_menus` holds the menus every application has, `owner::apple::joined_menus` how the
+entries of a window join them and whose window it is (`BarOwner`), both without AppKit and tested on every
+host; `owner::apple::macos::menu_bar` turns the result into `NSMenu`s (ADR-0535, ADR-0557 §7 to §12).
+
+- **The bar is the loop's.** `LoopOwnership` installs it and takes it away, and a process that has a main
+  menu keeps it. Each window tells it what it has and that it became key or closed.
+- **It is drawn in the default mode of the run loop** (`performSelector:withObject:afterDelay:`), in which
+  no menu is open, and a menu that did not change keeps its `NSMenu`.
+- **What is on the screen counts** until it is drawn anew: a question and a choice go to the window whose
+  menus were drawn last, though another came to the front (`BarOwner::drawn`).
+- **AppKit asks as it opens a menu or looks for a key.** `menuNeedsUpdate:` comes first and tells the
+  window, once while the user goes from menu to menu, which then remembers where the user works and what
+  the entries mean; `validateMenuItem:` asks the window about each entry;
+  `chooseEntry:` queues the choice behind what the handler does. A question while a method of the handler
+  runs is answered no: the handler cannot be entered again.
+- **A key is offered to the bar only when the content left it** (`key_route`), and an entry of the
+  application is off then unless the user gave it a key of their own, so no command runs twice and what
+  the content left on purpose stays left.
 
 ### A popup of an AppKit window is a panel that never becomes key
 

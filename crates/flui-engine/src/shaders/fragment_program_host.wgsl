@@ -151,6 +151,15 @@ fn flui_input(offset: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(premul.rgb / premul.a, premul.a);
 }
 
+// The straight colour a program answered, within the range of a `Color`: extended channels a
+// half float holds, and an alpha of `0..=1`.
+fn answeredColor(color: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(
+        clamp(color.rgb, vec3<f32>(-65504.0), vec3<f32>(65504.0)),
+        clamp(color.a, 0.0, 1.0),
+    );
+}
+
 struct FilterVertexOutput {
     @builtin(position) clip_position: vec4<f32>,
 }
@@ -208,7 +217,7 @@ fn fs_filter(in: FilterVertexOutput) -> @location(0) vec4<f32> {
         textureSampleLevel(flui_input_tex, flui_input_sampler, vec2<f32>(0.0), 0.0),
         flui_host.flags.w == 0xFFFFFFFFu,
     );
-    let user_color = clamp(flui_fragment(frag_coord, uv) + _sampler_keep, vec4<f32>(0.0), vec4<f32>(1.0));
+    let user_color = answeredColor(flui_fragment(frag_coord, uv) + _sampler_keep);
     let content_max = content_min + flui_host.bounds.zw;
     let inside = root_pos.x >= content_min.x && root_pos.x < content_max.x
         && root_pos.y >= content_min.y && root_pos.y < content_max.y;
@@ -226,7 +235,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     // uniform.
     let box_derivatives = screenDerivatives(centered_pos);
     let uv = programUv(in);
-    var user_color = clamp(flui_fragment(in.world_pos, uv), vec4<f32>(0.0), vec4<f32>(1.0));
+    var user_color = answeredColor(flui_fragment(in.world_pos, uv));
     user_color = withVertexColor(in, user_color);
     user_color.a = user_color.a * flui_host.paint_meta.x;
 

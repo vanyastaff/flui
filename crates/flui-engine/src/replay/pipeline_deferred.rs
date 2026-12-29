@@ -148,6 +148,8 @@ impl DeferredPipeline {
         let runs = [
             RunPipeline::GlyphUnclippedStripes,
             RunPipeline::GlyphStripes,
+            RunPipeline::PlacedGlyphUnclippedStripes,
+            RunPipeline::PlacedGlyphStripes,
             RunPipeline::GlyphGradientStripes,
         ];
         early
@@ -229,6 +231,11 @@ impl DeferredPipeline {
         let composites = |blend, route| PASSES.map(|pass| Self::composite(blend, route, pass));
 
         let mut list = Vec::new();
+        // Text that is turned, scaled or on its way: the first frame of a motion asks for it.
+        list.extend(
+            [RunPipeline::PlacedGlyphUnclipped, RunPipeline::PlacedGlyph]
+                .map(|kind| Self::Run(kind, Samples::One, StrokeDepth::Absent)),
+        );
         // The four-sample twins of the likely ones: a frame that draws a path opens a
         // four-sample pass. Then the background clear every partial frame draws.
         list.extend(four_sample_twins(StrokeDepth::Absent));
@@ -689,8 +696,8 @@ mod tests {
     /// (ADR-0527 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, the modes of a
     /// source factor sharing one. Its only one more is the shape's four-sample `SingleCoverage`
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
-    const UNLIKELY_ENTRIES: usize = 455;
-    const UNLIKELY_PIPELINES: u32 = 474;
+    const UNLIKELY_ENTRIES: usize = 461;
+    const UNLIKELY_PIPELINES: u32 = 480;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial
@@ -770,7 +777,7 @@ mod tests {
     /// among what any other window is built, and a device with one source has none.
     #[test]
     fn a_format_without_stripes_builds_no_twin() {
-        for (features, twins) in DEVICES.into_iter().zip([11, 0]) {
+        for (features, twins) in DEVICES.into_iter().zip([17, 0]) {
             let (device, _queue) = support::noop_device_and_queue_with(features);
             let mut set = support::pipeline_set(&device, FORMAT);
             find_all(&mut set, &device, every_entry(&device));
@@ -784,7 +791,13 @@ mod tests {
             let one_sample = |which: &DeferredPipeline| match which {
                 DeferredPipeline::EarlyZ(_) => true,
                 DeferredPipeline::Run(kind, samples, _) => {
-                    *samples == Samples::One && *kind != RunPipeline::GlyphGradientStripes
+                    *samples == Samples::One
+                        && !matches!(
+                            kind,
+                            RunPipeline::GlyphGradientStripes
+                                | RunPipeline::PlacedGlyphStripes
+                                | RunPipeline::PlacedGlyphUnclippedStripes
+                        )
                 }
                 _ => false,
             };

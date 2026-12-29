@@ -378,6 +378,13 @@ pub(crate) trait LoopDrag: DragTransport {
     /// `window` closed: a drag over it ends with nothing told.
     fn window_closed(&self, window: WindowRef);
 
+    /// `window` shows the popup of X id `popup`: a drag over it is told to the window, at a point
+    /// of the window's content (ADR-0536 §6).
+    fn popup_opened(&self, popup: xproto::Window, window: WindowRef);
+
+    /// The popup of X id `popup` goes: a drag over it leaves the window.
+    fn popup_closed(&self, popup: xproto::Window);
+
     /// An event the server sent; `true` when it was the drag's alone.
     fn event(&self, event: &Event) -> bool;
 

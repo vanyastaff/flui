@@ -51,8 +51,11 @@
     reason = "ADR-0400: moves to Tester::measure with its lay_out harness"
 )]
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
+use flui_foundation::Listenable;
 use flui_layer::TextureRegistration;
 use flui_painting::DrawOp;
 use flui_painting::paint::{Image as PixelImage, TextureId};
@@ -73,7 +76,7 @@ use flui_widgets::prelude::*;
 use flui_widgets::{
     ColoredBox, Column, Expanded, GeometryObserver, MotionBuilder, MouseRegion, RawButton,
     RepaintBoundary, ScrollController, ScrollListener, ScrollView, SingleChildScrollView, SizedBox,
-    SliverList, Text, Texture, Viewport,
+    SliverList, Text, Texture, Viewport, WidgetState, WidgetStates, WidgetStatesController,
 };
 
 #[path = "perf/gradient_text.rs"]
@@ -2494,4 +2497,26 @@ fn overlay_rebuild_avoids_cloning_covered_offstage_entries() {
         many_covered.allocated_bytes, one_covered.allocated_bytes,
         "OverlayState::build must not clone 64 covered non-maintained OverlayEntry handles on rebuild: many={many_covered:?} vs one={one_covered:?}"
     );
+}
+
+/// A states controller and the list of its first listener are one allocation;
+/// every interactive control makes one and listens to it.
+///
+/// Red-check: keep the listeners in a `ChangeNotifier` beside the states, and
+/// the first `listen` allocates again.
+#[test]
+fn a_listened_states_controller_is_one_allocation() {
+    let heard = Rc::new(Cell::new(0));
+    let listener: flui_foundation::ListenerCallback = {
+        let heard = Rc::clone(&heard);
+        Rc::new(move || heard.set(heard.get() + 1))
+    };
+    let (counts, (states, _listening)) = HeapCounts::during(|| {
+        let states = WidgetStatesController::new(WidgetStates::NONE);
+        let listening = states.listen(listener);
+        (states, listening)
+    });
+    assert_eq!(counts.allocations, 1, "{counts:?}");
+    states.update(WidgetState::Hovered, true);
+    assert_eq!(heard.get(), 1);
 }

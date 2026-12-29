@@ -31,7 +31,7 @@ const EXTERNAL: TextureId = TextureId::new(454);
 
 /// Every `DrawRun` kind, one row each. `draw_kind` matches them with no
 /// wildcard arm, so a new kind fails to compile until it has a row.
-const KINDS: [DrawRun; 15] = [
+const KINDS: [DrawRun; 16] = [
     DrawRun::Rect(0..0),
     DrawRun::EllipticalRect(0..0),
     DrawRun::Arc(0..0),
@@ -46,6 +46,7 @@ const KINDS: [DrawRun; 15] = [
     DrawRun::ExternalImage(0..0),
     DrawRun::ShaderFill(0..0),
     DrawRun::Glyph(0..0),
+    DrawRun::PlacedGlyph(0..0),
     DrawRun::GradientGlyph(0..0),
 ];
 
@@ -183,6 +184,14 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
             let text = paragraph(&fonts, "MW", style);
             painter.draw_paragraph(&text, Point::new(12.0, 12.0), Color::BLACK);
             ("glyph", Compare::Interior)
+        }
+        DrawRun::PlacedGlyph(_) => {
+            let fonts = flui_painting::FontCollection::new();
+            let style = flui_painting::typography::TextStyle::new().with_font_size(24.0);
+            let text = paragraph(&fonts, "MW", style);
+            painter.scale(1.0, OFF_GRID_SCALE_Y);
+            painter.draw_paragraph(&text, Point::new(12.0, 12.0), Color::BLACK);
+            ("placed_glyph", Compare::Interior)
         }
         DrawRun::GradientGlyph(_) => {
             let fonts = flui_painting::FontCollection::new();
@@ -614,14 +623,14 @@ fn recorded_glyphs(
     text: &flui_painting::ShapedParagraph,
     at: Point<f64>,
     clip: Option<Rect<f64>>,
-) -> Vec<crate::record::instancing::GlyphInstance> {
+) -> Vec<crate::record::instancing::PlacedGlyphInstance> {
     painter.begin_frame().expect("the frame begins");
     if let Some(clip) = clip {
         painter.clip_rect(clip, flui_painting::paint::Clip::HardEdge);
     }
     painter.scale(1.0, OFF_GRID_SCALE_Y);
     painter.draw_paragraph(text, at, Color::BLACK);
-    let glyphs = painter.current_glyph_instances().to_vec();
+    let glyphs = painter.current_glyphs();
     painter.finish_frame();
     glyphs
 }

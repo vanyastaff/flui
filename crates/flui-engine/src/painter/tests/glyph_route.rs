@@ -11,7 +11,7 @@ use flui_painting::styling::Color;
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{FontCollection, ShapedParagraph};
 
-use crate::record::instancing::GlyphInstance;
+use crate::record::instancing::PlacedGlyphInstance;
 use crate::tests::support::shaped_paragraph;
 
 /// "Glyph" shaped at `size` logical pixels.
@@ -23,7 +23,7 @@ pub(super) fn paragraph(size: f64) -> Arc<ShapedParagraph> {
 }
 
 /// Whether an instance was placed by a linear part rather than on the grid.
-fn is_field(instance: &GlyphInstance) -> bool {
+fn is_field(instance: &PlacedGlyphInstance) -> bool {
     instance.atlas[2] == 3.0 && instance.transform != [1.0, 0.0, 0.0, 1.0]
 }
 
@@ -33,9 +33,9 @@ fn recorded(
     size: f64,
     position: Point<f64>,
     set_up: impl FnOnce(&mut FramePainter),
-) -> Vec<GlyphInstance> {
+) -> Vec<PlacedGlyphInstance> {
     record_frame(&paragraph(size), position, set_up, |painter| {
-        painter.current_glyph_instances().to_vec()
+        painter.current_glyphs()
     })
 }
 
@@ -204,8 +204,8 @@ fn a_cut_paragraph_records_every_glyph_the_scissor_shows() {
                 * Matrix4::rotation_z(0.3),
         ),
     ];
-    let placed = |glyphs: &[GlyphInstance]| {
-        let place = |glyph: &GlyphInstance| (glyph.dst_rect, glyph.transform, glyph.origin);
+    let placed = |glyphs: &[PlacedGlyphInstance]| {
+        let place = |glyph: &PlacedGlyphInstance| (glyph.dst_rect, glyph.transform, glyph.origin);
         glyphs.iter().map(place).collect::<Vec<_>>()
     };
     let scissor = crate::pixel_space::RootRect::new(20, 30, 64, 40);
@@ -222,7 +222,7 @@ fn a_cut_paragraph_records_every_glyph_the_scissor_shows() {
                     painter.clip_rect(clip, Clip::HardEdge);
                     painter.open_transform_layer(&layer);
                 },
-                |painter| painter.current_glyph_instances().to_vec(),
+                |painter| painter.current_glyphs(),
             )
         };
         let whole = draw(false);
@@ -236,7 +236,7 @@ fn a_cut_paragraph_records_every_glyph_the_scissor_shows() {
                 !outside_scissor(Some(scissor), x, y, width, height)
             })
             .copied()
-            .collect::<Vec<GlyphInstance>>();
+            .collect::<Vec<PlacedGlyphInstance>>();
         assert!(
             !shown.is_empty() && shown.len() < whole.len() / 2,
             "{row}: precondition: the scissor shows {} of {} glyphs",
@@ -244,5 +244,33 @@ fn a_cut_paragraph_records_every_glyph_the_scissor_shows() {
             whole.len()
         );
         assert_eq!(placed(&draw(true)), placed(&shown), "{row}");
+    }
+}
+
+/// A letter keeps a colour of a wide gamut (ADR-0470), its channels outside `0.0..=1.0` with it.
+///
+/// Red-check: let `GlyphInstance::set_color` take every colour for a narrow one.
+#[test]
+fn a_letter_keeps_a_colour_of_a_wide_gamut() {
+    let wide = Color::display_p3(1.0, 0.0, 0.0, 0.5);
+    let style = TextStyle::new().with_font_size(16.0).with_color(wide);
+    let word = TextSpan::styled("lyph", style.clone());
+    let text = TextSpan::styled("G", style.with_color(Color::BLACK)).with_child(word);
+    let text = shaped_paragraph(&FontCollection::new(), text);
+    let letters = record_frame(
+        &text,
+        Point::new(4.0, 4.0),
+        |_| {},
+        |painter| painter.current_letters().to_vec(),
+    );
+    assert_eq!(letters.len(), 5);
+    let kept = wide.to_rgba_f32_array();
+    assert!(kept[0] > 1.0 && kept[1] < 0.0, "precondition: {kept:?}");
+    for letter in &letters[1..] {
+        let near = |(got, want): (f32, f32)| (got - want).abs() < 1e-3;
+        assert!(
+            letter.color().into_iter().zip(kept).all(near),
+            "{letter:?}: {kept:?}"
+        );
     }
 }

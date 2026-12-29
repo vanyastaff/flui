@@ -19,9 +19,12 @@ use flui_platform::{
 
 use crate::observation::{Observation, Phase, Subscription, WeakObservation};
 
+mod menu_bar;
 mod popup;
 mod screen_hold;
 
+use menu_bar::MenuBarClaims;
+pub use menu_bar::WindowMenuBar;
 use popup::Popups;
 pub use popup::{PopupPlace, ShowPopupError, WindowPopup};
 pub use screen_hold::ScreenHold;
@@ -68,6 +71,7 @@ struct Shared {
     on_present_change: RefCell<Option<Rc<dyn Fn()>>>,
     screen: ScreenHolds,
     popups: Popups,
+    menu_bar: MenuBarClaims,
 }
 
 impl Shared {
@@ -540,6 +544,7 @@ impl WindowSource {
                 on_present_change: RefCell::new(None),
                 screen: ScreenHolds::default(),
                 popups: Popups::default(),
+                menu_bar: MenuBarClaims::default(),
             }),
             states: Observation::transient(),
             published: Cell::new(None),
@@ -661,7 +666,8 @@ impl WindowSource {
     }
 
     /// Close the window's handles: later calls answer closed and every
-    /// subscription and what hears of a popup is released. Idempotent.
+    /// subscription and what hears of a popup or of the menu bar is released.
+    /// Idempotent.
     pub fn close(&self) {
         self.shared.closed.set(true);
         self.states.begin_close();
@@ -669,6 +675,7 @@ impl WindowSource {
         let mut first = flui_foundation::panic::FirstPanic::new();
         first.contain(|| self.drain());
         self.shared.popups.release(&mut first);
+        self.shared.menu_bar.release(&mut first);
         first.resume();
     }
 }
@@ -679,6 +686,7 @@ impl Drop for WindowSource {
         let mut first = flui_foundation::panic::FirstPanic::new();
         self.states.release(&mut first);
         self.shared.popups.release(&mut first);
+        self.shared.menu_bar.release(&mut first);
     }
 }
 

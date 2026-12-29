@@ -11,10 +11,10 @@
 //!
 //! A run joins only the last run of its kind. The kind's instances therefore
 //! keep the order they were recorded in: joining moves no instance, and every
-//! range and offset into an arena stays as it was. Glyphs in a colour and glyphs in
+//! range and offset into an arena stays as it was. Placed glyphs in a colour and in
 //! a gradient lie in one arena and are one kind here: the pipeline that draws the
-//! second draws the first too, so labels with a gradient text among them stay one
-//! draw (ADR-0509 §5).
+//! second draws the first too (ADR-0509 §5). Letters on the device grid are a kind
+//! of their own.
 //!
 //! What cuts a draw is mostly in the draw itself, a scissor and the slot it
 //! names, so runs under different clips join as well ([`cut_alike`]).
@@ -40,7 +40,7 @@ const BLOCK: usize = 16;
 const MAX_BLOCKS: usize = 64;
 
 /// How many kinds of run there are ([`kind_index`]).
-const KINDS: usize = 14;
+const KINDS: usize = 15;
 
 /// A run already in its place.
 #[derive(Clone, Copy, Debug)]
@@ -297,9 +297,10 @@ const fn kind_index(run: &DrawRun) -> usize {
         DrawRun::ResidentMesh(_) => 8,
         DrawRun::CachedImage(_) => 9,
         DrawRun::ExternalImage(_) => 10,
-        DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => 11,
+        DrawRun::Glyph(_) => 11,
         DrawRun::PathTiles(_) => 12,
         DrawRun::ShaderFill(_) => 13,
+        DrawRun::PlacedGlyph(_) | DrawRun::GradientGlyph(_) => 14,
     }
 }
 
@@ -332,6 +333,7 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
         | DrawRun::Shadow(_)
         | DrawRun::ExternalImage(_)
         | DrawRun::Glyph(_)
+        | DrawRun::PlacedGlyph(_)
         | DrawRun::GradientGlyph(_) => true,
     }
 }
@@ -385,8 +387,9 @@ mod tests {
                 DrawRun, DrawSegment, RecordError, ResidentMeshBatch, ResidentMeshDraw,
                 ScissorRect, TessEdges, TessellatedBatch,
             },
+            glyph_quad::GlyphInstance,
             ink::PixelBox,
-            instancing::{GlyphInstance, GlyphPage, GlyphPageKind, RectInstance},
+            instancing::{GlyphPage, GlyphPageKind, RectInstance},
             pixel_shift::PixelOrigin,
             vertex::Vertex,
         },
@@ -441,12 +444,10 @@ mod tests {
         };
         let run = match draw {
             Draw::Glyph(_) => {
-                let glyph = GlyphInstance::with_rgba(
-                    [x, y, width, height],
-                    [0, 0],
-                    GlyphPage::new(GlyphPageKind::Mask),
-                    [1.0; 4],
-                );
+                let [_, _, width, height] = draw.area().map(u32::from);
+                let page = GlyphPage::new(GlyphPageKind::Mask);
+                let glyph = GlyphInstance::new([x, y], [width, height], [0, 0], page, [1.0; 4])
+                    .expect("a test's box is small");
                 let _ = segment.glyph_batch.add_budgeted(&mut segment.budget, glyph);
                 DrawSegment::push_scissor_region(
                     &mut segment.budget,
