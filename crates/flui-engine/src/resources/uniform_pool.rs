@@ -52,6 +52,10 @@ pub(crate) const GRADIENT_PATCHES_UNIFORM_BYTES: u64 = 176;
 /// `pipelines::fragment_program` lays out and asserts.
 pub(crate) const PROGRAM_HOST_UNIFORM_BYTES: u64 = 4512;
 
+/// Size in bytes of `ImageSourceFilter` (`include/color_filter.wgsl`), which
+/// `record::image_source` lays out and asserts.
+pub(crate) const IMAGE_FILTER_UNIFORM_BYTES: u64 = 112;
+
 /// Initial ring capacity (64 KiB = 256 aligned 256-byte slots): four clip tables, each bound
 /// whole.
 const INITIAL_RING_CAPACITY: u64 = 64 * 1024;
@@ -141,7 +145,7 @@ impl RingBlock {
             Self::GradientPatches => GRADIENT_PATCHES_UNIFORM_BYTES,
             Self::ProgramHost => PROGRAM_HOST_UNIFORM_BYTES,
             Self::BackgroundClear => std::mem::size_of::<[f32; 4]>() as u64,
-            Self::ImageFilter => crate::record::image_source::IMAGE_FILTER_UNIFORM_BYTES,
+            Self::ImageFilter => IMAGE_FILTER_UNIFORM_BYTES,
         }
     }
 

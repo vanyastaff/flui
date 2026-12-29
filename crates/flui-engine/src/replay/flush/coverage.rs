@@ -462,7 +462,7 @@ impl GpuReplay {
                 filter.upload(
                     ctx.device,
                     &ctx.pipelines.image_filter_layout,
-                    ctx.resources.uniform_pool_mut(),
+                    ctx.resources,
                 )
             })
             .transpose()?;

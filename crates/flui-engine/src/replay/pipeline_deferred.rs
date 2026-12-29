@@ -378,12 +378,10 @@ impl DeferredPipeline {
             // exactly under, and asks no single-coverage step.
             if let Some(key) = PipelineKey::for_tiles(mode, sources) {
                 let occluded = (OCCLUDED.0, PassDepth::Tested);
-                for geometry in [ShapeGeometry::Tiles, ShapeGeometry::GradientTiles] {
-                    let passes = TILE_PASSES.into_iter().chain([occluded]);
-                    list.extend(
-                        passes.map(|(samples, depth)| Self::Shape(geometry, key, samples, depth)),
-                    );
-                }
+                let passes = TILE_PASSES.into_iter().chain([occluded]);
+                list.extend(passes.map(|(samples, depth)| {
+                    Self::Shape(ShapeGeometry::Tiles, key, samples, depth)
+                }));
             }
             list.extend(composites(blend, TexelRoute::Sampled));
             if !crate::pipelines::variants::needs_portable(device, mode) {
@@ -777,8 +775,8 @@ mod tests {
     /// (ADR-0527 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, the modes of a
     /// source factor sharing one. Its only one more is the shape's four-sample `SingleCoverage`
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
-    const UNLIKELY_ENTRIES: usize = 648;
-    const UNLIKELY_PIPELINES: u32 = 668;
+    const UNLIKELY_ENTRIES: usize = 624;
+    const UNLIKELY_PIPELINES: u32 = 644;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial

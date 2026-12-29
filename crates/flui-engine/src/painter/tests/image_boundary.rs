@@ -142,6 +142,107 @@ pub(super) fn filtered_image_matrix_range() {
     }
 }
 
+/// The prepared objects a frame of one filtered image needs for its target
+/// bindings and its image, short of the filter's uniform and binding.
+/// The same frame without the filter draws under this limit and asks for
+/// two objects more with it.
+const FILTER_REFUSING_OBJECTS: usize = 2;
+
+pub(super) fn filtered_image_preparation_failure_recovers() {
+    use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
+    use flui_painting::paint::ColorFilter;
+    let (device, queue) = test_device_and_queue();
+    // Target bindings fit; the additional filter uniform cannot. This private
+    // seam exercises resource admission through the ordinary painter API.
+    let domain = DeviceDomain::with_limits(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        PreparedIrLimits {
+            cost: PreparedCost::objects(FILTER_REFUSING_OBJECTS),
+            ..Default::default()
+        },
+    );
+    let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (32, 32));
+    let (target, view) = crate::tests::support::create_target(
+        &device,
+        "Filter preparation recovery",
+        32,
+        32,
+        READBACK_FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    painter.begin_frame().expect("failing frame begins");
+    let mut rejected = crate::device::encoder::FrameEncoder::new(&device, None);
+    painter.draw_image_region(
+        &image(),
+        Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
+        Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+        None,
+        ImageRepeat::NoRepeat,
+        Some(ColorFilter::Mode {
+            color: Color::RED,
+            blend_mode: BlendMode::Src,
+        }),
+        None,
+    );
+    let refused = painter.render_to_texture(&target, &mut rejected);
+    assert!(
+        matches!(
+            refused,
+            Err(crate::Error::PreparedResourceLimit {
+                resource: "prepared objects",
+                ..
+            })
+        ),
+        "filter preparation must fail through the resource contract: {refused:?}"
+    );
+    drop(rejected);
+    painter.finish_frame();
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("rejected frame resource retirement");
+
+    painter.begin_frame().expect("recovery frame begins");
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    {
+        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Recovery backdrop"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    }
+    painter.draw_image(
+        &Image::solid_color(4, 4, Color::GREEN),
+        Rect::from_xywh(16.0, 16.0, 8.0, 8.0),
+        BlendMode::SrcOver,
+    );
+    painter
+        .render_to_texture(&target, &mut encoder)
+        .expect("unfiltered frame fits the same allowance");
+    painter
+        .submit_encoder(encoder)
+        .expect("recovery frame submits");
+    painter.finish_frame();
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
+    assert_eq!(
+        pixel_at(&pixels, 32, 4, 4),
+        [0, 0, 0, 255],
+        "rejected draw must not leak into the next frame"
+    );
+    assert_eq!(pixel_at(&pixels, 32, 20, 20), [0, 255, 0, 255]);
+}
+
 pub(super) fn filtered_image_independent_clip_coverage() {
     use flui_painting::paint::ColorFilter;
     let source = Image::from_rgba8(4, 4, [255, 0, 0, 0].repeat(16));

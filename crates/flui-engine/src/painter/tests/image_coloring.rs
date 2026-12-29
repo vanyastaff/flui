@@ -4,7 +4,7 @@
 use super::{clip_frames::Stage, *};
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{
-    paint::{BlendMode, ColorFilter, ColorMatrix, Image, ImageRepeat, Paint},
+    paint::{BlendMode, ColorFilter, ColorMatrix, Image, ImagePixels, ImageRepeat, Paint},
     styling::Color,
 };
 
@@ -162,4 +162,36 @@ fn a_row_of_filtered_icons_is_drawn_in_the_pages_pass() {
     );
     let six_filters = |icon| through_a_uniform(tint(icon), BlendMode::SrcIn);
     assert_eq!(row(&six_filters), (1, 7), "the page and six filters");
+}
+
+/// A picture whose samples pass 1.0 and lie below 0.0, and a colour outside the target's gamut,
+/// are held to 0.0 to 1.0 by a filter as they are by the uniform's arithmetic.
+///
+/// Red-check: fold a filter over such a picture (`LoadedImage::past_one`), or one of such a colour.
+#[test]
+fn a_filter_holds_what_lies_past_the_range_of_the_target() {
+    // 1.5, -0.25, 0.5 and 1.0 in half floats.
+    let texel = [0x3E00_u16, 0xB400, 0x3800, 0x3C00].map(u16::to_le_bytes);
+    let texels = texel.as_flattened().repeat((SIDE * SIDE) as usize);
+    let wide = Image::try_from_pixels(SIDE, SIDE, texels, ImagePixels::Rgba16Float)
+        .expect("a picture of half floats");
+    let white = Image::from_rgba8(SIDE, SIDE, vec![255; (SIDE * SIDE * 4) as usize]);
+    let paint = Paint::fill(Color::rgb(128, 128, 128));
+    let mut stage = Stage::new(SIZE);
+    // Opaque, so that the matrix, which holds the colour without its alpha, holds the same.
+    let light = Color::rgb(230, 230, 230);
+    let past_red = Color::display_p3(1.0, 0.0, 0.0, 1.0);
+    assert!(past_red.is_extended());
+    for (what, image, color) in [("a picture", &wide, light), ("a colour", &white, past_red)] {
+        for &blend_mode in flui_painting::testing::EVERY_BLEND_MODE {
+            let mut shown = |filter: ColorFilter| {
+                let frame = stage.frame(|painter| draw(painter, image, 8, filter, &paint));
+                frame.expect("the frame renders").pixels
+            };
+            let carried = shown(ColorFilter::Mode { color, blend_mode });
+            let bound = shown(through_a_uniform(color, blend_mode));
+            let apart = furthest(&carried, &bound);
+            assert!(apart <= 1, "{what} past the range, {blend_mode:?}: {apart}");
+        }
+    }
 }

@@ -269,7 +269,7 @@ fn draws_plain_boxes(segment: &DrawSegment, run: &DrawRun) -> bool {
 
 /// Whether the pass draws `recorded`, by its own instances or by a twin of the ordered pass's
 /// pipelines, of which there is one for every draw that needs neither four samples nor its
-/// coverage apart. Its blend mode does not matter: a pixel a later opaque box covers ends in the
+/// coverage apart and fills no shape through a shader of its own. Its blend mode does not matter: a pixel a later opaque box covers ends in the
 /// colour of that box, whatever was mixed there before.
 fn is_drawn_among_occluders(
     device: &wgpu::Device,

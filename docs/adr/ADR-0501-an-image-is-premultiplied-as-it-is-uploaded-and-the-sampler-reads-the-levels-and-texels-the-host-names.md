@@ -190,7 +190,7 @@ pixel and every picture is still the one the walk draws.
   `record/image_source.rs`): `Modulate`, `DstIn` and `DstOut` to the sample times a colour, `SrcIn`, and
   `SrcAtop` of an opaque colour, to its alpha times one. That colour joins the tint and a bit of the read
   asks for the alpha alone, so a row of icons in as many colours is one draw. A product is not held to
-  `0..=1` as a filter is, so a colour past that keeps its filter, and so does an image with a range but for its
+  `0..=1` as a filter is, so a colour past that keeps its filter, and so does an image with a range or of half floats but for its
   alpha. A sprite's own colour lies beneath its image: the same, its two operands swapped.
 - Any other filter is a uniform the draw binds at an offset of the frame's ring, in the pass its neighbours share.
   Images in a row under one filter are one draw.

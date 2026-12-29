@@ -420,7 +420,7 @@ impl GpuReplay {
                 && last_filter != Some(filter)
             {
                 let layout = &pipelines.image_filter_layout;
-                let binding = filter.upload(device, layout, resources.uniform_pool_mut())?;
+                let binding = filter.upload(device, layout, resources)?;
                 filters.push((index, binding));
                 last_filter = Some(filter);
             }

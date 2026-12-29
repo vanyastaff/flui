@@ -54,6 +54,8 @@ struct LoadedImage {
     route: TexelRoute,
     /// Whether the image has a range, which its sample passes through.
     ranged: bool,
+    /// Whether a sample may lie outside 0.0 to 1.0: of a wide or an HDR image.
+    past_one: bool,
     /// The texels that hold the image from its first one on: its own, and where it lies in whole
     /// cells the ones after them that repeat its edges (`CachedTexture::texels_held`).
     held: [u32; 2],
@@ -316,6 +318,7 @@ fn load_image(
         atlas: cached.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         route: cached.route(),
         ranged: cached.range.is_some(),
+        past_one: cached.range.is_some() || crate::shaders::is_extended_range(texture.format()),
         sides,
         held: cached.texels_held(sides),
         sampling: ImageSampling::new(quality, levels),
@@ -486,7 +489,7 @@ impl DrawBatcher {
             return;
         };
         let colors = match filter {
-            Some(filter) => ImageColoring::filtered(filter, color, loaded.ranged),
+            Some(filter) => ImageColoring::filtered(filter, color, loaded.past_one),
             None => ImageColoring::painted(color),
         };
         let tiling = ImageTiling {
@@ -820,7 +823,7 @@ impl DrawBatcher {
                 None => ImageColoring::painted(color),
                 Some(colors) => {
                     let sprite = colors.get(index).copied().unwrap_or(Color::WHITE);
-                    ImageColoring::sprite(sprite, color_blend, color, loaded.ranged)
+                    ImageColoring::sprite(sprite, color_blend, color, loaded.past_one)
                 }
             },
             clip_id,
