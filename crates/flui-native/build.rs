@@ -108,7 +108,7 @@ fn main() {
             )
         },
         // A host whose drags name the types they carry, as many and as long as
-        // their source likes; UIKit answers for the types asked.
+        // their source likes.
         named_types: {
             any(
                 windows,

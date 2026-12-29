@@ -104,8 +104,8 @@ impl OsDragRequest {
 }
 
 struct OsDragParts {
-    /// The platform began to carry the item. Called at most once, before `on_end`.
-    on_begin: OsDragBeginHook,
+    /// The platform began to carry a lifted item. Called at most once, before `on_end`.
+    on_begin: Option<OsDragBeginHook>,
     // …
 }
 
@@ -125,7 +125,8 @@ trait DragObserver {
   on every platform.
 - `on_end` ends the session. A lift that goes nowhere ends it as cancelled, as a hold let go at rest does.
 
-A host that starts sessions itself calls `on_begin` as its start succeeds.
+A session a host starts by `PlatformDragSource::start` has no `on_begin` and its source hears no `left`: that
+item left its place as the drag began.
 
 ### §4 The iOS host
 
@@ -140,16 +141,18 @@ A host that starts sessions itself calls `on_begin` as its start succeeds.
 - A drop that a window of the application accepted is told by the item's `localContext`, and its conclusion alone is
   what the source hears: `didEndWithOperation:` may come before the target has its data. For another application the
   source hears the operation of `didEndWithOperation:`.
-- The picture is the request's image, or else a snapshot of the window's view within `bounds`, taken in the call and
+- The picture is a snapshot of the window's view within `bounds`, taken in the call and
   so before any frame draws the drag. It shows what covers the item then: an open menu, or the stand-in of a drag that
-  already ran. A picture of the item alone waits for the engine to draw a subtree apart (`docs/gaps.md`).
+  already ran. A picture of the item alone waits for the engine to draw a subtree apart, and the request's `DragImage`,
+  which nothing makes yet, for the same step (`docs/gaps.md`).
 
 ### Consequences
 
 - Good, because a finger, a pointer and a drag from under a menu leave the window by one rule.
 - Good, because a platform whose system owns the drag gesture needs only this question.
 - Bad, because a finger that moves after FLUI's hold and before UIKit's lift drags in its window only.
-- Bad, because an immediate drag that shares a press with a menu or a long press never leaves its window by a finger at rest: a long-press
+- Bad, because an immediate drag that shares a press with a menu or a long press never leaves its window by a
+  finger at rest: a long-press
   trigger is what shares a press with a hold.
 - Neutral, because a recording holds input and not the question: a replay shows the contact end where the live run
   lifted it, as it does for every OS session.

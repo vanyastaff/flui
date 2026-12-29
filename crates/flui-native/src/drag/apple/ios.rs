@@ -35,11 +35,17 @@ use objc2_ui_kit::{
 
 use super::drops::{At, Drops, Event};
 use super::items::{Arrivals, Part, offered, parts_of, payload};
+use super::session::OwnDrag;
 use crate::drag::reads::{self, After, ReadSource, Reads};
 use crate::host::{MAX_OFFERED_TYPES, MAX_TYPE_LEN, TRANSFER_TIMEOUT};
 use crate::owner::apple::NativeOwner;
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
 use crate::owner::window_delivery::WindowDelivery;
+
+mod source;
+
+use source::DragServer;
+pub(crate) use source::{DragOut, LiftedDragSource};
 
 /// The items of one drag that are read: a drag of more offers what these hold.
 const MAX_ITEMS: usize = 1000;
@@ -59,8 +65,16 @@ impl PartialEq for Over {
     }
 }
 
-/// What a drop is read from: its representations as they arrive, and UIKit's loads of them.
-struct Dropped {
+/// What a drop is read from.
+enum Dropped {
+    /// The loads of a drag of another application.
+    Loaded(Rc<Loaded>),
+    /// The source, where the drag began in a window of the application.
+    Own(Rc<OwnDrag>),
+}
+
+/// The representations of a drop as they arrive, and UIKit's loads of them.
+struct Loaded {
     arrivals: Arc<Arrivals>,
     loads: RefCell<Vec<Retained<NSProgress>>>,
 }
@@ -68,7 +82,7 @@ struct Dropped {
 /// The iOS host's drops: the drags over its windows and what was dropped on them.
 #[derive(Default)]
 pub(crate) struct UIKitDrops {
-    drops: RefCell<Drops<Over, Rc<Dropped>>>,
+    drops: RefCell<Drops<Over, Dropped>>,
     reads: ArrivalReads,
 }
 
@@ -93,9 +107,7 @@ impl UIKitDrops {
         failure.resume();
     }
 
-    fn entered(&self, over: Over, at: At, types: &[Vec<String>]) {
-        let formats: Vec<TransferFormat> =
-            offered(types).into_iter().map(|one| one.format).collect();
+    fn entered(&self, over: Over, at: At, formats: Vec<TransferFormat>) {
         let events = self.drops.borrow_mut().enter(over, formats, at);
         Self::deliver(events);
     }
@@ -103,8 +115,9 @@ impl UIKitDrops {
     fn updated(&self, over: &Over, at: At) -> UIDropOperation {
         let event = self.drops.borrow_mut().update(over, at);
         Self::deliver(event);
-        // UIKit knows no links, and a move is not permitted (`allowed`).
+        // Of what `at` permits.
         match self.drops.borrow().answer(over) {
+            Some(TransferActions::MOVE) => UIDropOperation::Move,
             Some(_) => UIDropOperation::Copy,
             None => UIDropOperation::Cancel,
         }
@@ -116,46 +129,73 @@ impl UIKitDrops {
     }
 
     /// The drop on `over`. UIKit loads only what is asked of it before this returns, and a target may
-    /// ask later, so once the target heard of the drop every representation of it begins to load,
-    /// unless the target is done with it already.
+    /// ask later, so once the target heard of the drop every representation of another application's
+    /// drag begins to load, unless the target is done with it already.
     fn performed(&self, over: &Over, at: At) {
         let Some(formats) = self.drops.borrow().formats(over) else {
             return;
         };
+        let own = own(&over.session);
         // Read once: a target that hears of the drop may run anything.
-        let items = over.session.items();
-        let parts = parts_of(&formats, &types_of(&items));
-        let dropped = Rc::new(Dropped {
-            arrivals: Arc::new(Arrivals::new(parts.iter().map(Vec::len))),
-            loads: RefCell::default(),
+        let loaded = own.is_none().then(|| {
+            let items = over.session.items();
+            let parts = parts_of(&formats, &types_of(&items));
+            let loaded = Rc::new(Loaded {
+                arrivals: Arc::new(Arrivals::new(parts.iter().map(Vec::len))),
+                loads: RefCell::default(),
+            });
+            (loaded, parts, items)
         });
-        let performed = self
-            .drops
-            .borrow_mut()
-            .perform(over, at, Rc::clone(&dropped));
+        let dropped = match (&own, &loaded) {
+            (Some(own), _) => Dropped::Own(Rc::clone(own)),
+            (None, Some((loaded, ..))) => Dropped::Loaded(Rc::clone(loaded)),
+            (None, None) => return,
+        };
+        let performed = self.drops.borrow_mut().perform(over, at, dropped);
         let Some(event) = performed else {
             return;
         };
         let taken = match event.1 {
-            DragDropEvent::Dropped { id, .. } => Some(id),
+            DragDropEvent::Dropped { id, action, .. } => Some((id, action)),
             _ => None,
         };
+        // Before the target hears of the drop, which it may conclude at once.
+        if let (Some(own), Some((_, action))) = (&own, taken) {
+            own.dropped_here(action);
+        }
         let heard = event.0.window.strong_count() > 0;
         let mut failure = FirstPanic::new();
         failure.contain(|| Self::deliver([event]));
-        if let Some(id) = taken {
-            if heard && !failure.is_held() {
-                dropped.load(&parts, &items);
-            } else {
+        if let Some((id, _)) = taken {
+            if !heard || failure.is_held() {
                 // Its target will not conclude it.
                 self.conclude_drop(id, DropConclusion::Failed);
+            } else if let Some((loaded, parts, items)) = &loaded {
+                loaded.load(parts, items);
             }
         }
         failure.resume();
     }
 }
 
-impl Dropped {
+/// The drag of the application `session` is; `None` for one of another application.
+fn own(session: &ProtocolObject<dyn UIDropSession>) -> Option<Rc<OwnDrag>> {
+    DragServer::drag_of(&*session.localDragSession()?)
+}
+
+/// What the drag of `session` offers.
+fn formats_of(session: &ProtocolObject<dyn UIDropSession>) -> Vec<TransferFormat> {
+    own(session).map_or_else(
+        || {
+            (offered(&types_of(&session.items())).into_iter())
+                .map(|one| one.format)
+                .collect()
+        },
+        |own| own.formats.clone(),
+    )
+}
+
+impl Loaded {
     fn load(&self, parts: &[Vec<Part>], items: &NSArray<UIDragItem>) {
         for (index, parts) in parts.iter().enumerate() {
             for (part, (item, name)) in parts.iter().enumerate() {
@@ -203,7 +243,7 @@ impl Dropped {
 }
 
 /// The host may go with a drop nobody concluded.
-impl Drop for Dropped {
+impl Drop for Loaded {
     fn drop(&mut self) {
         self.conclude();
     }
@@ -236,14 +276,20 @@ impl DragTransport for UIKitDrops {
     ) -> TransferRequest {
         let now = Instant::now();
         let read = match self.drops.borrow().source(id, representation) {
-            Ok((dropped, format)) => ArrivalRead {
-                arrivals: Arc::clone(&dropped.arrivals),
+            Ok((Dropped::Loaded(loaded), format)) => Ok(ArrivalRead {
+                arrivals: Arc::clone(&loaded.arrivals),
                 index: usize::from(representation.0),
                 format: format.clone(),
                 limits,
                 deadline: now + TRANSFER_TIMEOUT,
-            },
+            }),
+            Ok((Dropped::Own(own), _)) => Err(Rc::clone(own)),
             Err(error) => return TransferRequest::ready(Err(error)),
+        };
+        let read = match read {
+            Ok(read) => read,
+            // The source is asked with no borrow held: it is user code.
+            Err(own) => return TransferRequest::ready(own.serve(representation, limits)),
         };
         read.arrivals.ask(read.index, limits);
         let mut after = After::default();
@@ -256,15 +302,19 @@ impl DragTransport for UIKitDrops {
         self.drops.borrow_mut().update_feedback(id, feedback);
     }
 
-    /// UIKit tells the source nothing of what became of a copy.
-    fn conclude_drop(&self, id: DataTransferId, _conclusion: DropConclusion) {
+    /// UIKit tells a source of another application nothing of what became of a copy; one of this
+    /// application is told now.
+    fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion) {
         let dropped = self.drops.borrow_mut().conclude(id);
-        if let Some(dropped) = dropped {
-            dropped.conclude();
+        if let Some(Dropped::Loaded(loaded)) = &dropped {
+            loaded.conclude();
         }
         let mut after = After::default();
         self.reads.0.lock().retire(id, &mut after);
         reads::run(&self.reads, after);
+        if let Some(Dropped::Own(own)) = dropped {
+            own.concluded(conclusion);
+        }
     }
 }
 
@@ -329,7 +379,7 @@ define_class!(
             session: &ProtocolObject<dyn UIDropSession>,
         ) -> bool {
             os_entry("dropInteraction:canHandleSession:", (), AfterPanic::Answer(|()| false), || {
-                !offered(&types_of(&session.items())).is_empty()
+                !formats_of(session).is_empty()
             })
         }
 
@@ -341,7 +391,7 @@ define_class!(
         ) {
             os_entry("dropInteraction:sessionDidEnter:", (), AfterPanic::Answer(|()| ()), || {
                 let (over, drops) = self.parts(session);
-                drops.entered(over, at(interaction, session), &types_of(&session.items()));
+                drops.entered(over, at(interaction, session), formats_of(session));
             });
         }
 
@@ -425,8 +475,10 @@ fn copied(data: &NSData) -> Arc<[u8]> {
     Arc::from(unsafe { data.as_bytes_unchecked() })
 }
 
-/// Where `session` is on the view of `interaction`. A copy alone is permitted: the source of a move
-/// deletes its original, which the target may not get (ADR-0312 §4), and UIKit knows no links.
+/// Where `session` is on the view of `interaction`, and what its source permits. The source of another
+/// application permits a copy alone: that of a move deletes its original, which the target may not get
+/// (ADR-0312 §4). A drag of the application hears of its end once the target has the data. UIKit knows
+/// no links.
 fn at(interaction: &UIDropInteraction, session: &ProtocolObject<dyn UIDropSession>) -> At {
     let position = interaction.view().map_or(Point::new(0.0, 0.0), |view| {
         let at = session.locationInView(&view);
@@ -434,7 +486,9 @@ fn at(interaction: &UIDropInteraction, session: &ProtocolObject<dyn UIDropSessio
     });
     At {
         position,
-        allowed: TransferActions::COPY,
+        allowed: own(session).map_or(TransferActions::COPY, |own| {
+            own.allowed & (TransferActions::COPY | TransferActions::MOVE)
+        }),
     }
 }
 

@@ -1,13 +1,17 @@
 //! A drag that starts in a window of the application, as plain state: what its pasteboard items
 //! hold, who serves its data, and how it ended.
 
+use std::cell::RefCell;
+
+use flui_foundation::panic::{FirstPanic, catch};
 use flui_platform::transfer::data::{
     DropConclusion, RepresentationIndex, TransferActions, TransferError, TransferFormat,
-    TransferPayload,
+    TransferLimits, TransferPayload,
 };
 use flui_platform::transfer::drag::{OsDragEnd, OsDragEndHook, OsDragProvider, OsDragTerms};
 
 use crate::clipboard::apple::item_type_of;
+use crate::owner::panic_boundary::contain_owner_callback;
 
 /// One item of the drag's pasteboard.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -18,9 +22,9 @@ pub(super) struct Item {
     pub(super) promised: Vec<(String, RepresentationIndex)>,
 }
 
-/// The items of a drag that offers `terms`: one for each URI `list` names, since AppKit counts what is
+/// The items of a drag that offers `terms`: one for each URI `list` names, since the system counts what is
 /// dragged by its items, the first of them with every other representation as well.
-pub(super) fn items(terms: &OsDragTerms, list: Option<&TransferPayload>) -> Vec<Item> {
+fn items(terms: &OsDragTerms, list: Option<&TransferPayload>) -> Vec<Item> {
     let mut items: Vec<Item> = uris(list)
         .map(|uri| {
             let file = uri
@@ -48,6 +52,21 @@ pub(super) fn items(terms: &OsDragTerms, list: Option<&TransferPayload>) -> Vec<
     items
 }
 
+/// The items of a drag that offers `terms`, with the URI list read from `provider` now, since the system
+/// counts what is dragged by its items.
+pub(super) fn items_from(terms: &OsDragTerms, provider: &mut OsDragProvider) -> Vec<Item> {
+    let mut failure = FirstPanic::new();
+    let list = terms
+        .indexed()
+        .find(|(_, one)| one.format == TransferFormat::UriList)
+        .and_then(|(index, _)| failure.contain(|| provider(index).ok()).flatten());
+    if failure.is_held() {
+        drop(failure);
+        contain_owner_callback(|| tracing::error!("a drag's provider panicked"));
+    }
+    items(terms, list.as_ref())
+}
+
 fn media_type(format: &TransferFormat) -> &str {
     match format {
         TransferFormat::Image { mime } | TransferFormat::Custom { mime } => mime.as_str(),
@@ -67,9 +86,17 @@ fn uris(list: Option<&TransferPayload>) -> impl Iterator<Item = &str> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
+/// The bytes a representation is written as.
+pub(super) fn bytes_of(payload: &TransferPayload) -> &[u8] {
+    match payload {
+        TransferPayload::Text(text) | TransferPayload::Html(text) => text.as_bytes(),
+        TransferPayload::Custom { bytes, .. } => bytes,
+    }
+}
+
 /// The source's data: a closure of the application that may ask for more of it, or conclude the drop it
 /// serves, while it runs.
-pub(super) enum Provider {
+enum Provider {
     Held(OsDragProvider),
     /// Out of its place while it runs.
     Serving,
@@ -114,10 +141,10 @@ impl Provider {
     }
 }
 
-/// The end of a drag, told to its source once: as AppKit ends the session, or, where a view of the
+/// The end of a drag, told to its source once: as the system ends the session, or, where a view of the
 /// application took the drop, once that view's target has the data too, since a source that hears of a
 /// move deletes its original (ADR-0312 §4).
-pub(super) struct Ending {
+struct Ending {
     hook: Option<OsDragEndHook>,
     allowed: TransferActions,
     /// How the session ended, by what its target answered.
@@ -127,7 +154,7 @@ pub(super) struct Ending {
 }
 
 /// The end of a drag, and the hook it is told to.
-pub(super) type Told = Option<(OsDragEndHook, OsDragEnd)>;
+type Told = Option<(OsDragEndHook, OsDragEnd)>;
 
 impl Ending {
     pub(super) fn new(allowed: TransferActions, hook: OsDragEndHook) -> Self {
@@ -150,7 +177,7 @@ impl Ending {
         self.told()
     }
 
-    /// AppKit ended the session, its target having answered `action`.
+    /// The system ended the session, its target having answered `action`.
     pub(super) fn session_ended(&mut self, action: Option<TransferActions>) -> Told {
         let end = action
             .filter(|action| self.allowed.contains(*action))
@@ -177,5 +204,120 @@ impl Ending {
     }
 }
 
+/// A drag of the application: what it offers and who hears of its end. The views it passes over
+/// know it by the object its session names, so its data never crosses to them through the system.
+pub(super) struct OwnDrag {
+    pub(super) formats: Vec<TransferFormat>,
+    pub(super) allowed: TransferActions,
+    provider: RefCell<Provider>,
+    /// By the type of an item it is asked for.
+    promised: Vec<(String, RepresentationIndex)>,
+    ending: RefCell<Ending>,
+}
+
+impl OwnDrag {
+    /// The drag that offers `terms`, whose first item promises `promised`.
+    pub(super) fn new(
+        terms: &OsDragTerms,
+        promised: Vec<(String, RepresentationIndex)>,
+        provider: OsDragProvider,
+        on_end: OsDragEndHook,
+    ) -> Self {
+        Self {
+            formats: (terms.representations().iter())
+                .map(|one| one.format.clone())
+                .collect(),
+            allowed: terms.allowed(),
+            provider: RefCell::new(Provider::Held(provider)),
+            promised,
+            ending: RefCell::new(Ending::new(terms.allowed(), on_end)),
+        }
+    }
+
+    /// Whether it offers nothing to another application.
+    #[cfg(any(target_os = "ios", test))]
+    pub(super) fn is_of_the_application(&self) -> bool {
+        self.formats.iter().all(TransferFormat::is_drag_identity)
+    }
+
+    /// The types its first item promises, in the source's order.
+    pub(super) fn promised(&self) -> impl Iterator<Item = &str> {
+        self.promised.iter().map(|(name, _)| name.as_str())
+    }
+
+    /// The payload promised under the type `name`, whole: the application that reads it bounds what
+    /// it reads.
+    pub(super) fn serve_type(&self, name: &str) -> Option<TransferPayload> {
+        let (_, index) = self.promised.iter().find(|(kind, _)| kind == name)?;
+        let everything = TransferLimits::default().with_max_bytes(u64::MAX);
+        self.serve(*index, everything).ok()
+    }
+
+    /// The payload of representation `index`, from the source.
+    pub(super) fn serve(
+        &self,
+        index: RepresentationIndex,
+        limits: TransferLimits,
+    ) -> Result<TransferPayload, TransferError> {
+        let mut provider = self.provider.borrow_mut().take()?;
+        let served = catch(|| provider(index));
+        let gone = self.provider.borrow_mut().give_back(provider);
+        contain_owner_callback(|| drop(gone));
+        let payload = served.unwrap_or_else(|failure| {
+            drop(failure);
+            contain_owner_callback(|| tracing::error!("a drag's provider panicked"));
+            Err(TransferError::SourceGone)
+        })?;
+        limits.enforce(payload.byte_len())?;
+        Ok(payload)
+    }
+
+    /// Nobody asks for the data any more.
+    fn let_go(&self) {
+        let provider = self.provider.borrow_mut().let_go();
+        contain_owner_callback(|| drop(provider));
+    }
+
+    pub(super) fn dropped_here(&self, action: TransferActions) {
+        self.ending.borrow_mut().dropped_here(action);
+    }
+
+    pub(super) fn concluded(&self, conclusion: DropConclusion) {
+        self.let_go();
+        let told = self.ending.borrow_mut().concluded(conclusion);
+        tell(told);
+    }
+
+    pub(super) fn session_ended(&self, action: Option<TransferActions>) {
+        if action.is_none() {
+            // No target asks for the data of a drag that dropped on nothing.
+            self.let_go();
+        }
+        let told = self.ending.borrow_mut().session_ended(action);
+        tell(told);
+    }
+
+    /// The drag ends with nothing more to come: its source hears that it was cancelled, unless it heard of
+    /// its end already.
+    pub(super) fn abandon(&self) {
+        let told = self.ending.borrow_mut().abandoned();
+        tell(told);
+        self.let_go();
+    }
+}
+
+impl Drop for OwnDrag {
+    fn drop(&mut self) {
+        self.abandon();
+    }
+}
+
+/// The hook is the runtime's, told with no borrow held.
+fn tell(told: Told) {
+    if let Some((hook, end)) = told {
+        contain_owner_callback(|| hook(end));
+    }
+}
+
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

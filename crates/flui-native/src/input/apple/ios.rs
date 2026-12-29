@@ -38,7 +38,12 @@ use crate::input::assembly::{
     ReadingTime, ScrollPhases, ScrollReading, decode,
 };
 use crate::owner::apple::ios::{TouchPhase, TrackpadGesture, ViewTouches};
+use flui_foundation::PressId;
 use flui_platform::PlatformInput;
+
+/// How far from the place UIKit names a lifted finger may be, in points: the slop a finger at rest
+/// keeps to, since one past it is dragging already.
+const LIFT_REACH: f64 = 18.0;
 
 /// The view's touches are its input's: each view keeps its own contacts.
 impl ViewTouches for TouchInputState {
@@ -68,6 +73,11 @@ impl ViewTouches for TouchInputState {
         stamp: Option<f64>,
     ) -> Vec<PlatformInput> {
         TouchInputState::trackpad(self, gesture, state, location, stamp)
+    }
+
+    fn press_near(&self, at: (f64, f64)) -> Option<PressId> {
+        self.contacts
+            .press_near(NativeSurface::default(), at, LIFT_REACH)
     }
 
     /// GameController reports the mouse's own counts, before the

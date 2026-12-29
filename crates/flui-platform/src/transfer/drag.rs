@@ -413,8 +413,8 @@ impl OsDragTerms {
 
 /// A premultiplied RGBA8 bitmap and hotspot attached to an [`OsDragRequest`]
 /// for the operating system's drag preview (`IDragSourceHelper`,
-/// `NSDraggingItem`, `UIDragPreview`, `DragShadowBuilder`, Wayland icon
-/// surface).
+/// `NSDraggingItem`, `DragShadowBuilder`, Wayland icon
+/// surface). iOS lifts a picture of the window instead ([`OsDragRequest::bounds`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DragImage {
     rgba: std::sync::Arc<[u8]>,

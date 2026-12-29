@@ -466,7 +466,8 @@ impl fmt::Debug for MenuPresenter {
 /// The long press is the hold the long-press drags beneath the row succeed:
 /// a finger that opened the menu and then moves past the pan slop hands its
 /// contact to the drag under it, and the menu closes through
-/// [`dismiss`](Self::dismiss). A finger that moves with no such drag beneath
+/// [`dismiss`](Self::dismiss). Where the platform lifts the item for such a drag (iOS), the menu stays until
+/// the platform carries the item away. A finger that moves with no such drag beneath
 /// leaves the menu open.
 #[derive(Clone)]
 pub struct MenuSpec {

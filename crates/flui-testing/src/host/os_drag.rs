@@ -140,7 +140,7 @@ impl PlatformDragSource for HeadlessOsDrags {
         let refuses = match self.timing.get() {
             OsDragStart::OnLeavingWindow => self.end.get().is_none(),
             OsDragStart::AtLift => true,
-            _ => false,
+            OsDragStart::AtStart => false,
         };
         if refuses {
             return Err(DragError::Unsupported(Unsupported::new(

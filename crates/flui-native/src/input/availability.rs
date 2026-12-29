@@ -66,7 +66,7 @@ pub const fn macos() -> InputCapabilities {
         .build()
 }
 
-/// The UIKit backend: Pencil touches carry pen input; system-gesture
+/// The UIKit backend: Pencil touches carry pen input; UIKit lifts the drags out of a window; system-gesture
 /// exclusion regions defer the screen edges they reach
 /// (`preferredScreenEdgesDeferringSystemGestures`).
 #[must_use]
@@ -74,6 +74,7 @@ pub const fn ios() -> InputCapabilities {
     InputCapabilities::builder()
         .pen(Native)
         .system_gesture_exclusion(Native)
+        .outgoing_drag(Native)
         .build()
 }
 

@@ -601,7 +601,13 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIViewController",
     "UIWindow",
     "UIPasteboard",
-    # Drops (`drag::apple::ios`).
+    # Drops, and the drags UIKit lifts (`drag::apple::ios`).
+    "UIDragInteraction",
+    "UIDragPreviewParameters",
+    "UIPreviewParameters",
+    "UITargetedDragPreview",
+    "UITargetedPreview",
+    "UIViewAnimating",
     "UIDragItem",
     "UIDragSession",
     "UIDropInteraction",

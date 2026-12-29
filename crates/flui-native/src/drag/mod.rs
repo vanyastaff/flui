@@ -15,7 +15,8 @@
 //!
 //! - `windows`: OLE;
 //! - `apple`: drops on AppKit windows and their popups (`NSDraggingDestination`), the sessions
-//!   they start (`NSDraggingSource`), and drops on UIKit windows (`UIDropInteraction`);
+//!   they start (`NSDraggingSource`), drops on UIKit windows (`UIDropInteraction`) and the
+//!   drags UIKit lifts out of them (`UIDragInteraction`);
 //! - `android`: `FluiView`'s drag events and system drags;
 //! - `web`: HTML drag and drop;
 //! - `linux::wayland`: drops on the native Wayland host's windows through the seats'
@@ -24,16 +25,14 @@
 //!   start;
 //! - `headless`: a double that plays the operating system's side.
 //!
-//! What the Windows, AppKit, Android and Web files decide with no OS call (what
+//! What the Windows, Apple, Android and Web files decide with no OS call (what
 //! crosses OLE, how a drag over the AppKit views is offered and answered and one out of
-//! them ends, what a clip offers and holds, how `DataTransfer` types map) is a module of the
+//! them ends, which lifts of UIKit are drags, what a clip offers and holds, how `DataTransfer` types map) is a module of the
 //! file under `forbid(unsafe_code)`, and the file is compiled under
 //! `cfg(any(<os>, test))` with its OS side under `cfg(<os>)`, so every host
 //! checks it. The Windows file is also compiled under the `testing`
 //! feature on every target, for the fuzz target of its parser of foreign
 //! bytes (`testing::foreign_bytes`).
-//!
-//! iOS starts no drags yet: `outgoing_drag` of its windows is `Unavailable`.
 
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android;

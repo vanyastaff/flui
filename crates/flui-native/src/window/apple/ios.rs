@@ -53,7 +53,7 @@ use objc2_ui_kit::{
     UIWindowScene,
 };
 
-use crate::drag::apple::{DropTarget, UIKitDrops};
+use crate::drag::apple::{DragOut, DropTarget, LiftedDragSource, UIKitDrops};
 use crate::host;
 use crate::host::{Host, WindowFacets, WindowPositions};
 use crate::host_window::HostWindow;
@@ -1629,6 +1629,8 @@ pub struct IOSWindow {
     pointer_cursor: Option<crate::window::mobile_cursor::ios::uikit::PointerCursor>,
     /// The `UIDropInteraction` installed on the view, whose delegate it keeps.
     _drop_target: DropTarget,
+    /// The `UIDragInteraction` installed on the view, whose delegate it keeps.
+    drag_out: DragOut,
     /// What this device leaves the window without: the pointer's lock and the
     /// screen's orientation.
     facts: SceneFacts,
@@ -1750,6 +1752,13 @@ impl IOSWindow {
             .is_none()
             .then(|| crate::window::mobile_cursor::ios::uikit::PointerCursor::install(&view, mtm));
         let drop_target = DropTarget::install(&view, &delivery, drops, mtm);
+        let shown = objc2::rc::Weak::from_retained(&view);
+        let drag_out = DragOut::install(
+            &view,
+            &delivery,
+            move |at| shown.load()?.ivars().input.borrow().press_near(at),
+            mtm,
+        );
         Self {
             facets,
             native: NativeOwner::new(
@@ -1770,6 +1779,7 @@ impl IOSWindow {
             pointer,
             pointer_cursor,
             _drop_target: drop_target,
+            drag_out,
             facts,
             version,
             locks: Rc::clone(locks),
@@ -2247,6 +2257,7 @@ impl IOSWindow {
             .sampling
             .set(SamplingAdmission::Detached);
         native.view.detach_screen();
+        self.drag_out.retire();
         // A window out of its scene holds no lock: the owner lets it go, and
         // takes the mouse's motion back from it, whatever the system says
         // later of the scene it left.
@@ -2722,10 +2733,10 @@ impl PlatformWindow for IOSWindow {
         None
     }
 
-    /// UIKit starts no OS drag session from this window yet; its input
-    /// capabilities say so.
+    /// UIKit lifts the drags of this window itself (`WindowHandler::lift`): the source says so, and starts
+    /// none.
     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
-        None
+        Some(Rc::new(LiftedDragSource))
     }
 
     /// Apply a `UIPointerStyle` on an iPad through the view's
