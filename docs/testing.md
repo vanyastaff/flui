@@ -14,7 +14,8 @@ Write the test with `flui::testing::scenario::{Tester, find, matcher}` (ADR-0400
 the driver and an agent use (`Find<One>` for a verb aimed at one element, `Find<Many>` for a
 count), a read is a turn that runs no frame, an act goes through the window's own input path and
 ends with an owner turn, and `Tester::expect(&find, matcher)` waits on the virtual clock until the
-matcher holds. The end of the test (`finish`, or `Drop`) settles, audits, unmounts and checks that
+matcher holds. The end of the test (`finish`, or `Drop`) settles, audits, holds what a screen reader
+was told to the render tree, unmounts and checks that
 nothing was left behind, unless a failure is already on its way to the caller. In process,
 `Tester::frame` reads the frame through types (`flui::testing::frame`: a render object's geometry
 or a field it copies out at an element, the element's draw commands, the layer outline), which a
@@ -2131,6 +2132,30 @@ main" issue open while a finding stands. `fuzz.yml` runs the fuzz targets every
 night ([Fuzzing](#fuzzing)).
 
 A change cannot be merged if any of these fail. If you encounter a flaky test, file a fix issue rather than retrying CI.
+
+### Before the merge
+
+A pull request's CI answers for main as it was when the run began. Among 267 merges of 27 to 29
+December 2026 the median one landed 23 minutes later, and main had moved under 233 of them. A second
+run before each merge would cost those minutes again and start the same race, so the author asks the
+crates of the change instead, on their own machine, right before the merge:
+
+```bash
+tools/merge-check.sh
+```
+
+It merges `origin/main` into a detached `HEAD`, leaves the branch where it was, and runs:
+
+- the ADR numbers and [the breaks that tests name](#a-break-a-test-names), over the whole tree;
+- every target of the changed packages, then their libraries and binaries without the features the
+  dev-dependencies turn on, on Linux and for the web;
+- for a change to `flui-native`, the crate with no feature, for Windows with its tests, and for macOS
+  and Android.
+
+It takes 2 to 8 minutes on four cores. A failure is fixed on the branch with main merged in, and that
+push runs the pull request's CI again. It does not ask what costs more than that, which stays the full
+lane's: iOS, the doctests, trybuild, the size gate, the GL readbacks and the wasm32 tests. A change to
+an item a doctest calls runs `cargo test --doc -p <crate>` for the crates that document it.
 
 ### Runtime and native compilation coverage
 

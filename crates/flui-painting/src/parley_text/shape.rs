@@ -36,6 +36,7 @@ mod label;
 mod line_boxes;
 mod line_ink;
 mod shaper;
+mod shifted;
 mod shown;
 mod spec;
 mod style_properties;

@@ -261,6 +261,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   first failure, the soft failures, whether a call with no answer may have
   run and how many returned errors are alive. `finish` and `Drop` run
   `Connection::finish` with `EndChecks::default()` (settle, audit `EndChecks::RULES`,
+  hold the published semantics to a walk of the render tree,
   unmount the root, release the lease, run turns, the `DropLedger`, the list
   of causes left behind, the nodes left in the window's element, render and
   semantics trees and the nodes its pipeline left in its retained scene, the

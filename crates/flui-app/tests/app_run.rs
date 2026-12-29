@@ -545,7 +545,11 @@ pub(crate) fn the_applications_own_handler_still_hears_its_failures() {
     assert_eq!(heard.load(Ordering::Relaxed), 1);
 
     let run = t.connection_mut();
-    let asked = run.end_checks().drop_ledger(true).left_behind(true);
+    let asked = run
+        .end_checks()
+        .semantics(true)
+        .drop_ledger(true)
+        .left_behind(true);
     let unread: Vec<_> = run
         .finish(&asked)
         .iter()
@@ -558,6 +562,7 @@ pub(crate) fn the_applications_own_handler_still_hears_its_failures() {
     assert_eq!(
         unread,
         [
+            ("semantics".to_owned(), true),
             ("drop_ledger".to_owned(), true),
             ("left_behind".to_owned(), true)
         ]

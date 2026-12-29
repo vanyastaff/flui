@@ -528,11 +528,6 @@ impl<'tree> SubtreeArena<'tree> {
         LazyHostRecord::new(self.lazy_hosts, id)
     }
 
-    fn note_provisional(&self) {
-        self.provisional_events
-            .set(self.provisional_events.get().saturating_add(1));
-    }
-
     /// Drains how many nodes this walk entered — see [`Self::acquired_count`].
     pub(super) fn take_acquired_count(&self) -> u64 {
         self.acquired_count.replace(0)
@@ -793,6 +788,16 @@ pub(super) struct ChainLine {
     /// Whether a box the read entered is a relayout boundary, so that a
     /// mark of that box stops before the reader (ADR-0433 §2).
     pub(super) crosses_boundary: bool,
+    /// Whether such a box holds a layout builder that was not built, whose build may
+    /// move the line (`RenderFlags::HOLDS_UNBUILT`).
+    pub(super) holds_unbuilt: bool,
+}
+
+/// What the boxes [`distance_to_actual_baseline`] entered are to its reader.
+#[derive(Debug, Clone, Copy, Default)]
+struct Crossed {
+    boundary: bool,
+    unbuilt: bool,
 }
 
 /// The distance from the top of box `id` to its first baseline of `baseline` kind, from the
@@ -811,25 +816,27 @@ pub(super) fn distance_to_actual_baseline(
 ) -> ChainLine {
     let mut node_id = id;
     let mut offset_y = 0.0;
-    let mut crosses_boundary = false;
-    let answer = |line, crosses_boundary| ChainLine {
+    let mut crossed = Crossed::default();
+    let answer = |line, crossed: Crossed| ChainLine {
         line,
-        crosses_boundary,
+        crosses_boundary: crossed.boundary,
+        holds_unbuilt: crossed.unbuilt,
     };
     // The node above and its last layout: a child that one left out has no line in it.
     let mut above = None;
     for _ in 0..lease.capacity() {
         let Ok(entered) = lease.enter(node_id) else {
-            return answer(Ok(None), crosses_boundary);
+            return answer(Ok(None), crossed);
         };
         let node = entered.node();
         let Some(entry) = node.as_box() else {
-            return answer(Ok(None), crosses_boundary);
+            return answer(Ok(None), crossed);
         };
-        crosses_boundary |= node.is_relayout_boundary();
+        crossed.boundary |= node.is_relayout_boundary();
+        crossed.unbuilt |= entry.state().holds_unbuilt();
         if let Some((parent, generation)) = above {
             if !node.was_placed_by(parent, generation) {
-                return answer(Ok(None), crosses_boundary);
+                return answer(Ok(None), crossed);
             }
             offset_y += node.offset().dy;
         }
@@ -840,14 +847,14 @@ pub(super) fn distance_to_actual_baseline(
         {
             // Walk on; a proxy with no child has no baseline.
             let Some(&grandchild) = node.children().first() else {
-                return answer(Ok(None), crosses_boundary);
+                return answer(Ok(None), crossed);
             };
             // A box that says where its line is over a child, whatever the child has.
             let own = entry.render_object().actual_baseline_raw(baseline);
             if !matches!(own, Ok(None)) {
                 let line =
                     own.map(|line| line.and_then(|line| line_seen_from_above(line, offset_y)));
-                return answer(line, crosses_boundary);
+                return answer(line, crossed);
             }
             node_id = grandchild;
             continue;
@@ -856,9 +863,9 @@ pub(super) fn distance_to_actual_baseline(
             .render_object()
             .actual_baseline_raw(baseline)
             .map(|line| line.and_then(|line| line_seen_from_above(line, offset_y)));
-        return answer(line, crosses_boundary);
+        return answer(line, crossed);
     }
-    answer(Ok(None), crosses_boundary)
+    answer(Ok(None), crossed)
 }
 
 // ============================================================================
@@ -1143,8 +1150,11 @@ fn layout_subtree_borrowed_impl(
                 constraints_protocol: "Box",
             });
         };
-        // Neither a marked node nor one whose last layout did not commit may serve what it holds.
-        let owes_layout = entry.needs_layout() || entry.state().layout_uncommitted();
+        // None may serve what it holds: a marked node, one whose last layout did not commit, and one
+        // around a builder that was not built then, whose viewport has to hear of it again.
+        let owes_layout = entry.needs_layout()
+            || entry.state().layout_uncommitted()
+            || entry.state().layout_provisional();
         // Snapshot the cached geometry for the short-circuit check below;
         // no allocation — `Size` is `Copy`.
         // Split deliberately, not folded into one `Option`: a clean node
@@ -1290,8 +1300,12 @@ fn layout_subtree_borrowed_impl(
             if dry_invalidated {
                 arena.record_dry_cache_invalidation(id);
             }
+            let unbuilt = ProvisionalProbe::new(&arena.provisional_events);
             if provisional {
-                arena.note_provisional();
+                unbuilt.note();
+            }
+            if result.is_ok() {
+                unbuilt.settle(entry.state());
             }
             return result;
         }
@@ -1331,8 +1345,11 @@ fn layout_subtree_borrowed_impl(
                     .record(super::baseline_reads::BaselineRead {
                         asked: child_id,
                         baseline,
-                        line: super::baseline_reads::ReadLine::of(&read.line),
+                        line: super::baseline_reads::ReadLine::of(&read),
                     });
+            }
+            if read.holds_unbuilt {
+                ProvisionalProbe::new(&arena.provisional_events).note();
             }
             read.line
         };
@@ -1407,6 +1424,7 @@ fn layout_subtree_borrowed_impl(
                 )
             };
 
+        let unbuilt_below = ProvisionalProbe::new(&arena.provisional_events);
         let mut ctx = crate::protocol::DriverBoxLayoutContext {
             constraints,
             children: &mut child_states,
@@ -1472,6 +1490,7 @@ fn layout_subtree_borrowed_impl(
         // Bootstrap the relayout boundary now that constraints are populated.
         let has_parent = arena.lease.parent(id).is_some();
         BoxProtocol::bootstrap_relayout_boundary(entry.state(), has_parent);
+        unbuilt_below.settle(entry.state());
 
         // Only clear NEEDS_LAYOUT if the recursive callback observed no
         // descendant failure.  Preserves retry-next-frame semantics.
@@ -1899,14 +1918,12 @@ fn layout_sliver_subtree_borrowed_impl(
         entry
             .state()
             .record_committed_layout(arena.degradation_count() > events_before);
-        entry
-            .state()
-            .record_provisional_layout(unbuilt_below.provisional());
         entry.state_mut().set_geometry(geometry);
         entry.state_mut().set_constraints(constraints);
 
         let has_parent = arena.lease.parent(id).is_some();
         SliverProtocol::bootstrap_relayout_boundary(entry.state(), has_parent);
+        unbuilt_below.settle(entry.state());
 
         if descendant_error_flag.get() {
             entry.state().mark_layout_unsettled();
