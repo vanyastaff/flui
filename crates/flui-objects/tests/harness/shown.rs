@@ -58,9 +58,10 @@ use flui_objects::{
     RenderSemanticsAnnotations, RenderSingleChildViewport, RenderSizedBox, RenderSliverCarousel,
     RenderSliverClip, RenderSliverClipRRect, RenderSliverFixedExtentList, RenderSliverGrid,
     RenderSliverList, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
-    RenderSliverVariedExtentList, RenderStack, RenderToolbarItems, RenderToolbarPages,
-    RenderTreeSliver, RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle, ToolbarItemsSplit,
-    ToolbarPagesReport, TrackSize, TreeIndentation,
+    RenderSliverVariedExtentList, RenderSliverWheel, RenderStack, RenderToolbarItems,
+    RenderToolbarPages, RenderTreeSliver, RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle,
+    ToolbarItemsSplit, ToolbarPagesReport, TrackSize, TreeIndentation, WheelConfig,
+    WheelItemExtent,
 };
 use flui_painting::paint::Clip;
 use flui_painting::styling::{BorderRadius, BorderRadiusExt, Color};
@@ -110,7 +111,7 @@ const EXCLUSION: InputRegionKind = InputRegionKind::SystemGestureExclusion;
 /// A semantics container labelled `label` over an input region over `leaf`,
 /// the leaf labelled `label` for hit testing: one child seen by paint, hits,
 /// semantics and regions.
-fn seen_child(label: &'static str, leaf: TreeNode) -> TreeNode {
+pub(super) fn seen_child(label: &'static str, leaf: TreeNode) -> TreeNode {
     annotated(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
         .child(box_node(Mounted::new(RenderInputRegion::new(EXCLUSION))).child(leaf.label(label)))
 }
@@ -499,7 +500,7 @@ fn published(run: &FrameRun) -> Vec<Published> {
 }
 
 /// The published node labelled `label`, if any.
-fn published_as(run: &FrameRun, label: &str) -> Option<(Rect, bool)> {
+pub(super) fn published_as(run: &FrameRun, label: &str) -> Option<(Rect, bool)> {
     published(run)
         .into_iter()
         .find(|(published, _, _)| published == label)
@@ -1310,6 +1311,15 @@ const SLIVER_CAROUSEL: LazySliverKeeper = lazy_sliver!(
     true
 );
 
+/// Items 50 px long, the first at the viewport's centre.
+fn sliver_wheel(count: usize) -> TreeNode {
+    let extent = WheelItemExtent::try_new(50.0).expect("an extent in range");
+    sliver_node(RenderSliverWheel::new(WheelConfig::new(extent), count)).label("sliver")
+}
+
+const SLIVER_WHEEL: LazySliverKeeper =
+    lazy_sliver!("sliver_wheel", RenderSliverWheel, sliver_wheel, 1, false);
+
 /// Every row a 50 px root, as the roster answers.
 fn tree_rows(count: usize) -> TreeNode {
     sliver_node(RenderTreeSliver::new(
@@ -1332,13 +1342,14 @@ const TREE_SLIVER: LazySliverKeeper = LazySliverKeeper {
 };
 
 /// The lazy slivers.
-const LAZY_SLIVERS: [LazySliverKeeper; 6] = [
+const LAZY_SLIVERS: [LazySliverKeeper; 7] = [
     SLIVER_LIST,
     VARIED_EXTENT_LIST,
     SLIVER_FIXED_EXTENT_LIST,
     SLIVER_GRID,
     SLIVER_CAROUSEL,
     TREE_SLIVER,
+    SLIVER_WHEEL,
 ];
 
 /// `sliver` over `items`, each seeded with the logical index of its position.
@@ -1465,6 +1476,12 @@ pub(super) fn harness_sliver_fixed_extent_list_hits_and_publishes_a_child_only_w
         SLIVER_FIXED_EXTENT_LIST,
         || SLIVER_FIXED_EXTENT_LIST.shows(),
     );
+}
+
+pub(super) fn harness_sliver_wheel_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderSliverWheel>(SLIVER_WHEEL, || {
+        SLIVER_WHEEL.shows()
+    });
 }
 
 pub(super) fn harness_sliver_grid_hits_and_publishes_a_child_only_where_it_paints() {

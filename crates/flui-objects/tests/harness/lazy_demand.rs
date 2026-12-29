@@ -9,7 +9,8 @@ use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, RenderId};
 use flui_objects::{
     Placement, PlacementSlot, RenderSliverCarousel, RenderSliverFixedExtentList, RenderSliverGrid,
-    RenderSliverList, RenderSliverVariedExtentList, RenderTreeSliver, RenderViewport,
+    RenderSliverList, RenderSliverVariedExtentList, RenderSliverWheel, RenderTreeSliver,
+    RenderViewport,
 };
 use flui_rendering::context::BoxLayoutContext;
 use flui_rendering::lazy::{IndexBand, KeyRegion, LazyDemand, MAX_BUILT_PER_SERVICE};
@@ -53,6 +54,7 @@ lazy_sliver_objects!(
     RenderSliverList,
     RenderSliverVariedExtentList,
     RenderTreeSliver,
+    RenderSliverWheel,
 );
 
 /// Takes the demand of the `R` at `id`: the absent indices its last pass wanted, ascending, and

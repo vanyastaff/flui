@@ -197,7 +197,7 @@ impl WheelGeometry {
         if at.abs() <= 0.5 {
             self.magnification * at
         } else {
-            at + ((self.magnification - 1.0) / 2.0).copysign(at)
+            at + 0.5_f64.copysign(at) * (self.magnification - 1.0)
         }
     }
 }
