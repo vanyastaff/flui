@@ -117,7 +117,7 @@ pub use windows::X11Windows;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size, WindowMetrics};
 use flui_foundation::panic::FirstPanic;
@@ -152,7 +152,8 @@ use super::support::{SupportAtoms, WindowManagerSupport, capabilities};
 use crate::host::{ScreenBounds, WindowFacets};
 use crate::input::regions::ProjectedInputRegions;
 use crate::input::regions::presses::{
-    ChromePress, ChromePresses, PressButton, ResizeBand, device_point,
+    ChromePress, ChromePresses, DOUBLE_CLICK_INTERVAL, DoubleClick, PressButton, ResizeBand,
+    device_point,
 };
 use crate::owner::frame_asked::FrameAsked;
 use crate::owner::frame_hold::RoomWait;
@@ -599,6 +600,12 @@ impl X11Window {
     /// Whether the machine saves energy, as the platform last heard it.
     fn saves_energy(&self) -> bool {
         (self.windows.upgrade()).is_some_and(|windows| windows.saves_energy.get())
+    }
+
+    /// How long the desktop lets a double click take, as the platform last
+    /// heard it.
+    fn double_click(&self) -> Duration {
+        (self.windows.upgrade()).map_or(DOUBLE_CLICK_INTERVAL, |windows| windows.double_click.get())
     }
 
     /// The display snapshot, or none when it cannot be read.
@@ -1073,6 +1080,10 @@ impl X11Window {
                 content.and_then(|size| ResizeBand::of(size, scale.get(), resizes))
             })
             .flatten();
+        let double_click = DoubleClick {
+            scale: scale.get(),
+            within: self.double_click(),
+        };
         let answer = {
             let mut chrome = self.chrome.borrow_mut();
             chrome.held = None;
@@ -1085,7 +1096,7 @@ impl X11Window {
                 button,
                 band,
                 Instant::now(),
-                scale.get(),
+                double_click,
             )
         };
         match answer {

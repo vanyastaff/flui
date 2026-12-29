@@ -3034,8 +3034,10 @@ is the portal specification's "unset", which clears an accepted accent. GNOME's
 `overlay-scrolling` gives the scroll-bar visibility (ADR-0359). The double-click
 interval is GNOME's `org.gnome.desktop.peripherals.mouse/double-click` or
 Plasma's `DoubleClickInterval` in the `KDE` group of `kdeglobals`, which the
-portal gives as text, only where the user changed it, and signals no change of:
-a running application hears a new one with the next setting that is signalled. A value of the
+portal gives as text and signals no change of, so a running application may keep the old one until
+it starts again. That portal lists only what the user changed: a key missing from the group is back
+at its default. One of over five seconds is refused, and the title bars of both hosts take the same
+interval as content does, 400 ms where none is named. A value of the
 wrong type or outside what a snapshot admits is refused and logged, and the
 setting keeps what it had. A setting the answer lacks keeps its value while the
 same portal answers, and loses it with the first answer after `NameOwnerChanged`

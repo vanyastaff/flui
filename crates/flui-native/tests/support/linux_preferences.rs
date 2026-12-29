@@ -20,6 +20,14 @@ pub mod linux {
     const GNOME: &str = "org.gnome.desktop.interface";
     const GNOME_A11Y: &str = "org.gnome.desktop.a11y.interface";
     const GNOME_MOUSE: &str = "org.gnome.desktop.peripherals.mouse";
+    /// The group `KDE` of Plasma's `kdeglobals`.
+    const KDE: &str = "org.kde.kdeglobals.KDE";
+
+    /// `number` as Plasma's portal gives it: the text of the file.
+    fn text(number: i32) -> zbus::OwnedVariant {
+        zbus::OwnedVariant::try_from(zbus::Variant::from(number.to_string()))
+            .expect("a text is an owned value")
+    }
 
     /// What a portal's `ReadAll` answers: the settings of each namespace.
     type Answer = std::collections::HashMap<String, Keys>;
@@ -151,6 +159,7 @@ pub mod linux {
         "accent-color",
         "overlay-scrolling",
         "double-click",
+        "kde-double-click",
         "accent-withdrawn",
         "power-saver",
         "power-profile-unanswered",
@@ -198,8 +207,9 @@ pub mod linux {
         /// `None` is a backend without the key.
         accent: flui_foundation::sync::CrossThreadMutex<Option<(f64, f64, f64)>>,
         overlay_scrolling: AtomicBool,
-        /// GNOME's `double-click`, in milliseconds.
+        /// GNOME's `double-click`, or Plasma's `DoubleClickInterval`, in milliseconds.
         double_click: std::sync::atomic::AtomicI32,
+        kde: bool,
     }
 
     #[zbus::interface(name = "org.freedesktop.portal.Settings")]
@@ -223,12 +233,13 @@ pub mod linux {
                     self.overlay_scrolling.load(Ordering::SeqCst).into(),
                 ),
                 (GNOME, "text-scaling-factor", scale.into()),
-                (
-                    GNOME_MOUSE,
-                    "double-click",
-                    self.double_click.load(Ordering::SeqCst).into(),
-                ),
             ];
+            let double_click = self.double_click.load(Ordering::SeqCst);
+            settings.push(if self.kde {
+                (KDE, "DoubleClickInterval", text(double_click))
+            } else {
+                (GNOME_MOUSE, "double-click", double_click.into())
+            });
             if let Some(accent) = accent {
                 let accent = zbus::OwnedVariant::try_from(zbus::Variant::from(accent))
                     .expect("an accent tuple is an owned value");
@@ -352,6 +363,7 @@ pub mod linux {
     /// the case.
     fn run_value_case(case: &str) {
         let gnome = case == "gnome-contrast";
+        let kde = case == "kde-double-click";
         let (initial_scale, refused, before, after) = match case {
             "text-scale" => (
                 1.25,
@@ -378,7 +390,7 @@ pub mod linux {
                     Change::PortalWithoutAccent
                 },
             ),
-            "double-click" => (
+            "double-click" | "kde-double-click" => (
                 1.25,
                 None,
                 Value::DoubleClick(std::time::Duration::from_millis(650)),
@@ -407,6 +419,7 @@ pub mod linux {
             accent: flui_foundation::sync::CrossThreadMutex::new(Some(ACCENT)),
             overlay_scrolling: AtomicBool::new(true),
             double_click: std::sync::atomic::AtomicI32::new(650),
+            kde,
         };
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -510,7 +523,15 @@ pub mod linux {
                         .await
                         .double_click
                         .store(millis, Ordering::SeqCst);
-                    (GNOME_MOUSE, "double-click", zbus::Variant::from(millis))
+                    if kde {
+                        (
+                            KDE,
+                            "DoubleClickInterval",
+                            zbus::Variant::from(millis.to_string()),
+                        )
+                    } else {
+                        (GNOME_MOUSE, "double-click", zbus::Variant::from(millis))
+                    }
                 }
                 Change::OverlayScrolling(overlay) => {
                     server
@@ -544,6 +565,7 @@ pub mod linux {
                         accent: flui_foundation::sync::CrossThreadMutex::new(None),
                         overlay_scrolling: AtomicBool::new(true),
                         double_click: std::sync::atomic::AtomicI32::new(650),
+                        kde: false,
                     };
                     connection
                         .release_name("org.freedesktop.portal.Desktop")

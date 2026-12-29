@@ -45,6 +45,7 @@ mod session {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::{Arc, Weak};
+    use std::time::Duration;
 
     use flui_platform::{Brightness, SessionEndAnswer, SessionEndPhase, SystemNotice};
 
@@ -58,6 +59,9 @@ mod session {
 
         /// Whether the machine saves energy.
         fn saves_energy(&self) -> bool;
+
+        /// How long the desktop lets a double click take, where it says.
+        fn double_click_interval(&self) -> Option<Duration>;
     }
 
     /// A Linux loop as the sources of the host's notices reach it.
@@ -98,6 +102,13 @@ mod session {
         #[cfg(wayland_host)]
         pub(crate) fn saves_energy(&self) -> bool {
             self.source().is_some_and(|source| source.saves_energy())
+        }
+
+        /// How long the desktop lets a double click take; none while the
+        /// source is not running or names none.
+        #[cfg(wayland_host)]
+        pub(crate) fn double_click_interval(&self) -> Option<Duration> {
+            self.source()?.double_click_interval()
         }
 
         /// The source, while the loop runs.

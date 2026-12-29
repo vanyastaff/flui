@@ -28,7 +28,7 @@
 //! - **A press on the title bar** moves the window, through
 //!   `xdg_toplevel.move` with the press's seat and serial: the compositor
 //!   takes the pointer from there. A second press within
-//!   [`DOUBLE_CLICK`] maximizes or restores the window. A secondary press
+//!   the desktop's double-click interval maximizes or restores the window. A secondary press
 //!   shows the compositor's window menu (`show_window_menu`) where the
 //!   pointer is.
 //! - **A press on a margin** resizes the window from that edge or corner
@@ -47,7 +47,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cursor_icon::CursorIcon;
 use flui_foundation::geometry::{DevicePixelRatio, Size};
@@ -57,7 +57,9 @@ use flui_platform::input::regions::ResizeEdge;
 use super::configure::{TiledEdges, ToplevelStates, WmCapabilities};
 use super::scale::BufferScale;
 use crate::input::regions::ProjectedInputRegions;
-use crate::input::regions::presses::{ChromePress, ChromePresses, PressButton, device_point};
+use crate::input::regions::presses::{
+    ChromePress, ChromePresses, DoubleClick, PressButton, device_point,
+};
 use crate::owner::linux::wayland::user_input::MAX_SEATS;
 use crate::window::state::device_extent;
 
@@ -76,9 +78,6 @@ const BUTTON_GAP: f64 = 8.0;
 pub(crate) const TITLE_SIZE: f64 = 15.0;
 /// The radius of a floating window's top corners, in logical pixels.
 const RADIUS: f64 = 8.0;
-/// The longest a second press on the title bar may follow the first and
-/// still count as a double press, in milliseconds: GTK's default.
-pub(crate) const DOUBLE_CLICK: u32 = 400;
 /// The most device pixels a frame surface is drawn with: a title bar
 /// [`MAX_SURFACE_EXTENT`] wide and [`HEADER`] tall at [`BufferScale::MAX`]. The two
 /// sides' caps alone leave room for a square of a gibibyte, which a narrow
@@ -583,13 +582,14 @@ impl PointerOnFrame {
         code: u32,
         pressed: bool,
         time: u32,
+        double_click: Duration,
     ) -> Option<Action> {
         let (part, x, y) = self.over?;
         match (code, pressed, part) {
             (BTN_LEFT, true, Part::Caption) => {
-                let double = self
-                    .last_caption
-                    .is_some_and(|last| time.wrapping_sub(last) < DOUBLE_CLICK);
+                let double = self.last_caption.is_some_and(|last| {
+                    Duration::from_millis(time.wrapping_sub(last).into()) <= double_click
+                });
                 self.last_caption = (!double).then_some(time);
                 let toggles = frame.offers.maximize && frame.resizable;
                 Some(match (double && toggles, frame.states.maximized) {
@@ -696,6 +696,7 @@ impl PointerOnContent {
         code: u32,
         pressed: bool,
         at: Instant,
+        double_click: Duration,
     ) -> ContentAnswer {
         if !pressed {
             if self.held != Some(code) {
@@ -735,7 +736,10 @@ impl PointerOnContent {
             button,
             None,
             at,
-            chrome.scale.get(),
+            DoubleClick {
+                scale: chrome.scale.get(),
+                within: double_click,
+            },
         );
         let action = match answer {
             ChromePress::App => return ContentAnswer::App,
@@ -866,8 +870,11 @@ impl<S: Clone + PartialEq> FramePointers<S> {
         code: u32,
         pressed: bool,
         time: u32,
+        double_click: Duration,
     ) -> Option<Action> {
-        self.of(seat)?.on_frame.button(frame, code, pressed, time)
+        self.of(seat)?
+            .on_frame
+            .button(frame, code, pressed, time, double_click)
     }
 
     /// `seat`'s pointer is at (`x`, `y`) on the content: the serial of the
@@ -895,13 +902,15 @@ impl<S: Clone + PartialEq> FramePointers<S> {
         frame: Option<&Frame>,
         press: ContentPress,
         at: Instant,
+        double_click: Duration,
     ) -> ContentAnswer {
         let Some(pointer) = self.of(seat) else {
             return ContentAnswer::App;
         };
-        let answer = pointer
-            .on_content
-            .button(chrome, frame, press.code, press.pressed, at);
+        let answer =
+            pointer
+                .on_content
+                .button(chrome, frame, press.code, press.pressed, at, double_click);
         pointer.armed =
             (press.pressed && answer == ContentAnswer::Taken(None)).then_some(press.serial);
         answer
@@ -1671,7 +1680,7 @@ pub(crate) mod surfaces {
     use std::os::unix::fs::FileExt;
     use std::rc::Rc;
     use std::sync::{Arc, OnceLock, Weak};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use cursor_icon::CursorIcon;
     use flui_foundation::geometry::DevicePixelRatio;
@@ -1696,6 +1705,8 @@ pub(crate) mod surfaces {
         TitleMask, margin_size, paint_header, paint_margin, rounded,
     };
     use crate::executor::NativeExecutor;
+    use crate::input::regions::presses::DOUBLE_CLICK_INTERVAL;
+    use crate::owner::linux::PortalSlot;
     use crate::owner::linux::wayland::{FramePointer, LoopWaker, WaylandState};
 
     /// The fonts the host's windows draw their titles with, made the first
@@ -1770,17 +1781,34 @@ pub(crate) mod surfaces {
 
     /// A window's frame as the seats' input reaches it. See [`Pointing`].
     #[derive(Default)]
-    pub(crate) struct FrameRecord(RefCell<Pointing>);
+    pub(crate) struct FrameRecord {
+        pointing: RefCell<Pointing>,
+        /// Where a press on a title bar reads the desktop's double-click interval.
+        portal: PortalSlot,
+    }
 
     impl FrameRecord {
+        /// The record of a window whose presses go by what `portal` says.
+        pub(crate) fn new(portal: PortalSlot) -> Self {
+            Self {
+                portal,
+                ..Self::default()
+            }
+        }
+
+        /// The longest wait between the two presses of a double-click.
+        fn double_click(&self) -> Duration {
+            (self.portal.double_click_interval()).unwrap_or(DOUBLE_CLICK_INTERVAL)
+        }
+
         /// Take the chrome regions of the window's last composited frame
         /// (window-logical) at `scale`, which its presses are answered from.
         /// Projected with nothing locked: a dropped region is reported
         /// through `tracing`, whose subscriber is the application's code.
         pub(crate) fn set_regions(&self, regions: &[InputRegion], scale: DevicePixelRatio) {
-            let mut projected = std::mem::take(&mut self.0.borrow_mut().chrome.projected);
+            let mut projected = std::mem::take(&mut self.pointing.borrow_mut().chrome.projected);
             let _changed = projected.update(regions, scale, None);
-            let mut pointing = self.0.borrow_mut();
+            let mut pointing = self.pointing.borrow_mut();
             pointing.chrome.projected = projected;
             pointing.chrome.scale = scale;
         }
@@ -1788,19 +1816,19 @@ pub(crate) mod surfaces {
         /// Update whether the window is frameless (`WindowFrame::None`), so
         /// marked chrome regions answer without a client-drawn frame.
         pub(crate) fn set_frameless(&self, frameless: Option<FramelessChrome>) {
-            self.0.borrow_mut().chrome.frameless = frameless;
+            self.pointing.borrow_mut().chrome.frameless = frameless;
         }
 
         /// The action the pointer asked for since the last look.
         pub(crate) fn take_asked(&self) -> Option<Asked> {
-            self.0.borrow_mut().asked.take()
+            self.pointing.borrow_mut().asked.take()
         }
 
         /// Record that the window carried out `action` naming `serial`, for
         /// a test.
         #[cfg(any(test, feature = "testing"))]
         pub(crate) fn carried(&self, action: Action, serial: u32) {
-            let mut pointing = self.0.borrow_mut();
+            let mut pointing = self.pointing.borrow_mut();
             if pointing.carried.len() < 64 {
                 pointing.carried.push((action, serial));
             }
@@ -1809,19 +1837,19 @@ pub(crate) mod surfaces {
         /// The moves, resizes and menus carried out, with their serials.
         #[cfg(any(test, feature = "testing"))]
         pub(crate) fn carried_out(&self) -> Vec<(Action, u32)> {
-            self.0.borrow_mut().carried.clone()
+            self.pointing.borrow_mut().carried.clone()
         }
 
         /// The button hovered and the one held.
         fn buttons(&self) -> (Option<Button>, Option<Button>) {
-            let pointing = self.0.borrow_mut();
+            let pointing = self.pointing.borrow_mut();
             (pointing.pointers.hovered(), pointing.pointers.held())
         }
     }
 
     impl FramePointer for FrameRecord {
         fn holds(&self, surface: &WlSurface) -> bool {
-            self.0
+            self.pointing
                 .borrow_mut()
                 .pieces
                 .iter()
@@ -1829,7 +1857,7 @@ pub(crate) mod surfaces {
         }
 
         fn moved(&self, seat: &WlSeat, surface: &WlSurface, x: f64, y: f64) -> CursorIcon {
-            let mut pointing = self.0.borrow_mut();
+            let mut pointing = self.pointing.borrow_mut();
             let piece = pointing
                 .pieces
                 .iter()
@@ -1842,15 +1870,20 @@ pub(crate) mod surfaces {
         }
 
         fn left(&self, seat: &WlSeat) {
-            self.0.borrow_mut().pointers.left(seat);
+            self.pointing.borrow_mut().pointers.left(seat);
         }
 
         fn button(&self, seat: &WlSeat, serial: u32, time: u32, code: u32, pressed: bool) {
-            let mut pointing = self.0.borrow_mut();
+            let double_click = self.double_click();
+            let mut pointing = self.pointing.borrow_mut();
             let Some(frame) = pointing.frame else {
                 return;
             };
-            if let Some(action) = pointing.pointers.button(seat, &frame, code, pressed, time) {
+            if let Some(action) =
+                pointing
+                    .pointers
+                    .button(seat, &frame, code, pressed, time, double_click)
+            {
                 pointing.asked = Some(Asked {
                     action,
                     seat: seat.clone(),
@@ -1860,7 +1893,7 @@ pub(crate) mod surfaces {
         }
 
         fn content_moved(&self, seat: &WlSeat, x: f64, y: f64) {
-            let mut pointing = self.0.borrow_mut();
+            let mut pointing = self.pointing.borrow_mut();
             let Pointing {
                 pointers, chrome, ..
             } = &mut *pointing;
@@ -1874,7 +1907,8 @@ pub(crate) mod surfaces {
         }
 
         fn content_button(&self, seat: &WlSeat, serial: u32, code: u32, pressed: bool) -> bool {
-            let mut pointing = self.0.borrow_mut();
+            let double_click = self.double_click();
+            let mut pointing = self.pointing.borrow_mut();
             let Pointing {
                 pointers,
                 chrome,
@@ -1886,8 +1920,14 @@ pub(crate) mod surfaces {
                 code,
                 pressed,
             };
-            let answer =
-                pointers.content_button(seat, chrome, frame.as_ref(), press, Instant::now());
+            let answer = pointers.content_button(
+                seat,
+                chrome,
+                frame.as_ref(),
+                press,
+                Instant::now(),
+                double_click,
+            );
             match answer {
                 ContentAnswer::App => false,
                 ContentAnswer::Taken(None) => true,
@@ -1903,7 +1943,7 @@ pub(crate) mod surfaces {
         }
 
         fn seat_gone(&self, seat: &WlSeat) {
-            let mut pointing = self.0.borrow_mut();
+            let mut pointing = self.pointing.borrow_mut();
             pointing.pointers.forget(seat);
             // A move, resize or menu its press asked for names a seat the
             // compositor no longer knows; a close, minimize or maximize
@@ -2085,7 +2125,7 @@ pub(crate) mod surfaces {
                     }
                 })
                 .collect();
-            record.0.borrow_mut().pieces = pieces
+            record.pointing.borrow_mut().pieces = pieces
                 .iter()
                 .map(|piece| (piece.surface.clone(), piece.piece))
                 .collect();
@@ -2109,7 +2149,7 @@ pub(crate) mod surfaces {
             look: Look,
             title: &str,
         ) -> bool {
-            self.record.0.borrow_mut().frame = frame;
+            self.record.pointing.borrow_mut().frame = frame;
             let (hovered, held) = self.record.buttons();
             // Without a viewport a buffer is the surface's size: drawn at
             // scale one, which the compositor scales as it does the content.
@@ -2247,7 +2287,7 @@ pub(crate) mod surfaces {
         /// reaches none of its surfaces from here.
         pub(crate) fn destroy(self) {
             {
-                let mut pointing = self.record.0.borrow_mut();
+                let mut pointing = self.record.pointing.borrow_mut();
                 pointing.pieces.clear();
                 pointing.frame = None;
                 pointing.asked = None;
@@ -2343,7 +2383,7 @@ pub(crate) mod surfaces {
                 (Action::Menu { x: 4, y: 5 }, false),
             ] {
                 let record = FrameRecord::default();
-                record.0.borrow_mut().asked = Some(Asked {
+                record.pointing.borrow_mut().asked = Some(Asked {
                     action,
                     seat: seat.clone(),
                     serial: 7,
@@ -2354,6 +2394,107 @@ pub(crate) mod surfaces {
                     kept.then_some(action),
                     "{action:?}"
                 );
+            }
+        }
+
+        /// The two title bars of a window, its own frame's and the one its
+        /// application draws, take the desktop's double-click interval,
+        /// read as each press comes.
+        #[test]
+        fn a_title_bar_goes_by_the_desktops_double_click() {
+            use std::sync::atomic::{AtomicU64, Ordering};
+
+            use flui_platform::input::regions::InputRegionKind;
+            use flui_platform::{Brightness, SystemPreferences};
+
+            use crate::PlatformError;
+            use crate::owner::linux::LinuxPreferences;
+            use crate::owner::sources::SystemPreferenceSource;
+
+            /// A desktop whose double click lasts so many milliseconds.
+            struct Desktop(AtomicU64);
+
+            impl SystemPreferenceSource for Desktop {
+                fn sample(&self) -> Result<SystemPreferences, PlatformError> {
+                    Ok(SystemPreferences::default())
+                }
+
+                fn delivered(&self, _: &SystemPreferences) {}
+            }
+
+            impl LinuxPreferences for Desktop {
+                fn appearance(&self) -> Brightness {
+                    Brightness::Light
+                }
+
+                fn saves_energy(&self) -> bool {
+                    false
+                }
+
+                fn double_click_interval(&self) -> Option<Duration> {
+                    Some(Duration::from_millis(self.0.load(Ordering::SeqCst)))
+                }
+            }
+
+            const BTN_LEFT: u32 = 0x110;
+            let (ours, _theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+            let Ok(connection) = Connection::from_socket(ours) else {
+                eprintln!("no libwayland-client to load; the case was not run");
+                return;
+            };
+            let seat = WlSeat::inert(connection.backend().downgrade());
+            let desktop = Arc::new(Desktop(AtomicU64::new(900)));
+            let source: Arc<dyn LinuxPreferences> = Arc::clone(&desktop) as _;
+            let portal = PortalSlot::default();
+            portal.set(Some(&source));
+            let record = FrameRecord::new(portal);
+
+            let frame = super::super::tests::floating();
+            {
+                let mut pointing = record.pointing.borrow_mut();
+                pointing.frame = Some(frame);
+                pointing
+                    .pointers
+                    .moved(&seat, &frame, Piece::Header, 20.0, 18.0);
+            }
+            // The compositor stamps the frame's presses: 700 ms apart each time.
+            for (interval, expected) in [(900, Action::Maximize), (300, Action::Move)] {
+                desktop.0.store(interval, Ordering::SeqCst);
+                record.seat_gone(&seat);
+                (record.pointing.borrow_mut().pointers).moved(
+                    &seat,
+                    &frame,
+                    Piece::Header,
+                    20.0,
+                    18.0,
+                );
+                record.button(&seat, 1, 1_000, BTN_LEFT, true);
+                record.button(&seat, 2, 1_700, BTN_LEFT, true);
+                let asked = record.take_asked().map(|asked| asked.action);
+                assert_eq!(asked, Some(expected), "the frame's bar, {interval} ms");
+            }
+
+            // The content's are stamped as they are read: at once, or never within none.
+            record.pointing.borrow_mut().frame = None;
+            record.set_frameless(Some(FramelessChrome {
+                resizable: true,
+                maximized: false,
+                offers: frame.offers,
+            }));
+            let bar = InputRegion::new(
+                InputRegionKind::WindowMove,
+                flui_foundation::geometry::Rect::from_ltrb(0.0, 0.0, 400.0, 32.0),
+            );
+            record.set_regions(&[bar], DevicePixelRatio::default());
+            record.content_moved(&seat, 100.0, 10.0);
+            for (interval, expected) in [(60_000, Some(Action::Maximize)), (0, None)] {
+                desktop.0.store(interval, Ordering::SeqCst);
+                for serial in 3..5 {
+                    record.content_button(&seat, serial, BTN_LEFT, true);
+                    record.content_button(&seat, serial, BTN_LEFT, false);
+                }
+                let asked = record.take_asked().map(|asked| asked.action);
+                assert_eq!(asked, expected, "the application's bar, {interval} ms");
             }
         }
     }

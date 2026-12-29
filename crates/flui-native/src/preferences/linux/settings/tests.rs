@@ -9,17 +9,16 @@ use super::*;
 
 /// The answer of a portal that lists `entries` in this order.
 fn reply<'a>(entries: impl IntoIterator<Item = (&'a str, &'a str, Variant<'a>)>) -> SettingsReply {
-    SettingsReply(
-        entries
-            .into_iter()
-            .map(|(namespace, key, value)| {
-                (
-                    Setting::of(namespace, key).expect("an observed setting"),
-                    OwnedVariant::try_from(value).expect("an owned value"),
-                )
-            })
-            .collect(),
-    )
+    let mut reply = SettingsReply::default();
+    for (namespace, key, value) in entries {
+        reply.kde |= namespace == KDE;
+        // As the reply is read: a key nothing observes is passed over.
+        if let Some(setting) = Setting::of(namespace, key) {
+            let value = OwnedVariant::try_from(value).expect("an owned value");
+            reply.entries.push((setting, value));
+        }
+    }
+    reply
 }
 
 /// The snapshot of settings taken from one portal's `entries`.
@@ -263,7 +262,9 @@ fn a_double_click_is_as_long_as_the_desktop_says() {
         (vec![kde("650")], millis(650)),
         (vec![gnome(400), kde("650")], millis(650)),
         (vec![kde("650"), gnome(400)], millis(650)),
-        (vec![gnome(i32::MAX)], millis(2_147_483_647)),
+        (vec![gnome(5_000)], millis(5_000)),
+        (vec![gnome(5_001)], None),
+        (vec![gnome(i32::MAX)], None),
         (vec![gnome(0)], None),
         (vec![gnome(-1)], None),
         (vec![kde("soon"), gnome(400)], millis(400)),
@@ -272,6 +273,32 @@ fn a_double_click_is_as_long_as_the_desktop_says() {
         (vec![(APPEARANCE, "contrast", 0u32.into())], None),
     ] {
         assert_eq!(interval(entries.clone()), expected, "{entries:?}");
+    }
+
+    // What the next answer of the same portal, from Plasma's group or without it, leaves of
+    // Plasma's 650 ms over GNOME's 400.
+    let theme = || {
+        (
+            KDE,
+            "LookAndFeelPackage",
+            Variant::from("org.kde.breeze.desktop"),
+        )
+    };
+    for (next, expected) in [
+        (vec![gnome(400), theme()], millis(400)),
+        (vec![gnome(400)], millis(650)),
+        (vec![gnome(400), theme(), kde("soon")], millis(650)),
+        (vec![gnome(400), theme(), kde("300")], millis(300)),
+    ] {
+        let mut settings = PortalSettings::default();
+        assert!(settings.take(reply([gnome(400), kde("650")]), Missing::Withdraws));
+        assert!(settings.take(reply(next.clone()), Missing::Keeps));
+        let read = settings.preferences(&SystemPreferences::default());
+        assert_eq!(
+            read.gestures().double_click_interval(),
+            expected,
+            "{next:?}"
+        );
     }
 }
 

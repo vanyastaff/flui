@@ -178,6 +178,11 @@ impl crate::owner::linux::LinuxPreferences for PreferenceSource {
     fn saves_energy(&self) -> bool {
         self.observation.lock().accepted.energy_saver() == Some(true)
     }
+
+    fn double_click_interval(&self) -> Option<Duration> {
+        let observation = self.observation.lock();
+        observation.accepted.gestures().double_click_interval()
+    }
 }
 
 impl PreferenceSource {
