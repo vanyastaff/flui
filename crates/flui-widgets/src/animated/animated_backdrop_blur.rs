@@ -29,7 +29,8 @@ use crate::animated::tracked_motion::TrackedMotion;
 /// nearest [`BackdropGroup`] instead of the live one.
 ///
 /// With a [`lens`](Self::lens) it is a pane of glass whose corners, bevel, depth and light move by the
-/// same transition.
+/// same transition. Turned back midway the glass takes the whole time of the transition again, where
+/// the blur takes what its way back is worth.
 ///
 /// Under a [`spring`](MotionBuilder::spring), a cubic curve (the default) or a linear one the
 /// motion is stated once as a motion track that the raster side draws with no frame from this

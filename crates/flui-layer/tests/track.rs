@@ -1185,10 +1185,10 @@ mod lens {
     use std::f64::consts::TAU;
     use std::time::Duration;
 
-    use flui_foundation::geometry::{Lerp, Rect};
+    use flui_foundation::geometry::{Corners, Lerp, Radius, Rect};
     use flui_layer::{
         BackdropFilterLayer, CubicBezier, CubicBezierTrack, Layer, LensMix, LensTrack, RepeatTrack,
-        TrackTime,
+        Spring, SpringTrack, TrackSample, TrackTime,
     };
     use flui_painting::paint::{
         BlendMode, CornerCurve, FilterLength, GlassLens, ImageFilter, RimLight, UnitAmount,
@@ -1346,5 +1346,47 @@ mod lens {
         let sways = still.swaying(GlassLens::new(8.0), rounds);
         assert_eq!(sways.settles_at(), TrackTime::REST);
         assert!((numbers(&sways, 1_500)[0] - 8.0).abs() < 1e-9);
+    }
+
+    /// A spring damped past the critical rounds at its start, and is a fade all the same.
+    #[test]
+    fn a_lens_is_sent_by_springs_of_any_damping() {
+        let whole = TrackSample {
+            value: 1.0,
+            velocity: 0.0,
+        };
+        for stiffness in [100.0, 170.0, 300.0, 400.0] {
+            for damping in [0.4, 1.0, 1.05, 1.2, 1.5, 2.0] {
+                let spring = Spring::try_with_damping_ratio(1.0, stiffness, damping);
+                let spring = spring.expect("a spring");
+                let fade = SpringTrack::try_released(spring, after(300), whole, 0.0, 1e-4);
+                let sent = LensTrack::still(GlassLens::new(4.0)).try_sent(
+                    GlassLens::new(8.0),
+                    after(300),
+                    fade.expect("a spring track"),
+                );
+                assert!(sent.is_ok(), "{stiffness}, {damping}");
+            }
+        }
+    }
+
+    /// Numbers near the end of their range stay long, and a corner endless one way alone is cut as it
+    /// is where nothing moves.
+    #[test]
+    fn a_lens_of_huge_numbers_is_a_lens() {
+        let huge = GlassLens::new(4.0)
+            .bevel(FilterLength::new(1e308))
+            .light(lit(f64::MAX, 1.0, 1e308));
+        let over = |lens: GlassLens| LensTrack::still(lens).mix_at(after(0)).over(pane()).parts();
+        assert!(over(huge).depth.expect("stated").get() > 1e17);
+        let sent = LensTrack::still(huge)
+            .try_sent(huge.light(lit(f64::MIN, 1.0, 1.0)), after(0), fade(0))
+            .expect("a run");
+        assert!(numbers(&sent, 500).iter().all(|number| number.is_finite()));
+        assert!(numbers(&sent, 500)[3] > 1e17);
+
+        let wide = Corners::all(Radius::elliptical(f64::INFINITY, 10.0));
+        let corner = over(GlassLens::with_corners(wide)).corners.top_left;
+        assert!(corner.x > 1e9 && corner.y == 10.0, "{corner:?}");
     }
 }

@@ -169,7 +169,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let tapped_named_in =
         |anchor: &SubtreeAnchor| RenderTapRegion::new(tapped.id(), anchor.clone());
 
-    let table: [(&str, [Impact; 4], Impact); 68] = [
+    let table: [(&str, [Impact; 4], Impact); 69] = [
         (
             "RenderAbsorbPointer",
             marks!(RenderAbsorbPointer::new, false, true),

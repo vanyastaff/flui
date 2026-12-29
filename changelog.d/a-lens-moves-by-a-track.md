@@ -10,7 +10,9 @@
 
 - **`flui-layer`**, **`flui-rendering`**: `BackdropFilterLayer::lens` answers the `LensTrack` of the pane, a
   still one where the lens does not move, and `lens_at` the lens at a time.
-  `PaintContext::with_backdrop_filter` takes a `LensTrack`.
+  `PaintContext::with_backdrop_filter` takes a `LensTrack`, and so does `BackdropFilterLayer::with_lens`
+  beside a `GlassLens`: `with_lens(None)` names the type.
+- **`flui-layer`**: `MeshTrack::try_sent` refuses a fade that is no longer at one as the mesh is sent.
 
 ### Fixed
 

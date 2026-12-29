@@ -58,7 +58,8 @@ even map that keeps its area.
 (`ClipSlot`): the norm of its corner and the gradient of it, for circles and superellipses. A lens takes
 corners and slopes that slot refuses as too sharp to cover a pixel by; a mask then cuts the pane. The normals of a
 shape with small corners break along its diagonals. The direction is taken from the same shape with
-corners as round as the bevel is wide, which agrees with it along the sides and has no break.
+corners as round as the bevel is wide, which agrees with it along the sides and has no break. The light takes it with corners as round as the light is wide where
+that is wider, and the bend does not.
 
 **§4 The reads.** The flat part takes one. A bent pixel shows a stretch of the backdrop, longest at the
 edge; eight reads are spread from the near end of the stretch of red to the far end of that of blue, and

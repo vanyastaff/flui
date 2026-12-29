@@ -487,6 +487,27 @@ fn the_rim_that_faces_the_light_is_lit() {
     }
 }
 
+/// The width of the light is not that of the bevel: on sharp corners too it leaves the bend alone.
+///
+/// Red-check: take the direction of the bend from the rim the light lies on.
+#[test]
+fn a_wide_light_leaves_the_bend_as_it_is() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let renderer = &renderer;
+    let lens = GlassLens::new(0.0)
+        .bevel(FilterLength::new(6.0))
+        .depth(FilterLength::new(20.0));
+    let under = |width| {
+        let light = RimLight::DEFAULT
+            .strength(UnitAmount::ZERO)
+            .width(FilterLength::new(width));
+        shown(renderer, [Layer::from(pane(Some(lens.light(light))))])
+    };
+    assert!(under(1.5) == under(30.0), "another bend");
+}
+
 /// A pane turned with its layer bends the page along its own sides.
 #[test]
 fn a_turned_pane_bends_along_its_sides() {

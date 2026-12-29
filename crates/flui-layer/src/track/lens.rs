@@ -20,6 +20,9 @@ pub struct LensMix {
     curve: CornerCurve,
 }
 
+/// The longest a length of a mix is: longer than any pane, and finite times any share a run has.
+const LONGEST: f64 = 1e18;
+
 /// The numbers a run moves.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Numbers {
@@ -108,7 +111,7 @@ impl Numbers {
 
 impl From<GlassLens> for LensMix {
     fn from(lens: GlassLens) -> Self {
-        /// Longer than any side: a radius that means a half circle at any size of the pane.
+        /// Longer than any side: a corner of such radii is a half circle at any size of the pane.
         const WHOLE: f64 = 1e9;
         let parts = lens.parts();
         let Corners {
@@ -117,27 +120,26 @@ impl From<GlassLens> for LensMix {
             bottom_right,
             bottom_left,
         } = parts.corners;
-        let radius = |own: f64| {
-            if own >= WHOLE {
-                Length::PANE
+        let radii = |corner: Radius<f64>| {
+            if corner.x >= WHOLE && corner.y >= WHOLE {
+                [Length::PANE; 2]
             } else {
-                Length::own(own)
+                [corner.x, corner.y].map(Length::own)
             }
         };
         let stated = |length: Option<FilterLength>| {
-            length.map_or(Length::PANE, |own| Length::own(own.get()))
+            length.map_or(Length::PANE, |own| Length::own(own.get().min(LONGEST)))
         };
         let (angle, strength, width) = parts.light.parts();
         Self {
             numbers: Numbers {
-                radii: [top_left, top_right, bottom_right, bottom_left]
-                    .map(|corner| [corner.x, corner.y].map(radius)),
+                radii: [top_left, top_right, bottom_right, bottom_left].map(radii),
                 bevel: stated(parts.bevel),
                 depth: stated(parts.depth),
                 dispersion: f64::from(parts.dispersion.get()),
-                angle,
+                angle: angle % TAU,
                 strength: f64::from(strength.get()),
-                width: width.get(),
+                width: width.get().min(LONGEST),
             },
             curve: parts.curve,
         }
@@ -160,7 +162,8 @@ impl LensMix {
     #[must_use]
     pub fn over(&self, bounds: Rect<f64>) -> GlassLens {
         // A motion may swing past what a length can be.
-        let length = |own: f64| FilterLength::try_new(own).unwrap_or(FilterLength::ZERO);
+        let length =
+            |own: f64| FilterLength::try_new(own.min(LONGEST)).unwrap_or(FilterLength::ZERO);
         #[expect(
             clippy::cast_possible_truncation,
             reason = "f32 is the precision of an amount"

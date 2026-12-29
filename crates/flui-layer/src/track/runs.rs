@@ -93,7 +93,9 @@ impl<W: RunWay> Runs<W> {
         fade: MotionTrack,
     ) -> Result<Self, TrackError> {
         let first = fade.evaluate(at).value;
-        if first != 1.0 || fade.rest() != 0.0 || fade.settles_at() == TrackTime::REST {
+        // The closed form of a spring rounds, at its start too.
+        let begins = (first - 1.0).abs() <= 1e-9;
+        if !begins || fade.rest() != 0.0 || fade.settles_at() == TrackTime::REST {
             return Err(TrackError::Fade);
         }
         let mut runs = self.left_at(at, fade.settles_at());
