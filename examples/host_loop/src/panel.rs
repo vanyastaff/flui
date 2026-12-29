@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::EdgeInsets;
 use flui_objects::MainAxisSize;
-use flui_painting::styling::{Alignment, Color};
+use flui_painting::{Alignment, styling::Color};
 use flui_view::LifecycleContext;
 use flui_view::prelude::*;
 use flui_widgets::{Align, Column, Container, RawButton, SizedBox, Text};

@@ -14,8 +14,8 @@ use flui_embed::{
 };
 use flui_foundation::geometry::Size;
 use flui_foundation::{GpuFault, ManualClock, MonotonicClock as _};
-use flui_layer::{TextureId, TextureRegistration};
-use flui_painting::paint::Image;
+use flui_layer::TextureRegistration;
+use flui_painting::paint::{Image, TextureId};
 use flui_painting::styling::Color;
 use flui_view::LifecycleContext;
 use flui_view::prelude::*;
@@ -381,7 +381,7 @@ fn a_texture_is_drawn_alone_and_again_by_the_next_painter() {
     for side in [2, 4] {
         film.shows(side);
         assert_eq!(draws(&mut app, &mut painter), [1], "the box alone");
-        assert_eq!(draws(&mut app, &mut painter), []);
+        assert_eq!(draws(&mut app, &mut painter), Vec::<u64>::new());
     }
 
     let mut again = EmbeddedPainter::try_new(app.ui.link(), device.lent(), FORMAT)
@@ -473,9 +473,8 @@ fn a_painter_with_an_older_link_draws_nothing() {
     let frame = it.app.turn().frame.expect("the whole interface");
     assert!(matches!(it.painter.draw(frame), Err(PaintError::Unlinked)));
     assert_eq!(it.texture(), stood);
-    it.app.take_wakes();
-    testing::owe_picture(&it.painter);
-    assert_eq!(it.app.take_wakes(), 0, "an older painter is not heard");
+    let refused = it.painter.replace_device(it.device.lent());
+    assert!(matches!(refused, Err(PaintError::Unlinked)));
 
     let mut other = Application::new(Panel::default());
     let foreign = other.turn().frame.expect("another interface");
