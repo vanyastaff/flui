@@ -201,8 +201,8 @@ fn a_frame_states_when_its_tracks_are_seen() {
 /// Red-check: look at no settle time, and the last submits one.
 /// ```diff
 /// src/presentation/tracks.rs
-/// -        moves.then_some(stated.interval)
-/// +        Some(stated.interval)
+/// -        let (stated, _) = self.tracks_on_their_way()?;
+/// +        let stated = self.tracks_stated.get()?;
 /// ```
 #[test]
 fn another_interval_restates_the_cadence() {
@@ -269,6 +269,38 @@ fn a_track_on_its_way_keeps_the_application_unsettled() {
     assert_eq!(tickers().len(), 1, "about to rest");
     host.advance(Duration::from_millis(3));
     assert_eq!(tickers(), [], "at rest");
+}
+
+/// The application is unsettled until the window shows the track at rest: the time the track
+/// settles at falls between two ticks, and until the later one is drawn the picture is of the
+/// track on its way.
+///
+/// Red-check: end at the time the track settles.
+/// ```diff
+/// src/presentation/tracks.rs
+/// -        let rest = stated.cadence.shows_rest_from(stated.settles);
+/// +        let rest = stated.settles;
+/// ```
+#[test]
+fn a_track_is_on_its_way_until_the_tick_that_shows_it_at_rest() {
+    let host = ManualClock::new();
+    let mut sink = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let runtime = Slid::default().sliding(&host, &mut sink);
+    let cadence = sink.0.pop().flatten().expect("the slide states a cadence");
+    let mut unsettled = Unsettled::new(host.now());
+    runtime.unsettled(&mut unsettled);
+    let rest = unsettled.next_deadline().expect("the track rests");
+    let shown = TrackTime::from_nanos(crate::event_at(&host, rest).as_nanos());
+    assert_eq!(cadence.tick_drawn_at(shown), shown, "a tick is drawn then");
+
+    host.advance(rest.duration_since(host.now()) - Duration::from_nanos(1));
+    unsettled.restart(host.now());
+    runtime.unsettled(&mut unsettled);
+    assert!(!unsettled.is_empty(), "the tick before is still drawn");
+    host.advance(Duration::from_nanos(1));
+    unsettled.restart(host.now());
+    runtime.unsettled(&mut unsettled);
+    assert!(unsettled.is_empty(), "at rest");
 }
 
 /// A machine that begins to save energy, or ends it, has the window draw a frame while a track

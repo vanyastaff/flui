@@ -399,6 +399,19 @@ impl TrackCadence {
         TrackTime(tick.0.saturating_add(self.held))
     }
 
+    /// From when on a picture shows a track that settles at `settles` at rest: when the first
+    /// tick at or after that time is drawn. Until then the picture is one of the track on its
+    /// way, though its time has come.
+    #[must_use]
+    pub const fn shows_rest_from(&self, settles: TrackTime) -> TrackTime {
+        let tick = if settles.0 <= self.anchor.0 {
+            self.anchor
+        } else {
+            self.tick_after(TrackTime(settles.0 - 1))
+        };
+        self.drawn_from(tick)
+    }
+
     /// The ticks nobody saw of a scene that was drawn at `before` and next at `at`, its last
     /// track settling at `settles`: one tick lies an interval after another, and a draw stands
     /// for the tick nearest to it, since a display's refreshes are not on the grid of the anchor.
@@ -564,5 +577,22 @@ mod tests {
             }
             assert_eq!(cadence.tick_drawn_at(at(500)), at(500), "{seen}");
         }
+    }
+
+    /// A track that settles between two ticks is drawn on its way until the later one is, and one
+    /// that settles on a tick, or before the frame, until that one is.
+    #[test]
+    fn a_picture_shows_a_rest_from_the_tick_after_it() {
+        let at = |nanos| TrackTime::from_nanos(nanos);
+        let cadence = TrackCadence::try_new(at(500), Duration::from_nanos(8)).expect("an interval");
+        for (settles, rests) in [(3, 500), (500, 500), (501, 508), (508, 508), (509, 516)] {
+            for (seen, held) in [(500, 0), (516, 8)] {
+                let cadence = cadence.seen_at(at(seen));
+                let from = cadence.shows_rest_from(at(settles));
+                assert_eq!(from, at(rests + held), "{settles}, seen at {seen}");
+                assert!(cadence.tick_drawn_at(from) >= at(settles), "{settles}");
+            }
+        }
+        assert_eq!(cadence.shows_rest_from(TrackTime::REST), TrackTime::REST);
     }
 }
