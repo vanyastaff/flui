@@ -1340,3 +1340,99 @@ fn perf_scaling_a_release_costs_the_same_whatever_else_its_readers_read() {
         "the totals element's next build freed the tombstones"
     );
 }
+
+/// A model of twenty fields, the form of ADR-0074 §8.1.
+#[derive(Clone, Default, PartialEq, flui_view::Observable)]
+struct Twenty {
+    f0: u32,
+    f1: u32,
+    f2: u32,
+    f3: u32,
+    f4: u32,
+    f5: u32,
+    f6: u32,
+    f7: u32,
+    f8: u32,
+    f9: u32,
+    f10: u32,
+    f11: u32,
+    f12: u32,
+    f13: u32,
+    f14: u32,
+    f15: u32,
+    f16: u32,
+    f17: u32,
+    f18: u32,
+    f19: u32,
+}
+
+/// Reads every field of a [`Twenty`] in one `Model::read`.
+#[derive(Clone)]
+struct ReadsTwenty {
+    model: flui_view::Model<Twenty>,
+}
+
+impl StatelessView for ReadsTwenty {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let _sum: u32 = self.model.read(ctx, |form| {
+            [
+                Twenty::FIELD_F0,
+                Twenty::FIELD_F1,
+                Twenty::FIELD_F2,
+                Twenty::FIELD_F3,
+                Twenty::FIELD_F4,
+                Twenty::FIELD_F5,
+                Twenty::FIELD_F6,
+                Twenty::FIELD_F7,
+                Twenty::FIELD_F8,
+                Twenty::FIELD_F9,
+                Twenty::FIELD_F10,
+                Twenty::FIELD_F11,
+                Twenty::FIELD_F12,
+                Twenty::FIELD_F13,
+                Twenty::FIELD_F14,
+                Twenty::FIELD_F15,
+                Twenty::FIELD_F16,
+                Twenty::FIELD_F17,
+                Twenty::FIELD_F18,
+                Twenty::FIELD_F19,
+            ]
+            .into_iter()
+            .map(|field| *form.get(field))
+            .sum()
+        });
+        Leaf.boxed()
+    }
+}
+
+impl View for ReadsTwenty {
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::stateless(self)
+    }
+}
+
+/// Twenty fields of one model read by one element are one edge of the ledger; the model is one
+/// allocation, and a field of it none (ADR-0549 Targets).
+#[test]
+fn twenty_fields_of_one_model_are_one_edge_and_one_allocation() {
+    assert!(CountingAllocator::is_installed());
+    let mut laid = flui_testing::widgets::lay_out(Leaf, flui_testing::widgets::tight(100.0, 100.0));
+    let graph = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
+    // A slot made and given back, so the model's creation finds the arena's room.
+    let warm = graph.model(Twenty::default());
+    graph.release(warm.slot());
+
+    let (made, model) = HeapCounts::during(|| graph.model(Twenty::default()));
+    assert_eq!(made.allocations, 1, "the model is one allocation: {made:?}");
+    let (fielded, field) = HeapCounts::during(|| model.field(Twenty::FIELD_F19));
+    assert_eq!(fielded.allocations, 0, "a field is none: {fielded:?}");
+    assert_eq!(field.slot(), model.slot());
+
+    laid.pump_widget(ReadsTwenty { model });
+    laid.pump_for(Duration::from_millis(16));
+    assert_eq!(
+        graph.readers_of(model.slot()).len(),
+        1,
+        "one element reading twenty fields holds one edge"
+    );
+}
