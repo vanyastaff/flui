@@ -428,8 +428,7 @@ fn publish(
     device_bounds: Rect<f64>,
     mode: BlendMode,
 ) {
-    target.seal();
-    target.order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
+    target.push_apart(DrawItem::AdvancedShape(AdvancedShapeOp {
         segment: content.seal(),
         mode,
         device_bounds,
