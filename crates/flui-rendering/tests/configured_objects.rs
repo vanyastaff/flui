@@ -956,20 +956,24 @@ fn an_effect_with_nothing_under_it_is_no_layer() {
 #[derive(Debug, RenderConfig, Inspect)]
 struct CutTwice<const LAYER_LAST: bool> {}
 
-fn whole_box<const LAYER_LAST: bool>(shown: &Shown<'_, CutTwice<LAYER_LAST>>) -> Option<PaintClip> {
+fn whole_box<const LAYER_LAST: bool>(shown: &Shown<'_, CutTwice<LAYER_LAST>>) -> PaintClip {
     let rect = Rect::from_origin_size(Point::ZERO, shown.size);
-    Some(PaintClip::Rect {
+    PaintClip::Rect {
         rect,
         behavior: Clip::HardEdge,
-    })
+    }
 }
 
 impl<const LAYER_LAST: bool> Render for CutTwice<LAYER_LAST> {
     type Children = Through;
     const HOOKS: Hooks<Self> = if LAYER_LAST {
-        Hooks::<Self>::NONE.clip_in_paint(whole_box).clip(whole_box)
+        Hooks::<Self>::NONE
+            .clip_in_paint(|shown| Some(whole_box(shown)))
+            .clip(|shown| Some(whole_box(shown)))
     } else {
-        Hooks::<Self>::NONE.clip(whole_box).clip_in_paint(whole_box)
+        Hooks::<Self>::NONE
+            .clip(|shown| Some(whole_box(shown)))
+            .clip_in_paint(|shown| Some(whole_box(shown)))
     };
 }
 

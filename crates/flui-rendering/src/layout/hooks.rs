@@ -49,7 +49,7 @@ pub(super) enum Outside {
 }
 
 /// The paint of a node, its child included, by [`Hooks::paint`].
-pub type Paint<T> =
+type Paint<T> =
     fn(&Shown<'_, T>, &mut PaintContext<'_, <<T as Render>::Children as Children>::Arity>);
 
 /// Where the line of a box is, by [`Hooks::line`].
