@@ -18,10 +18,12 @@ pub trait Observable: Sized + 'static {
 }
 
 /// How a `T` is reached in a source's value with the value's type erased: the fields a read
-/// through it names, and the accessor.
+/// through it names, the accessor, and the type the accessor expects of the value, which a read
+/// whose accessor finds nothing names in [`SignalError::TypeMismatch`](super::SignalError).
 pub(super) struct Projection<T: 'static> {
     pub(super) fields: FieldSet,
     pub(super) get: fn(&dyn Any) -> Option<&T>,
+    pub(super) expected: fn() -> &'static str,
 }
 
 impl<T: 'static> Projection<T> {
@@ -29,6 +31,7 @@ impl<T: 'static> Projection<T> {
     pub(super) const WHOLE: Self = Self {
         fields: FieldSet::ALL,
         get: whole::<T>,
+        expected: std::any::type_name::<T>,
     };
 }
 
@@ -73,6 +76,7 @@ impl<M: 'static, T: 'static> FieldOf<M, T> {
             projection: Projection {
                 fields: FieldMask::<M>::bit(index).set(),
                 get: erased,
+                expected: std::any::type_name::<M>,
             },
         }
     }
@@ -207,6 +211,11 @@ mod tests {
             (projection.get)(&3_u8 as &dyn Any),
             None,
             "another type is no field"
+        );
+        assert_eq!(
+            (projection.expected)(),
+            std::any::type_name::<Form>(),
+            "a mismatch names the model"
         );
         *AGREE.of_mut(&mut form) = true;
         assert!(form.agree);

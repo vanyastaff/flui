@@ -34,7 +34,7 @@
 //! the wrong `T` is refused with [`SignalError::TypeMismatch`], never read as
 //! another type and never a `BUG:` panic.
 
-use std::any::{Any, type_name};
+use std::any::Any;
 use std::cell::Cell;
 use std::fmt;
 use std::marker::PhantomData;
@@ -330,27 +330,16 @@ impl<T: 'static> fmt::Debug for Signal<T> {
 struct Lens<'a, T: 'static> {
     get: fn(&dyn Any) -> Option<&T>,
     fields: &'a Cell<FieldSet>,
-    /// What a value `get` finds nothing in is refused as: a [`Signal`] names the type it expected,
-    /// and a handle read through a projection is stale, as any handle is whose slot holds
-    /// another value (ADR-0549 §2).
-    mismatch: Mismatch,
-}
-
-/// How a read refuses a value its lens finds nothing in.
-#[derive(Clone, Copy)]
-enum Mismatch {
-    Type,
-    Released,
+    /// The type a value `get` finds nothing in was expected to be, which the read names in
+    /// [`SignalError::TypeMismatch`]: `T` for a whole value, the model for a field (ADR-0085 §2,
+    /// ADR-0549 §2).
+    expected: fn() -> &'static str,
 }
 
 impl<'a, T: 'static> Lens<'a, T> {
     /// The whole value of a slot that holds a `T`, recording `fields`.
     fn whole(fields: &'a Cell<FieldSet>) -> Self {
-        Self {
-            get: observable::Whole::<T>::PROJECTION.get,
-            fields,
-            mismatch: Mismatch::Type,
-        }
+        Self::erased(observable::Whole::<T>::PROJECTION, fields)
     }
 
     /// What `projection` reaches, recording `fields`.
@@ -358,7 +347,7 @@ impl<'a, T: 'static> Lens<'a, T> {
         Self {
             get: projection.get,
             fields,
-            mismatch: Mismatch::Released,
+            expected: projection.expected,
         }
     }
 }
@@ -377,7 +366,7 @@ fn read_typed<T: 'static, R>(
     mut f: impl FnMut(&T) -> R,
 ) -> Result<R, SignalError> {
     let (read, graph_result, mut failure) =
-        invoke_reader(graph, slot, lens.get, lens.mismatch, &mut f);
+        invoke_reader(graph, slot, lens.get, lens.expected, &mut f);
     // The reader stays outside its contained invocation: consuming an owned
     // `FnOnce` there would destroy its captures while a reader panic still
     // unwinds. It is destroyed here on every path, its destructor's panic held
@@ -444,15 +433,9 @@ fn invoke_reader<T: 'static, R>(
             }
             out = Some(match get(value) {
                 Some(typed) => Ok(reader_failure.contain(|| f(typed))),
-                None => Err(match mismatch {
-                    Mismatch::Type => SignalError::TypeMismatch {
-                        index: slot.index,
-                        expected: type_name::<T>(),
-                    },
-                    Mismatch::Released => SignalError::Released {
-                        index: slot.index,
-                        generation: slot.generation,
-                    },
+                None => Err(SignalError::TypeMismatch {
+                    index: slot.index,
+                    expected: expected(),
                 }),
             });
             if reader_failure.is_held() {
@@ -927,6 +910,48 @@ mod tests {
         assert!(sink.0.borrow().is_empty(), "no refused read subscribes");
     }
 
+    /// A model of one field, for a read through a field's projection.
+    struct Count {
+        value: u32,
+    }
+
+    impl Observable for Count {
+        fn changed_fields(&self, _old: &Self) -> FieldMask<Self> {
+            FieldMask::NONE
+        }
+    }
+
+    const VALUE: &FieldOf<Count, u32> = &FieldOf::new(
+        0,
+        |count| &count.value,
+        |count| &mut count.value,
+        |any| any.downcast_ref::<Count>().map(|count| &count.value),
+    );
+
+    /// A read signal on a live slot of another type is refused as a mismatch of the type it
+    /// reads through, `T` for a signal and the model for a field, as a signal is (ADR-0085 §2),
+    /// and never as a stale handle.
+    fn a_read_signal_of_another_type_names_the_type_it_expected() {
+        let graph = OneSlot::new(1, 7_i64);
+        let sink = Recorder::default();
+        let ctx = Cx {
+            graph: &graph,
+            sink: Some(&sink),
+        };
+        let signal = ReadSignal::from(Signal::<u32>::from_slot(graph.slot())).try_get(&ctx);
+        assert!(
+            matches!(signal, Err(SignalError::TypeMismatch { index: 0, expected }) if expected == std::any::type_name::<u32>()),
+            "{signal:?}"
+        );
+        let field =
+            ReadSignal::from(Model::<Count>::from_slot(graph.slot()).field(VALUE)).try_get(&ctx);
+        assert!(
+            matches!(field, Err(SignalError::TypeMismatch { index: 0, expected }) if expected == std::any::type_name::<Count>()),
+            "{field:?}"
+        );
+        assert!(sink.0.borrow().is_empty(), "no refused read subscribes");
+    }
+
     fn a_foreign_or_stale_read_subscribes_nobody() {
         let graph = OneSlot::new(1, 7u32);
         let sink = Recorder::default();
@@ -1070,6 +1095,10 @@ mod tests {
             (
                 "a foreign or stale read subscribes nobody",
                 a_foreign_or_stale_read_subscribes_nobody,
+            ),
+            (
+                "a read signal of another type names the type it expected",
+                a_read_signal_of_another_type_names_the_type_it_expected,
             ),
             (
                 "a reader panic unwinds through the graph",
