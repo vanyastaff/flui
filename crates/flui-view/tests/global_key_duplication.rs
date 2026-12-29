@@ -714,6 +714,10 @@ fn a_key_moves_between_lazy_lists_without_a_report() {
 ///
 /// Red-check: update a kept item without declaring its key (no report, two elements under one
 /// key).
+/// ```diff
+/// src/element/lazy_children.rs
+/// -        scope.owner.reserve_global_key(scope.host, now, key);
+/// ```
 #[test]
 fn a_key_kept_in_place_by_a_lazy_list_and_mounted_elsewhere_is_reported() {
     use crate::interrupted_lazy_service::list_of;
@@ -868,6 +872,11 @@ impl View for KeyedRow20 {
 /// scrolling up.
 ///
 /// Red-check: keep the claim of an item the band evicts (one report).
+/// ```diff
+/// src/element/lazy_children.rs
+/// -        .note_band_release(scope.host, resident.child);
+/// +        .is_empty();
+/// ```
 #[test]
 fn a_key_scrolled_from_one_lazy_list_into_another_moves_without_a_report() {
     use crate::interrupted_lazy_service::list_of;
@@ -930,6 +939,11 @@ fn a_key_scrolled_from_one_lazy_list_into_another_moves_without_a_report() {
 /// key in that frame takes the element without a report.
 ///
 /// Red-check: keep the claim of an evicted item (one report).
+/// ```diff
+/// src/element/lazy_children.rs
+/// -        .note_band_release(scope.host, resident.child);
+/// +        .is_empty();
+/// ```
 #[test]
 fn a_kept_item_its_band_evicts_in_the_same_frame_is_no_claim() {
     use crate::interrupted_lazy_service::list_of;

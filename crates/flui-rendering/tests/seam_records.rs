@@ -400,6 +400,15 @@ fn an_image_command_names_its_image_by_size_and_pixels() {
 ///
 /// Red-check: leave the blocks out of the digest and the changed block prints the same line;
 /// leave the format out and the other format does.
+/// ```diff
+/// src/testing/seam.rs
+/// -                    digest.write(level.bytes());
+/// +                    let _ = level;
+/// ```
+/// ```diff
+/// src/testing/seam.rs
+/// -                digest.write_u32(ktx2.format().vk_format());
+/// ```
 #[test]
 fn a_ktx2_image_command_names_its_image_by_size_format_and_blocks() {
     use flui_painting::paint::{Ktx2Format, Ktx2Image};
