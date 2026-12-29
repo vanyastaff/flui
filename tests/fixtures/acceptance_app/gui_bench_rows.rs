@@ -83,12 +83,12 @@ fn point(x: i32, y: i32) -> LogicalPoint {
     LogicalPoint::new(f64::from(x), f64::from(y))
 }
 
-/// The colour of the topmost fill that covers `(x, y)` in the last presented frame, as
-/// `0xrrggbb`, the way the compositor reads a pixel there.
-fn pixel(t: &mut Run, x: i32, y: i32) -> Option<u32> {
-    let at = flui::geometry::Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
-    let mut found = None;
-    for command in t.frame().draw_list().commands() {
+/// The fills the last presented frame shows, in paint order, with their colour as `0xrrggbb`: ink in
+/// a moving colour in the colour it has now, and none that shows nothing.
+fn fills(t: &mut Run) -> Vec<(Rect<f64>, u32)> {
+    let mut fills = Vec::new();
+    for shown in t.frame().shown_commands() {
+        let command = &shown.command;
         let (rect, paint) = match &command.op {
             DrawOp::Rect { rect, paint } => (command.transform.transform_rect(rect), paint),
             DrawOp::RRect { rrect, paint } => {
@@ -97,11 +97,20 @@ fn pixel(t: &mut Run, x: i32, y: i32) -> Option<u32> {
             }
             _ => continue,
         };
-        if !paint.color.is_transparent() && rect.contains(at) {
-            found = Some(hex(paint.color));
+        let color = shown.tint.unwrap_or(paint.color);
+        if shown.opacity > 0.0 && !paint.color.is_transparent() && !color.is_transparent() {
+            fills.push((rect, hex(color)));
         }
     }
-    found
+    fills
+}
+
+/// The colour of the topmost fill that covers `(x, y)` in the last presented frame, the way the
+/// compositor reads a pixel there.
+fn pixel(t: &mut Run, x: i32, y: i32) -> Option<u32> {
+    let at = flui::geometry::Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+    let topmost = fills(t).into_iter().rfind(|(rect, _)| rect.contains(at));
+    topmost.map(|(_, color)| color)
 }
 
 fn hex(color: flui::painting::styling::Color) -> u32 {
@@ -113,20 +122,8 @@ fn hex(color: flui::painting::styling::Color) -> u32 {
 /// pixel comparison of that region sees change.
 fn region(t: &mut Run, x: i32, y: i32, w: i32, h: i32) -> Vec<(Rect<f64>, u32)> {
     let roi = Rect::from_xywh(f64::from(x), f64::from(y), f64::from(w), f64::from(h));
-    let mut fills = Vec::new();
-    for command in t.frame().draw_list().commands() {
-        let (rect, paint) = match &command.op {
-            DrawOp::Rect { rect, paint } => (command.transform.transform_rect(rect), paint),
-            DrawOp::RRect { rrect, paint } => {
-                let rrect = command.payload(*rrect);
-                (command.transform.transform_rect(&rrect.rect), paint)
-            }
-            _ => continue,
-        };
-        if !paint.color.is_transparent() && rect.intersects(&roi) {
-            fills.push((rect, hex(paint.color)));
-        }
-    }
+    let mut fills = fills(t);
+    fills.retain(|(rect, _)| rect.intersects(&roi));
     fills.sort_by(|a, b| {
         let key = |(rect, color): &(Rect<f64>, u32)| (rect.min.y, rect.min.x, rect.max.y, rect.max.x, *color);
         key(a).partial_cmp(&key(b)).expect("BUG: window geometry is finite")
