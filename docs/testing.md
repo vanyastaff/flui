@@ -728,13 +728,14 @@ The function under the comment is a test, or a case that a test of the package r
 cargo run -p red-checks                      # each break; fails when a test does not notice its own
 cargo run -p red-checks -- flui-assets       # those whose package, file or function has this in its name
 cargo run -p red-checks -- --list            # name them and run none
+cargo run -p red-checks -- --part 2/3        # the second third of them
 ```
 
 The breaks are applied in a worktree under `target/red-checks`, with a build directory of its own
 that stays for the next run, so the checkout is never broken. It holds the uncommitted changes of
-tracked files too. Each break builds, incrementally, only the binary that holds its test: about six
-seconds in a small crate, thirteen in `flui-rendering`. The `red-checks` job of
-`weekly.yml` runs them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
+tracked files too. Each break builds, incrementally and unoptimized, only the binary that holds its
+test: about six seconds in a small crate, twenty in `flui-interaction`, whose tests build the crates
+over it. The `red-checks` jobs of `weekly.yml` share them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
 alone, which builds nothing: code that moved away from a break fails it, and the same change writes
 what breaks the test now.
 

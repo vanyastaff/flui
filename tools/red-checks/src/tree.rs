@@ -128,6 +128,9 @@ impl Tree {
             .env("CARGO_TERM_COLOR", "never")
             // Each break is an edit of a few lines, whatever CI sets for its one build.
             .env("CARGO_INCREMENTAL", "1")
+            // An optimized test binary of `flui-interaction` is built anew for 100 seconds where
+            // this one takes 20, and its tests run in one.
+            .env("CARGO_PROFILE_DEV_OPT_LEVEL", "0")
             // A break may leave an import or a parameter without use.
             .env("CARGO_BUILD_WARNINGS", "allow")
             .args(["nextest", command, "--locked", "--all-features"]);

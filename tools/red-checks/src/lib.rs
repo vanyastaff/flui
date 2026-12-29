@@ -21,11 +21,13 @@
 //!
 //! The binary applies each break in a worktree of its own and runs the test, which must fail.
 
+mod part;
 mod scan;
 mod sources;
 mod tree;
 mod verdict;
 
+pub use part::Part;
 pub use scan::{Break, Site};
 pub use sources::Sources;
 pub use tree::{Passed, Tree};
