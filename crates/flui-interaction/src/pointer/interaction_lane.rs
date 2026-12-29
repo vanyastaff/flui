@@ -1180,6 +1180,14 @@ impl HitTestSnapshot {
     }
 }
 
+impl Drop for HitTestSnapshot {
+    fn drop(&mut self) {
+        let mut first = crate::containment::FirstPanic::new();
+        crate::pointer::hit_test::retire_hit_entries(&mut self.path, &mut first);
+        first.resume();
+    }
+}
+
 /// The axis a scroll target scrolls along and the probe that says whether it has
 /// anywhere to go (ADR-0251).
 type ScrollAxisDeclaration = (flui_foundation::geometry::Axis, Rc<dyn Fn() -> bool>);

@@ -1834,7 +1834,10 @@ impl GestureBinding {
             {
                 self.contacts.finish_refusal(pointer_id);
             }
-            PointerEvent::Move(_) | PointerEvent::Up(_) | PointerEvent::Cancel(_)
+            PointerEvent::Move(_)
+            | PointerEvent::Up(_)
+            | PointerEvent::Cancel(_)
+            | PointerEvent::ButtonChange(_)
                 if refused_tail =>
             {
                 if matches!(event, PointerEvent::Up(_) | PointerEvent::Cancel(_)) {
