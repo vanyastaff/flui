@@ -105,6 +105,8 @@ fn a_page_of_layers_that_read_it_takes_one_copy() {
             (passes, 1),
             "{work:?}"
         );
+        let [_, again] = both(&mut stage, page);
+        assert_eq!(again.work.texture_creations, 0, "the copy is lent again");
     }
 }
 
