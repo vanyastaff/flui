@@ -515,11 +515,12 @@ impl<C: Connection> Tester<C> {
     ///
     /// ```
     /// # use flui_testing::scenario::{Tester, find};
-    /// # use flui_widgets::{Padding, RawButton, Text};
-    /// let mut t = Tester::mount(
-    ///     RawButton::new(Padding::only(16.0, 0.0, 4.0, 0.0).child(Text::new("Save")))
-    ///         .on_pressed(|_| {}),
-    /// );
+    /// # use flui_painting::styling::Color;
+    /// # use flui_widgets::{Center, ColoredBox, Padding, RawButton, Text};
+    /// let face = Padding::only(16.0, 0.0, 4.0, 0.0).child(Text::new("Save"));
+    /// let face = ColoredBox::new(Color::rgb(0, 0, 80)).child(face);
+    /// let button = RawButton::new(face).on_pressed(|_| {});
+    /// let mut t = Tester::mount(Center::new().child(button));
     /// let label = t.explain(&find::button("Save")).placed.expect("a label is drawn");
     /// assert_eq!(label.right, 6.0);
     /// assert_eq!(label.shifts[0].by.kind, "RenderPadding");
