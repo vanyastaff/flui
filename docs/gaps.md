@@ -1154,15 +1154,15 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Scrolling does not use it: an ancestor hears the scroll views below it through `ScrollListener`, which subscribes to their positions (`crates/flui-widgets/ARCHITECTURE.md`, "A scroll listener subscribes to the positions below it").
 - The entry closes when a production widget listens and another sends through the transport, or when the transport and its six types are deleted.
 
-### Nested 3D transforms flatten
+### Planes that cross in one 3D space are drawn whole
 
-> **Environments:** all · **Who it hurts:** Subtrees that rely on nested 3D transforms composing as one · **Parity:** none yet
+> **Environments:** all · **Who it hurts:** Applications that let two live planes of a `Space3d` cut through each other · **Parity:** none yet
 
-- A transform layer with a perspective row draws its subtree offscreen and composites it through a projective resample ([ADR-0437](adr/ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md) §2): it is the one way to draw under a camera. A canvas op recorded under a matrix with a perspective row is refused by its kind and counted in `DisplayList::refused().perspective` ([ADR-0465](adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) §2), which is the decided rule, not a gap.
-- Transforms with depth terms flatten at each layer (§1), as CSS's flat `transform-style` does: two nested turns about Y compose as two flattenings, not as one 4x4 matrix, so a subtree built for `preserve-3d` draws flattened.
-- Content magnified past `MAX_SUPERSAMPLE` (2.0) by the projection softens.
-- Today such a subtree is a `Scene3dView` with a mesh for each plane and its widget as the surface ([ADR-0438](adr/ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md) §4): its depth buffer orders opaque planes for each pixel, crossing ones included, where Chrome's compositor sorts and splits them through a BSP tree. What it takes: nested `Transform3d` layers that lower onto such a scene, with no scene written by the application.
-- The entry closes when two nested `Transform3d` layers turned about Y draw as one 4x4 matrix, with a readback beside `crates/flui-engine/src/tests/projective_layer_readback.rs`.
+- Several live widgets in one 3D space are the planes of a `Space3d`, which draws them from the farthest ([ADR-0591](adr/ADR-0591-planes-that-share-a-space-are-children-of-one-box-which-orders-them-by-depth.md)). A `Transform3d` inside another draws onto the plane of the outer one, by decision, as CSS's flat `transform-style` does.
+- Two planes that cross have no order: the one that is nearer on the whole where they share the screen is drawn over all of the other, and is hit first over all of it. Three woven in a circle have none either, and the farthest of them is drawn first. Chrome's compositor splits such planes through a BSP tree. What it takes: a composite of one plane's picture in parts, on each side of the line where it meets the other, with smooth cuts, and the same line in the hit walk. Opaque planes that cross can be meshes of a `Scene3dView` with live surfaces ([ADR-0438](adr/ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md) §4), whose depth buffer orders each pixel.
+- The rect a screen reader gets for a plane that goes on past the camera, in a `Space3d` or a `Transform3d`, is wrong: `transformed_rect` in `crates/flui-rendering/src/pipeline/owner/semantics.rs` divides the corners behind the camera by a negative `w`. It takes a cut at the camera, as the order of the planes has.
+- Content magnified past `MAX_SUPERSAMPLE` (2.0) by the projection softens ([ADR-0437](adr/ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md) §2).
+- The entry closes when two crossing planes of a `Space3d` each show the part that is in front, with a readback beside `crates/flui-engine/src/tests/projective_layer_readback.rs`, and the rect of a plane that goes on past the camera is that of what is drawn.
 
 ### Panic holders that hand a payload on without its location
 

@@ -406,6 +406,16 @@ impl Matrix4 {
         Self::skew_2d(skew_x, skew_y)
     }
 
+    /// The camera `distance` in front of the plane `z = 0`, looking at the origin: `w = 1 - z / distance`.
+    ///
+    /// It leaves that plane as it is, draws what is nearer larger, and keeps the depth in `z`.
+    #[must_use]
+    pub const fn camera_at(distance: f64) -> Self {
+        let mut camera = Self::IDENTITY;
+        camera.m[11] = -1.0 / distance;
+        camera
+    }
+
     /// Creates a right-handed perspective projection matrix with `[0.0, 1.0]`
     /// clip-space depth (WebGPU / Metal / Direct3D / Vulkan convention).
     ///
