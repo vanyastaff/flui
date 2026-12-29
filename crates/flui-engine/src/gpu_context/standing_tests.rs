@@ -354,7 +354,7 @@ fn a_standing_image_is_drawn_by_its_frames_alone() {
 #[test]
 fn a_hidden_standing_image_has_no_budget_and_stays() {
     let (mut context, _factory) = noop_context();
-    let slots = SlotMint::default();
+    let mut slots = SlotMint::default();
     let (shown, hidden) = (slots.mint().expect("a slot"), slots.mint().expect("a slot"));
     let target = || SlotTarget::Standing {
         size: size_of(SIDE),
