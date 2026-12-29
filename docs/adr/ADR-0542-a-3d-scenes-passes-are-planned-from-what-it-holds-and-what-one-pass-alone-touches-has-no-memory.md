@@ -5,6 +5,7 @@
 - **Supersedes:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md) §3
   only (the clause that a `Scene3d` and a `CardScene3d` schedule their passes through a
   `RenderGraph`, and the depth and resolve attachments the graph held for them)
+- **Superseded-by:** [ADR-0571](ADR-0571-every-light-of-a-3d-scene-that-casts-a-shadow-draws-it-into-its-tiles-of-one-depth-atlas.md) §2 only (what shadows are drawn into)
 - **Related:**
   [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
   (the frame graph, which keeps the 2D stages, and its option 5, memoryless attachments),
@@ -115,7 +116,7 @@ caller chooses none. The accumulation pass and the composite can be had only fro
   that needs them draws, over the hard limit if it has to. They are not lent by the `TexturePool`, whose texture goes
   back when its handle drops: the scenes of a frame are prepared before the first of them is recorded (ADR-0432), so
   each would hold a set of its own, where the kept set serves them in turn.
-- **The shadow map stays as it was,** one for all scenes.
+- **Shadows have an atlas,** which the scenes of a frame draw into in turn (ADR-0571).
 
 ### §3. A refusal
 
@@ -138,7 +139,7 @@ attachments, resolve targets, sample counts and `PassKind::Render3d` are gone fr
 | Textures a warm frame creates for six opaque viewports of six sizes at 4x | 0 (at `dace335d` 12) | `a_warm_frame_of_many_viewport_sizes_creates_no_texture` |
 | Four-sample colours of one size a frame creates for its 2D passes and its scenes | 1 (at `dace335d` 2) | `a_scene_and_a_path_of_one_size_draw_through_one_colour` |
 
-The bytes are for an image of four bytes a pixel, its shadow map aside.
+The bytes are for an image of four bytes a pixel, its shadow atlas aside.
 
 ### Consequences
 

@@ -449,6 +449,13 @@ mod tests {
     /// The tiles of every number of casting lights lie in the atlas and apart, and the atlas is the
     /// smallest that holds them: one tile takes what the single shadow map took, and the most
     /// lights a scene shades with fill the largest exactly.
+    ///
+    /// Red-check: walk the cells along a diagonal.
+    /// ```diff
+    /// src/replay/scene3d/shadows.rs
+    /// -    (even_bits(index), even_bits(index >> 1))
+    /// +    (even_bits(index), even_bits(index))
+    /// ```
     #[test]
     fn the_tiles_of_every_mix_of_lights_lie_apart_in_the_atlas() {
         for (suns, spots) in (0..=4).flat_map(|suns| (0..=8).map(move |spots| (suns, spots))) {
@@ -497,6 +504,13 @@ mod tests {
 
     /// A light draws what stands in its view and leaves out what does not: of the faces around a
     /// point light above a cube the one that looks down, and of a cube beside that face none.
+    ///
+    /// Red-check: draw everything everywhere.
+    /// ```diff
+    /// src/replay/scene3d/shadows.rs
+    /// -        !outside.contains(&true)
+    /// +        true
+    /// ```
     #[test]
     fn a_view_leaves_out_what_stands_outside_it() {
         let plan = planned(0, 0, 1);

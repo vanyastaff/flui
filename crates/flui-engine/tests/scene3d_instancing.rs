@@ -353,3 +353,43 @@ fn a_face_turned_away_from_the_camera_draws_no_surface() {
         "each further face adds its six levels"
     );
 }
+
+/// A lamp above a cube casts its shadows in one pass, whatever its number of tiles, and draws the
+/// cube only into the face that looks down at it; a warm frame creates no bind group.
+///
+/// Red-check: draw every mesh into every view, five calls more.
+/// ```diff
+/// src/replay/scene3d/shadows.rs
+/// -        !outside.contains(&true)
+/// +        true
+/// ```
+#[test]
+fn a_lamp_draws_its_shadows_in_one_pass_and_a_mesh_in_the_faces_that_see_it() {
+    let Some(gpu) = gpu_or_skip() else {
+        return;
+    };
+    let lit = |casts: bool| {
+        let lamp = PointLight3d::new([0.0, 3.0, 0.0], [1.0; 3], 9.0).shadows(casts);
+        let scene = Scene3d::new(Camera3d::default())
+            .with_lights(Vec::new())
+            .punctual_light(lamp)
+            .with_instance(MeshInstance3d::new(
+                Mesh3d::cube(1.0),
+                PbrMaterial::from_color(Color::WHITE, 0.5),
+                Matrix4::IDENTITY,
+            ));
+        let mut canvas = Canvas::new();
+        canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), scene);
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        let scene = builder.build();
+        let mut painter = painter(&gpu);
+        let _ = frame(&gpu, &mut painter, &scene);
+        let (work, warm_groups) = frame(&gpu, &mut painter, &scene);
+        assert_eq!(warm_groups, 0, "a warm frame creates no bind group");
+        work
+    };
+    let (without, with) = (lit(false), lit(true));
+    assert_eq!(with.render_passes, without.render_passes + 1, "{with:?}");
+    assert_eq!(with.draws, without.draws + 1, "{with:?}");
+}

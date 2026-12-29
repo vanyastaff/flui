@@ -803,6 +803,7 @@ impl<S: Sink> Fingerprint<S> {
                     }
                     self.f32(point.intensity);
                     self.f32(point.range);
+                    self.bool(point.casts_shadows);
                 }
                 crate::scene3d::PunctualLight3d::Spot(spot) => {
                     for v in spot
@@ -817,6 +818,7 @@ impl<S: Sink> Fingerprint<S> {
                     self.f32(spot.range);
                     self.f32(spot.inner_cone_angle);
                     self.f32(spot.outer_cone_angle);
+                    self.bool(spot.casts_shadows);
                 }
             }
         }

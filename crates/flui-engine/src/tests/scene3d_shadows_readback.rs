@@ -19,7 +19,7 @@ const AIM: [f32; 3] = [-1.0, 0.0, -1.0];
 /// How far above the wall the blocker hangs, and half its side.
 const BLOCKER: (f64, f64) = (0.4, 0.1);
 /// The levels a lit pixel and a shadowed one lie on either side of.
-const LIT: u8 = 20;
+const LIT: u8 = 40;
 
 /// The world point on the wall at the centre of pixel `(x, y)`, 50 pixels to a unit.
 fn wall_at(x: u32, y: u32) -> [f64; 2] {
@@ -121,8 +121,18 @@ fn everywhere(_: [f64; 2]) -> bool {
 /// else darkens, whichever kind of light casts it: a point light, a spot light drawn into one
 /// tile, one too wide for a tile, and a directional light that is not the scene's first.
 ///
-/// Red-check: leave the `lift` out of `sampleShadow`, which speckles the wall; take only the first
-/// caster in `Caster::of`, which loses the second sun's shadow.
+/// Red-check: compare the surface where it lies, which speckles the wall, or let only the first sun
+/// cast.
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let position = world_pos + lift;
+/// +    let position = world_pos;
+/// ```
+/// ```diff
+/// src/replay/scene3d/shadows.rs
+/// -        let directional = scene.lights().iter().take(MAX_DIRECTIONAL_LIGHTS);
+/// +        let directional = scene.lights().iter().take(1);
+/// ```
 #[test]
 fn a_shadow_falls_where_the_rays_past_the_blocker_end() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -135,7 +145,8 @@ fn a_shadow_falls_where_the_rays_past_the_blocker_end() {
     let pixels = wall(point(Matrix4::IDENTITY).into());
     assert_shadow(&pixels, "point", shadow(), everywhere);
     let pixels = wall(spot(1.4).into());
-    assert_shadow(&pixels, "wide spot", shadow(), everywhere);
+    let inside_rim = |at: [f64; 2]| at[0] < 1.2;
+    assert_shadow(&pixels, "wide spot", shadow(), inside_rim);
     let pixels = wall(spot(0.7).into());
     let in_cone = |at: [f64; 2]| (at[0] + 0.4).hypot(at[1]) < 0.45;
     assert_shadow(&pixels, "spot", shadow(), in_cone);
@@ -153,8 +164,17 @@ fn a_shadow_falls_where_the_rays_past_the_blocker_end() {
 /// and the shadow is whole there, whichever way the scene is turned: every face draws and is read
 /// with its own right and up.
 ///
-/// Red-check: swap the two origins of a column in `sampleShadow`, or change a sign in `shadowFace`
-/// or an axis in `CUBE`.
+/// Red-check: read the tile of the other face of a pair, or draw a face upside down.
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -        origin = select(origins.xy, origins.zw, (face.index & 1u) == 1u);
+/// +        origin = select(origins.xy, origins.zw, (face.index & 1u) == 0u);
+/// ```
+/// ```diff
+/// src/replay/scene3d/shadows.rs
+/// -    ([0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),
+/// +    ([0.0, -1.0, 0.0], [0.0, 0.0, -1.0]),
+/// ```
 #[test]
 fn a_point_light_casts_through_every_face_and_across_their_edges() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -179,8 +199,12 @@ fn a_point_light_casts_through_every_face_and_across_their_edges() {
 /// With every light a scene shades with casting, the last of them still casts its own: the
 /// others, too faint to see, take the rest of the atlas.
 ///
-/// Red-check: count four cells for a point light in `Caster::cells`, which draws lights over each
-/// other.
+/// Red-check: keep the large cells, and the last tiles lie past the atlas.
+/// ```diff
+/// src/replay/scene3d/shadows.rs
+/// -            _ => (SMALL_CELL, (2048, 2048)),
+/// +            _ => (LARGE_CELL, (2048, 2048)),
+/// ```
 #[test]
 fn the_last_of_twelve_casting_lights_casts_its_shadow() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
