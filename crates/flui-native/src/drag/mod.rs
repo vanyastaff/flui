@@ -8,8 +8,8 @@
 //! share, with the representations the types of an X selection or a Wayland
 //! data offer give and what their bytes are read as (`offers::Kind`), which
 //! the X11 and Wayland files share. `reads` holds the reads of a drop's data
-//! that another application serves on threads of their own, which the Android
-//! and Windows files share. Beside them, one file per platform holds the
+//! that another application serves on threads of their own, which the Android,
+//! Windows and AppKit files share. Beside them, one file per platform holds the
 //! host's one `DragTransport` (the drag position of its table) and what
 //! a window needs to take and start drags:
 //!
@@ -23,7 +23,8 @@
 //!   start;
 //! - `headless`: a double that plays the operating system's side.
 //!
-//! What the first three decide with no OS call (what crosses OLE, what a
+//! What the Windows, AppKit, Android and Web files decide with no OS call (what
+//! crosses OLE, how a drag over the AppKit views is offered and answered, what a
 //! clip offers and holds, how `DataTransfer` types map) is a module of the
 //! file under `forbid(unsafe_code)`, and the file is compiled under
 //! `cfg(any(<os>, test))` with its OS side under `cfg(<os>)`, so every host
