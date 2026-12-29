@@ -301,6 +301,7 @@ fn every_method_the_agent_serves_is_a_window_method_but_the_apps_own() {
     let apps_own = [
         "app.build",
         "app.config",
+        "app.memory",
         "app.trail",
         "session.holds",
         "window.list",

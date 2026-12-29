@@ -4,9 +4,10 @@
 //! scrolls through it, and after each step the app was waited for this command asks it what the step
 //! cost (`perf.stop`: the frames, the views that built) and what is wrong with the screen it led to
 //! (`audit.screen`). A step the exploration hurries past is measured together with the one after it.
+//! Then the ways that led back are gone again and again, and the heap is read after each (`app.memory`).
 //! What comes back is one [`Report`]: a score, the failures with the steps that reach them, the steps
 //! whose frames ran late, the views that build because their parent did and are never skipped, the
-//! defects of the screens.
+//! defects of the screens, the ways there and back that leave memory behind.
 
 mod against;
 mod report;
@@ -32,7 +33,7 @@ use self::report::{
 use crate::build::platform::BuildUnit;
 use crate::commands::drive::trace::printable;
 use crate::commands::run::BuildOf;
-use crate::commands::run::built_app::BuiltApp;
+use crate::commands::run::built_app::{BuiltApp, Heap};
 use crate::error::{CliError, CliResult};
 use crate::{interrupt, ui};
 
@@ -320,7 +321,8 @@ impl Seen {
 ///
 /// [`CliError::BuildFailed`]; [`CliError::Refused`] when the app does not start, when a file asked for
 /// cannot be read or kept, when the check found a
-/// failure (held against an earlier check, one that check had not, or a new kind of defect), and when
+/// failure (held against an earlier check, one that check had not, a new kind of defect or a way that keeps
+/// memory since), and when
 /// the score is under the one asked for.
 pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
     // Before the build, which takes minutes.
@@ -336,6 +338,7 @@ pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
     let app = BuiltApp::build(
         &unit,
         ui::policy().verbosity == ui::Verbosity::Verbose,
+        Heap::Counted,
         &BuildOf::Run,
     )?;
     if let Some(earlier) = &earlier {
@@ -355,13 +358,17 @@ pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
         .steps(asked.steps)
         .lasting(asked.lasting)
         .shortening_for(asked.lasting)
+        .repeating_for(asked.lasting)
         // Those the earlier check had must not end this one before it comes upon a new one.
         .failures(FAILURES + earlier.as_ref().map_or(0, Earlier::failures))
         .interruptible(stop)
         .watch(|progress| {
-            spinner.say(match progress.shortening {
-                Some(steps) => format!("Shortening a failure: {steps} steps reach it"),
-                None => format!(
+            spinner.say(match (progress.shortening, progress.rounds) {
+                (Some(steps), _) => format!("Shortening a failure: {steps} steps reach it"),
+                (None, rounds @ 1..) => {
+                    format!("Checking what stays in memory: {rounds} rounds there and back")
+                }
+                (None, 0) => format!(
                     "Checking: {} steps, {} screens",
                     progress.steps, progress.screens
                 ),

@@ -1053,6 +1053,14 @@ driver = ["flui-app/driver"]
 # start, through the platform's log (target `flui_log::ceiling`).
 release-max-level-info = ["flui-app/release-max-level-info"]
 
+# === Counting the heap ===
+# The application's global allocator is the system's, counted, so that its agent
+# answers what its code holds on the heap (`app.memory`, ADR-0403). `flui check`
+# turns it on to tell what an application keeps of each screen it opens and
+# closes. An application with a `#[global_allocator]` of its own does not build
+# with it.
+heap-count = []
+
 # === Core Features ===
 # Serialization of the value types, in every crate that owns some: geometry
 # (foundation, through painting), paint and style (painting), locale and
