@@ -122,6 +122,8 @@ impl WindowMessages for UiaWindows {
             | WindowStep::Session(_)
             | WindowStep::PointerLocked(_)
             | WindowStep::PlacementChanged
+            | WindowStep::PopupOpened(_)
+            | WindowStep::PopupHidden(_)
             | WindowStep::Closed => {}
         }
     }

@@ -1128,6 +1128,7 @@ fn layout_subtree_borrowed_impl(
     let (
         owes_layout,
         cached_geometry,
+        same_constraints,
         constraints_match,
         has_cached_constraints,
         geometry_degraded,
@@ -1151,7 +1152,8 @@ fn layout_subtree_borrowed_impl(
         // the third is a defect (see the short-circuit below). Collapsing
         // them loses the distinction at the only point that can still tell
         // them apart.
-        let constraints_match = entry.state().has_constraints(&constraints)
+        let same_constraints = entry.state().has_constraints(&constraints);
+        let constraints_match = same_constraints
             || match (entry.state().constraints(), entry.state().geometry()) {
                 (Some(cached), Some(size))
                     if crate::constraints::Constraints::is_tight(cached)
@@ -1184,6 +1186,7 @@ fn layout_subtree_borrowed_impl(
         (
             owes_layout,
             cached_geometry,
+            same_constraints,
             constraints_match,
             has_cached_constraints,
             geometry_degraded,
@@ -1201,6 +1204,11 @@ fn layout_subtree_borrowed_impl(
             // hit, so without this the pass above would look healthy.
             if geometry_degraded {
                 arena.note_degradation();
+            }
+            // The layout holds under constraints other than its own: the node records the ones it
+            // now stands under, which an inspector shows and a later layout from it starts at.
+            if !same_constraints && let Some(entry) = frame.node_mut().as_box_mut() {
+                entry.state_mut().set_constraints(constraints);
             }
             return Ok(geometry);
         }

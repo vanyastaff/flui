@@ -342,6 +342,8 @@ pub struct UiRuntime {
     window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
     /// The ticks of a window's motion tracks ([`RuntimeHostServices::with_track_ticks`]).
     track_ticks: Option<crate::runtime_services::TrackTicksSource>,
+    /// Whether frames move the motion tracks ([`RuntimeHostServices::with_tracks_in_frames`]).
+    tracks_in_frames: bool,
     /// The fan-out of the host's native journal, once the host attached one: the recordings of
     /// the `native` layer join it.
     native_lines: RefCell<Option<agent_record::NativeLines>>,

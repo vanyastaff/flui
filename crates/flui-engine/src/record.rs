@@ -20,6 +20,7 @@ pub(crate) mod effects;
 pub(crate) mod fault;
 pub(crate) mod filter_chain;
 pub(crate) mod frame_text;
+pub(crate) mod glyph_quad;
 pub(crate) mod gpu_pages;
 pub(crate) mod homography;
 pub(crate) mod image_source;

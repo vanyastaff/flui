@@ -583,9 +583,12 @@ use crate::{
     clipboard::cf_html,
     drag::offers::OfferTable,
     owner::panic_boundary::contain_owner_callback,
+    owner::windows::com_apartment::ComApartment,
     owner::windows::control::{OwnerMessages, OwnerPost, OwnerWindow},
     owner::windows::modal_loop::{ModalPacing, PaceClock, PacerThread},
-    owner::windows::{CreatedWindow, DropTarget, HostDrag, WindowMessages, WindowRef, WindowTable},
+    owner::windows::{
+        CreatedWindow, DropTarget, HostDrag, WindowMessages, WindowRef, WindowStep, WindowTable,
+    },
 };
 #[cfg(windows)]
 use crossing::{
@@ -1155,34 +1158,44 @@ impl HostDrag for OleTransfer {
     }
 
     fn register_target(self: Rc<Self>, window: &CreatedWindow) -> Option<Box<dyn DropTarget>> {
-        let hwnd = window.hwnd;
-        let target = ComObject::new(WindowDropTarget::new(window, self));
-        let interface: IDropTarget = target.to_interface();
-        // SAFETY: `hwnd` is the live window this thread just created, in the
-        // OLE apartment the platform entered on it; OLE keeps its own reference
-        // to `interface` until `RevokeDragDrop`.
-        if let Err(error) = unsafe { RegisterDragDrop(hwnd, &interface) } {
-            tracing::warn!(%error, "the window takes no drags: RegisterDragDrop failed");
-            return None;
-        }
-        Some(Box::new(RegisteredTarget {
-            window: window.window(),
-            target,
-            _apartment: std::rc::Rc::clone(&window.apartment),
-        }))
+        let target = WindowDropTarget::new(window, self);
+        register(window.hwnd, target, Rc::clone(&window.apartment))
     }
+}
+
+/// Register `target` with OLE for `hwnd`, a window or a popup of one.
+#[cfg(windows)]
+fn register(
+    hwnd: HWND,
+    target: WindowDropTarget,
+    apartment: Rc<ComApartment>,
+) -> Option<Box<dyn DropTarget>> {
+    let target = ComObject::new(target);
+    let interface: IDropTarget = target.to_interface();
+    // SAFETY: `hwnd` is a live window this thread just created, in the OLE apartment the platform
+    // entered on it; OLE keeps its own reference to `interface` until `RevokeDragDrop`.
+    if let Err(error) = unsafe { RegisterDragDrop(hwnd, &interface) } {
+        tracing::warn!(%error, "the window takes no drags: RegisterDragDrop failed");
+        return None;
+    }
+    Some(Box::new(RegisteredTarget {
+        hwnd,
+        target,
+        apartment,
+    }))
 }
 
 /// One window's drop target as OLE holds it, until the window's class
 /// revokes it.
 #[cfg(windows)]
 struct RegisteredTarget {
-    window: WindowRef,
+    /// The window, or the popup of one, it is registered for.
+    hwnd: HWND,
     target: ComObject<WindowDropTarget>,
     /// The OLE apartment the registration lives in, kept entered until the
     /// target is revoked and dropped: `RevokeDragDrop` after
     /// `OleUninitialize` would reach an OLE that is gone.
-    _apartment: std::rc::Rc<crate::owner::windows::com_apartment::ComApartment>,
+    apartment: Rc<ComApartment>,
 }
 
 #[cfg(windows)]
@@ -1193,12 +1206,16 @@ impl DropTarget for RegisteredTarget {
             crate::owner::windows::com_apartment::thread_in_apartment(),
         ));
         // SAFETY: the window is live until its destruction ends, on its
-        // thread, inside the OLE apartment `_apartment` keeps entered; the
-        // registration being revoked is the one `register_target` made.
-        if let Err(error) = unsafe { RevokeDragDrop(self.window.hwnd()) } {
+        // thread, inside the OLE apartment `apartment` keeps entered; the
+        // registration being revoked is the one `register` made.
+        if let Err(error) = unsafe { RevokeDragDrop(self.hwnd) } {
             tracing::debug!(%error, "RevokeDragDrop failed");
         }
         self.target.revoke();
+    }
+
+    fn for_popup(&self, popup: HWND) -> Option<Box<dyn DropTarget>> {
+        register(popup, self.target.beside()?, Rc::clone(&self.apartment))
     }
 
     #[cfg(test)]
@@ -1330,7 +1347,17 @@ impl PlatformDragSource for Win32DragSource {
 #[cfg(windows)]
 #[derive(Default)]
 pub(crate) struct DropTargetRegistration {
-    windows: WindowTable<Box<dyn DropTarget>>,
+    windows: WindowTable<Rc<dyn DropTarget>>,
+    /// The targets of the popups on the screen, each beside its window's.
+    popups: RefCell<Vec<PopupTarget>>,
+}
+
+/// A popup of a window, and its target.
+#[cfg(windows)]
+struct PopupTarget {
+    window: WindowRef,
+    popup: HWND,
+    target: Box<dyn DropTarget>,
 }
 
 #[cfg(windows)]
@@ -1345,9 +1372,23 @@ impl DropTargetRegistration {
 
     /// Revoke a registration the table handed out, with no borrow held,
     /// since leaving runs the window's callbacks.
-    fn revoke(taken: Option<(WindowRef, Box<dyn DropTarget>)>) {
+    fn revoke(taken: Option<(WindowRef, Rc<dyn DropTarget>)>) {
         if let Some((_, target)) = taken {
             target.revoke();
+        }
+    }
+
+    /// Revoke the targets of the popups `gone` names, each with no borrow held, since leaving runs
+    /// the window's callbacks.
+    fn revoke_popups(&self, gone: impl Fn(&PopupTarget) -> bool) {
+        loop {
+            let taken = {
+                let mut popups = self.popups.borrow_mut();
+                let at = popups.iter().position(&gone);
+                at.map(|at| popups.swap_remove(at))
+            };
+            let Some(taken) = taken else { return };
+            taken.target.revoke();
         }
     }
 }
@@ -1356,11 +1397,31 @@ impl DropTargetRegistration {
 impl WindowMessages for DropTargetRegistration {
     fn created(&self, window: &CreatedWindow) {
         if let Some(target) = Rc::clone(&window.drag).register_target(window) {
-            self.windows.put(window.window(), target);
+            self.windows.put(window.window(), Rc::from(target));
+        }
+    }
+
+    fn step(&self, window: WindowRef, step: WindowStep) {
+        match step {
+            WindowStep::PopupOpened(popup) => {
+                // Registered with the table released: the diagnostics are code of others.
+                let own = self.windows.read(window, Rc::clone);
+                let target = own.and_then(|own| own.for_popup(popup));
+                if let Some(target) = target {
+                    self.popups.borrow_mut().push(PopupTarget {
+                        window,
+                        popup,
+                        target,
+                    });
+                }
+            }
+            WindowStep::PopupHidden(popup) => self.revoke_popups(|held| held.popup == popup),
+            _ => {}
         }
     }
 
     fn destroyed(&self, window: WindowRef) {
+        self.revoke_popups(|held| held.window == window);
         Self::revoke(self.windows.take(window.identity()));
     }
 
@@ -1372,9 +1433,10 @@ impl WindowMessages for DropTargetRegistration {
         _lparam: LPARAM,
     ) -> Option<LRESULT> {
         if msg == WM_NCDESTROY {
-            // The window's last message: the target of a window whose
-            // destruction was not announced goes with it. Heard, not
+            // The window's last message: the targets of a window or popup whose
+            // destruction was not announced go with it. Heard, not
             // answered.
+            self.revoke_popups(|held| held.window.hwnd() == hwnd || held.popup == hwnd);
             Self::revoke(self.windows.take_handle(hwnd));
         }
         None
@@ -1388,6 +1450,7 @@ pub(crate) mod testing {
     use std::cell::RefCell;
     use std::rc::{Rc, Weak};
 
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Ole::IDropTarget;
 
     use super::DropTargetRegistration;
@@ -1421,6 +1484,23 @@ pub(crate) mod testing {
     /// The drop target `window` registered, as OLE holds it.
     pub(crate) fn target_of(window: WindowRef) -> Option<IDropTarget> {
         read(window, |target| target.interface())
+    }
+
+    /// The drop targets of `window`'s popups on the screen, and the windows they are for.
+    pub(crate) fn targets_of_popups(window: WindowRef) -> Vec<(HWND, IDropTarget)> {
+        let of_window = |hook: std::rc::Rc<DropTargetRegistration>| {
+            let popups = hook.popups.borrow();
+            let own = popups.iter().filter(|held| held.window == window);
+            own.map(|held| (held.popup, held.target.interface()))
+                .collect::<Vec<_>>()
+        };
+        MADE.with(|made| {
+            let made = made.borrow();
+            made.iter()
+                .filter_map(Weak::upgrade)
+                .flat_map(of_window)
+                .collect()
+        })
     }
 
     /// The scale `window`'s drop target reports positions at.

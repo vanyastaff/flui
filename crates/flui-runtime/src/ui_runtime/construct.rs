@@ -143,6 +143,7 @@ impl UiRuntime {
             floor_owed,
             window_snapshot,
             track_ticks,
+            tracks_in_frames,
         } = services;
 
         // The ui_runtime's scheduler fires the SAME platform wake its presentation
@@ -257,6 +258,7 @@ impl UiRuntime {
             floor_owed,
             window_snapshot,
             track_ticks,
+            tracks_in_frames,
             native_lines: RefCell::new(None),
             wake,
             owner_turn,
