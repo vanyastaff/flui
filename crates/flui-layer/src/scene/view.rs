@@ -58,4 +58,12 @@ impl PopupView {
         let to_corner = self.corner - page;
         Matrix4::scaling(scale, scale, 1.0) * Matrix4::translation(to_corner.x, to_corner.y, 0.0)
     }
+
+    /// Takes a device pixel of the page, counted from the page's corner, to one of the surface.
+    #[must_use]
+    pub fn page_to_surface(&self) -> Matrix4 {
+        let corner = self.to_surface(Point::new(0.0, 0.0));
+        let (left, top, _) = corner.translation_component();
+        Matrix4::translation(left, top, 0.0)
+    }
 }
