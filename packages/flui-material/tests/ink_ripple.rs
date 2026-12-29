@@ -645,8 +645,18 @@ pub fn a_settled_well_detaches_its_painter() {
 /// where the pointer returns midway, and stays once the first fade's end has passed; a fade that
 /// runs to its end takes the painter off.
 ///
-/// Red-check: leave out `IndicationPainter::motion_settled`, and the painter stays; let the layer
-/// go where its target shows nothing, and the fade is cut at its start.
+/// Red-check: do not hand the report on, and the painter stays.
+/// ```diff
+/// src/ripple.rs
+/// -        self.indication.layer_settled(at);
+/// +        let _ = at;
+/// ```
+/// Red-check: take the target for what is shown, and the fade is cut at its start.
+/// ```diff
+/// src/ripple.rs
+/// -                (layer.as_ref()).is_some_and(|layer| !layer.value().is_transparent())
+/// +                (layer.as_ref()).is_some_and(|layer| !layer.target().is_transparent())
+/// ```
 pub fn a_hover_fades_with_no_frame_of_the_tree() {
     let mut t = mount(tinted(well()));
     let painted = |t: &mut Tester| {

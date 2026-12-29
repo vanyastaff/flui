@@ -763,8 +763,17 @@ impl ViewState<Lamp> for LampState {
 /// curve the raster side is not told calls the painter at each frame, and a stopped clock and a
 /// tree without one are drawn as they stand.
 ///
-/// Red-check: `ColorMotion::follow` without the clock of the runtime states no track; `settle`
-/// that lets go of any run ends the one stated after the report's.
+/// Red-check: follow without the clock of the runtime, and no track is stated.
+/// ```diff
+/// src/animated/color_motion.rs
+/// -        self.motion.set_clock(scope.clock.clone());
+/// ```
+/// Red-check: let go of any run, and the one stated after the report's ends.
+/// ```diff
+/// src/animated/tracked_motion.rs
+/// -        if (self.run.as_ref()).is_some_and(|run| run.settles_at() <= at) {
+/// +        if self.run.is_some() {
+/// ```
 pub(crate) fn a_painters_colour_moves_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
     let switch = Rc::default();

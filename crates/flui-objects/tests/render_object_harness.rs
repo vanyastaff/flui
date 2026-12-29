@@ -5352,9 +5352,26 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
 /// same track. Where a painter panics as it is told, the other is told and both paint again. A
 /// bounded drawing and a canvas apart from a scene take the resting colour at once.
 ///
-/// Red-check: leave `end_own_save` out of `draw_in_moving_color`, and the ink stands at 5; leave
-/// the report out of `paint_with`, and the tint stays; resume the panic before the other painter
-/// or the mark, and it is not told or not painted.
+/// Red-check: leave the report out of a paint, and the tint stays.
+/// ```diff
+/// src/proxy/custom_paint.rs
+/// -            CustomPaintContext::paint_with(ctx, background.as_ref(), self.settled);
+/// +            CustomPaintContext::paint_with(ctx, background.as_ref(), None);
+/// ```
+/// Red-check: leave out the mark a panic would lose, and the painters are not painted again.
+/// ```diff
+/// src/proxy/custom_paint.rs
+///          let impact = flui_rendering::RenderUpdateImpact::PAINT;
+///          let mut failure = FirstPanic::new();
+///          for painter in [&self.painter, &self.foreground_painter]
+///              .into_iter()
+///              .flatten()
+///          {
+///              failure.contain(|| painter.motion_settled(at));
+///          }
+/// -        if failure.is_held()
+/// +        if false
+/// ```
 fn harness_custom_paint_states_the_track_of_a_painters_colour() {
     use flui_layer::testing::inspect::tints_at;
     use flui_layer::{ColorTrack, CubicBezier, CubicBezierTrack, TrackTime};
