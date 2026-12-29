@@ -613,16 +613,16 @@ impl PipelineCell {
         );
     }
 
-    /// Reports the version the patch of the last frame was applied as
+    /// Reports that the patch of the last frame was applied to `scene`
     /// ([`PipelineOwner::scene_applied`]).
     ///
     /// # Panics
     ///
     /// As [`Self::with_mut`]: when a `with`/`with_mut` borrow from this cell
     /// is live.
-    pub fn scene_applied(&self, version: &flui_layer::SceneVersion) {
+    pub fn scene_applied(&self, scene: &flui_layer::SceneOwner) {
         // Announced once the owner is back in its slot: that runs code the pipeline does not own.
-        if let Some(applied) = self.with_mut(|owner| owner.scene_applied(version)) {
+        if let Some(applied) = self.with_mut(|owner| owner.scene_applied(scene)) {
             applied.announce();
         }
     }

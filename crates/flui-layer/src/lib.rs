@@ -119,10 +119,11 @@ pub use link::LayerLink;
 pub use scene::SubtreeBounds;
 pub use scene::{
     AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark,
-    ContentVersion, Entry, EntryAddress, EntryIndex, LeaderPlacement, Lineage, Placement,
-    PopupView, Reclaimed, RedrawScratch, ReleasedContents, Scene, SceneBackground, SceneError,
-    SceneNode, SceneNodeId, SceneNodeMarker, SceneOp, SceneOwner, ScenePublication, SceneVersion,
-    SceneVersionId, SceneWriter, SubtreeCull, SubtreeCullScratch, SurfaceKey, WatchedLeaders,
+    ContentVersion, Entry, EntryAddress, EntryIndex, LeaderPlacement, Lineage, MovedFollowers,
+    Placement, PopupView, Reclaimed, RedrawScratch, ReleasedContents, Scene, SceneBackground,
+    SceneError, SceneNode, SceneNodeId, SceneNodeMarker, SceneOp, SceneOwner, ScenePublication,
+    SceneVersion, SceneVersionId, SceneWriter, SubtreeCull, SubtreeCullScratch, SurfaceKey,
+    WatchedLeaders,
 };
 pub use scene_snapshot::SceneSnapshot;
 pub use texture_registry::{
