@@ -37,6 +37,8 @@ pub mod physical_keys;
 pub(crate) mod presses;
 pub(crate) mod regions;
 pub(crate) mod scroll;
+#[cfg(any(windows, test))]
+pub(crate) mod view_routes;
 
 #[doc(hidden)]
 pub mod android;
