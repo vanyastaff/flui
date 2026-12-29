@@ -1135,6 +1135,10 @@ fn toolbar_pages() {
                 crate::toolbar_pages::a_toolbar_s_page_buttons_step_between_its_pages as fn(),
             ),
             (
+                "toolbar_pages::a_page_button_s_look_is_given_its_states",
+                crate::toolbar_pages::a_page_button_s_look_is_given_its_states,
+            ),
+            (
                 "toolbar_pages::a_toolbar_starts_from_its_first_page_when_its_items_change",
                 crate::toolbar_pages::a_toolbar_starts_from_its_first_page_when_its_items_change,
             ),
