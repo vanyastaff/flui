@@ -145,8 +145,8 @@ pub struct ItemAppearance {
     /// that holds a value that is not finite leaves the item out: neither painted, hit nor
     /// published.
     pub transform: Option<Matrix4>,
-    /// The item's opacity, held to 0 to 1; one that is not a number is 1. An item at 0 is not
-    /// painted, and is still hit and published.
+    /// The item's opacity, held to 0 to 1; one that is not a number is 1. Nothing of an item at 0 is
+    /// seen, and it is still hit and published.
     pub opacity: Option<f32>,
 }
 
