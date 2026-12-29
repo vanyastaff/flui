@@ -146,8 +146,8 @@ fn image_shown(
     return vec4<f32>(shown * color.a, color.a);
 }
 
-// The straight colour `texel` of an image at `uv`, for a window whose headroom is
-// `headroom`, with level zero of its gain map.
+// The premultiplied `texel` of an image at `uv`, as a window whose headroom is `headroom`
+// shows it, with level zero of its gain map.
 //
 // `textureSampleLevel` reads the map, so the call needs no uniform control flow.
 fn image_sample(
@@ -162,5 +162,5 @@ fn image_sample(
     if (weight > 0.0) {
         map = textureSampleLevel(image_gain_map, map_sampler, uv, 0.0);
     }
-    return vec4<f32>(image_rendition(range, texel.rgb, map, weight, headroom), texel.a);
+    return image_shown(range, texel, map, weight, headroom);
 }

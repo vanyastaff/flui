@@ -310,14 +310,13 @@ lists the core ones, and `--caps` adds groups:
 
 | Group | Tools |
 |-------|-------|
-| core | `window_list`, `window_snapshot` (the accessibility tree), `window_screenshot` (an image), `window_log` (panics a view or a callback contained, dropped frames), `element_locate`, `element_tap`, `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `element_perform_action`, `wait_until` |
+| core | `window_list`, `window_snapshot` (the accessibility tree), `window_screenshot` (an image), `window_log` (panics a view or a callback contained, dropped frames), `element_locate`, `element_tap`, `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `element_perform_action`, `audit_screen` (what is wrong with the screen: content with no room, cut text, a control nobody can reach, name or read), `wait_until` |
 | `control` | `app_reload`, `app_process`, `app_explore` (looks for what nobody tried), `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `window_dialog`, `dialog_set_answerer` and `dialog_answer` (a dialog of the system, answered in its place), `app_build`, `app_config` and the overlays |
 | `input` | the other gestures (a drag, a swipe, a pinch, a long press), raw input, `element_actionability` and the input journal |
 | `inspect` | the widget, render and layer trees |
 | `pixels` | `window_rendered_screenshot` |
 | `record` | `window_announcements` |
 | `perf` | `perf_start` and `perf_stop` |
-| `audit` | `audit_accessibility` |
 
 `--tools` and `--exclude-tools` choose tools by name, and `--read-only` leaves out
 all that change the app. Reads go over an observer's connection, so the driver's

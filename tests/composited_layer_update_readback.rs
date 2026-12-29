@@ -280,7 +280,7 @@ fn mount_clip_rrect(radius: f64) -> (PipelineOwner, flui_foundation::RenderId) {
         box_node(RenderFlex::row())
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
-                    box_node(RenderPadding::all(20.0)).child(
+                    box_node(Mounted::new(RenderPadding::all(20.0))).child(
                         box_node(Mounted::new(rounded_clip(radius)))
                             .label("clip")
                             .child(box_node(RenderColoredBox::red(40.0, 40.0))),

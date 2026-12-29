@@ -5,6 +5,7 @@
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::{Leaf, RenderId, Single};
 use flui_objects::RenderConstrainedBox;
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     context::{BoxHitTestContext, BoxLayoutContext},
@@ -144,9 +145,9 @@ pub(crate) fn a_baseline_moved_below_a_relayout_boundary_moves_its_reader() {
         })
         .label("leaf");
         let child = if forwarded {
-            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                SIDE, SIDE,
-            ))))
+            box_node(Mounted::new(RenderConstrainedBox::new(
+                BoxConstraints::tight(Size::new(SIDE, SIDE)),
+            )))
             .label("proxy")
             .child(leaf)
         } else {

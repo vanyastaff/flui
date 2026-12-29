@@ -285,9 +285,10 @@ the platform backend and the raster executor remain the three owners of ADR-0037
   ADR-0017 §3 and the ADR-0003 fixpoint stay and the phase order above keeps between-pass
   servicing. A superseding ADR needs the four conditions recorded there.
 - **Runtime concurrency.** One owner thread hosting isolated UI runtimes is ADR-0091's decision.
-- **A public embedder API.** `UiRuntime` is `pub` because `flui-app` and `flui-testing` drive its
-  frame, and `OwnerHost` is `pub` only for `flui-app`; the crate's kind is `internal`. A
-  supported embedder surface is still designed separately, as ADR-0027 §9 says.
+- **A public embedder API.** `UiRuntime` is `pub` because the hosts (`flui-app`, `flui-embed` and
+  `flui-testing`) drive its frame, and `OwnerHost` is `pub` only for `flui-app`; the crate's kind is
+  `internal`. What an application embeds is `flui-embed`'s `EmbeddedUi`
+  ([ADR-0554](ADR-0554-an-application-that-runs-its-own-loop-turns-an-interface-and-draws-it-on-its-own-device.md)).
 
 ## Alternatives considered
 

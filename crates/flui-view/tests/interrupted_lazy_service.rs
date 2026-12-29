@@ -14,6 +14,7 @@ use flui_foundation::panic::payload_text;
 use flui_objects::{RenderConstrainedBox, RenderSizedBox};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::LifecycleHook;
 use flui_view::element::SliverList;
@@ -441,13 +442,16 @@ struct AsHighAsAnItem {
 
 impl RenderView for AsHighAsAnItem {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderConstrainedBox;
+    type RenderObject = Mounted<RenderConstrainedBox>;
 
     fn create_render_object(
         &self,
         _ctx: &flui_view::RenderObjectContext<'_>,
     ) -> Self::RenderObject {
-        RenderConstrainedBox::new(BoxConstraints::tight(Size::new(100.0, ITEM_EXTENT)))
+        Mounted::new(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+            100.0,
+            ITEM_EXTENT,
+        ))))
     }
 
     fn update_render_object(

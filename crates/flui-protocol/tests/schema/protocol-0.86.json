@@ -1185,6 +1185,18 @@
         {
           "const": "text_contrast",
           "type": "string"
+        },
+        {
+          "const": "content_overflow",
+          "type": "string"
+        },
+        {
+          "const": "text_cut",
+          "type": "string"
+        },
+        {
+          "const": "unreachable",
+          "type": "string"
         }
       ]
     },
@@ -7551,9 +7563,6 @@
           "$ref": "#/$defs/Capability"
         },
         "maximizes": {
-          "$ref": "#/$defs/Capability"
-        },
-        "menu_bar": {
           "$ref": "#/$defs/Capability"
         },
         "minimizes": {
@@ -17827,18 +17836,6 @@
       "served_by": "agent",
       "tier": "control"
     },
-    "audit.accessibility": {
-      "effect": "read_only",
-      "leaves": "nothing",
-      "output": {
-        "$ref": "#/$defs/AuditReport"
-      },
-      "params": {
-        "$ref": "#/$defs/AuditParams"
-      },
-      "served_by": "agent",
-      "tier": "audit"
-    },
     "audit.screen": {
       "effect": "read_only",
       "leaves": "nothing",
@@ -17848,7 +17845,7 @@
       "params": {
         "$ref": "#/$defs/AuditParams"
       },
-      "served_by": "driver",
+      "served_by": "agent",
       "tier": "core"
     },
     "clock.set": {

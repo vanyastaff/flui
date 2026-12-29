@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, DrivenController};
+use flui_rendering::layout::Mounted;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView, StatelessView};
 use flui_view::{BoxedView, IntoView, ViewExt, ViewState};
@@ -199,7 +200,7 @@ pub(crate) fn hidden_without_maintain_state_shows_the_default_replacement() {
     // replacement are the only boxes, both empty.
     let sizes: Vec<Option<Size>> = t
         .frame()
-        .render_all::<RenderConstrainedBox>()
+        .render_all::<Mounted<RenderConstrainedBox>>()
         .into_iter()
         .map(|laid| laid.size)
         .collect();

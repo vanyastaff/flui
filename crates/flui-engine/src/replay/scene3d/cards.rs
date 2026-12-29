@@ -16,7 +16,7 @@ use crate::{
 use super::{
     IsolatedSurface, SpatialViewport,
     bindings::GroupLayouts,
-    cleared_image, load_material_color_image,
+    cleared_image, load_color_texture,
     passes::{SceneShape, SceneTargets, draw_composite},
     pipelines::SidedPipelines,
     uniforms::ProjectiveCardUniforms,
@@ -95,9 +95,13 @@ impl GpuReplay {
                 (pooled.view().clone(), None, 1.0_f32)
             } else if let SurfaceContent::Image(ref img) = card.content {
                 loaded_any_image = true;
-                let (v, range) = load_material_color_image(resources, img)
-                    .unwrap_or_else(|| (white_fallback.clone(), None));
-                (v, range, 0.0_f32)
+                match load_color_texture(resources, img) {
+                    Some(texture) => {
+                        let is_premul = if texture.is_premultiplied { 1.0 } else { 0.0 };
+                        (texture.view, texture.range, is_premul)
+                    }
+                    None => (white_fallback.clone(), None, 1.0),
+                }
             } else {
                 (white_fallback.clone(), None, 1.0_f32)
             };

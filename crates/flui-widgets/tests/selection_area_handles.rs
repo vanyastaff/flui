@@ -46,6 +46,7 @@ use flui_platform::input::pointer::{
     PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerMove,
     PointerPosition, PointerPress, PointerRelease, PointerSample, PointerSource,
 };
+use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::layout::Mounted;
 use flui_semantics::{DocumentPosition, DocumentSelection};
@@ -1020,6 +1021,9 @@ pub(crate) fn a_handle_past_the_edge_of_a_clipped_text_takes_no_touch() {
     let first = scene.handle_at(start);
     scene.touch_drag(first, shifted(first, -start, 0.0));
     assert_eq!(scene.selected().as_deref(), Some("alpha beta"));
+    scene
+        .t
+        .expect_finding(AuditRule::TextCut, "the text is cut on purpose");
     scene.t.finish();
 }
 
@@ -1069,6 +1073,9 @@ pub(crate) fn a_handle_hangs_from_the_shown_part_of_a_clipped_line() {
     let shown = scene.handle_at(end);
     scene.touch_drag(shown, shifted(shown, width_of(WORDS) + 10.0 - end, 0.0));
     assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
+    scene
+        .t
+        .expect_finding(AuditRule::TextCut, "the text is cut on purpose");
     scene.t.finish();
 }
 

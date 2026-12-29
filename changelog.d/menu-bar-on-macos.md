@@ -12,7 +12,7 @@
   and `TestPlatform` opens it, asks an entry and chooses it.
 
 - **`flui-protocol`**: a native recording says whether its window has menus in the system's bar
-  (`menu_bar`); protocol 0.86.
+  (`menu_bar`); protocol 0.87.
 
 ### Changed
 

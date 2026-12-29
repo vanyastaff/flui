@@ -1,0 +1,47 @@
+error[E0382]: use of moved value: `child`
+  --> tests/compile_fail/a_child_is_laid_out_once.rs:21:22
+   |
+19 |         let child = child.expect("a child");
+   |             ----- move occurs because `child` has type `Kid<'_>`, which does not implement the `Copy` trait
+20 |         let first = child.layout(room)?;
+   |                           ------------ `child` moved due to this method call
+21 |         let second = child.layout(room)?;
+   |                      ^^^^^ value used here after move
+   |
+note: `flui_rendering::layout::Kid::<'p>::layout` takes ownership of the receiver `self`, which moves `child`
+  --> src/layout/box_layout.rs
+   |
+   | impl<'p> Kid<'p> {
+...
+   |     pub fn layout(self, room: Room) -> RenderResult<Laid<'p>> {
+   |                   ^^^^
+
+error[E0382]: borrow of moved value: `child`
+  --> tests/compile_fail/a_child_is_laid_out_once.rs:22:9
+   |
+19 |         let child = child.expect("a child");
+   |             ----- move occurs because `child` has type `Kid<'_>`, which does not implement the `Copy` trait
+20 |         let first = child.layout(room)?;
+21 |         let second = child.layout(room)?;
+   |                            ------------ `child` moved due to this method call
+22 |         child.ask(room)?;
+   |         ^^^^^ value borrowed here after move
+
+error[E0382]: use of moved value: `first`
+  --> tests/compile_fail/a_child_is_laid_out_once.rs:24:9
+   |
+20 |         let first = child.layout(room)?;
+   |             ----- move occurs because `first` has type `Laid<'_>`, which does not implement the `Copy` trait
+...
+23 |         first.place(Offset::ZERO);
+   |               ------------------- `first` moved due to this method call
+24 |         first.place(Offset::ZERO);
+   |         ^^^^^ value used here after move
+   |
+note: `flui_rendering::layout::Laid::<'_>::place` takes ownership of the receiver `self`, which moves `first`
+  --> src/layout/box_layout.rs
+   |
+   | impl Laid<'_> {
+...
+   |     pub fn place(self, at: Offset) {
+   |                  ^^^^

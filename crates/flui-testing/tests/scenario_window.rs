@@ -15,6 +15,7 @@ use flui_protocol::geometry::{LogicalInsets, LogicalSize};
 use flui_protocol::method::{WindowEnvironment, WindowPlacement};
 use flui_protocol::session::{Platform, WindowParams};
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_semantics::SemanticsRole;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{TestError, TestWindow, Tester, WindowSpec, find};
@@ -163,7 +164,7 @@ fn laid_out(constrain: Constrain) -> Option<Size> {
     let mut t = Tester::mount(constrain.child(child()));
     let size = t
         .frame()
-        .geometry::<RenderConstrainedBox>(&find::id("child"))
+        .geometry::<Mounted<RenderConstrainedBox>>(&find::id("child"))
         .expect("one sized box under the group")
         .size;
     t.finish();
