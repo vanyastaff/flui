@@ -76,6 +76,8 @@ pub(crate) enum Selection<'a> {
 pub(crate) struct Build<'a> {
     dir: &'a Path,
     selection: Selection<'a>,
+    /// Those the target built requires.
+    required: &'a [String],
     features: &'a [String],
 }
 
@@ -86,6 +88,7 @@ impl<'a> Build<'a> {
         Self {
             dir,
             selection: Selection::Default,
+            required: &[],
             features: &[],
         }
     }
@@ -110,7 +113,13 @@ impl<'a> Build<'a> {
             Selection::Package(&package.name)
         };
         self.selecting(selection)
-            .features(&package.required_features)
+            .requiring(&package.required_features)
+    }
+
+    /// The build of a target that requires `required`, which [`Self::features`] does not replace.
+    #[must_use]
+    fn requiring(self, required: &'a [String]) -> Self {
+        Self { required, ..self }
     }
 
     /// The build that also turns on `features`, each as `cargo --features`
@@ -541,10 +550,11 @@ impl Declarations {
     /// members.
     pub(crate) fn collect(build: Build<'_>, targets: &[&str]) -> BuildResult<Self> {
         let mut joined = Self::default();
+        let features = [build.required, build.features].concat();
         for target in targets {
             let mut options = vec!["--filter-platform".to_owned(), (*target).to_owned()];
-            if !build.features.is_empty() {
-                options.extend(["--features".to_owned(), build.features.join(",")]);
+            if !features.is_empty() {
+                options.extend(["--features".to_owned(), features.join(",")]);
             }
             let metadata = cargo_metadata::MetadataCommand::new()
                 .current_dir(build.dir)
@@ -576,7 +586,7 @@ impl Declarations {
                     target,
                     edges,
                     root,
-                    features: build.features,
+                    features: &features,
                 },
                 &metadata,
             )?;
@@ -1582,9 +1592,12 @@ mod tests {
                 links_dev_dependencies: false,
                 required_features: vec!["one".to_owned()],
             };
-            let built = Declarations::collect(Build::at(&app).of_built(Some(&package)), &[target])
-                .expect("declarations")
-                .require_one_instance(target);
+            let built = Declarations::collect(
+                Build::at(&app).of_built(Some(&package)).features(&[]),
+                &[target],
+            )
+            .expect("declarations")
+            .require_one_instance(target);
             if built.is_err() {
                 failures.push(format!(
                     "{target} whose target requires the feature: {built:?}"

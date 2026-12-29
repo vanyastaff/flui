@@ -253,7 +253,10 @@ impl Frames {
     /// The time frames ran late for each second measured, in milliseconds; `None` where no frame was
     /// measured.
     pub(super) fn late_a_second(&self) -> Option<f64> {
-        (self.count > 0 && self.measured_s > 0.0).then_some(self.late_ms / self.measured_s)
+        (self.count > 0 && self.measured_s > 0.0)
+            .then_some(self.late_ms / self.measured_s)
+            // A kept report may hold any two numbers.
+            .filter(|late| late.is_finite())
     }
 
     /// The frame time 95 of 100 frames stayed under, where the spans kept every frame.

@@ -240,15 +240,15 @@ impl Seen {
                 .or_default()
                 .insert(finding.node);
         }
-        let mut kinds: BTreeMap<(String, String), (String, usize)> = BTreeMap::new();
+        let mut kinds: BTreeMap<(String, String), (String, BTreeSet<ElementRef>)> = BTreeMap::new();
         for ((rule, detail), elements) in &elements {
             let kind = kinds
                 .entry((rule.clone(), without_measures(detail)))
-                .or_insert_with(|| (detail.clone(), 0));
-            kind.1 += elements.len();
+                .or_insert_with(|| (detail.clone(), BTreeSet::new()));
+            kind.1.extend(elements.iter().copied());
         }
         for (key, (detail, elements)) in kinds {
-            let elements = u32::try_from(elements).unwrap_or(u32::MAX);
+            let elements = u32::try_from(elements.len()).unwrap_or(u32::MAX);
             let rule = key.0.clone();
             let kind = self.defect_kinds.entry(key).or_insert(DefectKind {
                 rule,
@@ -594,15 +594,19 @@ mod tests {
             (unchecked.audits, unchecked.reason.as_str()),
             (1, "no frame")
         );
-        let sized = [finding(1, "9 px wide"), finding(2, "8.5 px wide")];
+        let sized = [
+            finding(1, "9 px wide"),
+            finding(1, "7 px wide"),
+            finding(2, "8.5 px wide"),
+        ];
         seen.audited(5, AuditReport::new(rules(), sized.to_vec()));
         let kinds: Vec<_> = (seen.defect_kinds.values())
             .map(|kind| (kind.detail.as_str(), kind.elements))
             .collect();
         assert_eq!(
             kinds,
-            [("8.5 px wide", 2), (unnamed, 3)],
-            "two wordings of one kind, on one screen"
+            [("7 px wide", 2), (unnamed, 3)],
+            "three wordings of one kind, on two elements"
         );
         // The findings an audit left unread are those of one screen, however often it is audited.
         for left_unread in [12, 5, 12] {

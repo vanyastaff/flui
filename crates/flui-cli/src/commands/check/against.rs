@@ -189,7 +189,7 @@ pub(super) struct Against {
     pub(super) unseen_defects: Vec<DefectKind>,
     /// The kinds both had that more elements show at once now.
     pub(super) spread_defects: Vec<Spread>,
-    /// Which of the two checks audited no screen, whose defects are then not compared.
+    /// Why no defect of a screen is compared: a check audited none.
     pub(super) unaudited: Option<&'static str>,
     /// The rules a check never ran, whose defects are not compared.
     pub(super) uncompared_rules: BTreeSet<String>,
@@ -239,8 +239,9 @@ impl Against {
                 .collect()
         };
         let unaudited = match (then.audits.answered, now.audits.answered) {
-            (0, _) => Some("the earlier check"),
-            (_, 0) => Some("this check"),
+            (0, 0) => Some("neither check audited a screen"),
+            (0, _) => Some("the earlier check audited no screen"),
+            (_, 0) => Some("this check audited no screen"),
             _ => None,
         };
         // An audit that judged some texts and not others says that the rule did not run, and may have
@@ -389,11 +390,8 @@ impl fmt::Display for Against {
             }
             rest(f, lines.len())?;
         }
-        if let Some(which) = self.unaudited {
-            writeln!(
-                f,
-                "  screen defects not compared: {which} audited no screen"
-            )?;
+        if let Some(why) = self.unaudited {
+            writeln!(f, "  screen defects not compared: {why}")?;
         }
         if !self.uncompared_rules.is_empty() {
             let rules: Vec<_> = self.uncompared_rules.iter().map(String::as_str).collect();
@@ -577,6 +575,7 @@ mod tests {
         for (then, now, which) in [
             (&blind, &pale, "the earlier check audited no screen"),
             (&pale, &blind, "this check audited no screen"),
+            (&blind, &blind, "neither check audited a screen"),
         ] {
             let told = against(then, now);
             assert!(told.new_defects.is_empty() && told.unseen_defects.is_empty());
