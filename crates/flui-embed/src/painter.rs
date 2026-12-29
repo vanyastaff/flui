@@ -291,6 +291,7 @@ impl EmbeddedPainter {
         match stage.sender.take_failure(stage.slot) {
             Some(SlotFailure::Refused(error)) => refused = Some(error),
             Some(SlotFailure::Panicked(caught)) => self.link.report(caught),
+            Some(failure) => tracing::error!(?failure, "an embedded frame failed"),
             None => {}
         }
         if let Some(caught) = stage.sender.take_left_out_panic(stage.slot) {
@@ -431,6 +432,10 @@ impl Stage {
             Some(SlotFailure::Refused(error)) => return Err(error.into()),
             Some(SlotFailure::Panicked(caught)) => {
                 link.report(caught);
+                return Err(PaintError::Failed);
+            }
+            Some(failure) => {
+                tracing::error!(?failure, "an embedded interface got no slot");
                 return Err(PaintError::Failed);
             }
             None => {}
