@@ -101,15 +101,16 @@ fn inset_clip() -> InsetClip {
     }
 }
 
+/// A motion whose owner is gone.
 fn size_motion() -> SizeMotionHandle {
-    SizeMotion::new(
-        MotionSpec::Curve {
-            duration: Duration::from_millis(100),
-            curve: SharedCurve::new(curves::LINEAR),
-        },
-        None,
-    )
-    .handle()
+    SizeMotion::new(None).handle()
+}
+
+fn linear_run() -> MotionSpec {
+    MotionSpec::Curve {
+        duration: Duration::from_millis(100),
+        curve: SharedCurve::new(curves::LINEAR),
+    }
 }
 
 /// A stack holding a leader and a follower of one link.
@@ -786,11 +787,10 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderRotatedBox::new(1))).child(leaf())
     }),
     ("RenderAnimatedSize", || {
-        box_node(RenderAnimatedSize::new(
+        box_node(Mounted::new(RenderAnimatedSize::new(
             size_motion(),
-            Alignment::CENTER,
-            Clip::HardEdge,
-        ))
+            linear_run(),
+        )))
         .child(leaf())
     }),
     ("RenderSliverScrollingPersistentHeader", || {
@@ -933,7 +933,7 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderSingleChildViewport", "scroll_offset", "0"),
     ("RenderWrap", "has_visual_overflow", "false"),
     ("RenderWrap", "shown", "3"),
-    ("RenderAnimatedSize", "state", "Stable"),
+    ("RenderAnimatedSize", "state", "Start"),
     (
         "RenderSliverFloatingPersistentHeader",
         "effective_scroll_offset",

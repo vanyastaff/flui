@@ -21,7 +21,7 @@ use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
 use objc2_foundation::NSInteger;
 
 use crate::owner::apple::NativeOwner;
-use crate::owner::apple::macos::{exec_after_on_owner, owner_queue};
+use crate::owner::apple::macos::exec_after_on_owner;
 use crate::version::gate::Since;
 use crate::window::apple::activation::{AttentionTicket, Cooperative, PendingAttention};
 
@@ -71,7 +71,7 @@ pub(super) fn ask_when_due(
     ticket: AttentionTicket,
 ) {
     let attention = NativeOwner::new(Rc::downgrade(attention), main);
-    exec_after_on_owner(owner_queue(), ANSWER_WAIT, move || {
+    exec_after_on_owner(ANSWER_WAIT, move || {
         let Some(main) = MainThreadMarker::new() else {
             return;
         };

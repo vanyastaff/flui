@@ -7945,7 +7945,11 @@ fn harness_aligning_boxes_saturate_an_overflowing_dry_baseline() {
         ),
         (
             "animated_size",
-            box_node(RenderAnimatedSize::new(owner.handle(), extreme, Clip::None)),
+            box_node(Mounted::new(
+                RenderAnimatedSize::new(owner.handle(), linear_run())
+                    .with_alignment(extreme)
+                    .with_clip_behavior(Clip::None),
+            )),
             loose(200.0),
         ),
         (
@@ -16264,18 +16268,19 @@ fn harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline() {
 // value-listener-driven `mark_needs_layout` (buffered by `attach`) is drained
 // on the very next `pump()`/`run_frame()` after a tick.
 
-/// A linear 100 ms size owner and the driver and clock that drive it.
+/// A size owner and the driver and clock that drive it.
 fn animated_size_motion() -> (SizeMotion, VsyncDriver, MotionClock) {
     let driver = VsyncDriver::new();
-    let motion = MotionSpec::Curve {
+    let size = SizeMotion::new(Some(driver.vsync()));
+    (size, driver, MotionClock::new())
+}
+
+/// A linear run of 100 ms.
+fn linear_run() -> MotionSpec {
+    MotionSpec::Curve {
         duration: Duration::from_millis(100),
         curve: SharedCurve::new(curves::LINEAR),
-    };
-    (
-        SizeMotion::new(motion, Some(driver.vsync())),
-        driver,
-        MotionClock::new(),
-    )
+    }
 }
 
 fn tick_size(driver: &VsyncDriver, clock: &mut MotionClock, millis: u64) {
@@ -16292,7 +16297,7 @@ fn assert_size_approx(actual: Size, expected: Size, eps: f64, what: &str) {
 
 fn harness_render_animated_size_interpolates_over_several_frames_not_snap() {
     let (size, driver, mut clock) = animated_size_motion();
-    let ro = RenderAnimatedSize::new(size.handle(), Alignment::CENTER, Clip::HardEdge);
+    let ro = Mounted::new(RenderAnimatedSize::new(size.handle(), linear_run()));
 
     let mut run = RenderTester::mount(
         box_node(ro)
@@ -16360,7 +16365,7 @@ fn harness_render_animated_size_interpolates_over_several_frames_not_snap() {
 
 fn harness_render_animated_size_retarget_mid_flight_has_no_discontinuous_jump() {
     let (size, driver, mut clock) = animated_size_motion();
-    let ro = RenderAnimatedSize::new(size.handle(), Alignment::CENTER, Clip::HardEdge);
+    let ro = Mounted::new(RenderAnimatedSize::new(size.handle(), linear_run()));
 
     let mut run = RenderTester::mount(
         box_node(ro)
@@ -16392,9 +16397,8 @@ fn harness_render_animated_size_retarget_mid_flight_has_no_discontinuous_jump() 
 
     // Second retarget while STILL mid-flight (the 10->50 run has not reached
     // t=1.0): begin must be the CURRENT committed value (continuous), not a
-    // degenerate collapse — this is the Stable->Changed formula, distinct
-    // from the Changed->Unstable degenerate-collapse case tested at the unit
-    // level.
+    // jump to the child, which is for one that changes in the very next layout
+    // (`..._follows_a_child_that_animates_itself`).
     run.update::<RenderColoredBox>(run.id("child"), |b| {
         assert_eq!(
             b.set_preferred_size(Size::new(90.0, 90.0)),
@@ -16433,13 +16437,9 @@ fn harness_render_animated_size_survives_its_owner_released_on_completion() {
             })));
     }
     let mut run = RenderTester::mount(
-        box_node(RenderAnimatedSize::new(
-            handle,
-            Alignment::CENTER,
-            Clip::HardEdge,
-        ))
-        .label("root")
-        .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
+        box_node(Mounted::new(RenderAnimatedSize::new(handle, linear_run())))
+            .label("root")
+            .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
     )
     .run_frame();
     run.update::<RenderColoredBox>(run.id("child"), |b| {
@@ -16466,6 +16466,7 @@ fn harness_render_animated_size_survives_its_owner_released_on_completion() {
         Size::new(50.0, 50.0),
         "without an owner the last shown size stays"
     );
+    run.pump_idle_frames(2);
 }
 
 /// Releasing the owner mid-resize freezes the shown size; dry layout reports
@@ -16473,11 +16474,10 @@ fn harness_render_animated_size_survives_its_owner_released_on_completion() {
 fn harness_render_animated_size_dry_layout_after_mid_flight_release() {
     let (size, driver, mut clock) = animated_size_motion();
     let mut run = RenderTester::mount(
-        box_node(RenderAnimatedSize::new(
+        box_node(Mounted::new(RenderAnimatedSize::new(
             size.handle(),
-            Alignment::CENTER,
-            Clip::HardEdge,
-        ))
+            linear_run(),
+        )))
         .label("root")
         .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
     )
@@ -16506,11 +16506,10 @@ fn harness_render_animated_size_dry_layout_after_mid_flight_release() {
 fn harness_render_animated_size_rests_without_a_frame_loop() {
     let (size, _driver, _clock) = animated_size_motion();
     let mut run = RenderTester::mount(
-        box_node(RenderAnimatedSize::new(
+        box_node(Mounted::new(RenderAnimatedSize::new(
             size.handle(),
-            Alignment::CENTER,
-            Clip::HardEdge,
-        ))
+            linear_run(),
+        )))
         .label("root"),
     )
     .run_frame();
@@ -16544,11 +16543,10 @@ fn armed_motion() -> (MotionSpec, Arc<std::sync::atomic::AtomicBool>) {
 fn animated_size_mid_flight() -> (SizeMotion, VsyncDriver, MotionClock, FrameRun) {
     let (size, driver, mut clock) = animated_size_motion();
     let mut run = RenderTester::mount(
-        box_node(RenderAnimatedSize::new(
+        box_node(Mounted::new(RenderAnimatedSize::new(
             size.handle(),
-            Alignment::CENTER,
-            Clip::HardEdge,
-        ))
+            linear_run(),
+        )))
         .label("root")
         .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
     )
@@ -16563,34 +16561,151 @@ fn animated_size_mid_flight() -> (SizeMotion, VsyncDriver, MotionClock, FrameRun
     (size, driver, clock, run)
 }
 
-/// Pumps a frame whose layout is expected to fail with a contained panic: the
-/// pipeline reports the node poisoned, keeps it marked for layout, and the
-/// run stays usable for the next frame.
-fn pump_failing_layout(run: &mut FrameRun) {
+/// Pumps a frame whose resize is refused by a panic of the curve, which leaves the frame once every
+/// proposal of its layout was heard.
+fn pump_refused_resize(run: &mut FrameRun) {
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.pump()));
-    assert!(failed.is_err(), "the authored curve poisoned the layout");
+    assert!(failed.is_err(), "the authored curve refused the resize");
 }
 
-/// Marks the box for layout the way a rebuild that carries a new motion does.
-fn relayout_animated_size(run: &mut FrameRun) {
+/// Gives the box another motion, as a rebuild does.
+fn give_motion(run: &mut FrameRun, size: &SizeMotion, motion: MotionSpec) {
     let root = run.root();
-    run.update::<RenderAnimatedSize>(root, |ro| {
-        let _ = ro.sync_motion();
-    });
+    let mut next = RenderAnimatedSize::new(size.handle(), motion);
+    flui_rendering::testing::update_render_object::<Mounted<RenderAnimatedSize>>(
+        run.owner_mut(),
+        root,
+        |shown| shown.update(&mut next),
+    );
+}
+
+/// A box whose motion takes no time follows its child in the frame of the change, answers a question
+/// about its size alike, and animates again once it is given a motion that takes some.
+fn harness_render_animated_size_follows_at_once_until_its_motion_takes_time() {
+    let (size, driver, mut clock) = animated_size_motion();
+    let at_once = MotionSpec::Curve {
+        duration: Duration::ZERO,
+        curve: SharedCurve::new(curves::LINEAR),
+    };
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(RenderAnimatedSize::new(
+            size.handle(),
+            at_once,
+        )))
+        .label("root")
+        .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let root = run.root();
+    let grow = |run: &mut FrameRun, extent: f64| {
+        run.update::<RenderColoredBox>(run.id("child"), |b| {
+            let _ = b.set_preferred_size(Size::new(extent, extent));
+        });
+        run.pump();
+        run.box_geometry(root)
+    };
+
+    assert_eq!(grow(&mut run, 50.0), Size::new(50.0, 50.0));
+    assert_eq!(run.dry_layout(root, loose(200.0)), Size::new(50.0, 50.0));
+    // The size lands after the layout, and its tick is the last.
+    run.pump();
+    run.pump_idle_frames(2);
+    assert!(!driver.vsync().has_running(), "nothing runs");
+
+    give_motion(&mut run, &size, linear_run());
+    run.pump();
+    assert_eq!(run.box_geometry(root), Size::new(50.0, 50.0));
+    assert_eq!(
+        grow(&mut run, 90.0),
+        Size::new(50.0, 50.0),
+        "the resize begins from the size shown"
+    );
+    tick_size(&driver, &mut clock, 0);
+    tick_size(&driver, &mut clock, 50);
+    run.pump();
+    assert_size_approx(
+        run.box_geometry(root),
+        Size::new(70.0, 70.0),
+        0.5,
+        "halfway from 50 to 90",
+    );
+}
+
+/// A child that changes in one layout after another is animated by somebody else: the box has its size
+/// at once, without a motion of its own, for as long as that lasts, and once the child has rested it
+/// animates the next change again.
+fn harness_render_animated_size_follows_a_child_that_animates_itself() {
+    // At the ninth frame running a node that asks for its own layouts is heard no more; these are not
+    // asked for by the box.
+    for frames in [3_u32, 9, 18] {
+        let (size, driver, mut clock) = animated_size_motion();
+        let mut run = RenderTester::mount(
+            box_node(Mounted::new(RenderAnimatedSize::new(
+                size.handle(),
+                linear_run(),
+            )))
+            .label("root")
+            .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        let grow = |run: &mut FrameRun, extent: f64| {
+            run.update::<RenderColoredBox>(run.id("child"), |b| {
+                let _ = b.set_preferred_size(Size::new(extent, extent));
+            });
+            run.pump();
+            run.box_geometry(run.root())
+        };
+
+        assert_eq!(grow(&mut run, 11.0), Size::new(10.0, 10.0));
+        assert!(driver.vsync().has_running(), "the first change is animated");
+        for frame in 1..frames {
+            let extent = 11.0 + f64::from(frame);
+            assert_eq!(
+                grow(&mut run, extent),
+                Size::new(extent, extent),
+                "frame {frame} of {frames}"
+            );
+            assert!(!driver.vsync().has_running(), "frame {frame} of {frames}");
+        }
+
+        // The child rests.
+        run.pump();
+        run.pump();
+        run.pump_idle_frames(2);
+        let shown = run.box_geometry(run.root());
+        assert_eq!(
+            grow(&mut run, 100.0),
+            shown,
+            "{frames}: it begins where it is"
+        );
+        tick_size(&driver, &mut clock, 0);
+        tick_size(&driver, &mut clock, 50);
+        run.pump();
+        assert_size_approx(
+            run.box_geometry(run.root()),
+            Size::new(
+                f64::midpoint(shown.width, 100.0),
+                f64::midpoint(shown.height, 100.0),
+            ),
+            0.5,
+            "halfway of the next change",
+        );
+    }
 }
 
 /// A curve that panics while the owner is taken out for a motion change
 /// leaves the owner in place: the next resize still animates.
 fn harness_render_animated_size_keeps_its_owner_through_a_curve_panic() {
-    let (mut size, driver, mut clock, mut run) = animated_size_mid_flight();
+    let (size, driver, mut clock, mut run) = animated_size_mid_flight();
     let (motion, armed) = armed_motion();
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert!(size.set_motion(motion));
-    relayout_animated_size(&mut run);
-    pump_failing_layout(&mut run);
+    give_motion(&mut run, &size, motion);
+    pump_refused_resize(&mut run);
     assert!(
         !armed.load(std::sync::atomic::Ordering::SeqCst),
-        "layout evaluated the armed curve"
+        "the resize evaluated the armed curve"
     );
     tick_size(&driver, &mut clock, 1_000);
     run.pump();
@@ -16610,15 +16725,13 @@ fn harness_render_animated_size_keeps_its_owner_through_a_curve_panic() {
 }
 
 /// A motion change refused by a panicking curve is not recorded as applied:
-/// the next layout installs it.
+/// the box asks for it again in the next frame.
 fn harness_render_animated_size_retries_a_refused_motion() {
-    let (mut size, driver, mut clock, mut run) = animated_size_mid_flight();
+    let (size, driver, mut clock, mut run) = animated_size_mid_flight();
     let (motion, armed) = armed_motion();
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert!(size.set_motion(motion));
-    relayout_animated_size(&mut run);
-    pump_failing_layout(&mut run);
-    relayout_animated_size(&mut run);
+    give_motion(&mut run, &size, motion);
+    pump_refused_resize(&mut run);
     run.pump();
     tick_size(&driver, &mut clock, 200);
     assert!(
@@ -16628,32 +16741,27 @@ fn harness_render_animated_size_retries_a_refused_motion() {
 }
 
 /// A curve that panics while a resize is admitted leaves the box ready to
-/// start that resize at the next layout instead of believing it already did.
+/// ask for that resize again instead of believing it already did.
 fn harness_render_animated_size_retries_a_resize_whose_curve_panicked() {
     let (motion, armed) = armed_motion();
     let driver = VsyncDriver::new();
     let mut clock = MotionClock::new();
-    let size = SizeMotion::new(motion, Some(driver.vsync()));
+    let size = SizeMotion::new(Some(driver.vsync()));
     let mut run = RenderTester::mount(
-        box_node(RenderAnimatedSize::new(
-            size.handle(),
-            Alignment::CENTER,
-            Clip::HardEdge,
-        ))
-        .label("root")
-        .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
+        box_node(Mounted::new(RenderAnimatedSize::new(size.handle(), motion)))
+            .label("root")
+            .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
     )
     .run_frame();
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
     run.update::<RenderColoredBox>(run.id("child"), |b| {
         let _ = b.set_preferred_size(Size::new(50.0, 50.0));
     });
-    pump_failing_layout(&mut run);
+    pump_refused_resize(&mut run);
     assert!(
         !armed.load(std::sync::atomic::Ordering::SeqCst),
         "admitting the resize evaluated the armed curve"
     );
-    relayout_animated_size(&mut run);
     run.pump();
     tick_size(&driver, &mut clock, 0);
     tick_size(&driver, &mut clock, 500);
@@ -22180,6 +22288,14 @@ fn family_animation() {
             (
                 "render_animated_size_rests_without_a_frame_loop",
                 harness_render_animated_size_rests_without_a_frame_loop,
+            ),
+            (
+                "render_animated_size_follows_at_once_until_its_motion_takes_time",
+                harness_render_animated_size_follows_at_once_until_its_motion_takes_time,
+            ),
+            (
+                "render_animated_size_follows_a_child_that_animates_itself",
+                harness_render_animated_size_follows_a_child_that_animates_itself,
             ),
             (
                 "render_animated_size_keeps_its_owner_through_a_curve_panic",

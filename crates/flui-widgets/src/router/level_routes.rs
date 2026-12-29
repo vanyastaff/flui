@@ -2,6 +2,7 @@
 //! and what is parked in its runs, as `RouterHandle::save` answers it
 //! (ADR-0443 §4).
 
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 use super::level::RouteValue;
@@ -100,6 +101,7 @@ impl LevelRoutes {
             parked: RetiredValues(self.parked.into_iter().map(read).collect()),
             routes,
             starts: RunStarts::in_order(starts),
+            placed: OnceCell::new(),
         }
     }
 }

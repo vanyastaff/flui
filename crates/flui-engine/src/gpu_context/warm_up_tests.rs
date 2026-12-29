@@ -1828,7 +1828,7 @@ fn window_slot_draws_executor_registered_fragment_program_on_first_frame_with_ze
             FrameStatus, RasterCommand, RasterExecutor, SendOutcome, SlotChange, SlotConfig,
             SlotTarget,
         },
-        surface::slot::SurfaceOffer,
+        surface::configuration::SurfaceOffer,
         testing::{FakeWindow, ScriptedAcquire, ScriptedConfigure},
     };
 
@@ -1875,7 +1875,7 @@ fn window_slot_draws_executor_registered_fragment_program_on_first_frame_with_ze
                 .window_slot(slot)
                 .expect("attached window slot");
             let format = wgpu::TextureFormat::Bgra8Unorm;
-            window.offered = Some(Arc::new(SurfaceOffer {
+            window.doubles.offered = Some(Arc::new(SurfaceOffer {
                 capabilities: wgpu::SurfaceCapabilities {
                     formats: vec![format],
                     format_capabilities: vec![wgpu::SurfaceFormatCapabilities {
@@ -1889,8 +1889,8 @@ fn window_slot_draws_executor_registered_fragment_program_on_first_frame_with_ze
                 hdr: wgpu::DisplayHdrInfo::default(),
                 working_renderable: true,
             }));
-            window.configure_script = Some(ScriptedConfigure::refusing(&[]));
-            window.acquire_answers = Some(ScriptedAcquire::Success.into());
+            window.doubles.configure_script = Some(ScriptedConfigure::refusing(&[]));
+            window.doubles.acquire_answers = Some(ScriptedAcquire::Success.into());
         }
         executor.backend_mut().warm_slot(slot);
         executor.backend_mut().finish_warmup();
