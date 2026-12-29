@@ -505,3 +505,36 @@ fn a_presentation_whose_window_is_gone_owes_no_geometry_retry() {
     clock.advance(Duration::from_secs(1));
     assert!(!runtime.has_pending_due_work());
 }
+
+/// A window lost while a failed query waits for its retry: that retry finds it gone and is the
+/// last.
+///
+/// Red-check: as above, and the retry plans another.
+#[test]
+fn a_window_lost_before_its_geometry_retry_ends_the_retries() {
+    let clock = ManualClock::new();
+    let window = Rc::new(
+        flui_platform::testing::MockWindow::new().with_gesture_geometry(Err(
+            flui_platform::PreferenceQueryError::failed(
+                "the test's window has no answer".to_owned(),
+            ),
+        )),
+    );
+    let runtime = UiRuntime::for_test_on(
+        Rc::clone(&window) as Rc<_>,
+        flui_scheduler::ClockSource::Manual(clock.clone()),
+    );
+    let presentation = runtime.presentations.primary();
+    assert_eq!(
+        presentation.gesture_geometry.borrow().next_wake(),
+        Some(clock.now() + Duration::from_millis(100)),
+        "a window that failed is asked again"
+    );
+
+    drop(window);
+    clock.advance(Duration::from_millis(100));
+    assert!(runtime.has_pending_due_work());
+    let _ = runtime.drain_owner_inbox();
+    assert_eq!(presentation.gesture_geometry.borrow().next_wake(), None);
+    assert!(!runtime.has_pending_due_work());
+}
