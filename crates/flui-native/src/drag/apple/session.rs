@@ -197,14 +197,25 @@ impl Ending {
         Some((self.hook.take()?, end))
     }
 
-    /// The drag goes with nothing more to come: its source, if it heard nothing yet, hears that it was
-    /// cancelled, unless a target of the application has the data already.
+    /// The system will say nothing more of the session, which ended nowhere unless a target of the
+    /// application took the drop.
     pub(super) fn abandoned(&mut self) -> Told {
-        let end = match self.own_drop {
-            Some((action, Some(DropConclusion::Taken))) => OsDragEnd::Dropped(action),
-            _ => OsDragEnd::Cancelled,
-        };
-        Some((self.hook.take()?, end))
+        self.session.get_or_insert(OsDragEnd::Cancelled);
+        self.told()
+    }
+
+    /// Whether a target of the application took the drop and is not done with it.
+    #[cfg(any(target_os = "ios", test))]
+    fn awaits_target(&self) -> bool {
+        matches!(self.own_drop, Some((_, None)))
+    }
+
+    /// Nobody holds the drag any more, so no target concludes it either.
+    fn dropped(&mut self) -> Told {
+        if let Some((_, unread @ None)) = &mut self.own_drop {
+            *unread = Some(DropConclusion::Failed);
+        }
+        self.abandoned()
     }
 }
 
@@ -309,19 +320,27 @@ impl OwnDrag {
         tell(told);
     }
 
-    /// The drag ends with nothing more to come: its source hears that it was cancelled, or how a target of the
-    /// application that has its data took it, unless it heard of
-    /// its end already.
+    /// Nothing more comes of the drag from the system: its source hears that it was cancelled, unless it
+    /// heard of its end already or a target of the application took it. That target may read on after the
+    /// source's window closed, and its conclusion is the end.
+    #[cfg(any(target_os = "ios", test))]
     pub(super) fn abandon(&self) {
-        let told = self.ending.borrow_mut().abandoned();
+        let (told, awaited) = {
+            let mut ending = self.ending.borrow_mut();
+            (ending.abandoned(), ending.awaits_target())
+        };
         tell(told);
-        self.let_go();
+        if !awaited {
+            self.let_go();
+        }
     }
 }
 
 impl Drop for OwnDrag {
     fn drop(&mut self) {
-        self.abandon();
+        let told = self.ending.borrow_mut().dropped();
+        tell(told);
+        self.let_go();
     }
 }
 

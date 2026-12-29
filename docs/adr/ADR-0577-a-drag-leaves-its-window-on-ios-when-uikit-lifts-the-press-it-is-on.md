@@ -137,7 +137,8 @@ item left its place as the drag began.
 - One record per `UIDragSession` owns the hooks of its request. `sessionWillBegin:` begins it. Until then the lift
   animation returning to its start, the finger of its press coming up, or UIKit asking for the items of a session
   ends it. Once begun, only `session:didEndWithOperation:` ends it,
-  since an iPad carries several drags at once. The window or its scene going ends every record. Each hook is called
+  since an iPad carries several drags at once. The window or its scene going ends every record; a
+  target of the application that took the drop reads on, and its conclusion is the end. Each hook is called
   at most once.
 - A drop that a window of the application accepted is told by the session's `localContext`, and its conclusion alone is
   what the source hears: `didEndWithOperation:` may come before the target has its data. For another application the

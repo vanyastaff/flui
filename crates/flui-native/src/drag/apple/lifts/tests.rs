@@ -3,7 +3,9 @@
 use std::cell::RefCell;
 
 use flui_foundation::IdMint;
-use flui_platform::transfer::data::{DropConclusion, TransferActions};
+use flui_platform::transfer::data::{
+    DropConclusion, RepresentationIndex, TransferActions, TransferError, TransferLimits,
+};
 use flui_platform::transfer::drag::OsDragEnd;
 
 use super::super::session::tests::own_drag;
@@ -226,4 +228,33 @@ fn a_drop_no_target_took_ends_cancelled() {
     missed.missed_here();
     signal(&lifts, 1, Signal::End(Some(TransferActions::MOVE)));
     assert_eq!(*log.borrow(), [Heard::Began, CANCELLED]);
+}
+
+/// The source's window closes while the target of another window still reads the data.
+#[test]
+fn a_target_reads_on_after_the_window_of_the_source_went() {
+    for (conclusion, end) in [
+        (
+            Some(DropConclusion::Taken),
+            OsDragEnd::Dropped(TransferActions::MOVE),
+        ),
+        (Some(DropConclusion::Failed), OsDragEnd::Cancelled),
+        // The target went without a word.
+        (None, OsDragEnd::Cancelled),
+    ] {
+        let lifts = RefCell::default();
+        let log = signal(&lifts, 1, Signal::Lift).expect("lifted");
+        signal(&lifts, 1, Signal::Begin);
+        let target = Rc::clone(&lifts.borrow().0[0].drag);
+        target.dropped_here(TransferActions::MOVE);
+        signal(&lifts, 1, Signal::Retire);
+        assert_eq!(*log.borrow(), [Heard::Began], "{conclusion:?}");
+        let read = target.serve(RepresentationIndex(0), TransferLimits::default());
+        assert!(!matches!(read, Err(TransferError::SourceGone)), "{read:?}");
+        if let Some(conclusion) = conclusion {
+            target.concluded(conclusion);
+        }
+        drop(target);
+        assert_eq!(*log.borrow(), [Heard::Began, Heard::Ended(end)]);
+    }
 }

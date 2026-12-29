@@ -114,16 +114,18 @@ impl GestureArena {
         let Some(prepared) = prepared else {
             return false;
         };
-        // Preparing ran the application's code: the contact goes to this member
-        // only while it still would.
-        let stands = self.lift_of(pointer).is_some_and(|now| {
+        // Preparing ran the application's code: the contact goes to this member only while it still
+        // would, by the way it would now, since the hold may have fired meanwhile.
+        let now = self.lift_of(pointer).filter(|now| {
             now.contest == lift.contest
                 && Weak::ptr_eq(&now.candidate.member, &lift.candidate.member)
         });
-        let Some(winner) = lift.candidate.member.upgrade().filter(|_| stands) else {
+        let Some((winner, held_by)) =
+            now.and_then(|now| Some((now.candidate.member.upgrade()?, now.held_by)))
+        else {
             return false;
         };
-        if let Some(hold) = &lift.held_by {
+        if let Some(hold) = &held_by {
             drop(winner);
             self.hand_off_carried(hold, pointer);
         } else if let Some(slot) = self.current_slot(pointer) {

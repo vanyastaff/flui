@@ -116,7 +116,6 @@ define_class!(
     // SAFETY: `NSObject` may be subclassed; an item provider may let go of it on any thread, from
     // which `NativeOwner` hands the drag to the main one.
     #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
     #[name = "FluiDragServer"]
     #[ivars = NativeOwner<Rc<OwnDrag>>]
     /// What serves the data of one drag: its items hold it, and its session names it, by which a window
@@ -128,7 +127,8 @@ define_class!(
         fn answer(&self, ask: &Ask) {
             os_entry("the data of a drag", (), AfterPanic::Answer(|()| ()), || {
                 let AskIvars { name, owed } = ask.ivars();
-                if let Some(payload) = self.drag().serve_type(name) {
+                let drag = MainThreadMarker::new().map(|main| self.drag(main));
+                if let Some(payload) = drag.and_then(|drag| drag.serve_type(name)) {
                     owed.answer(&NSData::with_bytes(bytes_of(&payload)));
                 }
             });
@@ -138,19 +138,19 @@ define_class!(
 
 impl DragServer {
     fn new(drag: Rc<OwnDrag>, main: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(main).set_ivars(NativeOwner::new(drag, main));
+        let this = Self::alloc().set_ivars(NativeOwner::new(drag, main));
         // SAFETY: `NSObject`'s initializer, sent once to the instance just allocated.
         unsafe { msg_send![super(this), init] }
     }
 
-    fn drag(&self) -> &Rc<OwnDrag> {
-        self.ivars().get(self.mtm())
+    fn drag(&self, main: MainThreadMarker) -> &Rc<OwnDrag> {
+        self.ivars().get(main)
     }
 
     /// The drag of the application `session` is; `None` for one of another application.
     pub(super) fn drag_of(session: &ProtocolObject<dyn UIDragSession>) -> Option<Rc<OwnDrag>> {
         let server = session.localContext()?.downcast::<Self>().ok()?;
-        Some(Rc::clone(server.drag()))
+        Some(Rc::clone(server.drag(MainThreadMarker::new()?)))
     }
 
     /// Let `provider` ask this for the type `name`.
@@ -199,7 +199,8 @@ fn provider_of(item: &Item) -> Retained<NSItemProvider> {
         if kind == "public.file-url" {
             // Another application reads the contents: a path names nothing outside this one's
             // sandbox.
-            // SAFETY: the URL is there.
+            // SAFETY: the item copies the URL and registers a representation that reads the file later, on
+            // a thread of its own; it borrows nothing of this call.
             unsafe { NSItemProvider::initWithContentsOfURL(NSItemProvider::alloc(), Some(&url)) }
         } else {
             let url = ProtocolObject::from_ref(&*url);
@@ -228,6 +229,9 @@ impl Source {
         main: MainThreadMarker,
     ) -> Vec<Retained<UIDragItem>> {
         let over = self.lifts.borrow_mut().asked(&Session::of(session));
+        if !over.is_empty() {
+            self.forget_picture();
+        }
         for lift in over {
             lift.drag.abandon();
         }
