@@ -6,7 +6,8 @@
 use flui_foundation::TextDirection;
 use flui_painting::styling::Color;
 use flui_painting::typography::{
-    InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextOverflow, TextSpan, TextStyle,
+    InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextOverflow, TextPosition,
+    TextSpan, TextStyle,
 };
 use flui_painting::{MeasuringCanvas, TextContext, TextPainter};
 
@@ -67,6 +68,15 @@ fn a_line_broken_at_a_soft_hyphen_ends_with_a_hyphen() {
             lines.iter().map(|line| line.width).collect::<Vec<_>>()
         };
         assert_eq!(widths(&soft), widths(&written), "{align:?}");
+        // Before the break the caret stands past the hyphen, as past the written one.
+        let caret = |painter: &TextPainter, break_at: &str| {
+            painter.offset_for_caret(TextPosition::upstream(break_at.len()))
+        };
+        assert_eq!(
+            caret(&soft, "inter\u{ad}"),
+            caret(&written, "inter\u{2010}"),
+            "{align:?}"
+        );
     }
     let mut whole = painter(TextSpan::new("inter\u{ad}national"));
     whole.layout(&mut ctx, 0.0, 500.0).expect("lays out");
@@ -215,7 +225,7 @@ fn every_text_stands_in_every_box_as_it_does_laid_out_there() {
         "inter\u{ad}national\n\n\n",
         "in\u{ad}ter\u{ad}na\u{ad}tion\r\n\r\n\n\nin\u{ad}ter\u{ad}na\u{ad}tion\u{ad}al",
         "an inter\u{ad}na \u{301}yyyy",
-        "stuf\u{ad}fy of\u{ad}fice waf\u{ad}fle ef\u{ad}fi\u{ad}cient",
+        "scuf\u{ad}fling of\u{ad}fice baf\u{ad}fling dif\u{ad}fi\u{ad}culty",
         "in\u{ad}\u{ad}ter \u{200b}\u{ad}na",
         "a b international\u{ad}",
         "AV\u{ad}AV To\u{ad}To \u{62f}\u{627}\u{631}\u{ad}\u{62f}\u{627} in\u{ad}ter",
