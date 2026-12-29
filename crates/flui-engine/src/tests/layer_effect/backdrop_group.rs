@@ -1,6 +1,7 @@
 //! Panes of one backdrop group against each pane alone.
 
 use super::*;
+use flui_painting::paint::ColorMatrix;
 
 const PAGE: (u32, u32) = (320, 240);
 
@@ -54,9 +55,16 @@ pub(super) fn a_pane_shows_what_it_shows_alone(renderer: &HeadlessRenderer) {
         TileMode::Repeat,
     ];
     let blurs = [1.0, 5.0, 14.0].map(|sigma| (sigma, TileMode::Decal));
-    for (sigma, mode) in blurs.into_iter().chain(modes.map(|mode| (9.0, mode))) {
+    let blurs = blurs.into_iter().chain(modes.map(|mode| (9.0, mode)));
+    let blurs = blurs.map(|(sigma, mode)| {
         let length = FilterLength::new(sigma);
-        let filter = ImageFilter::blur_with_tile_mode(length, length, mode);
+        ImageFilter::blur_with_tile_mode(length, length, mode)
+    });
+    let others = [
+        ImageFilter::dilate(FilterLength::new(5.0)),
+        ImageFilter::matrix(ColorMatrix::grayscale()),
+    ];
+    for filter in blurs.chain(others) {
         let together = render(&page(&panes, &filter));
         for (index, pane) in panes.iter().enumerate() {
             let alone = render(&page(&[*pane], &filter));
@@ -71,7 +79,7 @@ pub(super) fn a_pane_shows_what_it_shows_alone(renderer: &HeadlessRenderer) {
             }
             assert!(
                 furthest <= 1,
-                "{mode:?} of sigma {sigma}: pane {index} is {furthest} of 255 off what it shows alone"
+                "{filter:?}: pane {index} is {furthest} of 255 off what it shows alone"
             );
         }
     }

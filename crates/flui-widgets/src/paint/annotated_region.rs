@@ -13,7 +13,8 @@ use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext};
 ///
 /// The presentation reads a
 /// [`SystemUiOverlayStyle`](flui_platform::SystemUiOverlayStyle) region at
-/// the top edge of the window after every frame and hands the topmost one to
+/// the top and at the bottom edge of the window after every frame and hands
+/// the topmost one of each, for the bar the system draws there, to
 /// the window's system chrome. Any other `T` is found with
 /// [`SceneVersion::find_annotation`](flui_layer::SceneVersion::find_annotation).
 /// Layout and hit testing are the child's; an equal value on rebuild does not

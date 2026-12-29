@@ -1528,6 +1528,8 @@ impl PlatformWindow for MacOSWindow {
                 self.ask_popup(command);
                 return Ok(());
             }
+            // Admission passes `None` alone: no screen is turned for a window.
+            WindowCommand::HoldOrientation(None) => return Ok(()),
             WindowCommand::KeepScreenOn(on) => {
                 return self.screen_on.keep(on, || Ok(screen::LitDisplay::begin()));
             }

@@ -234,6 +234,26 @@ pub struct Capabilities {
         )
     )]
     pub keeps_screen_on: Capability,
+    /// Asking for an upright screen or one on its side; read as
+    /// [`reports_keyboard_inset`](Self::reports_keyboard_inset) is.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "Capability::platform_absence",
+            skip_serializing_if = "Capability::is_platform_absence"
+        )
+    )]
+    pub turns_screen: Capability,
+    /// Keeping the screen as it is while the device turns; read as
+    /// [`reports_keyboard_inset`](Self::reports_keyboard_inset) is.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "Capability::platform_absence",
+            skip_serializing_if = "Capability::is_platform_absence"
+        )
+    )]
+    pub locks_orientation: Capability,
     /// Showing a popup on a surface of its own past the window's edge; read as
     /// [`reports_keyboard_inset`](Self::reports_keyboard_inset) is.
     #[cfg_attr(

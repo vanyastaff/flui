@@ -94,6 +94,13 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
     let whole = std::fs::read_to_string(root.join("src/lib.rs")).expect("read");
     assert_eq!(whole, LIB, "the checkout is never broken");
 
+    let lock = std::fs::File::open(root.join("target/red-checks.lock")).expect("the lock");
+    assert!(
+        lock.try_lock().is_err(),
+        "another run waits for this one's tree"
+    );
+    drop(tree);
+
     // The next run, from the worktree the last one left.
     Tree::of_checkout(root)
         .and_then(|tree| tree.passes(&sources.package, &["notices"]))

@@ -64,9 +64,9 @@ use objc2::{MainThreadMarker, Message};
 use objc2_foundation::{NSObjectProtocol, NSSet, NSString, NSUserActivity};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDelegate, UIApplicationShortcutItem, UIBackgroundTaskIdentifier,
-    UIOpenURLContext, UIScene, UISceneActivationState, UISceneConfiguration,
-    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIWindowScene,
-    UIWindowSceneDelegate,
+    UIInterfaceOrientationMask, UIOpenURLContext, UIScene, UISceneActivationState,
+    UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIWindow,
+    UIWindowScene, UIWindowSceneDelegate,
 };
 use rustc_hash::FxHashSet;
 
@@ -1237,6 +1237,19 @@ define_class!(
                 Self::with_platform(IOSLoop::announce_session_end);
                 Self::with_platform(IOSLoop::finish_quit);
             });
+        }
+
+        /// Every orientation: UIKit turns a window to one that the
+        /// application and its root controller both allow, and the controller
+        /// answers for the window, by the package's list without a hold
+        /// (ADR-0567 §3).
+        #[unsafe(method(application:supportedInterfaceOrientationsForWindow:))]
+        fn supported_orientations(
+            &self,
+            _application: &UIApplication,
+            _window: Option<&UIWindow>,
+        ) -> UIInterfaceOrientationMask {
+            UIInterfaceOrientationMask::All
         }
 
         /// UIKit asks the application to free memory it can rebuild: the

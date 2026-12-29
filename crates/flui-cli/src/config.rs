@@ -81,6 +81,7 @@ use crate::build::msix::WindowsSigning;
 use crate::build::web_page::{BaseHref, ThemeColor, WebPage};
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::languages::Languages;
+use crate::orientation::AppOrientation;
 use crate::types::{DisplayName, ProjectName};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -211,6 +212,7 @@ pub(crate) fn web_page(project: Option<&Project>) -> WebPage {
             .languages
             .as_ref()
             .map(|languages| languages.fallback().clone()),
+        orientation: config.app.orientation,
         description: config.web.description.clone(),
         theme_color: config.web.theme_color.clone(),
         base_href: config.web.base_href.clone(),
@@ -562,6 +564,10 @@ pub(crate) struct AppConfig {
     /// ([`LANGUAGES_ENV`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) languages: Option<Languages>,
+    /// The way up the application starts on a phone; without it the screen
+    /// turns freely. An iPad and a large Android display turn all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) orientation: Option<AppOrientation>,
 }
 
 impl AppConfig {
@@ -733,6 +739,7 @@ mod tests {
                 id: AppId::try_new("com.example.my_app").expect("an identifier"),
                 icon: None,
                 languages: None,
+                orientation: None,
             },
             build: BuildConfig {
                 target_platforms: vec!["macos".into()],
@@ -1053,6 +1060,9 @@ mod tests {
             ("version = \"1.2.3\"\nbuild = 0", false),
             ("version = \"1.2.3\"\nbuild = 2100000001", false),
             ("version = \"1.2.3\"\nbuild = -1", false),
+            ("version = \"1.2.3\"\norientation = \"portrait\"", true),
+            ("version = \"1.2.3\"\norientation = \"landscape\"", true),
+            ("version = \"1.2.3\"\norientation = \"upright\"", false),
         ] {
             std::fs::write(&path, with_app(lines)).expect("write flui.toml");
             let loaded = FluiConfig::load_from(&path);

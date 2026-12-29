@@ -837,6 +837,7 @@ impl AndroidBuilder {
                     super::android_manifest::ApplicationId::Written(config.app.id.android_package())
                 },
                 names_languages: config.app.languages.is_some(),
+                orientation: config.app.orientation,
             },
             declarations,
         )

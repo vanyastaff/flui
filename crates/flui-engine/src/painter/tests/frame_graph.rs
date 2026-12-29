@@ -3,7 +3,9 @@
 use super::*;
 use flui_foundation::geometry::Point;
 use flui_painting::{
-    paint::{BlendMode, ColorMatrix, FilterAmount, Paint, Path},
+    paint::{
+        BlendMode, ColorMatrix, FilterAmount, FilterLength, ImageFilter, Paint, Path, TileMode,
+    },
     styling::Color,
 };
 
@@ -11,11 +13,12 @@ use crate::{
     graph::{
         TextureBacking, TextureHandle,
         compile::{LivenessInterval, Schedule},
-        frame::transient_bytes,
+        frame::{FrameGraph, transient_bytes},
     },
     pixel_space::AttachmentOrigin,
     record::command_ir::{
-        DrawItem, GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter, MorphOp,
+        DrawItem, DrawSegment, ExternalSource, GammaDirection, ImageFilterPass, ImageFilterSpec,
+        LayerFilter, MorphOp,
     },
 };
 
@@ -63,18 +66,24 @@ fn lowered(draw: impl FnOnce(&mut FramePainter)) -> (FramePainter, Vec<DrawItem>
 }
 
 /// [`lowered`] on an attachment of `size`.
-fn lowered_onto(
+pub(super) fn lowered_onto(
     size: (u32, u32),
     draw: impl FnOnce(&mut FramePainter),
 ) -> (FramePainter, Vec<DrawItem>) {
     let (device, queue) = crate::tests::support::test_device_and_queue("Frame graph lowering");
     let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, size);
     draw(&mut painter);
-    painter.finish_current_segment();
+    painter.recording().target.close();
     let mut items = std::mem::take(&mut painter.draw_order);
+    lower_onto(size, &mut painter, &mut items);
+    (painter, items)
+}
+
+/// Lowers `items` onto the frame graph of `painter`, for an attachment of `size`.
+pub(super) fn lower_onto(size: (u32, u32), painter: &mut FramePainter, items: &mut [DrawItem]) {
     painter
         .lower_frame_for_test(
-            &mut items,
+            items,
             crate::graph::frame::FrameAttachment {
                 origin: AttachmentOrigin::ROOT,
                 size,
@@ -84,7 +93,6 @@ fn lowered_onto(
             8192,
         )
         .expect("the frame lowering compiles");
-    (painter, items)
 }
 
 /// A filter of [`chain`] over a rectangle at `origin`.
@@ -546,22 +554,22 @@ fn backdrop_reads_lower_onto_one_aliased_graph() {
     let Some(DrawItem::OpacityLayer(layer)) = items.last() else {
         panic!("the layer is recorded last");
     };
-    let stages = |items: &[DrawItem]| {
+    let made = |items: &[DrawItem]| {
         let reads = items.iter().filter_map(|item| match item {
-            DrawItem::Backdrop(op) => Some(frame.backdrop(op.stage.expect("a lowered read"))),
+            DrawItem::Backdrop(op) => Some(frame.backdrop(op.stage.expect("a lowered read")).0),
             _ => None,
         });
         reads.collect::<Vec<_>>()
     };
-    let [(first_makes, Some(first)), (second_makes, Some(second))] = &stages(&items)[..] else {
-        panic!("two panes that show something at the root");
-    };
-    assert_eq!((first_makes.clone(), second_makes.len()), (0..1, 0));
-    assert_eq!((first.run, second.run), (0, 0), "one run serves both panes");
-    let [(nested_makes, Some(nested))] = &stages(&layer.items)[..] else {
-        panic!("one pane in the layer");
-    };
-    assert_eq!((nested_makes.clone(), nested.run), (1..2, 1));
+    assert_eq!(made(&items), [0..1, 0..0]);
+    assert_eq!(
+        shown_runs(frame, &items),
+        [0, 0],
+        "one run serves both panes"
+    );
+    // The layer's last segment draws the pane that ends its items.
+    assert_eq!(made(&layer.items), vec![1..2; 1]);
+    assert_eq!(runs_beneath(&layer.final_segment), [1]);
 
     let copied = |run: u32| {
         let (copy, effect) = frame.backdrop_steps(frame.backdrop_run(run));
@@ -589,26 +597,44 @@ fn backdrop_reads_lower_onto_one_aliased_graph() {
     painter.release_frame_graph_for_test();
 }
 
+/// The runs the panes `segment` draws show.
+fn runs_beneath(segment: &DrawSegment) -> Vec<u32> {
+    let shown = segment
+        .external_images
+        .iter()
+        .filter_map(|image| match image.texture {
+            ExternalSource::Backdrop(shown) => Some(shown.run),
+            ExternalSource::Application(..) => None,
+        });
+    shown.collect()
+}
+
+/// The runs the panes among `items` show, in a pass of their own or in a segment's.
+fn shown_runs(frame: &FrameGraph, items: &[DrawItem]) -> Vec<u32> {
+    let shown = items.iter().flat_map(|item| match item {
+        DrawItem::Backdrop(op) => {
+            let shown = op.stage.and_then(|stage| frame.backdrop(stage).1);
+            Vec::from_iter(shown.map(|shown| shown.run))
+        }
+        DrawItem::Segment(segment) => runs_beneath(segment),
+        _ => Vec::new(),
+    });
+    shown.collect()
+}
+
 /// The runs that serve a backdrop group's panes of `boxes` on an attachment of 1920x1080, one for
-/// each pane, blurred by `sigma` of its index.
-fn runs_of_panes(boxes: &[Rect], sigma: impl Fn(usize) -> f64) -> Vec<u32> {
+/// each pane, filtered by `filter` of its index.
+fn runs_of_panes(boxes: &[Rect], filter: impl Fn(usize) -> ImageFilter) -> Vec<u32> {
     let group = flui_layer::BackdropGroupKey::new();
     let (mut painter, items) = lowered_onto((1920, 1080), |painter| {
         for (at, &pane) in boxes.iter().enumerate() {
-            let blur = flui_painting::paint::ImageFilter::blur(
-                flui_painting::paint::FilterLength::new(sigma(at)),
-            );
             painter
-                .record_backdrop_filter(pane, &blur, BlendMode::SrcOver, Some(&group))
+                .record_backdrop_filter(pane, &filter(at), BlendMode::SrcOver, Some(&group))
                 .expect("the backdrop records");
         }
     });
     let frame = painter.replay_resources.frame_graph();
-    let shown = items.iter().filter_map(|item| match item {
-        DrawItem::Backdrop(op) => frame.backdrop(op.stage?).1.map(|shown| shown.run),
-        _ => None,
-    });
-    let runs = shown.collect();
+    let runs = shown_runs(frame, &items);
     painter.release_frame_graph_for_test();
     runs
 }
@@ -624,14 +650,49 @@ fn panes_of_a_group_share_a_run_where_that_costs_less() {
             Rect::from_xywh(20.0 + column * 316.0, 20.0 + row * 265.0, 300.0, 245.0)
         })
         .collect();
-    assert_eq!(runs_of_panes(&cards, |_| 10.0), [0; 24]);
+    let blur = |sigma: f64| ImageFilter::blur(FilterLength::new(sigma));
+    assert_eq!(runs_of_panes(&cards, |_| blur(10.0)), [0; 24]);
     let bars = [
         Rect::from_xywh(0.0, 0.0, 1920.0, 64.0),
         Rect::from_xywh(0.0, 1000.0, 1920.0, 80.0),
     ];
-    assert_eq!(runs_of_panes(&bars, |_| 10.0), [0, 1]);
+    assert_eq!(runs_of_panes(&bars, |_| blur(10.0)), [0, 1]);
     let sigmas = [10.0, 4.0, 10.0, 4.0];
-    assert_eq!(runs_of_panes(&cards[..4], |at| sigmas[at]), [0, 1, 0, 1]);
+    assert_eq!(
+        runs_of_panes(&cards[..4], |at| blur(sigmas[at])),
+        [0, 1, 0, 1]
+    );
+}
+
+/// Panes share a run of what a pixel shows alike in every frame, and take one each of what follows
+/// the frame it is drawn in.
+#[test]
+fn panes_share_a_run_of_what_no_frame_changes() {
+    let sides = [20.0, 340.0].map(|left| Rect::from_xywh(left, 20.0, 300.0, 245.0));
+    let length = FilterLength::new(9.0);
+    let blur = |mode| ImageFilter::blur_with_tile_mode(length, length, mode);
+    let shared = [
+        blur(TileMode::Clamp),
+        blur(TileMode::Decal),
+        ImageFilter::dilate(length),
+        ImageFilter::matrix(ColorMatrix::grayscale()),
+    ];
+    for filter in shared {
+        assert_eq!(
+            runs_of_panes(&sides, |_| filter.clone()),
+            [0, 0],
+            "{filter:?}"
+        );
+    }
+    let magnified = ImageFilter::try_magnify(Point::new(300.0, 120.0), 1.5);
+    let magnified = magnified.expect("a finite scale");
+    for filter in [blur(TileMode::Mirror), blur(TileMode::Repeat), magnified] {
+        assert_eq!(
+            runs_of_panes(&sides, |_| filter.clone()),
+            [0, 1],
+            "{filter:?}"
+        );
+    }
 }
 
 /// Bytes of the transient `texture` of `graph`.

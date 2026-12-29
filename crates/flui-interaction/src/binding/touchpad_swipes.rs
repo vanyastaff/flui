@@ -10,19 +10,20 @@ use crate::containment::keep_first;
 use std::cell::RefCell;
 
 use flui_foundation::InputSequenceId;
-use flui_foundation::geometry::Offset;
 use flui_platform::input::pointer::{
     CancelReason, DeviceId, TouchpadSwipeEvent, TouchpadSwipePhase,
 };
 use smallvec::SmallVec;
 
-use super::{GestureBinding, pointer_sequences::MAX_SIMULTANEOUS_POINTERS};
+use super::{
+    GestureBinding, hit_test_once::HitTestOnce, pointer_sequences::MAX_SIMULTANEOUS_POINTERS,
+};
 use crate::{
     containment::{FirstPanic, caught},
     events::{PointerEvent, PointerEventExt as _},
     gesture::{ContestCancel, arena::GestureArena},
     ids::{InputSurface, PointerId},
-    pointer::{DownHit, HitTestResult},
+    pointer::HitTestResult,
 };
 
 /// One open swipe.
@@ -178,22 +179,20 @@ impl GestureBinding {
     /// once every recognizer on the path had the chance to join, `End` sweeps
     /// it, `Cancelled` abandons it. A phase of a swipe with no open sequence
     /// reaches no one.
-    pub(super) fn handle_touchpad_swipe<F>(
+    pub(super) fn handle_touchpad_swipe(
         &self,
         surface: InputSurface,
         event: &PointerEvent,
         swipe: &TouchpadSwipeEvent,
-        hit_test_fn: F,
-    ) where
-        F: FnOnce(Offset<f64>) -> DownHit,
-    {
+        hit_test: HitTestOnce<'_>,
+    ) {
         let pointer = swipe.pointer().id;
         let arena = self.arena.arena();
         let mut first_panic = FirstPanic::new();
         match swipe.phase {
             TouchpadSwipePhase::Start => {
                 let Ok(sequence) = self.sequences.next() else {
-                    let dropped = caught(|| drop(hit_test_fn));
+                    let dropped = caught(|| drop(hit_test));
                     keep_first(&mut first_panic, dropped, "touchpad swipe hit test drop");
                     first_panic.resume();
                     return;
@@ -201,7 +200,9 @@ impl GestureBinding {
                 let position = event
                     .position()
                     .expect("BUG: TouchpadSwipe carries a checked position");
-                let path = hit_test_fn(position).into_path_retiring(&mut first_panic);
+                let path = hit_test
+                    .answer(position)
+                    .into_path_retiring(&mut first_panic);
                 if self.close.is_closed() {
                     path.retire_metadata(&mut first_panic);
                     first_panic.resume();
@@ -262,7 +263,7 @@ impl GestureBinding {
                 }
                 keep_first(
                     &mut first_panic,
-                    caught(|| drop(hit_test_fn)),
+                    caught(|| drop(hit_test)),
                     "touchpad swipe hit test drop",
                 );
             }
@@ -270,7 +271,7 @@ impl GestureBinding {
                 let Some(open) = self.touchpad_swipes.close(surface, swipe) else {
                     keep_first(
                         &mut first_panic,
-                        caught(|| drop(hit_test_fn)),
+                        caught(|| drop(hit_test)),
                         "touchpad swipe hit test drop",
                     );
                     first_panic.resume();
@@ -301,7 +302,7 @@ impl GestureBinding {
                 open.path.retire_metadata(&mut first_panic);
                 keep_first(
                     &mut first_panic,
-                    caught(|| drop(hit_test_fn)),
+                    caught(|| drop(hit_test)),
                     "touchpad swipe hit test drop",
                 );
             }

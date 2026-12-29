@@ -69,6 +69,7 @@ use crate::owner::android::{
     HostDisplays,
 };
 use crate::owner::android::{java_host, java_view};
+use crate::window::activity_screen::ActivityScreen;
 
 use crate::{
     error::BootstrapError,
@@ -159,6 +160,9 @@ pub struct ActivityRef {
     /// What the Activity's windows asked of the flag that keeps them out of
     /// captures.
     pub(crate) captures: Arc<CaptureExclusion>,
+    /// What the Activity's windows ask of its screen: the system bars and the
+    /// orientation.
+    pub(crate) screen: Arc<ActivityScreen>,
 }
 
 impl std::fmt::Debug for ActivityRef {
@@ -204,6 +208,9 @@ pub(crate) trait ActivityWindow: crate::host_window::HostWindow {
     /// Publishes what the window's captures are at `now`, once the system
     /// answered, or let its time pass.
     fn settle_captures(&self, now: web_time::Instant);
+
+    /// Publishes the mode the system bars left the window in.
+    fn settle_screen(&self);
 
     /// The keyboard began to move, or its motion was reported again.
     fn keyboard_motion(&self, report: java_view::KeyboardReport);
@@ -302,6 +309,8 @@ pub struct AndroidLoop {
     /// What its windows asked of the Activity's flag that keeps them out of
     /// captures, which outlasts a window.
     pub(crate) captures: Arc<CaptureExclusion>,
+    /// What its windows ask of the Activity's screen, which outlasts a window.
+    pub(crate) screen: Arc<ActivityScreen>,
     /// The frames its windows' handlers ran, which tell the wake deadline a
     /// frame left due again from one nothing serviced.
     pub(crate) frames: FrameCount,
@@ -409,6 +418,7 @@ impl AndroidLoop {
             library,
             window_ids: ActivityWindowIds::default(),
             captures: Arc::default(),
+            screen: Arc::default(),
             frames: FrameCount::default(),
             _owner_local: std::marker::PhantomData,
         }
@@ -876,6 +886,7 @@ impl host::Loop for AndroidLoop {
             if let Some(window) = window.as_ref() {
                 window.settle_insets();
                 window.settle_captures(now);
+                window.settle_screen();
             }
             let mut loop_reads = self.loop_reads.get();
             let read_due = self.activity.standing().gate().frames
@@ -1001,9 +1012,16 @@ impl host::Loop for AndroidLoop {
                         // session have nothing to do besides delivering their
                         // signal: a paused Activity stays on screen, drawing,
                         // until `Stop` (ADR-0366).
-                        MainEvent::Resume { .. }
-                        | MainEvent::GainedFocus
-                        | MainEvent::SaveState { .. } => {
+                        MainEvent::GainedFocus => {
+                            tracing::debug!("Android: Gained focus");
+                            // A window over this one may have brought the system
+                            // bars back; the read of the insets hides them again.
+                            let window = self.window.borrow().clone();
+                            if let Some(window) = window {
+                                window.request_insets();
+                            }
+                        }
+                        MainEvent::Resume { .. } | MainEvent::SaveState { .. } => {
                             tracing::debug!(event = ?main_event, "Android: lifecycle callback");
                         }
                         MainEvent::Start => {
