@@ -1,7 +1,7 @@
 //! The handles meant to cross a thread stay `Send` (and `Sync` where they are
 //! now): a worker's signal sender, a rebuild request, the frame waker, the
-//! application handle, the host's IO and compute work and pools, and the dev
-//! hooks the event loop starts. Each is moved into `std::thread::spawn`, so a
+//! application handle, the host's IO and compute work and pools, and the agent
+//! hook the event loop starts. Each is moved into `std::thread::spawn`, so a
 //! handle that stops being `Send` stops this consumer from compiling.
 
 use std::sync::Arc;
@@ -9,7 +9,6 @@ use std::sync::Arc;
 use flui::app::{AppHandle, ComputeJob, HostComputePool, HostIoPool, IoFuture};
 use flui::scheduler::FrameWaker;
 use flui::view::dev_agent::DevAgentHook;
-use flui::view::dev_reload::DevReloadHook;
 use flui::view::{RebuildHandle, SignalSender};
 
 fn across<T: Send + 'static>(value: T) {
@@ -32,7 +31,6 @@ fn handles(
     compute: ComputeJob,
     io_pool: Arc<dyn HostIoPool>,
     compute_pool: Arc<dyn HostComputePool>,
-    reload: Box<dyn DevReloadHook>,
     agent: Box<dyn DevAgentHook>,
 ) {
     across(sender);
@@ -43,7 +41,6 @@ fn handles(
     across(compute);
     shared(io_pool);
     shared(compute_pool);
-    across(reload);
     across(agent);
 }
 

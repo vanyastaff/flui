@@ -240,6 +240,11 @@ pub(crate) fn shifted(at: LogicalPoint, dx: f64) -> LogicalPoint {
 /// clear is reported.
 ///
 /// Red-check: never start a drag's selection (nothing is selected).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -        failure.contain(|| self.drag_selects(pressed, unit));
+/// +        let _ = (pressed, unit);
+/// ```
 pub(crate) fn a_drag_selects_across_texts_and_a_click_clears() {
     let mut scene = Scene::two_texts();
     let (from, to) = (scene.at(0, 0.0), scene.at(1, 1.0));
@@ -275,6 +280,12 @@ pub(crate) fn a_drag_selects_across_texts_and_a_click_clears() {
 ///
 /// Red-check: select by character whatever the click count (the double
 /// click selects nothing).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -            2 => Self::Word,
+/// -            _ => Self::Text,
+/// +            _ => Self::Character,
+/// ```
 pub(crate) fn multi_clicks_select_a_word_or_a_text_and_shift_click_extends() {
     let mut scene = Scene::two_texts();
     let at = scene.at(0, 0.2);
@@ -300,8 +311,17 @@ pub(crate) fn multi_clicks_select_a_word_or_a_text_and_shift_click_extends() {
 /// in a column laid out upwards, dragging from the top text to the bottom
 /// one selects them top first.
 ///
-/// Red-check: order the texts by place in the render tree without semantics
-/// (the drag selects "Beta" alone, ending before its start).
+/// Red-check: order the texts as registered without semantics, not by where
+/// they are laid out (the drag selects "Beta" alone, ending before its
+/// start).
+/// ```diff
+/// src/text/selection_area/order.rs
+/// -            return flui_semantics::reading_order(&boxes, self.direction)
+/// -                .into_iter()
+/// -                .map(|at| indices[at])
+/// -                .collect();
+/// +            return indices;
+/// ```
 pub(crate) fn a_drag_without_semantics_reads_where_the_texts_are_laid_out() {
     use flui_objects::VerticalDirection;
 
@@ -359,9 +379,26 @@ impl ViewState<Moving> for MovingState {
 /// paragraph shows it throughout.
 ///
 /// Red-check: follow the area at the first build only (the text stays
-/// highlighted once it is out), stay registered with the area it joined
-/// first (the other one selects nothing), or leave the paragraph selectable
-/// as the text leaves (a screen reader is still offered its runs).
+/// highlighted once it is out).
+/// ```diff
+/// src/text/text.rs
+/// -    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+/// -        SelectionMembership::follow(&mut self.selection, self.links_anchor.as_ref(), ctx);
+/// +    fn did_change_dependencies(&mut self, _ctx: &dyn LifecycleContext) {
+/// ```
+/// Red-check: stay registered with the area it joined first (the other one
+/// selects nothing).
+/// ```diff
+/// src/text/selection_area/membership.rs
+/// -            if !Rc::ptr_eq(&membership.registry, &registry) {
+/// +            if false {
+/// ```
+/// Red-check: leave the paragraph selectable as the text leaves (a screen
+/// reader is still offered its runs).
+/// ```diff
+/// src/text/text.rs
+/// -                | paragraph.set_selectable(None)
+/// ```
 pub(crate) fn a_text_that_moves_belongs_to_the_area_above_it() {
     #[derive(Clone, Copy, PartialEq)]
     enum Under {
@@ -464,6 +501,11 @@ pub(crate) fn a_text_that_moves_belongs_to_the_area_above_it() {
 ///
 /// Red-check: give the area an anchor of its own, which the paragraph does
 /// not publish into (nothing is selected).
+/// ```diff
+/// src/text/selection_area/membership.rs
+/// -            subtree: anchor.cloned().unwrap_or_default(),
+/// +            subtree: SubtreeAnchor::default(),
+/// ```
 pub(crate) fn a_text_with_links_is_selected_with_the_pointer() {
     use flui_painting::typography::TextSpan;
 
@@ -558,9 +600,22 @@ fn moving_text(t: &mut Tester) -> (RenderId, Shown) {
 /// leave at once; once no selected text is left, the selection clears.
 /// Each move is reported.
 ///
-/// Red-check: never move a departed end (the listener keeps the old text);
-/// leave a drag on the text it started on (the selection stops following
-/// the pointer once that text leaves).
+/// Red-check: never move a departed end (the listener keeps the old text).
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -        self.rebase_drag(held, next.as_ref());
+/// +        if next.is_some() {
+/// +            return;
+/// +        }
+/// +        self.rebase_drag(held, next.as_ref());
+/// ```
+/// Red-check: leave a drag on the text it started on (the selection stops
+/// following the pointer once that text leaves).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -        if held(&current.start) && held(&current.end) {
+/// +        if true {
+/// ```
 pub(crate) fn a_removed_text_hands_its_end_to_the_text_beside_it() {
     const THIRD: &str = "Third one";
     // One children type before and after, so the texts that stay keep their
@@ -687,8 +742,19 @@ pub(crate) fn a_removed_text_hands_its_end_to_the_text_beside_it() {
 /// limit cuts, never through its hidden tail.
 ///
 /// Red-check: skip the focus request of a click that selects nothing (select
-/// all after a single click is not handled); step the keys through the whole
-/// text (Shift+Right at the shown end selects nothing more).
+/// all after a single click is not handled).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -        if !self.focus.has_primary_focus() {
+/// +        if !self.focus.has_primary_focus() && selection.is_some() {
+/// ```
+/// Red-check: step the keys through the whole text (Shift+Right at the shown
+/// end selects nothing more).
+/// ```diff
+/// src/text/selection_area/order.rs
+/// -        text.text.get(..text.shown).unwrap_or(&text.text)
+/// +        &text.text
+/// ```
 pub(crate) fn a_click_targets_the_keys_which_cross_at_the_shown_end() {
     let mut scene = Scene::two_texts();
     let at = scene.at(1, 0.5);
@@ -737,14 +803,53 @@ fn width_of_aaaa() -> f64 {
 /// Shift+End again does not move, and Shift+Home returns to that line's
 /// start.
 ///
-/// Red-check: take each line step's column from the current caret (the
-/// second step lands near the start of the third line); resolve a line end
-/// downstream (the second Shift+End selects the next line); drop a line
-/// step's hit affinity (Shift+Home after landing on a wrapped line's end
-/// stays put); drop the pointer hit's affinity (Shift+Home after a drag to
-/// that line's end stays put); keep the old memory when a key leaves the
-/// ends where they were (Shift+Down after Shift+End on the short line keeps
-/// the first line's column).
+/// Red-check: take each line step's column from the current caret (the second
+/// step lands near the start of the third line).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -            let column = memory.column.unwrap_or(caret_x);
+/// +            let column = caret_x;
+/// ```
+/// Red-check: resolve a line end downstream (the second Shift+End selects the
+/// next line).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -                next_memory.upstream = end;
+/// +                next_memory.upstream = false;
+/// ```
+/// Red-check: drop a line step's hit affinity (Shift+Home after landing on a
+/// wrapped line's end stays put).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -            upstream: at.affinity == TextAffinity::Upstream,
+/// +            upstream: false,
+/// ```
+/// Red-check: drop the pointer hit's affinity (Shift+Home after a drag to
+/// that line's end stays put).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -            upstream: *extent == hit.at && hit.affinity == TextAffinity::Upstream,
+/// +            upstream: false,
+/// ```
+/// Red-check: keep the old memory when a key leaves the ends where they were
+/// (Shift+Down after Shift+End on the short line keeps the first line's
+/// column).
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -        self.caret.set(caret);
+/// -        if *self.selection.borrow() == selection {
+/// +        if *self.selection.borrow() == selection {
+/// @@
+/// -        let covered = selection
+/// -            .as_ref()
+/// -            .and_then(|selection| self.covered(selection));
+/// -        if let Some(covered) = &covered {
+/// +        self.caret.set(caret);
+/// +        let covered = selection
+/// +            .as_ref()
+/// +            .and_then(|selection| self.covered(selection));
+/// +        if let Some(covered) = &covered {
+/// ```
 pub(crate) fn line_keys_keep_their_column_and_their_line() {
     let mut scene = Scene::over(Column::new((Text::new("abcdefghij\nx\nabcdefghij"),)).boxed());
     let at = corner(&mut scene);
@@ -833,6 +938,15 @@ pub(crate) fn line_keys_keep_their_column_and_their_line() {
 ///
 /// Red-check: compare distances in each text's own coordinates (the double
 /// click selects the unscaled text, which is farther on screen).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -                    let distance = (
+/// -                        gap(global.dy, bounds.top(), bounds.bottom()),
+/// -                        gap(global.dx, bounds.left(), bounds.right()),
+/// -                    );
+/// +                    let (x, y) = laid.to_root.try_inverse()?.transform_point(global.dx, global.dy);
+/// +                    let distance = (gap(y, 0.0, laid.size.height), gap(x, 0.0, laid.size.width));
+/// ```
 pub(crate) fn the_nearest_text_is_nearest_on_screen() {
     use flui_painting::Alignment;
     use flui_widgets::Transform;
@@ -860,8 +974,12 @@ pub(crate) fn the_nearest_text_is_nearest_on_screen() {
 /// With a selection, Esc clears it; with none, Esc reaches the enclosing
 /// dismiss, as a modal route's pop would be.
 ///
-/// Red-check: never forward the intent to the enclosing action when nothing
-/// is selected (the second Esc dismisses nothing).
+/// Red-check: never forward the intent to the enclosing action when nothing is
+/// selected (the second Esc dismisses nothing).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -            Some(enclosing) if enclosing.is_enabled(intent) => enclosing.invoke(ctx, intent),
+/// ```
 pub(crate) fn esc_clears_then_reaches_the_enclosing_dismiss() {
     use flui_widgets::{Actions, CallbackAction, DismissIntent};
 
@@ -1092,6 +1210,13 @@ fn command_modifier() -> Modifiers {
 ///
 /// Red-check: ignore Shift+ArrowRight at a text's end (the selection stays
 /// "Hello world").
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -            Key::Named(NamedKey::ArrowRight) => ordered.after(rank, byte, by_word),
+/// +            Key::Named(NamedKey::ArrowRight) => ordered
+/// +                .after(rank, byte, by_word)
+/// +                .filter(|_| byte < ordered[rank].shown),
+/// ```
 pub(crate) fn keys_extend_select_everything_copy_and_clear() {
     let mut scene = HarnessScene::two_texts();
     scene.clicks(scene.at(0, 0.2), 2);
@@ -1137,8 +1262,17 @@ pub(crate) fn keys_extend_select_everything_copy_and_clear() {
 /// A blur keeps the selection and dims its highlight; selecting again
 /// brings the active colour back.
 ///
-/// Red-check: always highlight with the active colour (the blurred area
-/// still paints it).
+/// Red-check: always highlight with the active colour (the blurred area still
+/// paints it).
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -                    color: if self.model.focused.get() {
+/// -                        style.active
+/// -                    } else {
+/// -                        style.inactive
+/// -                    },
+/// +                    color: style.active,
+/// ```
 pub(crate) fn a_blur_dims_the_highlight_and_keeps_the_selection() {
     use flui_widgets::SelectionStyle;
 
@@ -1165,8 +1299,14 @@ pub(crate) fn a_blur_dims_the_highlight_and_keeps_the_selection() {
 /// A drag ends where the button is released, even when the release lies
 /// past the last move.
 ///
-/// Red-check: end a drag without applying its release position (the
-/// selection stops at the last move, inside the first text).
+/// Red-check: end a drag without applying its release position (the selection
+/// stops at the last move, inside the first text).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -                        model.drag_moved(details.global_position, SelectionInput::Pointer);
+/// -                        model.drag_ended(SelectionInput::Pointer);
+/// +                        model.drag_ended(SelectionInput::Pointer);
+/// ```
 pub(crate) fn a_drag_ends_where_it_is_released() {
     let mut scene = HarnessScene::two_texts();
     let (from, middle) = (scene.at(0, 0.0) + Offset::new(-2.0, 0.0), scene.at(0, 0.5));
@@ -1189,8 +1329,15 @@ pub(crate) fn a_drag_ends_where_it_is_released() {
 /// back still lets the click's selection commit and be reported, and the
 /// panic reaches the caller.
 ///
-/// Red-check: request the focus outside the panic containment (the
-/// Shift+click leaves the selection at the word).
+/// Red-check: request the focus outside the panic containment (the Shift+click
+/// leaves the selection at the word).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -            failure.contain(|| {
+/// -                let _outcome = self.focus.request_focus();
+/// -            });
+/// +            let _outcome = self.focus.request_focus();
+/// ```
 pub(crate) fn a_panicking_blur_listener_keeps_the_clicked_selection() {
     use flui_interaction::focus::FocusNode;
     use flui_widgets::Focus;
@@ -1224,8 +1371,16 @@ pub(crate) fn a_panicking_blur_listener_keeps_the_clicked_selection() {
 /// cost the end its line: after the panic, Shift+Home still returns to that
 /// line's start.
 ///
-/// Red-check: store the keys' memory after the commit returns (the panic
-/// skips it, and Shift+Home stays put).
+/// Red-check: store the keys' memory after the commit returns (the panic skips
+/// it, and Shift+Home stays put).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -                next_memory,
+/// -            );
+/// +                CaretMemory::default(),
+/// +            );
+/// +            self.caret.set(next_memory);
+/// ```
 pub(crate) fn a_panicking_listener_keeps_what_the_keys_remember() {
     let measured = HarnessScene::over(Column::new((Text::new("aaaa"),)).boxed());
     let width = measured.laid.size(measured.paragraphs()[0]).width + 1.0;

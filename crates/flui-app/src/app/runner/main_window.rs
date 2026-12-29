@@ -2334,7 +2334,10 @@ mod tests {
         .config(
             AppConfig::new()
                 .exit_policy(ExitPolicy::ExplicitQuit)
-                .dev_reload(Counting(Arc::clone(&counts))),
+                .dev_reload({
+                    let counts = Arc::clone(&counts);
+                    move || Counting(Arc::clone(&counts))
+                }),
         )
         .on_ready(move |handle, _| {
             assert_eq!(observed.get(), (1, 0), "attached when the loop starts");

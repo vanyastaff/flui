@@ -43,7 +43,6 @@ mod toolbar_items;
 mod toolbar_pages;
 mod tracks;
 mod transform;
-pub(crate) use transform::{matrix_collapses, paint_transform};
 mod vertical_direction;
 mod wrap;
 mod wrap_alignment;

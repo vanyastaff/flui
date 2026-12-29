@@ -201,9 +201,10 @@ const READ_OPAQUE: u32 = 512;
 const READ_RANGED: u32 = 1024;
 const READ_MODE_SHIFT: u32 = 11;
 const READ_SIDES_SHIFT: u32 = 16;
-const READ_SHARE_SHIFT: u32 = 20;
+const READ_ALPHA_ONLY: u32 = 1 << 20;
+const READ_SHARE_SHIFT: u32 = 21;
 /// The steps a share is told in: those of the bits from `READ_SHARE_SHIFT` up.
-const SHARE_STEPS: f64 = 4096.0;
+const SHARE_STEPS: f64 = 2048.0;
 const KERNEL_NEAREST: u32 = 1;
 const KERNEL_CUBIC: u32 = 2;
 
@@ -251,6 +252,21 @@ impl TexelRead {
     pub(crate) const fn through_range(self, ranged: bool) -> Self {
         Self {
             bits: self.bits | if ranged { READ_RANGED } else { 0 },
+            ..self
+        }
+    }
+
+    /// This read of the alpha alone, in all four channels, where `alpha_only`. The shader
+    /// takes it on the way of an image with a range, so that no other image pays for the test.
+    #[must_use]
+    pub(crate) const fn of_alpha(self, alpha_only: bool) -> Self {
+        Self {
+            bits: self.bits
+                | if alpha_only {
+                    READ_RANGED | READ_ALPHA_ONLY
+                } else {
+                    0
+                },
             ..self
         }
     }
@@ -365,6 +381,7 @@ mod tests {
             ("READ_RANGED", READ_RANGED),
             ("READ_MODE_SHIFT", READ_MODE_SHIFT),
             ("READ_SIDES_SHIFT", READ_SIDES_SHIFT),
+            ("READ_ALPHA_ONLY", READ_ALPHA_ONLY),
             ("READ_SHARE_SHIFT", READ_SHARE_SHIFT),
             ("KERNEL_BILINEAR", 0),
             ("KERNEL_NEAREST", KERNEL_NEAREST),
