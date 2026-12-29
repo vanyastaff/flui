@@ -334,15 +334,19 @@ fn bench_transform_matrix_change(c: &mut Criterion) {
 
 /// What a parity-preserving quarter-turn change costs on the update arm
 /// versus the repaint arm — see [`bench_effect_change`]. The turn moves
-/// 1 → 3 — same parity, so the setter reports
+/// 1 → 3: same parity, so the update reports
 /// `COMPOSITED_LAYER_UPDATE | SEMANTICS`, never `LAYOUT`.
 fn bench_rotated_box_turn_change(c: &mut Criterion) {
     bench_effect_change(
         c,
         "paint/rotated_box_turn_change",
-        |layered, subtree| helpers::build_effect_tree(layered, subtree, RenderRotatedBox::new(1)),
+        |layered, subtree| {
+            helpers::build_effect_tree(layered, subtree, Mounted::new(RenderRotatedBox::new(1)))
+        },
         |owner, id| {
-            update_render_object::<RenderRotatedBox>(owner, id, |r| r.set_quarter_turns(3));
+            update_render_object::<Mounted<RenderRotatedBox>>(owner, id, |r| {
+                r.update(&mut RenderRotatedBox::new(3))
+            });
         },
     );
 }

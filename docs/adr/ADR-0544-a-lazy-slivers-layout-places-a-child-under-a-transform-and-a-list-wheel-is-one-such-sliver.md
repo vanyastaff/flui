@@ -611,7 +611,7 @@ viewport and its paint order is not the list's.
 | The index last reported | `ListWheelScrollView`'s state | the selected index changes |
 | Where notches are heading | the scrollable's `WheelMotion` and the run it names | the run ends or is replaced |
 | The fraction of a detent carried, with its device | the scrollable, beside `WheelMotion` | §4.2 |
-| The quiet deadline | the leaf's scroll owner, on the arena's clock | a packet, a contact, the latch's end, the owner's retirement |
+| The quiet deadline, and whether the leaf owes a settle | the wheel's sequence, beside its idle deadline on the arena's clock; it names the owner that serves the leaf now, so a rebuild hands nothing over | a packet, a contact, the latch's end, the owner's retirement |
 
 ### Failure paths
 
@@ -629,7 +629,8 @@ viewport and its paint order is not the list's.
 | `step` answers a value that is not finite | The packet, key or action is not handled, with the diagnostic of a target that is not finite. A `target` that is not finite is clamped as today, by the spring |
 | A coast whose friction cannot be built (`\|v\|` at most `v₁`, the target reached or behind) | The spring |
 | The deadline fires after a contact took the wheel | The contact cancelled it; the ticket does not match |
-| No vsync or arena in scope | A notch's step behaves as a notch does there today; the settle comes at the sequence's end |
+| No vsync in scope | A notch's step behaves as a notch does there today |
+| No arena in scope, or one that admits no deadline | A stream of pixels stays where its last packet left it, until a packet, a key or a contact moves the wheel on |
 
 ### What acceptance writes, and what each change rewrites
 

@@ -43,8 +43,8 @@ pub(super) struct Scratch {
     pub(super) damage: footprint::DamageScratch,
     /// Emptied version records and table nodes a patch writes into before
     /// allocating, from versions nobody reads any more (ADR-0304 §7).
-    /// Boxed, once per owner: its inline stocks are 600 bytes an owner held by
-    /// value would otherwise carry.
+    /// Boxed, once per owner: an owner held by value would otherwise carry its
+    /// inline stocks.
     pub(super) spares: Box<VersionSpares>,
 }
 
@@ -477,8 +477,8 @@ impl<'a> Patch<'a> {
     }
 
     /// Moves every touched node's entries in the indexes from its old
-    /// content to its new one, skipping a content whose link, popup, texture and
-    /// filter entries are the old ones. Removals are batched: each bucket a
+    /// content to its new one, skipping a content whose entries in them
+    /// are the old ones. Removals are batched: each bucket a
     /// removed entry sat in is filtered once per patch.
     fn reindex(&mut self, order: &[NodeKey]) {
         let mut links = std::mem::take(&mut self.scratch.bucket_links);
@@ -501,12 +501,7 @@ impl<'a> Patch<'a> {
                 self.scratch.unindexed.insert(key);
                 links.extend(before.links().iter().map(|(link, _, _)| link.id()));
                 textures.extend(before.textures().map(|(texture, _)| texture.get()));
-                if before.is_filtered() {
-                    self.next.filtered.remove(key.table_key(), &mut self.cost);
-                }
-                if before.tracks_settle_at().is_some() {
-                    self.next.tracked.remove(key.table_key(), &mut self.cost);
-                }
+                self.next.holders.remove(key, &before, &mut self.cost);
             }
             if let Some(after) = after {
                 added.push((key, after));

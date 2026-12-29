@@ -67,6 +67,9 @@ pub(crate) struct SemanticsAttributes {
     /// the set it contains is. Inline: every child of a lazy list declares
     /// its position.
     pub(crate) collection: Collection,
+    /// The validated range of a slider or a progress bar. Beside the rare attributes and not one of
+    /// them: a table has a bar in each row, and it declares nothing else of theirs.
+    pub(crate) numeric_range: Option<Rc<crate::NumericRange>>,
     /// The attributes few nodes declare.
     pub(crate) rare: Rare,
 }
@@ -74,8 +77,6 @@ pub(crate) struct SemanticsAttributes {
 /// The attributes few nodes declare, behind [`SemanticsAttributes::rare`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct RareAttributes {
-    /// Validated native numeric-range metadata.
-    pub(crate) numeric_range: Option<crate::NumericRange>,
     /// The tooltip for this node.
     pub(crate) tooltip: Option<SmolStr>,
     /// What an empty text field shows in place of a value.
@@ -120,7 +121,6 @@ pub(crate) struct RareAttributes {
 impl RareAttributes {
     /// Every attribute undeclared: what a node that never wrote one reads.
     const EMPTY: &Self = &Self {
-        numeric_range: None,
         tooltip: None,
         placeholder: None,
         fallback_label: None,

@@ -408,7 +408,8 @@ pub struct TextState {
     /// Where the links' owner reads the paragraph's id, when the text is a
     /// [`LinkedText`]'s.
     links_anchor: Option<SubtreeAnchor>,
-    selection: Option<SelectionMembership>,
+    /// Boxed: every text has room for it, and few stand in an area.
+    selection: Option<Box<SelectionMembership>>,
     /// Kept with the view's anchors.
     claims: AnchorClaims,
 }

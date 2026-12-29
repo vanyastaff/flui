@@ -67,7 +67,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::{ChangeNotifier, Listenable};
+use flui_foundation::{Hosted, Listenable};
 
 // ============================================================================
 // WidgetState / WidgetStates
@@ -336,10 +336,8 @@ impl<T: PartialEq> PartialEq for WidgetStateProperty<T> {
 /// that type is single-owner (`&mut self` mutation), but a states
 /// controller must be a shared, `Clone`-able handle — an app hands the same
 /// controller to a custom widget and an `InkWell`/button below it
-/// simultaneously. Instead this composes `flui-foundation`'s `ChangeNotifier` (already
-/// `Rc`-backed and `Clone`-shared) with a shared
-/// [`WidgetStates`] cell — "a value cell of `WidgetStates` over
-/// `flui-foundation`'s `ChangeNotifier` idiom."
+/// simultaneously. The states and their listeners share one allocation, a
+/// [`Hosted`] value.
 ///
 /// [`update`](Self::update) is the only mutator, and notifies listeners only
 /// when the set actually changes, so a redundant `update` never wakes
@@ -348,12 +346,11 @@ impl<T: PartialEq> PartialEq for WidgetStateProperty<T> {
 pub struct WidgetStatesController {
     /// One handle: a control keeps a controller in its view, its state and
     /// its recognizers.
-    shared: Rc<SharedStates>,
+    shared: Rc<Hosted<SharedStates>>,
 }
 
 struct SharedStates {
     value: Cell<WidgetStates>,
-    notifier: ChangeNotifier,
     /// How many pointers are inside the control that writes `Hovered` here,
     /// counted by its enters and exits.
     pointers_inside: Cell<u32>,
@@ -377,9 +374,8 @@ impl WidgetStatesController {
     #[must_use]
     pub fn new(initial: WidgetStates) -> Self {
         Self {
-            shared: Rc::new(SharedStates {
+            shared: Hosted::new(SharedStates {
                 value: Cell::new(initial),
-                notifier: ChangeNotifier::new(),
                 pointers_inside: Cell::new(0),
                 holds: Cell::new(0),
                 contact: Cell::new(false),
@@ -421,7 +417,7 @@ impl WidgetStatesController {
         };
         self.shared.value.set(after);
         if after != before {
-            self.shared.notifier.notify_listeners();
+            self.shared.notify();
         }
     }
 
@@ -467,7 +463,7 @@ impl WidgetStatesController {
         let after = before.difference(mask).union(values.intersection(mask));
         self.shared.value.set(after);
         if after != before {
-            self.shared.notifier.notify_listeners();
+            self.shared.notify();
         }
     }
 
@@ -600,12 +596,12 @@ impl fmt::Debug for WidgetStatesController {
 
 impl Listenable for WidgetStatesController {
     fn listen(&self, listener: flui_foundation::ListenerCallback) -> flui_foundation::Subscription {
-        self.shared.notifier.listen(listener)
+        self.shared.listen(listener)
     }
     fn listen_with_recovery(
         &self,
         relay: flui_foundation::ListenerObserver,
     ) -> flui_foundation::Subscription {
-        self.shared.notifier.listen_with_recovery(relay)
+        Listenable::listen_with_recovery(&*self.shared, relay)
     }
 }

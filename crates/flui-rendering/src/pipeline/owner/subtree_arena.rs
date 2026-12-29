@@ -798,9 +798,9 @@ pub(super) struct ChainLine {
 /// The distance from the top of box `id` to its first baseline of `baseline` kind, from the
 /// layout committed in the tree.
 ///
-/// A forwarding box has no baseline of its own and cannot reach its child from
-/// `actual_baseline_raw` (that query takes no context), so it flags the forward and the walk
-/// continues to its only child, adding that child's committed vertical offset. A valid chain
+/// A forwarding box answers its own line where it has one over a child. Else it cannot reach its
+/// child from `actual_baseline_raw` (that query takes no context), so it flags the forward and the
+/// walk continues to its only child, adding that child's committed vertical offset. A valid chain
 /// cannot visit more nodes than the lease holds, which bounds a malformed cycle without
 /// truncating a deep valid tree. A node entered up the stack (a cyclic edge back to a frame of the
 /// walk) ends the chain with no baseline.
@@ -834,11 +834,21 @@ pub(super) fn distance_to_actual_baseline(
             offset_y += node.offset().dy;
         }
         above = Some((node_id, node.layout_generation()));
-        if entry.render_object().forwards_baseline_to_only_child() {
+        if entry
+            .render_object()
+            .forwards_baseline_to_only_child(baseline)
+        {
             // Walk on; a proxy with no child has no baseline.
             let Some(&grandchild) = node.children().first() else {
                 return answer(Ok(None), crosses_boundary);
             };
+            // A box that says where its line is over a child, whatever the child has.
+            let own = entry.render_object().actual_baseline_raw(baseline);
+            if !matches!(own, Ok(None)) {
+                let line =
+                    own.map(|line| line.and_then(|line| line_seen_from_above(line, offset_y)));
+                return answer(line, crosses_boundary);
+            }
             node_id = grandchild;
             continue;
         }

@@ -15,8 +15,7 @@
 - **`flui-objects`**: `RenderStack` and `RenderIndexedStack` clip a non-positioned child that an
   alignment beyond -1..=1 carries outside them, as they clip a positioned child placed past an
   edge.
-- **`flui-objects`**: `RenderFittedBox::set_fit` reports a relayout, because whether the box
-  crops is decided in layout; `RenderWrap::set_clip_behavior` and
+- **`flui-objects`**: `RenderWrap::set_clip_behavior` and
   `RenderAnimatedSize::set_clip_behavior` also report a semantics update.
 - **`flui-testing`**: `LaidOut::has_visual_overflow` reads every box that clips at its overflow,
   not only `RenderFittedBox` and `RenderConstraintsTransformBox`.

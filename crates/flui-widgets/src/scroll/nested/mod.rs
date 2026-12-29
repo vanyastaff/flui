@@ -66,8 +66,8 @@
 //! without user connections.
 
 mod chain;
-mod idle_end;
 mod plane;
+mod sequence_deadline;
 mod snap;
 mod source;
 
@@ -86,8 +86,10 @@ pub(crate) use chain::{
     Acceptance, ChainNode, Handoff, NestedScrollScope, Participant, ScrollSequence,
 };
 pub(crate) use plane::{PlaneSource, presentation_device_pixel_ratio};
+pub(crate) use sequence_deadline::WheelRest;
 pub use snap::{
-    AnchorSnap, AnchorSnapError, InvalidViewportFraction, PageSnap, SnapPolicy, ViewportFraction,
+    AnchorSnap, AnchorSnapError, InvalidViewportFraction, PageSnap, SnapPolicy, SnapTravel,
+    ViewportFraction,
 };
 pub(crate) use source::SequenceSource;
 

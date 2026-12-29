@@ -7,7 +7,7 @@
   exploration is a type of the driver over its methods, what it finds is kept as steps, and a run
   serves it as `app.explore`), 2026-12-28 (§10:
   one method, `audit.screen`, runs every rule over a window, those of layout among them, and the app
-  answers it)
+  answers it), 2026-12-29 (§10: what a target is judged by)
 - **Supersedes in part:** [ADR-0080](ADR-0080-agent-protocol-desktop-contract.md): the desktop
   MCP server as the backend of the wire contract (retired), the closed error-code list (four codes
   added), and the session-handle spelling of elements across windows. The rest of ADR-0080 stays:
@@ -156,7 +156,8 @@ API, a CLI and MCP.
       The caller names the rules, none meaning all, and the report says what was checked and what was
       not: a rule asked for that did not run keeps it from `pass`. A rule lives with its facts:
       - names, target size and a control nobody can reach in `flui-semantics`, over the published
-        tree;
+        tree; a target by what a pointer reaches of it once it is scrolled into view, which
+        `flui-rendering` answers, since it knows which clip moves with a scroll and which stays;
       - text contrast in `flui-rendering`, over the frame's draw commands;
       - content with no room and a cut text in `flui-rendering`, over the committed layout. A box
         answers `RenderBox::content_fit`: whether its children are meant to stand inside it, or

@@ -177,7 +177,7 @@ pub struct ElementOwner<'a> {
     pub(crate) reactive: &'a crate::reactive::Reactive,
 
     /// How `schedule_build_for` requests a frame without re-borrowing the
-    /// owner: through a snapshot of `BuildOwner::on_build_scheduled`, or,
+    /// owner: through a snapshot of the hook of `BuildOwner::scheduler`, or,
     /// inside a build pass, after it.
     pub(crate) frame_wake: FrameWake<'a>,
 
@@ -233,11 +233,8 @@ pub struct ElementOwner<'a> {
     /// the handoff and therefore neither record nor leave state behind.
     pub(crate) lifecycle_panic_handoff: &'a Cell<LifecyclePanicHandoff>,
 
-    /// Reference to `BuildOwner::on_build_scheduled` as the shareable `Arc`
-    /// (the [`Self::frame_wake`] field above carries the `&dyn Fn` view used
-    /// for the in-frame fire). An [`ExternalBuildScheduler`] clones this so a
-    /// listener tick can request a frame from outside the build.
-    pub(crate) external_request_frame: Option<&'a Arc<dyn Fn() + Send + Sync>>,
+    /// `BuildOwner::scheduler`, which an element clones at mount.
+    pub(crate) external_scheduler: &'a ExternalBuildScheduler,
 
     /// Live-tree access during a `build_scope` drain. `Some` only
     /// while an element's `build()` runs; `None` on every other lifecycle
@@ -414,7 +411,7 @@ impl ElementOwner<'_> {
     ///
     /// Pushed onto the depth-sorted heap so parents rebuild before
     /// children. Reentrant scheduling accumulates the additional cause without
-    /// adding a second heap entry. Fires `on_build_scheduled` for a fresh
+    /// adding a second heap entry. Fires the wake callback for a fresh
     /// entry, or retries a wake that panicked after an earlier commit;
     /// inside a build pass the wake is owed to the end of the pass.
     pub fn schedule_build_for(&mut self, id: ElementId, depth: usize, reason: RebuildReason) {
@@ -439,10 +436,7 @@ impl ElementOwner<'_> {
     /// shared inbox `build_scope` drains, and to request a frame. It stands in for a
     /// backreference to the owner, which arena elements cannot hold.
     pub(crate) fn external_scheduler(&self) -> ExternalBuildScheduler {
-        ExternalBuildScheduler::from_parts(
-            Arc::clone(self.external_inbox),
-            self.external_request_frame.map(Arc::clone),
-        )
+        self.external_scheduler.clone()
     }
 
     /// Mark a dependent as having received an inherited-dependency

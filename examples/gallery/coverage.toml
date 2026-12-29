@@ -380,6 +380,7 @@ support = [
     "SliverTableController",
     "SliverTableState",
     "SnapPolicy",
+    "SnapTravel",
     "SnapshotBuilder",
     "Speed",
     "StandardMenu",

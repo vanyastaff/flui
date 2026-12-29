@@ -358,7 +358,7 @@ fn an_entry_whose_widget_is_gone_performs_nothing() {
 }
 
 /// Another file of the same name took the place of the one in the open menu: the
-/// one the user saw is opened, and the other from the next menu on.
+/// one the user saw is opened, and the other once the choice was made.
 #[test]
 fn a_choice_means_what_the_open_menu_showed() {
     let mut live = mount();
@@ -369,6 +369,8 @@ fn a_choice_means_what_the_open_menu_showed() {
     assert_eq!(live.id("notes"), notes);
     live.choose(notes);
     assert_eq!(live.log(), ["a/notes"]);
+    live.choose(notes);
+    assert_eq!(live.log(), ["b/notes"], "that menu is gone");
     live.t.platform().open_menu_bar();
     live.choose(notes);
     assert_eq!(live.log(), ["b/notes"]);

@@ -42,9 +42,6 @@ use flui_system::dialog::{
     OpenRequest, SaveRequest,
 };
 use flui_system::grant::{Grant, GrantCapability, GrantError, GrantKind, GrantResult};
-use flui_system::jump_list::{
-    JumpList, JumpListCapability, JumpListError, JumpListTask, MalformedTask,
-};
 use flui_system::os::{Architecture, OsCapability};
 use flui_system::secrets::SecretCapability;
 use flui_system::share::{MalformedShare, ShareCapability, ShareError, ShareRequest};
@@ -189,7 +186,6 @@ fn each_service_is_provided_or_refused_for_a_lasting_reason(subject: Subject) {
             "user folders",
             bench.handle::<UserDirCapability>().is_some(),
         ),
-        ("jump list", bench.handle::<JumpListCapability>().is_some()),
         (
             "system information",
             bench.handle::<OsCapability>().is_some(),
@@ -235,15 +231,7 @@ fn a_malformed_request_is_refused_without_asking_the_system(subject: Subject) {
     let share = bench
         .handle::<ShareCapability>()
         .map(|share| land(share.share(ShareRequest::new())));
-    let jump_list = bench.handle::<JumpListCapability>().map(|jump_list| {
-        land(
-            jump_list.set_tasks(
-                (0..=JumpList::MAX_TASKS)
-                    .map(|index| JumpListTask::new(format!("T{index}")))
-                    .collect::<Vec<JumpListTask>>(),
-            ),
-        )
-    });
+
     let autostart = bench
         .handle::<AutostartCapability>()
         .map(|autostart| land(autostart.request(AutostartRequest::enable().reason(" "))));
@@ -274,14 +262,7 @@ fn a_malformed_request_is_refused_without_asking_the_system(subject: Subject) {
             Some(Ok(Err(ShareError::InvalidRequest(MalformedShare::Empty))))
         );
     }
-    if let Some(jump_list) = jump_list {
-        assert_eq!(
-            *jump_list.borrow(),
-            Some(Ok(Err(JumpListError::InvalidTasks(
-                MalformedTask::TooManyTasks
-            ))))
-        );
-    }
+
     if let Some(autostart) = autostart {
         assert_eq!(
             *autostart.borrow(),

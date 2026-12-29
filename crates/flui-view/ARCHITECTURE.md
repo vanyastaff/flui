@@ -438,13 +438,13 @@ at every `build_scope` entry). The budget is genuinely per FRAME, not per
 layout-builder fixpoint's own `drain_prepared_build_target` calls, and
 `service_child_requests_impl`'s lazy-sliver "second build_scope" pass —
 reaches `build_scope_impl` directly instead of `build_scope`, so none of
-them re-runs the reset. A RE-ENTRY is an absorb with no entry for an id already
-recorded in `BuildOwner::built_this_frame`: it
+them re-runs the reset. A RE-ENTRY is an absorb with no entry for an element that already
+built in this pass (`LastBuild`, a number in its node): it
 already completed a build in this `build_scope` call, so this landing is
 some element being notified again after that build, by itself, by a child,
 by the other half of an A↔B ping-pong, or by an element built later that
 changed what it listens to. The budget charges the second and every later
-re-entry of an id (`BuildOwner::reentered_this_frame`), never its first and
+re-entry of an id (a bit beside that number), never its first and
 never a first-time absorb: each of those happens at most once an id, so they
 are finite however many elements one notification reaches, and capping them
 would paint a frame in which some listeners show the new value and the rest
@@ -482,7 +482,7 @@ ones up to `MAX_MID_DRAIN_ABSORBS` a frame. Coalescing them would need
 build the current drain has not yet reconciled," which is out of scope.
 
 The re-entries are visible in `BuildOwner::last_frame_build_report`:
-`elements_built` counts distinct elements (the size of `built_this_frame`),
+`elements_built` counts distinct elements,
 so a re-entered element counts once there, while `builds_run` counts every
 completed build, so it counts once per build. The two differ exactly by the
 frame's re-entries, which is why the perf baseline records both
@@ -502,8 +502,8 @@ sides of what it measures and takes `BuildTotals::report_since_into`
 (`replacing_three_children_with_three_others_mounts_three_and_unmounts_three`,
 `a_second_build_pass_keeps_the_first_pass_mounts_in_the_totals`).
 
-**Decision 3 (`on_build_scheduled` fires mid-drain):**
-`ExternalBuildScheduler::schedule` fires `on_build_scheduled` on every
+**Decision 3 (the wake callback, set by `BuildOwner::set_on_build_scheduled`, fires mid-drain):**
+`ExternalBuildScheduler::schedule` fires the wake callback on every
 newly-queued id regardless of whether a drain is already running.
 **Unasserted:** no test pins this. Latching the frame request while a drain runs is the
 alternative not built: the redundant frame request this can cause is discarded downstream
@@ -515,7 +515,7 @@ only if a wake-count oracle ever shows the cost is real.
 **Decision 4 (a build pass owes its own wakes):**
 An entry the pass schedules through its `ElementOwner` (a provider marking its source,
 a child scheduling itself during reconciliation, a lazy
-sliver mounting a child) does not run `on_build_scheduled` where it is
+sliver mounting a child) does not run the wake callback where it is
 scheduled: `FrameWake::AfterPass` records the wake as owed, and
 `drain_prepared_build_target` delivers it once every element is back in the
 tree. The hook is the binding's code; run inline, a failing wake unwound
@@ -528,7 +528,7 @@ owed for the next request to retry. Pinned by
 **Decision 5 (a frame request made for user code never unwinds into it):**
 `RebuildHandle::schedule`, `BuildOwner::schedule_build_for`, the
 `BuildAdmission` a signal write admits its mark through, and an entry scheduled outside a
-pass all run `on_build_scheduled` contained: a failing hook is reported
+pass all run the wake callback contained: a failing hook is reported
 through `tracing` and retained, the entry or the mark stays pending, and the wake stays
 owed for the next request to retry. The hook is the binding's failure, not
 the caller's: a widget that schedules and then keeps working (a `Focus`

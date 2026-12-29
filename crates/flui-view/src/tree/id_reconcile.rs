@@ -469,7 +469,7 @@ impl Pass {
             let Some(node) = tree.get_mut(id) else {
                 continue;
             };
-            node.slot = slot;
+            node.set_slot(slot);
             if node.element().is_dirty() {
                 let depth = node.depth();
                 owner.schedule_build_for(id, depth, reason);
@@ -501,11 +501,11 @@ impl Pass {
             let Some(node) = tree.get_mut(id) else {
                 continue;
             };
-            if node.parent() != Some(self.parent) || self.placed.get(node.slot) == Some(&id) {
+            if node.parent() != Some(self.parent) || self.placed.get(node.slot()) == Some(&id) {
                 continue;
             }
             let slot = slots.max(old_slot);
-            node.slot = slot;
+            node.set_slot(slot);
             children.push(id);
             slots = slot + 1;
         }

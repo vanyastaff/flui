@@ -401,6 +401,7 @@ pub(super) fn a_kept_menu_outlives_its_window() {
     let surface = shown.show(1);
     let view = objc2::rc::Weak::from_retained(&view_of(&surface));
     surface.target.keep_past_close();
+    shown.0.handler.take_calls();
     command(&shown.0, WindowCommand::Close);
     assert_eq!(shown.heard(2), [released(1), HandlerCall::Closed]);
     assert!(surface.target.window_handle().is_err());

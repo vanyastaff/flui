@@ -431,6 +431,13 @@ impl OpenDialogs {
 
     /// Tells the client of a save that was taken and written nowhere what its `contents` were. Long
     /// ones are read off the owner thread while a place is free, on a target that has threads.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            clippy::unused_self,
+            reason = "the threads that read a long one are its"
+        )
+    )]
     fn tell_digest(&self, contents: Arc<[u8]>, heard: Heard) {
         let digest = |contents: &[u8]| {
             Ok(Taken::saving(SavedContents {
@@ -482,8 +489,17 @@ impl OpenDialogs {
             use super::question::Named;
             use crate::off_owner::NotRun;
 
-            let named = match self.answerable(&asked) {
-                Ok(shown) => Named::of(&shown.question, &reply),
+            // What the question cannot have is refused by what it says alone: a look takes one of a
+            // few places, and a stalled volume may hold it for good.
+            let named = self.answerable(&asked).and_then(|shown| {
+                let named = Named::of(&shown.question, &reply);
+                if named.is_some() {
+                    drop((shown.read)(reply.clone())?);
+                }
+                Ok(named)
+            });
+            let named = match named {
+                Ok(named) => named,
                 Err(refused) => return self.refuse_reply(&asked, refused, heard),
             };
             if let (Some(named), Some(runtime)) = (named, self.runtime.get()) {
