@@ -1092,7 +1092,8 @@ records for `MinimumTapTargetGuideline`, which fails a row partly scrolled under
 (flutter/flutter#144121). A clip that never moves (a clip rect, the window's edge) leaves a
 sliver for good, so that sliver is judged. The published bounds answer neither: the assembly has
 narrowed them to what shows, by every clip. Nor is this the region `visible` reads
-(`shown_bounds`): a pointer cannot reach what a viewport hides now. The minimum belongs to the
+(`shown_bounds`, cut by the window or by the page of the popup a node stands in): a pointer cannot reach
+what a viewport hides now. The minimum belongs to the
 presentation's gesture settings in `flui-interaction`, a crate above this one, so it is a
 parameter, finite and positive by construction, and the caller picks the pointer it judges for:
 the agent the platform's primary pointer, the testing kit's gesture-alternatives check a finger
