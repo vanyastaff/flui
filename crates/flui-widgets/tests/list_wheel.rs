@@ -697,11 +697,14 @@ fn a_callback_that_moves_the_wheel_hears_of_it_after_the_next_frame() {
 
 /// How far each copy of `item` in sight stands from the middle of the view, in order.
 fn copies(t: &mut Tester, item: usize) -> Vec<f64> {
-    let mut off: Vec<_> = t
-        .find_all(&find::text(format!("item {item}")).all())
-        .iter()
-        .map(|found| found.node.rect.expect("it is laid out"))
-        .map(|rect| rect.y + (f64::from(rect.height) - VIEW) / 2.0)
+    let copy = || find::text(format!("item {item}"));
+    let count = t.find_all(&copy().all()).len();
+    let mut off: Vec<_> = (0..count)
+        .map(|index| {
+            let index = u32::try_from(index).expect("a few");
+            let rect = t.rect(&copy().all().nth(index));
+            rect.y + (rect.height - VIEW) / 2.0
+        })
         .collect();
     off.sort_by(f64::total_cmp);
     off
@@ -746,16 +749,6 @@ fn a_looping_wheel_turns_past_its_last_item_to_the_first() {
     t.pump_for(LONG);
     let rested = controller.selected_item().expect("it has items");
     stands_on_copy(&mut t, &controller, rested);
-
-#[test]
-fn a_replaced_controller_keeps_its_item_of_the_old_data() {
-    let first = ListWheelController::with_initial_item(50);
-    let second = ListWheelController::with_initial_item(3);
-    let mut t = mount(wheel(&first, 60, ITEM));
-    show(&mut t, wheel(&second, 5, ITEM));
-    rests_on(&mut t, &second, 3);
-    show(&mut t, wheel(&first, 60, ITEM));
-    rests_on(&mut t, &first, 50);
     t.finish();
 }
 
@@ -886,6 +879,19 @@ fn copies_of_an_item_keep_a_state_each_when_the_order_changes() {
     t.finish();
 }
 
+#[test]
+fn a_replaced_controller_keeps_its_item_of_the_old_data() {
+    let first = ListWheelController::with_initial_item(50);
+    let second = ListWheelController::with_initial_item(3);
+    let mut t = mount(wheel(&first, 60, ITEM));
+    show(&mut t, wheel(&second, 5, ITEM));
+    rests_on(&mut t, &second, 3);
+    show(&mut t, wheel(&first, 60, ITEM));
+    rests_on(&mut t, &first, 50);
+    t.finish();
+}
+
+#[test]
 fn a_wheel_pulled_past_its_last_item_stays_on_it_when_more_follow() {
     for extent in [ITEM, 40.0] {
         let controller = ListWheelController::with_initial_item(9);
