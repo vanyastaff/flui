@@ -134,11 +134,8 @@ fn runs_between(
 /// Red-check: leave a glyph's `across` out of `runs_of_line` and the row cut at its start moves.
 /// ```diff
 /// src/parley_text/shape/line_ink.rs
-/// -                &mut glyphs.filter_map(|(glyph, placed)| Some((glyph, placed.as_ref()?.across))),
-/// +                &mut glyphs.filter_map(|(glyph, placed)| {
-/// +                    placed.as_ref()?;
-/// +                    Some((glyph, 0.0))
-/// +                }),
+/// -                    Some((placed.shown(glyph), placed.across))
+/// +                    Some((placed.shown(glyph), 0.0))
 /// ```
 pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {
     let thick = TextDecoration::UNDERLINE
