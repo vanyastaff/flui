@@ -221,8 +221,8 @@ fn text_colors(t: &mut Tester) -> Vec<Color> {
 /// Red-check: the record holds no colour of the label.
 /// ```diff
 /// src/input_decorator.rs
-/// -        ((container, label_color.unwrap_or(Color::TRANSPARENT)), styles)
-/// +        ((container, Color::TRANSPARENT), styles)
+/// -            (container, label_color.unwrap_or(Color::TRANSPARENT)),
+/// +            (container, Color::TRANSPARENT),
 /// ```
 pub fn hovering_a_field_in_error_repaints_its_label_without_building() {
     let theme = ThemeData::light();
