@@ -475,11 +475,7 @@ pub(crate) fn one_release_flings_a_viewer_and_its_page_on_an_axis_each() {
             glides(true) && glides(false),
             "{device:?}: the connection above hears both runs"
         );
-        assert!(
-            !above.ended().is_empty() && above.ended().iter().all(|ended| *ended == end),
-            "{device:?}: {:?}",
-            above.ended()
-        );
+        assert_eq!(above.ended(), [end, end], "{device:?}: an end for each run");
         t.finish();
     }
 }

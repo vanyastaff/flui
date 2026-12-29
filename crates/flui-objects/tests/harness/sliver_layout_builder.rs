@@ -95,7 +95,7 @@ pub(super) fn harness_sliver_layout_builder_unbuilt_holds_the_range_over_every_p
         };
         let cell = Rc::new(SliverConstraintsCell::new(SliverBuildInput::Dimensions));
         let mut run = RenderTester::mount(viewport.label("viewport").children([
-            sliver_node(RenderSliverLayoutBuilder::new(cell)),
+            sliver_node(RenderSliverLayoutBuilder::new(Rc::clone(&cell))),
             adapted_box(axis, 50.0),
         ]))
         .with_size(viewport_size(axis, MAIN, CROSS))
@@ -110,6 +110,19 @@ pub(super) fn harness_sliver_layout_builder_unbuilt_holds_the_range_over_every_p
             run.owner_mut().mark_needs_layout(viewport);
             run.relayout();
         }
+
+        // Built, the builder is laid out once more, which drops its mark, and then served.
+        cell.commit();
+        for _ in 0..2 {
+            run.owner_mut().mark_needs_layout(viewport);
+            run.relayout();
+        }
+        assert_eq!(position.pixels(), 0.0, "the range of both slivers is out");
+        let before = run.owner().counters().nodes_laid_out;
+        run.owner_mut().mark_needs_layout(viewport);
+        run.relayout();
+        let laid_out = run.owner().counters().nodes_laid_out - before;
+        assert_eq!(laid_out, 1, "the viewport alone");
     }
 }
 
