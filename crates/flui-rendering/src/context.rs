@@ -70,8 +70,8 @@ pub mod proxy_queries;
 
 pub use hit_test::HitTestContext;
 pub use intrinsics::{
-    BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, DryBaselineChildRequest,
-    DryBaselineChildResponse, DryLayoutChildRequest, DryLayoutChildResponse,
+    BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, DryLayoutChildRequest,
+    DryLayoutChildResponse,
 };
 pub use layout::LayoutContext;
 // FragmentRecorder and PaintContext are unconditionally pub: FragmentRecorder

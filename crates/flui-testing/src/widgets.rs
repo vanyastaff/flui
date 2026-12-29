@@ -1554,7 +1554,7 @@ impl LaidOut {
     /// Walks the caller's logical render subtree and matches each node's
     /// [`kind`](flui_foundation::inspect::SnapshotNode::kind) against
     /// `render_type_name` (the short, crate-unqualified type name such as
-    /// `"RenderConstrainedBox"` or `"RenderCenter"`). Returns all matching ids
+    /// `"RenderConstrainedBox"` or `"RenderAlign"`). Returns all matching ids
     /// in slab-iteration order (not geometry order). Presentation-owned nodes
     /// above the caller's root are deliberately excluded.
     ///

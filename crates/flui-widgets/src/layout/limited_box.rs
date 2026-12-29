@@ -4,7 +4,7 @@
 use flui_foundation::CreationSite;
 use flui_objects::RenderLimitedBox;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Caps the maximum size of its child *only when* the corresponding incoming
 /// constraint is unbounded; bounded constraints pass through untouched.
@@ -42,24 +42,16 @@ impl LimitedBox {
     }
 }
 
-impl RenderView for LimitedBox {
+impl ConfiguredView for LimitedBox {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderLimitedBox;
+    type Render = RenderLimitedBox;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderLimitedBox>,
+    ) -> RenderLimitedBox {
         RenderLimitedBox::new(Self::cap(self.max_width), Self::cap(self.max_height))
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_max_width(Self::cap(self.max_width))
-            | render_object.set_max_height(Self::cap(self.max_height))
     }
 
     flui_view::single_child_view_children!();

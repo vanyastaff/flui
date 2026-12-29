@@ -51,7 +51,11 @@ use flui_foundation::PopupId;
 use flui_foundation::inspect::Inspect;
 use std::any::Any;
 
-use crate::{layout::Targets, protocol::Protocol, traits::PaintEffects};
+use crate::{
+    layout::{Room, Targets},
+    protocol::Protocol,
+    traits::PaintEffects,
+};
 use flui_interaction::pointer::{CursorRequest, PointerTarget};
 use flui_semantics::SemanticsConfiguration;
 
@@ -197,7 +201,7 @@ impl HitTestOutcome {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a render object for the `{P}` protocol",
     label = "no `RenderObject<{P}>` for `{Self}`",
-    note = "render objects implement the protocol trait instead: `RenderBox` (box protocol) or `RenderSliver` (sliver protocol), plus `flui_foundation::inspect::Inspect`; `RenderObject<P>` then follows from a blanket impl"
+    note = "render objects implement the protocol trait instead: `RenderBox` (box protocol) or `RenderSliver` (sliver protocol), plus `flui_foundation::inspect::Inspect`; `RenderObject<P>` then follows from a blanket impl. A configuration (`#[derive(RenderConfig)]`) becomes one in `flui_rendering::layout::Mounted::new`"
 )]
 pub trait RenderObject<P: Protocol>: Inspect + Any {
     // ========================================================================
@@ -383,6 +387,25 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         _ctx: &mut crate::context::BoxDryLayoutContext<'_>,
     ) -> crate::error::RenderResult<P::Geometry> {
         Ok(P::default_geometry())
+    }
+
+    /// Whether the node answers [`content_size_raw`](Self::content_size_raw): a box written as a
+    /// [`BoxLayout`](crate::layout::BoxLayout). Any other is asked its intrinsics.
+    ///
+    /// Default: `false`.
+    fn takes_rooms(&self) -> bool {
+        false
+    }
+
+    /// The size of a box in a `room` that asks about its content (ADR-0521 §2). Asked of a node
+    /// that [`takes_rooms`](Self::takes_rooms); the walk keeps the answer as it keeps an
+    /// intrinsic.
+    fn content_size_raw(
+        &self,
+        room: Room,
+        _ctx: &mut crate::context::BoxDryLayoutContext<'_>,
+    ) -> crate::error::RenderResult<flui_foundation::geometry::Size> {
+        Ok(room.clamp(flui_foundation::geometry::Size::ZERO))
     }
 
     /// Computes the dry baseline for `constraints` — where the first

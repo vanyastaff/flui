@@ -874,8 +874,8 @@ change marks paint. `RenderAnimatedAlign` and `RenderAnimatedInset`, whose value
 own their proxy and a cached sample (`src/animation_sample.rs`): the listener reads the animation,
 publishes a changed, admitted value and marks layout on that node only. Frame walks read the cache; a
 non-finite sample is refused and the last one stays; the listener holds the proxy weakly.
-`RenderAnimatedAlign` delegates to a `RenderAlign` carrying the resolved
-configuration rather than duplicating its sizing rules. `RenderAnimatedInset`
+`RenderAnimatedAlign` sizes itself by the function `RenderAlign` does (`extent_around`).
+`RenderAnimatedInset`
 admits negative insets, which `RenderPadding` rejects, because a positioned
 stack child may sit partly outside its stack. Filling its stack slot exactly,
 it hides that overflow from the stack's clip, so it clips the child to its own
@@ -895,7 +895,7 @@ answer, written when layout commits"
 `alignment × free space`, and offsets add along the paint, semantics and
 hit-test walks.
 
-**Choice:** `AligningShiftedBox::dry_child_offset` (shared by every aligning
+**Choice:** `aligned_offset` in `src/layout/shifted_box.rs` (shared by every aligning
 box, live and dry) limits each offset component to `f64::MAX / 2^20` in the
 negative direction and, in the forward direction, to `(f64::MAX − child
 extent) / 2^20` capped at the same bound, and the dry baseline saturates at

@@ -266,7 +266,7 @@ Three properties follow:
   `Container`.
 
 **Intrinsics:** a tight additional width or height answers before the child
-is queried, matching `RenderConstrainedBox`. Without that short-circuit a
+is queried. Without that short-circuit a
 `LayoutBuilder` (or any child that rejects speculative intrinsic queries)
 would be asked even though the result is discarded.
 

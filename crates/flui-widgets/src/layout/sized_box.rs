@@ -4,7 +4,7 @@ use flui_foundation::CreationSite;
 use flui_objects::RenderConstrainedBox;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// A box with a specific size that forces its child to that size.
 ///
@@ -109,25 +109,16 @@ impl Default for SizedBox {
     }
 }
 
-impl RenderView for SizedBox {
+impl ConfiguredView for SizedBox {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderConstrainedBox;
+    type Render = RenderConstrainedBox;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderConstrainedBox>,
+    ) -> RenderConstrainedBox {
         RenderConstrainedBox::new(self.tight_constraints())
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_additional_constraints(self.tight_constraints());
-        impact
     }
 
     flui_view::single_child_view_children!();

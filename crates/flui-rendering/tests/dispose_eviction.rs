@@ -20,7 +20,7 @@ pub(crate) fn removing_a_subtree_evicts_its_dirty_entries() {
     use flui_rendering::constraints::BoxConstraints;
 
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let parent = owner.set_root_render_object(Box::new(RenderPadding::all(1.0)));
+    let parent = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::all(1.0))));
     let child = owner
         .insert_child_render_object(
             parent,
@@ -315,7 +315,7 @@ pub(crate) fn a_clear_whose_destructor_panics_leaves_every_old_id_stale() {
     use flui_rendering::storage::RenderTree;
 
     let mut tree = RenderTree::new();
-    let root = raw_tree::insert_box(&mut tree, Box::new(RenderPadding::all(1.0)));
+    let root = raw_tree::insert_box(&mut tree, Box::new(Mounted::new(RenderPadding::all(1.0))));
     let child =
         raw_tree::insert_box_child(&mut tree, root, panics_when_dropped("child destructor"))
             .expect("the child attaches");
@@ -346,7 +346,7 @@ pub(crate) fn a_destructor_that_panics_during_removal_still_commits_the_owner() 
     use flui_rendering::constraints::BoxConstraints;
 
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let root = owner.set_root_render_object(Box::new(RenderPadding::all(1.0)));
+    let root = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::all(1.0))));
     let child = owner
         .insert_child_render_object(root, panics_when_dropped("child destructor"))
         .expect("the child attaches");
@@ -368,7 +368,7 @@ pub(crate) fn a_destructor_that_panics_during_removal_still_commits_the_owner() 
     assert!(owner.render_tree().is_empty());
 
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let parent = owner.set_root_render_object(Box::new(RenderPadding::all(1.0)));
+    let parent = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::all(1.0))));
     let child = owner
         .insert_child_render_object(parent, panics_when_dropped("child destructor"))
         .expect("the child attaches");
@@ -538,8 +538,9 @@ fn a_removal_finishes_past_every_hook_that_panics() {
                 })
             };
             let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-            let root =
-                owner.set_root_render_object(Box::new(flui_objects::RenderPadding::all(1.0)));
+            let root = owner.set_root_render_object(Box::new(Mounted::new(
+                flui_objects::RenderPadding::all(1.0),
+            )));
             let outer = owner
                 .insert_child_render_object(root, hooked("outer"))
                 .expect("a child of the root");

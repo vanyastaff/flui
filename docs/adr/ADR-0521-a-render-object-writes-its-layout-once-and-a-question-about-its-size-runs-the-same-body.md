@@ -416,7 +416,7 @@ the first day. The old queries and `answer` meet in one place:
 | Asked | Of a node of the old form |
 |---|---|
 | a room without a content axis | `compute_dry_layout` |
-| a content axis | the intrinsic size of that end, given the upper end of the other axis, or infinity where that is `Open` or `Content`; across it the dry layout at that size |
+| a content axis | the intrinsic size of that end, given the upper end of the other axis, or infinity where that is `Open` or `Content`; across it the dry layout at that size, or the size of the room where it leaves no choice, for a node that answers no dry layout |
 | a line | `compute_dry_baseline`, or the live line after a commit |
 
 An old parent's intrinsic query is a room tight across at its number, or open across at infinity, asking
@@ -450,6 +450,8 @@ The families, each with its sliver twins and its users outside the catalog, move
   | `Flex` and `Table` with a row on a baseline | reports 30 and takes 35 |
   | `Table` with a `Fill` cell | counts the cell's content in the row, whose layout leaves it out |
   | `ConstrainedBox`, `Container` | asks its child across at the offered width, not at its own maximum |
+  | `LimitedBox`, and `ConstrainedBox` with a highest | the same along both axes: its child's height at the offered width and its width at the offered height, not at the limits it lays it out in |
+  | `IntrinsicWidth` with steps of the height | asks its child how high it is at the width it resolved, where its layout asks at the offered one |
   | `Image` | reads a loose limit across as its width: 200 for 100 |
   | `Wrap` | asks a child for its height at a width the wrap does not have |
 
