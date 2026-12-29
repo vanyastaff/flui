@@ -32,7 +32,7 @@ thread_local! {
 pub(crate) type LossWake = Arc<dyn Fn() + Send + Sync>;
 
 /// What the engine hears through of a [`wgpu::Device`] an application made
-/// and lends it ([`HostDevice`]).
+/// and lends it ([`HostDevice`](crate::device::HostDevice)).
 ///
 /// The device's uncaptured-error handler and its device-lost callback stay
 /// the application's, wgpu keeping one of each a device. An application
