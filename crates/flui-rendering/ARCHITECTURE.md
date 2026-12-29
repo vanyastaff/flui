@@ -1604,6 +1604,28 @@ No other phase-misuse variant exists. The passes leave no site that could constr
 
 **Accepted trade-off:** the variant name reads per-node ("paint performed before layout") but its semantics is frame-level, as the variant's Display string ("paint phase began with layout work still pending") and doc state.
 
+### A box says whether it holds its content, and the audit measures
+
+**Rule.** `RenderBox::content_fit` answers one of four things of a laid-out box: its children are
+meant to stand inside it (`HoldsChildren`: a flex, a wrap, a grid, a table, an
+overflow bar), a text of its own has no room with
+nothing to say so (`Text`: a paragraph, and whether the rest is left out, clipped or painted past), its layout is not redone yet (`AwaitsLayout`), or
+nothing (`Unjudged`, the default). `PipelineOwner::audit_content_fit` compares the children's
+committed rects with the box's size over the nodes the last paint drew
+(`PipelineOwner::presented_nodes`, tracks at rest), and leaves out a group at no opacity and a box
+of which neither it nor a child has a visible part; a text squeezed to no size is judged only
+where it is painted past it in a parent that shows, since
+a box of no size is how a screen closes a panel. A child within 0.05 logical px of an edge is
+inside.
+
+**Why.** Layout and paint keep nothing for it: no field, no branch in `perform_layout`, no stripe
+drawn over the screen. A box that stored how far its children passed it would write that on every
+layout of every application for a question only a development client asks. The default is silence
+because most boxes let a child stand past them on purpose (a `Stack`, an `OverflowBox`, an `UnconstrainedBox`, a
+viewport), and a finding that is wrong once is a finding nobody reads.
+
+**Test.** `a_screen_is_judged_by_the_room_its_content_has` (`crates/flui-testing/tests/screen_audit.rs`).
+
 ### Text contrast is read from a finished frame's scene, and an unknown background is not a pass
 
 **Rule.** `audit` reads a frame the pipeline already produced and changes nothing.

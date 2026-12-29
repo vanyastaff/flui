@@ -320,7 +320,7 @@ pub fn material_controls_publish_their_identifier() {
     for (identifier, role, view) in rows {
         let mut t = Tester::mount_in(
             Theme::new(ThemeData::light(), view()),
-            TestWindow::new(WindowSpec::new(200, 56)),
+            TestWindow::new(WindowSpec::new(200, 80)),
         );
         let tree = t.snapshot();
         let carriers: Vec<_> = nodes_below_window(&tree)

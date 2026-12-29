@@ -636,6 +636,15 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         true
     }
 
+    /// How this box's content stands to `size`, the size it took: whether its children are
+    /// meant to stand inside it, and whether a text of its own is shown whole.
+    ///
+    /// Read only by the screen audit, between frames. Default: [`ContentFit::Unjudged`].
+    /// See [`RenderObject::content_fit`].
+    fn content_fit(&self, _size: Size) -> crate::traits::ContentFit {
+        crate::traits::ContentFit::Unjudged
+    }
+
     /// The rect, in this node's coordinates, outside which child paint is not
     /// visible.
     ///
@@ -963,6 +972,10 @@ where
 
     fn visits_child_for_semantics(&self, child_slot: usize, size: Size) -> bool {
         <T as RenderBox>::visits_child_for_semantics(self, child_slot, size)
+    }
+
+    fn content_fit(&self, size: Size) -> crate::traits::ContentFit {
+        <T as RenderBox>::content_fit(self, size)
     }
 
     fn semantics_regions(&self, size: Size) -> flui_semantics::SemanticsRegions {

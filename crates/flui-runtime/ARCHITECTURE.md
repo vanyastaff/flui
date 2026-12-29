@@ -1646,17 +1646,19 @@ render object or view that panics while the tree is read (`kind`, `inspect`) ans
 `InspectPanicked` (`platform`) first and then continues on the owner thread, as an action does;
 pinned by `a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes`.
 
-**Audit.** `audit.accessibility` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
-own: `unnamed` and `target_size` are `flui-semantics`' `SemanticsOwner::audit_unnamed` and
-`audit_target_size` over the committed tree, `text_contrast` is `flui-rendering`'s
+**Audit.** `audit.screen` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
+own: `unnamed`, `target_size` and `unreachable` are `flui-semantics`' `SemanticsOwner::audit_unnamed`,
+`audit_target_size` and `audit_unreachable` over the committed tree, `content_overflow` and `text_cut`
+are `flui-rendering`'s `PipelineOwner::audit_content_fit` over the committed layout, `text_contrast` is its
 `PipelineOwner::audit_text_contrast` over the version the presentation's scene last applied
 (`SceneSlot::current_version`; the scene keeps holding it, so the copy releases nothing when it
 drops). The target-size minimum is the presentation's gesture settings' `min_target` for the
 platform's primary pointer: touch on Android, iOS and Fuchsia, mouse elsewhere. An empty `rules`
 asks for every rule the protocol names, and a rule asked twice runs once; a rule that cannot run
 (one this agent does not run, a semantics rule before the first committed tree, `text_contrast`
-before the first applied frame) is listed in `not_checked` and the verdict is never `pass`, and
-`text_contrast` with any text it could not judge is listed there too, with how many and the
+before the first applied frame, the rules of layout before the first paint) is listed in `not_checked` and the verdict is never `pass`, and
+the rules of layout with a shown box that awaits its layout, or a misfit no element names, are listed there
+beside what they found, and `text_contrast` with any text it could not judge is listed there too, with how many and the
 first three quoted, beside the findings of the texts it judged. The text of a disabled control
 is not judged (WCAG 1.4.3 exempts it); which controls are disabled comes from one read of the
 committed tree, bounded (`INACTIVE_READ_NODES`), and a text below its contrast whose element

@@ -33,7 +33,7 @@ gesture at a time (ADR-0410).
 `Tester::semantics_action` and
 `Tester::set_value` ask an element for an action by name, as assistive technology does, with no
 pointer and no key, and `Tester::audit` (`Settled::audit` on a settled frame) judges the frame
-shown by the accessibility rules it names: a finding, or a rule that did not run, fails it.
+shown by the rules of `audit.screen` it names: a finding, or a rule that did not run, fails it.
 `Tester::mount_in` takes a
 `TestWindow` built to a `scenario::WindowSpec` (size, scale, platform convention, safe area;
 `WindowSpec::phone()` and `desktop()` are documented screens), and a view laid out under other

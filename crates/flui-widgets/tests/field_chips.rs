@@ -18,7 +18,7 @@ use flui_protocol::wire::{ActionName, Role};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::matcher::{exists, gone};
 use flui_testing::scenario::tree::{children_of, nodes_below_window};
-use flui_testing::scenario::{HeldPointer, Tester, find};
+use flui_testing::scenario::{AuditRule, HeldPointer, Tester, find};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, LifecycleContext, ViewExt};
 use flui_widgets::{
@@ -632,6 +632,10 @@ fn a_narrower_field_stays_at_the_chip_that_holds_the_focus() {
             "{lines:?}: {:?} hides {:?}",
             own.rect(),
             node.rect()
+        );
+        t.expect_finding(
+            AuditRule::ContentOverflow,
+            "the field is made narrower than its chip",
         );
         t.finish();
     }
