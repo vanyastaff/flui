@@ -348,6 +348,7 @@ pub(crate) fn container_retarget_preserves_the_laid_out_size_velocity() {
     }
 }
 
+/// The animation is seen through curves no track can state: a track's run records its rest.
 pub(crate) fn container_color_retarget_preserves_painted_alpha_progress() {
     let alpha = |t: &mut Tester| {
         t.frame()
@@ -366,8 +367,11 @@ pub(crate) fn container_color_retarget_preserves_painted_alpha_progress() {
             loose(200.0),
         )
     };
-    let mut t = Tester::mount(tree(Color::TRANSPARENT, SharedCurve::new(curves::LINEAR)));
-    t.replace_root(tree(Color::WHITE, SharedCurve::new(curves::LINEAR)));
+    let mut t = Tester::mount(tree(
+        Color::TRANSPARENT,
+        SharedCurve::new(Untold(curves::LINEAR)),
+    ));
+    t.replace_root(tree(Color::WHITE, SharedCurve::new(Untold(curves::LINEAR))));
     t.pump_for(Duration::from_millis(1));
     for (delta, progress) in [(30, 0.03_f64), (10, 0.04)] {
         t.pump_for(Duration::from_millis(delta));
@@ -388,7 +392,10 @@ pub(crate) fn container_color_retarget_preserves_painted_alpha_progress() {
         arriving >= 3.0 / 255.0,
         "painted alpha must be moving: {arriving}"
     );
-    t.replace_root(tree(Color::BLACK, SharedCurve::new(curves::EASE_IN)));
+    t.replace_root(tree(
+        Color::BLACK,
+        SharedCurve::new(Untold(curves::EASE_IN)),
+    ));
     assert_eq!(alpha(&mut t), seam);
     t.pump_for(h);
     let departing = alpha(&mut t) - seam;
@@ -483,6 +490,11 @@ fn assert_refused_container_motion_preserves_the_admitted_run(accepted_slopes: u
                 .width(size)
                 .height(size)
                 .transform(Matrix4::scaling(scale, scale, 1.0))
+                .color(if scale == 3.0 {
+                    Color::RED
+                } else {
+                    Color::BLUE
+                })
                 .duration(RUN)
                 .curve(curve),
         )
@@ -546,6 +558,11 @@ pub(crate) fn container_refused_transform_motion_preserves_the_admitted_matrix()
     assert_refused_container_motion_preserves_the_admitted_run(0);
     // Both numeric segments prepare before matrix progress refuses its slope.
     assert_refused_container_motion_preserves_the_admitted_run(4);
+}
+
+/// The colour is prepared last, after both sizes and the progress of the matrix.
+pub(crate) fn container_refused_colour_motion_preserves_the_admitted_goals() {
+    assert_refused_container_motion_preserves_the_admitted_run(6);
 }
 
 pub(crate) fn an_absent_container_transform_owns_no_frame_registration() {
@@ -648,15 +665,18 @@ pub(crate) fn container_registry_migration_finishes_before_a_wake_failure() {
     assert_registry_migration_survives_a_wake_failure(|registry, changed| {
         let size = if changed { 100.0 } else { 20.0 };
         let scale = if changed { 2.0 } else { 1.0 };
+        let color = if changed { Color::RED } else { Color::BLUE };
         VsyncScope::new(
             registry,
             AnimatedContainer::new()
                 .child(SizedBox::shrink())
                 .width(size)
                 .height(size)
+                .color(color)
                 .transform(Matrix4::scaling(scale, scale, 1.0))
                 .duration(RUN)
-                .curve(curves::LINEAR),
+                // Told to no raster side, the colour runs as an animation on the registry.
+                .curve(Untold(curves::LINEAR)),
         )
     });
 }

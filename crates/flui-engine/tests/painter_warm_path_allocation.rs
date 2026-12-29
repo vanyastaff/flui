@@ -82,7 +82,7 @@ fn warm_path_recording_has_no_per_draw_vertex_allocation() {
         }
     }
     path.close();
-    let paint = Paint::stroke(Color::RED, 2.0).with_anti_alias(false);
+    let paint = Paint::stroke(Color::RED, 2.0).with_shared_edges(true);
     painter.begin_frame().expect("allocation frame begins");
     const DRAWS: usize = 128;
     for _ in 0..DRAWS {

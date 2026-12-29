@@ -33,6 +33,12 @@ fn assert_fixture(image: &DecodedImage) {
 /// the first one's decode kept, and bytes that differ do not.
 ///
 /// Red-check: compare `EncodedImage` by allocation only (the copy misses).
+/// ```diff
+/// src/image_cache/encoded.rs
+///          Arc::ptr_eq(&self.bytes, &other.bytes)
+/// -            || (self.hash == other.hash
+/// +            || (false && self.hash == other.hash
+/// ```
 fn equal_bytes_in_two_allocations_share_one_decode() {
     let cache = ImageCache::default();
     let first = ImageSource::memory(EncodedImage::new(fixture_bytes()));
@@ -173,6 +179,11 @@ fn a_local_source_names_itself() {
 /// key keeps alive: a budget one byte short of both keeps nothing.
 ///
 /// Red-check: charge only the pixels (`charged` without the held bytes).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -        SourceKey::Memory(encoded) => encoded.bytes().len(),
+/// +        SourceKey::Memory(_) => 0,
+/// ```
 fn an_image_in_memory_is_charged_its_encoded_bytes() {
     let bytes = fixture_bytes();
     let charge = 4 * 2 * 4 + bytes.len();

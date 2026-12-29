@@ -9,6 +9,7 @@
 //! checks.
 
 use crate::common::{LaidOut, lay_out, loose};
+use flui_foundation::testing::goals::Goals;
 use flui_view::{BoxedView, ViewExt as _};
 use flui_widgets::{ClipRect, Column, ListView, MergeSemantics, Semantics, SizedBox, Transform};
 use proptest::prelude::*;
@@ -284,11 +285,21 @@ fn reached(laid: &LaidOut, clipping: bool) -> Vec<String> {
     labels
 }
 
+/// What a [`check`] had before it: the labels it held to, and whether a clip hides any.
+struct Checked {
+    held: usize,
+    clipped: bool,
+}
+
 /// Every label painted in view that the filter reaches without the flags
 /// (hidden content aside) it also reaches with them.
-fn check(laid: &LaidOut, rows: &[Content], moved: bool) -> Result<(), TestCaseError> {
+fn check(laid: &LaidOut, rows: &[Content], moved: bool) -> Result<Checked, TestCaseError> {
     let unclipped = reached(laid, false);
     let reached = reached(laid, true);
+    let mut checked = Checked {
+        held: 0,
+        clipped: reached.len() < unclipped.len(),
+    };
     for label in painted_in_view(rows, moved) {
         if !unclipped.iter().any(|node| node.contains(&label)) {
             continue;
@@ -297,29 +308,31 @@ fn check(laid: &LaidOut, rows: &[Content], moved: bool) -> Result<(), TestCaseEr
             reached.iter().any(|node| node.contains(&label)),
             "{label} is painted in view but out of a reader's reach; reached {reached:?}"
         );
+        checked.held += 1;
     }
-    Ok(())
+    Ok(checked)
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
-    /// Built, moved and moved back: each pass keeps what it can and describes the
-    /// rest, the second one deciding from the containment the first one recorded,
-    /// and the debug check holds each tree to one assembled whole.
-    #[test]
-    fn content_painted_in_view_stays_in_a_readers_reach(
-        rows in prop::collection::vec(content(), 1..6),
-    ) {
+/// Built, moved and moved back: each pass keeps what it can and describes the
+/// rest, the second one deciding from the containment the first one recorded,
+/// and the debug check holds each tree to one assembled whole.
+#[test]
+fn content_painted_in_view_stays_in_a_readers_reach() {
+    let goals = Goals::new();
+    let held = goals.must("a label painted in view was looked for");
+    let clipped = goals.must("a clip took a label out of a reader's reach");
+    proptest!(ProptestConfig::with_cases(256), |(rows in prop::collection::vec(content(), 1..6))| {
         let mut laid = lay_out(screen(&rows, false), loose(400.0));
         laid.enable_semantics();
         laid.tick();
-        check(&laid, &rows, false)?;
-        laid.pump_widget(screen(&rows, true));
-        laid.tick();
-        check(&laid, &rows, true)?;
-        laid.pump_widget(screen(&rows, false));
-        laid.tick();
-        check(&laid, &rows, false)?;
-    }
+        for (at, moved) in [false, true, false].into_iter().enumerate() {
+            if at > 0 {
+                laid.pump_widget(screen(&rows, moved));
+                laid.tick();
+            }
+            let checked = check(&laid, &rows, moved)?;
+            held.reach_if(checked.held > 0);
+            clipped.reach_if(checked.clipped);
+        }
+    });
 }

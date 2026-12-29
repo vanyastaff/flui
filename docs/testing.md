@@ -699,6 +699,42 @@ the change. `const fn` bodies are not mutated.
 
 These runs are not a CI gate.
 
+## A break a test names
+
+A mutation run tries every small change of a file. A test can also name the one break it was
+written against, as a diff in its comment, and a machine tries that one:
+
+```rust
+/// A kept image in memory is charged its pixels and the encoded bytes its key keeps alive.
+///
+/// Red-check: charge only the pixels.
+/// ```diff
+/// src/image_cache/loads.rs
+/// -        SourceKey::Memory(encoded) => encoded.bytes().len(),
+/// +        SourceKey::Memory(_) => 0,
+/// ```
+#[test]
+fn an_image_in_memory_is_charged_its_encoded_bytes() {
+```
+
+The first line is the file, from the root of the test's package. The lines without a sign and those
+with `-` stand exactly once in it, whatever their indentation; a line around them tells two like
+places apart. A comment may hold several diffs, each tried alone. The function under the comment is
+a test, or a case that a test of the package runs from its table.
+
+```bash
+cargo run -p red-checks                      # each break; fails when a test does not notice its own
+cargo run -p red-checks -- flui-assets       # those whose package, file or function has this in its name
+cargo run -p red-checks -- --list            # name them and run none
+```
+
+The breaks are applied in a worktree under `target/red-checks`, with a build directory of its own
+that stays for the next run, so the checkout is never broken. It holds the uncommitted changes of
+tracked files too. A break of a small crate takes about six seconds. The `red-checks` job of
+`weekly.yml` runs them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
+alone, which builds nothing: code that moved away from a break fails it, and the same change writes
+what breaks the test now.
+
 ### A change's own lines
 
 Before the review of a change, and again before the review of each fix, `tools/preflight.sh`
@@ -2044,7 +2080,8 @@ A scheduled `weekly.yml` workflow (Mondays, or manually via
 moves every dependency to its newest compatible version at least 7 days old
 (`.cargo/config.toml`): early warning for upstream semver breakage. It also runs clippy over the
 workspace in the release profile, which no pull request compiles, builds a created project for the
-desktop, and checks the workspace on nightly. It is not a merge gate: a red run on main keeps the
+desktop, tries [the breaks that tests name](#a-break-a-test-names), and checks the workspace on
+nightly. It is not a merge gate: a red run on main keeps the
 "Weekly run is red" issue open until a green one, the nightly check apart, which is advisory. New RustSec
 advisories have a daily workflow of their own, `advisories.yml`: it runs the
 `deps` job's advisories step against main and keeps the "RustSec advisory on

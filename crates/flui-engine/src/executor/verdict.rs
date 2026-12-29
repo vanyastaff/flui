@@ -5,7 +5,7 @@
 use flui_foundation::GpuFault;
 
 use super::{FrameStatus, SurfaceLoss};
-use crate::error::Error;
+use crate::error::{DeviceRequestRefusal, Error};
 
 /// The status a frame that failed with `error` settles with, and what the
 /// failure did to its slot's surface: the answer the host acts on.
@@ -123,7 +123,7 @@ impl FaultStreak {
         match self.0 {
             0 | 1 => Escalation::Settles(FrameStatus::Retry),
             2 => Escalation::Settles(FrameStatus::Failed),
-            _ if rebuilds.asked < FAULT_REBUILDS => {
+            _ if rebuilds.asked < rebuilds.allowed => {
                 rebuilds.asked += 1;
                 Escalation::Settles(FrameStatus::DeviceLost)
             }
@@ -146,8 +146,10 @@ impl FaultStreak {
 /// the context last presented, bounded by [`FAULT_REBUILDS`]: a fault every
 /// frame raises, whatever device draws it, ends in failed frames instead of
 /// a rebuild after every third one.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FaultRebuilds {
+    /// How many may be asked for before a draw is presented.
+    allowed: u8,
     /// Rebuilds asked for.
     asked: u8,
     /// Whether a slot was told the bound was reached.
@@ -155,17 +157,37 @@ pub(super) struct FaultRebuilds {
 }
 
 impl FaultRebuilds {
+    /// Those of a context whose device can be replaced on request: [`FAULT_REBUILDS`]. Of one
+    /// lent by an application (`refusal`) none: the engine would lose a device that works, the
+    /// application would replace it, and the count would begin again (ADR-0554 §6).
+    pub(super) fn of(refusal: Option<DeviceRequestRefusal>) -> Self {
+        let allowed = match refusal {
+            Some(DeviceRequestRefusal::HostDevice) => 0,
+            _ => FAULT_REBUILDS,
+        };
+        Self {
+            allowed,
+            asked: 0,
+            told: false,
+        }
+    }
+
     /// A draw of the context presented: its faults are cured, and the next
     /// run may ask for rebuilds again.
     pub(super) fn presented(&mut self) {
-        *self = Self::default();
+        self.asked = 0;
+        self.told = false;
+    }
+
+    /// How many rebuilds the faults of a run asked for before it persists.
+    pub(super) fn allowed(self) -> u8 {
+        self.allowed
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::DeviceRequestRefusal;
 
     /// Each variant's status and surface loss; a variant that moves is a
     /// decision, which this table records.
@@ -333,7 +355,7 @@ mod tests {
         use Escalation::{Persists, Settles};
         use FrameStatus::{DeviceLost, Failed, Retry};
 
-        let mut rebuilds = FaultRebuilds::default();
+        let mut rebuilds = FaultRebuilds::of(None);
         let mut streak = FaultStreak::default();
         let mut run = || std::array::from_fn::<_, 3, _>(|_| streak.escalate(&mut rebuilds));
         assert_eq!(
@@ -346,7 +368,7 @@ mod tests {
             "the second rebuild is the last, and the slot is told once"
         );
 
-        let mut rebuilds = FaultRebuilds::default();
+        let mut rebuilds = FaultRebuilds::of(None);
         let mut streak = FaultStreak::default();
         for _ in 0..FAULT_REBUILDS {
             streak.reset();

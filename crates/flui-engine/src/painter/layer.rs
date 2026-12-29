@@ -15,7 +15,7 @@ use smallvec::smallvec;
 use super::{
     FramePainter,
     bounds::{OffscreenLayer, offscreen_layer},
-    opacity_elision::{OpacityGroup, try_elide_opacity_segment},
+    opacity_elision::{OpacityGroup, try_elide_opacity_segment, weigh_letters_by_tint},
 };
 use crate::{
     record::compositor::RestoreOutcome,
@@ -397,7 +397,7 @@ impl FramePainter {
                 );
             }
             RestoreOutcome::Composite {
-                offscreen_items,
+                mut offscreen_items,
                 mut offscreen_final_segment,
                 composite,
                 composite_bounds,
@@ -410,6 +410,12 @@ impl FramePainter {
                 self.segment_pool.park_segment(replaced);
                 self.draw_order = saved_draw_order;
 
+                weigh_letters_by_tint(
+                    &mut offscreen_final_segment,
+                    &mut offscreen_items,
+                    &layer_filter,
+                );
+                let clip_bounds = self.clip_bounds();
                 if composite_bounds.width() <= 0.0 || composite_bounds.height() <= 0.0 {
                     self.segment_pool.recycle_draw_items(offscreen_items);
                     self.segment_pool.park_segment(offscreen_final_segment);
@@ -425,6 +431,7 @@ impl FramePainter {
                         composite_clip: composite_clip.as_ref(),
                         offscreen_items: &offscreen_items,
                         composite_bounds,
+                        clip_bounds,
                         parent_scissor: self.state.current_scissor(),
                     },
                 ) {
