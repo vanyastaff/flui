@@ -249,6 +249,20 @@ pub(super) fn harness_native_view_has_the_presses_nothing_over_it_takes() {
     }
 }
 
+/// Bars that cross one another leave 46 by 26 places between them. The host is told of no more parts
+/// than it can take, and what is not a part is the page's.
+pub(super) fn harness_native_view_has_a_bounded_number_of_parts() {
+    let across = (0..45).map(|at| (f64::from(at) * 2.0 + 1.0, 0.0, 1.0, 60.0));
+    let down = (0..25).map(|at| (0.0, f64::from(at) * 2.0 + 1.0, 100.0, 1.0));
+    let bars = across.chain(down);
+    let bars = bars.map(|(left, top, width, height)| {
+        button(width, height).with_stack_parent_data(at(left, top))
+    });
+    let crossed = covered_by(bars);
+    assert_parts_are_the_hit_tests_answer("crossed bars", &crossed, 6000);
+    assert!((1..=512).contains(&parts(&crossed).len()));
+}
+
 /// What keeps presses from the view, around it, keeps its whole place, and a clip cuts it.
 pub(super) fn harness_native_view_has_no_press_its_ancestors_keep() {
     let place = || {

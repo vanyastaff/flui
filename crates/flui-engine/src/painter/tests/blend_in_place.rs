@@ -177,7 +177,7 @@ fn a_shape_under_a_mode_drawn_in_place_shares_the_pass_of_its_neighbours() {
             if !sources.draws_in_place(mode) {
                 continue;
             }
-            let in_the_pass = |kind: &Kind| !matches!(kind, Kind::FilteredImage | Kind::Layer);
+            let in_the_pass = |kind: &Kind| !matches!(kind, Kind::Layer);
             for kind in KINDS.into_iter().filter(in_the_pass) {
                 let class = mode.coverage_class();
                 // A gradient's edge is mixed by the portable compositor under `Plus`, and on a
@@ -215,7 +215,7 @@ fn a_shape_under_a_mode_drawn_in_place_shares_the_pass_of_its_neighbours() {
                 let name = format!("{sources:?} {mode:?} {kind:?}: {work:?}");
                 assert_eq!(work.texture_copies, 0, "{name}");
                 assert_eq!(work.texture_creations, 0, "{name}");
-                if is_tiled || matches!(kind, Kind::Box | Kind::Image) {
+                if is_tiled || matches!(kind, Kind::Box | Kind::Image | Kind::FilteredImage) {
                     assert_eq!(work.render_passes, 1, "{name}");
                     assert_eq!(work.multisample_passes, 0, "{name}");
                 } else {
@@ -226,7 +226,7 @@ fn a_shape_under_a_mode_drawn_in_place_shares_the_pass_of_its_neighbours() {
     }
 }
 
-/// A layer and a filtered image, which take passes of their own, need no copy of what is under
+/// An image, a filtered one and a layer need no copy of what is under
 /// them where the device draws their mode in place, whole or cut smoothly by a clip.
 ///
 /// Red-check: answer `mode.is_advanced()` for `reads_destination` in `replay/composite.rs`.

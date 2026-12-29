@@ -26,7 +26,7 @@
 //!
 //! - [`DevReloadHook::attach`] runs once per event loop, on the owner thread,
 //!   before the first window opens; [`DevReloadHook::detach`] runs once when
-//!   that loop ends. A hook is never attached twice without a detach between.
+//!   that loop ends, which then destroys the hook.
 //! - [`DevReloadHook::poll`] runs on the owner thread at each UI runtime's frame
 //!   boundary, before the frame's own work, and, in a loop with no UI runtime,
 //!   in the owner turn its wake gives; it reports the newest version the
@@ -301,9 +301,9 @@ impl fmt::Debug for ReloadWake {
 /// A development reload driver the application installs and the host calls
 /// on the owner thread. See the [module docs](self) for the call order.
 ///
-/// `Send` because the instance travels inside the application's
-/// configuration, which is `Send`; the host still calls it only on the owner
-/// thread, so an implementation needs no `Sync` and no locking of its own.
+/// An application gives its host a factory, and each event loop builds its own
+/// hook with it on its owner thread and is the only one to call it, so a hook
+/// keeps its state in `Rc`, `Cell` and `RefCell` without a lock.
 ///
 /// # Example
 ///
@@ -350,7 +350,7 @@ impl fmt::Debug for ReloadWake {
 /// assert_eq!(hook.poll(), ReloadEvent::Unchanged);
 /// hook.detach();
 /// ```
-pub trait DevReloadHook: Send + 'static {
+pub trait DevReloadHook: 'static {
     /// Once per event loop, before the first window: keep `wake` to ask for
     /// a frame when there is something to poll, and start any background
     /// work (an artifact watcher).

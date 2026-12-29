@@ -200,7 +200,10 @@ on its children does, and so does a viewport that answers with what it last meas
   decide the size, such as a positioned child of a `Stack`. A question about the size skips it.
 - **Where the child lies is for the hooks of a type that says so.** `One<BoxProtocol, Kept>` keeps the
   rectangle of the last layout that ended well; `Shown` lends it with a word on whether it can be relied
-  on, and a box that cuts what leaves it cuts while it cannot. `One<P>` keeps nothing, and reading the
+  on, and a box that cuts what leaves it cuts while it cannot. `place_in(self, area, at)` keeps the
+  area the child is aligned in beside its rectangle, for a hook that bounds the hits of the child by
+  it: like the rectangle, it is of the last layout that ended well, and it does not go through the
+  memory, which no hook sees (§4). `One<P>` keeps nothing, and reading the
   place there does not compile.
 - **In a question, `Kid::layout` asks the child** the same room and commits nothing. A child that
   refuses counts as an empty one: its `Laid` has the least size of the room and is not sound. The answer
@@ -283,6 +286,11 @@ its position ever took, and `None` for a sliver that is not scrolled. A header s
 the one it remembered. The same offset offered twice, after a refusal or a failure, is a step of zero,
 and a correction is no step.
 
+`cx.device_pixel_ratio()` is the ratio of the presentation, for a border or a stroke laid out in whole
+device pixels (ADR-0425 §5). It is read when it is asked for, in a layout and in each question, and the
+read is recorded: a new ratio lays the node out again and drops the answers it went into. A body that
+does not ask is laid out again for none.
+
 `cx.text()` gives a handle whose operations each borrow the text context for themselves. No loan is held
 between them, so a paragraph may lay out an inline child between two. `cx.warn(text)` is a diagnostic of
 a commit, given once for a node.
@@ -318,6 +326,11 @@ forwards it: its method is `#[doc(hidden)]`.
   that runs twice in a pass reads one value and no phase draws a value over the layout made with another:
   a later drain of the frame leaves the value and its mark for the next frame. A frame driver counts an
   unread tick among the layouts left to do, so one raised inside a layout is served in its frame.
+- **`Stated<V, T>`** is a value the view states with the track of its motion, where it holds no animation
+  the node could read: the colour of an `AnimatedContainer`. It is judged by the same `Reading`, and the
+  derive tells it of a settled track as it tells a `Tracked`. The view states both at once, so a track is
+  left out by its time alone, with no value to compare: the rest of a colour's track is its value up to
+  the rounding of its components. The same track stated again after that is not drawn again.
 - **A part** is a field that is a configuration itself, `#[affects(part)]`: an update goes into it, and its
   fields say what they mark and what they listen to, for the node of the whole. One that may be absent
   stands in an `Option` and names what its arrival and its departure mark, `#[affects(part = semantics)]`.
@@ -334,7 +347,7 @@ forwards it: its method is `#[doc(hidden)]`.
 | `paint`, `skip_paint` | the same; `paint` stands in place of painting the child, which it paints itself, and answers `RenderObject::draws_itself` |
 | `offstage` | none: the node paints and shows nothing, is not hit and leaves its descendants out of the semantics; its child is laid out as it would be shown, and the node takes the least room, whatever scroll correction the child asked for |
 | `hit` | `hit_test`, `hit_test_children`, `hit_test_self`, `joins_hits_below`; `blocks_hit_slop` follows from it: the child is not asked and the node blocks |
-| `hit_shape`, `hit_self`, `hit_area` | the part of the box `hit_test` accepts; `hit_test_self` where the node is hit in a part of what its child is asked in; `hit_slop_area`. Of a box alone: a type with one of them does not compile in a sliver tree |
+| `hit_shape`, `hit_self`, `hit_child`, `hit_area` | the part of the box `hit_test` accepts; `hit_test_self` where the node is hit in a part of what its child is asked in; the part `hit_test_children` asks the child in; `hit_slop_area`. Of a box alone: a type with one of them does not compile in a sliver tree |
 | `asks_child_outside_size` | the child of a box is asked at a position outside its size, where the child is shown elsewhere, and the node itself is not hit there. Of a box alone too |
 | `bounds_no_hits` | the child of a box is asked outside its size, where it lies: the node adds no bound, as if it were not there. In both trees |
 | `targets` | the same: `RenderObject::targets` answers in one value what an entry of a hit path carries, the pointer, scroll, pan-zoom and smart zoom targets, the mouse region, the cursor and the metadata |
@@ -344,6 +357,7 @@ forwards it: its method is `#[doc(hidden)]`.
 | `clip_in_paint` | as `clip`, with the clip recorded in the node's own picture in place of a layer. The clip of a layer may change without a paint, so nothing is known of how far such a node reaches out of view; a clip in the picture bounds it (ADR-0490) |
 | `boundary` | `is_repaint_boundary`, `is_paint_anchor`: a constant, `Repaint` or `PaintAnchor` |
 | `present` | `drawn_transform`, `apply_paint_transform`, `hit_test_transform`: one matrix over the place of the child, or `None` for a child shown nowhere. The picture, the coordinates and, unless it says otherwise, the hits follow it; a plain move has no layer. Of a box alone, whose kind of children knows the place, and without `paint`, `only_drawn` and `clip_in_paint` |
+| `transform` | the same three, `own_move` and `skip_paint`: one matrix over the whole box, its own paint included. A plain move at rest has no layer, any other matrix one, inside the opacity and the filter of `effects`; a collapsed one is neither painted nor hit. The hooks of the hit test are asked before the matrix. Of a box alone, and without `present`, `clip`, `clip_in_paint`, `popup`, `hit_area`, `semantics`, `adds_regions`, `claims_presses` and `passes_presses`, whose answers are read where the box lies |
 | `order` | none: a paint order other than the child order |
 | `semantics`, `excludes_semantics` | `describe_semantics_configuration` and `semantics_regions`; `excludes_semantics_subtree` |
 | `visits` | `visits_child_for_semantics` |

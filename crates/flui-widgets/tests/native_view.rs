@@ -531,3 +531,40 @@ fn a_view_that_takes_the_keyboard_unseen_gives_it_back() {
     assert_eq!(stops.asked(), [Focused(FocusSide::Start)]);
     stops.page.t.finish();
 }
+
+/// A `Focus` given another node keeps the focus of neither, and the view gives the keyboard back
+/// with it. The new node brings both.
+#[test]
+fn the_view_follows_the_focus_node_it_is_given_last() {
+    let nodes = [FocusNode::new(), FocusNode::new()];
+    let of_page = nodes.each_ref().map(Rc::clone);
+    let is_second = Rc::new(Cell::new(false));
+    let second = Rc::clone(&is_second);
+    let mut page = Page::open(move |shown| {
+        let node = &of_page[usize::from(second.get())];
+        inset(shown.focus_node(Rc::clone(node)))
+    });
+    page.ready();
+    let _ = nodes[0].request_focus();
+    page.settle();
+    assert!(page.view.has_keyboard());
+    is_second.set(true);
+    page.rebuild();
+    page.settle();
+    let has_focus = || nodes.each_ref().map(|node| node.has_primary_focus());
+    assert_eq!((has_focus(), page.view.has_keyboard()), ([false; 2], false));
+    let _ = nodes[1].request_focus();
+    page.settle();
+    assert_eq!(
+        (has_focus(), page.view.has_keyboard()),
+        ([false, true], true)
+    );
+    let _ = nodes[0].request_focus();
+    page.settle();
+    assert_eq!(
+        (has_focus(), page.view.has_keyboard()),
+        ([false, true], true),
+        "the old one is of no view"
+    );
+    page.t.finish();
+}

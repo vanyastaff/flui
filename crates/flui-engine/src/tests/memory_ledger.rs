@@ -381,7 +381,7 @@ fn two_shapes(painter: &mut crate::painter::FramePainter) {
 ///
 /// Red-check: leave `reserve_prepared` out of `GpuReplay::prepare_image_fill`, of
 /// `GpuReplay::prepare_program_fill`, of
-/// `GpuReplay::flush_texture_batch_with_filter_binding`, of the filters of `flush_opacity_layer`
+/// `GpuReplay::flush_texture_batch_premultiplied_with_mode_and_clip`, of the filters of `flush_opacity_layer`
 /// or the shadows of `replay_path_shadows`, or of
 /// `GpuReplay::render_card_scene3d`, and the larger frame of its row is drawn.
 #[test]

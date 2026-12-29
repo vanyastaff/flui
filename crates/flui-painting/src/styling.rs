@@ -20,6 +20,7 @@ mod decoration;
 mod gradient;
 mod hsl_hsv;
 mod lerp_retained;
+mod logical;
 mod mesh_gradient;
 mod opaque_color;
 mod physical_model;

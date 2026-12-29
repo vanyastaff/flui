@@ -143,9 +143,9 @@ pub(super) fn filtered_image_matrix_range() {
 }
 
 /// The prepared objects a frame of one filtered image needs for its target
-/// bindings and its image, short of the filter's uniform and binding.
+/// bindings and its image, short of the filter's uniform.
 /// The same frame without the filter draws under this limit and asks for
-/// two objects more with it.
+/// one object more with it.
 const FILTER_REFUSING_OBJECTS: usize = 2;
 
 pub(super) fn filtered_image_preparation_failure_recovers() {

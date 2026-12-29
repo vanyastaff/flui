@@ -44,7 +44,15 @@ mod web {
     /// The frame, with what listens to it.
     pub(super) struct Shown {
         frame: web_sys::HtmlIFrameElement,
-        _loaded: Closure<dyn FnMut()>,
+        loaded: Closure<dyn FnMut()>,
+    }
+
+    impl Drop for Shown {
+        fn drop(&mut self) {
+            // The page may still be loading.
+            let loaded = self.loaded.as_ref().unchecked_ref();
+            let _ = (self.frame).remove_event_listener_with_callback("load", loaded);
+        }
     }
 
     impl MountedNativeView for Shown {
@@ -77,10 +85,7 @@ mod web {
         let loaded = Closure::new(move || mounting.events.ready());
         frame.add_event_listener_with_callback("load", loaded.as_ref().unchecked_ref())?;
         container.append_child(&frame)?;
-        Ok(Shown {
-            frame,
-            _loaded: loaded,
-        })
+        Ok(Shown { frame, loaded })
     }
 }
 

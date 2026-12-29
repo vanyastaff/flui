@@ -54,6 +54,7 @@ export function pressAndLift(x, y) {
 
 export function pressOn(x, y) { pointer('pointerdown', 1, x, y); }
 export function lift(x, y) { pointer('pointerup', 0, x, y); }
+export function hover(x, y) { pointer('pointermove', 0, x, y); }
 export function tapAt(x, y) {
     pointer('pointerdown', 1, x, y, 'touch');
     pointer('pointerup', 0, x, y, 'touch');
@@ -176,6 +177,7 @@ extern "C" {
     #[wasm_bindgen(js_name = pressOn)]
     fn press_on(x: f64, y: f64);
     fn lift(x: f64, y: f64);
+    fn hover(x: f64, y: f64);
     #[wasm_bindgen(js_name = tapAt)]
     fn tap_at(x: f64, y: f64);
     #[wasm_bindgen(js_name = canvasTakes)]
@@ -547,6 +549,22 @@ async fn a_press_under_way_outlives_the_last_view() {
         )
     });
     assert!(is_lifted);
+}
+
+/// A press that ended over a menu of the browser's, where the pane heard no release, does not keep
+/// the pane in the page.
+#[wasm_bindgen_test]
+async fn a_press_that_ended_unheard_keeps_no_pane() {
+    let shown = Shown::on(fresh_canvas);
+    let map = shown.mount("map", PAGE).await;
+    shown.frame(&[]);
+    press_on(60.0, 50.0);
+    shown.ask(NativeViewCommand::Unmount(map));
+    shown.frame(&[]);
+    assert!(until(|| loads("map") == -1).await, "the view is gone");
+    assert_eq!(stage_elements(), 2);
+    hover(60.0, 50.0);
+    assert!(until(|| stage_elements() == 0).await);
 }
 
 /// A tap that falls on the pane focuses the hidden editor in its own handler, as one on the canvas

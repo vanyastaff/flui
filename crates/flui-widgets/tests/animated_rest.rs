@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use flui_animation::SpringDescription;
 use flui_objects::RenderContainer;
+use flui_rendering::layout::Mounted;
 use flui_testing::scenario::{FRAME, TestWindow, Tester, WindowSpec};
 use flui_view::IntoView;
 use flui_widgets::{AnimatedContainer, Center, MotionBuilder};
@@ -37,7 +38,7 @@ fn an_animated_width_rests_within_half_a_device_pixel_of_its_presentation() {
     let mut elapsed = Duration::ZERO;
     let width = |t: &mut Tester<_>| {
         t.frame()
-            .only::<RenderContainer>()
+            .only::<Mounted<RenderContainer>>()
             .expect("one box")
             .size
             .expect("laid out")

@@ -8,8 +8,10 @@ use std::any::Any;
 use std::fmt;
 use std::rc::Rc;
 
+use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::inspect::{Fields, Inspect};
 
+use super::box_layout::Walk;
 use super::{Render, RenderConfig};
 use crate::error::{RenderError, RenderResult};
 
@@ -55,13 +57,31 @@ pub trait Decides<M>: 'static {
 pub struct Cx<'p, T: Render> {
     memory: &'p MemoryOf<T>,
     draft: &'p mut Draft<MemoryOf<T>>,
+    walk: &'p (dyn Walk + 'p),
 }
 
 pub(super) type MemoryOf<T> = <<T as RenderConfig>::Recall as Recall>::Memory;
 
 impl<'p, T: Render> Cx<'p, T> {
-    pub(super) const fn new(memory: &'p MemoryOf<T>, draft: &'p mut Draft<MemoryOf<T>>) -> Self {
-        Self { memory, draft }
+    pub(super) const fn new(
+        memory: &'p MemoryOf<T>,
+        draft: &'p mut Draft<MemoryOf<T>>,
+        walk: &'p (dyn Walk + 'p),
+    ) -> Self {
+        Self {
+            memory,
+            draft,
+            walk,
+        }
+    }
+
+    /// The device pixels to a logical one, for a border or a stroke whose width the body resolves
+    /// to whole device pixels (ADR-0425 §5). The read is recorded: a change of the ratio lays the
+    /// box out again and drops the answers the read went into. A body that does not ask is laid out
+    /// again for no ratio.
+    #[must_use]
+    pub fn device_pixel_ratio(&self) -> DevicePixelRatio {
+        self.walk.device_pixel_ratio()
     }
 }
 

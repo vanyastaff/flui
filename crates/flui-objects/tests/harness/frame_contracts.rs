@@ -418,7 +418,7 @@ fn a_type_that_bounds_all_it_draws_is_lent_no_canvas_out_of_view() {
         }),
         ("RenderContainer, decorated", || {
             let red = BoxDecoration::with_color(Color::RED);
-            box_node(RenderContainer::new().with_decoration(red))
+            box_node(Mounted::new(RenderContainer::new().with_decoration(red)))
                 .child(box_node(RenderColoredBox::red(20.0, 20.0)))
         }),
     ];

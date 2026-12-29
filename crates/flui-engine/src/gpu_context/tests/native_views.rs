@@ -149,9 +149,7 @@ impl Window {
 /// Red-check: leave out `without_two_bit_alpha`, and the surface with a view has two bits of alpha.
 ///
 /// ```diff
-/// --- a/crates/flui-engine/src/surface/slot.rs
-/// +++ b/crates/flui-engine/src/surface/slot.rs
-/// @@
+/// src/surface/slot.rs
 /// -            Arc::new(offer.without_two_bit_alpha())
 /// +            offer
 /// ```
@@ -186,9 +184,7 @@ fn a_surface_shows_what_is_under_it_while_the_window_holds_a_native_view() {
 /// Red-check: settle only a frame that presents, and the refused ones never do.
 ///
 /// ```diff
-/// --- a/crates/flui-engine/src/surface/slot/draw.rs
-/// +++ b/crates/flui-engine/src/surface/slot/draw.rs
-/// @@
+/// src/surface/slot/draw.rs
 /// -        let _settled = caught.contain(|| underway.settle_views(&*self.target, false));
 /// ```
 #[test]
@@ -318,9 +314,7 @@ fn the_placement_is_of_the_presented_frame() {
 /// its hole.
 ///
 /// ```diff
-/// --- a/crates/flui-engine/src/painter/native_views.rs
-/// +++ b/crates/flui-engine/src/painter/native_views.rs
-/// @@
+/// src/painter/native_views.rs
 /// -                ctm.concat(&glam::DMat4::from_cols_array(&map.m), motion);
 /// +                let _ = motion;
 /// +                ctm.concat(&glam::DMat4::from_cols_array(&map.m), Motion::AtRest);

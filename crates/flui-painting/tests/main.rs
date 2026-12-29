@@ -382,6 +382,8 @@ mod image_placement;
 mod image_profile;
 #[path = "ktx2_decode.rs"]
 mod ktx2_decode;
+#[path = "logical_anchors.rs"]
+mod logical_anchors;
 #[path = "long_text.rs"]
 mod long_text;
 #[path = "mesh_gradient.rs"]
@@ -2962,6 +2964,28 @@ fn text_language_contract() {
             (
                 "a_style_is_written_with_its_language",
                 tl::a_style_is_written_with_its_language,
+            ),
+        ],
+    );
+}
+
+/// Gradients and decoration images whose anchors follow the text direction (ADR-0579 §2).
+#[test]
+fn logical_anchors_contract() {
+    run_cases(
+        "logical_anchors",
+        &[
+            (
+                "a_gradient_resolves_the_anchors_that_follow_the_text",
+                logical_anchors::a_gradient_resolves_the_anchors_that_follow_the_text,
+            ),
+            (
+                "a_gradient_of_either_kind_of_anchor_becomes_one_of_both",
+                logical_anchors::a_gradient_of_either_kind_of_anchor_becomes_one_of_both,
+            ),
+            (
+                "a_decoration_image_resolves_its_alignment",
+                logical_anchors::a_decoration_image_resolves_its_alignment,
             ),
         ],
     );

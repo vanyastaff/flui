@@ -32,6 +32,7 @@ mod gradient_points;
 mod gradient_text;
 mod held_draws;
 mod image_boundary;
+mod image_coloring;
 mod image_mip_chain;
 mod image_repeat;
 mod image_routes;

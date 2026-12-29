@@ -261,7 +261,7 @@ The parts are what is left of the view's place once each box painted over it tha
 which do, so that no second rule says what absorbs. It is asked at nine points of a box: the centre, the middle of each side and
 each corner. A box taken at the centre and at the sides is cut out whole, so a round button is its rectangle. Of one that is taken elsewhere
 the children are asked, and a point taken that no child answers for cuts the box out too. The parts are disjoint rectangles. For boxes this is exact, which a test
-compares with the hit test pixel by pixel. At most 512 boxes are asked for a view, and those past them are FLUI's as a whole. Only a window with a view asks.
+compares with the hit test pixel by pixel. At most 512 boxes are asked for a view and it has at most 512 parts: what is past either is FLUI's as a whole. Only a window with a view asks.
 
 The tracks above a view are read at rest, as those of every input region are (ADR-0286): a page that slides in takes its presses where it comes to
 stand. A view takes a press, is read by a screen reader and has the keyboard only while the frame on the screen shows it (`Placed`): until then the
@@ -357,7 +357,7 @@ it. The view's stop in the page's focus is not published: whether the focus is i
   `every_announced_frame_settles_its_views_once` (each way out, a panic included), `the_placement_is_of_the_presented_frame` with a track above the
   view, `a_view_the_frame_cannot_show_is_not_placed`, `native_views_move_as_the_window_shows_the_layer_of_their_frame`.
 - `flui-platform`, `tests/native_views.rs`: the life of a view in `NativeViews`, a host that refuses, code that panics and a window that closes.
-- `flui-objects`, the harness: `has_the_presses_nothing_over_it_takes` compares the parts with the hit test pixel by pixel over six scenes.
+- `flui-objects`, the harness: `native_view_has_the_presses_nothing_over_it_takes` compares the parts with the hit test pixel by pixel over six scenes.
 - `flui-widgets`, `tests/native_view.rs`, over the headless host; `tab_goes_through_a_view`, `the_page_s_focus_and_the_keyboard_stay_together` and
   `a_view_alone_on_its_page_is_gone_round` for §7.
 - `flui-native`, `tests/web_browser/native_views.rs`: an `iframe` in Chrome stands where each frame has it, and the browser finds it under a press in

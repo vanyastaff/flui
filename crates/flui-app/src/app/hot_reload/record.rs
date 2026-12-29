@@ -286,11 +286,6 @@ impl Record {
         !self.runtimes.is_empty()
     }
 
-    /// The loop ended: the next loop composes its application anew.
-    pub(super) fn clear(&mut self) {
-        *self = Self::default();
-    }
-
     /// The newest version loaded, of whatever layout.
     pub(super) fn loaded(&self) -> Option<CodeVersion> {
         self.loaded
@@ -380,8 +375,6 @@ mod tests {
 
         record.retired(b);
         assert!(!record.holds(b), "a retired UI runtime leaves the record");
-        record.clear();
-        assert_eq!(record.report(ReloadEvent::Loaded(version(2, 6))), None);
     }
 
     /// `runtime` reaches its boundary, reassembles to what it owes, and its frame leaves `views`

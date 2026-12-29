@@ -181,7 +181,7 @@ impl Layer {
             Layer::ColorFilter(layer) => layer.track().map(ColorTrack::settles_at),
             Layer::MeshMotion(layer) => Some(layer.track().settles_at()),
             Layer::ImageFilter(layer) => layer.track().map(BlurTrack::settles_at),
-            Layer::BackdropFilter(layer) => layer.track().map(BlurTrack::settles_at),
+            Layer::BackdropFilter(layer) => layer.settles_at(),
             Layer::ClipRRect(layer) if layer.is_clipping() => {
                 layer.track().map(ClipTrack::settles_at)
             }

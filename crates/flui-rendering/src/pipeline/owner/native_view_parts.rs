@@ -17,6 +17,10 @@ use crate::input_regions::map_rect;
 /// How many boxes over one view are asked about. A box past them is FLUI's as a whole.
 const ASKED: u32 = 512;
 
+/// How many parts are the view's. Past them a part a box reaches into is FLUI's as a whole: boxes
+/// that cross one another would leave a part for each place between them.
+const PARTS: usize = 512;
+
 /// How far inside a box, in logical pixels, its corners and edges are asked about.
 const INSIDE: f64 = 0.5;
 
@@ -237,10 +241,10 @@ impl Cut {
         self.parts.iter().any(|part| part.contains(point))
     }
 
-    /// Takes `rect` out of every part, which leaves up to four around it.
+    /// Takes `rect` out of every part, which leaves up to four around it while there is room.
     fn subtract(&mut self, rect: &Rect) {
         let mut left = Vec::with_capacity(self.parts.len() + 3);
-        for part in &self.parts {
+        for (at, part) in self.parts.iter().enumerate() {
             let Some(inner) = part.intersect(rect).filter(|inner| !inner.is_empty()) else {
                 left.push(*part);
                 continue;
@@ -251,7 +255,10 @@ impl Cut {
                 Rect::from_ltrb(inner.right(), inner.top(), part.right(), inner.bottom()),
                 Rect::from_ltrb(part.left(), inner.bottom(), part.right(), part.bottom()),
             ];
-            left.extend(around.into_iter().filter(|rest| !rest.is_empty()));
+            let parts_to_go = self.parts.len() - at - 1;
+            if left.len() + around.len() + parts_to_go <= PARTS {
+                left.extend(around.into_iter().filter(|rest| !rest.is_empty()));
+            }
         }
         self.parts = left;
     }

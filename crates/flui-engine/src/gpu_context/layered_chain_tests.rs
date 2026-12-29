@@ -685,9 +685,7 @@ fn refusing_to_show(layers: FakeLayers) -> FakeLayers {
 /// Red-check: settle them right after the present, and they move before the frame is seen.
 ///
 /// ```diff
-/// --- a/crates/flui-engine/src/surface/slot/draw.rs
-/// +++ b/crates/flui-engine/src/surface/slot/draw.rs
-/// @@
+/// src/surface/slot/draw.rs
 /// -        if is_seen {
 /// +        if is_seen || underway.owes_views {
 /// ```

@@ -15,6 +15,7 @@ use flui_platform::native_view::{
     NativeViewPlacement, NativeViewPlaces, NativeViewSource, NativeViewTransforms, NativeViews,
     NativeViewsOfFrame, NotPlaced,
 };
+use flui_platform::{AdmissionError, WindowCommand};
 
 const PAGE: Size<f64> = Size::new(100.0, 50.0);
 
@@ -599,4 +600,31 @@ fn a_view_made_while_its_window_closes_goes_with_it() {
     assert_eq!(window.told(), ["open 1", "gone", "close 1"]);
     assert_eq!(window.wakes(), 1, "the turn asked for inside comes after");
     assert_eq!(window.places.layer(), None);
+}
+
+/// A view is asked for with a size its container can have.
+#[test]
+fn a_view_of_no_size_is_refused() {
+    let source = NativeViewSource::new(|_| unreachable!("BUG: only validated"));
+    let of = |width, height| {
+        let size = Size::new(width, height);
+        let mount = NativeViewMount::new(
+            IdMint::new().next().expect("one is made"),
+            source.clone(),
+            size,
+        );
+        WindowCommand::NativeView(NativeViewCommand::Mount(mount)).validate()
+    };
+    assert!(of(10.0, 10.0).is_ok());
+    for (width, height) in [
+        (0.0, 10.0),
+        (10.0, -1.0),
+        (f64::NAN, 10.0),
+        (10.0, f64::INFINITY),
+    ] {
+        assert!(
+            matches!(of(width, height), Err(AdmissionError::InvalidGeometry(_))),
+            "{width} by {height}"
+        );
+    }
 }

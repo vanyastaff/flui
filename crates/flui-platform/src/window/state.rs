@@ -929,21 +929,23 @@ impl WindowCommand {
     /// The command carries the types a snapshot holds ([`WindowPosition`],
     /// [`WindowExtent`], [`SizeConstraints`]), so a number that is not finite
     /// cannot be asked for at all there; what is checked here is what those types
-    /// do not say, and the plain points of a popup, and the refusal carries the
-    /// numbers.
+    /// do not say, and the plain numbers of a popup and of a native view, and the
+    /// refusal carries the numbers.
     ///
     /// # Errors
     /// [`AdmissionError::InvalidGeometry`] for a size, a limit or a resize
-    /// step, or a popup, that encloses no area, a popup whose corner or anchor is
-    /// not finite, constraints whose minimum
-    /// exceeds their
-    /// maximum in either dimension.
+    /// step, a popup or a native view that encloses no area, a popup whose corner
+    /// or anchor or a native view whose size is not finite, and constraints whose
+    /// minimum exceeds their maximum in either dimension.
     pub fn validate(&self) -> Result<(), AdmissionError> {
         match self {
             Self::SetSize(size) => size.area().map(drop),
             Self::SetConstraints(constraints) => constraints.asked().map(drop),
             Self::SetResizeIncrements(step) => step.map_or(Ok(()), |step| step.area().map(drop)),
             Self::Popup(PopupCommand::Show(show)) => show.page.validate(),
+            Self::NativeView(NativeViewCommand::Mount(mount)) => WindowExtent::try_new(mount.size)
+                .and_then(WindowExtent::area)
+                .map(drop),
             Self::SetPosition(_)
             | Self::SetTitle(_)
             | Self::SetResizable(_)

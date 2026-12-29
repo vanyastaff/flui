@@ -87,8 +87,9 @@ pub(super) struct ViewBox {
     guards: [HtmlElement; 2],
 }
 
-/// The elements around the canvas.
+/// The elements around the canvas, in the page until this is dropped.
 struct Stage {
+    canvas: HtmlCanvasElement,
     views: HtmlElement,
     pointer: HtmlElement,
     /// Their left, top, width and height, in CSS pixels.
@@ -122,8 +123,9 @@ impl PaneHold {
         accepting: &Accepting,
         freed: &Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Vec<CanvasListener>, JsValue> {
-        const TOLD_BY: [&str; 6] = [
+        const TOLD_BY: [&str; 7] = [
             "pointerdown",
+            "pointermove",
             "pointerup",
             "pointercancel",
             "lostpointercapture",
@@ -133,8 +135,9 @@ impl PaneHold {
         let listen = |kind: &'static str| {
             let (hold, freed) = (Rc::clone(hold), Arc::clone(freed));
             let heard = move |event: Event| {
+                let was_held = hold.is_held();
                 hold.hear(kind, &event);
-                if !hold.is_held() {
+                if was_held && !hold.is_held() {
                     freed();
                 }
             };
@@ -150,12 +153,14 @@ impl PaneHold {
             "dragstart" => self.drags.set(!event.default_prevented()),
             "dragend" => self.drags.set(false),
             _ => {
-                let Some(pointer) = event
-                    .dyn_ref::<PointerEvent>()
-                    .map(PointerEvent::pointer_id)
-                else {
+                let Some(event) = event.dyn_ref::<PointerEvent>() else {
                     return;
                 };
+                // A press that ended where the pane did not hear it, over a menu of the system's.
+                if kind == "pointermove" && event.buttons() != 0 {
+                    return;
+                }
+                let pointer = event.pointer_id();
                 let mut pressed = self.pressed.borrow_mut();
                 pressed.retain(|held| *held != pointer);
                 if kind == "pointerdown" {
@@ -258,23 +263,19 @@ impl PageViews {
         self.strike_the_stage();
     }
 
-    /// Takes the stage out of the page, and gives the canvas its pointer back.
+    /// Takes the stage out of the page.
     fn strike_the_stage(&self) {
         let Some(stage) = self.stage.take() else {
             return;
         };
-        stage.views.remove();
-        stage.pointer.remove();
+        drop(stage);
         self.editor.set_stage(None);
-        for (property, had) in &stage.canvas_had {
-            let _ = self.canvas.style().set_property(property, had);
-        }
     }
 
     /// A page's own canvas may fill the screen now, alone, or stand among the page again: what is
     /// around it neither shows nor takes a press while it does. `true` where a frame is owed to it.
     pub(super) fn covering_changed(&self) -> bool {
-        let laid = (self.stage.borrow().as_ref()).map(|stage| stage.lie_around(&self.canvas));
+        let laid = (self.stage.borrow().as_ref()).map(|stage| stage.lie_around());
         let Some(laid) = laid else { return false };
         if let Err(error) = laid {
             tracing::warn!(?error, "the page did not lay its native views out");
@@ -568,6 +569,17 @@ impl ViewBox {
     }
 }
 
+impl Drop for Stage {
+    /// Takes the elements out of the page, and gives the canvas its pointer back.
+    fn drop(&mut self) {
+        self.views.remove();
+        self.pointer.remove();
+        for (property, had) in &self.canvas_had {
+            let _ = self.canvas.style().set_property(property, had);
+        }
+    }
+}
+
 impl Stage {
     /// The two elements around `canvas`, which `heard` listens to, in the page.
     fn around(
@@ -612,14 +624,13 @@ impl Stage {
             let _ = focused.focus_with_options(&unscrolled());
         });
         listeners.push(hand_on.map_err(|error| JsValue::from_str(&error.to_string()))?);
-        parent.insert_before(&views, Some(canvas))?;
-        parent.insert_before(&pointer, canvas.next_sibling().as_ref())?;
         let inline = canvas.style();
         let mut canvas_had = SET_ON_THE_CANVAS.map(|property| (property, String::new()));
         for (property, had) in &mut canvas_had {
             *had = inline.get_property_value(property)?;
         }
         let stage = Self {
+            canvas: canvas.clone(),
             views,
             pointer,
             stands: [0.0; 4],
@@ -627,14 +638,17 @@ impl Stage {
             listeners,
             canvas_had,
         };
-        stage.lie_around(canvas)?;
+        parent.insert_before(&stage.views, Some(canvas))?;
+        parent.insert_before(&stage.pointer, canvas.next_sibling().as_ref())?;
+        stage.lie_around()?;
         Ok(stage)
     }
 
     /// Lays the elements out as `canvas` is, and the canvas over the views and out of the
     /// pointer's way. While it fills the screen alone the browser has laid it out for that and
     /// shows it by itself: it takes the pointer, and the rest waits for the page.
-    fn lie_around(&self, canvas: &HtmlCanvasElement) -> Result<(), JsValue> {
+    fn lie_around(&self) -> Result<(), JsValue> {
+        let canvas = &self.canvas;
         if fills_the_screen(canvas.as_ref()) {
             return style(canvas, &[("pointer-events", "auto")]);
         }
