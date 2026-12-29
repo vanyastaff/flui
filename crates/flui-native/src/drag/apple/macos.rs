@@ -103,6 +103,8 @@ impl ViewDrops for AppKitDrops {
             .iter()
             .flatten()
             .take(crate::host::MAX_OFFERED_TYPES)
+            // Measured before it is copied: a UTF-16 unit is a byte of the name or more.
+            .filter(|name| name.length() <= crate::host::MAX_TYPE_LEN)
             .map(|name| name.to_string())
             .collect();
         let formats = offered(names.iter().map(String::as_str));

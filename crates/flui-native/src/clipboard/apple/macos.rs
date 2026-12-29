@@ -304,6 +304,8 @@ fn read_urls(
         let Some(uri) = path.unwrap_or(url).absoluteString() else {
             continue;
         };
+        // Measured before it is copied: a UTF-16 unit is a byte of the list or more.
+        admit_payload_bytes((list.len() + uri.length()) as u64, limits)?;
         list.push_str(&uri.to_string());
         list.push_str("\r\n");
         admit_payload_bytes(list.len() as u64, limits)?;
