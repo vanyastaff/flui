@@ -3,7 +3,7 @@
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Revised:** 2026-12-29: §1, textured opaque batches are drawn from the farthest; §2, the matrices
-  of the shadow views lie in the region (ADR-0571).
+  of the shadow views lie in the region (ADR-0572).
 - **Supersedes:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   §3 only (per-instance uniforms at dynamic offsets, a bind group per material created each frame)
 - **Related:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md)
@@ -87,7 +87,7 @@ impl FrameData { fn write(&mut self, &Device, &Queue, bytes: &[u8]) -> Region }
 ```
 
 A scene writes `Scene3dUniforms`, the matrix of each view its lights cast shadows from (256 bytes
-apart, ADR-0571), then its `MeshInstance`s in batch order,
+apart, ADR-0572), then its `MeshInstance`s in batch order,
 with one `queue.write_buffer` into a `VERTEX | UNIFORM | COPY_DST` buffer that persists across
 frames; its cursor rewinds after the frame's final submit. The scene uniforms bind at a dynamic
 offset, as each matrix does in the shadow pass, the instances as vertex buffer 1. A region

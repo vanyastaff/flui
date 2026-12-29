@@ -1,5 +1,5 @@
 //! GPU readbacks of the shadows a `Scene3d`'s lights cast, against where geometry says each falls
-//! (ADR-0571).
+//! (ADR-0572).
 
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::SceneBuilder;

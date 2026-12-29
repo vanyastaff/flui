@@ -1,5 +1,5 @@
 // Cook-Torrance GGX metallic-roughness PBR shader with 4-tap PCF
-// shadows (ADR-0571), point and spot lights, tangent-space normal mapping,
+// shadows (ADR-0572), point and spot lights, tangent-space normal mapping,
 // spherical-harmonic image-based light through the split-sum DFG table, and
 // ACES tone mapping (ADR-0435). Each draw covers a batch of instances; a mesh
 // instance's transform and material factors arrive as per-instance vertex

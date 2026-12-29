@@ -1,4 +1,4 @@
-# ADR-0571: Every light of a 3D scene that casts a shadow draws it into its tiles of one depth atlas
+# ADR-0572: Every light of a 3D scene that casts a shadow draws it into its tiles of one depth atlas
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29

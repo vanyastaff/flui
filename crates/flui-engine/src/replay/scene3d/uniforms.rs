@@ -65,7 +65,7 @@ const _: () = assert!(std::mem::size_of::<GpuPunctualLight>() == 64);
 pub(super) const MAX_SHADOW_LIGHTS: usize =
     super::lighting::MAX_DIRECTIONAL_LIGHTS + flui_painting::scene3d::MAX_PUNCTUAL_LIGHTS;
 
-/// Where the shadow of a light is in the atlas (ADR-0571); all zero for a
+/// Where the shadow of a light is in the atlas (ADR-0572); all zero for a
 /// light that casts none.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
