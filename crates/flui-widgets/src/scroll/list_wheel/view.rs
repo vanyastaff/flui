@@ -24,9 +24,11 @@ use flui_view::{
 };
 
 use super::controller::ListWheelController;
-use super::run::WheelRun;
+use super::copies;
+use super::run::{WheelItems, WheelRun};
 use super::snap::WheelSnap;
 use crate::localization::axis_direction_from_axis_reverse_and_directionality;
+use crate::scroll::config::ScrollEnds;
 use crate::scroll::sliver_list::wrap_builder_in_repaint_boundaries;
 use crate::scroll::{
     ScrollController, ScrollView, Scrollable, SharedScrollPhysics, SharedSnapPolicy, Viewport,
@@ -68,6 +70,7 @@ pub struct ListWheelScrollView {
     find_index_by_key: Option<FindIndex>,
     shape: WheelShape,
     off_center_opacity: WheelOpacity,
+    is_looping: bool,
     controller: Option<ListWheelController>,
     on_selected_item_changed: Option<ValueCallback<usize>>,
     scroll_direction: Axis,
@@ -119,6 +122,7 @@ impl ListWheelScrollView {
             find_index_by_key: None,
             shape: WheelShape::default(),
             off_center_opacity: WheelOpacity::OPAQUE,
+            is_looping: false,
             controller: None,
             on_selected_item_changed: None,
             scroll_direction: Axis::Vertical,
@@ -154,6 +158,17 @@ impl ListWheelScrollView {
     #[must_use]
     pub fn off_center_opacity(mut self, opacity: WheelOpacity) -> Self {
         self.off_center_opacity = opacity;
+        self
+    }
+
+    /// Whether the first item follows the last one and the wheel turns round and round (default
+    /// `false`). A wheel of a few items then shows an item more than once.
+    ///
+    /// A move to an item goes to its nearest copy, and Home and End go to the first and the last
+    /// item of the turn the wheel is in. An item asked for past the last one is counted round.
+    #[must_use]
+    pub fn looping(mut self, looping: bool) -> Self {
+        self.is_looping = looping;
         self
     }
 
@@ -223,6 +238,14 @@ impl ListWheelScrollView {
         self
     }
 
+    fn items(&self) -> WheelItems {
+        WheelItems {
+            extent: self.item_extent,
+            count: self.item_count,
+            is_looping: self.is_looping,
+        }
+    }
+
     /// Where the item at `index` of `old` is in this wheel, found by its key.
     fn index_of(&self, old: &Self, index: usize) -> Option<usize> {
         let find = self.find_index_by_key.as_ref()?;
@@ -286,7 +309,8 @@ impl Wheel {
     ) -> Result<(), MutatedDuringBuild> {
         self.scroll.check_build()?;
         let run = self.run.get();
-        let Some(slot) = run.nearest(item) else {
+        let here = run.slot_at(self.scroll.pixels()).unwrap_or(0);
+        let Some(slot) = run.nearest(item, here) else {
             self.run.set(run.wanting(item));
             return Ok(());
         };
@@ -301,7 +325,7 @@ impl Wheel {
 
     /// Opens on `item` of `view`.
     fn open(&self, view: &ListWheelScrollView, item: usize) {
-        let (run, offset) = WheelRun::standing_on(item, view.item_extent, view.item_count);
+        let (run, offset) = WheelRun::standing_on(item, view.items());
         self.run.set(run);
         self.scroll.restate(offset, run.end());
     }
@@ -310,8 +334,7 @@ impl Wheel {
     /// for.
     fn follow_view(&self, old: &ListWheelScrollView, new: &ListWheelScrollView) {
         let next = self.run.get().succeeded_by(
-            new.item_extent,
-            new.item_count,
+            new.items(),
             self.scroll.pixels(),
             self.scroll.bound_for(),
             |item| new.index_of(old, item),
@@ -384,7 +407,7 @@ impl StatefulView for ListWheelScrollView {
     type State = ListWheelScrollViewState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let (run, _) = WheelRun::standing_on(0, self.item_extent, self.item_count);
+        let (run, _) = WheelRun::standing_on(0, self.items());
         let run = Rc::new(Cell::new(run));
         let wheel = Rc::new(Wheel {
             scroll: ScrollController::new(),
@@ -457,13 +480,25 @@ impl ViewState<ListWheelScrollView> for ListWheelScrollViewState {
         let mut config = WheelConfig::new(view.item_extent);
         config.shape = view.shape;
         config.off_center_opacity = view.off_center_opacity;
+        let run = self.wheel.run.get();
+        let looped = run.looped();
+        let builder = match looped {
+            Some(_) => copies::by_slot(run, &view.builder),
+            None => Rc::clone(&view.builder),
+        };
         let mut items = SliverWheel::with_config(
             config,
-            view.item_count,
-            wrap_builder_in_repaint_boundaries(&view.builder),
+            run.slots(),
+            wrap_builder_in_repaint_boundaries(&builder),
         );
+        if let Some(count) = looped {
+            items = items.semantics(copies::semantics(run, count));
+        }
         if let Some(find) = &view.find_index_by_key {
-            let find = Rc::clone(find);
+            let find = match looped {
+                Some(_) => copies::find_slot(run, Rc::clone(find)),
+                None => Rc::clone(find),
+            };
             items = items.find_index_by_key(move |key| find(key));
         }
         let mut scrollable = Scrollable::new(move |position: ScrollPosition| {
@@ -479,6 +514,15 @@ impl ViewState<ListWheelScrollView> for ListWheelScrollViewState {
         .reverse(view.reverse)
         .autofocus(view.autofocus)
         .axis_direction(axis_direction);
+        if looped.is_some() {
+            let wheel = Rc::downgrade(&self.wheel);
+            scrollable.scroll_config_mut().ends = Some(ScrollEnds(Rc::new(move |offset| {
+                wheel
+                    .upgrade()
+                    .and_then(|wheel| wheel.run.get().ends(offset))
+                    .unwrap_or([offset; 2])
+            })));
+        }
         if let Some(physics) = &view.physics {
             scrollable = scrollable.physics(Rc::clone(physics));
         }

@@ -9,12 +9,25 @@
 //! the builders. A scroll widget a package writes does the same and gets the
 //! whole vocabulary, and a new setting is one more provided method.
 
+use std::fmt;
+use std::rc::Rc;
+
 use flui_foundation::geometry::Axis;
 use flui_platform::input::capabilities::PointerKindSet;
 
 use crate::scroll::nested::OverscrollBehavior;
 use crate::scroll::scroll_owner::SharedSnapPolicy;
 use crate::scroll::{ScrollController, SharedScrollPhysics, WheelScrollDistances};
+
+/// Answers the offsets Home and End go to from an offset, in this order.
+#[derive(Clone)]
+pub(crate) struct ScrollEnds(pub(crate) Rc<dyn Fn(f64) -> [f64; 2]>);
+
+impl fmt::Debug for ScrollEnds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScrollEnds").finish_non_exhaustive()
+    }
+}
 
 /// How a scroll view scrolls: its controller, axis, direction and the policy
 /// of its gestures. Built through the [`ScrollView`] methods of the widget
@@ -35,6 +48,8 @@ pub struct ScrollViewConfig {
     pub(crate) physics: Option<SharedScrollPhysics>,
     /// Where a release comes to rest, when not where the physics coasts.
     pub(crate) snap: Option<SharedSnapPolicy>,
+    /// Where Home and End go from an offset, when not to the extents.
+    pub(crate) ends: Option<ScrollEnds>,
     /// Whether this scrollable's remainder goes up its scroll chain.
     pub(crate) overscroll: OverscrollBehavior,
     /// The pointer kinds whose drags and presses the scrollable admits;
@@ -56,6 +71,7 @@ impl Default for ScrollViewConfig {
             reverse: false,
             physics: None,
             snap: None,
+            ends: None,
             overscroll: OverscrollBehavior::Auto,
             devices: None,
             wheel_distances: WheelScrollDistances::default(),

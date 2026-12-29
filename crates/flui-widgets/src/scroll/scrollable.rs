@@ -87,6 +87,7 @@ use crate::localization::{
     BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
     axis_direction_from_axis_reverse_and_directionality,
 };
+use crate::scroll::config::ScrollEnds;
 use crate::scroll::drag_autoscroll::{DragAutoscroll, DragAutoscrollAnchor};
 use crate::scroll::nested::{
     NestedScrollScope, ScrollCause, ScrollDevice, presentation_device_pixel_ratio,
@@ -1628,6 +1629,7 @@ impl ScrollableState {
             Axis::Horizontal => wheel_distances.character,
         };
         let key_snap = view.config.snap.clone();
+        let key_ends = view.config.ends.clone();
         let key_owner = Rc::clone(&applied.owner);
         let key_pipeline = self.pipeline.clone();
         move |_ctx: &mut EventContext<'_>, event: &KeyEvent| {
@@ -1656,6 +1658,7 @@ impl ScrollableState {
                     key_item_step,
                     &key_owner,
                     key_snap.as_deref(),
+                    key_ends.as_ref(),
                 )
             };
             let Some(target) = target else {
@@ -2109,7 +2112,8 @@ impl RevealTarget for ScrollReveal {
 /// Where a scroll key takes a scrollable along `axis`, or `None` for a key
 /// it does not scroll by. Arrow keys follow the axis and the resolved
 /// orientation (`reversed` includes RTL); PageUp, PageDown and Space move a
-/// page of the viewport along a vertical axis; Home and End go to the extents.
+/// page of the viewport along a vertical axis; Home and End go to the extents, or
+/// to the `ends` of a wheel that turns round and round.
 ///
 /// Under a policy that counts in targets an arrow goes to the next one, and a
 /// page key at least that far ([`ScrollOwner::step_by`]).
@@ -2127,6 +2131,7 @@ fn key_target(
     item_step: f64,
     owner: &ScrollOwner,
     snap: Option<&dyn SnapPolicy>,
+    ends: Option<&ScrollEnds>,
 ) -> Option<f64> {
     let commands = command_modifiers(event.modifiers);
     let shifted = commands == Modifiers::SHIFT;
@@ -2172,8 +2177,14 @@ fn key_target(
         (axis, _) if event.code == Code::Space && (axis == Axis::Vertical || snap.is_some()) => {
             step(shifted == page_reversed, StepUnit::Page)
         }
-        (_, Some(NamedKey::Home)) => Some(position.min_scroll_extent()),
-        (_, Some(NamedKey::End)) => Some(position.max_scroll_extent()),
+        (_, Some(NamedKey::Home)) => Some(match ends {
+            Some(ends) => (ends.0)(owner.step_base())[0],
+            None => position.min_scroll_extent(),
+        }),
+        (_, Some(NamedKey::End)) => Some(match ends {
+            Some(ends) => (ends.0)(owner.step_base())[1],
+            None => position.max_scroll_extent(),
+        }),
         _ => None,
     }
 }

@@ -694,3 +694,184 @@ fn a_callback_that_moves_the_wheel_hears_of_it_after_the_next_frame() {
     assert_eq!(*told.borrow(), [20, 21]);
     t.finish();
 }
+
+/// How far each copy of `item` in sight stands from the middle of the view, in order.
+fn copies(t: &mut Tester, item: usize) -> Vec<f64> {
+    let mut off: Vec<_> = t
+        .find_all(&find::text(format!("item {item}")).all())
+        .iter()
+        .map(|found| found.node.rect.expect("it is laid out"))
+        .map(|rect| rect.y + (f64::from(rect.height) - VIEW) / 2.0)
+        .collect();
+    off.sort_by(f64::total_cmp);
+    off
+}
+
+/// The wheel stands with a copy of item `index` selected.
+#[track_caller]
+fn stands_on_copy(t: &mut Tester, controller: &ListWheelController, index: usize) {
+    assert_eq!(controller.selected_item(), Some(index));
+    let off = copies(t, index);
+    assert!(
+        off.iter().any(|off| off.abs() < 0.5),
+        "item {index} stands {off:?} px off"
+    );
+}
+
+#[test]
+fn a_looping_wheel_turns_past_its_last_item_to_the_first() {
+    let controller = ListWheelController::with_initial_item(58);
+    let mut t = mount(wheel(&controller, 60, ITEM).looping(true).autofocus(true));
+    t.pump();
+    stands_on_copy(&mut t, &controller, 58);
+    for expected in [59, 0, 1] {
+        t.perform(&key("ArrowDown"));
+        t.pump();
+        stands_on_copy(&mut t, &controller, expected);
+    }
+
+    // By the shorter way: 11 items back, not 49 on.
+    turn(&controller, 50);
+    t.pump_for(Duration::from_millis(200));
+    let midway = controller.selected_item().expect("it has items");
+    assert!((51..60).contains(&midway), "{midway}");
+    t.pump_for(LONG);
+    stands_on_copy(&mut t, &controller, 50);
+    // An item past the last one is counted round.
+    controller.jump_to_item(123).expect("no build runs");
+    t.pump();
+    stands_on_copy(&mut t, &controller, 3);
+
+    fling(&mut t, 2000.0);
+    t.pump_for(LONG);
+    let rested = controller.selected_item().expect("it has items");
+    stands_on_copy(&mut t, &controller, rested);
+    t.finish();
+}
+
+#[test]
+fn home_and_end_on_a_loop_stay_on_its_turn() {
+    let controller = ListWheelController::with_initial_item(3);
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&told);
+    let mut t = mount(
+        wheel(&controller, 7, ITEM)
+            .looping(true)
+            .autofocus(true)
+            .on_selected_item_changed(move |_ctx, item| heard.borrow_mut().push(item)),
+    );
+    t.pump();
+    for (name, expected) in [("Home", 0), ("End", 6), ("End", 6), ("Home", 0)] {
+        t.perform(&key(name));
+        t.pump_for(LONG);
+        stands_on_copy(&mut t, &controller, expected);
+    }
+    // Neither passed the seam: one back from the first item is the last one.
+    t.perform(&key("ArrowUp"));
+    t.pump_for(LONG);
+    stands_on_copy(&mut t, &controller, 6);
+    assert_eq!(told.borrow().last(), Some(&6));
+    t.finish();
+}
+
+#[test]
+fn a_loop_keeps_its_item_when_its_extent_count_or_loop_changes() {
+    let controller = ListWheelController::with_initial_item(40);
+    let view = |count, extent, looping| wheel(&controller, count, extent).looping(looping);
+    let mut t = mount(view(60, ITEM, true));
+    for (count, extent, looping, expected) in [
+        (60, 40.0, true, 40),
+        (50, 40.0, true, 40),
+        (70, 25.0, true, 40),
+        (70, 25.0, false, 40),
+        (60, ITEM, true, 40),
+        // Gone: counted round, as an item asked for is.
+        (30, ITEM, true, 10),
+        (0, ITEM, true, 10),
+        (60, ITEM, true, 10),
+    ] {
+        show(&mut t, view(count, extent, looping));
+        if count == 0 {
+            assert_eq!(controller.selected_item(), None);
+        } else {
+            stands_on_copy(&mut t, &controller, expected);
+        }
+    }
+    t.finish();
+}
+
+#[test]
+fn a_loop_of_a_few_items_shows_each_copy_a_whole_item_apart() {
+    let controller = ListWheelController::with_initial_item(1);
+    let mut t = mount(wheel(&controller, 3, ITEM).looping(true));
+    let off = copies(&mut t, 1);
+    assert_eq!(off.len(), 3, "{off:?}");
+    assert!(off[1].abs() < 0.5, "{off:?}");
+    assert!((off[0] + off[2]).abs() < 0.5, "{off:?}");
+    controller.jump_to_item(2).expect("no build runs");
+    t.pump();
+    stands_on_copy(&mut t, &controller, 2);
+    t.finish();
+}
+
+/// Counts its builds under its key: a state of its own per copy.
+#[derive(Clone, StatefulView)]
+struct Stamped {
+    name: u32,
+    minted: Rc<Cell<u32>>,
+    #[view(key)]
+    key: ValueKey<u32>,
+}
+
+struct Stamp(u32);
+
+impl StatefulView for Stamped {
+    type State = Stamp;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        self.minted.set(self.minted.get() + 1);
+        Stamp(self.minted.get())
+    }
+}
+
+impl ViewState<Stamped> for Stamp {
+    fn build(&self, view: &Stamped, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new(format!("item {} stamp {}", view.name, self.0))
+    }
+}
+
+#[test]
+fn copies_of_an_item_keep_a_state_each_when_the_order_changes() {
+    let controller = ListWheelController::with_initial_item(0);
+    let minted = Rc::new(Cell::new(0));
+    let view = |names: &'static [u32]| {
+        let minted = Rc::clone(&minted);
+        ListWheelScrollView::builder(names.len(), ITEM, move |index| Stamped {
+            name: names[index],
+            minted: Rc::clone(&minted),
+            key: ValueKey::new(names[index]),
+        })
+        .controller(controller.clone())
+        .looping(true)
+        .find_index_by_key(move |key| {
+            names
+                .iter()
+                .position(|name| ValueKey::new(*name).key_eq(key))
+        })
+    };
+    let shown = |t: &mut Tester| -> Vec<String> {
+        (1..=minted.get())
+            .flat_map(|stamp| (0..3).map(move |item| format!("item {item} stamp {stamp}")))
+            .filter(|text| !t.find_all(&find::text(text.as_str()).all()).is_empty())
+            .collect()
+    };
+    let mut t = mount(view(&[0, 1, 2]));
+    let before = shown(&mut t);
+    assert!(before.len() >= 7, "{before:?}");
+    show(&mut t, view(&[1, 0, 2]));
+    assert_eq!(controller.selected_item(), Some(1), "item 0 has moved");
+    let after = shown(&mut t);
+    let kept = before.iter().filter(|text| after.contains(text)).count();
+    assert!(kept >= 5, "{before:?} then {after:?}");
+    t.finish();
+}
