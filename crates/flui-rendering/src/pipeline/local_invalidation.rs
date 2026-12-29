@@ -25,7 +25,7 @@ use super::{
 #[derive(Clone, Copy)]
 struct Attachment {
     /// The seal and count of the node that holds the slot (the slot is the entry's index), tagged
-    /// with the entry's two flags and its four mark bits: what tells the occupant, so an id of
+    /// with the entry's two flags and its five mark bits: what tells the occupant, so an id of
     /// another owner or an earlier occupant names no entry (ADR-0565 §2).
     occupant: TaggedSealedCount,
     epoch: AttachmentEpoch,
@@ -36,9 +36,9 @@ struct Attachment {
 const ACTIVE: u16 = 1;
 /// Set while the slot's id is in the inbox's pending list.
 const QUEUED: u16 = 1 << 1;
-/// Where the four mark bits of [`bit`] sit in the tag.
+/// Where the mark bits sit in the tag: the four of [`bit`] and [`SAMPLE`].
 const MARKS_SHIFT: u16 = 2;
-const MARKS: u16 = 0xF << MARKS_SHIFT;
+const MARKS: u16 = 0x1F << MARKS_SHIFT;
 
 // Sixteen bytes per render-tree slot ever bound: the table grows with the
 // tree's slab, by doubling, and keeps no heap block per attachment.
@@ -99,7 +99,7 @@ impl Attachment {
         debug_assert_eq!(
             u16::from(marks) & !(MARKS >> MARKS_SHIFT),
             0,
-            "BUG: a mark is one of the four bits of `bit`"
+            "BUG: a mark is one of the four bits of `bit` or `SAMPLE`"
         );
         let tag = (self.occupant.tag() & !MARKS) | ((u16::from(marks) << MARKS_SHIFT) & MARKS);
         self.occupant = self.occupant.with_tag(tag);
@@ -463,5 +463,34 @@ impl LocalRenderInvalidationHandle {
     /// Returns [`SendError::OwnerGone`] after detach or owner release.
     pub fn mark_needs_semantics(&self) -> Result<(), SendError> {
         self.mark(DirtyKind::Semantics)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::generation::Count;
+
+    use super::*;
+
+    /// Every mark an entry retains, the sample mark among them, reads back as it was set, and
+    /// setting them leaves the flags and the occupant as they were.
+    #[test]
+    fn an_entry_keeps_each_of_its_five_marks_beside_its_flags() {
+        let id = RenderId::fixture(3, Count::FIRST);
+        let mut entry = Attachment::new(id, AttachmentEpoch::FIRST);
+        assert!(!entry.queue());
+        for marks in [
+            bit(DirtyKind::Layout),
+            bit(DirtyKind::CompositedLayerUpdate),
+            SAMPLE,
+            0x1F,
+        ] {
+            entry.set_marks(marks);
+            assert_eq!(entry.marks(), marks);
+            assert!(entry.is_active() && entry.is_queued() && entry.names(id));
+        }
+        entry.set_marks(0);
+        assert_eq!(entry.marks(), 0);
+        assert!(entry.unqueue() && !entry.is_queued() && entry.is_active());
     }
 }
