@@ -585,6 +585,19 @@ pub(crate) mod motion {
         source & SOURCE_MOUSE == SOURCE_MOUSE && matches!(tool, Tool::Finger)
     }
 
+    /// Whether a mouse wheel's packet is a click of the wheel.
+    ///
+    /// The input reader puts one detent on the axis as ±1, more where the wheel turns fast, and a
+    /// high-resolution wheel's part of one as a fraction.
+    #[must_use]
+    pub fn wheel_precision(axes: &Axes) -> ScrollPrecision {
+        if axes.hscroll.abs().max(axes.vscroll.abs()) >= 1.0 {
+            ScrollPrecision::Notched
+        } else {
+            ScrollPrecision::Unknown
+        }
+    }
+
     /// `InputDevice.SOURCE_TOUCHSCREEN`.
     pub const SOURCE_TOUCHSCREEN: u32 = 0x0000_1002;
 
@@ -1007,7 +1020,7 @@ pub(crate) mod motion {
                             position: None,
                             phase: None,
                             delta,
-                            precision: ScrollPrecision::Unknown,
+                            precision: wheel_precision(&pointer.axes),
                             inversion: ScrollInversion::Unknown,
                             time: event.time,
                             modifiers: motion.modifiers,
