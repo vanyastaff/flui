@@ -43,6 +43,12 @@ fn width_of(text: &str, ctx: &mut TextContext) -> f64 {
     painter.width()
 }
 
+/// Red-check: align the line as if nothing stood past its text.
+/// ```diff
+/// src/parley_text/shape/hyphen.rs
+/// -                breaker.set_prior_line_width(box_width - hyphen);
+/// +                breaker.set_prior_line_width(box_width);
+/// ```
 #[test]
 fn a_line_broken_at_a_soft_hyphen_ends_with_a_hyphen() {
     let mut ctx = TextContext::new(&fonts());
@@ -65,6 +71,12 @@ fn a_line_broken_at_a_soft_hyphen_ends_with_a_hyphen() {
     assert_eq!(inked(&whole).len(), "international".len());
 }
 
+/// Red-check: take the break whatever its hyphen does.
+/// ```diff
+/// src/parley_text/shape/hyphen.rs
+/// -            leaves |= line.metrics().advance + hyphen.advance > width;
+/// +            leaves |= false;
+/// ```
 #[test]
 fn a_break_whose_hyphen_does_not_fit_is_not_taken() {
     let mut ctx = TextContext::new(&fonts());
@@ -88,6 +100,12 @@ fn a_break_whose_hyphen_does_not_fit_is_not_taken() {
     assert_eq!(lines_at(with_hyphen - 0.5, &mut ctx), "an".len());
 }
 
+/// Red-check: count no hyphen.
+/// ```diff
+/// src/parley_text/shape/hyphen.rs
+/// -    with_hyphens.min(widest.max(narrowest))
+/// +    narrowest
+/// ```
 #[test]
 fn the_narrowest_width_has_room_for_the_hyphen() {
     let mut ctx = TextContext::new(&fonts());

@@ -56,10 +56,11 @@ pub(in crate::parley_text) fn longest_line(width: f32, above: usize) -> f32 {
     }
 }
 
-/// Breaks `layout`, a layout of `text`, at `width`, but for the lines after the first `above`,
-/// which end at hard breaks alone, and has each line `aligned`: how, and in how wide a box.
+/// Breaks `layout`, a layout of `text`, into lines at `width`, but for those after the first `above`, which end at hard
+/// breaks alone, and places them as `aligned` says: how, and by how wide a box.
 ///
-/// The shaped clusters are reused: this repeats line breaking, not shaping.
+/// The shaped clusters are reused: this repeats line breaking, not shaping. Parley aligns the
+/// lines when the breaker finishes, so the alignment is set first.
 pub(super) fn break_above(
     layout: &mut Layout<Unpainted>,
     text: &str,
@@ -67,56 +68,28 @@ pub(super) fn break_above(
     above: usize,
     aligned: Option<(Alignment, f32)>,
 ) {
-    break_narrowed(layout, width, above, aligned, &[], &[]);
-    fit_hyphens(layout, text, width, above, aligned);
-}
-
-/// A line that ends before the end its box gives it.
-pub(super) struct NarrowedLine {
-    pub(super) index: usize,
-    /// The width it may not reach.
-    pub(super) reach: f32,
-}
-
-/// [`break_above`] of a text with the `narrowed` lines shorter, and with `hyphens`, by line and
-/// width, beside the lines they end; both in the order of the lines.
-///
-/// Parley aligns the lines when the breaker finishes, so the alignment is set first.
-pub(super) fn break_narrowed(
-    layout: &mut Layout<Unpainted>,
-    width: f32,
-    above: usize,
-    aligned: Option<(Alignment, f32)>,
-    narrowed: &[NarrowedLine],
-    hyphens: &[(usize, f32)],
-) {
     if let Some((alignment, _)) = aligned {
         layout.set_alignment(alignment, AlignmentOptions::default());
     }
-    let mut narrowed = narrowed.iter().peekable();
-    let mut hyphens = hyphens.iter().peekable();
     let mut breaker = layout.break_lines();
     breaker
         .state_mut()
         .set_layout_max_advance(longest_line(width, above));
+    breaker.state_mut().set_line_max_advance(width);
     for broken in 0_usize.. {
-        let most = if broken >= above {
-            f32::MAX
-        } else {
-            let narrowed = narrowed.next_if(|line| line.index == broken);
-            narrowed.map_or(width, |line| line.reach.next_down())
-        };
-        breaker.state_mut().set_line_max_advance(most);
+        if broken == above {
+            breaker.state_mut().set_line_max_advance(f32::MAX);
+        }
         if breaker.break_next().is_none() {
             break;
         }
         // Confines Parley's public line-width escape hatch to allocation alignment.
         if let Some((_, box_width)) = aligned {
-            let hyphen = hyphens.next_if(|(index, _)| *index == broken);
-            breaker.set_prior_line_width(box_width - hyphen.map_or(0.0, |(_, width)| *width));
+            breaker.set_prior_line_width(box_width);
         }
     }
     breaker.finish();
+    fit_hyphens(layout, text, width, above, aligned);
 }
 
 /// How wide a paragraph is whose lines reach `reach` in a box between `min_width` and
