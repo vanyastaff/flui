@@ -3,17 +3,22 @@
 use smallvec::SmallVec;
 
 use crate::{
-    device::{RenderTarget, domain::PreparedCost, encoder::FrameEncoder},
+    device::RenderTarget,
     error::{Error, Result},
-    graph::{PassTarget, frame::pass_target_sizes},
+    graph::{
+        PassTarget,
+        frame::{BackdropRun, pass_target_sizes},
+    },
     record::{
-        backdrop_plan::{Draw, Geometry, Plan},
+        backdrop_plan::{Attachment, Geometry, Plan},
         blur_plan::{MAX_PASSES, Texels},
         command_ir::BackdropOp,
     },
     replay::{GpuReplay, ReplayContext, filter_chain as chain},
-    resources::GpuResources,
 };
+
+/// The device objects the copy of a backdrop takes.
+const COPY_OBJECTS: usize = 4;
 
 /// The attachment a backdrop read copies from: single-sample, in the frame
 /// format and copyable. A view without its texture cannot back one.
@@ -37,9 +42,9 @@ pub(crate) fn backdrop_backing(
 
 impl GpuReplay {
     /// Replays `op` onto `target`, an attachment of `ctx.viewport_size`: the
-    /// group snapshot it captures, the one copy of the rect it reads, each
-    /// step of its chain and the composite, each into the texture the frame
-    /// graph bound to its stage.
+    /// runs whose backdrop it captures, each the copy of what it reads and
+    /// the steps of its chain into the textures the frame graph bound to
+    /// them, then the part of a run that `op` shows.
     pub(crate) fn replay_backdrop(
         &mut self,
         op: &BackdropOp,
@@ -47,51 +52,98 @@ impl GpuReplay {
         target: RenderTarget<'_>,
     ) -> Result<()> {
         let backing = backdrop_backing(target, ctx.surface_format);
-        let max_extent = ctx.device.limits().max_texture_dimension_2d;
-        let geometry = match Geometry::plan(
-            op,
-            self.attachment_origin,
-            ctx.viewport_size,
-            backing
-                .as_ref()
-                .ok()
-                .map(|texture| (texture.width(), texture.height())),
-            max_extent,
-        )? {
-            Plan::Skip => return Ok(()),
-            Plan::Unbacked => return backing.map(|_| ()),
-            Plan::Planned(geometry) => geometry,
+        let Some(stage) = op.stage else {
+            return self.skip_backdrop(op, ctx, backing);
         };
         let backing = backing?;
-        let attachment_size = (backing.width(), backing.height());
-        let (snapshot, steps) = ctx.replay_resources.frame_graph().backdrop(op.stage);
-        let snapshot = match snapshot {
-            Some((step, captures)) if ctx.replay_resources.frame_graph().is_scheduled(step) => {
-                let snapshot = ctx.replay_resources.frame_graph().target(step);
-                if captures {
-                    capture_snapshot(
-                        backing,
-                        &snapshot,
-                        geometry.snapshot_extent,
-                        ctx.resources,
-                        ctx.encoder,
-                    )?;
-                }
-                Some(snapshot)
-            }
-            Some(_) | None => None,
-        };
-        let Some(draw) = geometry.draw else {
+        let (makes, shows) = ctx.replay_resources.frame_graph().backdrop(stage);
+        if !makes.is_empty() {
+            let mut runs = ctx.replay_resources.frame_graph_mut().lend_backdrops();
+            let filtered: Result<()> = runs[makes.start as usize..makes.end as usize]
+                .iter_mut()
+                .try_for_each(|run| {
+                    run.holds = self.filter_backdrop(run, ctx, backing)?;
+                    Ok(())
+                });
+            let graph = ctx.replay_resources.frame_graph_mut();
+            graph.return_backdrops(runs);
+            filtered?;
+        }
+        let Some(shown) = shows else {
             return Ok(());
         };
-        Self::admit_backdrop(op, &draw, max_extent, ctx.resources)?;
+        let graph = ctx.replay_resources.frame_graph();
+        let Some((filtered, held)) = graph.filtered_backdrop(shown.run) else {
+            return Ok(());
+        };
+        // A blur that ends the chain leaves its last doubling to this read.
+        let foreground_sampling = if held.is_reduced() {
+            wgpu::FilterMode::Linear
+        } else {
+            wgpu::FilterMode::Nearest
+        };
+        self.composite_group_texture(
+            &filtered.view,
+            crate::replay::GroupCompositeSpec {
+                bounds: shown.output,
+                uv: held.uv(shown.output),
+                foreground_sampling,
+                opacity: 1.0,
+                tint: [1.0; 3],
+                mode: op.blend,
+                clip: Some(&op.clip),
+                scissor: op.scissor,
+                foreground_is_coverage: false,
+            },
+            &mut ctx.for_attachment((backing.width(), backing.height())),
+            target,
+        )
+    }
+
+    /// Answers for a read the frame lowering declared nothing for: it shows
+    /// nothing, or this is why it cannot be drawn.
+    fn skip_backdrop(
+        &self,
+        op: &BackdropOp,
+        ctx: &ReplayContext<'_>,
+        backing: Result<&wgpu::Texture>,
+    ) -> Result<()> {
+        let size = |texture: &&wgpu::Texture| (texture.width(), texture.height());
+        let attachment = Attachment {
+            origin: self.attachment_origin,
+            size: ctx.viewport_size,
+            backing: backing.as_ref().ok().map(size),
+            max_extent: ctx.device.limits().max_texture_dimension_2d,
+        };
+        match Geometry::plan(op, attachment)? {
+            Plan::Skip => Ok(()),
+            Plan::Unbacked => backing.map(|_| ()),
+            Plan::Planned(_) => unreachable!("BUG: the frame lowering stages what it can plan"),
+        }
+    }
+
+    /// Copies what `run` reads of `backing`, encodes the steps of its chain and
+    /// answers the texels the last of them holds, `None` where it failed closed.
+    fn filter_backdrop(
+        &self,
+        run: &BackdropRun,
+        ctx: &mut ReplayContext<'_>,
+        backing: &wgpu::Texture,
+    ) -> Result<Option<Texels>> {
+        let max_extent = ctx.device.limits().max_texture_dimension_2d;
+        let graph = ctx.replay_resources.frame_graph();
+        let BackdropRun { chain, draw, .. } = run;
+        let (copy, effect) = graph.backdrop_steps(run);
+        let source = graph.target(copy);
+        let targets: SmallVec<[PassTarget; MAX_PASSES]> =
+            effect.iter().map(|&step| graph.target(step)).collect();
+        let cost = crate::graph::frame::chain_cost(chain.iter().zip(&draw.steps), max_extent)?;
+        ctx.resources
+            .admit_filter_chain(cost.work, cost.subpasses, COPY_OBJECTS)?;
 
         let pad = draw
             .read
             .map(|read| read.pad(draw.copy, self.attachment_origin));
-        let steps =
-            steps.expect("BUG: the frame lowering declares the copy of a backdrop that writes");
-        let source = ctx.replay_resources.frame_graph().target(steps.copy);
         if pad.is_none_or(|pad| pad.iter().any(|&texels| texels > 0)) {
             let _clear = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("FLUI Backdrop Resample Halo Clear"),
@@ -110,9 +162,7 @@ impl GpuReplay {
         if let (Some(read), Some(pad)) = (draw.read, pad) {
             ctx.encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo {
-                    texture: snapshot
-                        .as_ref()
-                        .map_or(backing, |snapshot| &snapshot.texture),
+                    texture: backing,
                     mip_level: 0,
                     origin: wgpu::Origin3d {
                         x: read.origin.0,
@@ -141,15 +191,9 @@ impl GpuReplay {
         let mut current = source;
         let mut next = 0;
         let mut held = Texels::of(draw.copy);
-        for (pass, step) in op.chain.iter().zip(&draw.steps) {
+        for (pass, step) in chain.iter().zip(&draw.steps) {
             let count = pass_target_sizes(pass, step, max_extent).len();
-            let targets: SmallVec<[PassTarget; MAX_PASSES]> = {
-                let frame_graph = ctx.replay_resources.frame_graph();
-                frame_graph.backdrop_effect(steps)[next..next + count]
-                    .iter()
-                    .map(|&step| frame_graph.target(step))
-                    .collect()
-            };
+            let targets = &targets[next..next + count];
             next += count;
             let Some(written) = chain::apply(
                 chain::Pass {
@@ -157,84 +201,20 @@ impl GpuReplay {
                     step: *step,
                     source: &current.view,
                     content_bounds: draw.output,
-                    targets: &targets,
+                    targets,
                 },
                 chain::Gpu {
                     ctx: ctx.reborrow(),
                     viewport_bind_group: &self.viewport_bind_group,
                 },
             ) else {
-                return Ok(());
+                return Ok(None);
             };
             held = written;
-            if let Some(last) = targets.into_iter().last() {
-                current = last;
+            if let Some(last) = targets.last() {
+                current = last.clone();
             }
         }
-        // A blur that ends the chain leaves its last doubling to this read.
-        let foreground_sampling = if held.is_reduced() {
-            wgpu::FilterMode::Linear
-        } else {
-            wgpu::FilterMode::Nearest
-        };
-        let output = draw.output;
-        let uv = held.uv(output);
-        self.composite_group_texture(
-            &current.view,
-            crate::replay::GroupCompositeSpec {
-                bounds: output,
-                uv,
-                foreground_sampling,
-                opacity: 1.0,
-                tint: [1.0; 3],
-                mode: op.blend,
-                clip: Some(&op.clip),
-                scissor: op.scissor,
-                foreground_is_coverage: false,
-            },
-            &mut ctx.for_attachment(attachment_size),
-            target,
-        )
+        Ok(Some(held))
     }
-
-    fn admit_backdrop(
-        op: &BackdropOp,
-        draw: &Draw,
-        max_extent: u32,
-        resources: &mut GpuResources,
-    ) -> Result<()> {
-        const COPY_OBJECTS: usize = 4;
-        let cost = crate::graph::frame::chain_cost(op.chain.iter().zip(&draw.steps), max_extent)?;
-        resources.admit_filter_chain(cost.work, cost.subpasses, COPY_OBJECTS)
-    }
-}
-
-fn capture_snapshot(
-    backing: &wgpu::Texture,
-    snapshot: &PassTarget,
-    extent: (u32, u32),
-    resources: &mut GpuResources,
-    encoder: &mut FrameEncoder,
-) -> Result<()> {
-    resources.reserve_prepared(PreparedCost::objects(2))?;
-    encoder.copy_texture_to_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: backing,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyTextureInfo {
-            texture: &snapshot.texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::Extent3d {
-            width: extent.0,
-            height: extent.1,
-            depth_or_array_layers: 1,
-        },
-    );
-    Ok(())
 }

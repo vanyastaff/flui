@@ -588,6 +588,11 @@ fn recording_path(
 /// goes on.
 ///
 /// Red-check: only drop the route the nested press left, and its target never hears the cancel.
+/// ```diff
+/// src/binding/down_arm.rs
+/// -        if let Some(replaced) = replaced {
+/// +        if let Some(replaced) = replaced.filter(|_| false) {
+/// ```
 #[test]
 fn a_press_made_while_the_pointer_goes_down_is_cancelled() {
     let lane = InteractionLane::try_new().expect("lane");

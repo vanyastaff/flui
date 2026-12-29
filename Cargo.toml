@@ -42,13 +42,14 @@ members = [
     "crates/flui-app",    # Per-window UiRuntimes and the run loop
     "crates/flui-driver", # Drives a running app: locate, act, wait, report (ADR-0238)
     "crates/flui-cli",    # `flui` CLI: create, run, build, doctor, devices
+    "crates/flui-embed",  # An interface in an application's own loop (ADR-0554)
 
     # pkg: official packages, built on flui-sdk alone (ADR-0088)
-    "packages/flui-material",   # Material Design theming and the M3 widget catalog
-    "packages/flui-cupertino",  # Cupertino theming and widget family
-    "packages/flui-devtools",   # Profiler, timeline and inspector counters
-    "packages/flui-hot-reload", # Hot reload: the dlopen reload hooks (ADR-0311)
-    "crates/flui-system",       # Capability crate: launcher and file dialogs (ADR-0154)
+    "crates/flui-material",   # Material Design theming and the M3 widget catalog
+    "crates/flui-cupertino",  # Cupertino theming and widget family
+    "crates/flui-devtools",   # Profiler, timeline and inspector counters
+    "crates/flui-hot-reload", # Hot reload: the dlopen reload hooks (ADR-0311)
+    "crates/flui-system",     # Capability crate: launcher and file dialogs (ADR-0154)
 
     # Examples and tools (tier-kind = "tool")
     "examples/desktop_scene",                # Hot-reloadable scene plugin, loaded by HotReloadDriver
@@ -57,6 +58,7 @@ members = [
     "examples/painting_demo",
     "examples/gallery",                      # Every catalog widget on a page of its own (ADR-0409)
     "examples/showcase",                     # The README's screens, held as goldens
+    "examples/host_loop",                    # An interface in an application's own loop (ADR-0554)
     "tools/desktop-mcp",                     # MCP server that drives desktop apps
     "tools/flui-inspector",                  # The window that looks into a running app: trees, picture, properties
     "tools/test-desktop",                    # nextest's wrapper that starts each Windows test on its own desktop
@@ -70,7 +72,7 @@ members = [
 # feature.
 
 [workspace.metadata.flui]
-# Crate tiers, bottom to top (ADR-0081). Each crate under crates/ or packages/
+# Crate tiers, bottom to top (ADR-0081). Each crate under crates/
 # and the facade set `[package.metadata.flui] tier`, `tier-kind` and `order`
 # (unique within the tier); examples and tools set only `tier-kind = "tool"`. A normal or build
 # dependency points to a lower tier, or to a smaller `order` in the same tier,
@@ -392,11 +394,11 @@ flui-widgets = { path = "crates/flui-widgets", version = "=0.1.0-dev" }
 flui-runtime = { path = "crates/flui-runtime", version = "=0.1.0-dev" }
 flui-native = { path = "crates/flui-native", version = "=0.1.0-dev" }
 flui-app = { path = "crates/flui-app", version = "=0.1.0-dev" }
-flui-hot-reload = { path = "packages/flui-hot-reload", version = "=0.1.0-dev" }
+flui-hot-reload = { path = "crates/flui-hot-reload", version = "=0.1.0-dev" }
 flui-system = { path = "crates/flui-system", version = "=0.1.0-dev" }
-flui-material = { path = "packages/flui-material", version = "=0.1.0-dev" }
-flui-cupertino = { path = "packages/flui-cupertino", version = "=0.1.0-dev" }
-flui-devtools = { path = "packages/flui-devtools", version = "=0.1.0-dev" }
+flui-material = { path = "crates/flui-material", version = "=0.1.0-dev" }
+flui-cupertino = { path = "crates/flui-cupertino", version = "=0.1.0-dev" }
+flui-devtools = { path = "crates/flui-devtools", version = "=0.1.0-dev" }
 
 # === Shared GPU/Window dependencies ===
 # Used by flui-engine, flui-app, and root examples
@@ -651,6 +653,7 @@ unexpected_cfgs = { level = "deny", check-cfg = [
     'cfg(fuzzing)',
     'cfg(flui_dev_reload)',
     'cfg(flui_dev_image)',
+    'cfg(kani)',
 ] }
 # unsafe_op_in_unsafe_fn: edition 2024 already warns; denying states that an
 # `unsafe fn` body is not itself an unsafe block, so each operation inside it
@@ -876,6 +879,7 @@ flui-animation = { workspace = true }
 flui-app = { workspace = true }
 flui-devtools = { workspace = true, optional = true }
 flui-assets = { workspace = true, optional = true }
+flui-layer = { workspace = true }
 flui-painting = { workspace = true }
 flui-rendering = { workspace = true }
 flui-semantics = { workspace = true }
@@ -905,8 +909,6 @@ cargo_metadata.workspace = true
 # `tests/perf.rs` aims its gestures at points of the agent protocol's geometry,
 # which `flui_testing::scenario::gesture::Pointer` takes.
 flui-protocol = { workspace = true }
-# === Core ===
-flui-layer = { workspace = true }
 # === Rendering ("testing" for the readback test's render-tree inspection) ===
 flui-rendering = { workspace = true, features = ["testing"] }
 flui-interaction = { workspace = true }

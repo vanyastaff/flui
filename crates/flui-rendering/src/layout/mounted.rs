@@ -4,7 +4,9 @@ use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::panic::FirstPanic;
 use flui_layer::TrackTime;
 
-use super::{Children, Hooks, RenderConfig, SubtreeAnchor};
+use super::memory::{Draft, DueDraft, MemoryOf, Recall, Settled, Verdict};
+use super::shown::{ChildPlace, ChildRecord};
+use super::{Children, Hooks, RenderConfig, Sampling, SubtreeAnchor};
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
 
@@ -29,19 +31,24 @@ pub trait Render: RenderConfig + Inspect + Sized + 'static {
 /// Its configuration is read through [`configuration`](Self::configuration) and changes by
 /// [`update`](Self::update) alone, so a change cannot leave out the mark it needs.
 #[derive(Debug)]
-pub struct Mounted<T> {
+pub struct Mounted<T: Render> {
     configuration: T,
     /// The node, from its insertion to its removal.
     node: Option<LocalRenderInvalidationHandle>,
+    child: <T::Children as Children>::Record,
+    /// What the configuration `#[remembers(..)]`, and the draft of its last layout.
+    recall: T::Recall,
 }
 
 impl<T: Render> Mounted<T> {
     /// A node of `configuration`, to be inserted into a render tree.
     #[must_use]
-    pub const fn new(configuration: T) -> Self {
+    pub fn new(configuration: T) -> Self {
         Self {
             configuration,
             node: None,
+            child: <T::Children as Children>::Record::EMPTY,
+            recall: T::Recall::default(),
         }
     }
 
@@ -65,7 +72,53 @@ impl<T: Render> Mounted<T> {
         };
         let impact = update.mounted.configuration.update(next);
         drop(update);
+        // The draft that waits may name a listener the update has replaced.
+        let impact = if self.recall.void_draft() {
+            impact | RenderUpdateImpact::LAYOUT
+        } else {
+            impact
+        };
         impact | self.listen()
+    }
+
+    /// Where the last layout placed the child.
+    pub(super) fn child_place(&self) -> ChildPlace {
+        self.child.place()
+    }
+
+    /// A layout begins, and until it ends nothing says where the child lies.
+    pub(super) fn begin_layout(&mut self) {
+        self.child.begin();
+    }
+
+    /// A layout ended with the child at `place`.
+    pub(super) fn end_layout(&mut self, place: ChildPlace) {
+        self.child.commit(place);
+    }
+
+    pub(super) fn memory(&self) -> &MemoryOf<T> {
+        self.recall.memory()
+    }
+
+    /// Keeps what a layout left, in place of what the one before it did.
+    pub(super) fn leave(&mut self, draft: Draft<MemoryOf<T>>) {
+        if self.recall.leave(draft)
+            && let Some(node) = &self.node
+        {
+            node.note_draft();
+        }
+    }
+
+    pub(super) fn take_draft(&mut self) -> Option<DueDraft> {
+        self.recall.take_draft()
+    }
+
+    pub(super) fn settle_draft(&mut self, draft: DueDraft, verdict: Verdict) -> Option<Settled> {
+        self.recall.settle(draft, verdict)
+    }
+
+    pub(super) fn inspect_memory(&self, out: &mut Fields<'_>) {
+        self.recall.inspect(out);
     }
 
     /// Names the inserted node to whoever its configuration says, and listens to its sources.
@@ -73,9 +126,18 @@ impl<T: Render> Mounted<T> {
         if let Some(anchor) = self.anchor() {
             anchor.publish(node.id());
         }
+        if self.recall.arrive() {
+            node.note_draft();
+        }
+        // What it had asked for went with the tree it left.
+        let has_asked = self.recall.has_asked();
         self.node = Some(node);
         let impact = self.listen();
         self.mark(impact);
+        if has_asked && let Some(node) = &self.node {
+            // The node is in the tree by now, so its mark is taken.
+            let _ = node.request_rerun();
+        }
     }
 
     /// Takes back the name of the node that leaves the tree, and ends its subscriptions.
@@ -93,25 +155,26 @@ impl<T: Render> Mounted<T> {
     }
 
     /// Reads the animations of its configuration, and answers what their changes mark.
-    pub(super) fn sample(&mut self, failure: &mut FirstPanic) -> RenderUpdateImpact {
+    pub(super) fn sample(&mut self, sampling: &mut Sampling) -> RenderUpdateImpact {
         let mut impact = RenderUpdateImpact::NONE;
         self.configuration
-            .visit_watched(&mut |field| impact |= field.sample(failure));
+            .visit_watched(&mut |field| impact |= field.sample(sampling));
         impact
     }
 
     /// Leaves out each track of its configuration drawn to its end at `at`, and answers what that
     /// marks.
     pub(super) fn settle(&mut self, at: TrackTime) -> RenderUpdateImpact {
-        let mut failure = FirstPanic::new();
+        // Settled between frames, so a layout is still to come.
+        let mut sampling = Sampling::before_layout();
         let mut impact = RenderUpdateImpact::NONE;
         self.configuration
-            .visit_watched(&mut |field| impact |= field.settle(at, &mut failure));
-        if failure.is_held() {
+            .visit_watched(&mut |field| impact |= field.settle(at, &mut sampling));
+        if sampling.failure.is_held() {
             // The answer is lost in the unwind, and what it marks has changed already.
-            failure.contain(|| self.mark(impact));
+            sampling.failure.contain(|| self.mark(impact));
         }
-        failure.resume();
+        sampling.finish();
         impact
     }
 

@@ -18,7 +18,7 @@ use flui_protocol::wire::{ActionName, Role};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::matcher::{exists, gone};
 use flui_testing::scenario::tree::{children_of, nodes_below_window};
-use flui_testing::scenario::{HeldPointer, Tester, find};
+use flui_testing::scenario::{AuditRule, HeldPointer, Tester, find};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, LifecycleContext, ViewExt};
 use flui_widgets::{
@@ -62,7 +62,9 @@ impl PlaceholderContent for Person {
         let remove = Semantics::new()
             .container(true)
             .role(flui_semantics::SemanticsRole::Button)
-            .label(format!("Remove {}", self.name));
+            .label(format!("Remove {}", self.name))
+            // Backspace beside the chip takes it out of the field.
+            .keyboard_shortcut("Backspace");
         Row::new((
             Tag {
                 name: self.name,
@@ -428,6 +430,10 @@ fn a_chip_does_in_a_field_what_the_field_lets_it_do() {
     assert_eq!(changes.get(), 0, "an edit of the application's");
 
     assert!(party.controller.undo());
+    t.expect_finding(
+        AuditRule::NoKeyboard,
+        "the chip's button has no focus of its own",
+    );
     t.finish();
     assert!(!first.takes_edits() && !first.remove(), "no field");
     assert_eq!(party.written(), "to *");
@@ -552,6 +558,10 @@ fn quick_presses_on_chips_buttons_are_all_the_buttons() {
             finger.release(&mut t);
             t.pump();
             assert!(party.controller.selection().is_empty(), "{lines:?}: held");
+            t.expect_finding(
+                AuditRule::NoKeyboard,
+                "the chip's button has no focus of its own",
+            );
             t.finish();
         }
     }
@@ -632,6 +642,14 @@ fn a_narrower_field_stays_at_the_chip_that_holds_the_focus() {
             "{lines:?}: {:?} hides {:?}",
             own.rect(),
             node.rect()
+        );
+        t.expect_finding(
+            AuditRule::ContentOverflow,
+            "the field is made narrower than its chip",
+        );
+        t.expect_finding(
+            AuditRule::NoKeyboard,
+            "the chip's button has no focus of its own",
         );
         t.finish();
     }

@@ -19,6 +19,8 @@ use crate::view::View;
 
 use super::containment::{ChildHookPanic, contain_window};
 
+mod last_build;
+pub(crate) use last_build::BuildPassNumber;
 mod inherited_scope;
 pub(crate) use inherited_scope::InheritedScope;
 use inherited_scope::compute_inherited_scope;
@@ -218,7 +220,7 @@ impl ElementTree {
     /// Get an element node mutably by ID.
     ///
     /// Returns `None` for a stale or absent id.
-    pub fn get_mut(&mut self, id: ElementId) -> Option<&mut ElementNode> {
+    pub(crate) fn get_mut(&mut self, id: ElementId) -> Option<&mut ElementNode> {
         let index = self.resolve_index(id)?;
         self.nodes.get_mut(index)
     }

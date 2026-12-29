@@ -16,6 +16,14 @@
   an element reads, in place of a map in each provider and its reverse index.
 - **Revised:** 2026-12-25: §5.10 and §8.1: the readers of a signal are scheduled together, so the number of
   them no longer decides between a signal and an `InheritedView`.
+- **Superseded-by:** [ADR-0549](ADR-0549-a-reactive-read-is-an-edge-of-one-ledger-and-a-field-of-a-model-is-a-bit-of-its-source.md)
+  for §5.2's first two bullets (how a read is recorded and where reader sets are kept), §5.3 for
+  how a write reaches its readers (the diagram, the first two bullets, the re-entrancy bullet for
+  a read inside a read, and "durably enqueued as one batch" in the unwind bullet), §5.5 in full,
+  §5.10 and §8.1 for the account of how readers are scheduled, and the first Negative of §6
+  only: a read is an edge of one ledger and a write marks its source. The build-time refusals of
+  §5.2, its rule that a read outside build subscribes nothing, §5.1, §5.4, §5.6 to §5.9 and the
+  guidance of §5.10 remain in force
 - **Related:** [ADR-0075](ADR-0075-derived-state-and-effects.md) (derived values and effects,
   `Computed<T>` and `Effect`, which this decision does not cover)
 - **Supersedes:** the signals clause of [FOUNDATIONS](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/FOUNDATIONS.md) C1 (now §7's wording) and ADR-0008's
@@ -281,7 +289,7 @@ lookup of the provider for an edge that begins or ends.
   `a_build_that_unwinds_keeps_its_previous_read_set`).
 
 #1090's acceptance tests (`crates/flui-widgets/tests/media_query_fields.rs`,
-`packages/flui-material/tests/theme_fields.rs`) pin: a size-only change rebuilds size readers and
+`crates/flui-material/tests/theme_fields.rs`) pin: a size-only change rebuilds size readers and
 whole-`of` readers, not text-scale readers, and the reverse; an equal provider swap rebuilds
 nobody; a field reader still rebuilds on its own field after an unrelated change.
 

@@ -13,6 +13,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 
 #[path = "annotations.rs"]
 mod annotations;
+#[path = "camera_damage.rs"]
+mod camera_damage;
 #[path = "clipped_ink.rs"]
 mod clipped_ink;
 #[path = "composite.rs"]
@@ -508,6 +510,34 @@ fn scene_patch_damage() {
                 d::an_unattached_leader_never_shadows_the_attached_one,
             ),
             (
+                "a_follower_whose_leader_leaves_damages_both_places",
+                d::a_follower_whose_leader_leaves_damages_both_places,
+            ),
+            (
+                "an_effect_replaced_beside_followers_moves_none",
+                d::an_effect_replaced_beside_followers_moves_none,
+            ),
+            (
+                "an_effect_replaced_over_a_nested_leader_moves_its_follower",
+                d::an_effect_replaced_over_a_nested_leader_moves_its_follower,
+            ),
+            (
+                "a_boundary_slotted_or_left_out_moves_its_followers",
+                d::a_boundary_slotted_or_left_out_moves_its_followers,
+            ),
+            (
+                "a_follower_that_starts_to_hide_moves_the_followers_of_what_it_holds",
+                d::a_follower_that_starts_to_hide_moves_the_followers_of_what_it_holds,
+            ),
+            (
+                "a_hidden_follower_moves_the_bound_that_holds_it",
+                d::a_hidden_follower_moves_the_bound_that_holds_it,
+            ),
+            (
+                "a_patch_off_every_chain_resolves_no_follower",
+                d::a_patch_off_every_chain_resolves_no_follower,
+            ),
+            (
                 "damage_under_one_backdrop_group_member_takes_every_member",
                 d::damage_under_one_backdrop_group_member_takes_every_member,
             ),
@@ -576,6 +606,22 @@ fn scene_patch_damage() {
                 popup_changes::a_page_changes_as_a_recording_leaves_its_effect,
             ),
             (
+                "what_is_over_the_popups_is_on_the_pages_it_meets",
+                popup_changes::what_is_over_the_popups_is_on_the_pages_it_meets,
+            ),
+            (
+                "what_is_over_a_popup_is_in_the_order_of_the_window",
+                popup_changes::what_is_over_a_popup_is_in_the_order_of_the_window,
+            ),
+            (
+                "a_page_under_a_scale_is_whole_for_what_is_over_it",
+                popup_changes::a_page_under_a_scale_is_whole_for_what_is_over_it,
+            ),
+            (
+                "what_moves_over_a_popup_moves_its_page",
+                popup_changes::what_moves_over_a_popup_moves_its_page,
+            ),
+            (
                 "a_texture_draws_the_page_it_is_on",
                 popup_changes::a_texture_draws_the_page_it_is_on,
             ),
@@ -620,8 +666,8 @@ fn scene_patch_damage() {
                 d::a_clip_in_a_nodes_own_content_under_a_scale_below_1_keeps_the_pixel_it_shares,
             ),
             (
-                "a_clip_under_a_perspective_keeps_the_whole_clip",
-                d::a_clip_under_a_perspective_keeps_the_whole_clip,
+                "a_node_with_a_perspective_is_entered_by_every_cull",
+                d::a_node_with_a_perspective_is_entered_by_every_cull,
             ),
             (
                 "a_layer_over_a_turned_clip_damages_the_pixels_beside_what_it_shows",
@@ -1019,6 +1065,22 @@ fn motion_tracks() {
                 "a_scene_reports_when_its_last_track_settles",
                 t::a_scene_reports_when_its_last_track_settles,
             ),
+            (
+                "a_repeating_track_is_even_however_long_it_runs",
+                t::a_repeating_track_is_even_however_long_it_runs,
+            ),
+            (
+                "a_stepped_track_changes_on_the_nanosecond",
+                t::a_stepped_track_changes_on_the_nanosecond,
+            ),
+            (
+                "a_repeating_track_is_refused_scaled_and_ended",
+                t::a_repeating_track_is_refused_scaled_and_ended,
+            ),
+            (
+                "a_scene_tells_when_all_but_the_endless_rest",
+                t::a_scene_tells_when_all_but_the_endless_rest,
+            ),
         ],
     );
 }
@@ -1027,6 +1089,45 @@ fn motion_tracks() {
 #[test]
 fn sampling_a_track_allocates_nothing() {
     track::sampling_a_track_allocates_nothing();
+}
+
+/// A change under a perspective damages the box the camera shows it in (ADR-0437).
+#[test]
+fn camera_damage() {
+    use camera_damage as d;
+    run_rows(
+        "camera_damage",
+        &[
+            (
+                "a_change_under_a_camera_damages_where_it_is_shown",
+                d::a_change_under_a_camera_damages_where_it_is_shown,
+            ),
+            (
+                "a_card_that_turns_damages_both_its_places",
+                d::a_card_that_turns_damages_both_its_places,
+            ),
+            (
+                "a_clip_and_a_blur_under_a_camera_are_read_flat",
+                d::a_clip_and_a_blur_under_a_camera_are_read_flat,
+            ),
+            (
+                "a_card_behind_the_camera_damages_nothing",
+                d::a_card_behind_the_camera_damages_nothing,
+            ),
+            (
+                "ink_just_past_a_clip_under_a_camera_is_damaged",
+                d::ink_just_past_a_clip_under_a_camera_is_damaged,
+            ),
+            (
+                "a_card_flipped_by_half_a_turn_is_seen_through_a_camera",
+                d::a_card_flipped_by_half_a_turn_is_seen_through_a_camera,
+            ),
+            (
+                "a_follower_through_a_camera_damages_where_it_is_shown",
+                d::a_follower_through_a_camera_damages_where_it_is_shown,
+            ),
+        ],
+    );
 }
 
 /// A tick damages where its tracks had each layer and where they have it, and the bounds a
@@ -1070,8 +1171,8 @@ fn track_damage() {
                 d::a_follower_stands_where_its_leader_stops,
             ),
             (
-                "a_slide_under_a_perspective_damages_the_window",
-                d::a_slide_under_a_perspective_damages_the_window,
+                "a_slide_under_a_perspective_damages_where_it_is_shown",
+                d::a_slide_under_a_perspective_damages_where_it_is_shown,
             ),
             (
                 "a_bound_holds_a_turn_and_a_scale_at_every_time",
@@ -1205,4 +1306,16 @@ fn watched_leaders() {
             ),
         ],
     );
+}
+
+/// A content of many effects updated a few at a time equals it built anew with the same layers
+/// ([`scene_effect_update::updates_of_a_crowded_content_equal_it_built_anew`]).
+#[test]
+fn updates_of_a_crowded_content_equal_it_built_anew() {
+    for mut run in [
+        scene_effect_update::Run::shared(),
+        scene_effect_update::Run::unshared(),
+    ] {
+        scene_effect_update::updates_of_a_crowded_content_equal_it_built_anew(&mut run);
+    }
 }

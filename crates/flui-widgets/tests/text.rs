@@ -15,6 +15,7 @@ use flui_foundation::geometry::{Rect, Size};
 use flui_objects::RenderParagraph;
 use flui_painting::typography::TextStyle;
 use flui_platform::SystemPreferences;
+use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::HeldPointer;
@@ -891,6 +892,7 @@ fn scale_text(laid: &mut crate::common::LaidOut, scale: f64) {
 pub(crate) fn an_icon_theme_shadow_and_opacity_paint() {
     use flui_foundation::geometry::Offset;
     use flui_painting::DrawOp;
+    use flui_painting::PaintValue;
     use flui_painting::styling::{Color, Shadow};
     use flui_view::ViewExt;
     use flui_widgets::{Icon, IconData, IconTheme, IconThemeData};
@@ -907,7 +909,7 @@ pub(crate) fn an_icon_theme_shadow_and_opacity_paint() {
     ];
     for (color, opacity, alpha) in rows {
         let mut theme = IconThemeData::default();
-        theme.color = color;
+        theme.color = color.map(PaintValue::from);
         theme.opacity = opacity;
         theme.shadows = Some([shadow].into());
         let view = IconTheme::new(
@@ -1544,6 +1546,7 @@ pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
         ["app://shown", "app://shown"],
         "the stop before the button is the kept link still"
     );
+    t.expect_finding(AuditRule::TextCut, "the text is cut on purpose");
     t.finish();
 }
 
@@ -1628,6 +1631,7 @@ pub(crate) fn a_link_is_a_stop_while_the_layout_shows_it() {
         ["app://cut", "app://terms"],
         "a link that comes into sight is a stop"
     );
+    t.expect_finding(AuditRule::TextCut, "the text is cut on purpose");
     t.finish();
 }
 
@@ -1829,5 +1833,24 @@ pub(crate) fn an_agent_taps_a_link_beside_a_textless_label() {
     t.tap(&terms);
     t.with(assistive_technology).tap(&terms);
     assert_eq!(*opened.borrow(), ["app://terms", "app://terms"]);
+    t.finish();
+}
+
+/// The string an application gives a [`Text`] is the one its paragraph reads, with no copy on
+/// the way.
+pub(crate) fn a_text_and_its_paragraph_share_one_string() {
+    use std::sync::Arc;
+
+    use flui_painting::typography::SharedText;
+
+    let given: Arc<str> = Arc::from("Delivered");
+    let mut t = Tester::mount(loose_space(1000.0, Text::new(Arc::clone(&given))));
+    let shown = t
+        .frame()
+        .read_all::<RenderParagraph, SharedText>(RenderParagraph::plain_text);
+    let [(_, shown)] = shown.as_slice() else {
+        panic!("one paragraph is shown: {shown:?}");
+    };
+    assert!(Arc::ptr_eq(shown.as_arc(), &given), "{shown:?}");
     t.finish();
 }

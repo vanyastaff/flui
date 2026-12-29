@@ -643,7 +643,7 @@ mod tests {
         let [color, stroke_depth] = cache
             .take(ledger, 64, 32, formats, Samples::Four)
             .expect("fits");
-        let early_z = crate::pipelines::unit_quad::EARLY_Z_DEPTH;
+        let early_z = crate::device::samples::OCCLUDER_DEPTH;
         let early_z_depth = cache
             .take_spare(ledger, 64, 32, early_z, Samples::One)
             .expect("fits");

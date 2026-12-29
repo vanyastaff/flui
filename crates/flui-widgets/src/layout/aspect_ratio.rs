@@ -3,7 +3,7 @@
 use flui_foundation::CreationSite;
 use flui_objects::{AspectRatioFactor, RenderAspectRatio};
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Sizes its child to a given `width / height` aspect ratio, fitting within the
 /// incoming constraints.
@@ -35,25 +35,16 @@ impl AspectRatio {
     }
 }
 
-impl RenderView for AspectRatio {
+impl ConfiguredView for AspectRatio {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderAspectRatio;
+    type Render = RenderAspectRatio;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderAspectRatio>,
+    ) -> RenderAspectRatio {
         RenderAspectRatio::new(AspectRatioFactor::new_unchecked(self.ratio))
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_aspect_ratio(AspectRatioFactor::new_unchecked(self.ratio));
-        impact
     }
 
     flui_view::single_child_view_children!();

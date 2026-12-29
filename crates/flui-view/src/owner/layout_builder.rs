@@ -30,19 +30,22 @@
 //! layout registers here: `LayoutBuilder`, `SliverLayoutBuilder` and the
 //! sliver persistent headers. App code never touches the registry.
 
+use flui_foundation::ShortSort as _;
 use rustc_hash::FxHashMap;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
 
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, RenderId, SlotSet};
 use flui_objects::BuildDuringLayoutCell;
 // Only the `testing` registration helper names the concrete cell; the registry
 // itself is payload-blind.
 #[cfg(any(test, feature = "testing"))]
 use flui_objects::LayoutConstraintsCell;
-use flui_rendering::pipeline::PipelineCell;
+use flui_rendering::error::RenderError;
+use flui_rendering::pipeline::{NotedLayouts, PipelineCell};
 use smallvec::SmallVec;
 
 use super::{BuildOwner, build_owner::BuildScopeTarget};
@@ -87,11 +90,11 @@ pub(crate) const MAX_LAZY_BAND_PASSES: usize = 6;
 /// What one pass of the layout↔build fixpoint did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PassOutcome {
-    /// Nothing rebuilt, no lazy band was serviced and no node was asked for a
-    /// layout for the first time: the tree is settled.
+    /// Nothing rebuilt, no lazy band was serviced, no node was asked for a
+    /// layout for the first time and no animation ticked: the tree is settled.
     Settled,
     /// Another pass is needed and this one made progress (see [`classify_pass`]),
-    /// or left a layout mark on a node not marked since something was built.
+    /// or left a layout mark or an unread tick on a node that had none since something was built.
     Advanced,
     /// Another pass is needed and nothing but a scope rebuilding on its own
     /// explains it.
@@ -317,12 +320,18 @@ impl BuildOwner {
         tree: &mut ElementTree,
         pipeline: &PipelineCell,
     ) -> bool {
-        self.service_layout_builders_in_pass(tree, pipeline)
-            .any_rebuilt
+        let any_rebuilt = self
+            .service_layout_builders_in_pass(tree, pipeline)
+            .any_rebuilt;
+        if any_rebuilt {
+            self.finalize_tree(tree);
+        }
+        any_rebuilt
     }
 
     /// [`Self::service_layout_builders`], reporting also which scopes rebuilt
-    /// as their own target, the fixpoint's progress signal.
+    /// as their own target, the fixpoint's progress signal, and leaving the
+    /// elements it removed for the fixpoint to finalize.
     fn service_layout_builders_in_pass(
         &mut self,
         tree: &mut ElementTree,
@@ -371,9 +380,6 @@ impl BuildOwner {
                 BuildScopeTarget::Global,
                 Some(&live_scopes),
             );
-            if drain.any_rebuilt {
-                self.finalize_tree(tree);
-            }
             self.collapse_empty_build_scope_queues();
             return LayoutBuilderService::of(drain.any_rebuilt);
         }
@@ -484,14 +490,11 @@ impl BuildOwner {
                 .filter(|scope| !self.has_pending_layout_scope(*scope)),
         );
         if ready_scopes.is_empty() {
-            if any_rebuilt {
-                self.finalize_tree(tree);
-            }
             self.collapse_empty_build_scope_queues();
             return LayoutBuilderService::of(any_rebuilt);
         }
         ready_scopes
-            .sort_by_key(|scope| tree.get(*scope).map_or(0, crate::tree::ElementNode::depth));
+            .sort_short_by_key(|scope| tree.get(*scope).map_or(0, crate::tree::ElementNode::depth));
 
         tracing::debug!(
             fresh_constraints = scheduled.len(),
@@ -534,7 +537,6 @@ impl BuildOwner {
             }
         });
 
-        self.finalize_tree(tree);
         self.collapse_empty_build_scope_queues();
         LayoutBuilderService {
             any_rebuilt,
@@ -552,7 +554,7 @@ impl BuildOwner {
     /// The loop drives `run_layout` → `service_layout_builders` +
     /// `service_child_requests` until no builder needs a build, no lazy
     /// sliver requested or evicted a child and no render object asked another
-    /// node for a layout, then delegates to
+    /// node for a layout or ticked an animation that may ask for one, then delegates to
     /// [`PipelineOwner::run_frame`](flui_rendering::pipeline::PipelineOwner::run_frame)
     /// for the full
     /// layout → paint → semantics sequence. `run_frame`'s own
@@ -586,6 +588,9 @@ impl BuildOwner {
     /// §3). A node asked again before that is laid
     /// out by the final `run_frame` or the next frame, so render objects that
     /// ask in every layout cost one pass more and no error.
+    ///
+    /// [`Self::service_child_requests`] comes after it, as the frame's last
+    /// step: it verifies the `GlobalKey` declarations of the frame.
     pub fn run_frame_with_layout_builders(
         &mut self,
         tree: &mut ElementTree,
@@ -605,10 +610,66 @@ impl BuildOwner {
     /// a node the build removed — runs this, does its work, and then
     /// [`PipelineCell::run_frame`].
     ///
+    /// Elements the frame's build took out of the tree and that a `GlobalKey`
+    /// may still claim wait for the last pass, since a builder's or a lazy
+    /// host's child claims its key only as it is built here; they are unmounted
+    /// once the tree settles, or once a pass fails. What their disposal hands to
+    /// an element that stays is built and laid out before this returns, once.
+    ///
+    /// The frame's `GlobalKey` declarations are verified by
+    /// [`Self::service_child_requests`], the last step of a frame, and not here.
+    ///
     /// # Errors
     ///
     /// The first layout error of a pass.
     pub fn settle_layout_with_builders(
+        &mut self,
+        tree: &mut ElementTree,
+        pipeline: &PipelineCell,
+    ) -> Result<(), flui_foundation::TreeError<flui_rendering::error::RenderError>> {
+        let disposed = self.settle_and_unmount(tree, pipeline)?;
+        if disposed && self.build_what_waits(tree) {
+            self.settle_and_unmount(tree, pipeline)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::settle_passes`], then unmounts what they and the build before
+    /// them let go, also when a pass fails; answers whether there was any.
+    ///
+    /// The verdict on the frame's `GlobalKey` declarations is its end's
+    /// ([`Self::service_child_requests`]), or this one's where a pass or a
+    /// destructor fails, which ends the frame here.
+    ///
+    /// A pass that waits for text to be prepared ends nothing: the frame goes
+    /// on from it later, and what it let go may be claimed then. If it is
+    /// given up instead, the next frame's layout unmounts that.
+    fn settle_and_unmount(
+        &mut self,
+        tree: &mut ElementTree,
+        pipeline: &PipelineCell,
+    ) -> Result<bool, flui_foundation::TreeError<flui_rendering::error::RenderError>> {
+        let mut failure = FirstPanic::new();
+        let settled = failure.contain(|| self.settle_passes(tree, pipeline));
+        if let Some(Err(error)) = &settled
+            && matches!(**error, RenderError::TextPreparationPending(_))
+        {
+            return settled.expect("BUG: the passes answered").map(|()| false);
+        }
+        let disposed = self.has_inactive_elements();
+        failure.absorb(self.unmount_inactive_elements(tree));
+        if failure.is_held() || matches!(settled, Some(Err(_))) {
+            failure.contain(|| self.finalize_tree(tree));
+        }
+        failure.resume();
+        settled
+            .expect("BUG: a panic of the passes was resumed")
+            .map(|()| disposed)
+    }
+
+    /// The passes of [`Self::settle_layout_with_builders`], which unmount
+    /// nothing.
+    fn settle_passes(
         &mut self,
         tree: &mut ElementTree,
         pipeline: &PipelineCell,
@@ -620,9 +681,12 @@ impl BuildOwner {
         // Per settle call, so the focus re-settle of a frame has its own.
         let mut built_earlier: SlotSet<ElementId> = SlotSet::new();
         let mut previous: SlotSet<ElementId> = SlotSet::new();
-        // The nodes marked for layout by the passes since the last one that
+        // The nodes marked for layout, or with an animation to read, by the passes since the last that
         // built something.
-        let mut asked: SlotSet<RenderId> = SlotSet::new();
+        let mut noted = NotedLayouts::default();
+        // Builds that waited before the first pass are asked for by the application, and so are the
+        // layouts they lead to. Any other build here answers a layout.
+        let is_built_from_outside = self.has_dirty_elements();
         let converged: Result<
             FixpointEnd,
             flui_foundation::TreeError<flui_rendering::error::RenderError>,
@@ -646,23 +710,31 @@ impl BuildOwner {
                 // builder inside a lazy item and a lazy list inside a layout
                 // builder each need the other's output laid out before the
                 // frame can settle. `|`, not `||`, on purpose.
-                let service = owner.service_layout_builders_in_pass(tree, pipeline);
-                // The lazy seam has its own budget. A lazy band that needs
-                // more passes than the budget is content — an estimate so far
-                // from the measured extents that the band keeps growing.
-                // Past the budget the loop stops servicing, converges on the
-                // layout builders alone, and the frame's post-`run_frame`
-                // call defers the rest to the next frame: the old multi-frame
-                // settle as the fallback.
-                let serviced_lazy_children = if lazy_passes < owner.lazy_band_pass_budget {
-                    let did_work = owner.service_child_requests_between_passes(tree, pipeline);
-                    if did_work {
-                        lazy_passes += 1;
-                    }
-                    did_work
+                let mut build = || {
+                    let service = owner.service_layout_builders_in_pass(tree, pipeline);
+                    // The lazy seam has its own budget. A lazy band that needs
+                    // more passes than the budget is content: an estimate so far
+                    // from the measured extents that the band keeps growing.
+                    // Past the budget the loop stops servicing, converges on the
+                    // layout builders alone, and the frame's post-`run_frame`
+                    // call defers the rest to the next frame: the old multi-frame
+                    // settle as the fallback.
+                    let serviced_lazy_children = if lazy_passes < owner.lazy_band_pass_budget {
+                        let did_work = owner.service_child_requests_between_passes(tree, pipeline);
+                        if did_work {
+                            lazy_passes += 1;
+                        }
+                        did_work
+                    } else {
+                        lazy_budget_exhausted = true;
+                        false
+                    };
+                    (service, serviced_lazy_children)
+                };
+                let (service, serviced_lazy_children) = if is_built_from_outside {
+                    build()
                 } else {
-                    lazy_budget_exhausted = true;
-                    false
+                    pipeline.answering_layout(&mut build)
                 };
                 let outcome = classify_pass(
                     &service,
@@ -679,14 +751,14 @@ impl BuildOwner {
                 match outcome {
                     // A layout asked for in this pass would be done by the final
                     // `run_frame`, after the last build (ADR-0538 §3).
-                    PassOutcome::Settled if pipeline.note_layout_marks(&mut asked) => {
+                    PassOutcome::Settled if pipeline.note_layout_marks(&mut noted) => {
                         Ok(PassOutcome::Advanced)
                     }
                     PassOutcome::Settled => Ok(PassOutcome::Settled),
                     // What was built may give a node marked before a reason to be
                     // marked again. This pass has a bound of its own.
                     PassOutcome::Advanced | PassOutcome::Charged => {
-                        asked.clear();
+                        noted.clear();
                         Ok(outcome)
                     }
                 }
@@ -713,7 +785,7 @@ impl BuildOwner {
             // is gone before anything paints, hit-tests, or assembles
             // semantics over it. The wanted children stay with their render
             // objects for the post-frame service, as the deferral intends.
-            self.service_child_requests_evict_only(tree, pipeline);
+            pipeline.answering_layout(|| self.service_child_requests_evict_only(tree, pipeline));
         }
         // Lazy eviction runs first, so the error below reports a tree that is
         // ready to paint, and no checkout or lock is held when a subscriber

@@ -288,6 +288,13 @@ this one path (ADR-0151 §9).
   when is not its matter: `KeepScreenOn` is a switch, and the holds that add up to it, and the
   rule that a window nobody sees keeps no screen on, are `WindowHandle::keep_screen_on`'s in
   `flui-view`, once for every host.
+- **The way up of a screen is asked for, and the size of the content is the only answer
+  ([ADR-0567](../../docs/adr/ADR-0567-a-page-asks-for-the-phones-screen-while-it-is-shown-and-fullscreen-is-one-word-everywhere.md) §2).**
+  `HoldOrientation(Some)` is admitted against `turns_screen` for `Portrait` and `Landscape` and against
+  `locks_orientation` for `Current`, since an iPad honours the second alone; `HoldOrientation(None)` is
+  what every window already is. A large display of Android turns for no application, so no snapshot
+  claims that it did. `ScreenOrientation` has no value a system could not take: Android has no word for
+  "upright or landscape to the left".
 - **A window says where its popups may go, and shows the newest request of each (ADR-0536 §2, §3).**
   `WindowState::popup_area` is `PopupArea::Screen` where the window knows its place among the
   monitors (`WorkAreas::around` turns their work areas into the logical pixels of the window's
@@ -296,6 +303,10 @@ this one path (ADR-0151 §9).
   admitted against `popups`; a page with no area or a place that is not finite is refused at
   admission. A window ignores a `PopupShow` whose `PopupGeneration` is no newer than the one
   its popup shows, and a hidden or minimized window keeps no request for later. A popup is no snapshot fact.
+- **A window has menus in the bar of its system (ADR-0557 §3, §8, §9).** `WindowCommand::MenuBar` is the
+  picture of all of them, admitted against `menu_bar`; `WindowHandler::menu_bar` hears that they were
+  opened and what was chosen, and `is_menu_entry_enabled` answers inside the system's question. The places
+  (`BarPlace`) say where a menu stands among the system's own, never its order. It is no snapshot fact.
 - **A window is opened with its handler (ADR-0254 §4).** `WindowHandler` has
   one required method per obligation (`input`, `popup_input`, `state_changed`,
   `frame_requested`, `close_requested`, `closed`, `surface_changed`) and no

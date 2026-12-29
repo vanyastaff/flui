@@ -4,6 +4,7 @@
 use std::num::NonZeroU64;
 
 use bytemuck::bytes_of;
+use flui_foundation::geometry::Matrix4;
 use flui_painting::scene3d::{MeshInstance3d, Scene3d};
 
 use crate::resources::{GpuResources, image_range::ImageRangeBinding, texture_pool::PooledTexture};
@@ -11,7 +12,7 @@ use crate::resources::{GpuResources, image_range::ImageRangeBinding, texture_poo
 use super::{
     batches::{BatchKey, InstanceBatcher},
     frame_data::FrameData,
-    materials::{MaterialViews, is_translucent, mesh_instance, resolve_materials},
+    materials::{MaterialViews, mesh_instance, resolve_materials},
     resources::FallbackTextures,
     uniforms::{MESH_INSTANCE_SIZE, MeshInstance, SCENE_UNIFORMS_STRIDE, Scene3dUniforms},
 };
@@ -47,7 +48,7 @@ impl SceneInstances {
         &mut self,
         instances: &[MeshInstance3d],
         instance_surfaces: &[Option<u16>],
-        live_textures: &[PooledTexture],
+        live_textures: &[Option<PooledTexture>],
         resources: &mut GpuResources,
     ) -> bool {
         resolve_materials(
@@ -60,12 +61,14 @@ impl SceneInstances {
     }
 
     /// Puts each of `instances`, the ones resolved, into a batch; answers whether all of them are
-    /// in one. An instance whose mesh is not resident is in none.
+    /// in one. An instance whose mesh is not resident is in none. `view` takes the world to the
+    /// space of the camera.
     pub(super) fn arrange(
         &mut self,
         instances: &[MeshInstance3d],
         fallbacks: &FallbackTextures,
         sdr_range: &ImageRangeBinding,
+        view: &Matrix4,
         is_resident: impl Fn(&NonZeroU64) -> bool,
     ) -> bool {
         let mut complete = true;
@@ -76,14 +79,19 @@ impl SceneInstances {
                 self.batcher.skip();
                 continue;
             }
-            let translucent = is_translucent(&inst.material);
+            let translucent = inst.material.is_translucent();
+            let distance = (!translucent && material.may_be_translucent())
+                .then(|| distance_from_camera(view, inst));
             let material = (self.batcher).material(material.binding(fallbacks, sdr_range));
-            self.batcher.push(BatchKey {
-                mesh: inst.mesh.id(),
-                translucent,
-                material,
-                double_sided: inst.material.double_sided && !translucent,
-            });
+            self.batcher.push(
+                BatchKey {
+                    mesh: inst.mesh.id(),
+                    translucent,
+                    material,
+                    double_sided: inst.material.double_sided && !translucent,
+                },
+                distance,
+            );
         }
         self.placed = self.batcher.arrange();
         complete
@@ -106,7 +114,7 @@ impl SceneInstances {
         } = self;
         let places = instances.iter().zip(&*materials).enumerate().filter_map(
             |(index, (inst, material))| {
-                let position = batcher.place(index)?;
+                let position = batcher.position(index)?;
                 Some((position, mesh_instance(inst, material, samples_linear)))
             },
         );
@@ -126,6 +134,19 @@ impl SceneInstances {
     }
 }
 
+/// How far along the camera's sight the middle of `instance`'s mesh is.
+fn distance_from_camera(view: &Matrix4, instance: &MeshInstance3d) -> f32 {
+    let (low, high) = instance.mesh.bounds();
+    let middle = [0, 1, 2].map(|axis| f64::midpoint(f64::from(low[axis]), f64::from(high[axis])));
+    let [_, _, z] = (*view * instance.transform).transform_point3(middle);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "orders draws: a distance past f32 is infinite, the farthest"
+    )]
+    let distance = -z as f32;
+    distance
+}
+
 /// Fills `region` with `uniforms` and, after them, `count` instances, each at
 /// the position it comes with.
 fn fill_region(
@@ -143,5 +164,33 @@ fn fill_region(
     region.resize(start(count), 0);
     for (position, instance) in instances {
         region[start(position)..start(position + 1)].copy_from_slice(bytes_of(&instance));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_painting::scene3d::{Camera3d, Mesh3d, PbrMaterial, Vertex3d};
+
+    use super::*;
+
+    /// The distance is that of the middle of the mesh, not of its origin, along the camera's sight,
+    /// whichever way that points.
+    #[test]
+    fn the_distance_of_an_instance_is_that_of_its_middle_along_the_sight() {
+        let corner =
+            |x, y| Vertex3d::new([x, y, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0], [0.0; 2]);
+        let mesh = Mesh3d::try_new(
+            vec![corner(2.0, 0.0), corner(4.0, 0.0), corner(4.0, 1.0)],
+            vec![0, 1, 2],
+        )
+        .expect("a triangle");
+        let instance = MeshInstance3d::new(
+            mesh,
+            PbrMaterial::default(),
+            Matrix4::translation(1.0, 0.0, 7.0),
+        );
+        let along_x = Camera3d::perspective([10.0, 0.5, 7.0], [0.0, 0.5, 7.0], 0.6);
+        let distance = distance_from_camera(&along_x.view_matrix(), &instance);
+        assert!((distance - 6.0).abs() < 1e-5, "{distance}");
     }
 }

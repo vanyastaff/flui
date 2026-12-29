@@ -38,14 +38,14 @@ Chosen option: 2, because it delivers real browser Back, Forward, history-list j
 
 ### §1. Stack publication and incoming location requests
 
-- `UrlOwner::stack(&self) -> Vec<RoutePath>` (default: `Vec::new()`, keeping apps without a `Router` on the single-entry sentinel path) publishes the active flat stack paths bottom to top. `RouterUrlOwner` overrides it with the full flat stack; `UrlOwnerSlot::stack` forwards it.
-- `SystemNavigationState` gains `pub stack: Vec<String>` (default empty via `SystemNavigationState::new`; populated via `SystemNavigationState::with_stack`). `SystemNavigationCoalescer` sends updates whenever `handles_back`, `location`, or `stack` changes.
+- `UrlOwner::stack(&self) -> Option<Rc<[RoutePath]>>` (default: `None`, keeping apps without a `Router` on the single-entry sentinel path) publishes the active flat stack paths bottom to top, the last of them the current location. `RouterUrlOwner` overrides it with the full flat stack; `UrlOwnerSlot::stack` forwards it. The runtime asks after every frame, so `RouterUrlOwner` keeps what it answered with the keys and revisions of the entries it is of, and runs a route's `to_path` again only once those differ.
+- `SystemNavigationState` gains `pub stack: Vec<String>` (default empty via `SystemNavigationState::new`; populated via `SystemNavigationState::with_stack`). `SystemNavigationCoalescer` sends updates whenever `handles_back` or `stack` changes; `location` is the last of `stack`.
 - `WindowHandler::location_requested(&self, location: String)` (required method, no default body, ADR-0254 §4) delivers browser Forward and multi-step history jumps in the window's causal FIFO alongside `back_requested`. `UiRuntime::handle_system_location` bounds `location.len()` to `OpenedUrl::MAX_LEN`, parses the path and applies `NavigationOp::Go`, notifying `RouterHandle` listeners and forcing a fresh `SystemNavigationState` delivery (even if the guard refused) so the web adapter reconciles any refused traversal back to the committed entry.
 
 ### §2. Pure-Rust multi-entry state machine and URL strategies
 
 - `MultiEntryHistory` (`crates/flui-native/src/window/web_history.rs`) tracks a monotonic per-session integer `index` and `session_id` stored in history entry state (`{ "__flui_entry": "multi", "__flui_session": S, "__flui_index": N, "__flui_path": "/..." }`) so entries written before a reload never collide with the new session's indices.
-- When `state.stack` is empty, `MultiEntryHistory` reconciles cleanly with `SingleEntryHistory` (retreating off any armed single-entry sentinel before seeding multi-entry slots, and resetting back to `SingleEntryHistory` if a `Router` becomes vacant or unmounts).
+- When `state.stack` is empty, `MultiEntryHistory` reconciles cleanly with `SingleEntryHistory` (retreating off any armed single-entry sentinel before seeding multi-entry slots, one an earlier load of the page left included, so a reload adds no entry, and resetting back to `SingleEntryHistory` if a `Router` becomes vacant or unmounts).
 - When `state.stack` has a single root entry and `handles_back` is `true` (for example, an open dialog or `PopScope(can_pop: false)` on the root route), `MultiEntryHistory` arms a sentinel above slot 0 so browser Back fires `RequestBack` instead of leaving the site.
 - When `state.stack` is non-empty:
   - A push (`stack.len()` grew over a shared prefix) emits `PushMulti { session, index, path, url }`.
@@ -70,7 +70,7 @@ Chosen option: 2, because it delivers real browser Back, Forward, history-list j
 
 ### Confirmation
 
-- Pure-Rust host tests in `crates/flui-native/src/window/web_history.rs`: `multi_entry_push_back_forward_and_veto_rollback`, `multi_entry_dropdown_jump_and_guard_refusal_rollback`, `multi_entry_foreign_session_and_out_of_bounds_reseed_all_slots_with_rotated_session`, `multi_entry_ticketed_self_go_traverse_rejection_and_guard_redirects`, `multi_entry_reconciles_single_to_multi_and_multi_to_single_and_root_sentinel`, `web_url_strategy_base_href_origin_file_segments_and_cold_start_rewrite`, and `single_entry_history_guards_popstate_and_releases_at_root`.
+- Pure-Rust host tests in `crates/flui-native/src/window/web_history.rs`: `a_reload_on_a_sentinel_adds_no_entry`, `multi_entry_push_back_forward_and_veto_rollback`, `multi_entry_dropdown_jump_and_guard_refusal_rollback`, `multi_entry_foreign_session_and_out_of_bounds_reseed_all_slots_with_rotated_session`, `multi_entry_ticketed_self_go_traverse_rejection_and_guard_redirects`, `multi_entry_reconciles_single_to_multi_and_multi_to_single_and_root_sentinel`, `web_url_strategy_base_href_origin_file_segments_and_cold_start_rewrite`, and `single_entry_history_guards_popstate_and_releases_at_root`.
 - Runtime and widget integration tests in `crates/flui-widgets/tests/url_owner.rs`: `system_location_request_applies_go_notifies_listeners_and_resyncs_on_guard_refusal`.
 - Wasm32 probes in `crates/flui-native/tests/wasm32/page_address.rs` and `crates/flui-native/tests/wasm32/history_back.rs`.
 

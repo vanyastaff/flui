@@ -215,7 +215,7 @@ fn a_window_frame_with_nothing_to_upload_keeps_its_verdict_under_a_refusing_ledg
 /// `NotShown`, never `NoDamage`, and the caller keeps the frame owed
 /// (ADR-0068 §1).
 ///
-/// Red-check: drop the surface for every error in `WindowSlot::present` and
+/// Red-check: drop the surface for every error in `WindowSlot::acquire` and
 /// the timeout, outdated and validation rows find their slot released; keep
 /// it for every error and the lost row's second frame asks the lost surface
 /// again; forget the configuration in `WindowSlot::release` and keep the
@@ -282,7 +282,11 @@ fn a_window_frame_without_a_texture_answers_its_acquisition() {
             };
             let holds_surface = match context.slots.get(slot).map(|record| &record.target) {
                 Some(super::super::ContextSlot::Window(window)) => window.surface().is_some(),
-                Some(super::super::ContextSlot::Offscreen(_)) | None => {
+                Some(
+                    super::super::ContextSlot::Offscreen(_)
+                    | super::super::ContextSlot::Standing(_),
+                )
+                | None => {
                     panic!("{acquire:?}: the frame left no window in its slot")
                 }
             };
@@ -440,7 +444,7 @@ fn a_lent_frames_phases_do_not_reach_the_next_report() {
 /// naming the frame, and pays the damage it covered: the next frame, owing
 /// nothing, asks its surface for nothing. wgpu refuses no call of either.
 ///
-/// Red-check: drop the `pre_present_notify` call from `WindowSlot::present`
+/// Red-check: drop the `pre_present_notify` call from `WindowSlot::draw_lent`
 /// and no present is announced; pass it `None` and the present names no
 /// frame; drop `owed.paid()` and the frame owing nothing presents again.
 #[test]
@@ -704,7 +708,7 @@ fn a_wide_gamut_window_frame_reaches_its_texture_through_the_conversion_blit() {
 /// present is announced and no counters are delivered.
 ///
 /// Red-check: unwrap what `FrameProtocol::run` answers in
-/// `WindowSlot::present` and the frame panics where it answered the refusal.
+/// `WindowSlot::draw_lent` and the frame panics where it answered the refusal.
 #[test]
 fn a_window_frame_refused_after_its_acquisition_announces_no_present() {
     use crate::testing::ScriptedAcquire;
@@ -1170,7 +1174,10 @@ fn a_window_frame_presents_the_damage_its_plan_redrew() {
         }
         let presented = match context.slots.get_mut(slot).map(|record| &mut record.target) {
             Some(super::super::ContextSlot::Window(window)) => window.take_presented_damage(),
-            Some(super::super::ContextSlot::Offscreen(_)) | None => {
+            Some(
+                super::super::ContextSlot::Offscreen(_) | super::super::ContextSlot::Standing(_),
+            )
+            | None => {
                 panic!("{row}: no window in its slot")
             }
         };
@@ -1195,7 +1202,7 @@ fn a_window_frame_presents_the_damage_its_plan_redrew() {
 /// `background_downgraded` once per attached surface, again after a release.
 ///
 /// Red-check: pass `false` for the material in `WindowSlot::configure`, or
-/// the default background in `WindowSlot::present`, and the material window
+/// the default background in `WindowSlot::draw_lent`, and the material window
 /// clears to white; drop the reset of the warning in `WindowSlot::release`
 /// and the surface attached again stays silent.
 #[test]
@@ -1207,7 +1214,7 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
     use flui_painting::styling::OpaqueColor;
     use wgpu::CompositeAlphaMode::{Opaque, PreMultiplied};
 
-    use crate::surface::slot::{SurfaceOffer, WindowSlot};
+    use crate::surface::{configuration::SurfaceOffer, slot::WindowSlot};
     use crate::testing::{FakeWindow, ScriptedAcquire};
 
     let offer = |alpha_modes: Vec<wgpu::CompositeAlphaMode>| {
@@ -1287,7 +1294,7 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
         } else {
             window
         };
-        window.offered = offer(alpha_modes);
+        window.doubles.offered = offer(alpha_modes);
         let slot = crate::executor::SlotMint::default()
             .mint()
             .expect("a slot id");

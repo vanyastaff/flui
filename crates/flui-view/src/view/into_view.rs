@@ -1,14 +1,13 @@
-//! IntoView and IntoElement traits for ergonomic View/Element composition.
+//! `IntoView`, and the shared, type-erased `BoxedView`.
 //!
-//! Allows various types to be converted into Views and Elements, enabling
-//! a fluent API for building UI trees.
+//! Turns what a widget's `build` returns into a view, and any view into one shared allocation.
 
 use std::any::Any;
 use std::rc::Rc;
 
 use crate::element::ElementKind;
 
-use super::view::{ElementBase, View};
+use super::view::View;
 
 /// Trait for types that can be converted into a View.
 ///
@@ -88,41 +87,6 @@ impl<V: View> IntoView for V {
     }
 }
 
-// ============================================================================
-// IntoElement
-// ============================================================================
-
-/// Trait for types that can be converted into an Element.
-///
-/// This enables ergonomic creation of Elements from Views or other types:
-///
-/// ```rust,ignore
-/// fn mount_child<T: IntoElement>(&mut self, child: T) {
-///     let element = child.into_element();
-///     element.mount(Some(self.id), 0);
-/// }
-/// ```
-///
-/// # Blanket Implementation
-///
-/// All `View` types automatically implement `IntoElement` by calling
-/// `create_element()`. This means you can pass any View where an
-/// `IntoElement` is expected.
-pub trait IntoElement {
-    /// Convert this value into an element kind.
-    fn into_element(self) -> ElementKind;
-}
-
-/// Blanket implementation for types that implement View.
-///
-/// This allows any View to be used where an Element is needed.
-impl<V: View> IntoElement for V {
-    #[inline]
-    fn into_element(self) -> ElementKind {
-        Rc::new(self).create_element()
-    }
-}
-
 /// The view `view` offers, as a `V` in a shared allocation: the innermost
 /// [`BoxedView`]'s own `Rc` when `view` is one, otherwise a typed clone of the
 /// `V` offered by reference. `None` when the view is not a `V`.
@@ -139,41 +103,6 @@ pub(crate) fn shared_view_of<V: View + Clone>(view: &dyn View) -> Option<Rc<V>> 
             .downcast_ref::<V>()
             .cloned()
             .map(Rc::new),
-    }
-}
-
-/// An element kind for type erasure.
-///
-/// Used when the concrete Element type cannot be known at compile time.
-pub struct BoxedElement(ElementKind);
-
-impl std::fmt::Debug for BoxedElement {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("BoxedElement")
-            .field(&format_args!("<{:?}>", self.0.element().view_type_id()))
-            .finish()
-    }
-}
-
-impl BoxedElement {
-    /// Create a new BoxedElement from any type that implements IntoElement.
-    pub fn new<T: IntoElement>(value: T) -> Self {
-        BoxedElement(value.into_element())
-    }
-
-    /// Get a reference to the inner Element.
-    pub fn inner(&self) -> &dyn ElementBase {
-        self.0.element()
-    }
-
-    /// Get a mutable reference to the inner Element.
-    pub fn inner_mut(&mut self) -> &mut dyn ElementBase {
-        self.0.element_mut()
-    }
-
-    /// Consume and return the inner element kind.
-    pub fn into_inner(self) -> ElementKind {
-        self.0
     }
 }
 

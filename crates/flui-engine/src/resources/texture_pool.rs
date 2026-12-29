@@ -36,13 +36,20 @@ pub(crate) struct TextureDesc {
     pub(crate) height: u32,
     /// wgpu texture format
     pub(crate) format: wgpu::TextureFormat,
+    /// How many mip levels it has, level zero included.
+    pub(crate) levels: u32,
 }
 
 impl TextureDesc {
-    /// The texture's bytes: every texel of its one sample.
+    /// The texture's bytes: every texel of every level, one sample each.
     pub(crate) fn size_bytes(&self) -> u64 {
         let bpp = u64::from(self.format.block_copy_size(None).unwrap_or(4));
-        u64::from(self.width) * u64::from(self.height) * bpp
+        (0..self.levels)
+            .map(|level| {
+                u64::from((self.width >> level).max(1)) * u64::from((self.height >> level).max(1))
+            })
+            .sum::<u64>()
+            * bpp
     }
 }
 
@@ -53,8 +60,10 @@ impl TextureDesc {
 pub(crate) struct GpuTexture {
     /// The actual GPU texture
     pub(crate) texture: wgpu::Texture,
-    /// Default texture view (created at allocation time)
+    /// The view of every level.
     pub(crate) view: wgpu::TextureView,
+    /// The view of level zero, which a pass draws into, where the texture has other levels.
+    level_zero: Option<Box<wgpu::TextureView>>,
     /// Descriptor used to create this texture (for matching)
     pub(crate) desc: TextureDesc,
 }
@@ -141,9 +150,15 @@ impl PooledTexture {
         &self.lent().texture
     }
 
-    /// Get the default texture view
+    /// The view a pass samples: every level.
     pub(crate) fn view(&self) -> &wgpu::TextureView {
         &self.lent().view
+    }
+
+    /// The view a pass draws into: level zero.
+    pub(crate) fn target(&self) -> &wgpu::TextureView {
+        let lent = self.lent();
+        lent.level_zero.as_deref().unwrap_or(&lent.view)
     }
 }
 
@@ -278,10 +293,7 @@ impl TexturePool {
         }
     }
 
-    /// Acquire a single-sample texture from the pool (or create a new one).
-    ///
-    /// Dropping the handle gives the texture back: hold it until every pass of
-    /// the frame that reads it has its place ([`PooledTexture`]).
+    /// A single-sample texture of one level from the pool, or a new one: [`Self::acquire_chain`].
     #[must_use]
     pub(crate) fn acquire(
         &mut self,
@@ -289,10 +301,31 @@ impl TexturePool {
         height: u32,
         format: wgpu::TextureFormat,
     ) -> PooledTexture {
+        self.acquire_chain(width, height, format, 1)
+    }
+
+    /// A single-sample texture of `levels` mip levels from the pool, or a new one. A pass draws
+    /// level zero ([`PooledTexture::target`]); what the others hold is the caller's to write.
+    ///
+    /// Dropping the handle gives the texture back: hold it until every pass of
+    /// the frame that reads it has its place ([`PooledTexture`]).
+    #[must_use]
+    pub(crate) fn acquire_chain(
+        &mut self,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        levels: u32,
+    ) -> PooledTexture {
+        debug_assert!(
+            (1..=width.max(height).max(1).ilog2() + 1).contains(&levels),
+            "BUG: a {width} x {height} texture holds no chain of {levels} levels"
+        );
         let desc = TextureDesc {
             width: width.max(1),
             height: height.max(1),
             format,
+            levels,
         };
         let idle = self.shelf.lock().lend(&desc);
         let created = idle.is_none();
@@ -322,6 +355,7 @@ impl TexturePool {
             width: width.max(1),
             height: height.max(1),
             format,
+            levels: 1,
         };
         self.shelf
             .lock()
@@ -344,7 +378,7 @@ impl TexturePool {
                 height: desc.height,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: 1,
+            mip_level_count: desc.levels,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: desc.format,
@@ -355,10 +389,18 @@ impl TexturePool {
 
         let texture = self.device.create_texture(&wgpu_desc);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let level_zero = (desc.levels > 1).then(|| {
+            Box::new(texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("TexturePool Level Zero"),
+                mip_level_count: Some(1),
+                ..Default::default()
+            }))
+        });
 
         GpuTexture {
             texture,
             view,
+            level_zero,
             desc: *desc,
         }
     }
@@ -445,6 +487,22 @@ mod tests {
         drop(lent);
         let memory = ledger.measure(&mut [&mut pool]);
         assert_eq!((memory.pinned, memory.transient), (0, 64 * 64 * 4));
+    }
+
+    /// A chain counts the bytes of each of its levels, and is lent to who asks for as many.
+    #[test]
+    fn a_texture_with_levels_counts_them_and_is_lent_apart() {
+        const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+        let mut pool = TexturePool::with_capacity(crate::tests::support::noop_device(), 8);
+        let chain = pool.acquire_chain(8, 4, FORMAT, 3);
+        assert_eq!(chain.texture().mip_level_count(), 3);
+        drop(chain);
+        let memory = MemoryLedger::default().measure(&mut [&mut pool]);
+        assert_eq!((memory.pinned, memory.transient), (0, (32 + 8 + 2) * 4));
+        let _plain = pool.acquire(8, 4, FORMAT);
+        assert_eq!(pool.take_creations(), 2);
+        let _chain = pool.acquire_chain(8, 4, FORMAT, 3);
+        assert_eq!(pool.take_creations(), 0);
     }
 
     /// Whatever ends the frame that held a texture, the next one draws in it.

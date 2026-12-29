@@ -18,6 +18,7 @@
   for §2 only for a range applied to each texel before it is filtered, in an image draw and an image
   shader: it applies to the interpolated colour
 - **Revised:** 2026-12-23 (§2, "One include": the 2D shaders interpolate before they call it, ADR-0501 §4)
+- **Revised:** 2026-12-29 (§2, "One include": the 3D shaders hand it a premultiplied colour too, ADR-0501 §1)
 
 ## Context and problem statement
 
@@ -172,9 +173,9 @@ The rule is in `Image::decode_at`, which `Image::decode` calls, so every decode 
 
 - **One include.** Every shader that draws an `Image` passes what it read through
   `shaders/include/image_sample.wgsl`: the 2D texture draws, their image-filter and isolation
-  variants and the image shader hand it the premultiplied colour they interpolated (`image_shown`),
-  `scene3d/pbr.wgsl` (for `base_color_tex`, while metallic-roughness and normal maps stay linear
-  data) and `scene3d/projective_card.wgsl` one straight sample (`image_sample`). A slot of a
+  variants and the image shader (`image_shown`), `scene3d/pbr.wgsl` (for `base_color_tex`, while
+  metallic-roughness and normal maps stay linear data) and `scene3d/projective_card.wgsl`
+  (`image_sample`). Each hands it the premultiplied colour it interpolated. A slot of a
   fragment program applies no range ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)). The
   shader's texture bind group carries the image's map at binding 3 and its range's parameters at
   binding 4, a 6x1 `Rgba32Float` texture: the 2D fragment stages already bind two uniform buffers,

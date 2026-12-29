@@ -28,7 +28,7 @@ struct Lent<'a> {
     parent: RenderId,
     /// The parent's layout generation: a child stamped with another was not laid out by the
     /// parent's last layout and has no rect.
-    generation: u64,
+    generation: u32,
     children: &'a [RenderId],
     /// The owner's test totals, which count each read of a child's rect.
     #[cfg(any(test, feature = "testing"))]
@@ -88,7 +88,7 @@ impl<'a> ChildRects<'a> {
     pub(crate) const fn lent(
         tree: &'a RenderTree,
         parent: RenderId,
-        generation: u64,
+        generation: u32,
         children: &'a [RenderId],
     ) -> Self {
         Self {

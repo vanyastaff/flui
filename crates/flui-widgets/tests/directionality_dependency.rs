@@ -25,6 +25,7 @@ use flui_foundation::geometry::Size;
 use flui_objects::CrossAxisAlignment;
 use flui_painting::{Alignment, AlignmentDirectional};
 use flui_rendering::constraints::AxisDirection;
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find};
 use flui_widgets::{Align, Column, Directionality, SizedBox, Stack, Viewport};
@@ -313,7 +314,7 @@ pub(crate) fn a_direction_flip_reconfigures_preserved_render_objects_in_place() 
         },
         |t| {
             t.frame()
-                .only::<flui_objects::RenderAlign>()
+                .only::<Mounted<flui_objects::RenderAlign>>()
                 .expect("one align")
                 .render
         },
@@ -433,8 +434,8 @@ pub(crate) fn shifted_boxes_resolve_a_directional_alignment_against_the_ambient_
                     .boxed()
             },
             |laid| {
-                configured(laid, "RenderFittedBox", |r: &RenderFittedBox| {
-                    Some(r.alignment())
+                configured(laid, "RenderFittedBox", |r: &Mounted<RenderFittedBox>| {
+                    Some(r.configuration().alignment())
                 })
             },
             (Some((-1.0, -1.0)), Some((1.0, -1.0)), Some((0.0, 0.0))),

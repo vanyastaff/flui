@@ -11,7 +11,7 @@ use flui_painting::styling::Color;
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{FontCollection, ShapedParagraph};
 
-use crate::record::instancing::GlyphInstance;
+use crate::record::instancing::PlacedGlyphInstance;
 use crate::tests::support::shaped_paragraph;
 
 /// "Glyph" shaped at `size` logical pixels.
@@ -23,7 +23,7 @@ pub(super) fn paragraph(size: f64) -> Arc<ShapedParagraph> {
 }
 
 /// Whether an instance was placed by a linear part rather than on the grid.
-fn is_field(instance: &GlyphInstance) -> bool {
+fn is_field(instance: &PlacedGlyphInstance) -> bool {
     instance.atlas[2] == 3.0 && instance.transform != [1.0, 0.0, 0.0, 1.0]
 }
 
@@ -33,9 +33,9 @@ fn recorded(
     size: f64,
     position: Point<f64>,
     set_up: impl FnOnce(&mut FramePainter),
-) -> Vec<GlyphInstance> {
+) -> Vec<PlacedGlyphInstance> {
     record_frame(&paragraph(size), position, set_up, |painter| {
-        painter.current_glyph_instances().to_vec()
+        painter.current_glyphs()
     })
 }
 
@@ -123,6 +123,53 @@ fn each_run_takes_the_route_its_transform_and_size_give_it() {
     }
 }
 
+/// Text of a mesh's surface is hinted while the surface has its own size, and a distance field where
+/// its size follows the camera (ADR-0568 §3): that of a surface inside a magnified one does as well.
+///
+/// Red-check: enter every surface unresampled in `begin_mesh_surface`, forget the one around it, or
+/// have `Ctm::concat_resampled` keep the grid under a pure translation.
+#[test]
+fn text_of_a_magnified_surface_is_a_distance_field() {
+    use flui_layer::MeshSurfaceLayer;
+    use flui_painting::scene3d::MeshSurfaceId;
+
+    let (device, queue) = test_device_and_queue();
+    let paragraph = paragraph(16.0);
+    for (around, zooms, field) in [
+        (1.0, &[1.0][..], false),
+        (1.0, &[2.0], true),
+        (1.0, &[1.0, 1.0], false),
+        (1.0, &[2.0, 1.0], true),
+        // A texel for each unit: the surface is as magnified as at any other size.
+        (0.5, &[2.0], true),
+    ] {
+        render_to_rgba(&device, &queue, 128, wgpu::Color::WHITE, |painter| {
+            let bounds = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
+            let around_it = Matrix4::scaling(around, around, 1.0);
+            painter.state.concat(&around_it, flui_layer::Motion::AtRest);
+            for zoom in zooms {
+                let surface = MeshSurfaceLayer::new(MeshSurfaceId::mint(), bounds, bounds)
+                    .with_zoom([*zoom; 2]);
+                assert!(painter.begin_mesh_surface(&surface), "the surface opens");
+            }
+            painter.draw_paragraph(&paragraph, Point::new(4.0, 4.0), Color::BLACK);
+            let glyphs = painter.current_glyphs();
+            assert!(
+                !glyphs.is_empty(),
+                "{zooms:?} under {around}: the paragraph records glyphs"
+            );
+            assert!(
+                glyphs.iter().all(|glyph| is_field(glyph) == field),
+                "{zooms:?} under {around}: each glyph is a distance field: {field}"
+            );
+            for _ in zooms {
+                painter.end_mesh_surface();
+            }
+            painter.end_mesh_surfaces();
+        });
+    }
+}
+
 #[test]
 fn a_field_glyph_outside_the_scissor_records_no_instance() {
     let spin = |painter: &mut FramePainter| {
@@ -204,8 +251,8 @@ fn a_cut_paragraph_records_every_glyph_the_scissor_shows() {
                 * Matrix4::rotation_z(0.3),
         ),
     ];
-    let placed = |glyphs: &[GlyphInstance]| {
-        let place = |glyph: &GlyphInstance| (glyph.dst_rect, glyph.transform, glyph.origin);
+    let placed = |glyphs: &[PlacedGlyphInstance]| {
+        let place = |glyph: &PlacedGlyphInstance| (glyph.dst_rect, glyph.transform, glyph.origin);
         glyphs.iter().map(place).collect::<Vec<_>>()
     };
     let scissor = crate::pixel_space::RootRect::new(20, 30, 64, 40);
@@ -222,7 +269,7 @@ fn a_cut_paragraph_records_every_glyph_the_scissor_shows() {
                     painter.clip_rect(clip, Clip::HardEdge);
                     painter.open_transform_layer(&layer);
                 },
-                |painter| painter.current_glyph_instances().to_vec(),
+                |painter| painter.current_glyphs(),
             )
         };
         let whole = draw(false);
@@ -236,7 +283,7 @@ fn a_cut_paragraph_records_every_glyph_the_scissor_shows() {
                 !outside_scissor(Some(scissor), x, y, width, height)
             })
             .copied()
-            .collect::<Vec<GlyphInstance>>();
+            .collect::<Vec<PlacedGlyphInstance>>();
         assert!(
             !shown.is_empty() && shown.len() < whole.len() / 2,
             "{row}: precondition: the scissor shows {} of {} glyphs",
@@ -244,5 +291,33 @@ fn a_cut_paragraph_records_every_glyph_the_scissor_shows() {
             whole.len()
         );
         assert_eq!(placed(&draw(true)), placed(&shown), "{row}");
+    }
+}
+
+/// A letter keeps a colour of a wide gamut (ADR-0470), its channels outside `0.0..=1.0` with it.
+///
+/// Red-check: let `GlyphInstance::set_color` take every colour for a narrow one.
+#[test]
+fn a_letter_keeps_a_colour_of_a_wide_gamut() {
+    let wide = Color::display_p3(1.0, 0.0, 0.0, 0.5);
+    let style = TextStyle::new().with_font_size(16.0).with_color(wide);
+    let word = TextSpan::styled("lyph", style.clone());
+    let text = TextSpan::styled("G", style.with_color(Color::BLACK)).with_child(word);
+    let text = shaped_paragraph(&FontCollection::new(), text);
+    let letters = record_frame(
+        &text,
+        Point::new(4.0, 4.0),
+        |_| {},
+        |painter| painter.current_letters().to_vec(),
+    );
+    assert_eq!(letters.len(), 5);
+    let kept = wide.to_rgba_f32_array();
+    assert!(kept[0] > 1.0 && kept[1] < 0.0, "precondition: {kept:?}");
+    for letter in &letters[1..] {
+        let near = |(got, want): (f32, f32)| (got - want).abs() < 1e-3;
+        assert!(
+            letter.color().into_iter().zip(kept).all(near),
+            "{letter:?}: {kept:?}"
+        );
     }
 }

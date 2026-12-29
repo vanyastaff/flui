@@ -1,7 +1,7 @@
 //! A test that says which break of the code it notices, and a run that proves it.
 //!
 //! The comment of a test names the break as a small diff, its first line the file, from the root
-//! of the test's package:
+//! of the test's package, or after a `/` from the root of the checkout:
 //!
 //! ````text
 //! /// Red-check: charge only the pixels.
@@ -21,12 +21,14 @@
 //!
 //! The binary applies each break in a worktree of its own and runs the test, which must fail.
 
+mod part;
 mod scan;
 mod sources;
 mod tree;
 mod verdict;
 
+pub use part::Part;
 pub use scan::{Break, Site};
 pub use sources::Sources;
-pub use tree::Tree;
+pub use tree::{Passed, Tree};
 pub use verdict::Verdict;

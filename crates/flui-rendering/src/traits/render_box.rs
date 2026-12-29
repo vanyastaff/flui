@@ -345,7 +345,7 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     /// An object that overrides `compute_distance_to_actual_baseline` to a real
     /// value, or deliberately to `None`, must
     /// leave this `false`.
-    fn forwards_baseline_to_only_child(&self) -> bool {
+    fn forwards_baseline_to_only_child(&self, _baseline: TextBaseline) -> bool {
         false
     }
 
@@ -636,6 +636,15 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         true
     }
 
+    /// How this box's content stands to `size`, the size it took: whether its children are
+    /// meant to stand inside it, and whether a text of its own is shown whole.
+    ///
+    /// Read only by the screen audit, between frames. Default: [`ContentFit::Unjudged`](super::ContentFit::Unjudged).
+    /// See [`RenderObject::content_fit`].
+    fn content_fit(&self, _size: Size) -> crate::traits::ContentFit {
+        crate::traits::ContentFit::Unjudged
+    }
+
     /// The rect, in this node's coordinates, outside which child paint is not
     /// visible.
     ///
@@ -658,6 +667,18 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         _size: flui_foundation::geometry::Size,
     ) -> Option<crate::traits::SemanticsClip> {
         None
+    }
+
+    /// What stays painted over the leading edge once the child in `child_slot` is scrolled to it.
+    ///
+    /// Default: [`PinnedBefore::Nothing`](crate::traits::PinnedBefore::Nothing). See
+    /// [`RenderObject::pinned_before_child`].
+    fn pinned_before_child(
+        &self,
+        _child_slot: usize,
+        _parent_data: Option<&Self::ParentData>,
+    ) -> crate::traits::PinnedBefore {
+        crate::traits::PinnedBefore::Nothing
     }
 
     /// Writes what this render object's last layout computed and keeps beyond its geometry.
@@ -687,8 +708,8 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         let _ = handle;
     }
 
-    /// The scene this box's paint effects stated a track in was drawn with every track settled
-    /// at `at`. Default: [`RenderUpdateImpact::NONE`](crate::RenderUpdateImpact::NONE). See
+    /// The scene this box's paint effects stated a track in was drawn with one of them settled
+    /// by `at`. Default: [`RenderUpdateImpact::NONE`](crate::RenderUpdateImpact::NONE). See
     /// [`RenderObject::track_settled`].
     fn track_settled(&mut self, at: flui_layer::TrackTime) -> crate::RenderUpdateImpact {
         let _ = at;
@@ -866,8 +887,8 @@ where
         T::compute_distance_to_actual_baseline(self, baseline)
     }
 
-    fn forwards_baseline_to_only_child(&self) -> bool {
-        <T as RenderBox>::forwards_baseline_to_only_child(self)
+    fn forwards_baseline_to_only_child(&self, baseline: TextBaseline) -> bool {
+        <T as RenderBox>::forwards_baseline_to_only_child(self, baseline)
     }
 
     // Effect-layer and lifecycle forwards — mirror the `actual_baseline_raw`
@@ -965,6 +986,10 @@ where
         <T as RenderBox>::visits_child_for_semantics(self, child_slot, size)
     }
 
+    fn content_fit(&self, size: Size) -> crate::traits::ContentFit {
+        <T as RenderBox>::content_fit(self, size)
+    }
+
     fn semantics_regions(&self, size: Size) -> flui_semantics::SemanticsRegions {
         <T as RenderBox>::semantics_regions(self, size)
     }
@@ -987,6 +1012,15 @@ where
         size: flui_foundation::geometry::Size,
     ) -> Option<crate::traits::SemanticsClip> {
         <T as RenderBox>::describe_semantics_clip(self, child_slot, size)
+    }
+
+    fn pinned_before_child(
+        &self,
+        child_slot: usize,
+        parent_data: Option<&dyn crate::parent_data::ParentData>,
+    ) -> crate::traits::PinnedBefore {
+        let parent_data = parent_data.and_then(|data| data.downcast_ref::<T::ParentData>());
+        <T as RenderBox>::pinned_before_child(self, child_slot, parent_data)
     }
 
     fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {

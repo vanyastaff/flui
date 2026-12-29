@@ -123,7 +123,9 @@ fn pixels_of_every_scene(context: GpuContext) -> (GpuContext, Vec<Vec<u8>>) {
             let _ = builds_of(&mut context, slot, scene);
             let texture = match &context.slots.get(slot).expect("attached").target {
                 ContextSlot::Offscreen(entry) => entry.texture.clone().expect("drawn"),
-                ContextSlot::Window(_) => panic!("the slot is offscreen"),
+                ContextSlot::Standing(_) | ContextSlot::Window(_) => {
+                    panic!("the slot is offscreen")
+                }
             };
             let (device, queue) = (context.domain.device(), context.domain.queue());
             readback_bytes(device, queue, &texture, SIDE, SIDE)

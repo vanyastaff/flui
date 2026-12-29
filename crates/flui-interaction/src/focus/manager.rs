@@ -371,7 +371,7 @@ impl FocusManager {
     }
 
     /// Whether `event` ends a tap of its key: the release of a key that was
-    /// pressed with no modifier held, while nothing was heard of another key,
+    /// pressed with no other key held, while nothing was heard of another key,
     /// a pointer button or a wheel and the window stayed active. Asked as the
     /// release is dispatched and not after, it tells Alt pressed for its own
     /// sake, as Windows opens a menu bar by, from Alt held for something else.
@@ -383,11 +383,16 @@ impl FocusManager {
     /// Note what `event` means for the tap under way.
     fn follow_tap(&self, id: &KeyId, event: &KeyEvent) {
         let alone = match event.state {
-            KeyState::Down(KeyPress::AutoRepeat) => return,
+            KeyState::Down(KeyPress::AutoRepeat)
+                if self.pressed_alone.borrow().as_ref() == Some(id) =>
+            {
+                return;
+            }
             // Of a chord the system took (Alt+PrintScreen on Windows) only the
             // other key's release comes.
             KeyState::Up if self.is_tap(event) => return,
-            KeyState::Up => false,
+            // A repeat of another key: held since before, in another window perhaps.
+            KeyState::Up | KeyState::Down(KeyPress::AutoRepeat) => false,
             KeyState::Down(KeyPress::First | KeyPress::Unpaired) => {
                 // A modifier's own key-down may count itself.
                 let with_another = [
@@ -399,7 +404,9 @@ impl FocusManager {
                 ]
                 .into_iter()
                 .any(|(held, own)| event.modifiers.contains(held) && event.key != Key::Named(own));
-                !with_another && !key_ledger::is_ime_event(event)
+                !with_another
+                    && !self.key_ledger.borrow().holds_another(id)
+                    && !key_ledger::is_ime_event(event)
             }
         };
         drop(self.pressed_alone.replace(alone.then(|| id.clone())));
@@ -490,14 +497,23 @@ impl FocusManager {
             self.primary_moved_in_tree();
             return;
         }
+        let transitions = self.transitions();
+        let can_settle = || {
+            !self.closed.get()
+                && self.transitions() == transitions
+                && self
+                    .primary_focus()
+                    .is_some_and(|primary| Rc::ptr_eq(&primary, &orphan))
+        };
         let mut failure = FocusClosePanic::for_rejection(self.notification_failure_mode());
         let guard = self.notification_failure_scope(failure.preserving());
         let settled = if let Some(unit) = marker.unit().filter(|unit| self.is_eligible(unit)) {
             let target = unit.entry_target(&mut failure);
             guard.preserve(failure.preserving());
-            let settled = failure
-                .invoke(|| self.request_focus(&target, FocusCause::Programmatic))
-                .unwrap_or(false);
+            let settled = can_settle()
+                && failure
+                    .invoke(|| self.request_focus(&target, FocusCause::Programmatic))
+                    .unwrap_or(false);
             guard.preserve(failure.preserving());
             failure.retire(target);
             guard.preserve(failure.preserving());
@@ -510,24 +526,47 @@ impl FocusManager {
             // parks the focus on a scope with no candidate.
             let successor = match marker.surviving_scope() {
                 Some((scope, true)) => {
+                    let scope_id = scope.as_focus_node().id();
                     let candidate = marker.successor_in(&scope).or_else(|| {
                         let order = failure.invoke(|| scope.sorted_traversal_order(None));
                         guard.preserve(failure.preserving());
-                        let mut iter = order.into_iter().flatten();
-                        let first = iter.next();
-                        for rest in iter {
-                            failure.retire(rest);
-                            guard.preserve(failure.preserving());
+                        let mut chosen = None;
+                        for node in order.into_iter().flatten() {
+                            if chosen.is_none()
+                                && self.is_eligible(&node)
+                                && !node.is_scope()
+                                && !node.skip_traversal()
+                                && node.ancestors().any(|parent| parent.id() == scope_id)
+                            {
+                                chosen = Some(node);
+                            } else {
+                                failure.retire(node);
+                                guard.preserve(failure.preserving());
+                            }
                         }
-                        first
+                        chosen
                     });
                     failure.retire(scope);
                     guard.preserve(failure.preserving());
                     candidate
                 }
                 Some((scope, false)) => {
-                    let candidate = failure.invoke(|| scope.preferred_first_focus()).flatten();
+                    let scope_id = scope.as_focus_node().id();
+                    let raw = failure.invoke(|| scope.preferred_first_focus()).flatten();
                     guard.preserve(failure.preserving());
+                    let candidate = match raw {
+                        Some(node)
+                            if self.is_eligible(&node)
+                                && node.ancestors().any(|parent| parent.id() == scope_id) =>
+                        {
+                            Some(node)
+                        }
+                        other => {
+                            failure.retire(other);
+                            guard.preserve(failure.preserving());
+                            None
+                        }
+                    };
                     failure.retire(scope);
                     guard.preserve(failure.preserving());
                     candidate
@@ -535,11 +574,18 @@ impl FocusManager {
                 None => None,
             };
             successor.is_some_and(|successor| {
-                let target = successor.entry_target(&mut failure);
+                let target = if can_settle() {
+                    Some(successor.entry_target(&mut failure))
+                } else {
+                    None
+                };
                 guard.preserve(failure.preserving());
-                let settled = failure
-                    .invoke(|| self.request_focus(&target, FocusCause::Programmatic))
-                    .unwrap_or(false);
+                let settled = target.as_ref().is_some_and(|target| {
+                    can_settle()
+                        && failure
+                            .invoke(|| self.request_focus(target, FocusCause::Programmatic))
+                            .unwrap_or(false)
+                });
                 guard.preserve(failure.preserving());
                 failure.retire(target);
                 guard.preserve(failure.preserving());
@@ -548,12 +594,7 @@ impl FocusManager {
                 settled
             })
         };
-        if !settled
-            && !self.closed.get()
-            && self
-                .primary_focus()
-                .is_some_and(|primary| Rc::ptr_eq(&primary, &orphan))
-        {
+        if !settled && can_settle() {
             let _ = failure.invoke(|| self.set_primary_focus(None, FocusCause::Programmatic));
             guard.preserve(failure.preserving());
         }
@@ -1186,11 +1227,19 @@ impl FocusManager {
     /// release never reach the walk. A first key-down other than a modifier
     /// makes focus visible ([`FocusNode::has_visible_focus`]).
     pub fn dispatch_key_event(&self, event: &KeyEvent) -> KeyEventResult {
-        let result = self.dispatch_key(KeyId::of(event), event);
-        if self.is_tap(event) {
-            self.interrupt_tap();
+        /// Ends the tap `event` was as its dispatch does, by a panic too.
+        struct TapEnds<'a>(&'a FocusManager, &'a KeyEvent);
+
+        impl Drop for TapEnds<'_> {
+            fn drop(&mut self) {
+                if self.0.is_tap(self.1) {
+                    self.0.interrupt_tap();
+                }
+            }
         }
-        result
+
+        let _tap = TapEnds(self, event);
+        self.dispatch_key(KeyId::of(event), event)
     }
 
     /// Deliver a pointer's back button (X1) going down or up as the

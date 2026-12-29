@@ -23,6 +23,7 @@ use crate::{
     record::frame_text::{FramePart, StripedText},
     record::gpu_pages::PageUploads,
     record::ink::PixelBox,
+    record::layer_share::{share_all, share_targets},
     record::state_stack::GpuStateStack,
     replay::GpuReplay,
     replay::items::PartialRectRun,
@@ -356,8 +357,8 @@ impl FramePainter {
     }
 
     /// Records what follows as pass `pass` of a partial frame. A grouped
-    /// backdrop filter shares its group's snapshot only within its pass:
-    /// each pass clears and redraws its own rect, so a snapshot an earlier
+    /// backdrop filter shares its group's backdrop only within its pass:
+    /// each pass clears and redraws its own rect, so a copy an earlier
     /// pass took holds the previous frame's pixels where this one draws.
     pub(crate) fn begin_region_pass(&mut self, pass: u32) {
         self.region_pass = pass;
@@ -377,7 +378,10 @@ impl FramePainter {
     /// Closes the current partial-frame region pass, sealing its segment so
     /// the pass's `draw_order` range is exact (ADR-0454 §3, ADR-0464 §4).
     pub(crate) fn end_region_pass(&mut self) {
-        self.finish_current_segment();
+        self.recording().target.close();
+        if let Some(DrawItem::Backdrop(pane)) = self.draw_order.last_mut() {
+            pane.ends_a_rect = true;
+        }
         if let Some(last) = self.partial_rects.last_mut() {
             last.items.end = self.draw_order.len();
         }
@@ -875,7 +879,8 @@ impl FramePainter {
         self.current_segment.recording_result()?;
 
         // Log rendering stats before finalising (so counts reflect pre-drain state).
-        let glyph_count = self.current_segment.glyph_batch.len();
+        let glyph_count =
+            self.current_segment.glyph_batch.len() + self.current_segment.placed_glyph_batch.len();
         let rect_count = self.current_segment.rect_batch.len();
         let buffer_stats = self.resources.buffer_pool_mut().stats();
 
@@ -889,7 +894,7 @@ impl FramePainter {
             "Drawing commands"
         );
 
-        self.finish_current_segment();
+        self.recording().target.close();
         encoder.count_work(self.send_glyphs()?);
         let items = &mut self.draw_order;
         let follow = self.fills_to_follow.take();
@@ -919,7 +924,7 @@ impl FramePainter {
         );
         encoder.count_uploaded_bytes(triangles_uploaded);
         self.fills_drawn = follow.unwrap_or(fills);
-        let partial_rects = std::mem::take(&mut self.partial_rects);
+        let mut partial_rects = std::mem::take(&mut self.partial_rects);
         if let Some(order) = self.stripes {
             if partial_rects.is_empty() {
                 let whole = FramePart {
@@ -931,6 +936,14 @@ impl FramePainter {
             } else {
                 let parts = partial_rects.iter().map(PartialRectRun::part);
                 StripedText::settle(order, items, parts);
+            }
+        }
+        if self.replay_resources.frame_graph().joins_composites() {
+            if partial_rects.is_empty() {
+                share_all(items, PixelBox::of_size(self.size), &mut self.segment_pool);
+            } else {
+                let rects = partial_rects.iter_mut().map(PartialRectRun::shared_part);
+                share_targets(items, rects, &mut self.segment_pool);
             }
         }
         self.segment_pool.join_runs(items);
@@ -1319,8 +1332,8 @@ impl FramePainter {
     }
 
     /// Takes the open segment unsealed and opens its successor from the pool,
-    /// on the same budget: a layer or an isolation keeps the taken segment to
-    /// restore, or as the content it composites.
+    /// on the same budget: a layer or an isolation keeps the taken segment and
+    /// goes back to it when it closes.
     pub(super) fn take_current_segment(&mut self) -> Box<DrawSegment> {
         let successor = self
             .segment_pool
@@ -1386,15 +1399,14 @@ impl FramePainter {
     }
 
     pub(crate) fn emit_spatial_op(&mut self, mut op: crate::record::spatial::SpatialOp) {
-        self.finish_current_segment();
         op.scissor = self.state.current_scissor();
         op.clip = (!self.state.clip_chain_ref().is_unclipped()).then(|| {
             crate::record::command_ir::GroupClip {
                 chain: self.state.clip_chain(),
             }
         });
-        self.draw_order
-            .push(crate::record::command_ir::DrawItem::Spatial(op));
+        let item = crate::record::command_ir::DrawItem::Spatial(op);
+        self.recording().target.push_apart(item);
     }
 
     /// Records `record_body` over `background`, then `custom_shader` over the whole of `map`'s
@@ -1424,7 +1436,10 @@ impl FramePainter {
             painter: self,
             open: Some(open),
         };
-        guard.painter.state.concat(&map.to_texels, map.motion);
+        guard
+            .painter
+            .state
+            .enter_offscreen(&map.to_texels, map.is_resampled);
         guard.painter.validate_current_transform();
         if !background.is_transparent() {
             guard
@@ -1744,10 +1759,22 @@ impl FramePainter {
         )
     }
 
-    /// The glyph instances recorded so far in the open segment.
+    /// The letters recorded so far in the open segment.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn current_glyph_instances(&self) -> &[crate::record::instancing::GlyphInstance] {
+    pub(crate) fn current_letters(&self) -> &[crate::record::glyph_quad::GlyphInstance] {
         &self.current_segment.glyph_batch.instances
+    }
+
+    /// The glyphs recorded so far in the open segment: the letters in their longer form, then
+    /// the placed ones.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn current_glyphs(&self) -> Vec<crate::record::instancing::PlacedGlyphInstance> {
+        let letters = self.current_letters().iter();
+        let placed = &self.current_segment.placed_glyph_batch.instances;
+        letters
+            .map(crate::record::glyph_quad::GlyphInstance::as_placed)
+            .chain(placed.iter().copied())
+            .collect()
     }
 
     /// How many rounded boxes the open segment holds: those with circular

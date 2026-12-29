@@ -41,6 +41,7 @@
 //! [`RenderSliver`]: flui_rendering::traits::RenderSliver
 
 // Every public item is documented; keep it that way.
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 mod animation_sample;
@@ -61,24 +62,23 @@ mod text;
 
 // --- flat re-exports (layout) ---
 pub use layout::{
-    AlignMotion, AnimatedSizeState, ColumnContent, CrossAxisAlignment, FitAxes, FlexDirection,
-    GridParentData, MAX_GRID_TRACKS, MainAxisAlignment, MainAxisSize, OverflowBarAlignment,
-    OverflowBoxFit, PositionedSpec, StackFit, TrackSize, TranslationFraction, VerticalDirection,
-    WrapAlignment, WrapCrossAlignment,
-};
-pub use layout::{
     AspectRatioFactor, BuildDuringLayoutCell, FractionFactor, HeaderShrink, HeaderShrinkCell,
     LayoutConstraintsCell, RenderAlign, RenderAnimatedAlign, RenderAnimatedInset,
-    RenderAnimatedSize, RenderAspectRatio, RenderBaseline, RenderCenter, RenderConstrainedBox,
-    RenderConstrainedOverflowBox, RenderConstraintsTransformBox, RenderContainer,
-    RenderCustomMultiChildLayoutBox, RenderCustomSingleChildLayoutBox, RenderFirstThatFits,
-    RenderFittedBox, RenderFlex, RenderFlow, RenderFractionalTranslation,
+    RenderAnimatedSize, RenderAnimatedSizeFactor, RenderAspectRatio, RenderBaseline,
+    RenderConstrainedBox, RenderConstrainedOverflowBox, RenderConstraintsTransformBox,
+    RenderContainer, RenderCustomMultiChildLayoutBox, RenderCustomSingleChildLayoutBox,
+    RenderFirstThatFits, RenderFittedBox, RenderFlex, RenderFlow, RenderFractionalTranslation,
     RenderFractionallySizedBox, RenderGrid, RenderIndexedStack, RenderIntrinsicHeight,
     RenderIntrinsicWidth, RenderLayoutBuilder, RenderLimitedBox, RenderListBody, RenderOverflowBar,
     RenderPadding, RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderStack,
     RenderTable, RenderTheater, RenderToolbarItems, RenderToolbarPages, RenderTransform,
     RenderWrap, SizeMotion, SizeMotionHandle, SliverBuildInput, SliverConstraintsCell,
     SliverLayoutDimensions, ToolbarDivider, ToolbarItemsSplit, ToolbarPagesReport, WrapSplit,
+};
+pub use layout::{
+    ColumnContent, CrossAxisAlignment, FitAxes, FlexDirection, GridParentData, MAX_GRID_TRACKS,
+    MainAxisAlignment, MainAxisSize, OverflowBarAlignment, OverflowBoxFit, PositionedSpec,
+    StackFit, TrackSize, TranslationFraction, VerticalDirection, WrapAlignment, WrapCrossAlignment,
 };
 
 // --- flat re-exports (shared by proxy and sliver) ---
@@ -94,10 +94,10 @@ pub use proxy::{
     RenderClip, RenderClipOval, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse,
     RenderClipRect, RenderColorFiltered, RenderColoredBox, RenderCustomPaint, RenderDecoratedBox,
     RenderErrorBox, RenderFollowerLayer, RenderIgnoreBaseline, RenderImageFiltered,
-    RenderLeaderLayer, RenderMask, RenderOpacity, RenderPaintAnchor, RenderPhysicalModel,
-    RenderPhysicalShape, RenderPopup, RenderRepaintBoundary, RenderSemanticsAnnotations,
-    RenderShaderMask, RenderShimmerMask, RenderSkeleton, RenderSubtreeAnchor, RenderVisibility,
-    TransformMotion, ValueTrack,
+    RenderLeaderLayer, RenderMask, RenderOpacity, RenderOverPopups, RenderPaintAnchor,
+    RenderPhysicalModel, RenderPhysicalShape, RenderPopup, RenderRepaintBoundary,
+    RenderSemanticsAnnotations, RenderShaderMask, RenderShimmerMask, RenderSkeleton,
+    RenderSubtreeAnchor, RenderVisibility, ScrollItems, ScrolledItem, TransformMotion, ValueTrack,
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,
@@ -138,10 +138,10 @@ pub use sliver::{
     RenderSliverClipRect, SliverClipGeometry,
 };
 pub use sliver::{
-    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, MAX_TREE_REVEALS,
-    RenderSliverVariedExtentList, RenderTreeSliver, RosterEdit, RosterId, RosterRevision,
-    StickyRows, StickyRowsError, TreeIndentation, TreeIndentationError, TreeReveal,
-    TreeRowDelegate,
+    EAGER_EXTENT_LIMIT, ItemAppearance, ItemEffect, ItemExtentDelegate, ItemExtentDimensions,
+    ItemProgress, MAX_TREE_REVEALS, RenderSliverVariedExtentList, RenderTreeSliver, RosterEdit,
+    RosterId, RosterRevision, StickyRows, StickyRowsError, TreeIndentation, TreeIndentationError,
+    TreeReveal, TreeRowDelegate,
 };
 pub use sliver::{
     FloatingHeaderMode, FloatingMode, FloatingPinnedMode, RenderSliverFloatingExtentHeader,

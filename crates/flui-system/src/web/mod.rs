@@ -10,7 +10,7 @@
 //!   canvas (`message_box`); sharing is the Web Share API (`share`); the
 //!   launcher entry is the Badging API's count on an installed application's
 //!   icon (`badge`); a notification is the browser's own (`notifications`).
-//! - Autostart, global shortcuts, the user's folders, the jump list and the
+//! - Autostart, global shortcuts, the user's folders, the quick actions and the
 //!   system information are not a page's: a page runs while it is open,
 //!   hears keys only while it has focus, has no taskbar button of its own,
 //!   and the browser keeps the user's folders and system from it. They
@@ -120,7 +120,7 @@ mod services {
             autostart: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
             global_shortcuts: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
             user_dirs: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-            jump_list: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+            quick_actions: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
             os: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
             // A browser's lasting access is a `FileSystemHandle` kept in the
             // page's IndexedDB, an object and not bytes; no provider keeps one.
@@ -129,6 +129,8 @@ mod services {
             // must stay secret stays on the server, behind an `HttpOnly` cookie.
             status_icons: Provision::Refused(flui_platform::UnsupportedReason::NotOnThisPlatform),
             secrets: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+            // A browser marks the words of its own editors, and tells a page none of it.
+            spelling: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         }
     }
 }

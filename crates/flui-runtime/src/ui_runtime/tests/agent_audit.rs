@@ -1,4 +1,4 @@
-//! `audit.accessibility` as the agent serves it (ADR-0238 §10, ADR-0400 §5): the rules asked for run
+//! `audit.screen` as the agent serves it (ADR-0238 §10, ADR-0400 §5): the rules asked for run
 //! over the window's committed tree and last frame, a planted violation is found on its
 //! element, and a rule the agent cannot run keeps the report from `pass`.
 
@@ -62,7 +62,7 @@ fn audit(ui_runtime: &UiRuntime, window: &LeasedWindow, rules: &[AuditRule]) -> 
     let mut params = AuditParams::new(window.id());
     params.rules = rules.to_vec();
     let reply = window
-        .call::<method::AuditAccessibility>(params)
+        .call::<method::AuditScreen>(params)
         .expect("the inbox has room");
     answer(ui_runtime, reply).expect("the audit is served")
 }
@@ -151,7 +151,11 @@ fn a_rule_the_agent_cannot_run_makes_the_audit_cannot_verify() {
         vec![
             AuditRule::Unnamed,
             AuditRule::TargetSize,
-            AuditRule::TextContrast
+            AuditRule::TextContrast,
+            AuditRule::ContentOverflow,
+            AuditRule::TextCut,
+            AuditRule::Unreachable,
+            AuditRule::NoKeyboard
         ],
         "{every:#?}"
     );
@@ -534,4 +538,57 @@ fn an_audit_reports_a_bounded_number_of_findings_and_counts_the_rest() {
     assert_eq!(report.verdict, Verdict::Fail);
     assert_eq!(report.findings.len(), AuditReport::MAX_FINDINGS);
     assert_eq!(report.truncated, 44, "300 found, 256 reported");
+}
+
+/// The rules of layout judge the frame that was shown. A text changed since and not laid out again
+/// is not in it: both say how many boxes they left out, and the report is no pass. Before the first
+/// frame they check nothing.
+#[test]
+fn a_box_that_awaits_its_layout_keeps_the_rules_of_layout_from_a_pass() {
+    #[derive(Clone, StatelessView)]
+    struct Boxed;
+    impl StatelessView for Boxed {
+        fn build(&self, _: &dyn BuildContext) -> impl IntoView {
+            Column::new((SizedBox::new(100.0, 48.0).child(Text::new("Shown")),))
+        }
+    }
+    let rules = [AuditRule::ContentOverflow, AuditRule::TextCut];
+    let ui_runtime = UiRuntime::for_test();
+    ui_runtime
+        .enter(|ui_runtime| {
+            ui_runtime.attach_root_widget_to_for_test(ui_runtime.presentation_id(), &Boxed)
+        })
+        .expect("the page attaches");
+    let window = ui_runtime
+        .leased_window(ui_runtime.presentation_id())
+        .expect("the ui_runtime hosts its primary presentation");
+    let reasons = |report: &AuditReport| {
+        let listed: Vec<AuditRule> = report.not_checked.iter().map(|entry| entry.rule).collect();
+        assert_eq!(listed, rules, "{report:#?}");
+        assert_eq!(report.verdict, Verdict::CannotVerify, "{report:#?}");
+        report.not_checked[0].reason.clone()
+    };
+    assert_eq!(
+        reasons(&audit(&ui_runtime, &window, &rules)),
+        "the window has painted no frame yet, or all of it awaits its layout"
+    );
+
+    let mut sink = ScriptedSink::always_presents();
+    frame(&ui_runtime, &mut sink);
+    let shown = audit(&ui_runtime, &window, &rules);
+    assert_eq!(shown.verdict, Verdict::Pass, "{shown:#?}");
+
+    ui_runtime.pipeline_for_test().with_mut(|owner| {
+        let paragraph = owner
+            .render_tree()
+            .iter()
+            .find(|(_, node)| node.kind() == "RenderParagraph")
+            .map(|(id, _)| id)
+            .expect("the text mounted a paragraph");
+        owner.mark_needs_layout(paragraph);
+    });
+    assert_eq!(
+        reasons(&audit(&ui_runtime, &window, &rules)),
+        "1 box(es) changed since the last frame and await their layout"
+    );
 }

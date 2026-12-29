@@ -35,9 +35,9 @@ pub enum BackGestureEvent {
     Started {
         /// Screen edge where the swipe began.
         edge: BackGestureEdge,
-        /// Initial touch X coordinate in logical pixels.
+        /// Initial touch X coordinate in logical pixels, from the screen or the window as the system counts.
         touch_x: f32,
-        /// Initial touch Y coordinate in logical pixels.
+        /// Initial touch Y coordinate in logical pixels, as `touch_x`.
         touch_y: f32,
     },
     /// The swipe moved to normalized `progress` in `0.0..=1.0`.
@@ -46,9 +46,9 @@ pub enum BackGestureEvent {
         progress: f32,
         /// Screen edge where the swipe began.
         edge: BackGestureEdge,
-        /// Current touch X coordinate in logical pixels.
+        /// Current touch X coordinate in logical pixels, from the screen or the window as the system counts.
         touch_x: f32,
-        /// Current touch Y coordinate in logical pixels.
+        /// Current touch Y coordinate in logical pixels, as `touch_x`.
         touch_y: f32,
     },
     /// The user released past the commit threshold to complete the back pop.

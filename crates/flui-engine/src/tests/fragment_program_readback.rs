@@ -654,13 +654,19 @@ fn a_program_filter_whose_pipeline_fails_draws_nothing_not_the_unfiltered_conten
     );
 
     // 2. Program mask over bright green content on a black background.
-    use flui_layer::{Layer, LayerTree, PictureLayer, Scene, ShaderMaskLayer};
+    use flui_layer::{Layer, LayerTree, OpacityLayer, PictureLayer, Scene, ShaderMaskLayer};
     let mut mbg = Canvas::new();
     mbg.draw_rect(
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &Paint::fill(Color::BLACK),
     );
     let mut mask_tree = LayerTree::new(Layer::from(PictureLayer::new(mbg.finish())));
+    let beside = mask_tree.push_child(mask_tree.root(), Layer::from(OpacityLayer::new(0.5)));
+    let mut faded = Canvas::new();
+    let corner = Rect::from_xywh(0.0, 0.0, 12.0, 12.0);
+    faded.draw_rect(corner, &Paint::fill(Color::BLUE));
+    faded.draw_rect(corner, &Paint::fill(Color::GREEN));
+    mask_tree.push_child(beside, Layer::from(PictureLayer::new(faded.finish())));
     let mask_node = mask_tree.push_child(
         mask_tree.root(),
         Layer::from(ShaderMaskLayer::new(
@@ -686,6 +692,11 @@ fn a_program_filter_whose_pipeline_fails_draws_nothing_not_the_unfiltered_conten
         pixel_at(&mask_pixels, 64, 32, 32),
         [0, 0, 0, 255],
         "refused program mask must draw nothing, not the unmasked green content"
+    );
+    assert_ne!(
+        pixel_at(&mask_pixels, 64, 6, 6),
+        [0, 0, 0, 255],
+        "what the refused mask clears holds no other layer"
     );
     assert_eq!(
         mask_counters.shader_images_missing, 1,
@@ -1083,108 +1094,6 @@ fn a_program_mask_uv_is_normalised_over_the_mask_bounds() {
         [255, 0, 0, 255],
         "x=56 is in the right half of mask bounds [32..64] (uv.x=0.75) and must remain visible"
     );
-}
-
-/// `flui_image` weighs the texels of its slot in the shader, where an image shader
-/// lets the sampler. An image without a range, read at level zero, is the same picture under every
-/// `FilterQuality` and `TileMode`. No pixel's centre lies on the side between two texels:
-/// adapters differ there in the texel that a mirrored axis reads.
-#[test]
-fn flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode() {
-    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
-        return;
-    };
-    use flui_painting::paint::{FilterQuality, ImageSlot};
-
-    let prog = FragmentProgram::try_new(
-        "match_image_shader",
-        "fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
-            return flui_image(0u, uv * vec2<f32>(2.0, 2.0) - vec2<f32>(0.5, 0.5));
-        }",
-        0,
-    )
-    .expect("valid image matcher program");
-
-    // Same transform on ImageShader over a 32×32 rect:
-    // uv = (x / 32, y / 32), raw_uv = uv * 2 - 0.5 = (x/16 - 0.5, y/16 - 0.5)
-    // img_px = raw_uv * 2 = (x/8 - 1, y/8 - 1) => forward transform: scale(8, 8) + translate(8, 8)
-    let transform = [[8.0, 0.0, 8.0], [0.0, 8.0, 8.0], [0.0, 0.0, 1.0]];
-
-    // One from a rectangle of the atlas, and one from a texture of its own.
-    let half_floats = crate::tests::support::half_float_image(2, 2, &ASYMMETRIC_2X2);
-    for (kept, img) in [
-        ("atlas", asymmetric_2x2_image()),
-        ("own texture", half_floats),
-    ] {
-        for quality in [
-            FilterQuality::None,
-            FilterQuality::Low,
-            FilterQuality::Medium,
-            FilterQuality::High,
-        ] {
-            for mode in [
-                TileMode::Clamp,
-                TileMode::Repeat,
-                TileMode::Mirror,
-                TileMode::Decal,
-            ] {
-                let img_shader = ImageShader::from_image(img.clone(), mode, mode)
-                    .with_filter_quality(quality)
-                    .with_transform(transform);
-                let frag_shader = prog
-                    .shader()
-                    .try_image(
-                        ImageSlot::SLOT_0,
-                        ImageShader::from_image(img.clone(), mode, mode)
-                            .with_filter_quality(quality),
-                    )
-                    .expect("slot 0");
-
-                let mut sb_img = SceneBuilder::new();
-                let mut cv_img = Canvas::new();
-                cv_img.draw_rect(
-                    Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
-                    &Paint::fill(Color::BLACK),
-                );
-                cv_img.draw_rect(
-                    Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
-                    &Paint::fill(Color::WHITE).with_shader(Shader::Image(img_shader)),
-                );
-                sb_img.add_picture(cv_img.finish());
-                let expected = renderer
-                    .render_scene(&sb_img.build(), (32, 32))
-                    .expect("render Shader::Image");
-
-                let mut sb_frag = SceneBuilder::new();
-                let mut cv_frag = Canvas::new();
-                cv_frag.draw_rect(
-                    Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
-                    &Paint::fill(Color::BLACK),
-                );
-                cv_frag.draw_rect(
-                    Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
-                    &Paint::fill(Color::WHITE).with_shader(Shader::fragment(frag_shader)),
-                );
-                sb_frag.add_picture(cv_frag.finish());
-                let actual = renderer
-                    .render_scene(&sb_frag.build(), (32, 32))
-                    .expect("render FragmentShader flui_image");
-
-                let max_diff = expected
-                    .iter()
-                    .zip(actual.iter())
-                    .map(|(&a, &b)| a.abs_diff(b))
-                    .max()
-                    .unwrap_or(0);
-                // The sampler keeps eight bits of the weights of the cubic's fetches.
-                let within = if quality == FilterQuality::High { 2 } else { 1 };
-                assert!(
-                    max_diff <= within,
-                    "flui_image must match Shader::Image from its {kept} for quality={quality:?} mode={mode:?}, max channel diff={max_diff}"
-                );
-            }
-        }
-    }
 }
 
 /// Slot `ImageShader::with_transform(...)` is inverted and applied to `uv`

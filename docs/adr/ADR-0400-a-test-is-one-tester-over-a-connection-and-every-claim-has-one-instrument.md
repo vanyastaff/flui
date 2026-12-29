@@ -19,7 +19,7 @@
   for §1's clause that `Placement` carries the platform convention (it is read with
   `window.environment`); §2's verbs `enter_text` and `scroll_until` and §5's `Tester::semantics`
   (`type_text`, `scroll_until_visible` and `snapshot`: a verb that sends one method has its
-  member's name); and the method name `audit.a11y` in §3 and §5 (`audit.accessibility`), only.
+  member's name); and the method name `audit.a11y` in §3 and §5 (`audit.screen`), only.
   `settle`, `Settled` and `wait_settled` stand.
 - **Related:** [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md) (the tiers the golden
   seam of §6 keeps); [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md) (a test's frame is
@@ -452,7 +452,7 @@ the frame. A read at an element (`geometry`, `read`, `draw_commands`) selects at
 element a `Find` names and requires exactly one; `only` reads the whole frame and requires
 exactly one; `render_all` and `read_all` read the whole frame and list every match in tree order,
 `read_all` with a value copied out of each. `Frame::read` replaces `LaidOut`'s one-off probes
-(`opacity_paint_alpha`, `clip_rrect_border_radius`, `fitted_box_transform`, `image_paint_rect`,
+(`opacity_paint_alpha`, `clip_rrect_border_radius`, `image_paint_rect`,
 …) and the name-based `find_by_render_type`; its counterpart is `tester.renderObject<T>`
 (`controller.dart:987`). No `Tester` exists before its first presented frame, so a read before a
 frame cannot be written. A test that needs a loose or tight constraint mounts a visible
@@ -510,7 +510,7 @@ measured state.
 | A render object's field | `Frame::read::<R, T>` | `renderObject<T>`, `controller.dart:987`; by `TypeId`, never a name, never on the wire |
 | Pixels | `Settled::golden` (§6) | `matchesGoldenFile`, `matchers.dart:589` |
 | Semantics | `Tester::read`, `Tester::semantics` | `matchesSemantics`, `matchers.dart:666` |
-| Accessibility rules | `Settled::audit(&[AuditRule])`; `Tester::audit` on any connection, naming the frame it read | `meetsGuideline`, `matchers.dart:1301`; contrast from the draw commands' colours, not from pixels (Flutter's pixel-sampled `textContrastGuideline` passes white text on `#fafafa`, flutter/flutter#103235), and target size from the hit region inside the window and the clips that do not scroll: a scrollable's clip does not shrink a target along the axis it scrolls, since scrolling reveals the rest, so a row partly scrolled out is judged by its extent once revealed (judging the part a scrollable shows is the defect Flutter's tracker records for `MinimumTapTargetGuideline`, flutter/flutter#144121, which the rule avoids); each rule lives with its facts, names and target size in `flui-semantics`, contrast in `flui-rendering::audit` (the flui-driver spec's layout audit), and the runtime's `audit.a11y` calls them, which is how `Tester::audit` reaches them; the kit's gesture-alternatives audit (ADR-0238 §10) judges a target by the same `MinimumTarget::admits`; a rule that cannot run is `cannot_verify`, never a pass |
+| Accessibility rules | `Settled::audit(&[AuditRule])`; `Tester::audit` on any connection, naming the frame it read | `meetsGuideline`, `matchers.dart:1301`; contrast from the draw commands' colours, not from pixels (Flutter's pixel-sampled `textContrastGuideline` passes white text on `#fafafa`, flutter/flutter#103235), and target size from the hit region inside the window and the clips that do not scroll: a scrollable's clip does not shrink a target along the axis it scrolls, since scrolling reveals the rest, so a row partly scrolled out is judged by its extent once revealed (judging the part a scrollable shows is the defect Flutter's tracker records for `MinimumTapTargetGuideline`, flutter/flutter#144121, which the rule avoids); each rule lives with its facts, names and target size in `flui-semantics` (how much of a target scrolling can show, in `flui-rendering`), contrast in `flui-rendering::audit` (the flui-driver spec's layout audit), and the runtime's `audit.a11y` calls them, which is how `Tester::audit` reaches them; the kit's gesture-alternatives audit (ADR-0238 §10) judges a target by the same `MinimumTarget::admits`; a rule that cannot run is `cannot_verify`, never a pass |
 | Time and animation | the virtual clock; `pump`, `pump_for`, `settle`, `freeze_at` | `pump`, `pumpAndSettle`, `widget_tester.dart:651`; a cause is named (#114063) and there are no zones |
 | Background work | `UnsettledReason::Background`; `work().hold()` and `run()`; a seed orders ready completions | `runAsync`; gpui's seeded scheduler |
 | Platform capabilities | `double::<D>()`: the double of the crate that owns the seam | `TestDefaultBinaryMessenger`; typed |
@@ -600,7 +600,8 @@ the `TestError`s still alive. Every exit reads it:
   no `TestError` alive and a thread that is not panicking, run the end checks: an explicit
   `finish` is the test saying it is done, so an error it kept does not skip them. On a `VirtualClock` connection, in this order:
   settle (bounded as §3; a repeating cause freezes the frame at the limit and names it); audit
-  that frame (`AuditRule::Unnamed` by default); unmount the root view, keeping the window and the
+  that frame (`EndChecks::RULES` by default, with those the test names by `Tester::expect_finding` expected to find something); unmount the
+  root view, keeping the window and the
   runtime; run drops; release the agent's lease, which queues the release of what it holds, and
   the doubles; run turns until §3's list holds nothing the release or the unmount queued; check
   the `DropLedger`; check that §3's list is empty (a timer, a ticker or background work left

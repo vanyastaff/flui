@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::typography::{TextAlign, TextOverflow, TextStyle};
+use crate::typography::{Hyphens, SharedText, TextAlign, TextOverflow, TextStyle};
 use flui_foundation::TextDirection;
 
 use parley::Layout;
@@ -8,13 +8,10 @@ use parley::Layout;
 use super::{Dropped, ParagraphLayout, ParagraphSpec, Unpainted};
 use crate::text_layout::{FontCollection, TextContext};
 
-type Spans = Vec<(String, Option<TextStyle>)>;
+type Spans = Vec<(SharedText, Option<TextStyle>)>;
 
 fn spans(texts: &[&str]) -> Spans {
-    texts
-        .iter()
-        .map(|text| ((*text).to_owned(), None))
-        .collect()
+    texts.iter().map(|&text| (text.into(), None)).collect()
 }
 
 fn spec(spans: &Spans, max_width: f32) -> ParagraphSpec<'_> {
@@ -32,6 +29,7 @@ fn spec(spans: &Spans, max_width: f32) -> ParagraphSpec<'_> {
         max_lines: None,
         wrap: true,
         overflow: TextOverflow::Visible,
+        hyphens: Hyphens::Manual,
         max_height: None,
     }
 }
@@ -62,7 +60,7 @@ fn letters_set_closer_are_asked_at_each_breaking() {
     let mut ctx = TextContext::new(&fonts);
     let mut shaped = |letter_spacing: f64, max_width: f32| {
         let style = TextStyle::new().with_letter_spacing(letter_spacing);
-        let spans: Spans = vec![(TEXT.to_owned(), Some(style))];
+        let spans: Spans = vec![(TEXT.into(), Some(style))];
         let paragraph = spec(&spans, max_width);
         let mut shaped = ctx
             .shape_spans(&paragraph, None, super::Purpose::Measure)
@@ -113,7 +111,7 @@ fn the_widest_line_is_the_widest_kept_line() {
         ("centred", PROSE, None, TextAlign::Center, None),
         ("cut", cut, None, TextAlign::Start, Some(2)),
     ] {
-        let spans = [(text.to_owned(), style)];
+        let spans = [(text.into(), style)];
         for width in [96.0, 140.0, 320.0] {
             let layout = ctx
                 .shape(&ParagraphSpec {
@@ -130,6 +128,7 @@ fn the_widest_line_is_the_widest_kept_line() {
                     max_lines,
                     wrap: true,
                     overflow: TextOverflow::Visible,
+                    hyphens: Hyphens::Manual,
                     max_height: None,
                 })
                 .expect("the fixture shapes");
@@ -270,9 +269,9 @@ fn shape_cache_shares_layout_across_paint_only_decoration_changes() {
     use crate::typography::TextDecoration;
 
     let fonts = FontCollection::new();
-    let plain = vec![("Hover link".to_owned(), Some(TextStyle::new()))];
+    let plain = vec![("Hover link".into(), Some(TextStyle::new()))];
     let underlined = vec![(
-        "Hover link".to_owned(),
+        "Hover link".into(),
         Some(TextStyle::new().with_decoration(TextDecoration::UNDERLINE)),
     )];
     let mut ctx = TextContext::new(&fonts);
@@ -292,7 +291,7 @@ fn shape_cache_shares_layout_across_paint_only_decoration_changes() {
 fn shape_cache_rejects_oversized_truncated_spec_before_evicting_cache() {
     let fonts = FontCollection::new();
     let small = spans(&["Cached label"]);
-    let huge = vec![("x".repeat(64 * 1024), None)];
+    let huge = vec![("x".repeat(64 * 1024).into(), None)];
     let mut huge_spec = spec(&huge, 80.0);
     huge_spec.max_lines = Some(1);
     huge_spec.overflow = TextOverflow::Ellipsis;

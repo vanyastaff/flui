@@ -4,6 +4,7 @@
 use crate::common::boxes_under_fixture;
 use flui_foundation::geometry::{Offset, Size};
 use flui_objects::RenderPadding;
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_widgets::{Padding, SizedBox};
@@ -16,7 +17,7 @@ pub(crate) fn nested_padding_accumulates_insets_through_levels() {
     );
     let paddings: Vec<(Option<Size>, Offset)> = t
         .frame()
-        .render_all::<RenderPadding>()
+        .render_all::<Mounted<RenderPadding>>()
         .into_iter()
         .map(|padding| (padding.size, padding.offset))
         .collect();

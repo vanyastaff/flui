@@ -127,6 +127,23 @@ pub trait Decoration: std::fmt::Debug {
         Self: Sized;
 }
 
+/// The two parts of a [`BoxDecoration`] a control changes with its states: what
+/// fills the box and the border over it, as one `Copy` value.
+///
+/// A field of a [`PaintSource`](crate::PaintSource) whose value is this lets a
+/// decorated box read both at paint through one subscription.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a value written out by the control that resolved both of its parts"
+)]
+pub struct FillAndBorder {
+    /// The colour the box is filled with, beneath an image; a gradient takes its place.
+    pub fill: Color,
+    /// The border drawn above the background, or none.
+    pub border: Option<Border>,
+}
+
 /// Box decoration with borders, shadows, and gradients.
 ///
 /// Generic over unit type `T` for full type safety.
@@ -169,7 +186,10 @@ pub struct BoxDecoration<T: CoordinateSpace = f64> {
     /// [`lerp`](Self::lerp) it is the image the lerp published, and the images
     /// it blends are painted with it while this field holds that value: like
     /// the retained gradient, the blend is matched to the field by value.
-    pub image: Option<DecorationImage>,
+    ///
+    /// Boxed, as [`gradient`](Self::gradient) is: a decoration of a colour and a border is made for
+    /// every row of a table, and the two inline would nearly double it.
+    pub image: Option<Box<DecorationImage>>,
 
     /// A border to draw above the background.
     pub border: Option<Border<T>>,
@@ -183,7 +203,7 @@ pub struct BoxDecoration<T: CoordinateSpace = f64> {
     /// A gradient to use when filling the box.
     ///
     /// If this is specified, `color` has no effect.
-    pub gradient: Option<Gradient>,
+    pub gradient: Option<Box<Gradient>>,
 
     // What a lerp keeps beside the public fields it published (see
     // `LerpRetained`), boxed: the state is rare, and one pointer keeps every
@@ -259,7 +279,7 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
             border: None,
             border_radius: None,
             box_shadow: None,
-            gradient: Some(gradient),
+            gradient: Some(Box::new(gradient)),
             lerp_retained: None,
             shape: BoxShape::Rectangle,
         }
@@ -271,7 +291,7 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
     pub fn with_image(image: DecorationImage) -> Self {
         Self {
             color: None,
-            image: Some(image),
+            image: Some(Box::new(image)),
             border: None,
             border_radius: None,
             box_shadow: None,
@@ -320,14 +340,14 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
             .as_deref()?
             .image
             .as_ref()
-            .filter(|blend| self.image.as_ref() == Some(&blend.published))
+            .filter(|blend| self.image.as_deref() == Some(&blend.published))
     }
 
     /// Creates a copy of this decoration with the given gradient.
     #[inline]
     #[must_use]
     pub fn set_gradient(mut self, gradient: Option<Gradient>) -> Self {
-        self.gradient = gradient;
+        self.gradient = gradient.map(Box::new);
         // The gradient fallback goes with the gradient; a stale image blend
         // goes too, so the new decoration does not carry it on.
         let live = self.image_blend().cloned();
@@ -384,7 +404,7 @@ where
             if let (Some(a_gradient), Some(b_gradient)) = (&a.gradient, &b.gradient)
                 && let Some(mut gradient) = Gradient::lerp(a_gradient, b_gradient, gradient_t)
             {
-                if let Some(bounded) = &endpoint.gradient {
+                if let Some(bounded) = endpoint.gradient.as_deref() {
                     // Only geometry extrapolates. Keep the saturated endpoint's
                     // ramp instead of merging disjoint stop positions again.
                     *gradient.ramp_mut() = bounded.ramp().clone();
@@ -394,7 +414,7 @@ where
                         LerpRetained::set_gradient(&mut endpoint.lerp_retained, Some(fallback));
                     }
                 }
-                endpoint.gradient = Some(gradient);
+                endpoint.gradient = Some(Box::new(gradient));
             }
             return endpoint;
         }
@@ -437,7 +457,7 @@ where
             (None, Some(gradient)) => Some(scale_gradient(gradient, fade_b)),
             (None, None) => None,
         };
-        let gradient = mix_gradient(a.gradient.as_ref(), b.gradient.as_ref());
+        let gradient = mix_gradient(a.gradient.as_deref(), b.gradient.as_deref());
         let bounded = if a.gradient_fallback().is_some() || b.gradient_fallback().is_some() {
             mix_gradient(a.terminal_gradient(), b.terminal_gradient())
         } else {
@@ -457,20 +477,20 @@ where
         // blend on both sides are kept as they are, so no opacity drifts by
         // rounding.
         let (image, image_blend) = if a.image == b.image && a.image_blend() == b.image_blend() {
-            (a.image.clone(), a.image_blend().cloned())
+            (a.image.as_deref().cloned(), a.image_blend().cloned())
         } else {
-            ImageBlend::mix(a.image_layers(), b.image_layers(), b.image.as_ref(), t)
+            ImageBlend::mix(a.image_layers(), b.image_layers(), b.image.as_deref(), t)
         };
         // Not interpolatable: a discrete switch at the midpoint.
         let shape = if t < 0.5 { a.shape } else { b.shape };
 
         Self {
             color,
-            image,
+            image: image.map(Box::new),
             border,
             border_radius,
             box_shadow,
-            gradient,
+            gradient: gradient.map(Box::new),
             lerp_retained: LerpRetained::boxed(gradient_fallback, image_blend),
             shape,
         }
@@ -480,8 +500,9 @@ where
     /// opacity: a lerp's blend while [`image`](Self::image) is still the one
     /// the lerp published, else `image` alone.
     pub(crate) fn image_layers(&self) -> &[DecorationImage] {
+        let own = self.image.as_deref().map_or(&[][..], std::slice::from_ref);
         self.image_blend()
-            .map_or(self.image.as_slice(), |blend| blend.layers.as_slice())
+            .map_or(own, |blend| blend.layers.as_slice())
     }
 
     /// Drops an image blend the public `image` no longer holds the published
@@ -499,7 +520,7 @@ where
 
     /// Ignore retained state after direct replacement of the public gradient.
     fn terminal_gradient(&self) -> Option<&Gradient> {
-        self.gradient.as_ref().map(|gradient| {
+        self.gradient.as_deref().map(|gradient| {
             self.gradient_fallback()
                 .filter(|(raw, _)| raw == gradient)
                 .map_or(gradient, |(_, bounded)| bounded)

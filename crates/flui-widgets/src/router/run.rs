@@ -19,6 +19,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use flui_foundation::IdMint;
+use flui_foundation::panic::FirstPanic;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ObjectKey, RebuildHandle, RebuildReason};
@@ -531,7 +532,8 @@ impl<P: Nest<M>, M: 'static> LevelHost<P::Child> for NestLevel<P, M> {
 impl<P: Nest<M>, M: 'static> NestLevel<P, M> {
     /// Bind `parts` to the run, whose record holds no `Outlet`: observe its
     /// navigator and, when that is mounted, bring it to the run's entries.
-    /// One that is not is seeded by the build that mounts it.
+    /// One that is not lets go the pages of a run left before, and is seeded by the build that
+    /// mounts it.
     fn bind(
         &self,
         router: &dyn RunRouter,
@@ -543,6 +545,7 @@ impl<P: Nest<M>, M: 'static> NestLevel<P, M> {
             .navigator
             .as_ref()
             .and_then(crate::navigator::WeakNavigatorHandle::upgrade);
+        let held = Rc::clone(&parts);
         let erased: Rc<dyn Any> = parts;
         let binding = Rc::new(OutletBinding::<P, M> {
             rebuild,
@@ -562,11 +565,22 @@ impl<P: Nest<M>, M: 'static> NestLevel<P, M> {
         let Some(navigator) = navigator else {
             return;
         };
+        // Dropping the pages of a run this widget left is user code: a panic in it leaves the
+        // run observed all the same, and an edit in it may have ended the run.
+        let mut first = FirstPanic::new();
+        if !navigator.is_mounted() {
+            first.contain(|| navigator.clear_left_routes());
+            if !self.holds(&held) {
+                first.resume();
+                return;
+            }
+        }
         navigator.add_observer(observer);
         navigator.set_pages_of(PagesOf::Stack(router.page_stack()));
         if navigator.is_mounted() {
-            router.sync_run(self.run);
+            first.contain(|| router.sync_run(self.run));
         }
+        first.resume();
     }
 }
 

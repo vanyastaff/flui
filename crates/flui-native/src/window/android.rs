@@ -1,8 +1,9 @@
 //! The Android window: [`AndroidWindow`] wraps `AndroidApp` to provide the
 //! `PlatformWindow` trait, delegating to the native `ANativeWindow` for size
 //! queries and raw-window-handle for GPU surface creation; beside it the
-//! safe-area capture, the system-gesture exclusion and the system chrome
-//! (the `Chrome` position, [`system_chrome::AndroidSystemChrome`]).
+//! safe-area capture, the system-gesture exclusion, the system bars and the
+//! orientation of the screen ([`system_chrome`])
+//! with the `Chrome` position ([`system_chrome::AndroidSystemChrome`]).
 //!
 //! The looper holds the window as its [`ActivityWindow`] and records the
 //! Activity's lifecycle facts ([`ActivityFlags`]) the window reads.
@@ -21,7 +22,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::input::regions::{InputRegion, InputRegionKind};
 use flui_platform::{
     AdmittedCommand, ApplyError, Brightness, CapabilityAbsence, FrameRateHint, Unsupported,
-    UnsupportedReason, WindowCapabilities, WindowGeometry, WindowOptions, WindowState,
+    UnsupportedReason, WindowCapabilities, WindowGeometry, WindowMode, WindowOptions, WindowState,
 };
 
 use crate::display::scale::{RefusedScale, ScaleStreak};
@@ -35,6 +36,7 @@ use crate::owner::android::{
 };
 use crate::owner::panic_boundary::contain_owner_callback;
 use crate::window::activity::{activity_color_mode, unbuffered_input_sources};
+use crate::window::activity_screen::ActivityScreen;
 use crate::window::capabilities::{ActivityFacts, activity_capabilities};
 use crate::window::keyboard_motion::KeyboardMotion;
 use crate::window::pointer_capture::{CaptureMirror, CaptureRequest, capture_request};
@@ -112,11 +114,13 @@ pub struct AndroidWindow {
     /// What the Activity's windows asked of the flag that keeps them out of
     /// captures.
     captures: Arc<CaptureExclusion>,
+    /// What they ask of its system bars and its orientation.
+    screen: Arc<ActivityScreen>,
     /// The screen it keeps on, by a flag of the Activity's, which outlasts a
     /// window: the one that replaces it starts without the flag.
     screen_on: Rc<ScreenOn<screen::LitActivity>>,
-    /// Registers an API 33+ `OnBackInvokedCallback` only while `handles_back`
-    /// holds, and routes invoked Back events to the owner thread.
+    /// Has the callback for system Back registered only while `handles_back`
+    /// holds, and tells the window of its calls.
     system_navigation: Rc<back_invoked::AndroidSystemNavigation>,
 }
 
@@ -152,6 +156,7 @@ impl AndroidWindow {
             signal: owner_signal,
             turn,
             captures,
+            screen,
         } = window.clone();
         // What a read queues for the window waits for a looper turn.
         if let Some(signal) = owner_signal.upgrade() {
@@ -170,6 +175,7 @@ impl AndroidWindow {
                 hovered: false,
                 pointer_grab: flui_platform::CursorGrab::None,
                 captures: captures.absence(),
+                fullscreen: screen.is_fullscreen(),
             },
         )));
         let system_navigation =
@@ -198,6 +204,7 @@ impl AndroidWindow {
             last_cursor: Cell::new(None),
             pointer_capture: Rc::default(),
             captures,
+            screen,
             screen_on: Rc::default(),
             system_navigation,
         }
@@ -252,6 +259,7 @@ impl AndroidWindow {
         }
         let app = self.app.clone();
         let api = self.api;
+        let screen = Arc::clone(&self.screen);
         let capture = Arc::downgrade(&self.insets);
         let live = Arc::downgrade(&self.geometry_live);
         let signal = self.owner_signal.clone();
@@ -261,7 +269,7 @@ impl AndroidWindow {
             &self.app,
             "the window's insets sample",
             move || {
-                let sample = insets::sample(&app, api);
+                let sample = insets::sample(&app, api, &screen);
                 if !live
                     .upgrade()
                     .is_some_and(|live| live.load(Ordering::Acquire))
@@ -324,6 +332,7 @@ impl AndroidWindow {
                 hovered: self.delivery.hovered(),
                 pointer_grab: self.pointer_capture.grab(),
                 captures: self.captures.absence(),
+                fullscreen: self.screen.is_fullscreen(),
             },
         )
     }
@@ -419,6 +428,16 @@ impl ActivityWindow for AndroidWindow {
         }
     }
 
+    fn settle_screen(&self) {
+        if self.screen.take_change() {
+            ActivityWindow::publish_state(self);
+            // Below API 30 the space of the bars is told by the mode, and a page
+            // that takes the place of another moves no bar the system would
+            // report.
+            self.request_insets();
+        }
+    }
+
     /// The keyboard moves: the sample already taken at the motion's end
     /// moves along it now, and one taken later does as it arrives. A report
     /// with no length of time (a motion the user drives) leaves the keyboard
@@ -499,6 +518,7 @@ impl ActivityWindow for AndroidWindow {
         contain_owner_callback(|| self.facets.text.detach());
         self.screen_on.let_go();
         self.facets.accessibility.detach();
+        self.system_navigation.end(&self.delivery);
         self.system_navigation.retire();
         self.drag_source.retire();
         if self.api.since::<PointerCapture>().is_some() {
@@ -536,11 +556,17 @@ impl ActivityWindow for AndroidWindow {
     }
 
     fn set_activity_attached(&self, attached: bool) {
+        if !attached {
+            let scale = self.scale().get();
+            self.system_navigation.cut_off(&self.delivery, scale);
+        }
         self.system_navigation.set_activity_attached(attached);
     }
 
     fn deliver_system_back(&self) {
-        self.system_navigation.deliver_pending(&self.delivery);
+        let scale = self.scale().get();
+        self.system_navigation
+            .deliver_pending(&self.delivery, scale);
     }
 }
 
@@ -594,6 +620,8 @@ struct Kept {
     pointer_grab: flui_platform::CursorGrab,
     /// Why captures see the window however it asks.
     captures: Option<CapabilityAbsence>,
+    /// Whether the system bars are hidden and the display is the window's alone.
+    fullscreen: bool,
 }
 
 /// The activity surface as the system reports it now, with what the window
@@ -629,6 +657,11 @@ fn sample_state(
             // An Activity cannot hide its window; between `onStop` and `onStart`
             // the system keeps it from the screen, which is its occlusion.
             .with_visible(true)
+            .with_mode(if kept.fullscreen {
+                WindowMode::Fullscreen
+            } else {
+                WindowMode::Normal
+            })
             .with_resizable(false)
             .with_frame(flui_platform::WindowFrame::None)
             .with_display(displays.activity_display());
@@ -816,6 +849,7 @@ impl host::Window<AndroidLoop> for AndroidWindow {
             signal: Arc::downgrade(&owner.owner_signal),
             turn: Rc::clone(&owner.turn),
             captures: Arc::clone(&owner.captures),
+            screen: Arc::clone(&owner.screen),
         };
         // Before the window can be asked for its first frame, which then waits
         // for the flag; and a window that asks for nothing takes back what the
@@ -826,6 +860,17 @@ impl host::Window<AndroidLoop> for AndroidWindow {
             &reference.signal,
             options.excluded_from_capture,
         );
+        if reference
+            .screen
+            .open_window(options.mode == WindowMode::Fullscreen)
+        {
+            system_chrome::write(
+                &reference.app,
+                reference.api,
+                &reference.screen,
+                &reference.signal,
+            );
+        }
         let drag_source = owner
             .java_view
             .transfer()
@@ -1005,10 +1050,9 @@ impl PlatformWindow for AndroidWindow {
     fn apply(&self, command: AdmittedCommand) -> Result<(), ApplyError> {
         // The system owns the surface and the Activity's lifetime: admission
         // refuses every command but what captures see, a pointer lock from
-        // API 26 and what the window always is: the normal mode and level. An
-        // Activity cannot
-        // bring its task to the front itself: the user and the system decide
-        // which task is shown.
+        // API 26, what is asked of the Activity's screen and what the window
+        // always is: the normal level. An Activity cannot bring its task to the
+        // front itself: the user and the system decide which task is shown.
         match command.against(&self.snapshot.published_capabilities())? {
             // Only a focused window asks: the system gives the mouse to such
             // a window alone, and the window holds a grab only while it has
@@ -1056,8 +1100,13 @@ impl PlatformWindow for AndroidWindow {
             flui_platform::WindowCommand::KeepScreenOn(on) => self
                 .screen_on
                 .keep(on, || Ok(screen::LitActivity::keep(&self.app))),
-            flui_platform::WindowCommand::SetMode(flui_platform::WindowMode::Normal)
-            | flui_platform::WindowCommand::SetLevel(flui_platform::WindowLevel::Normal)
+            flui_platform::WindowCommand::SetMode(
+                mode @ (WindowMode::Fullscreen | WindowMode::Normal),
+            ) => self.ask_screen(|screen| screen.ask_fullscreen(mode == WindowMode::Fullscreen)),
+            flui_platform::WindowCommand::HoldOrientation(orientation) => {
+                self.ask_screen(|screen| screen.ask_orientation(orientation))
+            }
+            flui_platform::WindowCommand::SetLevel(flui_platform::WindowLevel::Normal)
             | flui_platform::WindowCommand::RequestAttention(None) => Ok(()),
             other => Err(crate::window::state::not_carried_out(&other)),
         }
@@ -1148,6 +1197,19 @@ impl PlatformWindow for AndroidWindow {
 }
 
 impl AndroidWindow {
+    /// Ask something of the Activity's screen, which is the window's that has
+    /// replaced this one.
+    fn ask_screen(&self, ask: impl FnOnce(&ActivityScreen) -> bool) -> Result<(), ApplyError> {
+        if !self.geometry_live.load(Ordering::Acquire) {
+            return Err(ApplyError::Closed);
+        }
+        if ask(&self.screen) {
+            system_chrome::write(&self.app, self.api, &self.screen, &self.owner_signal);
+        }
+        ActivityWindow::settle_screen(self);
+        Ok(())
+    }
+
     /// How any thread asks this window for a frame.
     fn redraw(&self) -> AndroidRedraw {
         AndroidRedraw {
@@ -1331,6 +1393,7 @@ mod insets {
     };
     use crate::window::activity_insets::Edges;
     pub(super) use crate::window::activity_insets::Sample;
+    use crate::window::activity_screen::{ActivityScreen, bars_shown};
     use crate::window::keyboard_motion::KeyboardMotion;
 
     #[derive(Clone, Copy)]
@@ -1371,14 +1434,32 @@ mod insets {
 
     /// Must run on Android's Java main thread. The safe area is the system bars
     /// and the display cutout: from API 30 the bars as they are now, so a hidden
-    /// bar (immersive or fullscreen content) reserves no space; below it the
-    /// stable reading, which keeps a hidden bar's space. The keyboard is the
+    /// bar reserves no space; below it the stable reading while the bars are
+    /// shown, since it keeps a hidden bar's space. The keyboard is the
     /// input method's insets (`Type.ime()`) from API 30; below it, the whole
     /// system window bottom once it exceeds the stable one (the input method is
     /// up under `adjustResize`), measured from the window's edge as `Type.ime()`
     /// is, the way AndroidX's `WindowInsetsCompat` reads it. The system gesture
     /// regions are read from API 29.
-    pub(super) fn sample(app: &AndroidApp, api: AndroidApi) -> Option<Sample> {
+    ///
+    /// The bars are first brought to what `screen` asks: below API 30 a dialog or
+    /// a keyboard shows them again, and the insets that change with them are what
+    /// tells.
+    pub(super) fn sample(
+        app: &AndroidApp,
+        api: AndroidApi,
+        screen: &ActivityScreen,
+    ) -> Option<Sample> {
+        crate::owner::android::activity::with_activity(app, |env, activity| {
+            super::system_chrome::bring_up_to_date(env, activity, api, screen)
+        })
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                target: "flui_native::android",
+                %error,
+                "the system bars and the orientation were not set as asked"
+            );
+        });
         crate::owner::android::activity::with_activity(app, |env, activity| {
             let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
             let decor = env.as_cast::<Window<'_>>(&window)?.get_decor_view(env)?;
@@ -1410,6 +1491,7 @@ mod insets {
                 if system_bottom > safe_area[2] {
                     keyboard[2] = system_bottom;
                 }
+                safe_area = bars_shown(safe_area, screen.is_fullscreen());
             }
             if api.since::<DisplayCutout>().is_some() && api.since::<InsetsByType>().is_none() {
                 let cutout = env
@@ -1697,108 +1779,5 @@ mod gesture_exclusion {
     }
 }
 
-pub(crate) mod system_chrome {
-    //! The status-bar icon appearance a window's content asks for.
-    //!
-    //! "Light status bars" in Android's vocabulary means a light bar background
-    //! with dark icons, so [`SystemUiOverlayStyle::Dark`] sets the flag. With
-    //! [`InsetsController`] it goes through
-    //! `WindowInsetsController.setSystemBarsAppearance`; otherwise through the
-    //! `SYSTEM_UI_FLAG_LIGHT_STATUS_BAR` visibility flag, which the floor (API 23)
-    //! has. View calls run on the Java main thread, in submission order.
-
-    use crate::android_sdk::android::app::Activity;
-    use crate::android_sdk::android::view::{View, Window, WindowApi30};
-    use android_activity::AndroidApp;
-
-    use flui_platform::{PlatformSystemChrome, SystemUiOverlayStyle};
-
-    use crate::version::gate::android::{AndroidApi, InsetsController};
-
-    /// `WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS`.
-    const APPEARANCE_LIGHT_STATUS_BARS: i32 = 0x8;
-    /// `View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR`.
-    const SYSTEM_UI_FLAG_LIGHT_STATUS_BAR: i32 = 0x2000;
-
-    /// `PlatformSystemChrome` for the activity's window.
-    pub struct AndroidSystemChrome {
-        app: AndroidApp,
-        api: AndroidApi,
-    }
-
-    impl std::fmt::Debug for AndroidSystemChrome {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("AndroidSystemChrome")
-                .field("api", &self.api)
-                .finish_non_exhaustive()
-        }
-    }
-
-    /// The Activity's window styles the status bar over it.
-    impl crate::host::Chrome<crate::owner::android::ActivityRef> for AndroidSystemChrome {
-        fn for_window(
-            window: &crate::owner::android::ActivityRef,
-        ) -> std::rc::Rc<dyn PlatformSystemChrome> {
-            std::rc::Rc::new(Self {
-                app: window.app.clone(),
-                api: window.api,
-            })
-        }
-    }
-
-    impl PlatformSystemChrome for AndroidSystemChrome {
-        fn set_overlay_style(&self, style: SystemUiOverlayStyle) {
-            let dark_icons = style == SystemUiOverlayStyle::Dark;
-            let app = self.app.clone();
-            let api = self.api;
-            crate::owner::android::main_thread::run(
-                &self.app,
-                "status bar appearance",
-                move || {
-                    if let Err(error) = apply(&app, api, dark_icons) {
-                        tracing::warn!(%error, "status bar appearance was not applied");
-                    }
-                },
-            );
-        }
-    }
-
-    /// Must run on the Java main thread.
-    fn apply(
-        app: &AndroidApp,
-        api: AndroidApi,
-        dark_icons: bool,
-    ) -> Result<(), flui_platform::PreferenceQueryError> {
-        crate::owner::android::activity::with_activity(app, |env, activity| {
-            let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
-            if api.since::<InsetsController>().is_some() {
-                let controller = env
-                    .as_cast::<WindowApi30<'_>>(&window)?
-                    .get_insets_controller(env)?;
-                if !controller.is_null() {
-                    let appearance = if dark_icons {
-                        APPEARANCE_LIGHT_STATUS_BARS
-                    } else {
-                        0
-                    };
-                    controller.set_system_bars_appearance(
-                        env,
-                        appearance,
-                        APPEARANCE_LIGHT_STATUS_BARS,
-                    )?;
-                    return Ok(());
-                }
-            }
-            let decor = env.as_cast::<Window<'_>>(&window)?.get_decor_view(env)?;
-            let decor = env.as_cast::<View<'_>>(&decor)?;
-            let flags = decor.get_system_ui_visibility(env)?;
-            let flags = if dark_icons {
-                flags | SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-            } else {
-                flags & !SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-            };
-            decor.set_system_ui_visibility(env, flags)?;
-            Ok(())
-        })
-    }
-}
+#[path = "android/system_chrome.rs"]
+pub(crate) mod system_chrome;

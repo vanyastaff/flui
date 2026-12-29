@@ -53,5 +53,10 @@ expression: "render(&FACTS, &framework_declarations(&[\"http\"]))"
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <provider
+            android:name="dev.flui.platform.FluiClips"
+            android:authorities="com.example.notes.flui.clips"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

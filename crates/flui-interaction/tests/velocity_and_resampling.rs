@@ -1587,7 +1587,7 @@ fn terminal_tag(event: &PointerEvent) -> Option<(char, u64)> {
 #[test]
 fn resampler_keeps_terminals_in_order_with_monotonic_time() {
     let goals = Goals::new();
-    let ended = goals.must("contacts ended between other events");
+    let ended = goals.must("more than one contact ended");
     let made = goals.must("a move was made between two that came");
     proptest!(|(
         ops in prop::collection::vec(op(), 1..260),

@@ -13,6 +13,7 @@ use super::content::{BoundaryContent, EntryIndex, LinkRole};
 use super::cull::{SubtreeCull, SubtreeCullScratch};
 use super::footprint::RedrawScratch;
 use super::geometry::{Geometry, Scope};
+use super::holders::{Feature, HolderSpares, Holders};
 use super::id::{Lineage, NodeKey, SceneNodeId, SceneVersionId};
 use super::owner::Placement;
 use super::popups::Popups;
@@ -246,11 +247,7 @@ pub(crate) struct VersionInner {
     pub(crate) links: Table<LinkUsers>,
     /// By `TextureId` value.
     pub(crate) textures: Table<TextureUsers>,
-    /// The nodes whose content holds an effect that reads pixels outside the
-    /// content under it, by slot.
-    pub(crate) filtered: Table<NodeKey>,
-    /// The nodes whose content states a track (ADR-0439 §4), by slot.
-    pub(crate) tracked: Table<NodeKey>,
+    pub(crate) holders: Holders,
     /// The popups the scene shows.
     pub(crate) popups: Popups,
     /// Total node retirements applied on this lineage.
@@ -273,8 +270,7 @@ pub(crate) struct VersionSpares {
     nodes: Spares<NodeRecord>,
     links: Spares<LinkUsers>,
     textures: Spares<TextureUsers>,
-    filtered: Spares<NodeKey>,
-    tracked: Spares<NodeKey>,
+    holders: HolderSpares,
     /// Version records whose tables were taken out.
     versions: SmallVec<[Arc<VersionInner>; SPARE_VERSIONS]>,
 }
@@ -285,8 +281,7 @@ impl VersionSpares {
         self.nodes.absorb(&mut other.nodes);
         self.links.absorb(&mut other.links);
         self.textures.absorb(&mut other.textures);
-        self.filtered.absorb(&mut other.filtered);
-        self.tracked.absorb(&mut other.tracked);
+        self.holders.absorb(&mut other.holders);
         while self.versions.len() < SPARE_VERSIONS {
             let Some(record) = other.versions.pop() else {
                 return;
@@ -316,8 +311,7 @@ impl VersionSpares {
         self.nodes.len()
             + self.links.len()
             + self.textures.len()
-            + self.filtered.len()
-            + self.tracked.len()
+            + self.holders.len()
             + self.versions.len()
     }
 }
@@ -340,8 +334,7 @@ impl SceneVersion {
         std::mem::take(&mut inner.nodes).harvest(&mut spares.nodes, failed);
         std::mem::take(&mut inner.links).harvest(&mut spares.links, failed);
         std::mem::take(&mut inner.textures).harvest(&mut spares.textures, failed);
-        std::mem::take(&mut inner.filtered).harvest(&mut spares.filtered, failed);
-        std::mem::take(&mut inner.tracked).harvest(&mut spares.tracked, failed);
+        std::mem::take(&mut inner.holders).harvest(&mut spares.holders, failed);
         if spares.versions.len() < SPARE_VERSIONS {
             spares.versions.push(record);
         }
@@ -484,6 +477,15 @@ impl SceneVersion {
         }
     }
 
+    /// The layers whose subtrees the surface of `popup` shows over its page, cut to it, in the
+    /// order the window paints them: each with the map from the space it holds to the device pixels of
+    /// the page, from the corner of the page ([`OverPopupsLayer`](crate::OverPopupsLayer)). One
+    /// that meets no part of the page is left out.
+    pub fn over_popup(&self, popup: PopupId) -> impl Iterator<Item = (EntryAddress, Matrix4)> + '_ {
+        let over = self.0.popups.over(popup, Geometry::new(&self.0));
+        over.map(|(at, to_page)| (self.address(at), to_page))
+    }
+
     /// The version that last changed what the surface of `popup` shows, `None` where the root
     /// reaches no layer of it. The damage a patch answers is of the window's surface alone: a
     /// popup's is drawn again where this is another version than the one it was drawn from, as
@@ -601,9 +603,9 @@ impl SceneVersion {
     pub fn filtered_nodes(&self) -> impl Iterator<Item = SceneNodeId> + '_ {
         let lineage = self.lineage();
         self.0
-            .filtered
-            .iter()
-            .map(move |(_, key)| SceneNodeId::new(lineage, *key))
+            .holders
+            .of(Feature::Closure)
+            .map(move |key| SceneNodeId::new(lineage, key))
     }
 
     /// The last time a track of the scene settles at, `None` for a scene that states no
@@ -613,9 +615,22 @@ impl SceneVersion {
     #[must_use]
     pub fn tracks_settle_at(&self) -> Option<TrackTime> {
         self.0
-            .tracked
-            .iter()
-            .filter_map(|(_, key)| self.0.record(*key)?.content().tracks_settle_at())
+            .holders
+            .of(Feature::Track)
+            .filter_map(|key| self.0.record(key)?.content().tracks_settle_at())
+            .max()
+    }
+
+    /// When the last track that comes to rest does (ADR-0439 §6), whatever moves without end beside
+    /// it; `None` for a scene with no other track than such. Reads each layer that states a track and
+    /// allocates nothing.
+    #[must_use]
+    pub fn tracks_rest_at(&self) -> Option<TrackTime> {
+        (self.0.holders.of(Feature::Track))
+            .filter_map(|key| Some(self.0.record(key)?.content()))
+            .flat_map(|content| content.tracked_layers())
+            .filter_map(|(_, layer)| layer.track_settles_at())
+            .filter(|settles| *settles < TrackTime::REST)
             .max()
     }
 
@@ -722,8 +737,7 @@ impl VersionInner {
         self.nodes.lend_spares(&mut spares.nodes);
         self.links.lend_spares(&mut spares.links);
         self.textures.lend_spares(&mut spares.textures);
-        self.filtered.lend_spares(&mut spares.filtered);
-        self.tracked.lend_spares(&mut spares.tracked);
+        self.holders.lend_spares(&mut spares.holders);
     }
 
     /// Hands back the spares the tables' writes left.
@@ -731,8 +745,7 @@ impl VersionInner {
         self.nodes.return_spares(&mut spares.nodes);
         self.links.return_spares(&mut spares.links);
         self.textures.return_spares(&mut spares.textures);
-        self.filtered.return_spares(&mut spares.filtered);
-        self.tracked.return_spares(&mut spares.tracked);
+        self.holders.return_spares(&mut spares.holders);
     }
 
     /// The record `key` names, `None` for an empty slot or another
@@ -807,12 +820,7 @@ impl VersionInner {
                 .get_or_default(texture.get(), cost)
                 .push(Address { node, entry });
         }
-        if content.is_filtered() {
-            self.filtered.insert(node.table_key(), node, cost);
-        }
-        if content.tracks_settle_at().is_some() {
-            self.tracked.insert(node.table_key(), node, cost);
-        }
+        self.holders.insert(node, content, cost);
     }
 }
 
@@ -953,23 +961,25 @@ mod annotations {
     use flui_foundation::geometry::Point;
     use smallvec::SmallVec;
 
-    use super::{EntryAddress, SceneVersion};
+    use super::{Address, EntryAddress, Feature, NodeKey, SceneVersion};
     use crate::layer::Layer;
-    use crate::scene::content::{Entry, EntryIndex};
-    use crate::scene::id::SceneNodeId;
+    use crate::scene::content::EntryIndex;
 
-    /// The working vector of [`SceneVersion::find_annotation_with`], kept by
-    /// a caller that probes every frame so a probe allocates only when the
-    /// scene outgrows what an earlier one held: one point per effect of the
-    /// boundaries on the walk's path, the first 32 inline.
+    /// The working vectors of [`SceneVersion::find_annotation_with`], kept by
+    /// a caller that probes every frame so a probe allocates only when a
+    /// region stands deeper than those before it.
     #[derive(Debug, Default)]
     pub struct AnnotationScratch {
-        /// Each effect's point in its own space, by its position among its
-        /// content's effects, each walked content's after its parent's.
-        points: Points,
+        /// The way from the root to the region read: the slot in each content above it, then its
+        /// own entry. Later in paint order is greater, and a region is greater than one around it.
+        way: SmallVec<[EntryIndex; 16]>,
+        /// The way to the topmost region found.
+        topmost: SmallVec<[EntryIndex; 16]>,
+        /// The nodes on `way`, the region's own last.
+        nodes: SmallVec<[NodeKey; 16]>,
+        /// The effects over the entry read in its content, innermost first.
+        above: SmallVec<[EntryIndex; 16]>,
     }
-
-    type Points = SmallVec<[Option<Point<f64>>; 32]>;
 
     impl SceneVersion {
         /// The topmost `T` an annotated region holds at `point` on the
@@ -981,9 +991,12 @@ mod annotations {
             self.find_annotation_with(point, &mut AnnotationScratch::default())
         }
 
-        /// [`Self::find_annotation`], walking in `scratch`'s vector: a probe
+        /// [`Self::find_annotation`], working in `scratch`'s vectors: a probe
         /// made every frame keeps one and asks the heap for nothing once it
-        /// holds room for the scene's effects.
+        /// holds room for the scene's depth.
+        ///
+        /// It reads the regions of the scene and the chain over each, so a scene without one
+        /// costs nothing, however many boundaries it holds.
         #[must_use]
         pub fn find_annotation_with<T: Any + Send + Sync>(
             &self,
@@ -993,127 +1006,136 @@ mod annotations {
             if !(point.x.is_finite() && point.y.is_finite()) {
                 return None;
             }
-            let root = self.node(self.root())?;
-            let offset = root.placement().offset();
-            let local = Point::new(point.x - offset.dx, point.y - offset.dy);
-            if !(local.x.is_finite() && local.y.is_finite()) {
-                return None;
+            let AnnotationScratch {
+                way,
+                topmost,
+                nodes,
+                above,
+            } = scratch;
+            let mut found = None;
+            for node in self.0.holders.of(Feature::Annotation) {
+                let Some(record) = self.0.record(node) else {
+                    continue;
+                };
+                if !self.way_to(node, way, nodes) {
+                    continue;
+                }
+                let mut within = None;
+                for &entry in record.content().annotated().iter().rev() {
+                    let layer = record.content().effect_layer(entry);
+                    let Some(Layer::AnnotatedRegion(region)) = layer else {
+                        continue;
+                    };
+                    let Some(value) = region.value().downcast::<T>() else {
+                        continue;
+                    };
+                    way.push(entry);
+                    if found.is_some() && *way <= *topmost {
+                        // The regions before it lie lower still.
+                        break;
+                    }
+                    let at =
+                        *within.get_or_insert_with(|| self.point_in_node(nodes, way, above, point));
+                    let at = at.and_then(|at| self.point_under(node, entry, above, at));
+                    if at.is_some_and(|at| {
+                        region.is_sized_by_parent() || region.bounds().contains(at)
+                    }) {
+                        found = Some(value);
+                        topmost.clear();
+                        topmost.extend_from_slice(way);
+                        break;
+                    }
+                    way.pop();
+                }
             }
-            self.annotation_in(self.root(), local, &mut scratch.points)
-        }
-
-        /// The topmost `T` in `node`'s content at `point`, in the node's own
-        /// space. Its effects' points go into `points` past what it holds,
-        /// which is left as it was found, so the walk holds the points of
-        /// one path of boundaries at a time.
-        fn annotation_in<T: Any + Send + Sync>(
-            &self,
-            node: SceneNodeId,
-            point: Point<f64>,
-            points: &mut Points,
-        ) -> Option<Arc<T>> {
-            let base = points.len();
-            let found = self.annotation_in_content(node, point, points, base);
-            points.truncate(base);
             found
         }
 
-        /// [`Self::annotation_in`]'s walk, its content's effects at
-        /// `points[base..]`.
-        fn annotation_in_content<T: Any + Send + Sync>(
+        /// Fills `way` with the slots from the root down to `node`, and `nodes` with the nodes that
+        /// hold them and `node` itself; whether the root reaches it.
+        fn way_to(
             &self,
-            node: SceneNodeId,
+            node: NodeKey,
+            way: &mut SmallVec<[EntryIndex; 16]>,
+            nodes: &mut SmallVec<[NodeKey; 16]>,
+        ) -> bool {
+            way.clear();
+            nodes.clear();
+            nodes.push(node);
+            while let Some(slot) = nodes.last().and_then(|&node| self.0.slot_of(node)) {
+                way.push(slot.entry);
+                nodes.push(slot.node);
+            }
+            way.reverse();
+            nodes.reverse();
+            nodes.first() == Some(&self.0.root)
+        }
+
+        /// `point` on the surface in the space of the last of `nodes`, through the slot of `way` in
+        /// each of the others; `None` where an effect on the way does not take it.
+        fn point_in_node(
+            &self,
+            nodes: &[NodeKey],
+            way: &[EntryIndex],
+            above: &mut SmallVec<[EntryIndex; 16]>,
             point: Point<f64>,
-            points: &mut Points,
-            base: usize,
-        ) -> Option<Arc<T>> {
-            let content = Arc::clone(self.node(node)?.content());
+        ) -> Option<Point<f64>> {
+            let mut at = point;
+            for (index, &node) in nodes.iter().enumerate() {
+                let offset = self.0.record(node)?.placement().offset();
+                at = Point::new(at.x - offset.dx, at.y - offset.dy);
+                if index + 1 < nodes.len() {
+                    at = self.point_under(node, way[index], above, at)?;
+                }
+            }
+            (at.x.is_finite() && at.y.is_finite()).then_some(at)
+        }
+
+        /// `point` in `node`'s space in the one the effects over the entry at `entry` leave it, `None`
+        /// where one of them does not take it.
+        fn point_under(
+            &self,
+            node: NodeKey,
+            entry: EntryIndex,
+            above: &mut SmallVec<[EntryIndex; 16]>,
+            point: Point<f64>,
+        ) -> Option<Point<f64>> {
+            let content = self.0.record(node)?.content();
             let entries = content.entries();
-            // Only effects and slots can hold a region, so the walk reads the
-            // content's structural entries and never its chunks: a frame that
-            // asks for the system chrome's style costs the content's effects
-            // and slots, however many runs its boundary painted.
-            let structural = content.structural();
-            // Each effect's point in its own space, by its position among the
-            // effects (`points[base..]`), `None` where the effect, or one it
-            // sits under, does not take `point`. An entry's parent is always
-            // an effect.
-            let point_under =
-                |points: &[Option<Point<f64>>], parent: Option<EntryIndex>| match parent {
-                    None => Some(point),
-                    Some(parent) => content
-                        .effect_position(parent)
-                        .and_then(|at| points[base + at]),
-                };
-            for &index in structural {
-                let entry = &entries[index.get()];
-                if let Entry::Effect { .. } = entry {
-                    let layer = content.layer_at(points.len() - base);
-                    let at = point_under(points, entry.parent()).and_then(|under| {
-                        self.point_in_effect(node, index.get(), layer, under)
-                            .filter(|at| layer.clip_admits(*at))
-                    });
-                    points.push(at);
-                }
-            }
-            // Reversed paint order is the tree's topmost-first order: an
-            // effect's descendants and later siblings come before it.
-            let mut effect = points.len() - base;
-            for &index in structural.iter().rev() {
-                match &entries[index.get()] {
-                    Entry::Effect { .. } => {
-                        effect -= 1;
-                        if let Layer::AnnotatedRegion(region) = content.layer_at(effect)
-                            && let Some(at) = points[base + effect]
-                            && (region.is_sized_by_parent() || region.bounds().contains(at))
-                            && let Some(value) = region.value().downcast::<T>()
-                        {
-                            return Some(value);
-                        }
-                    }
-                    Entry::Slot {
-                        node: child,
-                        parent,
-                    } => {
-                        let Some(under) = point_under(points, *parent) else {
-                            continue;
-                        };
-                        let Some(placed) = self.node(*child) else {
-                            continue;
-                        };
-                        let offset = placed.placement().offset();
-                        // The child's effects go past this content's and are
-                        // let go when it returns.
-                        if let Some(found) = self.annotation_in(
-                            *child,
-                            Point::new(under.x - offset.dx, under.y - offset.dy),
-                            points,
-                        ) {
-                            return Some(found);
-                        }
-                    }
-                    // The structural entries hold no chunk.
-                    Entry::Chunk { .. } => {}
-                }
-            }
-            None
+            above.clear();
+            above.extend(std::iter::successors(
+                entries[entry.get()].parent(),
+                |effect| entries[effect.get()].parent(),
+            ));
+            above.iter().rev().try_fold(point, |at, &effect| {
+                self.point_in(node, content.effect_layer(effect)?, effect, at)
+            })
+        }
+
+        /// `point` in the effect's own space, `None` where its clip leaves it out.
+        fn point_in(
+            &self,
+            node: NodeKey,
+            layer: &Layer,
+            entry: EntryIndex,
+            point: Point<f64>,
+        ) -> Option<Point<f64>> {
+            let address = self.address(Address { node, entry });
+            self.point_in_effect(address, layer, point)
+                .filter(|at| layer.clip_admits(*at))
         }
 
         /// `point` in the effect's own space, `None` when its placement
         /// cannot be inverted or resolved.
         fn point_in_effect(
             &self,
-            node: SceneNodeId,
-            index: usize,
+            address: EntryAddress,
             layer: &Layer,
             point: Point<f64>,
         ) -> Option<Point<f64>> {
             let transform = match layer {
                 Layer::Transform(transform) => transform.transform(),
-                Layer::Follower(_) => self.follower_transform(EntryAddress {
-                    node,
-                    entry: crate::scene::content::EntryIndex::at(index),
-                })?,
+                Layer::Follower(_) => self.follower_transform(address)?,
                 _ => {
                     let offset = layer.local_translation();
                     let local = Point::new(point.x - offset.dx, point.y - offset.dy);

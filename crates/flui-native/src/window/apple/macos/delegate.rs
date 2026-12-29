@@ -333,35 +333,32 @@ impl MacOSWindow {
         self.apply_level(fullscreen);
         self.publish_state();
         let window = super::MainWeakWindow::new(self, self.main);
-        crate::owner::apple::macos::exec_async_on_owner(
-            crate::owner::apple::macos::owner_queue(),
-            move || {
-                let Some(window) = window.upgrade() else {
-                    return;
-                };
-                // The held mode first, then the held commands in arrival order: a
-                // fixed size meant for the normal window the held mode leads to
-                // lands after it, held again if that mode set off another step.
-                let after = window.state.borrow_mut().sequence.take_after_step();
-                if let Some(mode) = after.mode
-                    && let Err(error) = window.change_mode(mode)
-                {
-                    tracing::debug!(%error, "a window could not finish changing mode");
-                }
-                for command in after.commands {
-                    match command {
-                        HeldCommand::FixedSize => {
-                            match window.set_style_bit(NSWindowStyleMask::Resizable, false) {
-                                Ok(()) => window.publish_state(),
-                                Err(error) => {
-                                    tracing::debug!(%error, "a window could not be made fixed-size");
-                                }
+        crate::owner::apple::macos::exec_async_on_owner(move || {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            // The held mode first, then the held commands in arrival order: a
+            // fixed size meant for the normal window the held mode leads to
+            // lands after it, held again if that mode set off another step.
+            let after = window.state.borrow_mut().sequence.take_after_step();
+            if let Some(mode) = after.mode
+                && let Err(error) = window.change_mode(mode)
+            {
+                tracing::debug!(%error, "a window could not finish changing mode");
+            }
+            for command in after.commands {
+                match command {
+                    HeldCommand::FixedSize => {
+                        match window.set_style_bit(NSWindowStyleMask::Resizable, false) {
+                            Ok(()) => window.publish_state(),
+                            Err(error) => {
+                                tracing::debug!(%error, "a window could not be made fixed-size");
                             }
                         }
                     }
                 }
-            },
-        );
+            }
+        });
     }
 
     /// Handle window resize event
@@ -423,6 +420,7 @@ impl MacOSWindow {
         // The application came forward: an `Activate` owes no attention.
         self.attention.borrow_mut().settle();
         self.text_key_window_changed();
+        self.take_menu_bar();
         self.publish_state();
         // Key-window status is what VoiceOver treats as view focus; the
         // delegate delivers this on the main thread.
@@ -518,6 +516,7 @@ impl MacOSWindow {
         // A closed window owes no attention.
         attention::put_away(&self.attention, self.main, self.id);
         self.dock.ask(self.main, None);
+        self.leave_menu_bar();
         self.screen_on.let_go();
         failure.contain(|| {
             self.delivery.dispatch_close();

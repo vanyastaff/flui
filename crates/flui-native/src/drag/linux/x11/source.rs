@@ -16,7 +16,7 @@
 //! the last one is answered, the newest held meanwhile; a release while one
 //! waits sends the held one first. The release of the drag's own button drops
 //! on a target that accepted with an action the runtime allows and leaves one
-//! that did not. Escape leaves and cancels. A drop ends at the target's
+//! that did not, or that is not on the screen any more. Escape leaves and cancels. A drop ends at the target's
 //! `XdndFinished` with an allowed action, or as cancelled when none comes
 //! within [`FINISH_TIMEOUT`]. Another client taking `XdndSelection` ends the
 //! session as cancelled.
@@ -56,9 +56,9 @@ use x11rb::errors::ConnectionError;
 use x11rb::protocol::Event;
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    self, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, KeyButMask, PropMode, Property,
-    PropertyNotifyEvent, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, SelectionRequestEvent,
-    WindowClass,
+    self, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, KeyButMask, MapState, PropMode,
+    Property, PropertyNotifyEvent, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
+    SelectionRequestEvent, WindowClass,
 };
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{COPY_FROM_PARENT, CURRENT_TIME, NONE};
@@ -738,6 +738,10 @@ impl X11Drag {
             self.put_session(session);
             return;
         }
+        // A target that went since the pointer last moved, as a menu that closed, would take no drop.
+        if let Some(gone) = (session.over).take_if(|over| !self.is_shown(over.target)) {
+            self.leave_visit(&gone);
+        }
         let then = match session.over.as_ref() {
             Some(over) if over.asked => {
                 session.phase = Phase::Released {
@@ -1393,6 +1397,13 @@ impl X11Drag {
             }
         }
         None
+    }
+
+    /// Whether `target` is a window on the screen still.
+    fn is_shown(&self, target: xproto::Window) -> bool {
+        let asked = self.connection.xcb().get_window_attributes(target);
+        let read = asked.ok().and_then(|cookie| cookie.reply().ok());
+        read.is_some_and(|read| read.map_state == MapState::VIEWABLE)
     }
 
     fn take_session(&self) -> Option<Session> {

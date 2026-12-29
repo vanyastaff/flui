@@ -233,6 +233,8 @@ pub(super) struct GpuReplay {
     pub(super) edges: edge_rects::EdgePolicy,
     /// Scratch room for what the fills of the segment being flushed bind.
     shader_fills: Vec<flush::shader_fills::PreparedFill>,
+    /// The filtered backdrops the panes of the segment being flushed show.
+    beneath_bindings: Vec<flush::BeneathBinding>,
 }
 
 // `submit` and all flush methods accept `device`, `queue`, `pipelines`,
@@ -306,6 +308,7 @@ impl GpuReplay {
             external_linear_sampler: device
                 .create_sampler(&crate::pipelines::samplers::EXTERNAL_LINEAR),
             external_bindings: rustc_hash::FxHashMap::default(),
+            beneath_bindings: Vec::new(),
             yuv_conversions: rustc_hash::FxHashMap::default(),
             texture_batch: InstanceBatch::new(1024),
             glyph_bindings: None,
@@ -339,6 +342,13 @@ impl GpuReplay {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn compact_box_drawn(&self) -> bool {
         self.early_z.compact_box_drawn()
+    }
+
+    /// The depths of the boxes of the last early-Z pass
+    /// ([`flush::early_z::EarlyZState::box_depths`]).
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn early_z_box_depths(&self) -> Option<Vec<(f32, bool)>> {
+        self.early_z.box_depths()
     }
 
     /// Whether an early-Z pass drew a glyph through the compact glyph shader
@@ -380,6 +390,7 @@ impl GpuReplay {
         self.gradient_stops.release_scratch();
         self.early_z.release_scratch();
         self.shader_fills = Vec::new();
+        self.beneath_bindings = Vec::new();
         self.unclipped_path_bind_group = None;
     }
 
@@ -387,6 +398,7 @@ impl GpuReplay {
         // Release the cloned glyph atlas bind group so a subsequent atlas grow
         // or Critical reset drops the old GPU pages immediately.
         self.glyph_bindings = None;
+        self.beneath_bindings.clear();
         self.external_bindings.retain(|_, captured| {
             if captured.allocation.is_alive() {
                 captured.charge = None;

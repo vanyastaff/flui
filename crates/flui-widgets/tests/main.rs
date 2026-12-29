@@ -38,7 +38,9 @@ mod keyboard_focus;
 mod keyboard_modifiers;
 mod motion_tracks;
 mod nested_scroll;
+mod phone_screen;
 mod pointer_vocabulary;
+mod random_trees;
 mod refresh_indicator;
 mod reorderable;
 mod reorderable_grid;
@@ -144,6 +146,8 @@ mod editable_text_lines;
 )]
 #[path = "editable_text_platform_selection.rs"]
 mod editable_text_platform_selection;
+#[path = "editable_text_spelling.rs"]
+mod editable_text_spelling;
 #[path = "editing_value.rs"]
 mod editing_value;
 #[path = "equal_views.rs"]
@@ -199,6 +203,7 @@ mod image_display_size;
 #[path = "implicit_animations.rs"]
 mod implicit_animations;
 mod intent_arguments;
+mod item_effect;
 #[path = "layer_inspection.rs"]
 mod layer_inspection;
 #[path = "layout_builder.rs"]
@@ -210,10 +215,14 @@ mod lazy_grid;
 #[path = "lazy_list.rs"]
 mod lazy_list;
 mod lazy_window_cap;
+#[path = "list_wheel.rs"]
+mod list_wheel;
 #[path = "listenable_relays.rs"]
 mod listenable_relays;
 #[path = "listener.rs"]
 mod listener;
+#[path = "live_color.rs"]
+mod live_color;
 #[path = "localizations.rs"]
 mod localizations;
 #[path = "media_query_fields.rs"]
@@ -222,6 +231,7 @@ mod media_query_fields;
 mod menu_anchor;
 #[path = "menu_bar.rs"]
 mod menu_bar;
+mod menu_bar_system;
 #[path = "menu_entries.rs"]
 mod menu_entries;
 #[path = "menu_page_actions.rs"]
@@ -363,6 +373,8 @@ mod sliver_table;
 mod sliver_table_reveal;
 #[path = "sliver_visibility.rs"]
 mod sliver_visibility;
+#[path = "snap_step.rs"]
+mod snap_step;
 #[path = "stack_positioned.rs"]
 mod stack_positioned;
 #[path = "sticky_rows.rs"]

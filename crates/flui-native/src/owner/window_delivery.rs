@@ -26,6 +26,7 @@ use static_assertions::assert_not_impl_any;
 
 use flui_platform::input::capabilities::{InputCapabilities, PointerKindSet};
 use flui_platform::input::pointer::PointerEvent;
+use flui_platform::menu::{MenuBarEvent, MenuEntryId};
 use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
@@ -234,14 +235,12 @@ enum Delivery {
     )]
     LocationRequested(String),
     #[cfg_attr(
-        any(not(test), target_arch = "wasm32"),
-        expect(
-            dead_code,
-            reason = "constructed once Android API 34+ OnBackAnimationCallback lands in classes.dex (docs/gaps.md)"
-        )
+        not(any(target_os = "android", all(test, not(target_arch = "wasm32")))),
+        expect(dead_code, reason = "constructed by Android's back callback")
     )]
     BackGesture(flui_platform::BackGestureEvent),
     Popup(flui_foundation::PopupId, PopupEvent),
+    MenuBar(MenuBarEvent),
     /// A deferred [`WindowDelivery::clear`]: queued instead of run inline
     /// when the window's FIFO is already draining (a close issued from inside
     /// one of its handler's methods), so every delivery queued ahead of it,
@@ -1006,6 +1005,9 @@ impl WindowDelivery {
             Delivery::Popup(id, event) => {
                 call(&self.handler(), |handler| handler.popup(id, event)).or_resume(());
             }
+            Delivery::MenuBar(event) => {
+                call(&self.handler(), |handler| handler.menu_bar(event)).or_resume(());
+            }
             #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
             Delivery::HostWork(_) => unreachable!("BUG: the work of the host ran above"),
             Delivery::Clear(_) | Delivery::Diagnostic(_) => {
@@ -1245,11 +1247,8 @@ impl WindowDelivery {
     /// Deliver a live predictive-back gesture update (Android 14+
     /// `OnBackAnimationCallback`, ADR-0547) in the window's causal FIFO.
     #[cfg_attr(
-        any(not(test), target_arch = "wasm32"),
-        expect(
-            dead_code,
-            reason = "called once Android API 34+ OnBackAnimationCallback lands in classes.dex (docs/gaps.md)"
-        )
+        not(any(target_os = "android", all(test, not(target_arch = "wasm32")))),
+        expect(dead_code, reason = "called by Android's back callback")
     )]
     pub(crate) fn dispatch_back_gesture(&self, event: flui_platform::BackGestureEvent) {
         self.drain(Delivery::BackGesture(event));
@@ -1258,6 +1257,25 @@ impl WindowDelivery {
     /// Deliver what became of popup `id` of the window (ADR-0536 §4, §9).
     pub(crate) fn dispatch_popup(&self, id: flui_foundation::PopupId, event: PopupEvent) {
         self.drain(Delivery::Popup(id, event));
+    }
+
+    /// Deliver what the user did in the system's menu bar with the window's
+    /// menus (ADR-0557 §9).
+    pub(crate) fn dispatch_menu_bar(&self, event: MenuBarEvent) {
+        self.drain(Delivery::MenuBar(event));
+    }
+
+    /// Whether entry `id` of those menus can be chosen (ADR-0557 §8): no while
+    /// a method of the handler runs, which this is asked from inside of then.
+    pub(crate) fn is_menu_entry_enabled(&self, id: MenuEntryId) -> bool {
+        if self.dispatch.borrow().dispatching {
+            return false;
+        }
+        match call(&self.handler(), |handler| handler.is_menu_entry_enabled(id)) {
+            Called::Returned(is_enabled) => is_enabled,
+            Called::Vacant => false,
+            Called::Panicked(failure) => failure.resume(),
+        }
     }
 
     /// Tell the handler of a surface popup `id` has or is about to lose (ADR-0536 §5), at once

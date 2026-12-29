@@ -33,12 +33,13 @@
 
 use flui_foundation::geometry::{Size, WindowMetrics};
 
+use crate::menu::MenuBarPicture;
 use crate::window::capabilities::Publication;
 use crate::window::popup::{PopupArea, PopupCommand};
 use crate::{
     Attention, CapabilityParts, CursorGrab, DisplayId, InvalidGeometry, NormalGeometry,
-    Unsupported, WindowCapabilities, WindowCapability, WindowExecutionState, WindowExtent,
-    WindowFrame, WindowGeometry, WindowIcon, WindowInsets, WindowPosition,
+    ScreenOrientation, Unsupported, WindowCapabilities, WindowCapability, WindowExecutionState,
+    WindowExtent, WindowFrame, WindowGeometry, WindowIcon, WindowInsets, WindowPosition,
 };
 
 /// The monotone version of a [`WindowState`]. Never wraps.
@@ -96,8 +97,9 @@ pub enum WindowMode {
     Minimized,
     /// Filling the display's usable area, with its frame.
     Maximized,
-    /// Borderless on the whole display. Exclusive video-mode changes are not
-    /// part of this contract.
+    /// Borderless on the whole display; on a phone the system bars are hidden
+    /// too, which a swipe from the edge shows for a moment without leaving the
+    /// mode. Exclusive video-mode changes are not part of this contract.
     Fullscreen,
 }
 
@@ -887,12 +889,29 @@ pub enum WindowCommand {
     /// user's own hand is stronger: a lock, a closed lid or a power button is not
     /// held up. Not a fact of the snapshot.
     KeepScreenOn(bool),
+    /// Hold the screen of a phone or a tablet in this orientation, in place of
+    /// the one asked for before, or let it turn as the application's package
+    /// says (`None`, admitted on every window).
+    ///
+    /// The system applies it to the application in front alone, so it stays
+    /// asked for while the window is out of sight, and ends with the window. A
+    /// request: a large display of Android refuses it without a word, a browser
+    /// takes it only while the page is fullscreen, and the content's size is
+    /// what tells (ADR-0567 §2). Not a fact of the snapshot.
+    HoldOrientation(Option<ScreenOrientation>),
     /// Show, move or take away a popup of the window: a surface of its own
     /// past the window's edge (ADR-0536). A popup goes where the snapshot's
     /// [`popup_area`](WindowState::popup_area) says it may, and leaves the
     /// screen with the window. Not a
     /// fact of the snapshot.
     Popup(PopupCommand),
+    /// Show these menus in the system's menu bar while the user works in this
+    /// window, in place of those it was given before (ADR-0557 §3). `None`, as
+    /// at open, leaves the system's standard menus alone. The host asks and
+    /// tells of them through [`WindowHandler::menu_bar`](crate::WindowHandler::menu_bar)
+    /// and [`WindowHandler::is_menu_entry_enabled`](crate::WindowHandler::is_menu_entry_enabled).
+    /// Not a fact of the snapshot.
+    MenuBar(Option<Box<MenuBarPicture>>),
 }
 
 impl WindowCommand {
@@ -934,6 +953,8 @@ impl WindowCommand {
             | Self::RequestAttention(_)
             | Self::ExcludeFromCapture(_)
             | Self::KeepScreenOn(_)
+            | Self::HoldOrientation(_)
+            | Self::MenuBar(_)
             | Self::Popup(PopupCommand::Close(_)) => Ok(()),
         }
         .map_err(AdmissionError::InvalidGeometry)

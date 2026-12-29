@@ -400,6 +400,15 @@ fn an_image_command_names_its_image_by_size_and_pixels() {
 ///
 /// Red-check: leave the blocks out of the digest and the changed block prints the same line;
 /// leave the format out and the other format does.
+/// ```diff
+/// src/testing/seam.rs
+/// -                    digest.write(level.bytes());
+/// +                    let _ = level;
+/// ```
+/// ```diff
+/// src/testing/seam.rs
+/// -                digest.write_u32(ktx2.format().vk_format());
+/// ```
 #[test]
 fn a_ktx2_image_command_names_its_image_by_size_format_and_blocks() {
     use flui_painting::paint::{Ktx2Format, Ktx2Image};
@@ -466,9 +475,9 @@ fn textured(ids: [u64; 3]) -> TreeNode {
     );
     ids.into_iter().fold(column, |column, id| {
         column.child(
-            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                8.0, 8.0,
-            ))))
+            box_node(Mounted::new(RenderConstrainedBox::new(
+                BoxConstraints::tight(Size::new(8.0, 8.0)),
+            )))
             .child(box_node(RenderTexture::new(
                 TextureId::new(id),
                 FilterQuality::None,
@@ -943,7 +952,7 @@ fn the_semantics_record_says_what_a_node_announces() {
     // A blocked node offers none of the actions its configuration declares.
     let expected = [
         concat!(
-            "SemanticsNode  rect=0,0 20x600  reveal_rect=0,0 20x600  clips_children=false",
+            "SemanticsNode  rect=0,0 20x600  reveal_rect=0,0 20x600  clips_children=false  popup_page=false",
             "  role=none  label=none  value=none  hint=none  tooltip=none",
             "  fallback_label=none  placeholder=none",
             "  heading_level=none  toggled=none  selected=none  expanded=none  enabled=none",
@@ -958,7 +967,7 @@ fn the_semantics_record_says_what_a_node_announces() {
             "  custom_actions=[]",
         ),
         concat!(
-            "  SemanticsNode  rect=0,0 20x10  reveal_rect=0,0 20x10  clips_children=false",
+            "  SemanticsNode  rect=0,0 20x10  reveal_rect=0,0 20x10  clips_children=false  popup_page=false",
             "  role=button  label=\"Save\"  value=\"draft\"  hint=\"stores the draft\"",
             "  tooltip=\"Save the draft\"  fallback_label=none  placeholder=\"untitled\"  heading_level=none",
             "  toggled=On  selected=true  expanded=false  enabled=none  read_only=none",
@@ -974,7 +983,7 @@ fn the_semantics_record_says_what_a_node_announces() {
             "  custom_actions=[\"Archive\"]",
         ),
         concat!(
-            "  SemanticsNode  rect=0,10 20x10  reveal_rect=0,10 20x10  clips_children=false",
+            "  SemanticsNode  rect=0,10 20x10  reveal_rect=0,10 20x10  clips_children=false  popup_page=false",
             "  role=none  label=\"Blocked\"  value=none  hint=none  tooltip=none",
             "  fallback_label=none  placeholder=none  heading_level=none  toggled=none  selected=none",
             "  expanded=none  enabled=none  read_only=none  focusable=none  focused=none",

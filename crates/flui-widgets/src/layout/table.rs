@@ -298,6 +298,7 @@ impl Table {
     }
 
     /// Builder: set the text baseline used by `TableCellVerticalAlignment::Baseline` cells.
+    /// Without one they stand at the top.
     #[must_use]
     pub fn text_baseline(mut self, baseline: TextBaseline) -> Self {
         self.text_baseline = Some(baseline);

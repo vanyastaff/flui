@@ -7,6 +7,7 @@ use flui_foundation::geometry::Size;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_objects::{RenderColoredBox, RenderOpacity, RenderPadding, RenderRepaintBoundary};
 use flui_rendering::layout::Mounted;
+use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::{constraints::BoxConstraints, pipeline::PipelineOwner, testing::SceneHost};
 
 #[global_allocator]
@@ -16,11 +17,11 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 fn committed_transform_queries_reuse_ancestry_storage() {
     for depth in [1, 12, 100] {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let root = owner.set_root_render_object(Box::new(RenderPadding::all(1.0)));
+        let root = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::all(1.0))));
         let mut parent = root;
         for _ in 1..depth {
             parent = owner
-                .insert_child_render_object(parent, Box::new(RenderPadding::all(1.0)))
+                .insert_child_render_object(parent, Box::new(Mounted::new(RenderPadding::all(1.0))))
                 .expect("padding attaches");
         }
         let leaf = owner
@@ -106,7 +107,7 @@ fn warm_hit_tests_reuse_their_result_storage() {
         .insert_child_render_object(root, Box::new(RenderColoredBox::red(40.0, 40.0)))
         .expect("first flow child attaches");
     let padding = owner
-        .insert_child_render_object(root, Box::new(RenderPadding::all(1.0)))
+        .insert_child_render_object(root, Box::new(Mounted::new(RenderPadding::all(1.0))))
         .expect("padding attaches");
     let transform = owner
         .insert_child_render_object(
@@ -158,16 +159,16 @@ fn warm_hit_tests_reuse_their_result_storage() {
 #[test]
 fn a_warm_subtree_removal_allocates_nothing() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let root = owner.set_root_render_object(Box::new(RenderPadding::all(1.0)));
+    let root = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::all(1.0))));
     let mut removals = Vec::new();
     for _ in 0..3 {
         let item = owner
-            .insert_child_render_object(root, Box::new(RenderPadding::all(2.0)))
+            .insert_child_render_object(root, Box::new(Mounted::new(RenderPadding::all(2.0))))
             .expect("item attaches");
         let mut parent = item;
         for _ in 0..6 {
             parent = owner
-                .insert_child_render_object(parent, Box::new(RenderPadding::all(1.0)))
+                .insert_child_render_object(parent, Box::new(Mounted::new(RenderPadding::all(1.0))))
                 .expect("padding attaches");
         }
         owner
@@ -246,7 +247,7 @@ impl WideColumn {
         for _ in 0..rows {
             attach(column, Box::new(RenderColoredBox::red(4.0, 4.0)));
         }
-        let beside = attach(root, Box::new(RenderPadding::all(1.0)));
+        let beside = attach(root, Box::new(Mounted::new(RenderPadding::all(1.0))));
         attach(beside, Box::new(RenderColoredBox::red(4.0, 4.0)));
         owner.set_root_constraints(Some(BoxConstraints::loose(Size::new(400.0, 40_000.0))));
         owner.layout_pass().run_layout().expect("the tree lays out");
@@ -768,4 +769,75 @@ fn a_patch_of_four_effects_allocates_as_one_effect_does() {
         allocations
     };
     assert_eq!(patched(&all_four, 4), patched(&faded, 1));
+}
+
+/// Paints its children where [`RowFlowDelegate`] does, last to first.
+#[derive(Debug)]
+struct LastToFirst;
+
+impl flui_rendering::delegates::FlowDelegate for LastToFirst {
+    fn size(&self, constraints: BoxConstraints) -> Size {
+        constraints.biggest()
+    }
+
+    fn constraints_for_child(&self, _index: usize, constraints: BoxConstraints) -> BoxConstraints {
+        BoxConstraints::loose(constraints.biggest())
+    }
+
+    fn paint_children(&self, context: &mut flui_rendering::delegates::FlowPaintingContext<'_, '_>) {
+        for index in (0..context.child_count()).rev() {
+            context.paint_child(
+                index,
+                flui_foundation::geometry::Matrix4::translation(index as f64 * 10.0, 0.0, 0.0),
+            );
+        }
+    }
+
+    fn should_relayout(&self, _old: &dyn flui_rendering::delegates::FlowDelegate) -> bool {
+        false
+    }
+
+    fn should_repaint(&self, _old: &dyn flui_rendering::delegates::FlowDelegate) -> bool {
+        false
+    }
+}
+
+/// A repaint of a parent of many children out of their order, each a boundary of its own, writes
+/// its order and its boundaries into the room of the lists it replaces: it asks the heap for what
+/// one whose lists stay inline does.
+#[test]
+fn a_warm_repaint_of_many_children_out_of_order_allocates_as_one_of_few_does() {
+    let [few, many] = [2, 12].map(|children| {
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let flow = owner.set_root_render_object(Box::new(flui_objects::RenderFlow::new(
+            std::rc::Rc::new(LastToFirst),
+        )));
+        for _ in 0..children {
+            let boundary: Box<dyn flui_rendering::traits::RenderObject<BoxProtocol>> =
+                Box::new(Mounted::new(RenderRepaintBoundary));
+            let boundary = owner
+                .insert_child_render_object(flow, boundary)
+                .expect("the flow is in the tree");
+            owner
+                .insert_child_render_object(boundary, Box::new(RenderColoredBox::red(4.0, 4.0)))
+                .expect("the boundary is in the tree");
+        }
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(200.0, 20.0))));
+        let mut scene = SceneHost::new();
+        let mut repaint = |owner: &mut PipelineOwner| {
+            owner.mark_needs_paint(flow);
+            let (frame, _) = scene.apply(owner, PipelineOwner::run_frame);
+            frame.expect("the frame paints");
+            scene.shown();
+        };
+        for _ in 0..8 {
+            repaint(&mut owner);
+        }
+        let before = HeapCounts::now().allocations;
+        for _ in 0..8 {
+            repaint(&mut owner);
+        }
+        HeapCounts::now().allocations - before
+    });
+    assert_eq!(many, few);
 }

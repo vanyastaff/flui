@@ -25,7 +25,7 @@ use crate::{
     },
     painter::FramePainter,
     resources::external_textures::ExternalTextureRegistry,
-    surface::slot::SlotFormats,
+    surface::slot::{SlotFormats, WindowDraw},
 };
 
 /// What a slot's frame draws ([`GpuContext::draw_slot`]).
@@ -271,6 +271,14 @@ impl GpuContext {
             (Some(ContextSlot::Offscreen(entry)), SlotDraw::Frame { .. } | SlotDraw::Capture) => {
                 Some(entry.target_format()?)
             }
+            (Some(ContextSlot::Standing(entry)), SlotDraw::Frame { .. }) => {
+                Some(entry.target_format())
+            }
+            (Some(ContextSlot::Standing(_)), SlotDraw::Capture | SlotDraw::Lent { .. }) => {
+                return Err(Error::InvalidRenderTarget {
+                    reason: "a standing image is drawn by its frames alone",
+                });
+            }
             (Some(ContextSlot::Window(_)), SlotDraw::Capture) => {
                 return Err(Error::InvalidRenderTarget {
                     reason: "the slot is a window slot, which is not read back",
@@ -430,14 +438,17 @@ impl GpuContext {
             (ContextSlot::Window(window), SlotDraw::Frame { damage, frame, .. }) => {
                 let mut ring = slot_timestamps(timestamps, domain, armed, true);
                 let rendered = window.render(
-                    &slot_device(adapter, domain),
-                    (&mut *painter, &mut *blit),
-                    scene,
+                    WindowDraw {
+                        gpu: slot_device(adapter, domain),
+                        painter,
+                        offscreen: blit,
+                        scene,
+                        timestamps: ring.as_deref_mut(),
+                        error_scopes: scopes,
+                        clock,
+                    },
                     damage,
                     frame,
-                    ring.as_deref_mut(),
-                    scopes,
-                    clock,
                 );
                 if let Some(ring) = ring {
                     ring.collect();
@@ -447,12 +458,16 @@ impl GpuContext {
             (ContextSlot::Window(window), SlotDraw::Lent { font_reset }) => (
                 SlotFrame::Lent,
                 window.render_immediate(
-                    &slot_device(adapter, domain),
-                    painter,
-                    blit,
-                    scene,
+                    WindowDraw {
+                        gpu: slot_device(adapter, domain),
+                        painter,
+                        offscreen: blit,
+                        scene,
+                        timestamps: None,
+                        error_scopes: None,
+                        clock,
+                    },
                     font_reset,
-                    clock,
                 ),
             ),
             (ContextSlot::Offscreen(entry), SlotDraw::Frame { .. } | SlotDraw::Capture) => {
@@ -484,7 +499,26 @@ impl GpuContext {
                 }
                 (SlotFrame::Managed, rendered)
             }
+            (ContextSlot::Standing(entry), SlotDraw::Frame { damage, frame, .. }) => {
+                let mut ring = slot_timestamps(timestamps, domain, armed, true);
+                let rendered = entry.render(
+                    domain,
+                    (&mut *painter, &mut *blit),
+                    scene,
+                    damage,
+                    FrameMeasure {
+                        timestamps: ring.as_deref_mut().map(|ring| (ring, frame.epoch)),
+                        error_scopes: scopes,
+                        clock,
+                    },
+                );
+                if let Some(ring) = ring {
+                    ring.collect();
+                }
+                (SlotFrame::Managed, rendered)
+            }
             (ContextSlot::Window(_), SlotDraw::Capture)
+            | (ContextSlot::Standing(_), SlotDraw::Capture | SlotDraw::Lent { .. })
             | (ContextSlot::Offscreen(_), SlotDraw::Lent { .. }) => {
                 unreachable!("BUG: a draw the slot does not take was refused above")
             }
@@ -524,17 +558,14 @@ impl GpuContext {
         };
         // The painter is checked out: the slots' shares go to its ledger.
         let ledger = painter.memory_mut();
-        ledger.set_window_budget(self.slots.iter().filter_map(
-            |(_, record)| match &record.target {
-                ContextSlot::Window(window) => window.budget_share(),
-                ContextSlot::Offscreen(_) => None,
-            },
-        ));
+        ledger.set_window_budget(
+            self.slots
+                .iter()
+                .filter_map(|(_, record)| record.target.budget_share()),
+        );
         ledger.hold_offscreen_targets(offscreen_bytes(&self.slots));
         for (_, record) in self.slots.iter_mut() {
-            if let Some(window) = record.target.window_mut() {
-                window.settle_memory(ledger);
-            }
+            record.target.settle_memory(ledger);
         }
         painter.defer_memory_pass(per_turn);
         painter.begin_draw_at(advance);

@@ -150,10 +150,12 @@ holds its values inline and a write copies the whole leaf, so a narrow leaf keep
 change to a few cache lines), written in `flui-layer`
 itself: no persistent-collection crate is in the workspace, and the scene needs only lookup,
 insert, remove and an ordered walk, which do not justify a dependency and its review. Beside it are
-three persistent indexes: links (`LayerLink` to the leader and followers that name it), texture users
-(`TextureId` to the chunks that draw it) and filtered nodes (the nodes whose content holds an
-effect with a read footprint, §6). Applying a patch copies the paths it touches; every other node
-is shared with the version before. `SceneVersion` is `Send + Sync` by its auto traits: it holds
+persistent indexes: links (`LayerLink` to the leader and followers that name it), texture users
+(`TextureId` to the chunks that draw it) and the holders, the nodes whose content holds what a pass
+looks for: an effect with a read footprint (§6, the filtered nodes), a track, a follower or an
+annotated region. A pass over one of them costs those nodes and the chain over each, not the scene.
+Applying a patch copies the paths it touches; every other node is shared with the version before.
+`SceneVersion` is `Send + Sync` by its auto traits: it holds
 the layers a `SceneSnapshot` holds today, which is plain `Send + Sync` data
 (`scene_snapshot.rs:155-159`; an annotation value is `Any + Send + Sync`,
 `crates/flui-layer/src/layer/annotated_region.rs:129`), so no `unsafe impl` is added. A node id
@@ -163,7 +165,7 @@ across frames, the per-frame `LayerId` and its scene number (`layer_tree.rs:185-
 lineage is part of the id because two owners mint the same slot keys (each root is slot 0 of the
 first generation) and one `GpuContext` serves every window (ADR-0305), so a cache or an inspector
 link keyed by a slot key alone would mix two scenes' nodes. Inside a version every reference (a
-node's key and parent, the table keys, the three indexes) is the bare `NodeKey`, since one version
+node's key and parent, the table keys, the indexes) is the bare `NodeKey`, since one version
 has one lineage; the public id is assembled from the version's lineage where the API hands one
 out, and `SceneVersion::node` answers `None` for an id of another lineage. A slot entry keeps the
 whole `SceneNodeId`, because an `Entry`'s size is set by its `Layer` variant and the id lets
@@ -306,7 +308,7 @@ versions minted for the refused patch stay spent.
 A node stores its parent and depth, so the common ancestor of a leader and a follower is found by
 depth in O(depth), not by id order (`layer_tree.rs:305-326`). A node attached under a new parent has
 the depths below it recomputed, counted as `scene_depth_updates`. The indexes change on a
-`Publish` whose link, texture or filter entries differ from the old content's (the old ones leave,
+`Publish` whose entries in them differ from the old content's (the old ones leave,
 the new ones enter) and on `Retire`, and on nothing else; an unattached node's links resolve to nothing. Two leaders on one link resolve to the
 one indexed last, and a debug build asserts, as `LayerTree::push` does today
 (`layer_tree.rs:226-234`). `SceneVersion::follower_transform` takes the follower's address in the version
@@ -328,10 +330,14 @@ version before and after it:
   footprint under the old and the new chain.
 - `Place` damages the node's subtree footprint at the old and the new placement.
 - `Retire` damages nothing, since only a node no slot names can be retired.
-- After the operations every follower is resolved again (O(followers × depth), counted as
-  `followers_resolved`); one whose transform changed damages its subtree footprint under the old and
-  the new transform, and so does one under `LeaderClip::Hide` whose leader's branch the patch
-  changed, or whose chains pass through such a follower. A follower is no longer damaged every
+- After the operations the followers the patch may have moved are resolved again (counted as
+  `followers_resolved`). A follower is passed over when the patch changes nothing on its chain or its
+  leader's (it places no node there, records none anew, and replaces no effect over either), the root reaches both, the link has the one leader it had, and neither stands under
+  another follower; the patch climbs from each node over the followers once, and reads for each
+  follower the effects over it in its own content. One whose transform changed, or that a leader's clip hides in one
+  version alone, its own `LeaderClip::Hide` or that of a follower on its chain, damages its subtree footprint under
+  the old and the new transform. None is read where the patch only replaced effects that hold no leader, no follower
+  and no child boundary. A follower is no longer damaged every
   frame. The followers of a republished
   boundary pair with its old ones in one pass over each side's links (`follower_pairing_reads`).
 
@@ -384,9 +390,15 @@ the one a child node stores are read alike. A footprint of an entry of the conte
 but for what an effect a patch only composites again holds, which is folded once for both versions. Under
 a chain that is known content too far from the clip for one pixel to touch both is cut away, by a pixel's
 reach along each axis of the clip's space; a blur is in the content by then, as far as the renderer takes
-it on the surface, and a cut spends it; and a perspective bounds no reach and keeps the whole clip. A
+it on the surface, and a cut spends it. What is under a perspective is drawn flat, in the pixels of the
+space around the layer, and shown through its camera (ADR-0437 §2), so the chain is read in two parts:
+maps, clips, kernels and turned pixels inside the camera land in the flat picture, and the box of what they
+make, grown by the pixel its own grid can stand off the one around it and by the one a sample reads, is
+taken to the box of its projected corners. What stands behind the camera lands nowhere, and what crosses its plane has no bound but the clips outside
+the layer. A
 node's stored bound, which the cull and the footprint of a placed or slotted node read, keeps the strip
-however far the content is, and keeps whole a clip that cuts a blur or that a motion track turns. A
+however far the content is, and keeps whole a clip that cuts a blur or that a motion track turns. It has no
+bound across a camera, since how far the flat pixels show follows from the maps above the node. A
 follower's map counts as it resolves. A chain takes
 each transform as the renderer does, by what it makes of the plane: two turns out of the plane, one
 inside the other, flatten one after another and do not add up as their product would (ADR-0437). A
@@ -542,7 +554,7 @@ allocates nothing in the scene once the owner holds as many emptied contents as 
 releases and each content stays within the room an emptied one keeps. A repaint builds each
 boundary's content into an emptied one
 (`SceneWriter::content_builder`, finished by `ContentBuilder::finish_shared`), its
-layer vector and `Arc` reused, and its stream's `Arc` and vectors too while the emptied content
+layers' room and `Arc` reused, and its stream's `Arc` and vectors too while the emptied content
 kept a stream of its own (each emptied content keeps bounded room; `flui-layer`'s
 `ARCHITECTURE.md` names the caps), and writes each run into an emptied chunk
 (`SceneWriter::chunk`): the run is moved into the chunk's own command list and leaves the canvas its
@@ -591,8 +603,9 @@ the patch where it now freezes the per-frame tree
 (`crates/flui-runtime/src/ui_runtime/frame.rs:625-639`), with its own node for the performance
 overlay, republished when the overlay's numbers change; the overlay-style probe, input regions,
 leader watches and follower hit-test placement read the applied version. The runtime reports it to
-`PipelineOwner::scene_applied`, which reads off it each follower's transform for hit-testing and
-input regions (`SceneVersion::follower_transform`, the resolution the engine draws by) and the
+`PipelineOwner::scene_applied`, which reads off it, for hit-testing and input regions, the transform of each follower the patch
+moved (`SceneOwner::moved_followers`) or whose boundary was painted
+(`SceneVersion::follower_transform`, the resolution the engine draws by), and the
 geometry of the watched leaders the patch may have moved (`WatchedLeaders`, which compares the
 version with the one before it; `leader`, `leader_origin`, and `leader_placement`, the map
 onto the surface and the clips on its chain); the runtime then probes the overlay
@@ -794,8 +807,8 @@ consecutive versions. The patch damage must cover the diff damage.
 ### Consequences
 
 - Good, because a frame costs O(patch) in paint and recording, and in damage O(patch) plus
-  O(followers × depth) for follower resolution, O(filtered × depth) for the closure and one fold of
-  the effects and slots of each parent §4 names; nothing walks the whole scene.
+  a walk of the effects over each follower in its content, O(depth) for each follower it may have
+  moved, O(filtered × depth) for the closure and one fold of the effects and slots of each parent §4 names; nothing walks the whole scene.
 - Good, because two distant changes repaint two rects, and a boundary holding a follower and the
   performance overlay stop being repainted or damaged every frame.
 - Good, because the pixels redrawn, the damage reported and the filter reads come from one function.

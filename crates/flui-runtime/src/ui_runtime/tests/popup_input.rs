@@ -5,20 +5,32 @@ use std::rc::Rc;
 
 use flui_foundation::generation::Generation;
 use flui_foundation::geometry::{Offset, Point};
+use flui_foundation::trail::Trail;
 use flui_foundation::{DataTransferId, IdMint, PopupId, TextDirection};
 use flui_interaction::drag::{DragItem, DragOutcome};
-use flui_interaction::events::{PointerKind, make_down_event, make_move_event, make_up_event};
+use flui_interaction::events::{
+    PointerKind, make_cancel_event, make_down_event, make_move_event, make_up_event,
+};
 use flui_interaction::ids::InputSurface;
 use flui_interaction::pointer::HitTestBehavior;
+use flui_platform::testing::MockWindow;
 use flui_platform::transfer::data::{
     DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor,
     RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferLimits,
     TransferRequest,
 };
-use flui_platform::{DragDropEvent, PlatformInput};
+use flui_platform::{DragDropEvent, PlatformInput, PlatformWindow};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::PointerButton;
+use flui_protocol::input::{
+    ActionSequence, InputParams, InputSource, PointerAction, PointerDevice,
+};
+use flui_protocol::method::InputInject;
+use flui_protocol::session::ClientRole;
 use flui_rendering::context::PaintContext;
 use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
 use flui_rendering::protocol::BoxProtocol;
+use flui_view::dev_agent::{AgentWindow, WindowLease};
 use flui_view::{BoxedView, Child, ConfiguredView, RenderObjectContext};
 use flui_widgets::{
     CommandAppearance, Directionality, DragCommands, Draggable, DropCommands, DropTarget, Listener,
@@ -229,6 +241,108 @@ fn a_popup_hook_that_panics_costs_the_settlement_nothing_else() {
     assert!(scene.is_shown());
 }
 
+/// `scene`'s window, handed to a driver.
+fn driven(scene: &Scene) -> (AgentWindow, WindowLease) {
+    let id = scene.ui_runtime.presentation_id();
+    let window = (scene.ui_runtime.dev_agent_window(id, &Trail::new())).expect("the window");
+    let mut asked = window.lease(ClientRole::Driver).expect("room");
+    let _report = scene.ui_runtime.drain_commands();
+    let lease = asked.try_take().expect("the drain answers");
+    (window, lease.expect("the seat is free"))
+}
+
+/// Has the driver put a finger down at a point of the page, with nothing drawn between.
+fn agent_press(scene: &Scene, (window, lease): &(AgentWindow, WindowLease)) {
+    let to = LogicalPoint::new(10.0, 10.0);
+    let actions = vec![
+        PointerAction::Move {
+            to,
+            duration_ms: 0,
+            pressure: None,
+        },
+        PointerAction::Down {
+            button: PointerButton::Primary,
+            pressure: None,
+        },
+    ];
+    let finger = InputSource::Pointer {
+        id: "finger".to_owned(),
+        device: PointerDevice::Touch,
+        actions,
+    };
+    let params = InputParams::new(window.id(), ActionSequence::new(vec![finger]));
+    let answer = lease.call::<InputInject>(params).expect("room");
+    let _report = scene.ui_runtime.drain_commands();
+    let now = web_time::Instant::now();
+    for boundary in 0..3 {
+        let now = now + std::time::Duration::from_millis(20 * boundary);
+        (scene.ui_runtime).enter(|runtime| runtime.advance_agent_input(now));
+    }
+    drop(answer);
+}
+
+/// A page no frame has shown has no surface, so an agent's press there is the window's, as a
+/// system's is. It is held for the frame and not lost.
+///
+/// Red-check: aim at a page of the tree that the window does not show.
+/// ```diff
+/// src/ui_runtime/agent_input.rs
+/// -            .filter(|&(popup, _)| state.shows_surface(InputSurface::Popup(popup))),
+/// +            .filter(|_| true),
+/// ```
+#[test]
+fn an_agent_presses_the_window_where_a_page_is_not_shown_yet() {
+    let mut scene = Scene::mount();
+    let agent = driven(&scene);
+    let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
+    scene.frame(&mut sink);
+    assert!(!scene.is_shown(), "premise");
+    agent_press(&scene, &agent);
+    assert_eq!(scene.settle(&sink), Settled::Applied);
+    assert_eq!(scene.downs(), [1, 0, 0]);
+}
+
+/// A render object that panics as it is asked where the page stands costs no input: the contact an
+/// agent held there is let go with its lease, a system's is cancelled, and the panic goes on after.
+///
+/// Red-check: let the panic of the page's corner out before the input goes on.
+/// ```diff
+/// src/ui_runtime/agent_input.rs
+/// -            let now = first.contain(|| state.pipeline().with(|tree| tree.popup_corner(popup)));
+/// +            let now = Some(state.pipeline().with(|tree| tree.popup_corner(popup)));
+/// ```
+#[test]
+fn a_page_that_panics_for_its_corner_keeps_no_contact() {
+    let scene = Scene::mount();
+    let agent = driven(&scene);
+    scene.frame(&mut ScriptedSink::always_presents());
+    agent_press(&scene, &agent);
+    scene.frame(&mut ScriptedSink::always_presents());
+    assert_eq!(scene.downs(), [0, 0, 1], "premise");
+    let (_window, lease) = agent;
+    scene.trip.0.set(true);
+    lease.end();
+    let ended = catch_unwind(AssertUnwindSafe(|| scene.ui_runtime.drain_commands()));
+    assert!(!scene.trip.0.get(), "the hook was asked");
+    assert_eq!(scene.cancels.get(), 1);
+    assert!(ended.is_err(), "the hook's panic resumes");
+
+    scene.press(scene.popup);
+    assert_eq!(scene.downs(), [0, 0, 2]);
+    scene.trip.0.set(true);
+    let cancelled = catch_unwind(AssertUnwindSafe(|| {
+        scene.ui_runtime.enter(|runtime| {
+            runtime.handle_input_on(
+                runtime.presentation_id(),
+                scene.popup,
+                PlatformInput::Pointer(make_cancel_event(PointerKind::Touch)),
+            )
+        });
+    }));
+    assert_eq!(scene.cancels.get(), 2);
+    assert!(cancelled.is_err(), "the hook's panic resumes");
+}
+
 /// What the source of an OS drag was told of its drops.
 #[derive(Default)]
 struct Concluded(RefCell<Vec<DropConclusion>>);
@@ -255,6 +369,14 @@ impl DragTransport for Concluded {
 /// so its source is not left waiting.
 ///
 /// Red-check: route it to the window as a key is.
+/// ```diff
+/// src/ui_runtime/input.rs
+/// -        if matches!(
+/// -            (surface, &input),
+/// -            (InputSurface::Popup(_), PlatformInput::DragDrop(_))
+/// -        ) {
+/// +        if false {
+/// ```
 #[test]
 fn a_drag_reported_on_a_popup_is_refused() {
     let source = Rc::new(Concluded::default());
@@ -332,9 +454,11 @@ const PAGE: Point<f64> = Point::new(780.0, 100.0);
 /// The name of the target a drop landed on, and where in it.
 type Landed = (&'static str, Offset<f64>);
 
-/// A window of 800 by 600 with a target at its corner and one under the page of a popup that reaches past
+/// A window of 800 by 600, held for the drag to ask its size, with a target at its corner and one
+/// under the page of a popup that reaches past
 /// its edge and holds a draggable and a target of its own.
 struct Board {
+    _window: Rc<dyn PlatformWindow>,
     ui_runtime: UiRuntime,
     popup: InputSurface,
     /// The drops, in their order.
@@ -392,7 +516,9 @@ impl Board {
             trip: Trip::default(),
             child: Child::some(SizedBox::new(100.0, 100.0).child(content).into_view()),
         };
-        let ui_runtime = UiRuntime::for_test();
+        let window: Rc<dyn PlatformWindow> =
+            Rc::new(MockWindow::new().focused(true).with_size(800.0, 600.0));
+        let ui_runtime = UiRuntime::for_test_with_window(Rc::clone(&window));
         let root = Stack::new(vec![
             at(0.0, 0.0, target("the window's target")),
             at(PAGE.x - 20.0, PAGE.y + 40.0, target("the covered target")),
@@ -410,6 +536,7 @@ impl Board {
         let mut sink = ScriptedSink::always_presents();
         ui_runtime.enter(|runtime| runtime.render_frame(&mut sink));
         Self {
+            _window: window,
             ui_runtime,
             popup: InputSurface::Popup(id),
             drops,
@@ -446,6 +573,13 @@ impl Board {
 /// window's.
 ///
 /// Red-check: hit-test the window's tree alone in `drag_hit_test`.
+/// ```diff
+/// src/ui_runtime/input.rs
+/// -        let shown = presentation
+/// -            .renderer()
+/// -            .hit_test_with_popups(&mut result, position, query);
+/// +        let shown = presentation.renderer().hit_test(&mut result, position, query);
+/// ```
 #[test]
 fn an_os_drag_over_a_popup_finds_the_target_on_its_page() {
     let board = Board::mount();
@@ -489,7 +623,17 @@ fn an_os_drag_over_a_popup_finds_the_target_on_its_page() {
 /// window.
 ///
 /// Red-check: hand the session the contact's point as it was reported, and the first drop finds no
-/// target; have `locate` ask no hit test past the edge, and it is over nothing.
+/// target.
+/// ```diff
+/// /crates/flui-widgets/src/interaction/draggable.rs
+/// -            (Some(pipeline), Some(node)) => surface_point_in_window(&pipeline, node, at)?,
+/// ```
+/// Red-check: have `locate` ask no hit test past the edge, and the drag is over nothing.
+/// ```diff
+/// /crates/flui-interaction/src/drag/owner.rs
+/// -            Ok(true) => return here,
+/// +            Ok(true) => {}
+/// ```
 #[test]
 fn a_drag_begun_on_a_popup_drops_where_the_pointer_is() {
     let board = Board::mount();

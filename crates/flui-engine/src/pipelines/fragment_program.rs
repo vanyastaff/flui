@@ -3,7 +3,10 @@
 use std::{num::NonZeroU64, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
-use flui_painting::paint::{BlendMode, FragmentProgram, FragmentShader, TileMode, VertexBlendMode};
+use flui_painting::paint::{
+    BlendMode, FilterQuality, FragmentProgram, FragmentShader, ImageShader, TileMode,
+    VertexBlendMode,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
 
@@ -17,7 +20,7 @@ use crate::device::{
     pipeline_descriptor::{PipelineDescriptor, Stage},
     pipeline_device::{PipelineDevice, PipelineRequest},
     pipeline_table::{GroupLayout, PipelineLayout},
-    samples::{PassDepth, StrokeDepth},
+    samples::{DepthUse, PassDepth},
     shader::Shader,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -27,9 +30,13 @@ use crate::record::{
     clip_slot::ClipSlot,
     command_ir::TexturedMeshVertex,
     path_tiles::{TileVertex, pages::SHEET_ENTRY},
+    stage_geometry::invert_3x3_affine,
 };
-use crate::resources::uniform_pool::{
-    IMAGE_FILL_UNIFORM_BYTES, MESH_GRADIENT_UNIFORM_BYTES, PROGRAM_HOST_UNIFORM_BYTES,
+use crate::resources::{
+    texture_cache::{CachedTexture, TexelRoute},
+    uniform_pool::{
+        IMAGE_FILL_UNIFORM_BYTES, MESH_GRADIENT_UNIFORM_BYTES, PROGRAM_HOST_UNIFORM_BYTES,
+    },
 };
 use crate::shaders::keys::ShaderGeometryKind;
 
@@ -54,7 +61,7 @@ pub(crate) struct ImageShaderUniforms {
 
 const _: () =
     assert!(std::mem::size_of::<ImageShaderUniforms>() as u64 == IMAGE_FILL_UNIFORM_BYTES);
-const _: () = assert!(std::mem::size_of::<FragmentProgramSlot>() == 64);
+const _: () = assert!(std::mem::size_of::<FragmentProgramSlot>() == 48);
 const _: () = assert!(
     std::mem::size_of::<FragmentProgramHostUniforms>() as u64 == PROGRAM_HOST_UNIFORM_BYTES
 );
@@ -117,21 +124,71 @@ impl VertexBlendFactors {
     }
 }
 
-/// What `ImageShaderUniforms::flags[3]` tells `image_shader.wgsl`, packed by
-/// [`Self::bits`] into the `FLAG_*` bits the
-/// shader declares (`image_shader_flags_are_the_shaders`).
+/// How a shader reads an image the sampler tiles, packed by [`Self::bits`] into the `TILED_*` bits
+/// of `include/tiled_read.wgsl` (`the_bits_of_an_image_read_are_the_shaders`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ImageShaderFlags {
+pub(crate) struct TiledRead {
     /// The levels of the mip chain read, `0` or `1` for level zero alone (bits 16
     /// to 23).
-    pub(crate) mip_levels: u32,
-    /// `FilterQuality::None` (`FLAG_NEAREST`).
-    pub(crate) nearest: bool,
+    mip_levels: u32,
+    /// `FilterQuality::None` (`TILED_NEAREST`).
+    nearest: bool,
     /// `FilterQuality::High`: the cubic where the draw magnifies
-    /// (`FLAG_BICUBIC`).
-    pub(crate) bicubic: bool,
-    /// The texels are not multiplied by their alpha (`FLAG_STRAIGHT`).
-    pub(crate) straight: bool,
+    /// (`TILED_BICUBIC`).
+    bicubic: bool,
+    /// The texels are not multiplied by their alpha (`TILED_STRAIGHT`).
+    straight: bool,
+}
+
+impl TiledRead {
+    const NEAREST: u32 = 1;
+    const BICUBIC: u32 = 4;
+    const STRAIGHT: u32 = 8;
+    const MIP_LEVELS_SHIFT: u32 = 16;
+
+    /// The read `shader` asks of its image `loaded`.
+    pub(crate) fn of(shader: &ImageShader, loaded: &CachedTexture) -> Self {
+        let quality = shader.filter_quality;
+        Self {
+            // A `KTX2` image keeps its own levels at every quality, so the quality, not the level
+            // count, decides whether they are read.
+            mip_levels: if Self::reads_levels(shader) {
+                loaded.mip_count
+            } else {
+                0
+            },
+            nearest: quality == Some(FilterQuality::None),
+            bicubic: quality == Some(FilterQuality::High),
+            straight: loaded.route() == TexelRoute::Walked,
+        }
+    }
+
+    /// Whether `shader` reads the levels of its image's chain.
+    pub(crate) fn reads_levels(shader: &ImageShader) -> bool {
+        matches!(
+            shader.filter_quality,
+            Some(FilterQuality::Medium | FilterQuality::High)
+        )
+    }
+
+    /// The packed bits.
+    pub(crate) fn bits(self) -> u32 {
+        flag(self.nearest, Self::NEAREST)
+            | flag(self.bicubic, Self::BICUBIC)
+            | flag(self.straight, Self::STRAIGHT)
+            | (self.mip_levels << Self::MIP_LEVELS_SHIFT)
+    }
+}
+
+const fn flag(set: bool, bit: u32) -> u32 {
+    if set { bit } else { 0 }
+}
+
+/// What `ImageShaderUniforms::flags[3]` tells `image_shader.wgsl`: the `TILED_*` bits of the read
+/// and the `FLAG_*` bits the shader declares (`the_bits_of_an_image_read_are_the_shaders`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ImageShaderFlags {
+    pub(crate) read: TiledRead,
     /// The image has a range (`FLAG_RANGED`).
     pub(crate) ranged: bool,
     /// The vertex colours combine with the sample (`FLAG_VERTEX_COLORS`).
@@ -139,26 +196,19 @@ pub(crate) struct ImageShaderFlags {
 }
 
 impl ImageShaderFlags {
-    const NEAREST: u32 = 1;
     const VERTEX_COLORS: u32 = 2;
-    const BICUBIC: u32 = 4;
-    const STRAIGHT: u32 = 8;
     const RANGED: u32 = 16;
-    const MIP_LEVELS_SHIFT: u32 = 16;
 
     /// The packed bits.
     pub(crate) fn bits(self) -> u32 {
-        let flag = |set: bool, bit: u32| if set { bit } else { 0 };
-        flag(self.nearest, Self::NEAREST)
-            | flag(self.bicubic, Self::BICUBIC)
-            | flag(self.straight, Self::STRAIGHT)
+        self.read.bits()
             | flag(self.ranged, Self::RANGED)
             | flag(self.vertex_colors, Self::VERTEX_COLORS)
-            | (self.mip_levels << Self::MIP_LEVELS_SHIFT)
     }
 }
 
-/// The number `image_shader.wgsl` and `include/tiled_image.wgsl` know `mode` by.
+/// The number a shader knows `mode` by: `include/tiled_read.wgsl` takes away what lies past a decal,
+/// and the sampler does the others.
 pub(crate) const fn tile_code(mode: TileMode) -> u32 {
     match mode {
         TileMode::Clamp => 0,
@@ -168,27 +218,39 @@ pub(crate) const fn tile_code(mode: TileMode) -> u32 {
     }
 }
 
-/// Per-slot image metadata in [`FragmentProgramHostUniforms`] (64 bytes, ADR-0467 §1).
+/// Per-slot image metadata in [`FragmentProgramHostUniforms`] (48 bytes, ADR-0564 §1).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub(crate) struct FragmentProgramSlot {
-    /// `[u0, v0, u1, v1]` in the backing texture.
-    pub(crate) atlas_uv: [f32; 4],
     /// Inverse 2×3 affine transform row 0 (`[m00, m01, tx, 0]`) applied to slot `uv`.
-    pub(crate) inv_row0: [f32; 4],
+    inv_row0: [f32; 4],
     /// Inverse 2×3 affine transform row 1 (`[m10, m11, ty, 0]`) applied to slot `uv`.
-    pub(crate) inv_row1: [f32; 4],
-    /// `[tile_x, tile_y, flags, 0]` (`flags`: the `FLAG_*` bits).
-    pub(crate) meta: [u32; 4],
+    inv_row1: [f32; 4],
+    /// `[tile_x, tile_y, bits, 0]`: [`Self::BOUND`] and those of [`TiledRead`].
+    meta: [u32; 4],
 }
 
 impl FragmentProgramSlot {
-    pub(crate) const FLAG_BOUND: u32 = 1;
-    pub(crate) const FLAG_BICUBIC: u32 = 2;
-    pub(crate) const FLAG_NEAREST: u32 = 4;
+    /// `SLOT_BOUND` of `fragment_program_host.wgsl`.
+    const BOUND: u32 = 2;
+
+    /// The slot that holds the image `loaded` of `shader`.
+    pub(crate) fn of(shader: &ImageShader, loaded: &CachedTexture) -> Self {
+        let (inv_row0, inv_row1) = invert_3x3_affine(shader.transform);
+        Self {
+            inv_row0,
+            inv_row1,
+            meta: [
+                tile_code(shader.tile_mode_x),
+                tile_code(shader.tile_mode_y),
+                Self::BOUND | TiledRead::of(shader, loaded).bits(),
+                0,
+            ],
+        }
+    }
 }
 
-/// GPU uniform block matching `FragmentProgramHost` in `fragment_program_host.wgsl` (4576 bytes).
+/// GPU uniform block matching `FragmentProgramHost` in `fragment_program_host.wgsl` (4512 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct FragmentProgramHostUniforms {
@@ -336,11 +398,11 @@ impl ProgramGeometry {
     }
 
     /// The geometry a fragment program draws `kind` as.
-    pub(crate) const fn from_kind(kind: ShaderGeometryKind, stroke_depth: StrokeDepth) -> Self {
-        match (kind, stroke_depth) {
+    pub(crate) const fn from_kind(kind: ShaderGeometryKind, depth_use: DepthUse) -> Self {
+        match (kind, depth_use) {
             (ShaderGeometryKind::Quad, _) => Self::Quad,
-            (ShaderGeometryKind::Mesh, StrokeDepth::Absent) => Self::Mesh,
-            (ShaderGeometryKind::Mesh, StrokeDepth::Present) => Self::StrokedMesh,
+            (ShaderGeometryKind::Mesh, DepthUse::Absent | DepthUse::Occluders) => Self::Mesh,
+            (ShaderGeometryKind::Mesh, DepthUse::Strokes) => Self::StrokedMesh,
             (ShaderGeometryKind::Tiles, _) => Self::Tiles,
             (ShaderGeometryKind::TexturedMesh, _) => Self::VertexMesh,
         }
@@ -399,7 +461,7 @@ pub(crate) struct FragmentProgramPipelines {
     /// [`Self::image_pipe_layout`] with the sheet of a path's pieces at group 3.
     image_tiles_pipe_layout: PipelineLayout,
     image_shader_pipelines:
-        FxHashMap<(FillOutput, ShaderGeometryKind, StrokeDepth), wgpu::RenderPipeline>,
+        FxHashMap<(FillOutput, ShaderGeometryKind, DepthUse), wgpu::RenderPipeline>,
     /// Group 2 of a gradient over a vertex mesh, [`MeshGradientUniforms`].
     pub(crate) mesh_gradient_block: GroupLayout,
     mesh_gradient_pipe_layout: PipelineLayout,
@@ -629,7 +691,7 @@ impl FragmentProgramPipelines {
         gpu: PipelineDevice<'_>,
         output: FillOutput,
         geometry: ShaderGeometryKind,
-        stroke_depth: StrokeDepth,
+        depth_use: DepthUse,
     ) -> &wgpu::RenderPipeline {
         let (text, layout) = match geometry {
             ShaderGeometryKind::Tiles => (
@@ -643,7 +705,7 @@ impl FragmentProgramPipelines {
             }
         };
         self.image_shader_pipelines
-            .entry((output, geometry, stroke_depth))
+            .entry((output, geometry, depth_use))
             .or_insert_with(|| {
                 let shader = gpu.shader("FLUI ImageShader Module", text);
                 let targets = fill_targets(self.surface_format, output);
@@ -654,7 +716,7 @@ impl FragmentProgramPipelines {
                     self.surface_format,
                     &targets,
                     geometry,
-                    PassDepth::single_coverage(stroke_depth),
+                    PassDepth::single_coverage(depth_use),
                 );
                 let constants = image_fill_constants(geometry);
                 descriptor.fragment = descriptor
@@ -1059,27 +1121,30 @@ fn validate_host_module(full_wgsl: &str, label: &str) -> Result<()> {
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
-    use flui_painting::paint::{BlendMode, FragmentProgram};
+    use flui_painting::paint::{BlendMode, FragmentProgram, TileMode};
 
     use super::{
-        FillOutput, FragmentProgramPipelines, ImageShaderFlags, MAX_FRAGMENT_PIPELINES,
-        ProgramGeometry, ProgramUse,
+        FillOutput, FragmentProgramPipelines, FragmentProgramSlot, ImageShaderFlags,
+        MAX_FRAGMENT_PIPELINES, ProgramGeometry, ProgramUse, TiledRead, tile_code,
     };
     use crate::device::pipeline_device::{BuildCount, PipelineSource};
     use crate::pipelines::registered::ProgramTable;
 
-    /// Each bit [`ImageShaderFlags::bits`] packs is the one `image_shader.wgsl`
-    /// reads under its name.
+    /// Each bit [`TiledRead::bits`], [`ImageShaderFlags::bits`] and a slot pack is the one their
+    /// shader reads under its name, and none is another's.
     #[test]
-    fn image_shader_flags_are_the_shaders() {
-        let shader = crate::shaders::IMAGE_SHADER;
-        for (name, value) in [
-            ("FLAG_NEAREST", ImageShaderFlags::NEAREST),
-            ("FLAG_VERTEX_COLORS", ImageShaderFlags::VERTEX_COLORS),
-            ("FLAG_BICUBIC", ImageShaderFlags::BICUBIC),
-            ("FLAG_STRAIGHT", ImageShaderFlags::STRAIGHT),
-            ("FLAG_RANGED", ImageShaderFlags::RANGED),
-            ("MIP_LEVELS_SHIFT", ImageShaderFlags::MIP_LEVELS_SHIFT),
+    fn the_bits_of_an_image_read_are_the_shaders() {
+        let paint = crate::shaders::IMAGE_SHADER;
+        let host = crate::shaders::FRAGMENT_PROGRAM_PREFIX;
+        for (shader, name, value) in [
+            (paint, "TILED_NEAREST", TiledRead::NEAREST),
+            (paint, "TILED_BICUBIC", TiledRead::BICUBIC),
+            (paint, "TILED_STRAIGHT", TiledRead::STRAIGHT),
+            (paint, "TILED_LEVELS_SHIFT", TiledRead::MIP_LEVELS_SHIFT),
+            (paint, "FLAG_VERTEX_COLORS", ImageShaderFlags::VERTEX_COLORS),
+            (paint, "FLAG_RANGED", ImageShaderFlags::RANGED),
+            (host, "SLOT_BOUND", FragmentProgramSlot::BOUND),
+            (paint, "TILE_DECAL", tile_code(TileMode::Decal)),
         ] {
             assert_eq!(
                 crate::shaders::wgsl_u32_const(shader, name),
@@ -1087,15 +1152,19 @@ mod tests {
                 "{name}"
             );
         }
-        let every = ImageShaderFlags {
+        let read = TiledRead {
             mip_levels: 12,
             nearest: true,
             bicubic: true,
             straight: true,
+        };
+        let every = ImageShaderFlags {
+            read,
             ranged: true,
             vertex_colors: true,
         };
         assert_eq!(every.bits(), 31 | (12 << 16));
+        assert_eq!(FragmentProgramSlot::BOUND | read.bits(), 15 | (12 << 16));
         assert_eq!(ImageShaderFlags::default().bits(), 0);
     }
 

@@ -1,6 +1,7 @@
 //! [`reading_order`]: the order a reader takes a document's texts in, from
 //! where they are laid out.
 
+use flui_foundation::ShortSort as _;
 use std::cmp::Ordering;
 
 use flui_foundation::geometry::Rect;
@@ -42,7 +43,7 @@ use flui_foundation::TextDirection;
 pub fn reading_order(boxes: &[Rect], direction: TextDirection) -> Vec<usize> {
     let (mut placed, unplaced): (Vec<usize>, Vec<usize>) =
         (0..boxes.len()).partition(|&index| boxes[index].is_finite());
-    placed.sort_by(|&a, &b| boxes[a].top().total_cmp(&boxes[b].top()).then(a.cmp(&b)));
+    placed.sort_short_by(|&a, &b| boxes[a].top().total_cmp(&boxes[b].top()).then(a.cmp(&b)));
 
     // Each line keeps its band and its boxes. Boxes come by top edge, so a
     // line whose band ends above a box's top can take no later box either:
@@ -78,7 +79,7 @@ pub fn reading_order(boxes: &[Rect], direction: TextDirection) -> Vec<usize> {
     };
     let mut order = Vec::with_capacity(boxes.len());
     for (_, mut line) in lines {
-        line.sort_by(along);
+        line.sort_short_by(along);
         order.extend(line);
     }
     order.extend(unplaced);

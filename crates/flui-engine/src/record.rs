@@ -3,6 +3,7 @@
 //! that stamp it, and the caches that let an unchanged chunk keep its IR.
 
 pub(crate) mod backdrop_plan;
+pub(crate) mod backdrop_share;
 pub(crate) mod batches;
 pub(crate) mod blur_plan;
 pub(crate) mod budget;
@@ -20,11 +21,14 @@ pub(crate) mod effects;
 pub(crate) mod fault;
 pub(crate) mod filter_chain;
 pub(crate) mod frame_text;
+pub(crate) mod glyph_quad;
 pub(crate) mod gpu_pages;
 pub(crate) mod homography;
 pub(crate) mod image_source;
 pub(crate) mod ink;
 pub(crate) mod instancing;
+pub(crate) mod layer_place;
+pub(crate) mod layer_share;
 pub(crate) mod morph_plan;
 pub(crate) mod opaque_place;
 pub(crate) mod path_cache;

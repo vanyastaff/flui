@@ -12,6 +12,10 @@
 - **Revised:** 2026-11-30 — §2 and Verification: the test-seam context `ElementBuildContext`
   is gone, so `make_build_ctx` mints the one sink and the §2 tests read through the
   `LiveBuildContext` a mounted view builds with.
+- **Superseded-by:** [ADR-0549](ADR-0549-a-reactive-read-is-an-edge-of-one-ledger-and-a-field-of-a-model-is-a-bit-of-its-source.md)
+  for §2's `ReaderSink::subscribe`, which takes a second argument, and §2's list of handles in
+  `read_scope` only, which gains `FieldSet`, `FieldMask`, `Observable`, `FieldOf`, `Model`,
+  `ModelSender`, `Field`, `ReadSignal` and `Fields`
 - **Amends:** [ADR-0074](ADR-0074-realm-scoped-signals.md) — §5.1 ("`Reactive` … lives beside
   `BuildOwner`", "reachable as `ctx.reactive()`"), §5.2 (reads take `&dyn BuildContext`; now any
   `&S` where `S: ReadScope`), and the `signals` feature named in its Status line
@@ -94,7 +98,7 @@ the go/no-go measurement in the ADR lands"; the facade's comment (`Cargo.toml:64
 - #1090 has landed (`588251a1c`): `FieldMask` (`crates/flui-view/src/view/inherited.rs:114`),
   `depend_on_field` (`crates/flui-view/src/context/build_context.rs:648`) and the acceptance
   tests `crates/flui-widgets/tests/media_query_fields.rs` and
-  `packages/flui-material/tests/theme_fields.rs`.
+  `crates/flui-material/tests/theme_fields.rs`.
 
 Both manifest comments therefore name a precondition that is already met or already decided.
 What remains open is ADR-0074 §5.5's second registry: field masks and signal readers are two
@@ -311,7 +315,7 @@ The go/no-go preconditions that the manifest comments name are met, with this ev
   (`crates/flui-view/src/view/inherited.rs:114`), `depend_on_field`
   (`crates/flui-view/src/context/build_context.rs:648`), and the acceptance tests
   `crates/flui-widgets/tests/media_query_fields.rs` and
-  `packages/flui-material/tests/theme_fields.rs`.
+  `crates/flui-material/tests/theme_fields.rs`.
 - **The measurement.** ADR-0074 §8.1 records it. Of its two frame-time misses, scheduling the
   readers together brought fan-out within the spread of the runs, and `Memo<V>` bounds append.
 

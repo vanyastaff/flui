@@ -14,8 +14,8 @@ use flui_painting::{
 
 use crate::{
     device::encoder::FrameEncoder,
+    device::samples::OCCLUDER_DEPTH,
     painter::FramePainter,
-    pipelines::unit_quad::EARLY_Z_DEPTH,
     record::command_ir::DrawRun,
     replay::sample_pass::{PassGpu, RenderTargetPass as _, TessellatedEdges, serves_four_samples},
     resources::external_textures::{
@@ -31,7 +31,7 @@ const EXTERNAL: TextureId = TextureId::new(454);
 
 /// Every `DrawRun` kind, one row each. `draw_kind` matches them with no
 /// wildcard arm, so a new kind fails to compile until it has a row.
-const KINDS: [DrawRun; 15] = [
+const KINDS: [DrawRun; 16] = [
     DrawRun::Rect(0..0),
     DrawRun::EllipticalRect(0..0),
     DrawRun::Arc(0..0),
@@ -46,6 +46,7 @@ const KINDS: [DrawRun; 15] = [
     DrawRun::ExternalImage(0..0),
     DrawRun::ShaderFill(0..0),
     DrawRun::Glyph(0..0),
+    DrawRun::PlacedGlyph(0..0),
     DrawRun::GradientGlyph(0..0),
 ];
 
@@ -183,6 +184,14 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
             let text = paragraph(&fonts, "MW", style);
             painter.draw_paragraph(&text, Point::new(12.0, 12.0), Color::BLACK);
             ("glyph", Compare::Interior)
+        }
+        DrawRun::PlacedGlyph(_) => {
+            let fonts = flui_painting::FontCollection::new();
+            let style = flui_painting::typography::TextStyle::new().with_font_size(24.0);
+            let text = paragraph(&fonts, "MW", style);
+            painter.scale(1.0, OFF_GRID_SCALE_Y);
+            painter.draw_paragraph(&text, Point::new(12.0, 12.0), Color::BLACK);
+            ("placed_glyph", Compare::Interior)
         }
         DrawRun::GradientGlyph(_) => {
             let fonts = flui_painting::FontCollection::new();
@@ -473,7 +482,7 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
         (SIZE, SIZE),
     );
     assert_eq!(
-        ez_painter.pass_attachments().entries_of(EARLY_Z_DEPTH),
+        ez_painter.pass_attachments().entries_of(OCCLUDER_DEPTH),
         0,
         "precondition: fresh painter holds no Early-Z depth attachment"
     );
@@ -481,12 +490,12 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
         &mut ez_painter,
         |painter| {
             four_opaque_boxes(painter);
-            // A translucent layer holding two overlapping rects cannot be
-            // elided, so it ends the Early-Z segment at one sample and the
+            // A layer that is multiplied with the page is composited in a pass
+            // of its own, so it ends the Early-Z segment at one sample and the
             // following path opens its own four-sample pass.
             painter.save_layer(
                 Some(Rect::from_xywh(104.0, 8.0, 16.0, 16.0)),
-                &Paint::fill(Color::rgba(255, 255, 255, 128)),
+                &Paint::fill(Color::rgba(255, 255, 255, 128)).with_blend_mode(BlendMode::Multiply),
             );
             painter.draw_rect(
                 Rect::from_xywh(104.0, 8.0, 12.0, 12.0),
@@ -502,7 +511,7 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
         true,
     );
     assert_eq!(
-        ez_painter.pass_attachments().entries_of(EARLY_Z_DEPTH),
+        ez_painter.pass_attachments().entries_of(OCCLUDER_DEPTH),
         1,
         "early_z beside a path must engage Early-Z, which draws against a one-sample depth"
     );
@@ -614,14 +623,14 @@ fn recorded_glyphs(
     text: &flui_painting::ShapedParagraph,
     at: Point<f64>,
     clip: Option<Rect<f64>>,
-) -> Vec<crate::record::instancing::GlyphInstance> {
+) -> Vec<crate::record::instancing::PlacedGlyphInstance> {
     painter.begin_frame().expect("the frame begins");
     if let Some(clip) = clip {
         painter.clip_rect(clip, flui_painting::paint::Clip::HardEdge);
     }
     painter.scale(1.0, OFF_GRID_SCALE_Y);
     painter.draw_paragraph(text, at, Color::BLACK);
-    let glyphs = painter.current_glyph_instances().to_vec();
+    let glyphs = painter.current_glyphs();
     painter.finish_frame();
     glyphs
 }
@@ -715,7 +724,7 @@ impl Opener {
                     },
                     "sample pass test",
                     TessellatedEdges::Present,
-                    crate::device::samples::StrokeDepth::Absent,
+                    crate::device::samples::DepthUse::Absent,
                     load,
                 )
                 .expect("the pass opens");
@@ -859,7 +868,7 @@ fn a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route() {
             false,
         );
         assert_eq!(
-            painter.pass_attachments().entries_of(EARLY_Z_DEPTH),
+            painter.pass_attachments().entries_of(OCCLUDER_DEPTH),
             depths,
             "a budget of {budget} B"
         );
@@ -905,7 +914,7 @@ fn a_granted_early_z_depth_refuses_no_later_pass() {
         },
     );
     result.expect("the path's pass has the room it has without the boxes");
-    assert_eq!(painter.pass_attachments().entries_of(EARLY_Z_DEPTH), 1);
+    assert_eq!(painter.pass_attachments().entries_of(OCCLUDER_DEPTH), 1);
     assert_eq!((work.multisample_passes, work.sample_downgrades), (1, 0));
 }
 

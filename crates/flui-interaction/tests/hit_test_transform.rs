@@ -339,6 +339,94 @@ fn perspective_delivery_refuses_hidden_and_degenerate_planes() {
     }
 }
 
+/// A contact that lifts where a target drawn in perspective has no point ends there as a
+/// cancellation, and a target beside it hears the release itself.
+///
+/// Red-check: drop the `Up` arm of `LocalEvent::localize`.
+/// ```diff
+/// src/pointer/hit_test.rs
+/// -                (None, PointerEvent::Up(up)) => PointerEvent::Cancel(PointerCancel::new(
+/// +                (None, PointerEvent::Up(up)) if false => PointerEvent::Cancel(PointerCancel::new(
+/// ```
+#[test]
+fn a_release_past_the_horizon_of_a_target_cancels_its_contact() {
+    use flui_foundation::geometry::Point;
+    use flui_interaction::pointer::InteractionLane;
+    use flui_platform::{
+        EventTime,
+        input::pointer::{
+            CancelReason, PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind,
+            PointerMove, PointerPosition, PointerRelease, PointerSample, PointerSource,
+        },
+    };
+    use std::{cell::RefCell, rc::Rc};
+
+    let pointer = PointerSource::new(
+        PointerId::try_from(1_u64).expect("nonzero"),
+        PointerKind::Touch,
+    );
+    let past = PointerSample::new(
+        EventTime::from_nanos(7),
+        PointerPosition::try_new(Point::new(-2.0, 3.0)).expect("a finite position"),
+    );
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    lane.enter(|| {
+        let heard: Rc<RefCell<Vec<(&str, PointerEvent)>>> = Rc::default();
+        let target = |name| {
+            let heard = Rc::clone(&heard);
+            handle
+                .register_pointer(move |dispatch| {
+                    heard.borrow_mut().push((name, dispatch.local.clone()));
+                })
+                .expect("register pointer")
+        };
+        let mut result = HitTestResult::new();
+        let tilted = Matrix4::from([
+            1.0, 0.0, 0.0, -0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ]);
+        result
+            .with_paint_transform(tilted, |result| {
+                result.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target("tilted")));
+            })
+            .expect("an invertible transform");
+        result.add(HitTestEntry::new(RenderId::new(2)).pointer_target(target("flat")));
+        let route = handle
+            .resolve_pointer_route(result.path())
+            .expect("resolve route")
+            .token();
+        let up = PointerEvent::Up(PointerRelease::new(
+            pointer,
+            PointerButton::PRIMARY,
+            PointerButtons::NONE,
+            past,
+        ));
+        for event in [
+            PointerEvent::Move(PointerMove::new(pointer, PointerButtons::NONE, past)),
+            up.clone(),
+        ] {
+            handle
+                .invoke_pointer_route(route.clone(), &event)
+                .expect("invoke route")
+                .resume();
+        }
+        handle.release_route(route).expect("release route");
+        let heard = heard.borrow();
+        let [
+            ("flat", PointerEvent::Move(_)),
+            ("tilted", PointerEvent::Cancel(cancel)),
+            ("flat", flat),
+        ] = &heard[..]
+        else {
+            panic!("the tilted target hears no move and one cancellation: {heard:?}");
+        };
+        assert_eq!(cancel.pointer, pointer);
+        assert_eq!(cancel.time, EventTime::from_nanos(7));
+        assert_eq!(cancel.reason, CancelReason::InvalidInput);
+        assert_eq!(*flat, up);
+    });
+}
+
 fn plane_unprojection_preserves_tiny_affine_delivery() {
     perspective_delivery(
         Matrix4::scaling(1e-9, 1e-9, 1.0),

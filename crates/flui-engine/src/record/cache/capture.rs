@@ -10,9 +10,10 @@ use crate::record::command_ir::{
     ScissorRect, ScissorRegion, ShaderFill, TessellatedBatch, TexturedMeshVertex,
 };
 use crate::record::effects::GradientStop;
+use crate::record::glyph_quad::{GlyphInstance, GlyphQuad, MappedQuad, UPRIGHT};
 use crate::record::ink::PixelBox;
 use crate::record::instancing::{
-    ArcInstance, EllipticalRectInstance, GlyphInstance, LinearGradientInstance,
+    ArcInstance, EllipticalRectInstance, LinearGradientInstance, PlacedGlyphInstance,
     RadialGradientInstance, RectInstance, ShadowInstance, SweepGradientInstance,
 };
 use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, farthest};
@@ -25,14 +26,15 @@ use crate::resources::texture_cache::TextureKey;
 /// Where a chunk's recording began in a segment.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SegmentMark {
-    pub(super) rects: usize,
-    pub(super) elliptical_rects: usize,
-    pub(super) arcs: usize,
-    pub(super) shadows: usize,
-    pub(super) linear_gradients: usize,
-    pub(super) radial_gradients: usize,
-    pub(super) sweep_gradients: usize,
-    pub(super) glyphs: usize,
+    pub(crate) rects: usize,
+    pub(crate) elliptical_rects: usize,
+    pub(crate) arcs: usize,
+    pub(crate) shadows: usize,
+    pub(crate) linear_gradients: usize,
+    pub(crate) radial_gradients: usize,
+    pub(crate) sweep_gradients: usize,
+    pub(crate) glyphs: usize,
+    pub(crate) placed_glyphs: usize,
     pub(super) stops: usize,
     pub(super) mesh_vertices: usize,
     pub(super) mesh_indices: usize,
@@ -42,6 +44,7 @@ pub(crate) struct SegmentMark {
     pub(super) resident_mesh_instances: usize,
     pub(super) resident_mesh_batches: Tail,
     pub(super) glyph_scissors: Tail,
+    pub(super) placed_glyph_scissors: Tail,
     pub(super) rect_scissors: Tail,
     pub(super) elliptical_rect_scissors: Tail,
     pub(super) arc_scissors: Tail,
@@ -49,9 +52,9 @@ pub(crate) struct SegmentMark {
     pub(super) linear_gradient_runs: Tail,
     pub(super) radial_gradient_runs: Tail,
     pub(super) sweep_gradient_runs: Tail,
-    pub(super) cached_images: usize,
-    pub(super) external_images: usize,
-    pub(super) shader_fills: usize,
+    pub(crate) cached_images: usize,
+    pub(crate) external_images: usize,
+    pub(crate) shader_fills: usize,
     pub(super) textured_mesh_vertices: usize,
     pub(super) textured_mesh_indices: usize,
     pub(super) runs: Tail,
@@ -68,6 +71,7 @@ pub(crate) struct ChunkRecording {
     pub(super) radial_gradients: Vec<RadialGradientInstance>,
     pub(super) sweep_gradients: Vec<SweepGradientInstance>,
     pub(super) glyphs: Vec<GlyphInstance>,
+    pub(super) placed_glyphs: Vec<PlacedGlyphInstance>,
     pub(super) stops: Vec<GradientStop>,
     pub(super) mesh_vertices: Vec<[f32; 2]>,
     pub(super) mesh_indices: Vec<u32>,
@@ -83,6 +87,7 @@ pub(crate) struct ChunkRecording {
     /// As `grown_batch`, of the first resident mesh batch.
     pub(super) grown_resident_batch: Option<PixelBox>,
     pub(super) glyph_scissors: Vec<ScissorRegion>,
+    pub(super) placed_glyph_scissors: Vec<ScissorRegion>,
     pub(super) rect_scissors: Vec<ScissorRegion>,
     pub(super) elliptical_rect_scissors: Vec<ScissorRegion>,
     pub(super) arc_scissors: Vec<ScissorRegion>,
@@ -112,7 +117,7 @@ pub(crate) struct ChunkRecording {
     /// The tiles the recording's glyphs lie on, each at its generation,
     /// which a splice checks and keeps in place (ADR-0511 §4).
     pub(super) glyph_placements: GlyphPlacements,
-    /// What the glyphs it holds on the device grid cover, which a splice
+    /// What the glyphs it holds cover, which a splice
     /// tests against the entry scissor before it tests each glyph; `None`
     /// when it holds none.
     pub(super) glyph_extent: Option<GridExtent>,
@@ -204,25 +209,26 @@ impl ChunkRecording {
 /// Where each arena a run's range indexes begins: the segment's lengths at a
 /// mark or at a splice, which a range is made relative to or rebased by.
 #[derive(Clone, Copy)]
-pub(super) struct ArenaBases {
-    pub(super) rects: usize,
-    pub(super) elliptical_rects: usize,
-    pub(super) arcs: usize,
-    pub(super) shadows: usize,
-    pub(super) linear_gradients: usize,
-    pub(super) radial_gradients: usize,
-    pub(super) sweep_gradients: usize,
-    pub(super) tess_batches: usize,
-    pub(super) resident_mesh_batches: usize,
-    pub(super) cached_images: usize,
-    pub(super) external_images: usize,
-    pub(super) shader_fills: usize,
-    pub(super) glyphs: usize,
+pub(crate) struct ArenaBases {
+    pub(crate) rects: usize,
+    pub(crate) elliptical_rects: usize,
+    pub(crate) arcs: usize,
+    pub(crate) shadows: usize,
+    pub(crate) linear_gradients: usize,
+    pub(crate) radial_gradients: usize,
+    pub(crate) sweep_gradients: usize,
+    pub(crate) tess_batches: usize,
+    pub(crate) resident_mesh_batches: usize,
+    pub(crate) cached_images: usize,
+    pub(crate) external_images: usize,
+    pub(crate) shader_fills: usize,
+    pub(crate) glyphs: usize,
+    pub(crate) placed_glyphs: usize,
 }
 
 impl ArenaBases {
     /// The base of the arena `run` indexes.
-    pub(super) fn of(&self, run: &DrawRun) -> usize {
+    pub(crate) fn of(&self, run: &DrawRun) -> usize {
         match run {
             DrawRun::Rect(_) => self.rects,
             DrawRun::EllipticalRect(_) => self.elliptical_rects,
@@ -236,7 +242,8 @@ impl ArenaBases {
             DrawRun::CachedImage(_) => self.cached_images,
             DrawRun::ExternalImage(_) => self.external_images,
             DrawRun::ShaderFill(_) => self.shader_fills,
-            DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => self.glyphs,
+            DrawRun::Glyph(_) => self.glyphs,
+            DrawRun::PlacedGlyph(_) | DrawRun::GradientGlyph(_) => self.placed_glyphs,
         }
     }
 }
@@ -301,7 +308,9 @@ impl DrawSegment {
             resident_mesh_instances,
             resident_mesh_batches,
             glyph_batch,
+            placed_glyph_batch,
             glyph_scissors,
+            placed_glyph_scissors,
             rect_scissors,
             elliptical_rect_scissors,
             arc_scissors,
@@ -315,6 +324,9 @@ impl DrawSegment {
             textured_mesh_vertices,
             textured_mesh_indices,
             takes_stripes: _,
+            has_edges: _,
+            parted: _,
+            shown_beneath: _,
             clip_table: _,
             runs,
             record_error: _,
@@ -328,6 +340,7 @@ impl DrawSegment {
             radial_gradients: radial_gradient_batch.instances.len(),
             sweep_gradients: sweep_gradient_batch.instances.len(),
             glyphs: glyph_batch.instances.len(),
+            placed_glyphs: placed_glyph_batch.instances.len(),
             stops: current_gradient_stops.len(),
             mesh_vertices: gradient_mesh_vertices.len(),
             mesh_indices: gradient_mesh_indices.len(),
@@ -337,6 +350,7 @@ impl DrawSegment {
             resident_mesh_instances: resident_mesh_instances.len(),
             resident_mesh_batches: Tail::of(resident_mesh_batches),
             glyph_scissors: Tail::of(glyph_scissors),
+            placed_glyph_scissors: Tail::of(placed_glyph_scissors),
             rect_scissors: Tail::of(rect_scissors),
             elliptical_rect_scissors: Tail::of(elliptical_rect_scissors),
             arc_scissors: Tail::of(arc_scissors),
@@ -378,7 +392,9 @@ impl DrawSegment {
             resident_mesh_instances,
             resident_mesh_batches,
             glyph_batch,
+            placed_glyph_batch,
             glyph_scissors,
+            placed_glyph_scissors,
             rect_scissors,
             elliptical_rect_scissors,
             arc_scissors,
@@ -392,6 +408,9 @@ impl DrawSegment {
             textured_mesh_vertices,
             textured_mesh_indices,
             takes_stripes: _,
+            has_edges: _,
+            parted,
+            shown_beneath: _,
             clip_table: _,
             runs,
             record_error: _,
@@ -412,6 +431,9 @@ impl DrawSegment {
             .instances
             .truncate(budget, mark.sweep_gradients);
         glyph_batch.instances.truncate(budget, mark.glyphs);
+        placed_glyph_batch
+            .instances
+            .truncate(budget, mark.placed_glyphs);
         current_gradient_stops.truncate(budget, mark.stops);
         gradient_mesh_vertices.truncate(budget, mark.mesh_vertices);
         gradient_mesh_indices.truncate(budget, mark.mesh_indices);
@@ -428,6 +450,7 @@ impl DrawSegment {
             .restore(resident_mesh_batches, budget);
         for (regions, tail) in [
             (glyph_scissors, mark.glyph_scissors),
+            (placed_glyph_scissors, mark.placed_glyph_scissors),
             (rect_scissors, mark.rect_scissors),
             (elliptical_rect_scissors, mark.elliptical_rect_scissors),
             (arc_scissors, mark.arc_scissors),
@@ -443,6 +466,7 @@ impl DrawSegment {
             tail.restore(gradient_runs, budget);
         }
         mark.runs.restore(runs, budget);
+        parted.clear();
     }
 
     /// What was appended since `mark`, recorded under `clip` at `origin` and placing
@@ -477,7 +501,9 @@ impl DrawSegment {
             resident_mesh_instances,
             resident_mesh_batches,
             glyph_batch,
+            placed_glyph_batch,
             glyph_scissors,
+            placed_glyph_scissors,
             rect_scissors,
             elliptical_rect_scissors,
             arc_scissors,
@@ -491,6 +517,9 @@ impl DrawSegment {
             textured_mesh_vertices,
             textured_mesh_indices,
             takes_stripes: _,
+            has_edges: _,
+            parted: _,
+            shown_beneath: _,
             clip_table: _,
             runs,
             record_error: _,
@@ -528,12 +557,13 @@ impl DrawSegment {
                 Some(shape.with_stop_offset(shape.stop_offset.checked_sub(stops_mark)?))
             },
         )?;
-        let glyphs = glyph_batch.instances.get(mark.glyphs..)?;
+        let glyphs = glyph_batch.instances.get(mark.glyphs..)?.to_vec();
+        let placed_glyphs = placed_glyph_batch.instances.get(mark.placed_glyphs..)?;
         // A glyph drawn in a gradient names a header its own chunk added.
-        let glyphs = if stops.is_empty() {
-            glyphs.to_vec()
+        let placed_glyphs = if stops.is_empty() {
+            placed_glyphs.to_vec()
         } else {
-            rebased(glyphs, |glyph: &GlyphInstance| {
+            rebased(placed_glyphs, |glyph: &PlacedGlyphInstance| {
                 glyph.with_stops_from(stops_mark)
             })?
         };
@@ -599,6 +629,7 @@ impl DrawSegment {
             external_images: mark.external_images,
             shader_fills: mark.shader_fills,
             glyphs: mark.glyphs,
+            placed_glyphs: mark.placed_glyphs,
         };
         let captured_runs = mark.runs.added(runs)?.capture(|run, range| {
             let run = run.kind.with_range(range);
@@ -620,6 +651,7 @@ impl DrawSegment {
             radial_gradients,
             sweep_gradients,
             glyphs,
+            placed_glyphs,
             stops: stops.to_vec(),
             mesh_vertices: gradient_mesh_vertices.get(mark.mesh_vertices..)?.to_vec(),
             mesh_indices,
@@ -631,6 +663,11 @@ impl DrawSegment {
             resident_mesh_batches: mesh_batches,
             grown_resident_batch,
             glyph_scissors: capture_regions(glyph_scissors, mark.glyph_scissors, mark.glyphs)?,
+            placed_glyph_scissors: capture_regions(
+                placed_glyph_scissors,
+                mark.placed_glyph_scissors,
+                mark.placed_glyphs,
+            )?,
             rect_scissors: capture_regions(rect_scissors, mark.rect_scissors, mark.rects)?,
             elliptical_rect_scissors: capture_regions(
                 elliptical_rect_scissors,
@@ -673,7 +710,7 @@ impl DrawSegment {
             glyph_extent: None,
             bytes: 0,
         };
-        recording.glyph_extent = grid_extent(&recording.glyphs);
+        recording.glyph_extent = grid_extent(&recording);
         recording.farthest = farthest_position(&recording);
         shrink_to_fit(&mut recording);
         recording.bytes = recording_bytes(&recording);
@@ -681,27 +718,19 @@ impl DrawSegment {
     }
 }
 
-/// Device-pixel bounding box `(left, top, right, bottom)` of `glyph`, matching
-/// `batches/text.rs`, or `None` when the mapped corners are not finite or fall
-/// outside the exact `f32` integer range (forcing per-glyph culling on splice).
-fn glyph_extent_bounds(glyph: &GlyphInstance) -> Option<(i64, i64, i64, i64)> {
+/// The whole pixels `(left, top, right, bottom)` no splice moves `glyph` past, or `None` where the
+/// mapped corners are not finite or fall outside the integers `f32` holds, so that a splice asks
+/// each glyph.
+fn glyph_reach(glyph: &impl GlyphQuad) -> Option<(i64, i64, i64, i64)> {
     const MAX_EXACT_COORD: i64 = 1 << 23;
     const MAX_EXACT_ORIGIN: f32 = (1_u32 << 22) as f32;
-    let on_grid =
-        glyph.transform == [1.0, 0.0, 0.0, 1.0] && glyph.origin[0] == 0.0 && glyph.origin[1] == 0.0;
-    if !on_grid
-        && (!glyph.origin[0].is_finite()
-            || !glyph.origin[1].is_finite()
-            || glyph.origin[0].abs() >= MAX_EXACT_ORIGIN
-            || glyph.origin[1].abs() >= MAX_EXACT_ORIGIN)
+    let MappedQuad { linear, origin, .. } = glyph.quad();
+    let on_grid = linear == UPRIGHT && origin == [0.0; 2];
+    if !on_grid && !(origin.iter()).all(|along| along.is_finite() && along.abs() < MAX_EXACT_ORIGIN)
     {
         return None;
     }
-    let (x, y, w, h) = crate::record::batches::field_quad_bounds(
-        glyph.transform,
-        [glyph.origin[0], glyph.origin[1]],
-        glyph.dst_rect,
-    )?;
+    let (x, y, w, h) = glyph.device_box()?;
     let right = x.checked_add(w)?;
     let bottom = y.checked_add(h)?;
     // Pad affine glyphs by 1 px so 0.5-ulp `f32` rounding of `origin + shift`
@@ -730,6 +759,7 @@ fn farthest_position(recording: &ChunkRecording) -> f32 {
         radial_gradients,
         sweep_gradients,
         glyphs,
+        placed_glyphs,
         stops: _,
         mesh_vertices: _,
         mesh_indices: _,
@@ -741,6 +771,7 @@ fn farthest_position(recording: &ChunkRecording) -> f32 {
         resident_mesh_batches: _,
         grown_resident_batch: _,
         glyph_scissors: _,
+        placed_glyph_scissors: _,
         rect_scissors: _,
         elliptical_rect_scissors: _,
         arc_scissors: _,
@@ -771,6 +802,7 @@ fn farthest_position(recording: &ChunkRecording) -> f32 {
         farthest(radial_gradients.iter().copied()),
         farthest(sweep_gradients.iter().copied()),
         farthest(glyphs.iter().copied()),
+        farthest(placed_glyphs.iter().copied()),
         farthest(vertices.iter().copied()),
         farthest(resident_mesh_instances.iter().copied()),
         farthest(cached_images.iter().map(|draw| draw.instance)),
@@ -780,14 +812,16 @@ fn farthest_position(recording: &ChunkRecording) -> f32 {
     .fold(0.0, f32::max)
 }
 
-/// What all glyphs of `glyphs` cover; `None` when empty or when any glyph's
+/// What all glyphs of `recording` cover; `None` when it has none or when any glyph's
 /// bounds cannot be represented exactly in `GridExtent` (forcing per-glyph
 /// culling on splice).
-fn grid_extent(glyphs: &[GlyphInstance]) -> Option<GridExtent> {
+fn grid_extent(recording: &ChunkRecording) -> Option<GridExtent> {
     const MAX_EXACT_SPAN: i64 = 1 << 24;
     let mut extent: Option<(i64, i64, i64, i64)> = None;
-    for glyph in glyphs {
-        let (x, y, r, b) = glyph_extent_bounds(glyph)?;
+    let reaches = (recording.glyphs.iter().map(glyph_reach))
+        .chain(recording.placed_glyphs.iter().map(glyph_reach));
+    for reach in reaches {
+        let (x, y, r, b) = reach?;
         extent = Some(match extent {
             None => (x, y, r, b),
             Some((left, top, right, bottom)) => {
@@ -818,6 +852,7 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         radial_gradients,
         sweep_gradients,
         glyphs,
+        placed_glyphs,
         stops,
         mesh_vertices,
         mesh_indices,
@@ -829,6 +864,7 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         resident_mesh_batches,
         grown_resident_batch: _,
         glyph_scissors,
+        placed_glyph_scissors,
         rect_scissors,
         elliptical_rect_scissors,
         arc_scissors,
@@ -859,6 +895,7 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         + held(radial_gradients)
         + held(sweep_gradients)
         + held(glyphs)
+        + held(placed_glyphs)
         + held(stops)
         + held(mesh_vertices)
         + held(mesh_indices)
@@ -868,6 +905,7 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         + held(resident_mesh_instances)
         + held(resident_mesh_batches)
         + held(glyph_scissors)
+        + held(placed_glyph_scissors)
         + held(rect_scissors)
         + held(elliptical_rect_scissors)
         + held(arc_scissors)
@@ -900,6 +938,7 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
         radial_gradients,
         sweep_gradients,
         glyphs,
+        placed_glyphs,
         stops,
         mesh_vertices,
         mesh_indices,
@@ -911,6 +950,7 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
         resident_mesh_batches,
         grown_resident_batch: _,
         glyph_scissors,
+        placed_glyph_scissors,
         rect_scissors,
         elliptical_rect_scissors,
         arc_scissors,
@@ -940,6 +980,7 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
     radial_gradients.shrink_to_fit();
     sweep_gradients.shrink_to_fit();
     glyphs.shrink_to_fit();
+    placed_glyphs.shrink_to_fit();
     stops.shrink_to_fit();
     mesh_vertices.shrink_to_fit();
     mesh_indices.shrink_to_fit();
@@ -949,6 +990,7 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
     resident_mesh_instances.shrink_to_fit();
     resident_mesh_batches.shrink_to_fit();
     glyph_scissors.shrink_to_fit();
+    placed_glyph_scissors.shrink_to_fit();
     rect_scissors.shrink_to_fit();
     elliptical_rect_scissors.shrink_to_fit();
     arc_scissors.shrink_to_fit();
@@ -987,7 +1029,9 @@ impl DrawSegment {
             resident_mesh_instances,
             resident_mesh_batches,
             glyph_batch,
+            placed_glyph_batch,
             glyph_scissors,
+            placed_glyph_scissors,
             rect_scissors,
             elliptical_rect_scissors,
             arc_scissors,
@@ -1001,6 +1045,9 @@ impl DrawSegment {
             textured_mesh_vertices,
             textured_mesh_indices,
             takes_stripes: _,
+            has_edges: _,
+            parted: _,
+            shown_beneath: _,
             clip_table,
             runs,
             record_error,
@@ -1015,6 +1062,7 @@ impl DrawSegment {
             bytemuck::cast_slice(&radial_gradient_batch.instances),
             bytemuck::cast_slice(&sweep_gradient_batch.instances),
             bytemuck::cast_slice(&glyph_batch.instances),
+            bytemuck::cast_slice(&placed_glyph_batch.instances),
             bytemuck::cast_slice(current_gradient_stops),
             bytemuck::cast_slice(gradient_mesh_vertices),
             bytemuck::cast_slice(gradient_mesh_indices),
@@ -1030,10 +1078,11 @@ impl DrawSegment {
         // By their elements: what a recording charged its budget follows
         // the arenas' growth, which is not the IR.
         let text = format!(
-            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}{record_error:?}",
+            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}{record_error:?}",
             &tess_batches[..],
             &resident_mesh_batches[..],
             &glyph_scissors[..],
+            &placed_glyph_scissors[..],
             &rect_scissors[..],
             &elliptical_rect_scissors[..],
             &arc_scissors[..],

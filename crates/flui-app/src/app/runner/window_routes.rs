@@ -36,6 +36,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
+use flui_platform::menu::{MenuBarEvent, MenuEntryId};
 use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, PlatformWindow,
@@ -146,6 +147,8 @@ struct Held {
     /// since a popup is shown by what the presentation mounts. What bounds them
     /// is how long the route is out: the one call it is running.
     popups: VecDeque<(PopupId, PopupEvent)>,
+    /// What the user did in the system's menu bar, held as `popups` is.
+    menu_bar: VecDeque<MenuBarEvent>,
 }
 
 enum HeldNavigation {
@@ -185,6 +188,8 @@ pub(crate) struct WindowRoutes {
     /// Shared, not taken out for a call: a popup may lose its surface from inside the call that
     /// gives another one its own, and is destroyed as this returns.
     popup_surface: RefCell<Option<PopupSurfaceRoute>>,
+    menu_bar: Slot<MenuBarEvent, ()>,
+    menu_entry: Slot<MenuEntryId, bool>,
     held: RefCell<Held>,
 }
 
@@ -438,6 +443,26 @@ impl WindowRoutes {
             let _ = self.popup.call(report);
         }
     }
+
+    /// Route the system's menu bar: what the user does there to `event`, and
+    /// the question whether an entry can be chosen to `is_enabled`.
+    pub(crate) fn route_menu_bar(
+        &self,
+        event: impl FnMut(MenuBarEvent) + 'static,
+        is_enabled: impl FnMut(MenuEntryId) -> bool + 'static,
+    ) {
+        self.menu_bar.set(Box::new(event));
+        self.menu_entry.set(Box::new(is_enabled));
+        self.deliver_held_menu_bar();
+    }
+
+    fn deliver_held_menu_bar(&self) {
+        while self.menu_bar.is_set() {
+            let next = self.held.borrow_mut().menu_bar.pop_front();
+            let Some(event) = next else { break };
+            let _ = self.menu_bar.call(event);
+        }
+    }
 }
 
 // Every method's whole body runs under one catch (ADR-0258 §4): a panic,
@@ -530,6 +555,19 @@ impl WindowHandler for WindowRoutes {
             self.held.borrow_mut().popups.push_back((id, event));
             self.deliver_held_popups();
         });
+    }
+
+    fn menu_bar(&self, event: MenuBarEvent) {
+        contained((), "window menu bar", || {
+            self.held.borrow_mut().menu_bar.push_back(event);
+            self.deliver_held_menu_bar();
+        });
+    }
+
+    fn is_menu_entry_enabled(&self, id: MenuEntryId) -> bool {
+        contained(false, "window menu entry", || {
+            self.menu_entry.call(id).unwrap_or(false)
+        })
     }
 
     fn back_requested(&self) {
@@ -643,6 +681,8 @@ pub(crate) struct Jammed<'a> {
     _location_requested: std::cell::RefMut<'a, Option<Route<String, ()>>>,
     _back_gesture: std::cell::RefMut<'a, Option<Route<flui_platform::BackGestureEvent, ()>>>,
     _popup: std::cell::RefMut<'a, Option<Route<(PopupId, PopupEvent), ()>>>,
+    _menu_bar: std::cell::RefMut<'a, Option<Route<MenuBarEvent, ()>>>,
+    _menu_entry: std::cell::RefMut<'a, Option<Route<MenuEntryId, bool>>>,
     _held: std::cell::RefMut<'a, Held>,
 }
 
@@ -661,6 +701,8 @@ impl WindowRoutes {
             _location_requested: self.location_requested.0.borrow_mut(),
             _back_gesture: self.back_gesture.0.borrow_mut(),
             _popup: self.popup.0.borrow_mut(),
+            _menu_bar: self.menu_bar.0.borrow_mut(),
+            _menu_entry: self.menu_entry.0.borrow_mut(),
             _held: self.held.borrow_mut(),
         }
     }

@@ -38,14 +38,21 @@ mod drag;
 #[cfg(any(windows, target_os = "android", linux_host, test))]
 mod transfer_bounds;
 
-#[cfg(any(linux_host, windows, apple_host, test))]
+#[cfg(any(linux_host, windows, apple_host, target_os = "android", test))]
 pub(crate) use clipboard::MAX_TEXT;
 pub(crate) use clipboard::SyncClipboard;
-#[cfg(any(windows, apple_host, target_arch = "wasm32", wayland_host, test))]
+#[cfg(any(
+    windows,
+    apple_host,
+    target_os = "android",
+    target_arch = "wasm32",
+    linux_host,
+    test
+))]
 pub(crate) use clipboard::admit_payload_bytes;
 #[cfg(any(target_arch = "wasm32", linux_host, test))]
 pub(crate) use clipboard::owned_text;
-#[cfg(x11_host)]
+#[cfg(linux_host)]
 pub(crate) use clipboard::text_read_as_payload;
 #[cfg(any(windows, target_os = "android", apple_host))]
 pub(crate) use clipboard::{ClearDecision, ExpiringRecord};
@@ -66,11 +73,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Bounds, Size};
-use flui_platform::capability::WayBack;
+use flui_platform::capability::{DockMenu, WayBack};
 use flui_platform::haptics::{HapticCapabilities, HapticOutcome, HapticPattern, HapticRequest};
 use flui_platform::transfer::data::{DragTransport, NullDragTransport};
 use flui_platform::{
-    AppDataDir, DisplaySnapshot, HapticFeedback, LaunchKey, PlatformSystemChrome,
+    AppDataDir, DisplaySnapshot, HapticFeedback, LaunchKey, PlatformSystemChrome, SystemBar,
     SystemPreferences, SystemUiOverlayStyle, Unsupported, UnsupportedReason, WindowCapabilities,
     WindowHandler, WindowOptions, haptics::PlatformHaptics, input::pointer::DeviceId,
 };
@@ -181,6 +188,10 @@ pub trait Launch {
     /// [`OwnerPlatform::keep_way_back`](crate::OwnerPlatform::keep_way_back): nothing
     /// but on Linux, where a window comes to the front with what the desktop gave.
     fn keep_way_back(&self, _way_back: WayBack) {}
+
+    /// [`OwnerPlatform::keep_dock_menu`](crate::OwnerPlatform::keep_dock_menu): nothing
+    /// but on macOS, whose Dock asks the application for its menu.
+    fn keep_dock_menu(&self, _menu: DockMenu) {}
 }
 
 /// The window position: opening windows, and what is known of them before
@@ -787,7 +798,7 @@ impl<O> Lifecycle<O> for Absent<position::Lifecycle> {
 }
 
 impl PlatformSystemChrome for Absent<position::Chrome> {
-    fn set_overlay_style(&self, _: SystemUiOverlayStyle) {}
+    fn set_overlay_style(&self, _: SystemBar, _: SystemUiOverlayStyle) {}
 }
 
 /// Every window styles system bars that are not there.

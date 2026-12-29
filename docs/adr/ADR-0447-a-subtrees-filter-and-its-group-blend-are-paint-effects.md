@@ -299,7 +299,7 @@ chain runs on the group, the clip is applied to the finished group, then the alp
 (`save_layer_impl`). An image filter is not a member of that layer. A saved layer takes a chain
 of colour filters or one image filter (`LayerFilters`), an image filter's layer is saved at
 alpha 1 and source-over (`save_layer_with_image_filter`), and its restore carries neither
-(`RestoreOutcome::ImageFiltered`). A node with an alpha and an image filter is two groups, the
+(`ClosedLayer::Filtered`). A node with an alpha and an image filter is two groups, the
 filter's inside the composite's, and this record does not fold them.
 
 This is the order CSS gives an element: "first any filter effect is applied, then any clipping,
@@ -382,7 +382,7 @@ destination under a transparent source reaches every pixel the clips allow. The 
 isolation: a group at alpha 1 and source-over that is still drawn into a target of its own.
 
 **Isolation has one owner, the layer.** The engine's `SavedLayer::force_isolation`
-(`crates/flui-engine/src/record/command_ir.rs`) and
+(`crates/flui-engine/src/record/compositor.rs`) and
 `LayerCompositor::force_current_layer_isolation` (`layers/compositor.rs`), which sets it, are
 deleted, and the shader mask's group is saved with an
 isolated composite. `composites` takes the `GroupComposite` in place of an alpha and a mode, so
@@ -419,7 +419,7 @@ state. A group at alpha 0 under a mode that does not keep the destination is not
 painted and composited, and an empty `DstIn` group erases what is under it. The scene never
 drops a group for being empty or transparent. That rule has one owner, the engine's restore: a
 group with no content composites nothing only when its mode keeps the destination under a
-transparent source and no filter of it colours transparent pixels (`RestoreOutcome::Empty`,
+transparent source and no filter of it colours transparent pixels (`ClosedLayer::Dropped`,
 `LayerCompositor::pop_layer`), which is the code on `main`.
 
 **The ends of the range.** The update-only path serves a change between two values at which
@@ -456,8 +456,8 @@ is not published to semantics, as under `RenderOpacity`.
 
 ### §4 A mask is a clip and two groups, opened in its paint
 
-`RenderMask` has two children, the content first. It states no effect of its own. Its `paint`
-opens three scopes: a hard-edged clip to its box, inside it an isolated group
+`RenderMask` has two children, the content first. It states no effect of its own. A hard-edged clip
+to its box is a part of its picture (`Hooks::clip_in_paint`). Inside it `paint` opens an isolated group
 (`PaintOpacity::new(1.0).isolated()`), and inside that the content and then the mask child in
 `ctx.with_opacity(PaintOpacity::new(1.0).with_blend(BlendMode::DstIn), …)`. The content is
 multiplied by the mask's alpha inside the isolated group, and the group is composited

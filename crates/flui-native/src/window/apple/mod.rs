@@ -28,6 +28,8 @@ pub(crate) mod ios;
 pub(crate) mod macos;
 #[cfg(any(target_os = "ios", test))]
 pub(crate) mod pointer_lock;
+#[cfg(any(target_os = "ios", test))]
+pub(crate) mod scene_screen;
 
 /// Where a value of the main thread is let go of when the thread that drops
 /// it may be another one: on the main thread, now; elsewhere, in a turn of

@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use clap::Parser;
-use red_checks::{Sources, Tree};
+use red_checks::{Part, Sources, Tree};
 
 /// Breaks the code as each test's `Red-check:` diff says, and tells which tests do not notice.
 #[derive(Debug, Parser)]
@@ -17,6 +17,9 @@ struct Options {
     /// Name the breaks and run none.
     #[arg(long)]
     list: bool,
+    /// Only one part of the breaks, for runners that share them: `2/3` is the second third.
+    #[arg(long, default_value = "1/1")]
+    part: Part,
 }
 
 fn main() -> Result<ExitCode> {
@@ -25,8 +28,7 @@ fn main() -> Result<ExitCode> {
         .ancestors()
         .nth(2)
         .context("the checkout this was built from")?;
-    let mut tree = None;
-    let (mut proofs, mut faults) = (0, 0);
+    let mut packages = Vec::new();
     for sources in Sources::of_checkout(root)? {
         let package = sources.package.display().to_string();
         let mut chosen = Vec::new();
@@ -48,9 +50,23 @@ fn main() -> Result<ExitCode> {
                 .with_context(|| format!("{label}: no test of the package runs it"))?;
             chosen.push((label, named, test));
         }
+        packages.push((sources, chosen));
+    }
+    let count = packages.iter().map(|(_, chosen)| chosen.len()).sum();
+    let part = options.part.of(count);
+
+    let mut tree = None;
+    let mut before = 0;
+    let (mut proofs, mut faults) = (0, 0);
+    for (sources, chosen) in packages {
+        let within = |place: usize| place.clamp(before, before + chosen.len()) - before;
+        let share = within(part.start)..within(part.end);
+        before += chosen.len();
+        let chosen = &chosen[share];
         if options.list {
-            for (label, named, _) in &chosen {
-                println!("{label} breaks {}", named.file.display());
+            for (label, named, _) in chosen {
+                let file = named.file_from_checkout(&sources.package);
+                println!("{label} breaks {}", file.display());
             }
             continue;
         }
@@ -64,12 +80,10 @@ fn main() -> Result<ExitCode> {
         let mut tests: Vec<&str> = chosen.iter().map(|(.., test)| test.as_str()).collect();
         tests.sort_unstable();
         tests.dedup();
-        tree.passes(&sources.package, &tests)?;
-        for (label, named, test) in &chosen {
+        let passed = tree.passes(&sources.package, &tests)?;
+        for (label, named, test) in chosen {
             let started = Instant::now();
-            let verdict = tree
-                .judge(&sources.package, named, test)
-                .context(label.clone())?;
+            let verdict = tree.judge(&passed, named, test).context(label.clone())?;
             println!(
                 "{:5.1} s  {label}: {verdict}",
                 started.elapsed().as_secs_f32()

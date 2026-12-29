@@ -15,13 +15,13 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use flui_driver::Interrupt;
-use flui_driver::mcp::{App, Grant, Host, groups, serve};
+use flui_driver::mcp::{App, Grant, Host, authorities, groups, serve};
 use flui_driver::pixels::read_png;
 use flui_driver::protocol::dialog::DialogId;
 use flui_driver::protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
 use flui_driver::protocol::framing::{BlobId, Frame};
 use flui_driver::protocol::inspect::InspectHandle;
-use flui_driver::protocol::method::{Leaves, METHODS, MethodEffect, Tier};
+use flui_driver::protocol::method::{Authority, Leaves, METHODS, MethodEffect, Tier};
 use flui_driver::protocol::session::{Capabilities, ClientRole, Epoch};
 use flui_driver::protocol::trail::TrailEntryId;
 use flui_driver::protocol::tree::{ElementId, ElementRef, WindowId};
@@ -380,6 +380,14 @@ fn every_tier() -> Grant {
     }
 }
 
+/// All a person can grant.
+fn everything() -> Grant {
+    Grant {
+        authorities: authorities(),
+        ..every_tier()
+    }
+}
+
 fn tapped() -> Reply {
     Reply::Result(json!({ "via": "synthetic", "effect": { "kind": "ran" } }))
 }
@@ -396,7 +404,8 @@ fn names(tools: &[Value]) -> Vec<&str> {
 }
 
 /// The most bytes the core tools' descriptions and parameters take of a model's context.
-const CORE_BYTES: usize = 24 << 10;
+/// About 2 KiB a tool.
+const CORE_BYTES: usize = 25 << 10;
 
 #[test]
 fn with_no_flag_the_core_methods_are_the_tools() {
@@ -405,12 +414,14 @@ fn with_no_flag_the_core_methods_are_the_tools() {
     assert_eq!(
         names(&tools),
         [
+            "audit_screen",
             "element_locate",
             "element_perform_action",
             "element_press_keys",
             "element_scroll_into_view",
             "element_tap",
             "element_type_text",
+            "session_close",
             "wait_until",
             "window_list",
             "window_log",
@@ -418,6 +429,9 @@ fn with_no_flag_the_core_methods_are_the_tools() {
             "window_snapshot",
         ]
     );
+    let close = tools.iter().find(|tool| tool["name"] == "session_close");
+    let takes = &close.expect("it is listed")["inputSchema"]["properties"];
+    assert_eq!(takes, &json!({}), "the server started no app to keep");
     let read_by_a_model: usize = tools
         .iter()
         .map(|tool| tool["description"].to_string().len() + tool["inputSchema"].to_string().len())
@@ -432,7 +446,7 @@ fn with_no_flag_the_core_methods_are_the_tools() {
 /// the protocol says of its method.
 #[test]
 fn every_tool_is_described_by_its_method() {
-    let mut client = Client::start(every_tier(), Vec::new());
+    let mut client = Client::start(everything(), Vec::new());
     let tools: BTreeMap<String, Value> = client
         .tools()
         .into_iter()
@@ -538,12 +552,8 @@ fn every_tool_is_described_by_its_method() {
     assert_eq!(
         left_out,
         [
-            // Each needs an authority no grant gives.
+            // Each reaches past the app, and the driver composes neither.
             "app.launch",
-            // The driver composes none of these yet.
-            "audit.screen",
-            // It gives the application a path of the machine.
-            "dialog.answer_path",
             // Events and recordings are streams.
             "events.subscribe",
             "events.unsubscribe",
@@ -551,7 +561,6 @@ fn every_tool_is_described_by_its_method() {
             "recording.start",
             "recording.stop",
             "session.attach",
-            "session.close",
         ]
     );
 }
@@ -696,6 +705,8 @@ fn a_grant_that_names_what_it_does_not_give_is_refused() {
     };
     assert_eq!(only("window_snapshot", Grant::default()), Ok(()));
     assert_eq!(only("clock_set", every_tier()), Ok(()));
+    assert_eq!(only("session_close", Grant::default()), Ok(()));
+    assert_eq!(only("dialog_answer_path", everything()), Ok(()));
     let read_only = Grant {
         read_only: true,
         ..Grant::default()
@@ -711,7 +722,34 @@ fn a_grant_that_names_what_it_does_not_give_is_refused() {
         (only("app_launch", every_tier()), "reaches past the app"),
         (only("recording_start", every_tier()), "flui record"),
         (only("events_subscribe", every_tier()), "journal"),
-        (only("session_close", every_tier()), "does not compose"),
+        (
+            only("dialog_answer_path", every_tier()),
+            "authority `files`",
+        ),
+        (
+            Grant {
+                authorities: vec![Authority::Files],
+                ..Grant::default()
+            }
+            .check(),
+            "it is for `dialog_answer_path` of the `control` group",
+        ),
+        (
+            Grant {
+                read_only: true,
+                ..everything()
+            }
+            .check(),
+            "which the server was told to leave out",
+        ),
+        (
+            Grant {
+                authorities: vec![Authority::Launch],
+                ..every_tier()
+            }
+            .check(),
+            "has none that does",
+        ),
         (only("element_tap", read_only), "read-only"),
         (
             Grant {
@@ -2989,22 +3027,105 @@ fn a_call_that_does_not_end_does_not_keep_the_server() {
     drop((let_go, lines));
 }
 
-/// A path is a file of the machine the application runs on: no grant lists the tool that gives one, and
-/// a call of it by name reaches no application.
+/// A path is a file of the machine the application runs on: the tool that gives one is listed and
+/// reaches the application only where the person granted `files`, and a call of it by name reaches none
+/// without.
 #[test]
 fn a_path_needs_the_files_authority() {
-    let named = Grant {
-        only: vec!["dialog_answer_path".to_owned()],
-        ..every_tier()
-    };
-    let refused = named.check().expect_err("no grant gives it");
-    assert!(refused.contains("reaches past the app"), "{refused}");
+    assert_eq!(authorities(), [Authority::Files]);
+    let answer = json!({ "window": "w1@0001", "dialog": "d1@0001", "paths": ["/tmp/report.csv"] });
+    let params = json!({ "name": "dialog_answer_path", "arguments": answer });
 
     let (driven, acts) = recorded(|_, _| Reply::Result(json!({})));
     let mut client = Client::start(every_tier(), vec![driven]);
-    let answer = json!({ "window": "w1@0001", "dialog": "d1@0001", "paths": ["/etc/passwd"] });
-    let params = json!({ "name": "dialog_answer_path", "arguments": answer });
-    let answer = client.request("tools/call", &params);
-    assert_eq!(answer["error"]["code"], -32602, "{answer}");
+    let refused = client.request("tools/call", &params);
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
     assert_eq!(acts.lock().as_slice(), []);
+
+    let (driven, acts) = recorded(|_, _| Reply::Result(json!({})));
+    let mut client = Client::start(everything(), vec![driven]);
+    let result = client.call("dialog_answer_path", answer);
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(client.role(0), Some(ClientRole::Driver));
+    let answered: Vec<_> = acts
+        .lock()
+        .iter()
+        .filter(|(name, _)| name == "dialog.answer_path")
+        .map(|(_, params)| params["paths"].clone())
+        .collect();
+    assert_eq!(answered, [json!(["/tmp/report.csv"])]);
+}
+
+/// A model that is done lets the app go at once: the connections close, so a person may drive it, and
+/// the next call connects anew and says nothing of a loss, since the model asked for it.
+#[test]
+fn a_model_lets_the_app_go() {
+    let mut client = Client::start(
+        Grant::default(),
+        vec![
+            app(|_, _| read()),
+            app(|_, _| tapped()),
+            app(|_, _| tapped()),
+        ],
+    );
+    let tap = json!({ "target": { "element": "w1/e3@0001" } });
+    client.call("window_log", json!({}));
+    client.call("element_tap", tap.clone());
+    let refused = client.refused("session_close", json!({ "keep_app": false }));
+    let message = refused["message"].as_str().expect("a message");
+    assert!(
+        message.contains("takes no parameters"),
+        "it ends no app: {message}"
+    );
+    let closed = client.call("session_close", json!({}));
+    assert_eq!(closed["isError"], false, "{closed}");
+    assert_eq!(closed["structuredContent"], json!({}));
+    for _ in 0..2 {
+        let left = client.agents.lock().remove(0);
+        left.join(LIMIT).expect("the server let the app go");
+    }
+    // The next to be dialed is the third.
+    let anew = client.agents.lock().remove(0);
+    client
+        .agents
+        .lock()
+        .extend([app(|_, _| read()), app(|_, _| read()), anew]);
+    let result = client.call("element_tap", tap);
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["_meta"], Value::Null, "{result}");
+    assert_eq!(result["content"].as_array().map(Vec::len), Some(1));
+}
+
+/// A connection that broke before the model closed the session took nothing the model still counts on.
+#[test]
+fn a_loss_before_a_close_is_not_told_after_it() {
+    let mut client = Client::start(
+        Grant::default(),
+        vec![app(|_, _| Reply::Close), app(|_, _| tapped())],
+    );
+    let tap = json!({ "target": { "element": "w1/e3@0001" } });
+    let broke = client.refused("element_tap", tap.clone());
+    assert_eq!(broke["code"], "gone", "{broke}");
+    let closed = client.call("session_close", json!({}));
+    assert_eq!(closed["isError"], false, "{closed}");
+    let result = client.call("element_tap", tap);
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["_meta"], Value::Null, "{result}");
+}
+
+/// The same where the call that found it broken was cancelled, so no result has said it.
+#[test]
+fn a_loss_a_cancelled_call_found_is_not_told_by_the_close() {
+    let (agent, calls, let_go) = app_that_waits();
+    let mut client = Client::start(Grant::default(), vec![app(|_, _| Reply::Close), agent]);
+    client.call("window_list", json!({}));
+    let id = client.send("tools/call", &log());
+    calls.recv_timeout(LIMIT).expect("the call goes again");
+    client.write(cancelled(id));
+    // Answered after the cancellation was read.
+    client.request("ping", &json!({}));
+    let_go.send(()).expect("the app waits");
+    let closed = client.call("session_close", json!({}));
+    assert_eq!(closed["_meta"], Value::Null, "{closed}");
+    assert_eq!(closed["structuredContent"], json!({}));
 }

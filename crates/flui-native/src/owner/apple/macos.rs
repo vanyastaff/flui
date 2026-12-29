@@ -1,5 +1,5 @@
 //! The macOS owner thread: the AppKit `NSApplication` loop and its delegate,
-//! the owner lane every thread-affine AppKit call travels through, and the wake
+//! the owner lane work reaches it by from elsewhere or on a later turn, and the wake
 //! pump that actuates the registered wake deadline.
 //!
 //! [`MacOSLoop`] is the loop of the macOS host's table. It tracks the open
@@ -21,8 +21,9 @@
 
 pub(crate) mod content_view;
 pub(crate) mod display_pass;
+mod dock_menu;
 mod loop_control;
-mod menu_bar;
+pub(crate) mod menu_bar;
 pub(crate) mod observation;
 mod owner_lane;
 pub(crate) mod popup_view;
@@ -30,8 +31,7 @@ mod wake_pump;
 
 pub(crate) use loop_control::LoopControl;
 pub(crate) use owner_lane::{
-    LaneTimer, exec_after_on_owner, exec_async_on_owner, on_owner_thread, owner_queue,
-    run_cleanup_guarded,
+    LaneTimer, exec_after_on_owner, exec_async_on_owner, run_cleanup_guarded,
 };
 pub(crate) use wake_pump::WeakWakePump;
 
@@ -140,6 +140,7 @@ use crate::{
     platform::AppHandler,
     platform::Platform,
 };
+use flui_platform::capability::DockMenu;
 use flui_platform::{DisplayId, DisplaySnapshot, PlatformWindow, SystemPreferences};
 
 /// The windows the macOS loop tracks: the window feature's, which the loop
@@ -151,8 +152,8 @@ use flui_platform::{DisplayId, DisplaySnapshot, PlatformWindow, SystemPreference
 pub(crate) type WindowRegistry = Rc<WindowRoster<dyn HostWindow>>;
 
 /// A macOS window as the features beside it reach it (ADR-0151 §3): its
-/// content view, whether it has closed, and the owner lane every AppKit
-/// message to it travels through. The table's text, accessibility and haptics
+/// content view, and whether it has closed. Its `view` is messaged on the main
+/// thread alone. The table's text, accessibility and haptics
 /// positions make the window's part of them from this, as the window opens.
 ///
 /// Public where it is defined, so the host table can name it as the window's
@@ -165,10 +166,6 @@ pub struct ContentViewRef {
     pub(crate) view: *mut objc2::runtime::AnyObject,
     /// Set once the window has closed; shared with the window.
     pub(crate) closed: Arc<std::sync::atomic::AtomicBool>,
-    /// The lane every AppKit message to the view travels through.
-    pub(crate) owner: &'static dispatch2::DispatchQueue,
-    /// Whether `owner` is the main queue, so the main thread is the lane.
-    pub(crate) owner_is_main: bool,
 }
 
 impl std::fmt::Debug for ContentViewRef {
@@ -190,6 +187,9 @@ pub struct MacOSLoop {
 
     /// Open windows (keyed by NSWindow pointer as u64)
     pub(crate) windows: WindowRegistry,
+
+    /// The application's menu bar, installed while the loop runs.
+    pub(crate) menu_bar: Rc<menu_bar::MenuBar>,
 
     /// What the loop delivers to the application's handler, which `run` binds.
     app_delivery: Rc<AppDelivery>,
@@ -325,6 +325,7 @@ impl MacOSLoop {
                 preferences,
                 notice_sources,
                 app: NativeOwner::new(app, mtm),
+                menu_bar: menu_bar::MenuBar::new(Rc::clone(&windows)),
                 windows,
                 app_delivery,
                 wake_pump,
@@ -368,6 +369,7 @@ impl host::Loop for MacOSLoop {
         let ownership = loop_control::LoopOwnership::acquire(
             self.app.get(main),
             Arc::clone(&self.loop_control),
+            &self.menu_bar,
             main,
         )?;
         self.app_delivery.bind(handler, &platform, &hooks);
@@ -411,6 +413,10 @@ impl host::Launch for MacOSLoop {
 
     fn answers_the_desktop(&self) -> bool {
         true
+    }
+
+    fn keep_dock_menu(&self, menu: DockMenu) {
+        self.loop_control.keep_dock_menu(self.main, menu);
     }
 
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {

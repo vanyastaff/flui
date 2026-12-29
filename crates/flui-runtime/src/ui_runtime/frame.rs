@@ -10,6 +10,7 @@ use flui_foundation::geometry::Size;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::panic::catch;
 use flui_foundation::{MemoryHolderKind, PresentationId};
+use flui_layer::TrackTime;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_scheduler::__runtime::DriveFrame as _;
@@ -172,6 +173,7 @@ impl UiRuntime {
                     constraints,
                     &self.text,
                     fresh,
+                    self.track_time(now),
                 )
             });
 
@@ -593,7 +595,13 @@ impl UiRuntime {
         constraints: BoxConstraints,
         text: &flui_rendering::TextContextHandle,
     ) -> Result<FramePaintOutcome, flui_foundation::TreeError<flui_rendering::RenderError>> {
-        Self::draw_prepared_frame_for_presentation(presentation, constraints, text, true)
+        Self::draw_prepared_frame_for_presentation(
+            presentation,
+            constraints,
+            text,
+            true,
+            TrackTime::REST,
+        )
     }
 
     fn draw_prepared_frame_for_presentation(
@@ -601,6 +609,7 @@ impl UiRuntime {
         constraints: BoxConstraints,
         text: &flui_rendering::TextContextHandle,
         fresh: bool,
+        at: TrackTime,
     ) -> Result<FramePaintOutcome, flui_foundation::TreeError<flui_rendering::RenderError>> {
         presentation.enter_segment_phase(SegmentPhase::Build);
         let mut phases = PhaseStopwatch::start(presentation);
@@ -763,11 +772,13 @@ impl UiRuntime {
             // version: the surface withheld it, a texture update it owes a publication for
             // waits for the raster host, which takes it with the publication and damages the
             // texture's users alone (ADR-0304 §7, §8), or the window lost what it showed, and
-            // the submit draws the whole window (`PresentationState::carry_lost_content`).
+            // the submit draws the whole window (`PresentationState::carry_lost_content`), or its
+            // tracks are on their way, only frames move them and time has passed.
             if held_retry != crate::presentation_scene::HeldRetry::Republish
                 && !textures_republish
                 && !presentation.owes_lost_content()
                 && !presentation.owes_debug_overlays()
+                && !presentation.tracks_moved(at)
             {
                 return Ok(FramePaintOutcome::Idle);
             }
@@ -778,7 +789,7 @@ impl UiRuntime {
             let publication = scene.republish();
             presentation
                 .overlay_style
-                .stage(&publication.scene, constraints.max_width);
+                .stage(&publication.scene, constraints.biggest());
             drop(scene);
             return Ok(FramePaintOutcome::Painted(publication));
         }
@@ -790,10 +801,10 @@ impl UiRuntime {
             crate::presentation_scene::Produced::Applied { version, released } => {
                 // The pipeline's probes, input regions, leader watches and
                 // follower hit-testing read the applied version.
-                presentation.pipeline().scene_applied(&version);
+                presentation.pipeline().scene_applied(scene.owner());
                 presentation
                     .overlay_style
-                    .stage(&version, constraints.max_width);
+                    .stage(&version, constraints.biggest());
                 presentation.stage_input_regions();
                 // What the patch replaced drops with no borrow held: an
                 // annotation's `Drop` is user code.
@@ -1094,7 +1105,7 @@ impl UiRuntime {
         // Only a scene the screen shows (or already showed: no damage) may
         // change the system bars; a withheld one takes its style with it, and the next
         // painted frame probes its own.
-        let mut overlay_style = None;
+        let mut overlay_styles = None;
         // The first panic of a layer read's reply, resumed with the rest of this tail's panics.
         let mut hover_panic = FirstPanic::new();
         use crate::sink::SubmitVerdict;
@@ -1129,7 +1140,7 @@ impl UiRuntime {
                 // The raster side samples the frame's tracks from the frame's time on, and
                 // the events that follow are hit-tested at the same ticks (ADR-0439 §3).
                 publication.cadence =
-                    self.state_track_cadence(producer, &publication.scene, frame_time);
+                    self.state_track_cadence(producer, &publication.scene, frame_time, epoch);
                 submitted = Some((epoch, sink.submit(epoch, publication)));
             });
             let (epoch, render_verdict) = match (submitted, span_outcome) {
@@ -1224,7 +1235,7 @@ impl UiRuntime {
                 retry_needed |= tail.retry_needed;
                 retry_draw = tail.retry_draw;
                 replay_committed_input = tail.replay_committed_input;
-                overlay_style = tail.overlay_style;
+                overlay_styles = tail.overlay_styles;
                 hover_panic = tail.held;
             }
             // The GPU times of this presentation's earlier frames, read back since the last
@@ -1394,10 +1405,10 @@ impl UiRuntime {
         // obligations; this frame's mark_rendered must not erase accepted
         // sampling debt either, so the wakes still run before it resumes.
         let mut delivery_panic = FirstPanic::new();
-        if let Some(style) = overlay_style {
+        if let Some(styles) = overlay_styles {
             // A chrome callback's panic is held so the frame's obligations run.
             delivery_panic.contain(|| {
-                producer.with_window(|window| producer.overlay_style.deliver(window, style));
+                producer.with_window(|window| producer.overlay_style.deliver(window, styles));
             });
         }
         let wake_panic = self.wake_pending_pointer_samples();
@@ -1673,6 +1684,7 @@ impl UiRuntime {
             memory_glyphs_bytes = held(MemoryHolderKind::Glyphs),
             memory_color_luts_bytes = held(MemoryHolderKind::ColorLuts),
             memory_scene_meshes_bytes = held(MemoryHolderKind::SceneMeshes),
+            memory_scene_environments_bytes = held(MemoryHolderKind::SceneEnvironments),
             memory_offscreen_targets_bytes = held(MemoryHolderKind::OffscreenTargets),
             memory_scene_images_bytes = held(MemoryHolderKind::SceneImages),
             memory_pass_attachments_bytes = held(MemoryHolderKind::PassAttachments),

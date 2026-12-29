@@ -374,13 +374,15 @@ host.
 - **Internal, and only the hosts depend on it.** Tier K,
   `tier-kind = "internal"`: nothing here is an embedder API (ADR-0027 §9)
   except the `execution` host-injection seam below.
-  `allowed-dependents = ["flui-app", "flui-testing"]` makes the application
-  host and the headless test driver the only crates allowed a normal edge.
+  `allowed-dependents = ["flui-app", "flui-embed", "flui-testing"]` makes the application
+  host, the host of an application's own loop (ADR-0554) and the headless test
+  driver the only crates allowed a normal edge.
   That rule is what keeps ADR-0047's
   invariant true while `ExecutionServices` is `pub`: only a host crate, one
   of the runtime's `allowed-dependents`, constructs the services, and no other
   workspace crate reaches the pools. `flui-testing` is the host of its own
-  headless loop (ADR-0083 §4) and constructs no execution services. Dev edges
+  headless loop (ADR-0083 §4) and constructs no execution services, nor does
+  `flui-embed`. Dev edges
   are not restricted.
 - **The execution host-injection seam carries the Stable promise.**
   `HostExecutors`, `HostComputePool`, `HostIoPool`, `ComputeJob`, `IoFuture`,
@@ -1346,6 +1348,12 @@ leaves the next windows' waits answered. The stability check remembers the two e
 held act reads and room for polls beside them (`AgentStability`), forgetting the element read
 longest ago.
 
+An agent aims at points of the window's content, the page of a popup past its edge among them. Injected input
+is sent where a system would report it (`AgentSurfaces`): to the popup shown at its point, in the coordinates
+of that page, and a contact or a scroll in phases to the surface it began on until it ends. A cursor that goes from one surface to
+another sends the first a `Leave`, and the agent has one, as it is one device. The hit test of the actionability check finds the
+page too, and the journal names each point where it is in the window.
+
 An act's deadline is a promise: every act is answered by it, the input it queued included (an act
 that types moves it on, once, by the time its focus takes to play and to show). The
 input an act queues (a gesture's injection, `type_text` and `press_keys`, a scroll step) carries
@@ -1545,7 +1553,10 @@ frame-counting wait's frames, an owed reading), which drive a frame without mark
 presentation's work. The runtime's half: a redraw, a scheduled frame, work a frame takes (tree
 work, due work, pointer motion) and each presentation's running animation (`Ticker`, painted or
 not) are the next turn's while frames are on, and not listed with frames off. A motion track the
-raster side draws is a `Ticker` of its shown window with a deadline, the time it comes to rest. A cause of a
+raster side draws is a `Ticker` of its shown window with a deadline, the time it comes to rest, or with
+none and listed as cleared from outside where it repeats without end; one that
+only frames move (`RuntimeHostServices::with_tracks_in_frames`) is work of the next frame, and waits for the
+sink while that is full. A cause of a
 presentation whose dropped frame's retry is ahead is listed at that retry, and another
 presentation's retry holds nothing of it: `UiRuntime::list_for_next_turn` is that one rule, which
 the headless host's own causes follow too. A redraw, a scheduled frame, tree work and motion carry
@@ -1646,17 +1657,19 @@ render object or view that panics while the tree is read (`kind`, `inspect`) ans
 `InspectPanicked` (`platform`) first and then continues on the owner thread, as an action does;
 pinned by `a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes`.
 
-**Audit.** `audit.accessibility` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
-own: `unnamed` and `target_size` are `flui-semantics`' `SemanticsOwner::audit_unnamed` and
-`audit_target_size` over the committed tree, `text_contrast` is `flui-rendering`'s
+**Audit.** `audit.screen` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
+own: `unnamed`, `target_size`, `unreachable` and `no_keyboard` are `flui-semantics`' `SemanticsOwner::audit_unnamed`,
+`audit_target_size` (by `flui-rendering`'s `PipelineOwner::revealed_size`), `audit_unreachable` and `audit_no_keyboard` over the committed tree, `content_overflow` and `text_cut`
+are `flui-rendering`'s `PipelineOwner::audit_content_fit` over the committed layout, `text_contrast` is its
 `PipelineOwner::audit_text_contrast` over the version the presentation's scene last applied
 (`SceneSlot::current_version`; the scene keeps holding it, so the copy releases nothing when it
 drops). The target-size minimum is the presentation's gesture settings' `min_target` for the
 platform's primary pointer: touch on Android, iOS and Fuchsia, mouse elsewhere. An empty `rules`
 asks for every rule the protocol names, and a rule asked twice runs once; a rule that cannot run
 (one this agent does not run, a semantics rule before the first committed tree, `text_contrast`
-before the first applied frame) is listed in `not_checked` and the verdict is never `pass`, and
-`text_contrast` with any text it could not judge is listed there too, with how many and the
+before the first applied frame, the rules of layout before the first paint) is listed in `not_checked` and the verdict is never `pass`, and
+the rules of layout with a shown box that awaits its layout, or a misfit no element names, are listed there
+beside what they found, and `text_contrast` with any text it could not judge is listed there too, with how many and the
 first three quoted, beside the findings of the texts it judged. The text of a disabled control
 is not judged (WCAG 1.4.3 exempts it); which controls are disabled comes from one read of the
 committed tree, bounded (`INACTIVE_READ_NODES`), and a text below its contrast whose element
@@ -2062,6 +2075,13 @@ frame once its scene is submitted), the hit test reads the time of the last fram
 states no cadence, and its hit tests read every track at rest, as a snapshot without a cadence is
 drawn. An event that carries no time (an OS drag, a hover refresh after a frame) is read where the
 window shows the tracks now.
+
+A host that draws a frame when it likes and has no clock beside it (`flui-embed`) says so with
+`RuntimeHostServices::with_tracks_in_frames`. While the scene submitted last left a track on its way
+the presentation owes a publication (`PresentationState::owes_tracks`), so the next frame at a later time publishes
+the scene again at its own time, painting nothing. The frame that shows them all at rest is the last:
+one that is not drawn is owed again by its verdict. Hit tests read the time of the frame settled as
+drawn last, and its settlement tells the render objects whose tracks rest there.
 
 The raster side's report that a scene's tracks came to rest reaches the tree through
 `UiRuntime::settle_tracks(address, at)`, which a host calls in its owner turn: an address of

@@ -898,8 +898,8 @@ impl HeadlessHost {
             self.answer_mounted(&mut answers);
             answers.resume();
         });
-        // As a raster host hands on its executor's report of a scene come to rest: the frame
-        // presented last shows every track settled once the clock's tick reaches it
+        // As a raster host hands on its executor's report of tracks come to rest: the frame
+        // presented last shows a track settled once the clock's tick reaches its settle time
         // (ADR-0439 §6). Its hooks' first panic follows the pump's own.
         first_panic.contain(|| self.settle_tracks());
         let first_failure = {

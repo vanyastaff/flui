@@ -9,6 +9,7 @@ pub(crate) mod superellipse;
 pub(crate) mod support;
 
 mod background_readback;
+mod camera_damage_readback;
 mod card_batching;
 mod clip_layer_readback;
 mod coverage_blend_readback;
@@ -105,6 +106,8 @@ mod path_shadow_readback;
 #[cfg(feature = "testing")]
 mod path_tiles_readback;
 #[cfg(feature = "testing")]
+mod program_image_readback;
+#[cfg(feature = "testing")]
 mod projective_layer_readback;
 #[cfg(feature = "testing")]
 mod resident_path_readback;
@@ -116,6 +119,8 @@ mod run_order_readback;
 mod sample_pass_readback;
 #[cfg(feature = "testing")]
 mod scene3d_composite_readback;
+#[cfg(feature = "testing")]
+mod scene3d_images_readback;
 #[cfg(feature = "testing")]
 mod scene3d_lights_readback;
 #[cfg(feature = "testing")]
@@ -133,7 +138,11 @@ mod shape_shadow_readback;
 #[cfg(feature = "testing")]
 mod single_coverage_stroke_readback;
 #[cfg(feature = "testing")]
+mod soft_surface_readback;
+#[cfg(feature = "testing")]
 mod stroke_tiles_readback;
+#[cfg(feature = "testing")]
+mod surface_levels_readback;
 #[cfg(feature = "testing")]
 mod svg_glyph_readback;
 #[cfg(feature = "testing")]

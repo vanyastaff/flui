@@ -523,35 +523,51 @@ pub(super) fn in_one_run<R: Routable>(route: &R, other: &R, depth: usize) -> boo
     })
 }
 
-/// Where in `routes`, bottom to top, the run of a branched variant at `depth`
-/// is whose bottom entry is the one `at`, as a Router that opens on them, with
-/// `starts` among them, places it: without the entries [`of_one_branch`] takes
-/// out, which the answer may span. `None` when none starts there.
-pub(super) fn branched_run<R: Routable>(
-    routes: &[R],
-    starts: &RunStarts,
-    at: usize,
-    depth: usize,
-) -> Option<Range<usize>> {
-    let bottom = routes.get(at)?;
-    branch_of(bottom, depth.checked_sub(1)?)?;
-    let mut starts = starts.by_place(routes.len());
-    let hidden = hidden_in::<R, R>(routes, &mut starts);
-    let shown = |places: Range<usize>| places.filter(|place| !hidden[*place]);
-    let continues = |below: usize, place: usize| {
-        starts[place].is_none_or(|starts| depth < starts)
-            && in_one_run(&routes[place], &routes[below], depth)
-    };
-    let below = shown(0..at).next_back();
-    if hidden[at] || below.is_some_and(|below| continues(below, at)) {
-        return None;
+/// How the entries of one level stand, as a Router that opens on them places
+/// them: without those [`of_one_branch`] takes out. Read once for all the
+/// runs parked in the level, since the read goes over every entry.
+pub(super) struct PlacedLevel {
+    /// The depth at which each entry starts a run of its own.
+    starts: Vec<Option<usize>>,
+    /// Which entries the Router does not open; empty when none is of a branched
+    /// variant.
+    hidden: Vec<bool>,
+}
+
+impl PlacedLevel {
+    pub(super) fn of<R: Routable>(routes: &[R], starts: &RunStarts) -> Self {
+        let mut starts = starts.by_place(routes.len());
+        let hidden = hidden_in::<R, R>(routes, &mut starts);
+        Self { starts, hidden }
     }
-    let mut last = at;
-    for place in shown(at + 1..routes.len()) {
-        if !continues(last, place) {
-            break;
+
+    /// Where in `routes`, those this was read of, the run of a branched variant
+    /// at `depth` is whose bottom entry is the one `at`. It may span entries the
+    /// Router does not open. `None` when none starts there.
+    pub(super) fn branched_run<R: Routable>(
+        &self,
+        routes: &[R],
+        at: usize,
+        depth: usize,
+    ) -> Option<Range<usize>> {
+        let bottom = routes.get(at)?;
+        branch_of(bottom, depth.checked_sub(1)?)?;
+        let shown = |places: Range<usize>| places.filter(|place| !self.hidden[*place]);
+        let continues = |below: usize, place: usize| {
+            self.starts[place].is_none_or(|starts| depth < starts)
+                && in_one_run(&routes[place], &routes[below], depth)
+        };
+        let below = shown(0..at).next_back();
+        if self.hidden[at] || below.is_some_and(|below| continues(below, at)) {
+            return None;
         }
-        last = place;
+        let mut last = at;
+        for place in shown(at + 1..routes.len()) {
+            if !continues(last, place) {
+                break;
+            }
+            last = place;
+        }
+        Some(at..last + 1)
     }
-    Some(at..last + 1)
 }

@@ -4,6 +4,7 @@
 - **Date:** 2026-12-23
 - **Revised:** 2026-12-24: the two routes' pipelines are placed in the warm-up's lists (ADR-0513 §4), where a
   first set and a worker's list held them.
+- **Revised:** 2026-12-29: §1 and §6 state what a fragment program reads as ADR-0564 has it.
 - **Supersedes:** [ADR-0457](ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)
   for the taps an image draw and an image shader load one by one (option 2, §1), the colour filter on
   each (option 2, §1) and the anisotropic image sampler with its target (option 5, §1);
@@ -13,6 +14,9 @@
   before it is interpolated;
   [ADR-0477](ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md)
   §2 only for a range applied to each texel before it is filtered, in an image draw and an image shader
+- **Superseded-by:** [ADR-0564](ADR-0564-a-fragment-programs-image-is-tiled-by-the-sampler-and-read-at-the-footprint-it-names.md)
+  §6 only for its last point (a program's image weighed texel by texel) and §1 only for a program's image
+  read as given at every quality
 - **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (the pipelines a process builds at its start)
 - **Revised:** 2026-12-23 (§6, and with it §1, §3, §4, Consequences and Confirmation: the image shader reads
   its image through the sampler too, where it weighed its texels one by one)
@@ -21,6 +25,8 @@
   a chained texture lies in whole cells and an odd side of a generated level is averaged by area, §2)
 - **Revised:** 2026-12-25 (§1, and with it option 1, Consequences and Confirmation: the texels of a `KTX2`
   image are premultiplied too, and its blocks say whether it is opaque)
+- **Revised:** 2026-12-29 (§1, and with it Consequences and Confirmation: a 3D card's image and a material's
+  base colour are premultiplied too, where they were read as given)
 - **Sources:** `crates/flui-engine/src/resources/texture_cache.rs` (`TextureKey`, `TexelAlpha`),
   `crates/flui-engine/src/record/texel_read.rs` (`TexelRead`),
   `crates/flui-engine/src/shaders/{texture_image,texture_sampled,texture_walked,image_shader}.wgsl`;
@@ -104,10 +110,14 @@ pixel and every picture is still the one the walk draws.
   `BC7`, `BC3`, `BC1` RGBA, `ETC2` RGBA and `ASTC` blocks each say whether a texel of theirs lets light
   through, and an answer that would take a whole decoder is "translucent", so a wrong one costs time and
   no picture. An opaque photograph in any of them is read by the sampler.
-- A shader that takes the image's texels as they are given (a fragment program, a 3D material) asks for
-  `TextureKey::as_given`, which is never premultiplied. The key says which of the two an entry is, so an
-  image used both ways has two entries, but for a `KTX2` image that is opaque or whose blocks the device
-  samples, which has one.
+- A 3D card's image and a material's base colour are read through the sampler too, from the texture an
+  image shader tiles (`TextureKey::standalone`), so a cut-out in a scene takes nothing from its transparent
+  texels. One that stays straight, of half floats or of blocks, is interpolated there as it is: the 3D
+  shaders have no walk.
+- A reader of other data than a colour (a slot of a fragment program at `FilterQuality::None`, a material's
+  normal and metallic-roughness maps) asks for `TextureKey::as_given`, which is never premultiplied. The key
+  says which of the two an entry is, so an image used both ways has two entries, but for a `KTX2` image that
+  is opaque or whose blocks the device samples, which has one.
 - `CachedTexture::route` answers `TexelRoute::Sampled` for opaque and premultiplied texels and
   `TexelRoute::Walked` for straight ones. The route is part of the pipeline's key, so a batch breaks
   where it changes and neither shader carries the other's code. The likely list of the warm-up holds the
@@ -203,10 +213,11 @@ pixel and every picture is still the one the walk draws.
   and each pipeline is a start's time.
 - The range applies to the mean of the points, as in §4, with the gain map tiled by the same sampler and
   weighed over the points by the share of each inside a decal, as the colour is.
-- A fragment program's `flui_image` still weighs its texels one by one: its slots are atlas rectangles,
-  and the sampler cannot wrap a rectangle. An image without a range, read at level zero, is one picture
-  both ways (`flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode`); a slot has no chain
-  and applies no range ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)).
+- A fragment program reads its images by the same functions (`include/tiled_read.wgsl`,
+  [ADR-0564](ADR-0564-a-fragment-programs-image-is-tiled-by-the-sampler-and-read-at-the-footprint-it-names.md)),
+  so a paint and a slot are one picture
+  (`flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode`); a slot applies no range
+  ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)).
 
 ### §7. Small images share a page that has levels
 
@@ -257,9 +268,10 @@ pixel and every picture is still the one the walk draws.
 - **Bad:** an image whose side is no multiple of 16 takes up to 15 more columns and rows with a chain, 3 %
   of 1000 texels a side, and one drawn by an image draw and by an image shader at `Medium` or `High` then
   holds two textures.
-- **Bad:** an image drawn both by an image draw and by a fragment program or a 3D material holds two
-  textures, even where every texel of a decoded one is opaque: the key is made before the bytes are read. So does
-  one drawn by an image draw, from the atlas, and by an image shader, which tiles a texture of its own.
+- **Bad:** an image that a program reads at `FilterQuality::None` and any other reader takes as a colour
+  holds two textures, even where every texel of a decoded one is opaque: the key is made before the bytes
+  are read. So does a small one drawn by an image draw, from the atlas, and by an image shader, a program or
+  in a 3D scene, which read a texture of its own.
 - **Bad:** a small image drawn both at `Low` and at `Medium` is on a page of each kind, and the first small
   image at `Medium` takes a page of 5.6 MB.
 - **Bad:** a translucent image of half floats is walked.
@@ -304,6 +316,7 @@ pixel and every picture is still the one the walk draws.
   - the unit tests of `record/texel_read.rs`, which read the level, the share, the points and the
     clamps of a draw, and hold the constants the host packs a read with to the shader's;
   - `a_premultiplied_channel_is_the_nearest_code` (`resources/texture_cache.rs`);
+  - `a_cut_out_in_a_3d_scene_shows_no_hidden_colour_along_its_edge` (`tests/scene3d_images_readback.rs`);
   - `a_gain_applies_to_the_interpolated_sample`, `an_hdr_colour_is_scaled_after_it_is_interpolated` and
     `the_cubic_keeps_a_highlight` (`tests/image_range_readback.rs`);
   - `an_image_shader_reads_its_tiled_plane` (`painter/tests/image_sampling.rs`), which draws every quality

@@ -31,8 +31,10 @@ mod focusable_sliver;
 mod grid_view;
 mod header_frame;
 mod interactive_viewer;
+mod item_step;
 mod list_focus;
 mod list_view;
+mod list_wheel;
 mod nested;
 mod page_indicator;
 mod page_view;
@@ -101,10 +103,11 @@ pub use interactive_viewer::{
     InteractiveViewerState, PanAxis, PanIntent, WheelScaleGate, ZoomIntent,
 };
 pub use list_view::ListView;
+pub use list_wheel::{ListWheelController, ListWheelScrollView, ListWheelScrollViewState};
 pub use nested::{
     AnchorSnap, AnchorSnapError, FlingHandoff, FlingStep, InvalidViewportFraction, NestedScroll,
     NestedScrollConnection, NestedScrollState, OverscrollBehavior, PageSnap, ScrollCause,
-    ScrollDevice, ScrollEndReason, ScrollStep, SnapPolicy, ViewportFraction,
+    ScrollDevice, ScrollEndReason, ScrollStep, SnapPolicy, SnapTravel, ViewportFraction,
 };
 pub use page_indicator::{
     PageIndicator, PageIndicatorState, PageIndicatorStyle, PageIndicatorStyleError,
@@ -161,8 +164,8 @@ pub use sliver_table::{
 };
 pub use sliver_to_box_adapter::SliverToBoxAdapter;
 pub use sliver_varied_extent_list::{
-    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, SliverVariedExtentList,
-    StickyRows, StickyRowsError,
+    EAGER_EXTENT_LIMIT, ItemAppearance, ItemEffect, ItemExtentDelegate, ItemExtentDimensions,
+    ItemProgress, SliverVariedExtentList, StickyRows, StickyRowsError,
 };
 pub use sliver_visibility::SliverVisibility;
 pub use tree_sliver::{

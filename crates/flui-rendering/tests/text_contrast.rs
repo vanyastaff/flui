@@ -1353,7 +1353,10 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                     fill(ctx, white);
                     write_black(ctx);
                 },
-                box_node(RenderPadding::new(EdgeInsets::only_left(200.0))).child(
+                box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                    200.0,
+                ))))
+                .child(
                     box_node(Mounted::new(RenderBlendGroup::new(BlendMode::Multiply)))
                         .child(leaf(move |ctx| fill(ctx, white))),
                 ),
@@ -1365,7 +1368,7 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
             "a text in the content of a mask",
             around(
                 move |ctx| fill(ctx, white),
-                box_node(RenderMask::new())
+                box_node(Mounted::new(RenderMask))
                     .child(leaf(write_black))
                     .child(leaf(nothing)),
                 nothing,
@@ -1390,7 +1393,10 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
             "a backdrop filter clear of the text",
             around(
                 move |ctx| fill(ctx, white),
-                box_node(RenderPadding::new(EdgeInsets::only_left(200.0))).child(
+                box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                    200.0,
+                ))))
+                .child(
                     box_node(Mounted::new(RenderBackdropFilter::new(ImageFilter::blur(
                         FilterLength::new(4.0),
                     ))))
@@ -1409,7 +1415,10 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                         &Paint::fill(Color::WHITE),
                     );
                 },
-                box_node(RenderPadding::new(EdgeInsets::only_left(100.0))).child(leaf(write_black)),
+                box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                    100.0,
+                ))))
+                .child(leaf(write_black)),
                 nothing,
             ),
             Expect::Meets(4.5),
@@ -1423,7 +1432,10 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                         &Paint::fill(Color::WHITE),
                     );
                 },
-                box_node(RenderPadding::new(EdgeInsets::only_left(100.0))).child(
+                box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                    100.0,
+                ))))
+                .child(
                     box_node(Mounted::new(RenderLeaderLayer::new(link))).child(leaf(write_black)),
                 ),
                 nothing,
@@ -1907,6 +1919,16 @@ fn a_shapes_reach_is_its_extent_plus_its_stroke_width_or_spread() {
 /// several, is judged against the fill under it, and one a side or a round corner reaches is not.
 ///
 /// Red-check: take a ring, or a band, for the whole of its outer box.
+/// ```diff
+/// src/audit/backdrop.rs
+/// -                        Some(rrects.inner),
+/// +                        None,
+/// ```
+/// ```diff
+/// src/audit/backdrop.rs
+/// -                    self.paint_ring(&transform, band.outer.rect, band.hole(), 0.0, &current);
+/// +                    self.paint_ring(&transform, band.outer.rect, None, 0.0, &current);
+/// ```
 #[test]
 fn a_text_inside_a_border_is_judged_and_one_under_it_is_not() {
     let colors = [Color::RED, Color::BLUE];
@@ -1953,6 +1975,11 @@ fn a_text_inside_a_border_is_judged_and_one_under_it_is_not() {
 /// of a blur is scaled with the shape.
 ///
 /// Red-check: leave the mask filter out of the audit's reach.
+/// ```diff
+/// src/audit/backdrop.rs
+/// -    stroke + blur_reach(paint)
+/// +    stroke
+/// ```
 #[test]
 fn a_blurred_or_stroked_shape_is_judged_as_far_as_it_reaches() {
     type Draw = fn(&mut CustomPaintContext<'_>, Rect<f64>);
@@ -2031,6 +2058,12 @@ fn blurred() -> Paint {
 /// silhouette.
 ///
 /// Red-check: take the reach by the scale's larger axis and each shadow touches the text 10 below.
+/// ```diff
+/// src/audit/backdrop.rs
+/// -        let extent = DamageExtent::Bounded(silhouette.expand(spread));
+/// +        let down = spread * transform.m[0] / transform.m[5];
+/// +        let extent = DamageExtent::Bounded(silhouette.inflate(spread, down));
+/// ```
 #[test]
 fn a_shadows_reach_is_scaled_with_its_silhouette() {
     type Cast = fn(&mut CustomPaintContext<'_>, f64);

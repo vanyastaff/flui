@@ -1,8 +1,8 @@
 // Host wrapper for validated custom `FragmentProgram` shaders (ADR-0467).
 // Prepended with `include/clip.wgsl` and what it reads, `include/coverage.wgsl`,
-// `cubic.wgsl`, `include/tiled_image.wgsl`, and `fragment_program_shape.wgsl`,
-// `fragment_program_tiles.wgsl` or `fragment_program_vertices.wgsl`, followed by user
-// `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`,
+// `cubic.wgsl`, `include/cubic_fetch.wgsl`, `include/tiled_read.wgsl`, and
+// `fragment_program_shape.wgsl`, `fragment_program_tiles.wgsl` or `fragment_program_vertices.wgsl`,
+// followed by user `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`,
 // `include/fragment_folded.wgsl` and `include/fragment_isolated.wgsl`.
 
 struct Viewport {
@@ -13,14 +13,17 @@ struct Viewport {
 @group(0) @binding(0)
 var<uniform> viewport: Viewport;
 
+// An image a program reads, from a texture of its own. Rows of the affine map from a slot's `uv` to
+// the image's, `[m00, m01, tx, 0]`.
 struct FragmentProgramSlot {
-    atlas_uv: vec4<f32>,
     inv_row0: vec4<f32>,
     inv_row1: vec4<f32>,
-    // `[tile_x, tile_y, flags, 0]`
-    // flags: bit 0 = bound, bit 1 = bicubic (`FilterQuality::High`), bit 2 = nearest (`None`)
+    // `[tile_x, tile_y, bits, 0]`: `SLOT_BOUND` and the `TILED_*` bits of `include/tiled_read.wgsl`.
     slot_flags: vec4<u32>,
 }
+
+// Beside the `TILED_*` bits: the slot has an image.
+const SLOT_BOUND: u32 = 2u;
 
 struct FragmentProgramHost {
     bounds: vec4<f32>,
@@ -85,34 +88,61 @@ fn flui_uniform(index: u32) -> vec4<f32> {
     return flui_host.user_vec4s[index];
 }
 
-fn flui_sample_slot(slot_idx: u32, uv: vec2<f32>) -> vec4<f32> {
-    let slot = flui_host.slots[slot_idx];
-    if ((slot.slot_flags.z & 1u) == 0u) {
-        return vec4<f32>(0.0);
-    }
-    let transformed_uv = vec2<f32>(
-        slot.inv_row0.x * uv.x + slot.inv_row0.y * uv.y + slot.inv_row0.z,
-        slot.inv_row1.x * uv.x + slot.inv_row1.y * uv.y + slot.inv_row1.z,
-    );
-    let use_bicubic = (slot.slot_flags.z & 2u) != 0u;
-    let use_nearest = (slot.slot_flags.z & 4u) != 0u;
-    if (slot_idx == 0u) {
-        return sampleTiledTextureLevel(flui_slot_tex_0, flui_slot_sampler_0, transformed_uv, slot.atlas_uv, slot.slot_flags.x, slot.slot_flags.y, use_bicubic, use_nearest);
-    }
-    if (slot_idx == 1u) {
-        return sampleTiledTextureLevel(flui_slot_tex_1, flui_slot_sampler_1, transformed_uv, slot.atlas_uv, slot.slot_flags.x, slot.slot_flags.y, use_bicubic, use_nearest);
-    }
-    if (slot_idx == 2u) {
-        return sampleTiledTextureLevel(flui_slot_tex_2, flui_slot_sampler_2, transformed_uv, slot.atlas_uv, slot.slot_flags.x, slot.slot_flags.y, use_bicubic, use_nearest);
-    }
-    return sampleTiledTextureLevel(flui_slot_tex_3, flui_slot_sampler_3, transformed_uv, slot.atlas_uv, slot.slot_flags.x, slot.slot_flags.y, use_bicubic, use_nearest);
+// How far `uv` moves from this pixel to the next across and down, taken before the program runs:
+// a program may read an image under a branch, where WGSL allows no derivative.
+var<private> flui_uv_step_x: vec2<f32> = vec2<f32>(0.0, 0.0);
+var<private> flui_uv_step_y: vec2<f32> = vec2<f32>(0.0, 0.0);
+
+fn flui_uv_dx() -> vec2<f32> {
+    return flui_uv_step_x;
 }
 
-fn flui_image(slot: u32, uv: vec2<f32>) -> vec4<f32> {
+fn flui_uv_dy() -> vec2<f32> {
+    return flui_uv_step_y;
+}
+
+// The straight colour of `image` at `uv`, `ddx` and `ddy` the steps of it across and down.
+fn slotColor(tex: texture_2d<f32>, samp: sampler, image: TiledImage, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
+    if ((image.bits & TILED_NEAREST) != 0u) {
+        return nearestTexel(tex, samp, image, uv);
+    }
+    let size = vec2<f32>(textureDimensions(tex, 0));
+    let color = filteredImage(tex, samp, image, uv, footprintOf(image, uv, ddx * size, ddy * size, size));
+    if (color.a <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(color.rgb / color.a, color.a);
+}
+
+// A read whose coordinate moves by `ddx` and `ddy` from a pixel to the next across and down.
+fn flui_image_grad(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
     if (slot >= 4u) {
         return vec4<f32>(0.0);
     }
-    return flui_sample_slot(slot, uv);
+    let held = flui_host.slots[slot];
+    if ((held.slot_flags.z & SLOT_BOUND) == 0u) {
+        return vec4<f32>(0.0);
+    }
+    let image = TiledImage(held.slot_flags.xy, held.slot_flags.z);
+    let turn = mat2x2<f32>(held.inv_row0.x, held.inv_row1.x, held.inv_row0.y, held.inv_row1.y);
+    let place = turn * uv + vec2<f32>(held.inv_row0.z, held.inv_row1.z);
+    let across = turn * ddx;
+    let down = turn * ddy;
+    if (slot == 0u) {
+        return slotColor(flui_slot_tex_0, flui_slot_sampler_0, image, place, across, down);
+    }
+    if (slot == 1u) {
+        return slotColor(flui_slot_tex_1, flui_slot_sampler_1, image, place, across, down);
+    }
+    if (slot == 2u) {
+        return slotColor(flui_slot_tex_2, flui_slot_sampler_2, image, place, across, down);
+    }
+    return slotColor(flui_slot_tex_3, flui_slot_sampler_3, image, place, across, down);
+}
+
+// A read at the fill's own `uv`, or at one a constant away from it.
+fn flui_image(slot: u32, uv: vec2<f32>) -> vec4<f32> {
+    return flui_image_grad(slot, uv, flui_uv_step_x, flui_uv_step_y);
 }
 
 fn flui_input_load(coord: vec2<i32>, c_min: vec2<i32>, c_max: vec2<i32>) -> vec4<f32> {
@@ -149,6 +179,15 @@ fn flui_input(offset: vec2<f32>) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     return vec4<f32>(premul.rgb / premul.a, premul.a);
+}
+
+// The straight colour a program answered, within the range of a `Color`: extended channels a
+// half float holds, and an alpha of `0..=1`.
+fn answeredColor(color: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(
+        clamp(color.rgb, vec3<f32>(-65504.0), vec3<f32>(65504.0)),
+        clamp(color.a, 0.0, 1.0),
+    );
 }
 
 struct FilterVertexOutput {
@@ -199,6 +238,8 @@ fn fs_filter(in: FilterVertexOutput) -> @location(0) vec4<f32> {
     let content_min = flui_host.bounds.xy;
     let content_size = max(flui_host.bounds.zw, vec2<f32>(1e-6));
     let uv = (root_pos - content_min) / content_size;
+    flui_uv_step_x = vec2<f32>(1.0 / content_size.x, 0.0);
+    flui_uv_step_y = vec2<f32>(0.0, 1.0 / content_size.y);
     let frag_coord = mat2x2<f32>(flui_host.transform.xy, flui_host.transform.zw) * root_pos + flui_host.transform_translate.xy;
     // Reference `flui_input_sampler` in a select-guarded dead path so the
     // bind-group layout stays uniform without multiplying an `Inf`/`NaN`
@@ -208,7 +249,7 @@ fn fs_filter(in: FilterVertexOutput) -> @location(0) vec4<f32> {
         textureSampleLevel(flui_input_tex, flui_input_sampler, vec2<f32>(0.0), 0.0),
         flui_host.flags.w == 0xFFFFFFFFu,
     );
-    let user_color = clamp(flui_fragment(frag_coord, uv) + _sampler_keep, vec4<f32>(0.0), vec4<f32>(1.0));
+    let user_color = answeredColor(flui_fragment(frag_coord, uv) + _sampler_keep);
     let content_max = content_min + flui_host.bounds.zw;
     let inside = root_pos.x >= content_min.x && root_pos.x < content_max.x
         && root_pos.y >= content_min.y && root_pos.y < content_max.y;
@@ -220,13 +261,16 @@ fn fs_filter(in: FilterVertexOutput) -> @location(0) vec4<f32> {
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let centered_pos = in.local_pos - flui_host.bounds.zw * 0.5;
-    // The box's derivatives come before user code, which may branch, and `flui_fragment` runs
+    // The derivatives come before user code, which may branch, and `flui_fragment` runs
     // in uniform control flow, before `clipAlpha`'s discard and the box's field,
     // which branches per fragment, so user `dpdx`/`dpdy`/`fwidth` calls remain WebGPU/Tint
     // uniform.
     let box_derivatives = screenDerivatives(centered_pos);
+    // Of `uv` before it is clamped, which would leave a pixel at the edge no step.
+    flui_uv_step_x = dpdx(in.uv);
+    flui_uv_step_y = dpdy(in.uv);
     let uv = programUv(in);
-    var user_color = clamp(flui_fragment(in.world_pos, uv), vec4<f32>(0.0), vec4<f32>(1.0));
+    var user_color = answeredColor(flui_fragment(in.world_pos, uv));
     user_color = withVertexColor(in, user_color);
     user_color.a = user_color.a * flui_host.paint_meta.x;
 

@@ -54,7 +54,8 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
         panic!("one package: {packages:?}");
     };
     let tree = Tree::of_checkout(root).expect("a worktree");
-    tree.passes(&sources.package, &["notices", "table"])
+    let passed = tree
+        .passes(&sources.package, &["notices", "table"])
         .expect("the code as it is passes");
     let judged: Vec<(String, Verdict)> = sources
         .breaks()
@@ -62,7 +63,7 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
         .into_iter()
         .map(|named| {
             let test = sources.test_of(&named.site).expect("a test runs it");
-            let verdict = tree.judge(&sources.package, &named, &test).expect("a run");
+            let verdict = tree.judge(&passed, &named, &test).expect("a run");
             (named.site.function, verdict)
         })
         .collect();
@@ -92,6 +93,13 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
 
     let whole = std::fs::read_to_string(root.join("src/lib.rs")).expect("read");
     assert_eq!(whole, LIB, "the checkout is never broken");
+
+    let lock = std::fs::File::open(root.join("target/red-checks.lock")).expect("the lock");
+    assert!(
+        lock.try_lock().is_err(),
+        "another run waits for this one's tree"
+    );
+    drop(tree);
 
     // The next run, from the worktree the last one left.
     Tree::of_checkout(root)

@@ -2,6 +2,7 @@
 // platforms;android-36 revision 2 (sha256 d9eb9da824d9e247a352f570f01e1169e725b2954bca9e283a71786c59b59f9a).
 // Do not edit: change members.txt beside it and run the script again.
 
+pub mod pm;
 pub mod res;
 
 use jni::bind_java_type;
@@ -10,20 +11,10 @@ bind_java_type! {
     pub ClipData => "android.content.ClipData",
     type_map = {
         crate::android_sdk::android::content::ClipData => "android.content.ClipData",
-        crate::android_sdk::android::content::ClipDataItem => "android.content.ClipData$Item",
     },
     methods {
         fn get_description() -> "android.content.ClipDescription",
-        fn get_item_at(arg0: jint) -> crate::android_sdk::android::content::ClipDataItem,
-        fn get_item_count() -> jint,
         static fn new_plain_text(arg0: "java.lang.CharSequence", arg1: "java.lang.CharSequence") -> crate::android_sdk::android::content::ClipData,
-    },
-}
-
-bind_java_type! {
-    pub ClipDataItem => "android.content.ClipData$Item",
-    methods {
-        fn get_text() -> "java.lang.CharSequence",
     },
 }
 
@@ -60,6 +51,7 @@ bind_java_type! {
 bind_java_type! {
     pub Context => "android.content.Context",
     type_map = {
+        crate::android_sdk::android::content::pm::PackageManager => "android.content.pm.PackageManager",
         crate::android_sdk::android::content::res::Resources => "android.content.res.Resources",
         crate::android_sdk::android::content::res::ResourcesTheme => "android.content.res.Resources$Theme",
     },
@@ -74,6 +66,7 @@ bind_java_type! {
         fn check_self_permission(arg0: JString) -> jint,
         fn get_class_loader() -> JClassLoader,
         fn get_content_resolver() -> "android.content.ContentResolver",
+        fn get_package_manager() -> crate::android_sdk::android::content::pm::PackageManager,
         fn get_package_name() -> JString,
         fn get_resources() -> crate::android_sdk::android::content::res::Resources,
         fn get_system_service(arg0: JString) -> JObject,

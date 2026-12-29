@@ -2,6 +2,10 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
+- **Superseded-by:** [ADR-0568](ADR-0568-a-meshs-live-surface-is-rasterised-at-the-size-the-camera-shows-it.md)
+  for §3 only, in the size of a surface's offscreen
+- **Revised:** 2026-12-29: §3, a surface has levels, and a material is read anisotropically; §4, a view has
+  a child for each of several instances, and a child stands where its mesh shows it.
 - **Related:** [ADR-0436](ADR-0436-a-tilted-card-is-its-live-subtree-under-a-perspective-transform-and-a-scene-view-picks-meshes-by-raycast.md)
   §3 (the decision this builds: a mesh's surface is a child subtree of the scene view),
   [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
@@ -114,12 +118,12 @@ impl Scene3d {
 }
 
 // flui-layer
-pub struct MeshSurfaceLayer { /* id, bounds, viewport */ }
+pub struct MeshSurfaceLayer { /* id, bounds, viewport, and the zoom of ADR-0568 */ }
 pub enum Layer { /* … */ MeshSurface(MeshSurfaceLayer) }
 
 // flui-rendering
 impl PaintContext<'_, A> {
-    pub fn with_mesh_surface(&mut self, id: MeshSurfaceId, surface: Size<f64>, f: impl FnOnce(&mut Self));
+    pub fn with_mesh_surface(&mut self, id: MeshSurfaceId, surface: Size<f64>, zoom: [f64; 2], f: impl FnOnce(&mut Self));
 }
 ```
 
@@ -139,37 +143,80 @@ it, and the backdrop audit stops at it: what is under the layer is not drawn in 
 ### 3. The engine records the subtree apart and the scene takes it by id
 
 Entering a `MeshSurface` layer, the record walk opens an isolated recording sized to the bounds
-at the device scale of the current transform, rounded and capped at 4096 texels a side, under a
+at the device scale of the current transform times the layer's zoom
+([ADR-0568](ADR-0568-a-meshs-live-surface-is-rasterised-at-the-size-the-camera-shows-it.md)), rounded and capped at 4096 texels a side, under a
 base transform that maps the bounds onto it (`painter/mesh_surface.rs`). The chunk recording cache
 is bypassed inside it, so no chunk recorded for the window is replayed into the surface or the
 reverse. Leaving the layer closes the recording and keeps it, keyed by id, for the frame. A
 `DrawOp::Spatial` whose scene binds `SurfaceContent::Layer(surface)` takes the recording of that
-id into its live surfaces, once per id, which replay rasterises before the scene's pass as it does
-a picture surface (ADR-0432), into a pool texture as a picture's offscreen is until a scene's
-surfaces lower onto the frame graph (the ADR-0429 entry in `docs/gaps.md`). A refused surface (no
+id into its live surfaces, once per id. Before the scene's pass, replay rasterises each of them that an
+instance shows the camera, as it does a picture surface (ADR-0432), into a pool texture as a picture's
+offscreen is until a scene's surfaces lower onto the frame graph (the ADR-0429 entry in
+`docs/gaps.md`). A refused surface (no
 texel, a non-finite transform, more than eight surfaces nested) skips its subtree, and a scene
 that names an id no walk recorded binds the material's fallback texture. A guard in `record_scene` ends every surface still open when the walk
 leaves, a panic included, and drops recordings no scene took; the same call runs when a walk
 starts.
 
-### 4. `RenderScene3dView` holds the child and the hit enters it
+A material's surface has a mip chain, down to a thirty-second of its sides at most, made in the frame
+that draws it (`surface_levels`, `crates/flui-engine/src/replay/scene3d/pbr.rs`): a face far from the
+camera shows the mean of the texels a pixel covers. The sampler of a
+material's textures reads up to eight points along the way a face recedes (`MATERIAL_ANISOTROPY`), so a
+turned face keeps the detail it does not shorten. Two adapters may place those points apart, which
+[ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
+§5 rules out for an image drawn in 2D: there one map holds for the whole draw and the host names the
+points, where a face under a perspective camera has another at each pixel.
 
-`RenderScene3dView` takes one optional child (`Single` arity) and a `SurfaceBinding { instance,
-size }`. It mints its `MeshSurfaceId` at construction and keeps the painted scene, its scene with
-`with_layer_surface(instance, LayerSurface::new(id, size))`, so the scene it paints and the scene
-it raycasts are one value. Layout lays the child out tight at `size`. Paint is
-`ctx.with_mesh_surface(id, size, paint_child)` and then `draw_scene3d(box, painted)`. A hit raycasts
-the painted scene; on the bound instance it enters the child through
-`hit_test_child_at_offset(0, position - surface_2d_point)`, a translation entry whose inverse maps
-the pointer to `uv * size` in the child, and then reports the view hit, so a gesture recognizer in
-the child competes in the arena with the view's own `on_pick` and wins as the deeper detector.
-The widget's pick raycasts the scene with the same binding, so a `SceneHit` that `on_pick` reports
-on the bound instance carries its `surface_2d_point` in the child's logical pixels.
+### 4. `RenderScene3dView` holds the children and the hit enters the nearest
+
+`RenderScene3dView` takes any number of children and a `SurfaceBinding { instance, size }` for each,
+by index. It mints a `MeshSurfaceId` for each binding and keeps the scene it shows, its scene with
+`with_layer_surface(instance, LayerSurface::new(id, size))` for each binding that has a child, so the
+scene it paints and the scene it raycasts are one value. Layout lays each child out tight at its
+`size`. Paint is `ctx.with_mesh_surface(id, size, zoom, paint_child)` for each and then
+`draw_scene3d(box, shown)`. A hit walks the meshes the ray meets (`Scene3d::raycast_all`), nearest first; on a bound instance it enters that
+instance's child under `Scene3d::surface_transform_at` of the hit, a projective
+entry whose inverse maps the pointer to `uv * size` in the child, and then reports the view hit, so a
+gesture recognizer in the child competes in the arena with the view's own `on_pick` and wins as the
+deeper detector. The widget's pick raycasts the scene with the same bindings, so a `SceneHit` that
+`on_pick` reports on a bound instance carries its `surface_2d_point` in the child's logical pixels.
+
+The walk goes on to the next mesh where the child is not hit, as a `Stack` goes on to the child below, and
+stops at a mesh without a child. The surface of a child that paints nothing at a point is transparent there
+and the engine draws no fragment of it, so the button seen through a card is the one that takes the tap.
+`on_pick` reports the nearest mesh, whatever its child paints.
+
+The scene places a surface, so every host reads one rule. `Scene3d::surface_transform` is the map from the
+surface to the view: exact for a mesh whose positions follow its texture coordinates in a plane, and the
+box around any other, which is the whole view where the mesh or a corner of the surface is behind the
+camera. The view's `apply_paint_transform` composes it, and semantics, `to_window` and the
+caret rectangle follow, cut to the view's box. `Scene3d::surface_transform_at` is the map of the plane of the
+triangle a hit is in, which the hit's entry takes. A pointer that leaves the face for a point that plane
+does not reach is not moved on the child, and its release there cancels the contact
+([ADR-0162](ADR-0162-checked-pointer-plane-coordinates.md)). `Scene3d::may_show` answers whether an instance
+may cover a pixel of the view: a child it denies has no node for assistive technology and no surface in the
+engine. A child behind another mesh keeps its node, as one under another child of a `Stack` does. The
+keyboard still reaches a child without a node: Tab goes through the widgets that are mounted, as it does to
+one scrolled out of a view, and an application that hides a face takes its focus away with `ExcludeFocus`.
+
+The children share the scene's depth buffer, so the faces of a cube and cards that cross each other cover
+each other at each pixel where their surfaces are opaque. This is what an application writes where CSS has
+`transform-style: preserve-3d`: that puts nested boxes in one 3D space by sorting and splitting their
+planes. A pixel that a child covers in part, a soft corner or a translucent ground, takes the order of its
+mesh as a whole, not of its own depth (Consequences).
+
+A binding whose size is not finite or has no area is left out of the scene shown, since the engine draws
+no scene that names such a surface: its instance keeps its own texture and the other children show.
+
+A child without a key is keyed by its instance, so that a rebuild that leaves out another surface keeps
+its state; one with a key of its own keeps its state as it moves to another instance. Of two bindings
+that name one instance the later is shown; in the widget a second child for an instance replaces the first.
 
 ```rust
 Scene3dView::new(scene)
-    .surface(0, Size::new(200.0, 200.0), child)
-    .on_pick(|ctx, hit| { /* a hit the child did not take */ })
+    .surface(0, Size::new(200.0, 200.0), front)
+    .surface(1, Size::new(200.0, 200.0), side)
+    .on_pick(|ctx, hit| { /* a hit no child took */ })
 ```
 
 ### Consequences
@@ -177,15 +224,25 @@ Scene3dView::new(scene)
 - Good, because a button, a scroll view or a nested `Transform3d` on a mesh is the same widget it
   is flat: its retained chunks, layers and recognizers are unchanged.
 - Good, because a repaint inside the surface is a partial frame bounded by the view's box.
-- Bad, because a drag keeps the mapping of the point it pressed at: the hit test's translation
-  entry is fixed at the down event, so a drag across a curved or turned face moves the child's
-  pointer by the window's delta, not by the surface's. A pointer move is not raycast again.
-- Bad, because the child's paint transform, `RenderGeometry::to_window` and semantics bounds are
-  its flat layout at the view's origin, not where the mesh shows it: the surface is not projected
-  for assistive technology, and an input method's caret rectangle under it is wrong.
-- Bad, because one view binds one surface, to one instance, and the surface's resolution is the
-  device scale of the view, with no mip chain: a surface far smaller on screen than its size
-  aliases.
+- Good, because a drag over a flat face follows the pointer on the child: the hit's entry holds the map of
+  the plane it is in. Bad, because a pointer move is not raycast again, so a drag over a curved mesh goes on
+  in the plane of the triangle it pressed.
+- Good, because the child's paint transform, `RenderGeometry::to_window`, its semantics bounds and an input
+  method's caret rectangle are where the mesh shows it. Bad, because no matrix states that for a curved mesh
+  or one of several faces: there the child takes the box around the mesh, and what is in it stands at the
+  same share of that box.
+- Good, because several children stand in one 3D space, seen and hit by the depth the scene draws by.
+- Bad, because every child is recorded in each frame that draws the scene, one on a face that is culled
+  included. A surface that no instance shows the camera, each turned away or beside the view
+  (`Scene3d::may_show`), is not rasterised.
+- Bad, because a pixel a child covers in part writes the depth of its mesh, so it shows what is behind only
+  where that is opaque and its mesh, taken as a whole, is farther
+  ([ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md) §1):
+  where two meshes cross or a small one stands over the far part of a large one, and before a translucent
+  mesh, the soft pixels may show the background. A translucent material (`PbrMaterial::alpha_blend`) writes
+  no depth, and mixes by weight.
+- Bad, because its levels cost a pass each in every frame that shows a surface, five for one
+  of 32 texels a side or more.
 - Neutral, because a `Card3d` whose content is `SurfaceContent::Layer` draws nothing: a card scene
   has no view to hold the child, and live content on a card is `Transform3d` (ADR-0436 §1).
 - `docs/gaps.md` ("ADR-0438, what a mesh surface does not carry yet") lists what is left.
@@ -200,7 +257,16 @@ Scene3dView::new(scene)
   removed.
 - `flui-objects`: `harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface` (the
   child's size is the binding's, one `MeshSurface` layer and no `DrawOp::Rect` in the window, the
-  child's hit transform localizes the pointer within 1e-6 of `uv * size`, the corner hits nothing).
+  child's hit transform localizes the pointer within 1e-4 of `uv * size`, the corner hits nothing).
+- Several surfaces: `flui-objects`' `harness_scene3d_view_enters_the_child_of_the_nearest_mesh`, `flui-widgets`'
+  `scene3d_view::a_tap_enters_the_nearer_of_two_crossed_cards_and_each_keeps_its_state`, and `flui-engine`'s
+  `two_surfaces_of_a_scene_cross_by_depth` (a readback of two quads that cross, each seen where it is the
+  nearer). An empty part of a child and a size of no area are cases of the harness row, and
+  `a_child_with_a_key_takes_its_state_to_another_card` moves a child.
+- Where a child stands: `flui-painting`'s `scene3d::placement` tests hold the maps to the raycast at each point
+  over a mesh, `flui-widgets`' `scene3d_view::a_button_on_a_turned_card_is_found_where_it_is_drawn` taps a
+  button at the middle of its bounds and finds none on a card turned away, and
+  `a_drag_over_a_turned_face_follows_the_pointer_on_the_child` ends a drag where the mesh shows it.
 - `flui-layer`: `a_repaint_inside_a_mesh_surface_damages_its_viewport` (a child whose bounds pass
   the viewport damages the whole viewport and nothing more than 1 px outside it); it fails with the
   geometry's mesh-surface links removed.
@@ -208,5 +274,9 @@ Scene3dView::new(scene)
   each half of a red and green child shows on an orthographic quad, and a repaint of the left half
   to blue is a retained partial frame that updates it, compiles no pipeline and leaves a sentinel
   outside the view); it fails when the scene does not take the recorded surface.
+- `flui-engine`: `a_live_surface_shown_small_is_the_mean_of_its_texels` (a detail of one texel at a fifth
+  of its size) and `a_turned_face_keeps_the_detail_it_does_not_shorten` (`src/tests/surface_levels_readback.rs`).
+- `flui-engine`: `scene3d_instancing::a_face_turned_away_from_the_camera_draws_no_surface` counts the passes of a cube's
+  faces.
 - `flui-gallery`: the `scene3d-view` page's "A counter drawn on the cube's faces" story, under
   `every_page_opens_at_its_route_and_settles`.

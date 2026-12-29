@@ -14,14 +14,17 @@ use crate::frame::left_out_panic::LeftOutPanic;
 use crate::frame::outcome::RedrawOwed;
 use crate::frame::protocol::RasterCounters;
 use crate::gpu_context::offscreen::OffscreenSlot;
+use crate::gpu_context::standing::StandingSlot;
 use crate::painter::poisoned::PoisonedEntries;
 use crate::replay::scene3d::SceneImageCache;
 use crate::resources::external_textures::KeptTextures;
+use crate::resources::memory::MemoryLedger;
 use crate::surface::slot::{SlotFormats, WindowSlot};
 
 /// What one slot renders into.
 pub(crate) enum ContextSlot {
     Offscreen(Box<OffscreenSlot>),
+    Standing(Box<StandingSlot>),
     Window(Box<WindowSlot>),
 }
 
@@ -29,6 +32,7 @@ impl ContextSlot {
     pub(crate) fn is_shown(&self) -> bool {
         match self {
             Self::Offscreen(slot) => slot.shown,
+            Self::Standing(slot) => slot.shown,
             Self::Window(slot) => slot.is_shown(),
         }
     }
@@ -36,6 +40,7 @@ impl ContextSlot {
     pub(crate) fn set_shown(&mut self, shown: bool) {
         match self {
             Self::Offscreen(slot) => slot.shown = shown,
+            Self::Standing(slot) => slot.shown = shown,
             Self::Window(slot) => slot.set_shown(shown),
         }
     }
@@ -45,6 +50,7 @@ impl ContextSlot {
     pub(crate) fn counters(&self) -> Option<RasterCounters> {
         match self {
             Self::Offscreen(slot) => slot.counters(),
+            Self::Standing(slot) => slot.counters(),
             Self::Window(slot) => slot.counters(),
         }
     }
@@ -53,6 +59,7 @@ impl ContextSlot {
     pub(crate) fn owes_redraw(&self) -> Option<RedrawOwed> {
         match self {
             Self::Offscreen(slot) => slot.owes_redraw(),
+            Self::Standing(slot) => slot.owes_redraw(),
             Self::Window(slot) => slot.owes_redraw(),
         }
     }
@@ -66,14 +73,45 @@ impl ContextSlot {
     ) {
         match self {
             Self::Offscreen(slot) => slot.mark_owed_pixel_rects(rects, surface),
+            Self::Standing(slot) => slot.mark_owed_pixel_rects(rects, surface),
             Self::Window(slot) => slot.mark_owed_pixel_rects(rects, surface),
         }
     }
 
-    /// The window the slot shows, if it is one.
-    pub(crate) fn window_mut(&mut self) -> Option<&mut WindowSlot> {
+    /// The size and bytes per pixel the slot asks of the memory budget;
+    /// `None` for a slot that is hidden, has nothing to draw into, or is
+    /// offscreen.
+    pub(crate) fn budget_share(&self) -> Option<(u32, u32, u32)> {
         match self {
             Self::Offscreen(_) => None,
+            Self::Standing(slot) => slot.budget_share(),
+            Self::Window(slot) => slot.budget_share(),
+        }
+    }
+
+    /// Hands the charges of the retained images that went to `ledger`.
+    pub(crate) fn settle_memory(&mut self, ledger: &mut MemoryLedger) {
+        match self {
+            Self::Offscreen(_) => {}
+            Self::Standing(slot) => slot.settle_memory(ledger),
+            Self::Window(slot) => slot.settle_memory(ledger),
+        }
+    }
+
+    /// Drops the retained image and hands its charge to `ledger`: a slot being detached.
+    pub(crate) fn release_images(&mut self, ledger: &mut MemoryLedger) {
+        match self {
+            Self::Offscreen(_) => {}
+            Self::Standing(slot) => slot.release_images(ledger),
+            Self::Window(slot) => slot.release_images(ledger),
+        }
+    }
+
+    /// The window the slot shows, if it is one.
+    #[cfg(feature = "testing")]
+    pub(crate) fn window_mut(&mut self) -> Option<&mut WindowSlot> {
+        match self {
+            Self::Offscreen(_) | Self::Standing(_) => None,
             Self::Window(slot) => Some(slot),
         }
     }
@@ -142,8 +180,10 @@ impl SlotRecord {
         let waker = self.scope_answers.waker();
         self.scope_answers.close();
         self.scope_answers = ScopeAnswers::with_waker(waker);
-        if let Some(window) = self.target.window_mut() {
-            window.forget_memory();
+        match &mut self.target {
+            ContextSlot::Offscreen(_) => {}
+            ContextSlot::Standing(slot) => slot.leave_device(),
+            ContextSlot::Window(window) => window.forget_memory(),
         }
         if let Some(kept) = self.textures.as_mut() {
             kept.leave_device();

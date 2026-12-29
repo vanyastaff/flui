@@ -1,5 +1,5 @@
 //! Standalone AppKit loop ownership and orderly, policy-aware stopping.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
@@ -7,11 +7,12 @@ use block2::RcBlock;
 use objc2::runtime::AnyObject;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, rc::Retained,
-    runtime::ProtocolObject,
+    runtime::ProtocolObject, sel,
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
+    NSApplicationTerminateReply, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu,
+    NSMenuItem,
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSURL};
 use std::ptr::NonNull;
@@ -19,10 +20,11 @@ use std::ptr::NonNull;
 use std::time::Duration;
 
 use flui_foundation::panic::catch;
+use flui_platform::capability::{DockEntry, DockMenu};
 use flui_platform::{Launch, SessionEndAnswer, SessionEndPhase};
 
 use super::owner_lane::{
-    exec_after_on_owner, exec_async_on_owner, owner_queue, report_contained_panic,
+    exec_after_on_owner, exec_async_on_owner, report_contained_panic,
     run_cleanup_guarded as cleanup_step,
 };
 use crate::{
@@ -87,6 +89,8 @@ struct OwnerPart {
     /// deadline ([`LoopControl::schedule_turn_deadline`]): AppKit's loop has no
     /// idle wait of its own to bound.
     turn_timer: Cell<TurnTimer>,
+    /// What the application adds to its Dock menu.
+    dock_menu: RefCell<DockMenu>,
 }
 
 impl LoopControl {
@@ -127,7 +131,7 @@ impl LoopControl {
             let weak = weak.clone();
             let owner_signal = crate::owner::signal::OwnerSignal::new(Arc::new(move || {
                 let weak = weak.clone();
-                exec_async_on_owner(owner_queue(), move || {
+                exec_async_on_owner(move || {
                     cleanup_step(|| {
                         let main = MainThreadMarker::new()
                             .expect("BUG: the owner queue is the AppKit main queue");
@@ -158,6 +162,7 @@ impl LoopControl {
                         terminate_gate: Cell::new(TerminateGate::new()),
                         turn: Rc::default(),
                         turn_timer: Cell::default(),
+                        dock_menu: RefCell::default(),
                     },
                     main,
                 ),
@@ -186,7 +191,7 @@ impl LoopControl {
     /// process go, must not happen under the code that dropped the block.
     pub(super) fn session_end_released(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        exec_async_on_owner(owner_queue(), move || {
+        exec_async_on_owner(move || {
             cleanup_step(|| {
                 let main =
                     MainThreadMarker::new().expect("BUG: the owner queue is the AppKit main queue");
@@ -217,7 +222,7 @@ impl LoopControl {
         match self.gate(main, TerminateGate::terminate_requested) {
             Termination::Quit => {
                 let weak = Arc::downgrade(self);
-                exec_async_on_owner(owner_queue(), move || {
+                exec_async_on_owner(move || {
                     cleanup_step(|| {
                         let main = MainThreadMarker::new()
                             .expect("BUG: the owner queue is the AppKit main queue");
@@ -301,7 +306,7 @@ impl LoopControl {
         body: impl FnOnce(&Arc<Self>, MainThreadMarker) + Send + 'static,
     ) {
         let weak = Arc::downgrade(self);
-        exec_after_on_owner(owner_queue(), delay, move || {
+        exec_after_on_owner(delay, move || {
             let main =
                 MainThreadMarker::new().expect("BUG: the owner queue is the AppKit main queue");
             if let Some(control) = weak.upgrade() {
@@ -352,6 +357,16 @@ impl LoopControl {
             .or_contain(SessionEndAnswer::Proceed, "the session-end handler")
     }
 
+    /// The Dock shows `menu` from now on.
+    pub(super) fn keep_dock_menu(&self, main: MainThreadMarker, menu: DockMenu) {
+        drop(self.owner(main).dock_menu.replace(menu));
+    }
+
+    /// The entries the application adds to its Dock menu now.
+    fn dock_entries(&self, main: MainThreadMarker) -> Rc<[DockEntry]> {
+        self.owner(main).dock_menu.borrow().entries()
+    }
+
     /// `application:openURLs:`: the application hears what `urls`, the
     /// absolute strings of AppKit's `NSURL`s, open, as its launch until
     /// `applicationDidFinishLaunching:` and as reaching it running after.
@@ -395,7 +410,7 @@ impl LoopControl {
     /// Queue a drain of the owed reopens on the main queue.
     fn queue_drain(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        exec_async_on_owner(owner_queue(), move || {
+        exec_async_on_owner(move || {
             cleanup_step(|| {
                 let main =
                     MainThreadMarker::new().expect("BUG: the owner queue is the AppKit main queue");
@@ -426,7 +441,7 @@ impl LoopControl {
             .request(&self.owner_signal, explicit_quit)
         {
             let weak = Arc::downgrade(self);
-            exec_async_on_owner(owner_queue(), move || {
+            exec_async_on_owner(move || {
                 let main =
                     MainThreadMarker::new().expect("BUG: the owner queue is the AppKit main queue");
                 if let Some(control) = weak.upgrade() {
@@ -576,6 +591,17 @@ define_class!(
             });
         }
 
+        #[unsafe(method_id(applicationDockMenu:))]
+        fn dock_menu(&self, _app: &NSApplication) -> Option<Retained<NSMenu>> {
+            os_entry("applicationDockMenu:", (), AfterPanic::Answer(|()| None), || {
+                let entries = self.ivars().upgrade()?.dock_entries(self.mtm());
+                // SAFETY: this class answers the action, a method that takes the item.
+                unsafe {
+                    super::dock_menu::menu(&entries, self, sel!(chooseDockEntry:), self.mtm())
+                }
+            })
+        }
+
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
             os_entry("applicationDidFinishLaunching:", (), AfterPanic::Answer(|()| ()), || {
@@ -603,6 +629,19 @@ define_class!(
                     )
                 },
             )
+        }
+    }
+    impl LoopDelegate {
+        // The user chose an entry of the application's in its Dock menu.
+        #[unsafe(method(chooseDockEntry:))]
+        fn choose_dock_entry(&self, item: &NSMenuItem) {
+            os_entry("chooseDockEntry:", (), AfterPanic::Answer(|()| ()), || {
+                if let (Some(control), Some(link)) =
+                    (self.ivars().upgrade(), super::dock_menu::link(item))
+                {
+                    control.opened_urls(self.mtm(), vec![link]);
+                }
+            });
         }
     }
 );
@@ -636,7 +675,7 @@ pub(super) struct LoopOwnership {
     control: Arc<LoopControl>,
     previous_policy: NSApplicationActivationPolicy,
     _key_up: Option<KeyUpRoute>,
-    _menu_bar: Option<super::menu_bar::MenuBar>,
+    _menu_bar: Option<super::menu_bar::Hold>,
     main: MainThreadMarker,
 }
 
@@ -693,6 +732,7 @@ impl LoopOwnership {
     pub(super) fn acquire(
         app: &NSApplication,
         control: Arc<LoopControl>,
+        menu_bar: &Rc<super::menu_bar::MenuBar>,
         main: MainThreadMarker,
     ) -> Result<Self, PlatformError> {
         if app.isRunning() || app.delegate().is_some() {
@@ -712,7 +752,7 @@ impl LoopOwnership {
             control,
             previous_policy,
             _key_up: KeyUpRoute::install(),
-            _menu_bar: super::menu_bar::MenuBar::install(app, main),
+            _menu_bar: menu_bar.install(app, main),
             main,
         })
     }

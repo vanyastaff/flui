@@ -485,6 +485,12 @@ fn assert_drag_terminal_callback_admits_the_next_contact_once(started: bool) {
 ///
 /// Red-check: leave the attempt waiting when the arena refuses its second Down, and no later press
 /// is taken.
+/// ```diff
+/// src/gesture/recognizers/double_tap.rs
+/// -            let candidate = caught(|| self.retire_attempt(details, false));
+/// -            keep_first(&mut failure, candidate, "double tap refused second down");
+/// +            let _ = details;
+/// ```
 fn a_refused_second_press_ends_the_double_tap_that_waited() {
     let mut lane = Lane::new();
     let hold = HoldGestureRecognizer::builder(lane.arena.clone()).build();
@@ -1178,6 +1184,25 @@ fn secondary_button_starts_no_drag_and_no_long_press() {
 }
 
 /// Red-check: leave the press out of one of the three details.
+/// ```diff
+/// src/gesture/recognizers/drag.rs
+///                      sequence,
+/// -                    press,
+/// +                    press: None,
+///                  });
+/// ```
+/// ```diff
+/// src/gesture/recognizers/drag.rs
+/// -                press: snapshot.press,
+/// +                press: None,
+///                  timestamp: state.last_time,
+/// ```
+/// ```diff
+/// src/gesture/recognizers/drag.rs
+///                      global_fling_velocity,
+/// -                    press: snapshot.press,
+/// +                    press: None,
+/// ```
 #[test]
 fn drag_details_name_the_press_of_their_contact() {
     let mut lane = Lane::new();

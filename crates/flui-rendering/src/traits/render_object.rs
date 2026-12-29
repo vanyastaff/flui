@@ -44,14 +44,38 @@ pub enum SemanticsClip {
     Bounds(flui_foundation::geometry::Rect<f64>),
     /// A viewport's materialization cache, rather than author exclusion.
     /// Laid-out descendants remain addressable when a reveal ancestor exists.
-    ScrollCache(flui_foundation::geometry::Rect<f64>),
+    ScrollCache {
+        /// What the viewport keeps laid out: its own bounds and the cache past them.
+        bounds: flui_foundation::geometry::Rect<f64>,
+        /// The axis the viewport scrolls: its clip cuts nothing along it that a scroll does not show.
+        along: flui_foundation::geometry::Axis,
+    },
+}
+
+/// What a scrolling container keeps painted over the leading edge that a child of it scrolls to:
+/// the answer of [`RenderObject::pinned_before_child`].
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub enum PinnedBefore {
+    /// Nothing the container knows of.
+    #[default]
+    Nothing,
+    /// What the children in these slots keep covered past their own end
+    /// ([`SliverGeometry::pinned_extent`](crate::constraints::SliverGeometry::pinned_extent)).
+    Children(std::ops::Range<usize>),
+    /// This much, in logical pixels: a row the container pins by itself.
+    Extent(f64),
 }
 
 use flui_foundation::PopupId;
 use flui_foundation::inspect::Inspect;
 use std::any::Any;
 
-use crate::{layout::Targets, protocol::Protocol, traits::PaintEffects};
+use crate::{
+    layout::{Room, Targets},
+    protocol::Protocol,
+    traits::PaintEffects,
+};
 use flui_interaction::pointer::{CursorRequest, PointerTarget};
 use flui_semantics::SemanticsConfiguration;
 
@@ -197,7 +221,7 @@ impl HitTestOutcome {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a render object for the `{P}` protocol",
     label = "no `RenderObject<{P}>` for `{Self}`",
-    note = "render objects implement the protocol trait instead: `RenderBox` (box protocol) or `RenderSliver` (sliver protocol), plus `flui_foundation::inspect::Inspect`; `RenderObject<P>` then follows from a blanket impl"
+    note = "render objects implement the protocol trait instead: `RenderBox` (box protocol) or `RenderSliver` (sliver protocol), plus `flui_foundation::inspect::Inspect`; `RenderObject<P>` then follows from a blanket impl. A configuration (`#[derive(RenderConfig)]`) becomes one in `flui_rendering::layout::Mounted::new`"
 )]
 pub trait RenderObject<P: Protocol>: Inspect + Any {
     // ========================================================================
@@ -385,6 +409,25 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         Ok(P::default_geometry())
     }
 
+    /// Whether the node answers [`content_size_raw`](Self::content_size_raw): a box written as a
+    /// [`BoxLayout`](crate::layout::BoxLayout). Any other is asked its intrinsics.
+    ///
+    /// Default: `false`.
+    fn takes_rooms(&self) -> bool {
+        false
+    }
+
+    /// The size of a box in a `room` that asks about its content (ADR-0521 §2). Asked of a node
+    /// that [`takes_rooms`](Self::takes_rooms); the walk keeps the answer as it keeps an
+    /// intrinsic.
+    fn content_size_raw(
+        &self,
+        room: Room,
+        _ctx: &mut crate::context::BoxDryLayoutContext<'_>,
+    ) -> crate::error::RenderResult<flui_foundation::geometry::Size> {
+        Ok(room.clamp(flui_foundation::geometry::Size::ZERO))
+    }
+
     /// Computes the dry baseline for `constraints` — where the first
     /// baseline of the given kind WOULD sit after a layout with these
     /// constraints. `None` means "this box has no baseline".
@@ -429,7 +472,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// [`RenderBox::forwards_baseline_to_only_child`](crate::traits::RenderBox::forwards_baseline_to_only_child),
     /// which `forward_single_child_box_queries!` sets alongside the dry-baseline
     /// forward so the two answers cannot drift apart.
-    fn forwards_baseline_to_only_child(&self) -> bool {
+    fn forwards_baseline_to_only_child(&self, _baseline: crate::traits::TextBaseline) -> bool {
         false
     }
 
@@ -610,7 +653,8 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// Override only when paint *deviates*: an object that calls
     /// `PaintContext::paint_child_at` (an `offset_override`, so the committed offset is
     /// not what paints) or that pushes a per-child transform scope. In this
-    /// repository that is `RenderFractionalTranslation` and `RenderFlow`.
+    /// repository that is `RenderFlow`, and a configuration with a `present` hook that moves its child
+    /// (`Presented::moved_by`), whose node answers here.
     ///
     /// A sliver takes the default for its children and states a transform of one child where it
     /// places it, by [`place_child_under`](crate::context::SliverLayoutContext::place_child_under);
@@ -814,6 +858,19 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         true
     }
 
+    /// How this node's content stands to the box of `size` it was laid out in: whether its
+    /// children are meant to stand inside it, and whether a text of its own is shown whole.
+    ///
+    /// The screen audit reads it over the last frame's layout
+    /// ([`PipelineOwner::audit_content_fit`](crate::pipeline::PipelineOwner::audit_content_fit));
+    /// layout and paint never do. Pure in `(self, size)`. A sliver has no size to hold its
+    /// content in and does not answer. Default: [`ContentFit::Unjudged`].
+    ///
+    /// [`ContentFit::Unjudged`]: crate::traits::ContentFit::Unjudged
+    fn content_fit(&self, _size: flui_foundation::geometry::Size) -> crate::traits::ContentFit {
+        crate::traits::ContentFit::Unjudged
+    }
+
     /// The rect, in THIS node's coordinates, outside which a child's painted
     /// output is not visible — `None` (the default) when this node clips
     /// nothing.
@@ -855,6 +912,22 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         _size: flui_foundation::geometry::Size,
     ) -> Option<SemanticsClip> {
         None
+    }
+
+    /// What stays painted over the leading edge once the child in `child_slot`, which holds
+    /// `parent_data` (none where nothing set it), is scrolled to it: a pinned header before it, or
+    /// the sticky row of its
+    /// section. Read by
+    /// [`PipelineOwner::pinned_before`](crate::pipeline::PipelineOwner::pinned_before),
+    /// which adds up what each container above a target answers.
+    ///
+    /// Default: [`PinnedBefore::Nothing`].
+    fn pinned_before_child(
+        &self,
+        _child_slot: usize,
+        _parent_data: Option<&dyn crate::parent_data::ParentData>,
+    ) -> PinnedBefore {
+        PinnedBefore::Nothing
     }
 
     /// Writes what this render object's last layout computed and keeps beyond its geometry: a
@@ -901,8 +974,8 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         let _ = handle;
     }
 
-    /// The raster side drew the scene this node's paint effects stated a track in with every
-    /// track settled at `at` (ADR-0439 §6): a node that keeps a track past its settle time
+    /// The raster side drew the scene this node's paint effects stated a track in at `at`, by when
+    /// one of them settled (ADR-0439 §6): a node that keeps a track past its settle time
     /// drops it here, so its layer is a plain one again and the raster side stops evaluating
     /// it, and answers the marks that takes. Called by
     /// [`PipelineOwner::settle_tracks`](crate::pipeline::PipelineOwner::settle_tracks) for each
@@ -916,16 +989,36 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// Reads the animations this node listens to again, after one of them asked for it since the
     /// last read, and answers the marks a changed value takes. Called by the drain that serves the
     /// marks, so an animation that ticks more than once before a frame is read once. A read that
-    /// panics is held in `failure`, and the marks of the others are answered still.
+    /// panics is held in `sampling`, and the marks of the others are answered still. A change whose
+    /// marks `sampling` [postpones](crate::layout::Sampling::postpones) is not taken over: the node is
+    /// asked again before the next layout.
     ///
     /// Default: nothing to read. A [`Mounted`](crate::layout::Mounted) reads the
     /// [`Tracked`](crate::layout::Tracked) fields of its configuration.
     fn sample_animations(
         &mut self,
-        failure: &mut flui_foundation::panic::FirstPanic,
+        sampling: &mut crate::layout::Sampling,
     ) -> crate::RenderUpdateImpact {
-        let _ = failure;
+        let _ = sampling;
         crate::RenderUpdateImpact::NONE
+    }
+
+    /// Lends out what the last layout of this node left for the end of the frame's layout, if
+    /// anything: a [`Mounted`](crate::layout::Mounted) whose configuration remembers.
+    #[doc(hidden)]
+    fn take_draft(&mut self) -> Option<crate::layout::DueDraft> {
+        None
+    }
+
+    /// Takes back the draft [`take_draft`](Self::take_draft) lent out, once its proposal is decided.
+    #[doc(hidden)]
+    fn settle_draft(
+        &mut self,
+        draft: crate::layout::DueDraft,
+        verdict: crate::layout::Verdict,
+    ) -> Option<crate::layout::Settled> {
+        let _ = (draft, verdict);
+        None
     }
 
     /// Tears down whatever [`Self::attach`] subscribed to, before this

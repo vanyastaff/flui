@@ -509,7 +509,6 @@ fn every_gesture_is_a_window_method_held_for_its_act_timeout_and_its_play() {
         driver_composed,
         [
             "app.launch",
-            "audit.screen",
             "input.perform_actions",
             "perf.expect",
             "session.attach",

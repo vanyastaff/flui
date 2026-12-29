@@ -2,13 +2,16 @@
 
 - **Status:** Accepted (2026-12-18)
 - **Date:** 2026-12-16
-- **Revised:** 2026-12-25, an image past the texture side is held as the levels of its chain that
+- **Revised:** 2026-12-29, one clamp for every cubic keeps an extended colour (§1), and only a slot at `None` is read as given (§3);
+  2026-12-25, an image past the texture side is held as the levels of its chain that
   fit, for every reader, and tiles only where an image draw shows more than they hold (§3); a
   gradient, a colour and a fragment program are read at a mesh's texture
   coordinates as an image is, and a vertex blend mode is a formula with factors (§2)
 - **Superseded-by:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
   for the taps an image draw and an image shader load one by one (option 2, §1), the colour filter on
-  each (option 2, §1) and the anisotropic image sampler with its target (option 5, §1)
+  each (option 2, §1) and the anisotropic image sampler with its target (option 5, §1);
+  [ADR-0564](ADR-0564-a-fragment-programs-image-is-tiled-by-the-sampler-and-read-at-the-footprint-it-names.md)
+  §3 only for a fragment program reading its image as given
 - **Related:** [ADR-0422](ADR-0422-an-image-decodes-at-the-size-its-layout-can-show.md) (mip chains for
   `FilterQuality::Medium` and `High`),
   [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (closed
@@ -76,7 +79,7 @@ Targets, each held by a test in Confirmation:
 3. **Reuse the effect resampler vs the image draw's own fragment:** the engine's resample pass
    (`effects/resample.wgsl`) already weighs Mitchell taps, but it reads a whole offscreen texture
    in a pass of its own. The image draw keeps its pass; the weights are one WESL module
-   (`cubic.wgsl`, `mitchell_weights` and `clamp_premultiplied`) both import. Chosen.
+   (`cubic.wgsl`, `mitchell_weights` and `clamp_to_span`) both import. Chosen.
 4. **When the cubic reads:** a footprint stretched along one axis and compressed along the other
    (an oblique image) has texels to average along one axis; the cubic reads level zero only and
    would alias there. The cubic reads where the largest singular value of the pixel-to-texel map
@@ -118,14 +121,15 @@ Targets, each held by a test in Confirmation:
   Mitchell-Netravali filter (`B = C = 1/3`) of level zero where it magnifies along both.
 - The cubic is a bit of the instance's source mode (`SOURCE_BICUBIC` in `texture_instanced.wgsl`,
   `TextureInstance::with_bicubic_magnification`) and a flag of the image shader's uniforms
-  (`FLAG_BICUBIC` in `image_shader.wgsl`, packed by `ImageShaderFlags`): no pipeline and no pass
+  (`TILED_BICUBIC` in `include/tiled_read.wgsl`, packed by `TiledRead`): no pipeline and no pass
   is added. Both shaders gate it by `magnifies_for_cubic` of `cubic.wgsl`, the larger singular
   value of the pixel-to-texel map below `0.999`, so a draw at one texel per pixel keeps the
   bilinear read. Its sixteen taps go
   through `load_filtered_premultiplied_texel`, which clamps each to the draw's source sub-rectangle
   (mapped into its atlas page or tile) and runs the image's colour filter on it; the sum is clamped
-  alpha first, then rgb to `0..=alpha` (`clamp_premultiplied`). The image shader's taps follow its
-  tile modes, a decal tap outside the image reads transparent.
+  alpha first, then rgb to the colours it weighed, `0..=1` among them (`clamp_to_span`), so an
+  overshoot stops at the brightest texel and an extended colour stays as it is. The image shader's
+  taps follow its tile modes, a decal tap outside the image reads transparent.
 - The derivatives of both shaders are taken before the first branch on a per-instance or
   per-fragment value (the `// wgsl-uniformity` comments of `texture_image.wgsl` and `image_shader.wgsl`).
 - A decoded image's draw and the image shader bind `samplers::TRILINEAR_IMAGE`, whose
@@ -181,7 +185,8 @@ Targets, each held by a test in Confirmation:
   texels it covers, weighed by the part covered and by alpha, as `mipmap_downsample.wgsl` makes
   a level of the one before. It goes out by bands and takes no second image in memory. The levels
   after it are made on the GPU. One entry serves every reader of premultiplied texels at every
-  `FilterQuality`; a program and a 3D material read them as given, and an image of a byte a channel
+  `FilterQuality`; a program's slot at `FilterQuality::None` and a material's data maps read them as given,
+  and an image of a byte a channel
   has a second entry for those (ADR-0501 §1).
 - A gain map past the side is averaged the same way, each channel by itself, and admitted at what
   it is held in (`HeldMap`, ADR-0477).
@@ -234,7 +239,7 @@ Targets, each held by a test in Confirmation:
     `high_quality_reads_the_cubic_over_a_ktx2_image` (`painter/tests/image_sampling.rs`):
     readbacks under a rotation and a scale that differs per axis against the Mitchell kernel
     computed in `f64`.
-  - `image_shader_flags_are_the_shaders` (`pipelines/fragment_program.rs`).
+  - `the_bits_of_an_image_read_are_the_shaders` (`pipelines/fragment_program.rs`).
   - `textured_vertex_mesh_above_65536_vertices_samples_image`,
     `vertex_modes_draw_as_their_triangle_lists`,
     `vertex_blend_mode_combines_colours_with_the_shader` (every `VertexBlendMode`),

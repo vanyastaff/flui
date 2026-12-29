@@ -5,6 +5,11 @@
 - **Supersedes:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md)
   §1, §2 and §7 only, in part: `ReloadEvent`'s two variants, the rule that a reported reload is
   always a reassemble, and the sentence that a restart event arrives with a code patcher's record
+- **Superseded-by:** [ADR-0550](ADR-0550-a-localized-string-is-a-message-of-a-typed-catalog-compiled-from-messageformat-2-sources.md)
+  for §2's table of tiers, for a locale file only: the Restart row's clause "a file of one that
+  the build read and the tool does not parse changed" and the Process restart row's "Anything
+  else the build's dependency information names". A locale file is placed at Reassemble; both
+  clauses stand for every other file
 - **Related:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) (the
   hook that reports a reload);
   [ADR-0394](ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md) (the
@@ -330,7 +335,7 @@ that is kept. The host, at the end of the turn:
 
 `flui_runtime::reload::ReloadTier` is deleted, and the runtime's reload command loses its
 argument: a UI runtime reassembles, and the two higher tiers are not operations on a UI runtime.
-`HotReloadTier` of `packages/flui-hot-reload`, its second statement, is deleted in the same change.
+`HotReloadTier` of `crates/flui-hot-reload`, its second statement, is deleted in the same change.
 
 §5. **The tool reports what the process did.** The process tells the tool what it did with each
 version as the development agent's `reload` event (protocol 0.36; `app.reloaded` since 0.43, ADR-0403): the version and its outcome,

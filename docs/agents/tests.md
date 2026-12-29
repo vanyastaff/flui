@@ -19,6 +19,7 @@ For files under `tests/` and `benches/`, and for the kits. The two headings are 
 | Look for a failure nobody thought of | `flui_driver::Explore` ([testing](../testing.md#a-run-nobody-wrote)); what it finds is kept as the test `Found::to_test` writes | a loop over random points or keys, a seed kept for its failure |
 | Show that random or explored cases came to the state in question | `flui_foundation::testing::goals::Goals`: a goal for each outcome the property tells apart, marked by what the case shows ([testing](../testing.md#where-random-cases-have-to-get)) | a counter and `assert!(n > 0)` at the end, a comment that the generator reaches it, no check at all |
 | Hold what two threads promise each other in whatever order they meet | `flui_foundation::testing::schedules::Schedules` over code that meets through `flui_foundation::sync` ([testing](../testing.md#the-order-threads-meet-in)); a hand-ordered case only for one named order | a thread started with a sleep or a barrier to hit a window, a hook in production code that holds one open |
+| Hold a rule of pointer arithmetic for every size and order inside a bound | a Kani harness beside the code, `#[cfg(kani)] mod proofs` as in `flui-foundation/src/arena/allocator/proofs.rs`, seen to fail on a mistake it is for | a proof of code that Miri and a test already reach whole, a bound that no mistake can cross |
 | Find the layer a test failed at | the failed step's capture, compared by `diff -r` or `FrameCapture::divergence` with one of a passing commit (`flui test --capture <filter>`); `Tester::recompute` where a retained result is in question ([testing](../testing.md#finding-the-layer-of-a-failure)) | a tree printed into the test, a bisect before the captures are compared |
 
 ## Rules a reader holds
@@ -33,10 +34,10 @@ For files under `tests/` and `benches/`, and for the kits. The two headings are 
   [testing](../testing.md#test-conventions).
 - **Test support is named `testing`.** A `pump`, `advance` or `tick` written by hand and a `Mock*`,
   `Fake*`, `Scripted*`, `Recording*` or `Probe*` type live in a kit (ADR-0243).
-- **A `Red-check:` that is one change of one file is a diff** under its sentence, which
-  `cargo run -p red-checks -- <test>` tries ([testing](../testing.md#a-break-a-test-names)). Words
-  alone are for a break of several files. A change that touches a test whose comment is in words
-  writes its diff.
+- **A `Red-check:` is a diff of one file** under its sentence, which
+  `cargo run -p red-checks -- <test>` tries ([testing](../testing.md#a-break-a-test-names)). A pull
+  request that adds one in words fails, but in the packages still listed there; a change that touches
+  such a test writes its diff.
 - **Tests are cited by name** in documents and ADRs: `rg` a name before renaming it.
 - **A readback distinguishes fixed from broken:** pick samples the bug changes. `flui-engine`'s
   goldens run at `--test-threads 1`.

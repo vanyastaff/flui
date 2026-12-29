@@ -3,7 +3,7 @@
 - **`flui-widgets`**: `SizeTransition`, `AlignTransition`, `PositionedTransition` and
   `DecoratedBoxTransition`, driven by an `Animation` and updated per tick by their render object
   without rebuilding the element tree.
-- **`flui-objects`**: `RenderAnimatedAlign` with `AlignMotion`, `RenderAnimatedInset` and
+- **`flui-objects`**: `RenderAnimatedAlign`, `RenderAnimatedSizeFactor`, `RenderAnimatedInset` and
   `RenderAnimatedDecoratedBox`, the render objects behind those transitions.
 - **`flui-painting`**: `Lerp` for `BoxDecoration<f64>`, so `Tween<BoxDecoration<f64>>` animates a
   decoration's color, border, radius, shadows and gradient together.

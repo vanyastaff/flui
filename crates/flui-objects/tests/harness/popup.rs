@@ -2,14 +2,14 @@
 //! that clip and fade it (ADR-0536 §5, §6).
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
-use flui_foundation::{IdMint, PopupId, RenderId};
+use flui_foundation::{IdMint, LayerId, PopupId, RenderId};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::HitTestResult;
 use flui_layer::{Layer, LayerNode, LayerTree, TrackTime};
 use flui_objects::{
     RenderClipRect, RenderColoredBox, RenderConstrainedBox, RenderFlex, RenderInputRegion,
-    RenderOpacity, RenderPopup, RenderSemanticsAnnotations, RenderSliverToBoxAdapter, RenderStack,
-    RenderTransform,
+    RenderOpacity, RenderOverPopups, RenderPopup, RenderSemanticsAnnotations,
+    RenderSliverToBoxAdapter, RenderStack, RenderTransform,
 };
 use flui_painting::DrawOp;
 use flui_painting::paint::Clip;
@@ -131,6 +131,11 @@ fn popup_layer(tree: &LayerTree) -> (Rect, Vec<(Rect, Color)>) {
             _ => None,
         })
         .expect("the popup has a layer");
+    (layer.page(), ink_under(tree, id))
+}
+
+/// What is painted inside the layer `id` of `tree`, in the layer's space.
+fn ink_under(tree: &LayerTree, id: LayerId) -> Vec<(Rect, Color)> {
     let mut ink = Vec::new();
     let mut open = vec![(id, Offset::ZERO)];
     while let Some((id, origin)) = open.pop() {
@@ -150,7 +155,7 @@ fn popup_layer(tree: &LayerTree) -> (Rect, Vec<(Rect, Color)>) {
         }
         open.extend(node.children().iter().map(|&child| (child, origin)));
     }
-    (layer.page(), ink)
+    ink
 }
 
 /// The page is drawn under its popup's layer from the layer's origin, wherever it lies: across the
@@ -224,6 +229,15 @@ fn a_popup_page_is_published_whole_past_the_window() {
     for name in ["popup", "page"] {
         let (rect, node) = published(&run, name);
         assert_eq!((rect, node.config().is_hidden()), (PAGE, false), "{name}");
+        let revealed = run.owner().revealed_size(run.id(name), rect);
+        assert_eq!(
+            revealed,
+            Some(PAGE.size()),
+            "{name}: no edge of the window cuts it"
+        );
+    }
+    for (name, is_page) in [("page", false), ("popup", true), ("holder", false)] {
+        assert_eq!(published(&run, name).1.is_popup_page(), is_page, "{name}");
     }
     for name in ["route", "holder"] {
         assert!(!published(&run, name).1.clips_children(), "{name}");
@@ -284,9 +298,9 @@ fn a_row_past_the_edge_is_hidden_again_when_its_popup_goes() {
         .child(page());
     // Of a fixed size, so a change of the stack's children lays out nothing above it.
     let inner = container("inner").child(
-        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-            40.0, 10.0,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(40.0, 10.0)),
+        )))
         .child(
             box_node(RenderStack::new().with_clip_behavior(Clip::None))
                 .label("stack")
@@ -369,6 +383,11 @@ fn a_page_out_of_the_tree_is_no_popup_root() {
 ///
 /// Red-check: answer the identity for a node whatever it stands under, and the detached content
 /// and the window without a root are placed.
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/popups.rs
+/// -                None => return (self.root_id == Some(at)).then_some(Matrix4::IDENTITY),
+/// +                None => return Some(Matrix4::IDENTITY),
+/// ```
 #[test]
 fn a_surface_is_placed_by_the_page_it_shows() {
     let mut run = run();
@@ -432,6 +451,21 @@ fn met(run: &FrameRun, at: Point) -> Option<(RenderId, (f64, f64))> {
 /// scale whatever scale the page is laid out under, and the window's content beside the page.
 ///
 /// Red-check: walk the window's tree alone, or place the page by the whole of its transform.
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/popups.rs
+/// -        let Some((page, corner)) = self.page_at(position) else {
+/// +        let Some((page, corner)) = self.page_at(position).filter(|_| false) else {
+/// ```
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/popups.rs
+/// -            self.hit_test_from(page, position - corner, query, result)
+/// +            let whole = self.root_id.and_then(|root| self.transform_to(page, root));
+/// +            let (x, y) = whole
+/// +                .and_then(|whole| whole.try_inverse())
+/// +                .expect("an inverse")
+/// +                .transform_point(position.dx, position.dy);
+/// +            self.hit_test_from(page, Offset::new(x, y), query, result)
+/// ```
 #[test]
 fn a_point_of_the_window_meets_the_page_over_it() {
     let run = run();
@@ -466,6 +500,20 @@ fn a_point_of_the_window_meets_the_page_over_it() {
 /// to hit too.
 ///
 /// Red-check: try the pages in the order they were inserted, or go on where one is not hit.
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/popups.rs
+/// -        self.popups.iter().rev().find_map(|&page| {
+/// +        self.popups.iter().find_map(|&page| {
+/// ```
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/popups.rs
+/// -        let on_page = result.with_paint_offset(corner, |result| {
+/// +        let query: HitQuery = query.into();
+/// +        let on_page = result.with_paint_offset(corner, |result| {
+/// @@
+/// -        on_page.unwrap_or(false)
+/// +        on_page.unwrap_or(false) || self.hit_test(position, query, result)
+/// ```
 #[test]
 fn a_page_hides_what_is_under_it() {
     let ids = IdMint::<PopupId>::new();
@@ -475,8 +523,8 @@ fn a_page_hides_what_is_under_it() {
     };
     let older = box_node(RenderColoredBox::red(60.0, 60.0)).label("older");
     let newer = box_node(RenderStack::new())
-        .child(box_node(RenderConstrainedBox::new(BoxConstraints::tight(
-            Size::new(60.0, 60.0),
+        .child(box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(60.0, 60.0)),
         ))))
         .child(at(
             Point::ZERO,
@@ -497,5 +545,59 @@ fn a_page_hides_what_is_under_it() {
     for (x, y) in [(55.0, 55.0), (80.0, 80.0)] {
         assert_eq!(first(x, y), None, "an empty part of the newer page");
         assert!(run.owner().shows_popup_at(Offset::new(x, y)));
+    }
+}
+
+/// What goes over the popups is drawn wherever it lies, past the edge of a clip to the window too,
+/// where the page of a popup may be and other content is not painted, and a change of it is drawn
+/// there. Its layer stands where it is painted, inside the clip that cuts it in the window.
+///
+/// Red-check: paint the children with no layer, or give the scope's ink the reach it has in the
+/// window.
+/// ```diff
+/// /crates/flui-rendering/src/context/paint.rs
+/// -        self.rec.push_scope(FragmentScope::OverPopups);
+///          f(self);
+/// -        self.rec.pop_scope();
+/// ```
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/paint/reach.rs
+/// -            | FragmentScope::OverPopups => Self::Pinned,
+/// +            => Self::Pinned,
+/// +            FragmentScope::OverPopups => Self::Through,
+/// ```
+pub(crate) fn harness_over_popups_are_painted_past_the_window() {
+    let run_at = |x| {
+        let ink = box_node(RenderColoredBox::red(30.0, 20.0)).label("ink");
+        let over = box_node(Mounted::new(RenderOverPopups)).child(ink);
+        mounted(
+            box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
+                box_node(RenderStack::new())
+                    // A clip leaves out one of several children, and never an only one.
+                    .child(box_node(RenderColoredBox::green(5.0, 5.0)))
+                    .child(at(Point::new(x, 40.0), over)),
+            ),
+        )
+    };
+    let shown = |run: &FrameRun| {
+        let tree = run.layer_tree().expect("a painted frame");
+        let over = tree
+            .iter()
+            .find_map(|(id, node)| matches!(node.layer(), Layer::OverPopups(_)).then_some(id));
+        let over = over.expect("it has a layer");
+        ink_under(tree, over)
+    };
+    for x in [50.0, 1000.0] {
+        let mut run = run_at(x);
+        let rect = Rect::from_xywh(x, 40.0, 30.0, 20.0);
+        assert_eq!(shown(&run), vec![(rect, Color::RED)], "{x}");
+        let ink = run.id("ink");
+        flui_rendering::testing::update_render_object::<RenderColoredBox>(
+            run.owner_mut(),
+            ink,
+            |ink| ink.set_color([0.0, 0.0, 1.0, 1.0]),
+        );
+        run.pump();
+        assert_eq!(shown(&run), vec![(rect, Color::BLUE)], "{x}");
     }
 }

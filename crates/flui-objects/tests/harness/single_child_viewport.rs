@@ -16,6 +16,7 @@ use flui_objects::{
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{
     BoxQueryRun, FrameRun, LayoutRun, Probe, RenderTester, TreeNode, box_node, inspect,
     update_render_object,
@@ -187,7 +188,8 @@ fn scrolled(direction: AxisDirection, position: &ScrollPosition) -> FrameRun {
         AxisDirection::LeftToRight | AxisDirection::RightToLeft => content(300.0, 100.0),
     };
     RenderTester::mount(
-        box_node(RenderPadding::all(10.0)).child(viewport(direction, position, content)),
+        box_node(Mounted::new(RenderPadding::all(10.0)))
+            .child(viewport(direction, position, content)),
     )
     .with_size(Size::new(120.0, 120.0))
     .run_frame()
@@ -362,8 +364,8 @@ pub(super) fn harness_single_child_viewport_takes_a_given_extent_over_a_stand_in
         })
         .label("fragile");
         let mut run = RenderTester::mount(
-            box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
-                box_node(RenderConstrainedBox::new(before))
+            box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(
+                box_node(Mounted::new(RenderConstrainedBox::new(before)))
                     .label("window")
                     .child(viewport(AxisDirection::TopToBottom, &position, fragile)),
             ),
@@ -374,8 +376,8 @@ pub(super) fn harness_single_child_viewport_takes_a_given_extent_over_a_stand_in
 
         let (fragile, window) = (run.id("fragile"), run.id("window"));
         run.owner_mut().mark_needs_layout(fragile);
-        update_render_object::<RenderConstrainedBox>(run.owner_mut(), window, |object| {
-            object.set_additional_constraints(after)
+        update_render_object::<Mounted<RenderConstrainedBox>>(run.owner_mut(), window, |object| {
+            object.update(&mut RenderConstrainedBox::new(after))
         });
         let _ = run.owner_mut().layout_pass().run_layout();
         assert_eq!(
@@ -443,8 +445,8 @@ pub(super) fn harness_single_child_viewport_asks_its_child_as_it_lays_it_out() {
         (AxisDirection::TopToBottom, 30.0, 25.0),
     ] {
         let position = ScrollPosition::fixed(0.0);
-        let ratio = box_node(RenderAspectRatio::new(AspectRatioFactor::new_unchecked(
-            2.0,
+        let ratio = box_node(Mounted::new(RenderAspectRatio::new(
+            AspectRatioFactor::new_unchecked(2.0),
         )))
         .child(box_node(RenderColoredBox::red(30.0, 30.0)));
         let mut run = RenderTester::mount(viewport(direction, &position, ratio))

@@ -1,27 +1,13 @@
-//! `RenderAspectRatio` — sizes the child to a target width:height ratio.
+//! `RenderAspectRatio`: a box whose width stands in a given ratio to its height.
 //!
-//! # Sizing
-//!
-//! Width-first resolution, biased toward inflexibility by checking tighter
-//! bounds first (see [`RenderAspectRatio`] for the steps).
-//!
-//! # Design
-//!
-//! * The ratio is wrapped in [`AspectRatioFactor`] — a validated newtype that
-//!   cannot represent a non-positive or non-finite value, so a `NaN` ratio
-//!   cannot silently produce `NaN`-sized layouts.
-//! * Constraint queries (`has_bounded_width`/`has_bounded_height`) are typed
-//!   methods on [`BoxConstraints`] returning real `bool`s.
+//! The ratio is an [`AspectRatioFactor`], which holds no value that is not positive and finite.
 
-use flui_foundation::Single;
-use flui_foundation::geometry::{Offset, Size};
-
-use flui_rendering::{
-    constraints::{BoxConstraints, Constraints},
-    context::BoxLayoutContext,
-    parent_data::BoxParentData,
-    traits::RenderBox,
-};
+use flui_foundation::geometry::{Axis, Offset, Size};
+use flui_foundation::inspect::{Fields, Inspect};
+use flui_rendering::RenderResult;
+use flui_rendering::constraints::{BoxConstraints, Constraints};
+use flui_rendering::layout::{BoxLayout, Cx, KidsOf, Limit, One, Render, RenderConfig, Room};
+use flui_rendering::protocol::BoxProtocol;
 
 /// A validated, positive, finite width-to-height ratio.
 ///
@@ -147,37 +133,37 @@ impl From<AspectRatioFactor> for f64 {
 /// let node = RenderAspectRatio::new(AspectRatioFactor::WIDESCREEN_16_9);
 /// assert_eq!(node.aspect_ratio(), AspectRatioFactor::WIDESCREEN_16_9);
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, RenderConfig)]
 pub struct RenderAspectRatio {
+    #[affects(layout)]
     aspect_ratio: AspectRatioFactor,
-    has_child: bool,
 }
 
 impl RenderAspectRatio {
-    /// Creates a render object with the given aspect ratio.
-    pub fn new(aspect_ratio: AspectRatioFactor) -> Self {
-        Self {
-            aspect_ratio,
-            has_child: false,
-        }
+    /// A box of the ratio `aspect_ratio`.
+    #[must_use]
+    pub const fn new(aspect_ratio: AspectRatioFactor) -> Self {
+        Self { aspect_ratio }
     }
 
-    /// Returns the current aspect ratio.
-    #[inline]
-    pub fn aspect_ratio(&self) -> AspectRatioFactor {
+    /// The ratio of the width to the height.
+    #[must_use]
+    pub const fn aspect_ratio(&self) -> AspectRatioFactor {
         self.aspect_ratio
     }
 
-    /// Replaces the aspect ratio and reports layout when changed.
-    pub fn set_aspect_ratio(
-        &mut self,
-        aspect_ratio: AspectRatioFactor,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.aspect_ratio == aspect_ratio {
-            return flui_rendering::RenderUpdateImpact::NONE;
+    /// The size the ratio gives in `room`, or `None` where only the content of the child can tell:
+    /// the room asks about it, and the other axis has no end to take the ratio of.
+    fn size_in(&self, room: Room) -> Option<Size> {
+        if let Some(constraints) = room.constraints() {
+            return Some(self.apply_aspect_ratio(constraints));
         }
-        self.aspect_ratio = aspect_ratio;
-        flui_rendering::RenderUpdateImpact::LAYOUT
+        let ratio = self.aspect_ratio.value();
+        match (room.limit(Axis::Horizontal), room.limit(Axis::Vertical)) {
+            (Limit::At(width), _) => Some(Size::new(width, (width / ratio).min(f64::MAX))),
+            (_, Limit::At(height)) => Some(Size::new((height * ratio).min(f64::MAX), height)),
+            _ => None,
+        }
     }
 
     /// Computes the size implied by the aspect ratio for the given
@@ -256,136 +242,34 @@ impl RenderAspectRatio {
     }
 }
 
-impl flui_foundation::inspect::Inspect for RenderAspectRatio {
+impl Inspect for RenderAspectRatio {
     fn kind(&self) -> &'static str {
         "RenderAspectRatio"
     }
 
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+    fn inspect(&self, out: &mut Fields<'_>) {
         out.field("aspect_ratio", &self.aspect_ratio.value());
     }
 }
 
-impl RenderBox for RenderAspectRatio {
-    type Arity = Single;
-    type ParentData = BoxParentData;
-
-    fn forwards_baseline_to_only_child(&self) -> bool {
-        true
-    }
-
-    fn perform_layout(
-        &mut self,
-        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
-    ) -> flui_rendering::RenderResult<Size> {
-        let incoming = *ctx.constraints();
-        let target_size = self.apply_aspect_ratio(incoming);
-
-        if ctx.child_count() > 0 {
-            self.has_child = true;
-            // The child gets tight constraints so it can't escape the
-            // aspect-ratio sizing decision.
-            let child_constraints = BoxConstraints::tight(target_size);
-            ctx.layout_child(0, child_constraints)?;
-            ctx.position_child(0, Offset::ZERO);
-        } else {
-            self.has_child = false;
-        }
-
-        Ok(target_size)
-    }
-
-    flui_rendering::forward_single_child_box_hit_test!();
-
-    // ---- intrinsic dimensions ------------------------------------------
-
-    // A finite extent answers with pure ratio math; an unbounded extent
-    // defers to the child's own intrinsic (0 with no child).
-
-    fn compute_min_intrinsic_width(
-        &self,
-        height: f64,
-        ctx: &mut flui_rendering::context::BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        if height.is_finite() {
-            return Ok(height * self.aspect_ratio.value());
-        }
-        if ctx.child_count() > 0 {
-            ctx.child_min_intrinsic_width(0, height)
-        } else {
-            Ok(0.0)
-        }
-    }
-
-    fn compute_max_intrinsic_width(
-        &self,
-        height: f64,
-        ctx: &mut flui_rendering::context::BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        if height.is_finite() {
-            return Ok(height * self.aspect_ratio.value());
-        }
-        if ctx.child_count() > 0 {
-            ctx.child_max_intrinsic_width(0, height)
-        } else {
-            Ok(0.0)
-        }
-    }
-
-    fn compute_min_intrinsic_height(
-        &self,
-        width: f64,
-        ctx: &mut flui_rendering::context::BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        if width.is_finite() {
-            return Ok(width / self.aspect_ratio.value());
-        }
-        if ctx.child_count() > 0 {
-            ctx.child_min_intrinsic_height(0, width)
-        } else {
-            Ok(0.0)
-        }
-    }
-
-    fn compute_max_intrinsic_height(
-        &self,
-        width: f64,
-        ctx: &mut flui_rendering::context::BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        if width.is_finite() {
-            return Ok(width / self.aspect_ratio.value());
-        }
-        if ctx.child_count() > 0 {
-            ctx.child_max_intrinsic_height(0, width)
-        } else {
-            Ok(0.0)
-        }
-    }
-
-    fn compute_dry_layout(
-        &self,
-        constraints: BoxConstraints,
-        _ctx: &mut flui_rendering::context::BoxDryLayoutContext<'_>,
-    ) -> flui_rendering::RenderResult<Size> {
-        // Sizing is fully determined by the ratio + constraints; the
-        // child is laid out tight to this size and never consulted.
-        Ok(self.apply_aspect_ratio(constraints))
-    }
-
-    fn compute_dry_baseline(
-        &self,
-        constraints: BoxConstraints,
-        baseline: flui_rendering::traits::TextBaseline,
-        ctx: &mut flui_rendering::context::BoxDryBaselineContext<'_>,
-    ) -> flui_rendering::RenderResult<Option<f64>> {
-        if ctx.child_count() == 0 {
-            return Ok(None);
-        }
-        let tight = BoxConstraints::tight(self.apply_aspect_ratio(constraints));
-        ctx.child_dry_baseline(0, tight, baseline)
-    }
+impl Render for RenderAspectRatio {
+    type Children = One<BoxProtocol>;
 }
 
-// ===========================================================================
-// Tests
-// ===========================================================================
+impl BoxLayout for RenderAspectRatio {
+    fn layout(
+        &self,
+        room: Room,
+        child: KidsOf<'_, Self>,
+        _: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size> {
+        let size = self.size_in(room);
+        let Some(child) = child else {
+            return Ok(size.unwrap_or_else(|| room.clamp(Size::ZERO)));
+        };
+        let child = child.layout(size.map_or(room, Room::tight))?;
+        let size = size.unwrap_or_else(|| child.size());
+        child.place(Offset::ZERO);
+        Ok(size)
+    }
+}

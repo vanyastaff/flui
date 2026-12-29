@@ -295,6 +295,7 @@ impl EdgeRects {
             | DrawRun::Arc(_)
             | DrawRun::Shadow(_)
             | DrawRun::Glyph(_)
+            | DrawRun::PlacedGlyph(_)
             | DrawRun::GradientGlyph(_)
             | DrawRun::CachedImage(_)
             | DrawRun::ExternalImage(_)

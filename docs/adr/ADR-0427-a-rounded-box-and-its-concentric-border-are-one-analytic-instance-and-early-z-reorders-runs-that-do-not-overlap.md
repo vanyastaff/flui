@@ -13,7 +13,9 @@
   [ADR-0488](ADR-0488-a-sealed-segment-draws-each-run-with-the-last-of-its-kind-when-it-meets-no-draw-between-them.md)
   (how the runs of a segment are joined)
 - **Revised:** 2026-12-28 (§1: how a circle and an oval reach the instance, and which square corners
-  of a stroke are a band, and a fill bounded by both pairs of its sides)
+  of a stroke are a band, and a fill bounded by both pairs of its sides; §3: the solid part
+  of a rounded box); 2026-12-29 (§3: the letters' instance, and the draws of the ordered pass among
+  the occluders)
 - **Sources:** `google/skia@main src/gpu/graphite/geom/BoundsManager.h` and
   `src/gpu/graphite/render/AnalyticRRectRenderStep.cpp`; `zed-industries/zed@gpui-0.2.0
   crates/gpui/src/scene.rs` (`BoundsTree`, `Quad`)
@@ -157,16 +159,48 @@ draw before the other, or past `MAX_REORDERED_RUNS` runs, the segment takes the 
 Shadows are a family whose depth rides in `ShadowInstance`'s second flag word (zero outside
 early-Z), drawn by `shadow_z` from the same shader.
 
-A clipped run is admitted when its scissor or its slot is the clip
+An opaque rounded box or circle that no slot may cut hides what lies beneath it as a rectangle
+does: its solid part, the box inset at each side by `r (1 - 1/√2)` of the longer corner there and
+taken in to whole pixels (`solid_part`, `replay/flush/early_z.rs`), joins the opaque rectangles one
+step of depth nearer than the box. So what stands under that part of a card, a dialog or a menu, its
+own shadow included, is not shaded, and of the box itself only what lies outside the part is. A part
+of which the scissor leaves under 1024 pixels is left out, since it hides less than its vertices cost,
+and so is that of the first box painted, which has nothing beneath it.
+
+A segment that also holds draws without an instance of the pass's own (an image, a path's tiles, an
+arc, an elliptical or turned box, a radial or sweep gradient, turned text, a gradient or a shadow
+under a rounded clip, a draw read through a mask) is drawn in the same pass (`take_occluder_depth`).
+Such a draw goes by the ordered pass's pipeline in a twin that tests the depth and writes none
+(`PassDepth::Tested`), and its place among the occluders is the depth range of the viewport, which
+puts all of its fragments at one depth, so its instances and shaders are the ordered pass's. Changing
+the pipeline costs what a run costs there, so the pass is taken where the opaque boxes after the first
+add up to a 32nd of the attachment and at least 4096 pixels (`hides_enough`, an estimate: it does not ask
+what lies under each); a segment of compact instances alone, a box among them, takes it from four boxes or
+two runs on.
+Of a run of boxes in which compact ones and others alternate, what follows the fourth change is one draw,
+whose opaque boxes hide only what is painted before it. The ordered pass
+keeps a segment that holds a draw at four samples, a mesh, a shader fill, a blend mode other than
+`SrcOver` or a filtered image. Dropping what is hidden before it is sent was the
+alternative: it saves the vertices as well, but only of a draw that lies wholly under one box, which a
+shadow under its card does not.
+
+A clipped run has compact draws when its scissor or its slot is the clip
 ([ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)):
 its chain is rectangles on whole pixels its instances' scissors hold, with at most one rounded
 shape among them, which its instances' `clip_id` names. A clip table entry carries both semi-axes of
 each corner (`ClipSlot`), so the table names any rounded rectangle with positive area up to 2^62
-across, circular or elliptical. A box without area installs no entry, and its segment takes the ordered
-path. Compact rounded and glyph instances carry `clip_id` and their scissor, packed as
+across, circular or elliptical. A box without area installs no entry, so its run has no compact
+draws. Compact rounded instances and letters carry `clip_id` and their scissor, packed as
 four `u16` attachment texels, which the vertex shader applies by clamping the quad; a segment
 with a clip table draws them with the clipped Z variants, and an unclipped segment keeps the
 unclipped ones, so the common case pays no clip arithmetic.
+
+A letter of ordinary text (`GlyphInstance`, 28 bytes: a whole device pixel, a size and a place in the
+atlas in texels, a colour of 16 bits a channel, its page and its slot) is one the pass can always draw:
+to it the pass adds a depth and the scissor (`CompactGlyphInstance`, 40 bytes). A paragraph one glyph
+of which is mapped, read off a distance field or in a gradient is `PlacedGlyphInstance`s of 80 bytes, a
+run of its own kind that goes by its twin among the occluders
+([ADR-0509](ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md) §5).
 
 ### §4 A stroke's miter limit is the paint's
 
@@ -180,7 +214,7 @@ fails the stroke.
 - Good, because a rounded rectangle's shader gains one flat varying; the shadow's registers stay
   in the shadow pipeline.
 - Bad, because `RectInstance` grows by 4 bytes on every rectangle, compact rounded instances by
-  16 and compact glyph instances by 12, and an elliptical fill carries the 52 bytes of a ring
+  16, and an elliptical fill carries the 52 bytes of a ring
   and a stroke it does not use.
 - Bad, because a fragment in an elliptical corner's radius box, or inside the box level with
   one, runs three steps of the nearest-point iteration for each such corner, in the clip table's
@@ -202,6 +236,15 @@ fails the stroke.
   overlaps drawn in paint order, `a_family_batches_after_the_family_it_is_painted_over` a family
   whose batch moves after its first appearance, and `interleaved_families_apart_batch_once_each`
   counts one call per family.
+- `a_solid_part_hides_what_is_under_it_and_changes_no_pixel`
+  (`crates/flui-engine/src/painter/tests/solid_parts.rs`) reads a stack of boxes back from the
+  early-Z pass and from the ordered one, and holds the depth of each solid part between its box and
+  the next.
+- `every_kind_beside_a_card_is_drawn_in_its_pass_and_changes_no_pixel` and
+  `the_kinds_follow_each_other_in_one_pass` (`crates/flui-engine/src/painter/tests/among_occluders.rs`)
+  read back each kind of draw the pass takes beside a card that hides some of it, and all of them
+  together, from this pass and from the ordered one, but for a picture in Y'CbCr, whose twin only the
+  warm-up's tests build.
 - `concentric_borders_match_the_area_oracle` (`crates/flui-engine/src/tests/aa_oracle.rs`)
   compares concentric bands, circular corners, under a rotation and a non-uniform scale, against
   the 8x8 supersampled oracle.

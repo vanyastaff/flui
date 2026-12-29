@@ -2,6 +2,8 @@
 //! a pointer finds them after it.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,16 +11,19 @@ use std::time::Duration;
 
 use flui_animation::SpringDescription;
 use flui_foundation::geometry::Offset;
-use flui_foundation::{ManualClock, MonotonicClock};
+use flui_foundation::{FrameEpoch, ManualClock, MonotonicClock, PresentationAddress};
 use flui_interaction::events::{PointerEvent, PointerKind, make_down_event, make_move_event};
 use flui_interaction::pointer::HitTestBehavior;
-use flui_layer::{ScenePublication, TrackCadence, TrackTime};
+use flui_layer::{ScenePublication, SceneVersionId, TrackCadence, TrackTime};
 use flui_objects::TranslationFraction;
 use flui_platform::{FrameRequest, RefreshPeriod};
 use flui_protocol::wait::{ClearedBy, UnsettledReason};
+use flui_runtime::pump::SampledClock;
 use flui_runtime::settledness::Unsettled;
-use flui_runtime::sink::{FrameSink, SubmitVerdict, TracksDrawn, TracksRedraw};
-use flui_runtime::ui_runtime::{DEFAULT_REFRESH_PERIOD, UiRuntime};
+use flui_runtime::sink::{
+    FrameSettlement, FrameSink, Settled, SubmitVerdict, TracksDrawn, TracksRedraw,
+};
+use flui_runtime::ui_runtime::{DEFAULT_REFRESH_PERIOD, TurnDue, UiRuntime};
 use flui_view::prelude::*;
 use flui_view::{LifecycleContext, RebuildHandle, RebuildReason};
 use flui_widgets::{
@@ -122,6 +127,11 @@ impl ViewState<Slid> for SlidState {
 /// as the frame's animations are, whenever before that refresh it gets to it.
 ///
 /// Red-check: drop the request's target, and the first cadence holds nothing.
+/// ```diff
+/// src/ui_runtime/frame.rs
+/// -            (presentation.frame_seen_at).set(request.and_then(|request| request.target_present));
+/// +            (presentation.frame_seen_at).set(None);
+/// ```
 #[test]
 fn a_frame_states_when_its_tracks_are_seen() {
     const REFRESH: Duration = DEFAULT_REFRESH_PERIOD;
@@ -161,10 +171,39 @@ fn a_frame_states_when_its_tracks_are_seen() {
 /// neither does another measure of one rate, until it is far from what the scene states. A window
 /// whose tracks rest has no use for another scene.
 ///
-/// Red-check: leave the scene as it is, and only the first frames submit one; take a frame that
-/// tells no interval of its own for one at each refresh, and the fifth does; compare the interval
-/// with that of the frame before, and the fourth does not; look at no settle time, and the last
-/// does.
+/// Red-check: leave the scene as it is, and only the first frames submit one.
+/// ```diff
+/// src/ui_runtime/display.rs
+/// -            Self::mark_root_needs_paint(presentation);
+/// ```
+/// Red-check: take a frame that tells no interval of its own for one at each refresh, and the
+/// fifth submits one.
+/// ```diff
+/// src/presentation/window_pace.rs
+/// -        tracks.or_else(|| self.interval())
+/// +        self.interval()
+/// ```
+/// Red-check: compare the interval with that of the frame before, and the fourth does not.
+/// ```diff
+/// src/ui_runtime/display.rs
+/// -        if presentation.pace.tells(request) {
+/// +        let before = track_interval_of(presentation);
+/// +        if presentation.pace.tells(request) {
+///              Self::sample_pointers_each(presentation, interval_of(presentation));
+///          }
+/// -        Self::restate_track_interval(presentation);
+/// +        if presentation.tracks_move_each().is_some()
+/// +            && is_another_rate(before, track_interval_of(presentation))
+/// +        {
+/// +            Self::mark_root_needs_paint(presentation);
+/// +        }
+/// ```
+/// Red-check: look at no settle time, and the last submits one.
+/// ```diff
+/// src/presentation/tracks.rs
+/// -        moves.then_some(stated.interval)
+/// +        Some(stated.interval)
+/// ```
 #[test]
 fn another_interval_restates_the_cadence() {
     let host = ManualClock::new();
@@ -201,7 +240,11 @@ fn another_interval_restates_the_cadence() {
 /// An application is not settled while a track moves, though its tree asks for no frame: the
 /// track is a ticker of its window that ends when it rests.
 ///
-/// Red-check: leave `tracks_rest_at` out of `UiRuntime::unsettled`.
+/// Red-check: leave `tracks_rest` out of `UiRuntime::unsettled`.
+/// ```diff
+/// src/ui_runtime/unsettled.rs
+/// -                            into.deadline(UnsettledReason::Ticker, window, rest);
+/// ```
 #[test]
 fn a_track_on_its_way_keeps_the_application_unsettled() {
     let host = ManualClock::new();
@@ -231,7 +274,18 @@ fn a_track_on_its_way_keeps_the_application_unsettled() {
 /// A machine that begins to save energy, or ends it, has the window draw a frame while a track
 /// moves, with which the host tells the other interval: an owner at rest would ask for none.
 ///
-/// Red-check: ask for no frame, or for one also where every track rests.
+/// Red-check: ask for no frame.
+/// ```diff
+/// src/ui_runtime/preferences.rs
+/// -            let tracks_wait = saver_changed && presentation.tracks_move_each().is_some();
+/// +            let tracks_wait = false;
+/// ```
+/// Red-check: ask for one also where every track rests.
+/// ```diff
+/// src/ui_runtime/preferences.rs
+/// -            let tracks_wait = saver_changed && presentation.tracks_move_each().is_some();
+/// +            let tracks_wait = saver_changed;
+/// ```
 #[test]
 fn tracks_on_their_way_ask_for_the_frame_that_tells_of_saved_energy() {
     let host = ManualClock::new();
@@ -256,7 +310,12 @@ fn tracks_on_their_way_ask_for_the_frame_that_tells_of_saved_energy() {
 /// Another wish for the smoothing of text has the window draw a frame, with which its text takes
 /// the other stripes; the same wish again asks for none.
 ///
-/// Red-check: leave the wish out of what `apply_preferences` compares.
+/// Red-check: leave the wish out of what asks for a frame in `apply_preferences`.
+/// ```diff
+/// src/ui_runtime/preferences.rs
+/// -            if motion_changed || tracks_wait || smoothing_changed {
+/// +            if motion_changed || tracks_wait {
+/// ```
 #[test]
 fn another_smoothing_of_text_asks_for_a_frame() {
     use flui_platform::TextSmoothing;
@@ -286,8 +345,26 @@ fn another_smoothing_of_text_asks_for_a_frame() {
 /// by its clock the press finds them where the clock has them.
 ///
 /// Red-check: read the cadence's newest tick everywhere, and the first and the fourth row miss
-/// the box; take the tracks to stand at the time of a frame that could not draw them again, and
-/// the fourth row does; answer `Unchanged` as a present, and the third row says so.
+/// the box.
+/// ```diff
+/// src/presentation/tracks.rs
+/// -        if redrawn || matches!(self.tracks_shown.get(), TracksShown::On(_)) {
+/// -            self.tracks_shown.set(TracksShown::At(at));
+/// -        }
+/// ```
+/// Red-check: take the tracks to stand at the time of a frame that could not draw them again,
+/// and the fourth row misses.
+/// ```diff
+/// src/presentation/tracks.rs
+/// -        if redrawn || matches!(self.tracks_shown.get(), TracksShown::On(_)) {
+/// +        if true {
+/// ```
+/// Red-check: answer `Unchanged` as a present, and the third row says so.
+/// ```diff
+/// src/ui_runtime/tracks.rs
+/// -                (redraw == TracksRedraw::Presented, moving)
+/// +                (redraw != TracksRedraw::NotDrawn, moving)
+/// ```
 #[test]
 fn a_press_finds_the_tracks_where_the_last_frame_drew_them() {
     use TracksRedraw::{NotDrawn, Presented, Unchanged};
@@ -342,6 +419,24 @@ fn a_press_finds_the_tracks_where_the_last_frame_drew_them() {
 ///
 /// Red-check: move the tracks after the hover is refreshed in `UiRuntime::render_frame`, and the
 /// box is still hovered where it was.
+/// ```diff
+/// src/ui_runtime/frame.rs
+/// -        hover_panic.contain(|| {
+/// -            let moved;
+/// -            (moved, tracks_move) = self.draw_tracks(producer, frame_time, sink);
+/// -            presented |= moved;
+/// -        });
+/// @@
+/// -            hover_panic.absorb(Self::refresh_hover_of(presentation));
+/// -        }
+/// +            hover_panic.absorb(Self::refresh_hover_of(presentation));
+/// +        }
+/// +        hover_panic.contain(|| {
+/// +            let moved;
+/// +            (moved, tracks_move) = self.draw_tracks(producer, frame_time, sink);
+/// +            presented |= moved;
+/// +        });
+/// ```
 #[test]
 fn a_hover_ends_in_the_frame_that_moves_the_box_away() {
     let host = ManualClock::new();
@@ -365,4 +460,210 @@ fn a_hover_ends_in_the_frame_that_moves_the_box_away() {
     let _ = runtime.pump(&mut host.clone(), &mut sink);
     assert_eq!(sink.0.len(), scenes, "the frame has no scene of its own");
     assert!(!root.hovered.get(), "the box slid away");
+}
+
+/// A sink that holds the frames of a host whose frames alone move the tracks, up to two, until the
+/// test settles each: its epoch, its scene and the time it shows the tracks at.
+#[derive(Default)]
+struct HeldFrames(VecDeque<(FrameEpoch, SceneVersionId, TrackTime)>);
+
+impl HeldFrames {
+    /// Settles the frame submitted first with `verdict`, and answers what it was.
+    fn settle(
+        &mut self,
+        runtime: &mut UiRuntime,
+        verdict: SubmitVerdict,
+    ) -> (SceneVersionId, TrackTime) {
+        let (epoch, scene, at) = self.0.pop_front().expect("a frame is held");
+        let address = PresentationAddress {
+            ui_runtime_id: runtime.id(),
+            presentation_id: runtime.presentation_id(),
+        };
+        let settled = runtime.settle_frame(FrameSettlement::new(address, epoch, verdict));
+        assert_eq!(settled, Settled::Applied);
+        (scene, at)
+    }
+}
+
+impl FrameSink for HeldFrames {
+    fn surface_size(&mut self) -> (u32, u32) {
+        (400, 80)
+    }
+
+    fn in_flight_limit(&mut self) -> NonZeroUsize {
+        const { NonZeroUsize::new(2).expect("two frames") }
+    }
+
+    fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict {
+        let at = publication
+            .cadence
+            .map_or(TrackTime::REST, |cadence| cadence.anchor());
+        self.0.push_back((epoch, publication.scene.id(), at));
+        SubmitVerdict::Queued
+    }
+}
+
+/// Two boxes on a runtime whose frames alone move the tracks, at rest and drawn.
+fn boxes(host: &ManualClock) -> (UiRuntime, HeldFrames, [Slid; 2]) {
+    let mut runtime = crate::owner_publication::runtime_with(
+        Arc::new(|| {}),
+        flui_scheduler::ClockSource::Manual(host.clone()),
+        |services| services.with_floor_owed(|_| false).with_tracks_in_frames(),
+    );
+    let boxes = [Slid::default(), Slid::default()];
+    runtime
+        .attach_root_widget(&Stack::new((boxes[0].clone(), boxes[1].clone())))
+        .expect("the root attaches");
+    let mut sink = HeldFrames::default();
+    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    sink.settle(&mut runtime, SubmitVerdict::Presented);
+    (runtime, sink, boxes)
+}
+
+/// Has the box slide from the next frame on.
+fn slide(slid: &Slid) {
+    slid.offset.set(10.0);
+    let rebuild = slid.rebuild.borrow().clone().expect("the box is built");
+    rebuild.schedule(RebuildReason::StateChange);
+}
+
+/// Where frames alone move the tracks, each frame at a later time publishes the scene again, and
+/// one at the same time has nothing to show. While the sink is full the slide is listed as waiting
+/// for it.
+#[test]
+fn frames_that_alone_move_the_tracks_publish_the_scene_at_each_later_time() {
+    let host = ManualClock::new();
+    let (mut runtime, mut sink, [slid, _]) = boxes(&host);
+    slide(&slid);
+    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    let (scene, began) = sink.settle(&mut runtime, SubmitVerdict::Presented);
+    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    assert!(sink.0.is_empty(), "no time has passed");
+    let mut half = Unsettled::new(host.now());
+    assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame);
+
+    for _ in 0..3 {
+        host.advance(DEFAULT_REFRESH_PERIOD);
+        let _ = runtime.pump(&mut host.clone(), &mut sink);
+    }
+    assert_eq!(sink.0.len(), 2, "no more than the sink holds");
+    assert_eq!(runtime.turn_due(&mut half), TurnDue::Nothing);
+    let waits = half.causes().any(|cause| {
+        cause.reason == UnsettledReason::Ticker && cause.cleared_by == ClearedBy::Outside
+    });
+    assert!(waits, "the box is still on its way: {half:?}");
+    for refreshes in 1..=2 {
+        let (again, at) = sink.settle(&mut runtime, SubmitVerdict::Presented);
+        assert_eq!(again, scene, "nothing is painted");
+        assert_eq!(at, began.saturating_add(DEFAULT_REFRESH_PERIOD * refreshes));
+    }
+    assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame);
+}
+
+/// A box that came to rest is told by the frame that shows it so, though another is still on its
+/// way: the scene is painted again without its track.
+#[test]
+fn a_box_at_rest_is_told_while_another_still_slides() {
+    let host = ManualClock::new();
+    let (mut runtime, mut sink, [first, second]) = boxes(&host);
+    slide(&first);
+    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    sink.settle(&mut runtime, SubmitVerdict::Presented);
+    // Nearly all of the spring of the first.
+    host.advance(Duration::from_millis(1000));
+    slide(&second);
+    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    let (both, _) = sink.settle(&mut runtime, SubmitVerdict::Presented);
+    let mut painted = Vec::new();
+    let mut half = Unsettled::new(host.now());
+    while runtime.turn_due(&mut half) == TurnDue::Frame {
+        host.advance(Duration::from_millis(100));
+        let _ = runtime.pump(&mut host.clone(), &mut sink);
+        let (scene, _) = sink.settle(&mut runtime, SubmitVerdict::Presented);
+        if scene != *painted.last().unwrap_or(&both) {
+            painted.push(scene);
+        }
+        assert!(painted.len() < 3, "each box is told once");
+    }
+    assert_eq!(painted.len(), 2, "once without each of the tracks");
+}
+
+/// A window that refuses a frame is offered no other for the tracks of its scene.
+#[test]
+fn a_refused_scene_is_not_published_again_for_its_tracks() {
+    let host = ManualClock::new();
+    let (mut runtime, mut sink, [slid, _]) = boxes(&host);
+    slide(&slid);
+    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    sink.settle(&mut runtime, SubmitVerdict::Refused);
+    host.advance(DEFAULT_REFRESH_PERIOD);
+    let mut half = Unsettled::new(host.now());
+    assert_eq!(runtime.turn_due(&mut half), TurnDue::Nothing, "{half:?}");
+}
+
+/// A refusal is of its own frame: the tracks of the one submitted after it move on once that is
+/// drawn.
+///
+/// Red-check: forget the tracks whichever frame was refused.
+/// ```diff
+/// src/presentation/tracks.rs
+/// -            .is_some_and(|stated| stated.in_frames && stated.epoch == epoch)
+/// +            .is_some_and(|stated| stated.in_frames)
+/// ```
+#[test]
+fn a_refused_frame_leaves_the_tracks_of_the_one_after_it() {
+    let host = ManualClock::new();
+    let (mut runtime, mut sink, [slid, _]) = boxes(&host);
+    slide(&slid);
+    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    host.advance(DEFAULT_REFRESH_PERIOD);
+    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    assert_eq!(sink.0.len(), 2, "two frames of the slide");
+    sink.settle(&mut runtime, SubmitVerdict::Refused);
+    sink.settle(&mut runtime, SubmitVerdict::Presented);
+    host.advance(DEFAULT_REFRESH_PERIOD);
+    let mut half = Unsettled::new(host.now());
+    assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame, "{half:?}");
+}
+
+/// The time of a frame is the one it is pumped with, wherever the clock has got to by then.
+///
+/// Red-check: compare with the clock's reading in `tracks_moved`.
+/// ```diff
+/// src/presentation/tracks.rs
+/// -                .is_some_and(|stated| stated.submitted_at < at)
+/// +                .is_some_and(|stated| {
+/// +                    stated.submitted_at < TrackTime::now(self.clock().source())
+/// +                })
+/// ```
+#[test]
+fn a_frame_moves_the_tracks_to_its_own_time() {
+    let host = ManualClock::new();
+    let (mut runtime, mut sink, [slid, _]) = boxes(&host);
+    let mut frame = SampledClock(host.now());
+    slide(&slid);
+    let _ = runtime.pump(&mut frame, &mut sink);
+    sink.settle(&mut runtime, SubmitVerdict::Presented);
+    host.advance(Duration::from_millis(1));
+    let _ = runtime.pump(&mut frame, &mut sink);
+    assert!(sink.0.is_empty(), "the same picture");
+    frame.0 += DEFAULT_REFRESH_PERIOD;
+    let _ = runtime.pump(&mut frame, &mut sink);
+    assert_eq!(sink.0.len(), 1, "a frame ahead of the clock");
+}
+
+/// What a runtime will not dispatch it does not take: the application the window stands over goes
+/// on with it.
+#[test]
+fn a_runtime_that_hears_no_pointer_takes_none() {
+    let (host, mut sink) = (
+        ManualClock::new(),
+        Cadences(Vec::new(), TracksDrawn::OnCadence),
+    );
+    let runtime = Slid::default().sliding(&host, &mut sink);
+    let address = runtime.presentation_id();
+    let press = make_down_event(Offset::new(10.0, 10.0), PointerKind::Mouse).expect("finite");
+    assert!(runtime.takes_pointer_event(address, &press));
+    runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Detached);
+    assert!(!runtime.takes_pointer_event(address, &press));
 }

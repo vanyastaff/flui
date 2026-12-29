@@ -12,7 +12,7 @@ session when it reads a file of the first six.
 
 | Area | Read |
 |------|------|
-| Rust under `crates/`, `packages/`, `src/` | [docs/agents/rust.md](docs/agents/rust.md) |
+| Rust under `crates/`, `src/` | [docs/agents/rust.md](docs/agents/rust.md) |
 | Tests, benches, the testing kits | [docs/agents/tests.md](docs/agents/tests.md) |
 | Views, widgets, packages, the gallery, examples | [docs/agents/views.md](docs/agents/views.md) |
 | Render objects, layers, painting, the engine, shaders | [docs/agents/render.md](docs/agents/render.md) |

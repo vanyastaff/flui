@@ -231,7 +231,11 @@ fn alike(ticked: &RetainedCapture, whole: &RetainedCapture, at: u64) -> Vec<u8> 
         .iter()
         .zip(full.as_chunks::<4>().0)
         .position(|(part, full)| part != full)
-        .map(|at| (at % SIDE as usize, at / SIDE as usize));
+        .map(|at| {
+            let pixel = |bytes: &[u8]| bytes.as_chunks::<4>().0[at];
+            let (x, y) = (at % SIDE as usize, at / SIDE as usize);
+            (x, y, pixel(&part), pixel(&full))
+        });
     assert_eq!(unlike, None, "at {at} ms: a pixel unlike the full frame's");
     part
 }
@@ -490,6 +494,61 @@ fn a_tick_of_a_colour_draws_its_ink_in_that_colour() {
             assert!(tinted == drawn, "{at:?} from {from:?}");
         }
     }
+}
+
+/// A disc that grows and sets in or lets go under a round clip, as an ink wave does: each tick is one
+/// rectangle no larger than the clip, and takes no target of its own.
+///
+/// Red-check: open the clip outside the fades, and the disc takes a target.
+#[test]
+fn a_tick_of_a_wave_takes_no_target() {
+    let shape = RRect::from_rect_circular(Rect::from_xywh(100.0, 100.0, 160.0, 60.0), 30.0);
+    let wave = |content: &mut ContentBuilder, writer: &mut SceneWriter<'_>| {
+        for (owner, alpha) in [(1, curve(0.0, 1.0)), (2, curve(1.0, 0.4))] {
+            let fade = OpacityLayer::tracked(Arc::new(alpha), Offset::ZERO);
+            content.push_effect(Effect::from(fade), RenderId::new(owner), 0);
+        }
+        let clip = ClipRRectLayer::new(shape, Clip::AntiAlias);
+        content.push_effect(Effect::from(clip), RenderId::new(3), 0);
+        let grows = TransformTrack::scale(curve(0.3, 1.0), Point::new(140.0, 130.0));
+        let grows = TransformLayer::tracked(Matrix4::IDENTITY, Arc::new(grows));
+        content.push_effect(Effect::from(grows), RenderId::new(4), 0);
+        let mut canvas = Canvas::new();
+        canvas.draw_circle(
+            Point::new(140.0, 130.0),
+            140.0,
+            &Paint::fill(Color::WHITE.with_opacity(0.5)),
+        );
+        content.chunk(Arc::new(Chunk::new(
+            RenderId::new(12),
+            0,
+            writer.next_content_version().expect("a content version"),
+            canvas.finish(),
+        )));
+        for _ in 0..4 {
+            content.pop_effect();
+        }
+    };
+    tick_to_rest(1, wave);
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let passes = |write: &dyn Fn(&mut ContentBuilder, &mut SceneWriter<'_>)| {
+        let mut owner = SceneOwner::new();
+        let root = owner.current().root();
+        let _first = publish(&mut owner, root, write);
+        let scene = Scene::from_version(owner.current().clone());
+        let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        let first = DamageRegion::Full(FullReason::FirstFrame);
+        draw(&mut capture, &scene, first, after(40));
+        capture.counters().gpu.render_passes
+    };
+    let plain = passes(&|content, writer| {
+        let card = Rect::from_xywh(100.0, 100.0, 160.0, 60.0);
+        content.chunk(fill(10, writer, card, Color::WHITE));
+    });
+    assert_eq!(passes(&wave), plain);
 }
 
 /// A pane of glass over bars that clears or frosts, alone in its scene, one at the edge of the

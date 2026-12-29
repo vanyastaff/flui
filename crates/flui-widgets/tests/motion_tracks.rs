@@ -2,28 +2,35 @@
 //! the child where the track draws it at the event's time, and the report that the track came
 //! to rest reaches the render object that stated it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{Cubic, Curve, MotionOverride, SharedCurve, SpringDescription, curves};
-use flui_foundation::geometry::{Angle, Corners, EdgeInsets, Matrix4, Rect, Vec2};
+use flui_animation::{
+    Cubic, Curve, MotionOverride, MotionSpec, SharedCurve, SpringDescription, curves,
+};
+use flui_foundation::geometry::{Angle, Corners, EdgeInsets, Matrix4, Point, Rect, Size, Vec2};
+use flui_foundation::{ChangeNotifier, Listenable, Subscription};
 use flui_layer::{ColorTrack, TrackTime, TransformTrack};
 use flui_objects::{
     RenderAnimatedBackdropBlur, RenderAnimatedBlur, RenderAnimatedClipRRect, RenderAnimatedOpacity,
-    RenderAnimatedTransform, RenderContainer, TranslationFraction,
+    RenderAnimatedTransform, RenderContainer, RenderCustomPaint, TranslationFraction,
 };
-use flui_painting::paint::ImageFilter;
+use flui_painting::DrawOp;
+use flui_painting::paint::{ImageFilter, Paint};
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_rendering::layout::Mounted;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{Tester, find};
+use flui_view::prelude::*;
 use flui_widgets::{
     AnimatedBackdropBlur, AnimatedBlur, AnimatedClipRRect, AnimatedContainer, AnimatedOpacity,
-    AnimatedRotation, AnimatedScale, AnimatedSlide, BackdropGroup, Center, ColoredBox,
-    GestureDetector, MotionBuilder, RotationPath, Semantics, SizedBox, Stack, TickerMode,
+    AnimatedRotation, AnimatedScale, AnimatedSlide, BackdropGroup, Center, ColorMotion, ColoredBox,
+    CustomPaint, GestureDetector, MotionBuilder, MotionScope, RotationPath, Semantics, SizedBox,
+    Stack, TickerMode,
 };
 
 /// The button's side, in logical pixels.
@@ -660,4 +667,200 @@ pub(crate) fn a_container_changes_its_colour_with_no_frame_of_the_tree() {
     assert!((light(&mut t) - 1.0).abs() < 1e-3);
     t.replace_root(view(None, true));
     assert_eq!(shown(&mut t), (None, false));
+}
+
+/// A square a [`ColorMotion`] moves the colour of, black or white, with no view rebuilt for it.
+#[derive(Clone, StatefulView)]
+struct Lamp {
+    /// Set by the state, for the test to retarget through.
+    switch: Rc<RefCell<Option<Rc<LampMotion>>>>,
+}
+
+/// What the state of a [`Lamp`] shares with its painter.
+#[derive(Debug)]
+struct LampMotion {
+    color: RefCell<ColorMotion>,
+    repaint: Rc<ChangeNotifier>,
+    _relay: Subscription,
+    paints: Cell<u32>,
+}
+
+impl LampMotion {
+    fn go(&self, color: Color, curve: SharedCurve, duration: Duration) {
+        let motion = MotionSpec::default().duration(duration).curve(curve);
+        assert!(self.color.borrow_mut().retarget(color, &motion));
+        self.repaint.notify_listeners();
+    }
+}
+
+/// How far to the right a [`LampPainter`] leaves its canvas before it draws the square.
+const SHIFT: f64 = 7.0;
+
+#[derive(Debug)]
+struct LampPainter(Rc<LampMotion>);
+
+impl CustomPainter for LampPainter {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        self.0.paints.set(self.0.paints.get() + 1);
+        let whole = Rect::from_origin_size(Point::ZERO, ctx.size());
+        ctx.canvas().translate(SHIFT, 0.0);
+        self.0.color.borrow().draw(ctx, |canvas, color| {
+            canvas.draw_rect(whole, &Paint::fill(color));
+        });
+        if self.0.color.borrow().value().is_transparent() {
+            ctx.canvas().draw_rect(whole, &Paint::fill(Color::RED));
+        }
+    }
+
+    fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+        false
+    }
+
+    fn repaint(&self) -> Option<Rc<dyn Listenable>> {
+        Some(Rc::clone(&self.0.repaint) as Rc<dyn Listenable>)
+    }
+
+    fn motion_settled(&self, at: TrackTime) {
+        self.0.color.borrow_mut().settle(at);
+    }
+}
+
+struct LampState(Rc<LampMotion>);
+
+impl StatefulView for Lamp {
+    type State = LampState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> LampState {
+        let color = ColorMotion::new("Lamp", Color::BLACK, &MotionScope::default());
+        let repaint = Rc::new(ChangeNotifier::new());
+        let tells = Rc::clone(&repaint);
+        let relay = color.listen(Rc::new(move || tells.notify_listeners()));
+        let motion = Rc::new(LampMotion {
+            color: RefCell::new(color),
+            repaint,
+            _relay: relay,
+            paints: Cell::new(0),
+        });
+        self.switch.replace(Some(Rc::clone(&motion)));
+        LampState(motion)
+    }
+}
+
+impl ViewState<Lamp> for LampState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.0.color.borrow_mut().follow(&MotionScope::of(ctx));
+    }
+
+    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+        self.0.color.borrow_mut().follow(&MotionScope::of(ctx));
+    }
+
+    fn build(&self, _view: &Lamp, _ctx: &dyn BuildContext) -> impl IntoView {
+        CustomPaint::new()
+            .size(Size::new(SIDE, SIDE))
+            .painter(LampPainter(Rc::clone(&self.0)))
+    }
+
+    fn dispose(&mut self) {
+        self.0.color.borrow_mut().dispose();
+    }
+}
+
+/// A painter's colour goes to each target with no frame from the tree between, from the colour
+/// shown where it is turned back, and is plain ink at rest; the painter lets the run go there. A
+/// curve the raster side is not told calls the painter at each frame. The ink stands at the origin
+/// of the box all along, whatever transform the painter left.
+///
+/// Red-check: follow without the clock of the runtime, and no track is stated.
+/// ```diff
+/// src/animated/color_motion.rs
+/// -        self.motion.set_clock(scope.clock.clone());
+/// ```
+/// Red-check: let go of any run, and the one stated after the report's ends.
+/// ```diff
+/// src/animated/tracked_motion.rs
+/// -        if (self.run.as_ref()).is_some_and(|run| run.settles_at() <= at) {
+/// +        if self.run.is_some() {
+/// ```
+pub(crate) fn a_painters_colour_moves_with_no_frame_of_the_tree() {
+    const HALF: Duration = Duration::from_millis(150);
+    let switch = Rc::default();
+    let mut t = Tester::mount(Center::new().child(Lamp {
+        switch: Rc::clone(&switch),
+    }));
+    t.settle();
+    let lamp = switch.borrow().clone().expect("a mounted lamp");
+    let light = |color: Color| f64::from(color.to_premultiplied_oklab().l);
+    let left = (t.frame().only::<RenderCustomPaint>())
+        .expect("one square")
+        .to_window
+        .expect("a placed square")
+        .translation_component()
+        .0;
+    // The lightness shown now, and whether a track draws it.
+    let shown = |t: &mut Tester| {
+        let tints = t.frame().tints();
+        let drawn = t.frame().draw_list();
+        for command in &drawn {
+            if matches!(command.op, DrawOp::Rect { .. }) {
+                assert_eq!(command.transform.translation_component().0, left);
+            }
+        }
+        let fills = drawn.colors();
+        match (&tints[..], &fills[..]) {
+            ([tint], [Color::WHITE]) => (light(*tint), true),
+            ([], [fill]) => (light(*fill), false),
+            other => panic!("one fill: {other:?}"),
+        }
+    };
+    let linear = || SharedCurve::new(curves::LINEAR);
+    assert_eq!(shown(&mut t), (0.0, false));
+
+    lamp.go(Color::WHITE, linear(), HALF * 2);
+    lamp.paints.set(0);
+    t.pump_for(HALF);
+    let (half_way, tracked) = shown(&mut t);
+    // The window shows a tick up to two refreshes old, a tenth of the run.
+    assert!(tracked && (half_way - 0.5).abs() < 0.12, "{half_way}");
+    let stated = lamp.paints.get();
+    t.pump_for(HALF / 2);
+    assert_eq!(lamp.paints.get(), stated, "no paint on the way");
+    assert_eq!(t.frame().report().pipeline.frames_produced, 0);
+
+    let (before, _) = shown(&mut t);
+    lamp.go(Color::BLACK, linear(), HALF * 2);
+    // The report of a run that rested earlier is none of this one's.
+    lamp.color.borrow_mut().settle(TrackTime::ZERO);
+    t.pump();
+    let (turned, tracked) = shown(&mut t);
+    assert!(
+        tracked && (turned - before).abs() < 0.12,
+        "{before} to {turned}"
+    );
+    t.pump_for(HALF * 3);
+    assert_eq!(shown(&mut t), (0.0, false), "the track came off");
+    assert!(lamp.color.borrow_mut().settle(TrackTime::ZERO), "let go");
+
+    lamp.go(
+        Color::WHITE,
+        SharedCurve::new(Untold(curves::LINEAR)),
+        HALF * 2,
+    );
+    lamp.paints.set(0);
+    t.pump_for(HALF);
+    let (half_way, tracked) = shown(&mut t);
+    assert!(!tracked && (half_way - 0.5).abs() < 0.12, "{half_way}");
+    assert!(lamp.paints.get() > 2, "each frame of it");
+    t.settle();
+    assert!((shown(&mut t).0 - 1.0).abs() < 1e-3);
+
+    // Ink that rests transparent ends the painter's transform as any other: the square drawn after
+    // it stands where the ink would.
+    lamp.go(
+        Color::TRANSPARENT,
+        SharedCurve::new(Untold(curves::LINEAR)),
+        HALF,
+    );
+    t.settle();
+    assert_eq!(shown(&mut t), (light(Color::RED), false));
 }

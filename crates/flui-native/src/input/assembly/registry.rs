@@ -1,5 +1,6 @@
 //! Contact and device identity, and the pure decoder over them.
 
+use flui_foundation::ShortSort as _;
 use std::num::{NonZeroU8, NonZeroU64};
 
 use flui_foundation::IdMint;
@@ -401,6 +402,7 @@ pub struct ContactRegistry {
     contacts: Vec<Contact>,
     pointers: IdMint<NonZeroU64>,
     presses: IdMint<PressId>,
+    key_presses: IdMint<PressId>,
     reserved: Option<NativeContact>,
     clicks: ClickCounter,
     #[cfg(all(debug_assertions, feature = "native-capture"))]
@@ -408,6 +410,11 @@ pub struct ContactRegistry {
 }
 
 const RESERVED_POINTER: NonZeroU64 = NonZeroU64::MIN;
+
+/// The presses of keys are named above this and those of pointers up to it. A native recording
+/// holds no key among the readings of a registry, so a key must not move the name of the press
+/// after it.
+const KEY_PRESSES: u64 = 1 << 63;
 
 /// The fingers one touch device keeps down at once. Panels report ten, the
 /// largest twenty-odd; past this a device is minting touch ids it never
@@ -432,7 +439,8 @@ impl ContactRegistry {
             devices: DeviceRegistry::default(),
             contacts: Vec::new(),
             pointers: IdMint::new(),
-            presses: IdMint::new(),
+            presses: IdMint::new().ending_at(KEY_PRESSES),
+            key_presses: IdMint::starting_after(KEY_PRESSES),
             reserved: None,
             clicks: ClickCounter::default(),
             #[cfg(all(debug_assertions, feature = "native-capture"))]
@@ -581,7 +589,7 @@ impl ContactRegistry {
 
     /// Mint the press of a key, named apart from every press of a pointer; `None` past the last id.
     pub fn key_pressed(&mut self) -> Option<PressId> {
-        self.presses.next().ok()
+        self.key_presses.next().ok()
     }
 
     /// The reading that began the press sequence `press`, while that sequence
@@ -807,7 +815,7 @@ impl ContactRegistry {
             false
         });
         // Stable: a touch's cancel stays before its leave.
-        ended.sort_by_key(|(surface, id, _)| (*surface, *id));
+        ended.sort_short_by_key(|(surface, id, _)| (*surface, *id));
         ended
             .into_iter()
             .map(|(surface, _, input)| (surface, input))

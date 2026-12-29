@@ -2,9 +2,9 @@ mod align;
 mod animated_align;
 mod animated_inset;
 mod animated_size;
+mod animated_size_factor;
 mod aspect_ratio;
 mod baseline;
-mod center;
 mod column_content;
 mod constrained_box;
 mod constraints_transform_box;
@@ -43,7 +43,7 @@ mod toolbar_items;
 mod toolbar_pages;
 mod tracks;
 mod transform;
-pub(crate) use transform::{matrix_collapses, offset_of_unlayered, paint_transform};
+pub(crate) use transform::{matrix_collapses, paint_transform};
 mod vertical_direction;
 mod wrap;
 mod wrap_alignment;
@@ -51,15 +51,14 @@ mod wrap_split;
 
 // Public items are re-exported through lib.rs; pub use here so that
 // `pub use layout::X` in lib.rs has a pub path to resolve.
-// `shifted_box` is intentionally excluded — AligningShiftedBox is pub(crate)
-// internal plumbing used only by align/center.
+// `shifted_box` is left out: it is plumbing of the boxes that place one child.
 pub use align::*;
-pub use animated_align::{AlignMotion, RenderAnimatedAlign};
+pub use animated_align::RenderAnimatedAlign;
 pub use animated_inset::RenderAnimatedInset;
-pub use animated_size::*;
+pub use animated_size::{RenderAnimatedSize, SizeMotion, SizeMotionHandle};
+pub use animated_size_factor::RenderAnimatedSizeFactor;
 pub use aspect_ratio::*;
 pub use baseline::*;
-pub use center::*;
 pub use column_content::ColumnContent;
 pub use constrained_box::*;
 pub use constraints_transform_box::*;

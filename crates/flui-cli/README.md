@@ -310,20 +310,24 @@ lists the core ones, and `--caps` adds groups:
 
 | Group | Tools |
 |-------|-------|
-| core | `window_list`, `window_snapshot` (the accessibility tree), `window_screenshot` (an image), `window_log` (panics a view or a callback contained, dropped frames), `element_locate`, `element_tap`, `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `element_perform_action`, `wait_until` |
+| core | `window_list`, `window_snapshot` (the accessibility tree), `window_screenshot` (an image), `window_log` (panics a view or a callback contained, dropped frames), `element_locate`, `element_tap`, `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `element_perform_action`, `audit_screen` (what is wrong with the screen: content with no room, cut text, a control nobody can reach, name or read), `wait_until`, `session_close` (let the app go) |
 | `control` | `app_reload`, `app_process`, `app_explore` (looks for what nobody tried), `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `window_dialog`, `dialog_set_answerer` and `dialog_answer` (a dialog of the system, answered in its place), `app_build`, `app_config` and the overlays |
 | `input` | the other gestures (a drag, a swipe, a pinch, a long press), raw input, `element_actionability` and the input journal |
 | `inspect` | the widget, render and layer trees |
 | `pixels` | `window_rendered_screenshot` |
 | `record` | `window_announcements` |
 | `perf` | `perf_start` and `perf_stop` |
-| `audit` | `audit_accessibility` |
+
+A tool that reaches past the app is listed only where you allow it: with `--caps control --allow files`
+`dialog_answer_path` answers an open file dialog with paths of the machine the app runs on, any of
+them, for the app to read or write. Without it a model answers a dialog with files it writes in the call.
 
 `--tools` and `--exclude-tools` choose tools by name, and `--read-only` leaves out
 all that change the app. Reads go over an observer's connection, so the driver's
 seat is taken by the first call that acts; a connection with no call for
 `--idle-timeout` (5 minutes) that left nothing in the app is closed, and the seat
-is free again. `flui mcp --help` lists the flags.
+is free again. A model that is done frees it at once with `session_close`: the app runs on, and
+the next call connects again. `flui mcp --help` lists the flags.
 
 Calls are made in the order they came, each once the one before it was answered, so a read finds
 what the act before it did. `wait_until`, `wait_settled` and `wait_frames` hold up none of the calls
@@ -1263,6 +1267,7 @@ build = 12                 # optional: the store build number (versionCode, CFBu
 id = "com.example.my_app"
 icon = "assets/icon.png"   # optional: a 1024x1024 opaque PNG; iOS and Linux packages carry it
 languages = ["en-US", "ar"] # optional: the languages it speaks, the one to fall back to first
+orientation = "portrait"   # optional: or "landscape"; a phone's way up, an iPad turns all the same
 
 [build]
 target_platforms = ["macos", "ios", "web"]

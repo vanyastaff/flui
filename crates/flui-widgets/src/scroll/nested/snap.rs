@@ -1,12 +1,13 @@
 //! Where a released scroll comes to rest (ADR-0209 §9).
 
 use crate::scroll::ScrollMetrics;
+use flui_foundation::ShortSort as _;
 
 /// Picks the offset a released scroll settles on: a page, an anchor.
 ///
 /// One open policy shaped like [`ScrollPhysics`](crate::ScrollPhysics):
 /// stateless, owned by the owner thread, held as `Rc<dyn SnapPolicy>` and compared by
-/// [`Rc::ptr_eq`](std::rc::Rc::ptr_eq). A scrollable with a policy springs to its
+/// [`Rc::ptr_eq`](std::rc::Rc::ptr_eq). A scrollable with a policy travels to its
 /// target on every release — a drag lifting, a press on a moving scrollable
 /// lifting, an assistive scroll — instead of coasting; a target that is not
 /// finite is replaced by the nearest extent with a diagnostic, and a finite
@@ -28,6 +29,39 @@ pub trait SnapPolicy: std::fmt::Debug {
         let _ = origin;
         self.target(metrics, velocity)
     }
+
+    /// The target `steps` after the one nearest to `from`, or before it where
+    /// `steps` is negative, within the extents: `0` asks which target `from`
+    /// belongs to. `None`, the default, where the policy has no unit to step
+    /// by and a notch of a mouse wheel is a distance in pixels.
+    ///
+    /// Under a policy that answers, one notch, one arrow key and one step of
+    /// a screen reader move the scrollable by one target.
+    fn step(&self, metrics: &ScrollMetrics, from: f64, steps: i32) -> Option<f64> {
+        let _ = (metrics, from, steps);
+        None
+    }
+
+    /// How a release at `velocity` travels to `target`, the one this policy
+    /// chose for it. The default is the spring of a page.
+    fn travel(&self, metrics: &ScrollMetrics, velocity: f64, target: f64) -> SnapTravel {
+        let _ = (metrics, velocity, target);
+        SnapTravel::Spring
+    }
+}
+
+/// How a released scroll reaches the target a [`SnapPolicy`] chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum SnapTravel {
+    /// On a spring, which pulls it there from any speed and side.
+    #[default]
+    Spring,
+    /// By the friction that carries the release velocity to the target and
+    /// stops on it, never faster than it was let go. The spring stands in
+    /// where friction cannot get there: a release slower than 20 logical
+    /// pixels a second, a target behind it, or one the extents cut short.
+    Coast,
 }
 
 /// The release speed, logical px/s, below which a policy settles on the
@@ -233,7 +267,7 @@ impl AnchorSnap {
         if anchors.is_empty() {
             return Err(AnchorSnapError::Empty);
         }
-        anchors.sort_by(f64::total_cmp);
+        anchors.sort_short_by(f64::total_cmp);
         anchors.dedup();
         Ok(Self {
             anchors: anchors.into_boxed_slice(),

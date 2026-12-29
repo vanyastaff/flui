@@ -29,8 +29,8 @@ mod links;
 
 pub use links::{ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute};
 
+use flui_foundation::ShortSort as _;
 use std::cell::OnceCell;
-use std::rc::Rc;
 
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{FieldValue, Fields, Inspect, Payload, Seq, Untyped, Value};
@@ -40,25 +40,25 @@ use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{
-    InlineSpan, LineMetrics, PlaceholderSpan, TextAffinity, TextAlign, TextBox, TextOverflow,
-    TextPosition, TextSpan,
+    Hyphens, InlineSpan, LineMetrics, PlaceholderSpan, SharedText, TextAffinity, TextAlign,
+    TextBox, TextOverflow, TextPosition, TextSpan,
 };
 use flui_painting::{
-    Invalidation, TextConstraints, TextPainter, paint::Paint,
+    Canvas, Invalidation, PaintValue, TextConstraints, TextPainter, paint::Paint,
     typography::TextBaseline as PainterBaseline,
 };
 
 use flui_interaction::{events::Cursor, pointer::CursorRequest};
 use flui_rendering::{
-    RenderResult,
+    RenderResult, RenderUpdateImpact,
     constraints::BoxConstraints,
     context::{
         BoxDryBaselineContext, BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext,
         BoxLayoutContext, PaintContext,
     },
     parent_data::BoxParentData,
-    pipeline::LocalRenderInvalidationHandle,
-    traits::{RenderBox, TextBaseline},
+    pipeline::{LocalRenderInvalidationHandle, LocalRenderNode},
+    traits::{ContentFit, RenderBox, TextBaseline, UnfitPart, UnfitText},
 };
 use flui_semantics::{SemanticsAnchor, SemanticsConfiguration, SemanticsRegions, TextContent};
 
@@ -69,6 +69,7 @@ use crate::shown::InlineParts;
 use crate::text::inline_children::{
     boxes_of_widths, child_constraints, dry_boxes, lay_out_children,
 };
+use crate::text::live_color::LiveColor;
 use crate::text::runs::{LaidLines, text_runs};
 
 use interaction::Interaction;
@@ -93,20 +94,18 @@ pub struct RenderParagraph {
     painter: TextPainter,
     /// What answers its links and shows a selection; `None` until the text first has either.
     interaction: Option<Box<Interaction>>,
-    /// Where the paragraph publishes its own id while it is mounted, for
-    /// whoever measures its glyphs.
-    anchor: Option<SubtreeAnchor>,
-    /// The paragraph's id while it is mounted.
-    mounted: Option<RenderId>,
+    /// The colour of the text that names no fill, where it is read at paint,
+    /// and the paragraph's node while it is mounted.
+    live_color: LiveColor,
     /// What [`plain_text`](Self::plain_text) answers, once asked since the
     /// text last changed.
-    plain_text: OnceCell<Rc<str>>,
+    plain_text: OnceCell<SharedText>,
     /// The inline children the committed layout placed on its lines.
     inline_parts: InlineParts,
 }
 
 // A page holds one for every text on it.
-const _: () = assert!(size_of::<RenderParagraph>() <= 392);
+const _: () = assert!(size_of::<RenderParagraph>() <= 400);
 
 impl RenderParagraph {
     /// Creates a paragraph for `text` laid out in `direction`.
@@ -117,8 +116,7 @@ impl RenderParagraph {
             painter: TextPainter::new()
                 .with_text(text)
                 .with_text_direction(direction),
-            anchor: None,
-            mounted: None,
+            live_color: LiveColor::default(),
             plain_text: OnceCell::new(),
             inline_parts: InlineParts::new(),
         }
@@ -135,28 +133,42 @@ impl RenderParagraph {
             .get_or_insert_with(|| Box::new(Interaction::none()))
     }
 
+    /// The paragraph's id while it is mounted.
+    fn mounted(&self) -> Option<RenderId> {
+        self.live_color.node().map(LocalRenderNode::id)
+    }
+
+    /// Paints the text that names no fill in `color`, read at each paint, so
+    /// a change of it repaints the text and shapes nothing (ADR-0423 §4).
+    /// `None` paints it black. A span that names a fill keeps it.
+    pub fn set_live_color(&mut self, color: Option<PaintValue<Color>>) -> RenderUpdateImpact {
+        self.live_color.set(color)
+    }
+
     /// Publishes this paragraph's identity into `anchor` while it is mounted,
     /// so its owner can measure its glyphs; `None` publishes nowhere. The
     /// previous anchor stops naming this paragraph.
     pub fn set_anchor(&mut self, anchor: Option<SubtreeAnchor>) {
-        if let Some(id) = self.mounted {
-            SubtreeAnchor::hand_over(self.anchor.as_ref(), anchor.as_ref(), id);
+        if let Some(id) = self.mounted() {
+            SubtreeAnchor::hand_over(self.interaction().anchor.as_ref(), anchor.as_ref(), id);
         }
-        self.anchor = anchor;
+        if anchor.is_some() || self.interaction().anchor.is_some() {
+            self.interaction_mut().anchor = anchor;
+        }
     }
 
     /// The text of its spans in order, which every byte offset into this
-    /// paragraph counts in. Built at the first read after the text changed
+    /// paragraph counts in: the text of the one span where it has one. Read once after the text changed
     /// and shared from then on.
     #[must_use]
-    pub fn plain_text(&self) -> Rc<str> {
-        Rc::clone(self.plain_text.get_or_init(|| {
-            Rc::from(
+    pub fn plain_text(&self) -> SharedText {
+        self.plain_text
+            .get_or_init(|| {
                 self.painter
                     .text()
-                    .map_or_default(InlineSpan::to_plain_text),
-            )
-        }))
+                    .map_or_default(InlineSpan::to_plain_text)
+            })
+            .clone()
     }
 
     /// Routes the text's links (builder form): one route per link, in
@@ -336,12 +348,22 @@ impl RenderParagraph {
         }
     }
 
+    /// Paints the glyphs, in the live colour where they name no fill.
+    fn paint_glyphs(&self, canvas: &mut Canvas) {
+        match self.live_color.get() {
+            Some(color) => self
+                .painter
+                .paint_with_root_color(canvas, Offset::ZERO, color),
+            None => self.painter.paint(canvas, Offset::ZERO),
+        }
+    }
+
     /// Paints the glyphs over the highlight of those that are selected.
     fn paint_text(&self, ctx: &mut PaintContext<'_, Variable>) {
         self.paint_selection(ctx);
         match self.painter.ink_bounds() {
-            Some(ink) => ctx.draw_within(ink, |canvas| self.painter.paint(canvas, Offset::ZERO)),
-            None => self.painter.paint(ctx.canvas(), Offset::ZERO),
+            Some(ink) => ctx.draw_within(ink, |canvas| self.paint_glyphs(canvas)),
+            None => self.paint_glyphs(ctx.canvas()),
         }
     }
 
@@ -425,7 +447,7 @@ impl RenderParagraph {
                 .flat_map(|(byte, _)| [byte, byte + PlaceholderSpan::TEXT.len()]),
         );
         if cuts.len() > edges {
-            cuts.sort_unstable();
+            cuts.sort_short();
         }
         self.semantics_text_content(&self.plain_text(), &cuts)
     }
@@ -569,6 +591,13 @@ impl RenderParagraph {
     #[must_use]
     pub fn with_overflow(mut self, overflow: TextOverflow) -> Self {
         self.painter.set_overflow(overflow);
+        self
+    }
+
+    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one (builder form).
+    #[must_use]
+    pub fn with_hyphens(mut self, hyphens: Hyphens) -> Self {
+        self.painter.set_hyphens(hyphens);
         self
     }
 
@@ -741,6 +770,11 @@ impl RenderParagraph {
         impact
     }
 
+    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one.
+    pub fn set_hyphens(&mut self, hyphens: Hyphens) -> flui_rendering::RenderUpdateImpact {
+        text_invalidation_impact(self.painter.set_hyphens(hyphens), true)
+    }
+
     /// Sets whether lines break where the box is too narrow for them, and not
     /// at hard breaks alone.
     pub fn set_wrap(&mut self, wrap: bool) -> flui_rendering::RenderUpdateImpact {
@@ -905,8 +939,10 @@ impl Inspect for RenderParagraph {
         );
         out.field("selection_color", &self.interaction().selection_color);
         out.field("leaders", &self.interaction().leaders);
+        out.field("live_color", &self.live_color.get());
         out.field("max_lines", &self.painter.max_lines());
         out.field("overflow", &self.painter.overflow());
+        out.field("hyphens", &self.painter.hyphens());
         // The plain text lets a test find a paragraph by its content without walking the
         // `InlineSpan` tree, and the style lets it read a resolved text color back out. The text
         // is borrowed from the span: one run is the `text` field, several are the `text_runs`
@@ -935,7 +971,7 @@ impl Inspect for RenderParagraph {
 /// A laid-out paragraph as its box shows it.
 struct ShownText<'a> {
     painter: &'a TextPainter,
-    text: Rc<str>,
+    text: SharedText,
     lines: Vec<LineMetrics>,
     within: Option<Rect>,
 }
@@ -1074,18 +1110,20 @@ impl RenderBox for RenderParagraph {
     const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-        self.mounted = Some(handle.id());
-        if let Some(anchor) = &self.anchor {
-            anchor.publish(handle.id());
+        let id = handle.id();
+        self.live_color.attach(&handle);
+        if let Some(anchor) = &self.interaction().anchor {
+            anchor.publish(id);
         }
     }
 
     fn detach(&mut self) {
-        if let Some(id) = self.mounted.take()
-            && let Some(anchor) = &self.anchor
+        if let Some(id) = self.mounted()
+            && let Some(anchor) = &self.interaction().anchor
         {
             anchor.withdraw(id);
         }
+        self.live_color.detach();
     }
 
     fn perform_layout(
@@ -1106,6 +1144,53 @@ impl RenderBox for RenderParagraph {
         self.leaders_moved();
         self.publish_shown_links(size);
         Ok(size)
+    }
+
+    /// A text whose lines stand past the box, or past the most it may keep, has no room, unless an
+    /// ellipsis stands for the rest: then whoever reads it sees that there is more.
+    ///
+    /// A line may lose a tenth of its height below and still be shown: the room under a line's
+    /// glyphs is its leading and the empty part of its descent, so a style of 16.8 px lines in a
+    /// row 16 px high loses nothing anyone reads.
+    fn content_fit(&self, size: Size) -> ContentFit {
+        /// The part of a line's height it may lose.
+        const EMPTY_BELOW: f64 = 0.1;
+        /// How far past a side a line may stand, in logical pixels: less than anyone sees.
+        const BESIDE: f64 = 0.5;
+        if !self.painter.has_layout() {
+            return ContentFit::AwaitsLayout;
+        }
+        let drops_lines =
+            self.painter.did_exceed_max_lines() && !self.painter.overflow().is_ellipsis();
+        if !drops_lines && !self.painter.overflows(size) {
+            return ContentFit::Unjudged;
+        }
+        let mut lines = Rect::ZERO;
+        let mut loses_a_line = false;
+        for line in self.painter.line_metrics() {
+            let bottom = line.baseline + line.descent;
+            lines.min.x = lines.min.x.min(line.left);
+            lines.max.x = lines.max.x.max(line.left + line.width);
+            lines.max.y = lines.max.y.max(bottom);
+            loses_a_line |= bottom - size.height > line.height * EMPTY_BELOW;
+        }
+        let stands_past_a_side = lines.min.x < -BESIDE || lines.max.x > size.width + BESIDE;
+        if !drops_lines && !loses_a_line && !stands_past_a_side {
+            return ContentFit::Unjudged;
+        }
+        let text = self.plain_text();
+        if text.trim().is_empty() {
+            return ContentFit::Unjudged;
+        }
+        let spills = loses_a_line || stands_past_a_side;
+        let rest = if spills && self.keeps_within(size).is_none() {
+            UnfitPart::PaintedPast
+        } else if drops_lines {
+            UnfitPart::LeftOut
+        } else {
+            UnfitPart::Clipped
+        };
+        ContentFit::Text(UnfitText::new(text, lines.size(), rest))
     }
 
     fn compute_dry_layout(
@@ -1244,7 +1329,7 @@ impl RenderBox for RenderParagraph {
                 ctx.canvas().save();
                 ctx.canvas().clip_rect(rect);
                 self.paint_selection(ctx);
-                self.painter.paint(ctx.canvas(), Offset::ZERO);
+                self.paint_glyphs(ctx.canvas());
                 ctx.canvas().restore();
                 if !self.interaction().leaders.is_empty() {
                     ctx.with_clip_rect(rect, Clip::HardEdge, |ctx| {

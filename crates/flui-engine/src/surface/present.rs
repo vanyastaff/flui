@@ -58,10 +58,10 @@ impl From<wgpu::CurrentSurfaceTexture> for SurfaceAcquireOutcome<wgpu::SurfaceTe
 /// What a request for the surface's next texture came to, once the acquire
 /// path reconfigured where that could help ([`acquire_surface_texture_with`]).
 #[derive(Debug)]
-pub(crate) enum Acquired<'e, F> {
+pub(crate) enum Acquired<F> {
     /// A texture to draw into, and what its surface is owed once the frame
     /// has presented it.
-    Texture(F, AfterPresent<'e>),
+    Texture(F, AfterPresent),
     /// No texture, and nothing is wrong: the window is occluded.
     Occluded,
 }
@@ -69,19 +69,20 @@ pub(crate) enum Acquired<'e, F> {
 /// What a surface is owed once the frame that acquired its texture has
 /// presented it: nothing, or the one configure of its suboptimal episode.
 ///
-/// It borrows what the surface's images owe it, so the present it follows
-/// gives back the image of its own frame and the configure it makes answers
-/// that frame's episode, and a frame that fails before its present drops it
-/// with both as they were.
+/// The present it follows gives back the image of its own frame, and the configure
+/// it makes answers that frame's episode. A frame that fails before its present
+/// drops it, which leaves what the surface's images owe it as it was.
+///
+/// The record it settles is the one its acquisition read, and no configure comes between
+/// the two.
 #[derive(Debug)]
 #[must_use = "a frame that presents settles what its acquisition left owed"]
-pub(crate) struct AfterPresent<'e> {
-    owed: &'e mut OwedConfigures,
+pub(crate) struct AfterPresent {
     /// Whether the texture was suboptimal in an episode that has had no configure.
     owes_configure: bool,
 }
 
-impl AfterPresent<'_> {
+impl AfterPresent {
     /// The frame presented its texture: configure the surface where that is
     /// owed and mark its episode answered. Runs after the present, where the
     /// configure cannot wait on a later frame that may never come.
@@ -90,14 +91,14 @@ impl AfterPresent<'_> {
     /// caller knows about (the frame reported itself presented), so the
     /// caller repaints the same scene at once and does not leave the
     /// configured surface waiting for unrelated damage.
-    pub(crate) fn settle<B>(self, backend: &mut B) -> bool
+    pub(crate) fn settle<B>(self, backend: &mut B, owed: &mut OwedConfigures) -> bool
     where
         B: SurfaceAcquireBackend,
     {
-        self.owed.has_an_image_out = false;
+        owed.has_an_image_out = false;
         if self.owes_configure {
             backend.reconfigure();
-            self.owed.has_answered_suboptimal = true;
+            owed.has_answered_suboptimal = true;
             // Once the state is settled, and with no image in hand: a subscriber is user code.
             tracing::debug!("Surface suboptimal; reconfigured after its frame presented");
         }
@@ -168,7 +169,7 @@ impl OwedConfigures {
 }
 
 /// A configured surface the acquire path escalates over: a window slot's
-/// (`surface::slot::Acquire`) and, in this module's tests, a scripted double,
+/// (`surface::acquire::Acquire`) and, in this module's tests, a scripted double,
 /// which is how the escalation is pinned without a GPU surface.
 ///
 /// No method fails: wgpu answers an acquisition with an outcome and a
@@ -202,10 +203,10 @@ pub(crate) trait SurfaceAcquireBackend {
 /// for a surface still lost: the surface itself is gone and no configuration
 /// of it returns a texture, so its holder drops it and its owner makes
 /// another (ADR-0305 §2, §8).
-pub(crate) fn acquire_surface_texture_with<'e, B>(
+pub(crate) fn acquire_surface_texture_with<B>(
     backend: &mut B,
-    owed: &'e mut OwedConfigures,
-) -> Result<Acquired<'e, B::Frame>>
+    owed: &mut OwedConfigures,
+) -> Result<Acquired<B::Frame>>
 where
     B: SurfaceAcquireBackend,
 {
@@ -256,13 +257,7 @@ where
                 return Err(Error::SurfaceValidation);
             }
         };
-        return Ok(Acquired::Texture(
-            frame,
-            AfterPresent {
-                owed,
-                owes_configure,
-            },
-        ));
+        return Ok(Acquired::Texture(frame, AfterPresent { owes_configure }));
     }
 }
 
@@ -311,7 +306,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         let painter = &mut *self.painter;
 
         // The render target is always sampleable in this frame:
-        //   - Direct path (supports_copy_src=true, intermediate_active=false):
+        //   - Direct path (`HeldChain::can_be_copied_from`, intermediate_active=false):
         //     `render_texture` = `output.texture` which has COPY_SRC.
         //   - Retained path (intermediate_active=true): `render_texture` = the
         //     retained target, which has COPY_SRC|COPY_DST.
@@ -380,14 +375,14 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         overlays: flui_foundation::DebugOverlays,
         recorded_tint_phase: u8,
         damage: crate::blit::overlay::OverlayDamage<'_>,
-        target: crate::frame::protocol::FrameTarget<'_>,
+        (output, size): (crate::frame::protocol::FrameOutput<'_>, (u32, u32)),
         encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> crate::blit::overlay::OverlayEncoded {
         crate::blit::overlay::encode_frame_overlays(
             (self.painter, self.offscreen, self.output),
             (overlays, recorded_tint_phase),
             damage,
-            (target.view, target.texture.format(), target.size),
+            (output.view, output.texture.format(), size),
             encoder,
         )
     }
@@ -650,14 +645,14 @@ mod surface_acquisition_tests {
                 surface.calls.clear();
                 let answer = match acquire_surface_texture_with(&mut surface, &mut owed) {
                     // A frame that fails before its present drops what its
-                    // acquisition left owed, as `WindowSlot::present` does
+                    // acquisition left owed, as `WindowSlot::draw_and_present` does
                     // when its draw fails.
                     Ok(Acquired::Texture(texture, _)) if frame.fails_before_present => {
                         Answer::Unpresented(texture)
                     }
                     Ok(Acquired::Texture(texture, after_present)) => Answer::Presented {
                         texture,
-                        configured: after_present.settle(&mut surface),
+                        configured: after_present.settle(&mut surface, &mut owed),
                     },
                     Ok(Acquired::Occluded) => Answer::Occluded,
                     Err(Error::Timeout) => Answer::Timeout,
@@ -711,7 +706,7 @@ mod surface_acquisition_tests {
             else {
                 panic!("{backend:?}: the third image is lent");
             };
-            assert!(after_present.settle(&mut surface), "{backend:?}");
+            assert!(after_present.settle(&mut surface, &mut owed), "{backend:?}");
             assert_eq!(surface.calls, CONFIGURED_AFTER, "{backend:?}");
         }
     }
@@ -742,7 +737,7 @@ mod surface_acquisition_tests {
                 let Ok(Acquired::Texture(1, after_present)) = answer else {
                     panic!("{backend:?}: the image is lent");
                 };
-                let settled = caught.contain(|| after_present.settle(&mut surface));
+                let settled = caught.contain(|| after_present.settle(&mut surface, &mut owed));
                 assert_eq!(settled, None, "{backend:?}: the configure is told of");
             });
             discard_payload(caught.into_payload().expect("the subscriber's panic"));
@@ -752,7 +747,10 @@ mod surface_acquisition_tests {
             let Ok(Acquired::Texture(2, after_present)) = answer else {
                 panic!("{backend:?}: the next image is lent");
             };
-            assert!(!after_present.settle(&mut surface), "{backend:?}: answered");
+            assert!(
+                !after_present.settle(&mut surface, &mut owed),
+                "{backend:?}: answered"
+            );
         }
     }
 

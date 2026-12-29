@@ -85,21 +85,22 @@ enum Affects {
 
 /// Expand `#[derive(RenderConfig)]`.
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
-    let fields = Refusals::collect(|refusals| {
+    let (fields, memory) = Refusals::collect(|refusals| {
         for attr in named(&input.attrs, "affects") {
             refusals.push(syn::Error::new_spanned(
                 attr,
                 "`#[affects(..)]` states what a change of one field marks; put it on the field",
             ));
         }
-        refuse_unread(input, &["affects"], refusals);
+        refuse_unread(input, &["affects", "remembers"], refusals);
+        let memory = remembered(input, refusals);
         let Data::Struct(data) = &input.data else {
             return Err(syn::Error::new(
                 input.ident.span(),
                 "#[derive(RenderConfig)] requires a struct: a configuration is replaced field by field",
             ));
         };
-        Ok(data
+        let fields = data
             .fields
             .iter()
             .zip(data.fields.members())
@@ -107,7 +108,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 refuse_cell(field, &member, refusals);
                 Some((&field.ty, field_effect(field, &member, refusals)?, member))
             })
-            .collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        Ok((fields, memory))
     })?;
 
     // Shape errors above are reported before the runtime path is needed, so
@@ -261,9 +263,16 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    let recall = memory.map_or_else(
+        || quote! { () },
+        |memory| quote_spanned! {memory.span()=> #rendering::layout::Remembered<#memory> },
+    );
+
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics #rendering::layout::RenderConfig for #name #ty_generics #where_clause {
+            type Recall = #recall;
+
             fn update(&mut self, #next: &mut Self) -> #rendering::RenderUpdateImpact {
                 #body
             }
@@ -271,6 +280,34 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             #visit_watched
         }
     })
+}
+
+/// The type `#[remembers(..)]` names, or `None`, with the refusal recorded where it names none or
+/// stands on a field.
+fn remembered(input: &DeriveInput, refusals: &mut Refusals) -> Option<Type> {
+    if let Data::Struct(data) = &input.data {
+        for attr in (data.fields.iter()).flat_map(|field| named(&field.attrs, "remembers")) {
+            refusals.push(syn::Error::new_spanned(
+                attr,
+                "`#[remembers(..)]` names what the node remembers between frames; put it on the struct",
+            ));
+        }
+    }
+    let mut given = None;
+    for attr in named(&input.attrs, "remembers") {
+        if given.is_some() {
+            refusals.push(syn::Error::new_spanned(
+                attr,
+                "a node has one memory: name one struct in `#[remembers(..)]`",
+            ));
+            continue;
+        }
+        match attr.parse_args::<Type>() {
+            Ok(memory) => given = Some(memory),
+            Err(error) => refusals.push(error),
+        }
+    }
+    given
 }
 
 /// The name of a field in a refusal, its position in a tuple struct.
@@ -372,16 +409,15 @@ fn field_effect(field: &Field, member: &Member, refusals: &mut Refusals) -> Opti
     if names(&field.ty, "Tracked") {
         return match affects {
             Affects::By(path) => Some(Affects::Tracked(Change::By(path))),
-            Affects::Constant(constant) if constant != "NONE" && constant != "LAYOUT" => {
+            Affects::Constant(constant) if constant != "NONE" => {
                 Some(Affects::Tracked(Change::Marks(constant)))
             }
             _ => {
                 refusals.push(syn::Error::new_spanned(
                     attr,
                     format!(
-                        "field `{name}` is tracked: each change of its value marks `paint`, \
-                         `layer`, `semantics` or what a function answers, `by = path`; one that \
-                         changes a layout is not read by a configuration yet"
+                        "field `{name}` is tracked: each change of its value marks `layout`, \
+                         `paint`, `layer`, `semantics` or what a function answers, `by = path`"
                     ),
                 ));
                 None
@@ -523,6 +559,28 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_is_one_type_named_on_the_struct() {
+        let input: DeriveInput = parse_quote! {
+            #[remembers(Phase)]
+            #[remembers(Other)]
+            struct S {
+                #[affects(none)]
+                #[remembers(Phase)]
+                field: f64,
+            }
+        };
+        assert_refused(
+            expand(&input),
+            &["put it on the struct", "a node has one memory"],
+        );
+        let unnamed: DeriveInput = parse_quote! {
+            #[remembers(8)]
+            struct S {}
+        };
+        assert_refused(expand(&unnamed), &["expected"]);
+    }
+
+    #[test]
     fn a_field_whose_type_names_a_cell_is_refused() {
         for (written, cell) in [
             (parse_quote!(Cell<f64>), "`Cell`"),
@@ -584,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tracked_field_says_what_a_change_short_of_a_layout_marks() {
+    fn a_tracked_field_says_what_a_change_marks() {
         let input: DeriveInput = parse_quote! {
             struct S {
                 #[affects(none)]
@@ -593,10 +651,7 @@ mod tests {
                 placed: layout::Tracked<f64, Fade>,
             }
         };
-        assert_refused(
-            expand(&input),
-            &["field `silent` is tracked", "field `placed` is tracked"],
-        );
+        assert_refused(expand(&input), &["field `silent` is tracked"]);
     }
 
     #[test]

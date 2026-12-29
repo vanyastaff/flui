@@ -9,9 +9,9 @@ use flui_painting::{
     Canvas,
     paint::Paint,
     scene3d::{
-        Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, GlbError,
-        MAX_SURFACE_DEPTH, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d, RadianceSh9, Ray3d,
-        Scene3d, SpotLight3d, SurfacePicture, Vertex3d,
+        Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, EnvironmentMap,
+        GlbError, MAX_SURFACE_DEPTH, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d,
+        RadianceSh9, Ray3d, Scene3d, SpotLight3d, SurfacePicture, Vertex3d,
     },
     styling::Color,
 };
@@ -411,6 +411,87 @@ pub fn security_and_validator_hardening() {
     assert!(hit.world_normal[2] > 0.9);
 }
 
+/// A ray answers every instance it meets once, the nearest first whatever their order in the
+/// scene, and the nearest alone is `raycast`'s; one beside the ray or behind its face is no hit.
+pub fn a_ray_answers_every_instance_nearest_first() {
+    let quad =
+        |transform| MeshInstance3d::new(Mesh3d::quad(1.0, 1.0), PbrMaterial::default(), transform);
+    let scene = Scene3d::new(Camera3d::perspective(
+        [0.0, 0.0, 4.0],
+        [0.0, 0.0, 0.0],
+        45.0_f64.to_radians(),
+    ))
+    .with_instance(quad(Matrix4::translation(0.0, 0.0, -1.0)))
+    .with_instance(quad(Matrix4::translation(0.0, 0.0, 1.0)))
+    .with_instance(quad(Matrix4::translation(3.0, 0.0, 0.0)))
+    .with_instance(quad(Matrix4::rotation_y(std::f64::consts::PI)))
+    .with_instance(quad(Matrix4::IDENTITY));
+    let viewport = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+    let middle = Point::new(50.0, 50.0);
+    let hits = scene.raycast_all(middle, viewport);
+    let order: Vec<usize> = hits.iter().map(|hit| hit.instance_index).collect();
+    assert_eq!(order, [1, 4, 0]);
+    assert_eq!(scene.raycast(middle, viewport), hits.first().copied());
+    assert_eq!(
+        scene.raycast_all(Point::new(1.0, 1.0), viewport),
+        Vec::new()
+    );
+}
+
+/// Every mesh the crate makes faces outwards: its triangles wind counter-clockwise about their
+/// normals, so none is culled for its far side, and across each the tangent follows `u` and the
+/// bitangent goes against `v`, so a picture on it is not mirrored.
+///
+/// Red-check: let `u` run the other way about the sphere, which then shows its inside.
+/// ```diff
+/// src/scene3d/mesh.rs
+/// -                let nz = -sin_phi * sin_theta;
+/// -                let tangent = [-sin_theta, 0.0, -cos_theta, 1.0];
+/// +                let nz = sin_phi * sin_theta;
+/// +                let tangent = [-sin_theta, 0.0, cos_theta, 1.0];
+/// ```
+pub fn the_made_meshes_face_outwards_and_carry_pictures_unmirrored() {
+    let sub = |to: [f32; 3], from: [f32; 3]| -> [f32; 3] {
+        std::array::from_fn(|axis| to[axis] - from[axis])
+    };
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    for (name, mesh) in [
+        ("quad", Mesh3d::quad(2.0, 1.0)),
+        ("cube", Mesh3d::cube(1.0)),
+        ("sphere", Mesh3d::uv_sphere(1.0, 24, 12)),
+    ] {
+        for triangle in mesh.indices().as_chunks::<3>().0 {
+            let [first, second, third] = triangle.map(|index| mesh.vertices()[index as usize]);
+            let (along, up) = (
+                sub(second.position, first.position),
+                sub(third.position, first.position),
+            );
+            let facing = cross(along, up);
+            for vertex in [first, second, third] {
+                assert!(dot(facing, vertex.normal) > 0.0, "{name} {triangle:?}");
+            }
+            let [u1, v1] = [second.uv[0] - first.uv[0], second.uv[1] - first.uv[1]];
+            let [u2, v2] = [third.uv[0] - first.uv[0], third.uv[1] - first.uv[1]];
+            let area = u1 * v2 - u2 * v1;
+            let toward_u: [f32; 3] =
+                std::array::from_fn(|axis| (along[axis] * v2 - up[axis] * v1) / area);
+            let toward_v: [f32; 3] =
+                std::array::from_fn(|axis| (up[axis] * u1 - along[axis] * u2) / area);
+            let [x, y, z, side] = first.tangent;
+            let bitangent = cross(first.normal, [x, y, z]).map(|axis| axis * side);
+            assert!(dot(toward_u, [x, y, z]) > 0.0, "{name} {triangle:?}");
+            assert!(dot(toward_v, bitangent) < 0.0, "{name} {triangle:?}");
+        }
+    }
+}
+
 /// A scene's punctual lights and environment radiance reach its equality and
 /// its display list's fingerprint, field by field, so a retained frame never
 /// shows the lighting of the scene before; an invalid light makes the scene
@@ -524,6 +605,14 @@ pub fn content_hash_follows_equality_and_every_builder() {
             .with_lights(vec![light])
             .with_instance(instance(&mesh, change(material())))
     };
+    // One radiance, so the scenes differ in what they reflect alone.
+    let reflecting = |halves: [u8; 8]| {
+        let map = EnvironmentMap::try_from_equirect(&Image::from_rgba8(2, 1, halves.to_vec()))
+            .expect("two pixels are a panorama");
+        let mut light = EnvironmentLight3d::from_map(map, 0.75);
+        light.radiance = EnvironmentLight3d::default().radiance;
+        light
+    };
     let mut variants = vec![
         (
             "camera eye",
@@ -588,6 +677,18 @@ pub fn content_hash_follows_equality_and_every_builder() {
             first
                 .clone()
                 .with_environment(EnvironmentLight3d::new([1.0; 3], [0.0; 3], 0.5)),
+        ),
+        (
+            "environment reflection",
+            first
+                .clone()
+                .with_environment(reflecting([255, 0, 0, 255, 0, 0, 255, 255])),
+        ),
+        (
+            "environment reflection turned round",
+            first
+                .clone()
+                .with_environment(reflecting([0, 0, 255, 255, 255, 0, 0, 255])),
         ),
         (
             "base colour",

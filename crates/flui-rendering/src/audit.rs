@@ -1,5 +1,9 @@
-//! Rules over a finished frame (ADR-0400 §5): what an accessibility audit reads from the
-//! frame's draw commands, never from its pixels.
+//! Rules over a finished frame (ADR-0400 §5): what the screen audit reads from the
+//! frame's layout and draw commands, never from its pixels.
+//!
+//! [`PipelineOwner::audit_content_fit`] finds what had no room: children past the edge of a box
+//! that is meant to hold them ([`ContentFit::HoldsChildren`](crate::traits::ContentFit)), and
+//! texts cut, or painted past their box, with nothing to say so.
 //!
 //! [`PipelineOwner::audit_text_contrast`] judges each text the frame paints by WCAG 2.2's
 //! contrast minimum (success criterion 1.4.3): the contrast ratio of the colour its glyphs
@@ -7,7 +11,7 @@
 //! (at least 24 logical px, or at least 18.66 px bold, CSS's 18 pt and 14 pt). The ratio is
 //! compared as computed: WCAG does not round it, and the colours come exact from the scene, so
 //! there is no sampling error for a tolerance to absorb (Flutter's guideline allows 0.01 because
-//! it samples pixels). The development agent's `audit.accessibility` is its caller.
+//! it samples pixels). The development agent's `audit.screen` is its caller.
 //!
 //! Both colours come from the frame's scene, read in paint order, in the logical pixels the
 //! frame was laid out in:
@@ -50,6 +54,7 @@
 //! layer or phase.
 
 mod backdrop;
+mod content_fit;
 
 use std::fmt;
 
@@ -59,6 +64,7 @@ use flui_painting::styling::Color;
 
 use crate::pipeline::PipelineOwner;
 use backdrop::{Backdrop, Boldness, PaintedText};
+pub use content_fit::{ContentFitReading, Misfit, MisfitContent};
 
 /// The ratio normal text needs (WCAG 2.2, 1.4.3).
 const NORMAL_TEXT_CONTRAST: f64 = 4.5;
@@ -193,17 +199,7 @@ impl PipelineOwner {
     pub fn audit_text_contrast(&self, version: &SceneVersion) -> Option<Vec<TextContrast>> {
         let frame = self.scene_frame_node()?;
         let painted = backdrop::painted_texts(version, frame)?;
-        let with_nodes: SlotSet<RenderId> = self.semantics_owner().map_or_default(|owner| {
-            let mut with_nodes = SlotSet::new();
-            for render_id in owner
-                .tree()
-                .iter()
-                .filter_map(|(_, node)| node.source_render_id())
-            {
-                with_nodes.insert(render_id);
-            }
-            with_nodes
-        });
+        let with_nodes = self.nodes_with_semantics();
         Some(
             painted
                 .into_iter()
@@ -215,6 +211,19 @@ impl PipelineOwner {
                 })
                 .collect::<Vec<TextContrast>>(),
         )
+    }
+
+    /// The render objects that contribute a node to the committed semantics tree.
+    fn nodes_with_semantics(&self) -> SlotSet<RenderId> {
+        let mut with_nodes = SlotSet::new();
+        let nodes = self
+            .semantics_owner()
+            .into_iter()
+            .flat_map(|owner| owner.tree().iter());
+        for render_id in nodes.filter_map(|(_, node)| node.source_render_id()) {
+            with_nodes.insert(render_id);
+        }
+        with_nodes
     }
 
     /// The painter, or the nearest render object above it, that contributes a semantics node.

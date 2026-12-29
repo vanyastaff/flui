@@ -18,6 +18,7 @@ use flui_painting::glyphs::{ColorImage, GlyphContent, GlyphKey, SubpixelBin, Syn
 use flui_painting::styling::Color;
 use flui_painting::{GlyphFill, GridPlacement, ShapedGlyph, ShapedParagraph, ShapedRun};
 use glam::Vec4Swizzles;
+use smallvec::SmallVec;
 
 use self::fill::{ParagraphGradients, RunFill};
 pub(crate) use self::route::field_quad_bounds;
@@ -26,7 +27,8 @@ use super::{DrawBatcher, RecordTarget};
 use crate::{
     pixel_space::RootRect,
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
-    record::instancing::{GlyphInstance, GlyphPage, GlyphPageKind},
+    record::glyph_quad::{GlyphInstance, GlyphQuad},
+    record::instancing::{GlyphPage, GlyphPageKind, PlacedGlyphInstance},
     record::resample::mapped_bounds,
     record::state_stack::GpuStateStack,
     resources::glyph_atlas::{GLYPH_BORDER, GlyphSlotKind, TextAtlas},
@@ -175,13 +177,20 @@ impl DrawBatcher {
                             continue;
                         }
 
-                        let instance = GlyphInstance::with_rgba(
-                            [x as f32, y as f32, w as f32, h as f32],
-                            slot.texel,
-                            slot_page(slot.kind),
-                            run_fill.rgba,
-                        );
-                        record_glyph(target, run_fill.fill(instance), ink, clip_id);
+                        let (at, page) = ([x as f32, y as f32], slot_page(slot.kind));
+                        if run_fill.is_gradient() {
+                            let instance = PlacedGlyphInstance::with_rgba(
+                                [at[0], at[1], w as f32, h as f32],
+                                slot.texel,
+                                page,
+                                run_fill.rgba,
+                            );
+                            recorded.placed(target, run_fill.fill(instance), ink, clip_id);
+                        } else if let Some(letter) =
+                            GlyphInstance::new(at, slot.size, slot.texel, page, run_fill.rgba)
+                        {
+                            recorded.letter(target, letter, ink, clip_id);
+                        }
                     }
                 }
                 GlyphRoute::Field { linear, origin } => {
@@ -213,8 +222,12 @@ impl DrawBatcher {
                         {
                             match resting_color_glyph(atlas, placement, glyph, ink, run_fill, cull)
                             {
-                                RestingColor::Drawn(instance) => {
-                                    record_glyph(target, instance, ink, clip_id);
+                                RestingColor::Letter(letter) => {
+                                    recorded.letter(target, letter, ink, clip_id);
+                                    continue;
+                                }
+                                RestingColor::Magnified(instance) => {
+                                    recorded.placed(target, instance, ink, clip_id);
                                     continue;
                                 }
                                 RestingColor::Skipped => continue,
@@ -243,9 +256,9 @@ impl DrawBatcher {
                         let dst_rect = [local_x, local_y, slot.size[0] as f32, slot.size[1] as f32];
                         let rgba = run_fill.rgba;
                         let instance = match slot.kind {
-                            GlyphSlotKind::Msdf => {
-                                GlyphInstance::with_msdf(dst_rect, slot.texel, edge_bias, rgba)
-                            }
+                            GlyphSlotKind::Msdf => PlacedGlyphInstance::with_msdf(
+                                dst_rect, slot.texel, edge_bias, rgba,
+                            ),
                             // A field quad lands at any fraction of a pixel
                             // and nothing in the shader covers its edge, so
                             // it takes the slot's transparent gutter: the
@@ -253,7 +266,7 @@ impl DrawBatcher {
                             // sampling instead of being cut where the quad
                             // ends (ADR-0454 §6).
                             GlyphSlotKind::Mask | GlyphSlotKind::Color | GlyphSlotKind::Stripes => {
-                                GlyphInstance::with_rgba(
+                                PlacedGlyphInstance::with_rgba(
                                     gutter_quad(dst_rect),
                                     slot.texel.map(|texel| texel - GLYPH_BORDER),
                                     slot_page(slot.kind),
@@ -270,7 +283,7 @@ impl DrawBatcher {
                             None => continue,
                             Some(_) => {}
                         }
-                        record_glyph(
+                        recorded.placed(
                             target,
                             run_fill.fill(instance).with_affine(affine_linear, origin),
                             ink,
@@ -291,9 +304,14 @@ impl DrawBatcher {
     }
 }
 
-/// The glyphs of a paragraph recorded into one segment, drawn as one run.
+/// The glyphs of a paragraph recorded into one segment, drawn as one run: letters on the device
+/// grid ([`GlyphInstance`]) until one of them is mapped, read off a field or drawn in a gradient,
+/// and from there placed glyphs, those before it among them.
 struct RecordedGlyphs {
-    start: usize,
+    /// Where its glyphs start in the segment's list of letters and in that of placed glyphs.
+    letters: usize,
+    placed: usize,
+    are_placed: bool,
     /// Whether some of them are drawn in a gradient: the rest then draw through its pipeline.
     in_gradient: bool,
 }
@@ -301,29 +319,92 @@ struct RecordedGlyphs {
 impl RecordedGlyphs {
     fn from(target: &RecordTarget<'_>) -> Self {
         Self {
-            start: target.segment.glyph_batch.len(),
+            letters: target.segment.glyph_batch.len(),
+            placed: target.segment.placed_glyph_batch.len(),
+            are_placed: false,
             in_gradient: false,
         }
     }
 
+    /// Records a letter in `ink`, clipped by `clip_id` (`0` for none).
+    fn letter(
+        &mut self,
+        target: &mut RecordTarget<'_>,
+        letter: GlyphInstance,
+        ink: GlyphInk,
+        clip_id: u32,
+    ) {
+        if self.are_placed {
+            return self.placed(target, letter.as_placed(), ink, clip_id);
+        }
+        let segment = &mut **target.segment;
+        // The batch reports that it is full; the segment's budget, not this
+        // batch, decides what a full batch costs.
+        let _ = segment.glyph_batch.add_budgeted(
+            &mut segment.budget,
+            inked(letter, ink).with_clip_id(clip_id),
+        );
+    }
+
+    /// [`Self::letter`] of a glyph no letter holds, which has the letters before it placed too.
+    fn placed(
+        &mut self,
+        target: &mut RecordTarget<'_>,
+        glyph: PlacedGlyphInstance,
+        ink: GlyphInk,
+        clip_id: u32,
+    ) {
+        let DrawSegment {
+            glyph_batch,
+            placed_glyph_batch,
+            budget,
+            ..
+        } = &mut **target.segment;
+        if !self.are_placed {
+            self.are_placed = true;
+            // Given back first: the budget never holds a glyph twice.
+            let letters: SmallVec<[GlyphInstance; 32]> =
+                SmallVec::from_slice(&glyph_batch.instances[self.letters..]);
+            glyph_batch.instances.truncate(budget, self.letters);
+            for letter in &letters {
+                let _ = placed_glyph_batch.add_budgeted(budget, letter.as_placed());
+            }
+        }
+        let glyph = inked(glyph, ink).with_clip_id(clip_id);
+        let _ = placed_glyph_batch.add_budgeted(budget, glyph);
+    }
+
     fn close(&self, target: &mut RecordTarget<'_>, state: &GpuStateStack, scissor: ScissorRect) {
-        let glyphs = self.start..target.segment.glyph_batch.len();
+        let segment = &mut **target.segment;
+        let glyphs = if self.are_placed {
+            self.placed..segment.placed_glyph_batch.len()
+        } else {
+            self.letters..segment.glyph_batch.len()
+        };
         if glyphs.is_empty() {
             return;
         }
         let count = glyphs.len() as u32;
-        let run = if self.in_gradient {
-            DrawRun::GradientGlyph(glyphs)
-        } else {
-            DrawRun::Glyph(glyphs)
+        let run = match (self.are_placed, self.in_gradient) {
+            (false, _) => DrawRun::Glyph(glyphs),
+            (true, false) => DrawRun::PlacedGlyph(glyphs),
+            (true, true) => DrawRun::GradientGlyph(glyphs),
         };
-        target.segment.record_run(run, state.clip_chain_ref());
-        DrawSegment::push_scissor_span(
-            &mut target.segment.budget,
-            &mut target.segment.glyph_scissors,
-            scissor,
-            count,
-        );
+        segment.record_run(run, state.clip_chain_ref());
+        let scissors = if self.are_placed {
+            &mut segment.placed_glyph_scissors
+        } else {
+            &mut segment.glyph_scissors
+        };
+        DrawSegment::push_scissor_span(&mut segment.budget, scissors, scissor, count);
+    }
+}
+
+/// `glyph` in `ink`: a silhouette under [`GlyphInk::Silhouette`].
+fn inked<T: GlyphQuad>(glyph: T, ink: GlyphInk) -> T {
+    match ink {
+        GlyphInk::Text => glyph,
+        GlyphInk::Silhouette => glyph.silhouette(),
     }
 }
 
@@ -410,7 +491,9 @@ const OVERSIZED_ASKS: usize = 4;
 enum RestingColor {
     /// Its quad on the grid, sampled from its colour image, in the fill's
     /// colour, before the ink's silhouette and the clip.
-    Drawn(GlyphInstance),
+    Letter(GlyphInstance),
+    /// The same with a smaller size's image magnified to the device size.
+    Magnified(PlacedGlyphInstance),
     /// Nothing to draw: off the grid's coordinates, an image with no texels,
     /// or an image the scissor shows none of.
     Skipped,
@@ -452,10 +535,10 @@ fn resting_color_glyph(
     let quad = if raster_key == placed.key {
         let x = i64::from(placed.x) + i64::from(left);
         let y = i64::from(placed.y) - i64::from(top);
-        GlyphQuad::Grid([x, y, i64::from(width), i64::from(height)])
+        ColorQuad::Grid([x, y, i64::from(width), i64::from(height)])
     } else {
         let ratio = placed.key.size() / raster_key.size();
-        GlyphQuad::Magnified {
+        ColorQuad::Magnified {
             linear: [ratio, 0.0, 0.0, ratio],
             dst_rect: [left as f32, -(top as f32), width as f32, height as f32],
         }
@@ -465,8 +548,8 @@ fn resting_color_glyph(
     // viewport would otherwise rasterize every one, and the invisible ones
     // would fill the colour page and evict the visible ones.
     let visible = match quad {
-        GlyphQuad::Grid([x, y, w, h]) => !outside_scissor(cull, x, y, w, h),
-        GlyphQuad::Magnified { linear, dst_rect } => field_quad_bounds(linear, pen, dst_rect)
+        ColorQuad::Grid([x, y, w, h]) => !outside_scissor(cull, x, y, w, h),
+        ColorQuad::Magnified { linear, dst_rect } => field_quad_bounds(linear, pen, dst_rect)
             .is_some_and(|(x, y, w, h)| !outside_scissor(cull, x, y, w, h)),
     };
     if !visible || width == 0 || height == 0 {
@@ -485,22 +568,22 @@ fn resting_color_glyph(
         "BUG: the rasterizer places a colour image where `color_image` said it would"
     );
     let page = GlyphPage::new(GlyphPageKind::Color);
-    RestingColor::Drawn(match quad {
-        GlyphQuad::Grid([x, y, w, h]) => GlyphInstance::with_rgba(
-            [x as f32, y as f32, w as f32, h as f32],
-            slot.texel,
-            page,
-            fill.rgba,
-        ),
-        GlyphQuad::Magnified { linear, dst_rect } => {
-            GlyphInstance::with_rgba(dst_rect, slot.texel, page, fill.rgba).with_affine(linear, pen)
+    match quad {
+        ColorQuad::Grid([x, y, ..]) => {
+            let at = [x as f32, y as f32];
+            GlyphInstance::new(at, slot.size, slot.texel, page, fill.rgba)
+                .map_or(RestingColor::Skipped, RestingColor::Letter)
         }
-    })
+        ColorQuad::Magnified { linear, dst_rect } => RestingColor::Magnified(
+            PlacedGlyphInstance::with_rgba(dst_rect, slot.texel, page, fill.rgba)
+                .with_affine(linear, pen),
+        ),
+    }
 }
 
 /// Where a resting colour glyph's image lands.
 #[derive(Clone, Copy)]
-enum GlyphQuad {
+enum ColorQuad {
     /// `[x, y, w, h]` device pixels, at the device size.
     Grid([i64; 4]),
     /// `dst_rect`, about the pen, mapped by `linear`: a smaller size's
@@ -570,28 +653,6 @@ const fn slot_page(kind: GlyphSlotKind) -> GlyphPage {
         GlyphSlotKind::Msdf => GlyphPageKind::Msdf,
         GlyphSlotKind::Stripes => GlyphPageKind::Stripes,
     })
-}
-
-/// Records `instance` in the segment's glyph batch, as a silhouette under
-/// [`GlyphInk::Silhouette`] and clipped by `clip_id` (`0` for none).
-fn record_glyph(
-    target: &mut RecordTarget<'_>,
-    mut instance: GlyphInstance,
-    ink: GlyphInk,
-    clip_id: u32,
-) {
-    if ink == GlyphInk::Silhouette {
-        instance = instance.silhouette();
-    }
-    if clip_id != 0 {
-        instance = instance.with_clip_id(clip_id);
-    }
-    // The batch reports that it is full; the segment's budget, not this
-    // batch, decides what a full batch costs.
-    let _ = target
-        .segment
-        .glyph_batch
-        .add_budgeted(&mut target.segment.budget, instance);
 }
 
 #[inline]

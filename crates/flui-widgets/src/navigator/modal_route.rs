@@ -501,6 +501,8 @@ impl ModalInner {
             .container(true)
             .role(SemanticsRole::Button)
             .label(self.barrier_label_at(ctx))
+            // Escape does the same without the focus, which stays in the page (`route_keys.rs`).
+            .keyboard_shortcut("Escape")
     }
 
     /// The route's barrier string of the [`WidgetsLocalizations`] at `ctx`

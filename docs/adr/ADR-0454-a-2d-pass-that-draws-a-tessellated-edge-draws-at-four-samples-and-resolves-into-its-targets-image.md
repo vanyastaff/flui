@@ -14,6 +14,8 @@
 - **Revised:** 2026-12-24: §1 no longer names a shader fill among the composites with a pass of their own (ADR-0524).
 - **Revised:** 2026-12-26: §3's attachment cache serves the 3D scenes and early-Z as well, an entry has a sample count, and a pass
   takes the attachments it needs together ([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md) §2).
+- **Revised:** 2026-12-29: a path filled as tiles stays among the draws of early-Z (ADR-0427 §3); one drawn from triangles
+  leaves it.
 - **Revised:** 2026-12-28: §4's portable isolation draws a shape with edges at four samples, where it drew every
   shape at one: the same edge was smooth without a clip mask and hard under one.
 - **Superseded-by:**
@@ -28,7 +30,7 @@
   - [ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md)
     for double-blended stroke overlaps only: §1's "no other variant" clause gains the `Depth16Unorm`
     pass pipelines, §3's `RenderTarget::begin_pass`, `CountedPass` and `PassAttachments` gain the
-    pass's `StrokeDepth` and `Samples`, and the Consequence on overlapping stroke triangles goes.
+    pass's `DepthUse` and `Samples`, and the Consequence on overlapping stroke triangles goes.
   - [ADR-0482](ADR-0482-a-four-sample-pass-is-bounded-to-the-rects-that-hold-its-edges-where-they-cost-less-than-its-target.md)
     for the area a `Four` pass covers only: the rejection of option 10, and §3's attachment of the
     target's size (of the damage rect's in a partial frame). A pass draws at four samples over up to
@@ -206,7 +208,7 @@ The families split into two closed sets:
 
 - Built at both counts: the pipelines a segment's runs bind, one per `DrawRun` kind (`Rect`,
   `EllipticalRect`, `Arc`, `Shadow`, the three gradients and their meshes, `Tess`,
-  `ResidentMesh`, `CachedImage`, `ExternalImage`, `Glyph`, `GradientGlyph`) under the modes each kind is
+  `ResidentMesh`, `CachedImage`, `ExternalImage`, `Glyph`, `PlacedGlyph`, `GradientGlyph`) under the modes each kind is
   drawn in directly, and the isolations of a path and of a gradient, whose shape has an edge or has none
   (§4).
 - Built at `Four` only, the seeding draw and the empty draw of §3. At `One` only, every other family: the early-Z
@@ -355,7 +357,7 @@ and the ledger refuses one only past its hard limit of four budgets with everyth
 holds (ADR-0461 §3), 1 GiB at the least, so both draw at `Four`, and a budget
 an application sets low enough that the attachment passes the limit draws its passes at `One`.
 Early-Z admits no segment
-holding tessellated geometry (`is_compact_run`, `replay/flush/early_z.rs`), so it never runs in a
+holding tessellated geometry (`is_drawn_among_occluders`, `replay/flush/early_z.rs`), so it never runs in a
 `Four` pass, and its depth has one sample, as at `3fbc92e64b`. It comes from the cache like any other attachment,
 and a segment whose depth the ledger refuses draws by the ordered route.
 
@@ -387,7 +389,7 @@ that takes the portable isolation (below) is isolated and composited once: two `
 coverage in one run would read 1/2 where they must read 1/4
 (`coverage_blend_reads_back_as_specified`). The close gives each such draw a run, an isolation
 and a composite of its own. The draw after it opens a later pass, which loads and is seeded at
-four samples (§3). A segment that holds a path takes the ordered route, since early-Z admits no
+four samples (§3). A segment that holds such a path takes the ordered route, since early-Z admits no
 segment holding a `Tess` run (`replay/flush/early_z.rs`).
 
 A path under an antialiased clip takes the route a direct shape under that clip takes (ADR-0102,
@@ -494,7 +496,7 @@ hard ones, those of an atlas sprite and of a paint without anti-aliasing, take t
   it opens a seeded pass and pays that copy and draw.
 - Bad, because an isolated shape with edges takes a second four-sample attachment, one byte a sample,
   and each isolation pipeline of a mesh is built at a second count.
-- Bad, because a segment that gains a path takes the ordered route instead of early-Z, so its
+- Bad, because a segment that gains a path drawn from triangles leaves early-Z for the ordered route, so its
   opaque rectangles lose Hi-Z rejection; the perf scenario counts its draws.
 - Bad, because the warm-up builds the segment families at two counts, and a window's first frame
   that draws a path before the warm-up reaches the `Four` pipelines builds them on the frame,

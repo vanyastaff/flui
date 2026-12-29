@@ -85,7 +85,11 @@ impl ParagraphLayout {
     ) {
         let starts_with = |byte: usize| self.shaping.text.get(byte..)?.chars().next();
         let place = |byte: usize, across: f32| {
-            (!starts_with(byte).is_some_and(skips)).then_some(Placed { across, fill: None })
+            (!starts_with(byte).is_some_and(skips)).then_some(Placed {
+                across,
+                fill: None,
+                hyphen: None,
+            })
         };
         let mut placed: SmallVec<[Option<Placed>; LABEL_GLYPHS]> = SmallVec::new();
         let across = shown.start - shown.line.origin().0;
@@ -97,7 +101,10 @@ impl ParagraphLayout {
             let glyphs = run.positioned_glyphs().zip(of_run);
             each(
                 &run,
-                &mut glyphs.filter_map(|(glyph, placed)| Some((glyph, placed.as_ref()?.across))),
+                &mut glyphs.filter_map(|(glyph, placed)| {
+                    let placed = placed.as_ref()?;
+                    Some((placed.shown(glyph), placed.across))
+                }),
             );
         }
         let ellipsis = self.cutting.as_deref().map(|cutting| &cutting.ellipsis);

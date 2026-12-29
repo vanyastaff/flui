@@ -512,8 +512,10 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
         // The aligner is five buttons wide, so the button stays inside its ancestors' boxes
         // along the whole flight: a position outside a box never reaches its children.
         box_node(RenderTransform::new(Matrix4::IDENTITY)).child(
-            box_node(RenderAlign::new(Alignment::TOP_LEFT).with_width_factor(5.0))
-                .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height)).label("button")),
+            box_node(Mounted::new(
+                RenderAlign::new(Alignment::TOP_LEFT).with_width_factor(5.0),
+            ))
+            .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height)).label("button")),
         ),
     );
     assert!(layer_motions(&run).is_empty(), "the identity owns no layer");
@@ -620,6 +622,17 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
 ///
 /// Red-check: tell the corner of a small node by its own size, or leave the drawn track as it was
 /// in `set_text_direction`.
+/// ```diff
+/// src/proxy/animated_transform.rs
+/// -        let corner = centre.x.hypot(centre.y).max(OUTSIDE);
+/// +        let corner = centre.x.hypot(centre.y).max(1e-3);
+/// ```
+/// ```diff
+/// src/proxy/animated_transform.rs
+///                  self.kind = Kind::Slide(direction);
+///                  if self.drawn.is_some() {
+/// -                    self.drawn = self.track_over(self.cell.size());
+/// ```
 pub(super) fn harness_an_animated_transforms_track_follows_its_node() {
     use flui_foundation::TextDirection;
     use flui_layer::{Spring, SpringTrack, TrackTime, TransformTrack};

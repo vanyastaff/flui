@@ -3,7 +3,7 @@
 
 use flui_foundation::PopupId;
 
-use super::{GestureBinding, terminal_hit_test};
+use super::{GestureBinding, hit_test_once::HitTestOnce, terminal_hit_test};
 use crate::{
     containment::{caught, keep_first},
     events::{CancelReason, PointerCancel, PointerEvent},
@@ -91,7 +91,7 @@ impl GestureBinding {
                     self.handle_pointer_event_after_signal_withdrawal(
                         surface,
                         &cancel,
-                        terminal_hit_test,
+                        HitTestOnce::new(&mut Some(terminal_hit_test)),
                         &mut first_panic,
                     );
                 });

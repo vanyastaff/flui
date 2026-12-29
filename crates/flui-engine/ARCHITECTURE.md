@@ -142,8 +142,8 @@ will not be drawn. Every other accepted frame settles once, on every exit, under
 
 ### A slot's frame
 
-`GpuContext::draw_slot` is the one sequence for a window's frame and tick, a scene lent to a window, an
-offscreen slot's frame and a headless capture:
+`GpuContext::draw_slot` is the one sequence for a window's frame and tick, a scene lent to a window, a
+standing or an offscreen slot's frame and a headless capture:
 
 1. **Refuse** a lost device, a slot that is not attached and a draw the slot does not take, before any
    work. A slot with no surface or no size answers `NotShown`.
@@ -446,7 +446,9 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
   to the device through the transform above it; its content ends at the clips inside it; its reads are cut to
   what the output shows; its cost is charged to the frame by one model ([ADR-0447], [ADR-0468]).
 - **A backdrop filter reads what is under it before its children draw**, over one copy. Members of a backdrop
-  group read one capture, taken at the first that writes ([ADR-0230]).
+  group read one capture, taken at the first of them, and share a run of their filter where that costs less
+  ([ADR-0230]). What it shows is drawn in the pass of the segment after it, and a member goes before the draws
+  recorded since the one before it where it meets none of them, so a page of cards is one segment.
 - **A blur halves its input** until its sigma is small, and one route draws every blur ([ADR-0506]). A
   morphology costs the logarithm of its radius.
 - **A perspective row** draws its subtree offscreen and resamples it ([ADR-0437]).
@@ -457,7 +459,8 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
   composite ([ADR-0542]). What one pass alone touches comes from the attachments the 2D passes take in turn, which
   hold no memory on a tile-based GPU; what a later pass reads the scenes keep. The passes record on the encode
   worker, identical instances are drawn together, and the image of a still scene stays in the window's cache
-  ([ADR-0432], [ADR-0434], [ADR-0435], [ADR-0473]).
+  ([ADR-0432], [ADR-0434], [ADR-0435], [ADR-0473]). A metal mirrors the light's environment map, a cube the
+  application filtered and the engine uploads once ([ADR-0569]).
 
 ### Damage and the retained image
 
@@ -470,6 +473,10 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
 - **A partial frame never draws into the swapchain**, whose images have no age. It draws into the slot's
   retained image, in place, which is then copied whole to the surface ([ADR-0464]). A full frame draws into the
   surface, unless the surface cannot be read or shows another encoding.
+- **A standing slot shows the retained image itself** (`SlotTarget::Standing`, [ADR-0554] §5): no surface, no blit,
+  and `GpuContext::standing_image` lends the view. A frame of a new size is drawn into an image of its own, and the
+  old one stays lent until that frame is committed. A fault leaves the image lent and its next frame whole; one a
+  browser tells after the frame has the next frame drawn into another image.
 - **The present names the rectangles** the frame redrew, measured against the last present.
 - **A clear writes the window's background** ([ADR-0469]).
 
@@ -548,7 +555,7 @@ time of day ages nothing; seconds measure only how long nothing was drawn.
 |---|---|---|
 | The end of a turn that drew | the memory pass | what is over the budget, and what no draw used for its holder's number of draws |
 | A chunk recorded over the budget | `FramePainter::hold_budget` | entries of earlier draws |
-| A pressure notice | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache down to half the budget. `Critical`: both classes, and what is not in them: scratch, unregistered programs, the blitter's pipelines, the retained images of hidden windows |
+| A pressure notice | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache down to half the budget. `Critical`: both classes, and what is not in them: scratch, unregistered programs, the blitter's pipelines, the retained images of hidden windows. A hidden standing image stays, since the application may sample it |
 | No window is shown | `FramePainter::release_transient` | the transient class |
 | Nothing drawn for `IDLE_RECLAIM_AFTER` | `RasterBackend::reclaim_transient`, once a stretch | the transient class, which a frame refills without recording anything again |
 
@@ -611,7 +618,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | Images | [ADR-0115], [ADR-0431], [ADR-0457], [ADR-0474], [ADR-0477], [ADR-0501], [ADR-0559] |
 | Text | [ADR-0067], [ADR-0309], [ADR-0413], [ADR-0416], [ADR-0430], [ADR-0471], [ADR-0476], [ADR-0528] |
 | Layers, filters, backdrops | [ADR-0099], [ADR-0230], [ADR-0437], [ADR-0447], [ADR-0468], [ADR-0506] |
-| 3D scenes | [ADR-0434], [ADR-0435], [ADR-0473], [ADR-0542] |
+| 3D scenes | [ADR-0434], [ADR-0435], [ADR-0473], [ADR-0542], [ADR-0569] |
 | External surfaces | [ADR-0444] |
 | Surfaces, colour, pacing, backends | [ADR-0063], [ADR-0244], [ADR-0256], [ADR-0356], [ADR-0404], [ADR-0462], [ADR-0495], [ADR-0500] |
 | Goldens | [ADR-0400] |
@@ -710,3 +717,4 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0555]: ../../docs/adr/ADR-0555-a-path-filled-by-an-image-or-a-program-is-the-tiles-a-solid-one-is.md
 [ADR-0559]: ../../docs/adr/ADR-0559-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md
 [ADR-0562]: ../../docs/adr/ADR-0562-a-recording-of-a-long-text-holds-the-lines-in-a-window-around-the-target.md
+[ADR-0569]: ../../docs/adr/ADR-0569-a-scene-reflects-an-environment-map-filtered-once-on-the-cpu-into-a-cube-of-one-level-for-each-roughness.md

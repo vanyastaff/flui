@@ -8,7 +8,7 @@
 //!   widget's window, so the dialog is modal to it while the owner thread's
 //!   own loop keeps running frames; a dialog ends through the thread's
 //!   dismissal window when its caller lets it go or its window closes.
-//! - The launcher, autostart, the jump list and the user's folders run each
+//! - The launcher, autostart and the user's folders run each
 //!   request on a short-lived apartment thread, at most
 //!   [`crate::off_owner::MAX_IN_FLIGHT`] at once per UI runtime ([`threads`]).
 //! - The share sheet, the global shortcuts, the taskbar entry and the
@@ -77,12 +77,13 @@ use windows::Win32::Foundation::HWND;
 use crate::autostart::Autostart;
 use crate::dialog::{FileDialogs, MessageBoxes};
 use crate::grant::Grants;
-use crate::jump_list::JumpList;
 use crate::notifications::Notifications;
 use crate::notifications::lane::LaneNotifications;
 use crate::off_owner::OffOwner;
 use crate::os::Os;
 use crate::providers::{NO_APP_ID, Providers, Provision};
+use crate::quick_actions::QuickActions;
+use crate::quick_actions::lane::LaneQuickActions;
 use crate::secrets::Secrets;
 use crate::secrets::lane::{LaneSecrets, blocking};
 use crate::share::Share;
@@ -91,7 +92,7 @@ use crate::status_icon::StatusIcons;
 use crate::taskbar::TaskbarEntry;
 use crate::user_dirs::UserDirs;
 
-pub(crate) use threads::ShellThreads;
+pub(crate) use threads::{Apartment, ApartmentKind, ShellThreads};
 
 /// A window as another thread names it: its `HWND`'s value, which moves
 /// between threads where the handle type does not.
@@ -192,11 +193,15 @@ pub(crate) fn providers() -> Providers {
                 ctx,
             ))
         }),
-        jump_list: Provision::provided(|ctx: &ProviderContext<'_>| {
-            Ok::<_, Unsupported>(JumpList::new(
-                jump_list::WindowsJumpList::new(ctx.runtime_local::<ShellThreads>()),
+        quick_actions: Provision::provided(|ctx: &ProviderContext<'_>| {
+            QuickActions::try_new(
+                LaneQuickActions::new(
+                    ctx,
+                    OffOwner::clone(&OffOwner::of(ctx)),
+                    jump_list::JumpList::on_this_thread,
+                ),
                 ctx,
-            ))
+            )
         }),
         os: Provision::provided(|ctx: &ProviderContext<'_>| {
             Ok::<_, Unsupported>(Os::new(os::WindowsOs, ctx))
@@ -221,6 +226,7 @@ pub(crate) fn providers() -> Providers {
                 ctx,
             )
         }),
+        spelling: Provision::provided(crate::spelling::windows::provide),
         status_icons: Provision::provided(|ctx: &ProviderContext<'_>| {
             Ok::<_, Unsupported>(StatusIcons::new(
                 status_icons::WindowsStatusArea::new(

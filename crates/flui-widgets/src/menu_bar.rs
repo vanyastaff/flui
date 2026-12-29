@@ -15,6 +15,7 @@ use flui_foundation::CreationSite;
 use flui_foundation::geometry::EdgeInsets;
 use flui_painting::styling::Color;
 use flui_painting::typography::TextStyle;
+use flui_platform::menu::BarPlace;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 
@@ -22,6 +23,7 @@ use crate::interaction::{GestureCommand, MenuEntry};
 use crate::popup_menu::MenuStyle;
 
 mod strip;
+mod system;
 
 pub use strip::MenuBarState;
 
@@ -54,13 +56,17 @@ pub use strip::MenuBarState;
 /// An application names the places every desktop has, not their arrangement:
 /// Settings goes to the end of Edit and Quit to the end of File, and the
 /// application's own menus stand between View and Window. A place without
-/// entries has no title.
+/// entries has no title. On macOS all of them stand in the system's menu bar,
+/// where the system keeps Settings and Quit in the application's own menu, and
+/// nothing is added to the window
+/// ([`WindowCapabilities::menu_bar`](flui_platform::WindowCapabilities::menu_bar)).
 ///
 /// An entry performs its command where the user works: through the
 /// [`Actions`](crate::Actions) around the widget that had the focus before the
 /// menu took it, then those above it. Where none of them does, or nothing had
 /// the focus, the page's own count
-/// ([`Actions::of_page`](crate::Actions::of_page)). Its key does the same with
+/// ([`Actions::of_page`](crate::Actions::of_page)), and an entry that nothing
+/// performs there is off. Its key does the same with
 /// no menu open,
 /// after the focused widget and those above it left the key alone. Of the keys
 /// a command names, those that move the focus, activate, dismiss or type are
@@ -90,8 +96,18 @@ pub struct MenuBar {
 /// One menu of the bar.
 #[derive(Clone)]
 struct BarMenu {
+    stands: Stands,
     title: Rc<str>,
     entries: Vec<MenuEntry>,
+}
+
+/// Where a menu of the bar stands, or the entry a system with a bar of its own
+/// keeps in the application's menu, which is then a [`BarMenu`] for itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stands {
+    At(BarPlace),
+    Settings,
+    Quit,
 }
 
 /// The menus every desktop knows, whose titles the bar says itself in the
@@ -188,6 +204,7 @@ impl MenuBar {
         entries: impl IntoIterator<Item = MenuEntry>,
     ) -> Self {
         self.own.push(BarMenu {
+            stands: Stands::At(BarPlace::Own),
             title: title.into(),
             entries: entries.into_iter().collect(),
         });
@@ -202,20 +219,40 @@ impl MenuBar {
         self
     }
 
-    /// The menus that have something to show, in the order of the strip.
-    /// `title` names those every desktop knows.
-    fn arranged(&self, title: impl Fn(StandardMenu) -> Rc<str>) -> Rc<[BarMenu]> {
+    /// The menus that have something to show, in the order of the bar.
+    /// `title` names those every desktop knows. In the system's bar
+    /// (`in_system`) the settings and the quitting stand apart, at the end;
+    /// in the strip they end Edit and File.
+    fn arranged(&self, in_system: bool, title: impl Fn(StandardMenu) -> Rc<str>) -> Rc<[BarMenu]> {
         let last = |entries: &[MenuEntry], command: Option<&GestureCommand>| {
             let mut entries = entries.to_vec();
-            if let Some(command) = command {
+            if let Some(command) = command.filter(|_| !in_system) {
                 entries.extend([MenuEntry::separator(), command.clone().into()]);
             }
             entries
         };
         let standard = |menu, entries| BarMenu {
+            stands: Stands::At(match menu {
+                StandardMenu::File => BarPlace::File,
+                StandardMenu::Edit => BarPlace::Edit,
+                StandardMenu::View => BarPlace::View,
+                StandardMenu::Window => BarPlace::Window,
+                StandardMenu::Help => BarPlace::Help,
+            }),
             title: title(menu),
             entries,
         };
+        let apart = [
+            (Stands::Settings, self.settings.as_ref()),
+            (Stands::Quit, self.quit.as_ref()),
+        ];
+        let apart = apart.into_iter().filter_map(|(stands, command)| {
+            Some(BarMenu {
+                stands,
+                title: Rc::from(""),
+                entries: vec![command.filter(|_| in_system)?.clone().into()],
+            })
+        });
         let before = [
             standard(StandardMenu::File, last(&self.file, self.quit.as_ref())),
             standard(StandardMenu::Edit, last(&self.edit, self.settings.as_ref())),
@@ -229,6 +266,7 @@ impl MenuBar {
             .into_iter()
             .chain(self.own.iter().cloned())
             .chain(after)
+            .chain(apart)
             .filter(|menu| menu.commands().next().is_some())
             .collect()
     }
@@ -237,7 +275,7 @@ impl MenuBar {
 impl MenuBar {
     /// Which titles the strip has, in order.
     fn shape(&self) -> Vec<Rc<str>> {
-        let menus = self.arranged(|menu| Rc::from(format!("{menu:?}")));
+        let menus = self.arranged(false, |menu| Rc::from(format!("{menu:?}")));
         menus.iter().map(|menu| Rc::clone(&menu.title)).collect()
     }
 }

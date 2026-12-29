@@ -19,9 +19,18 @@ use flui_platform::{
 
 use crate::observation::{Observation, Phase, Subscription, WeakObservation};
 
+mod fullscreen_hold;
+mod menu_bar;
+mod orientation_hold;
 mod popup;
 mod screen_hold;
 
+pub use fullscreen_hold::FullscreenHold;
+use fullscreen_hold::FullscreenHolds;
+use menu_bar::MenuBarClaims;
+pub use menu_bar::WindowMenuBar;
+pub use orientation_hold::OrientationHold;
+use orientation_hold::OrientationHolds;
 use popup::Popups;
 pub use popup::{PopupPlace, ShowPopupError, WindowPopup};
 pub use screen_hold::ScreenHold;
@@ -67,7 +76,10 @@ struct Shared {
     /// the UI runtime's request for a frame.
     on_present_change: RefCell<Option<Rc<dyn Fn()>>>,
     screen: ScreenHolds,
+    orientation: OrientationHolds,
+    fullscreen: FullscreenHolds,
     popups: Popups,
+    menu_bar: MenuBarClaims,
 }
 
 impl Shared {
@@ -304,12 +316,18 @@ impl WindowHandle {
         self.submit(WindowCommand::SetFrame(frame))
     }
 
-    /// Enter a mode; [`WindowMode::Normal`] restores from any other.
+    /// Enter a mode; [`WindowMode::Normal`] restores from any other. A
+    /// [`FullscreenHold`] that stands does not set it back.
     ///
     /// # Errors
     /// As [`Self::set_title`].
     pub fn set_mode(&self, mode: WindowMode) -> Result<(), SubmitError> {
-        self.submit(WindowCommand::SetMode(mode))
+        self.submit(WindowCommand::SetMode(mode))?;
+        // A minimized window comes back in the mode it had.
+        if mode != WindowMode::Minimized {
+            self.open()?.fullscreen.mode_was_set(mode);
+        }
+        Ok(())
     }
 
     /// Show the window.
@@ -539,7 +557,10 @@ impl WindowSource {
                 frame_latency: Cell::new(None),
                 on_present_change: RefCell::new(None),
                 screen: ScreenHolds::default(),
+                orientation: OrientationHolds::default(),
+                fullscreen: FullscreenHolds::default(),
                 popups: Popups::default(),
+                menu_bar: MenuBarClaims::default(),
             }),
             states: Observation::transient(),
             published: Cell::new(None),
@@ -567,6 +588,7 @@ impl WindowSource {
             self.shared.background_owed.set(true);
         }
         self.shared.screen.published(state.is_seen());
+        self.shared.fullscreen.published(state.mode);
         self.shared.popups.published(&state);
         let _ = self.states.commit(state, Phase::Open, |_| true);
     }
@@ -652,6 +674,7 @@ impl WindowSource {
     pub fn drain(&self) {
         let mut first = flui_foundation::panic::FirstPanic::new();
         first.contain(|| self.shared.follow_screen());
+        first.contain(|| self.shared.follow_fullscreen());
         self.shared.take_displaced_popups(&mut first);
         if self.shared.background_owed.replace(false) && !self.shared.closed.get() {
             first.contain(|| self.shared.background_changed());
@@ -661,7 +684,8 @@ impl WindowSource {
     }
 
     /// Close the window's handles: later calls answer closed and every
-    /// subscription and what hears of a popup is released. Idempotent.
+    /// subscription and what hears of a popup or of the menu bar is released.
+    /// Idempotent.
     pub fn close(&self) {
         self.shared.closed.set(true);
         self.states.begin_close();
@@ -669,6 +693,7 @@ impl WindowSource {
         let mut first = flui_foundation::panic::FirstPanic::new();
         first.contain(|| self.drain());
         self.shared.popups.release(&mut first);
+        self.shared.menu_bar.release(&mut first);
         first.resume();
     }
 }
@@ -679,6 +704,7 @@ impl Drop for WindowSource {
         let mut first = flui_foundation::panic::FirstPanic::new();
         self.states.release(&mut first);
         self.shared.popups.release(&mut first);
+        self.shared.menu_bar.release(&mut first);
     }
 }
 

@@ -56,15 +56,17 @@ use std::sync::Arc;
 use crate::owner::background::BackgroundWindow;
 use crate::owner::signal::{OwnerSignal, OwnerTurnSlot};
 use crate::owner::wake_deadline::{FrameCount, ScheduledTurn, TimedTurn, TurnTimer, WakeDeadline};
+use block2::DynBlock;
 use objc2::rc::{Allocated, Retained};
-use objc2::runtime::{AnyObject, NSObject};
+use objc2::runtime::{AnyObject, Bool, NSObject};
 use objc2::{ClassType, DefinedClass, MainThreadOnly, define_class};
 use objc2::{MainThreadMarker, Message};
 use objc2_foundation::{NSObjectProtocol, NSSet, NSString, NSUserActivity};
 use objc2_ui_kit::{
-    UIApplication, UIApplicationDelegate, UIBackgroundTaskIdentifier, UIOpenURLContext, UIScene,
-    UISceneActivationState, UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate,
-    UISceneSession, UIWindowScene,
+    UIApplication, UIApplicationDelegate, UIApplicationShortcutItem, UIBackgroundTaskIdentifier,
+    UIInterfaceOrientationMask, UIOpenURLContext, UIScene, UISceneActivationState,
+    UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIWindow,
+    UIWindowScene, UIWindowSceneDelegate,
 };
 use rustc_hash::FxHashSet;
 
@@ -1237,6 +1239,19 @@ define_class!(
             });
         }
 
+        /// Every orientation: UIKit turns a window to one that the
+        /// application and its root controller both allow, and the controller
+        /// answers for the window, by the package's list without a hold
+        /// (ADR-0567 §3).
+        #[unsafe(method(application:supportedInterfaceOrientationsForWindow:))]
+        fn supported_orientations(
+            &self,
+            _application: &UIApplication,
+            _window: Option<&UIWindow>,
+        ) -> UIInterfaceOrientationMask {
+            UIInterfaceOrientationMask::All
+        }
+
         /// UIKit asks the application to free memory it can rebuild: the
         /// system is close to terminating it.
         #[unsafe(method(applicationDidReceiveMemoryWarning:))]
@@ -1989,10 +2004,49 @@ define_class!(
     // SAFETY: every method of the protocol is optional and the delegate answers
     // only those declared above, with UIKit's signatures, on the main thread.
     unsafe impl UISceneDelegate for FluiSceneDelegate {}
+    // SAFETY: every method of the protocol is optional and the delegate answers
+    // only the one below, with UIKit's signature, on the main thread.
+    unsafe impl UIWindowSceneDelegate for FluiSceneDelegate {
+        /// The user chose a quick action of the icon while the scene was there; one
+        /// that launches it comes with its connection.
+        #[unsafe(method(windowScene:performActionForShortcutItem:completionHandler:))]
+        fn choose_quick_action(
+            &self,
+            scene: &UIWindowScene,
+            item: &UIApplicationShortcutItem,
+            done: &DynBlock<dyn Fn(Bool)>,
+        ) {
+            let opens = os_entry(
+                "a UIKit quick action",
+                false,
+                AfterPanic::Answer(|opens| opens),
+                || {
+                    shortcut_url(item).is_some_and(|url| {
+                        self.deliver_scene_event(
+                            scene,
+                            |origin| SceneAction::Open(origin, vec![url], flui_platform::Launch::Running),
+                            |_| {},
+                        )
+                    })
+                },
+            );
+            done.call((Bool::new(opens),));
+        }
+    }
 );
+
+/// The link of the quick action `item`, which is its type
+/// (`flui_system::quick_actions`), when it is no longer than an opened URL may be.
+/// One the application's `Info.plist` lists names its link there the same way.
+fn shortcut_url(item: &UIApplicationShortcutItem) -> Option<String> {
+    let link = item.r#type();
+    (link.len() <= flui_platform::MAX_OPENED_URL_LEN).then(|| link.to_string())
+}
+
 /// What a scene connects with: its URL contexts (a link of the application's
-/// scheme, a document handed over) and its web browsing activities (a
-/// universal link), bounded as [`absolute_strings`] bounds them.
+/// scheme, a document handed over), its web browsing activities (a
+/// universal link) and the quick action that launched it, bounded as
+/// [`absolute_strings`] bounds them.
 ///
 /// UIKit declares both sets nonnull, and answers nil for the contexts of a scene
 /// that no link opened, where the generated getter panics.
@@ -2012,6 +2066,7 @@ fn connection_urls(options: &UISceneConnectionOptions) -> Vec<String> {
             .iter()
             .flat_map(|activities| activities.iter())
             .filter_map(|activity| activity_url(&activity))
+            .chain(options.shortcutItem().as_deref().and_then(shortcut_url))
             .take(flui_platform::MAX_OPENED_ITEMS.saturating_sub(urls.len())),
     );
     urls
@@ -2042,7 +2097,7 @@ impl FluiSceneDelegate {
             (),
             AfterPanic::Answer(|()| ()),
             || {
-                self.deliver_scene_event(scene, action, |_| {});
+                let _ours = self.deliver_scene_event(scene, action, |_| {});
             },
         );
     }
@@ -2062,20 +2117,20 @@ impl FluiSceneDelegate {
             (),
             AfterPanic::Answer(|()| ()),
             || {
-                self.deliver_scene_event(scene, action, then);
+                let _ours = self.deliver_scene_event(scene, action, then);
             },
         );
     }
 
     /// The body of both boundaries: queue `action` of the scene's origin and
     /// run `then` on the loop, while the scene is the one this delegate
-    /// connected.
+    /// connected. Answers whether the loop took the action.
     fn deliver_scene_event(
         &self,
         scene: &UIScene,
         action: impl FnOnce(SceneOrigin) -> SceneAction,
         then: fn(&IOSLoop),
-    ) {
+    ) -> bool {
         use objc2::DefinedClass;
         let origin = self
             .ivars()
@@ -2087,9 +2142,15 @@ impl FluiSceneDelegate {
                     .filter(|current| std::ptr::eq::<UIScene>(&raw const **current, scene))
                     .map(|_| origin.clone())
             });
-        if let Some(origin) = origin {
-            FluiAppDelegate::with_platform(|platform| platform.enqueue(action(origin)));
-            FluiAppDelegate::with_platform(then);
-        }
+        let Some(origin) = origin else {
+            return false;
+        };
+        let queued = Cell::new(false);
+        FluiAppDelegate::with_platform(|platform| {
+            platform.enqueue(action(origin));
+            queued.set(true);
+        });
+        FluiAppDelegate::with_platform(then);
+        queued.get()
     }
 }

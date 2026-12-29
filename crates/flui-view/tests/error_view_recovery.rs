@@ -361,10 +361,7 @@ fn repeated_build_after_panic_stays_stable() {
 
     // Force a rebuild and run build_scope again: still exactly one ErrorView
     // child element, no extra nodes leaked, no unwind.
-    tree.get_mut(root_id)
-        .unwrap()
-        .element_mut()
-        .mark_needs_build();
+    tree.mark_needs_build(root_id);
     owner.schedule_build_for(root_id, 0, flui_view::RebuildReason::InitialMount);
     owner.build_scope(&mut tree);
 

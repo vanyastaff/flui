@@ -92,7 +92,8 @@ impl LayerDispatcher<'_> {
             | Layer::BackdropFilter(_)
             | Layer::ShaderMask(_)
             | Layer::MeshSurface(_)
-            | Layer::Popup(_) => {}
+            | Layer::Popup(_)
+            | Layer::OverPopups(_) => {}
         }
     }
 
@@ -178,7 +179,8 @@ impl LayerDispatcher<'_> {
             | Layer::BackdropFilter(_)
             | Layer::ShaderMask(_)
             | Layer::MeshSurface(_)
-            | Layer::Popup(_) => {}
+            | Layer::Popup(_)
+            | Layer::OverPopups(_) => {}
         }
     }
 

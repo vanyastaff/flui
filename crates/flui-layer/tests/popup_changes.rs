@@ -6,10 +6,10 @@ use std::time::Duration;
 use flui_foundation::geometry::{Corners, Edges, Matrix4, Rect, Size};
 use flui_foundation::{IdMint, PopupId, RenderId};
 use flui_layer::{
-    BoundaryContent, Chunk, ClipMotion, ClipRRectLayer, ClipTrack, ContentBuilder, CubicBezier,
-    CubicBezierTrack, DamageRegion, Effect, FollowerLayer, LayerLink, LeaderLayer, MotionTrack,
-    PopupLayer, SceneBackground, SceneNodeId, SceneOp, SceneOwner, SceneWriter, TrackTime,
-    TransformLayer, TransformTrack,
+    BoundaryContent, Chunk, ClipMotion, ClipRRectLayer, ClipRectLayer, ClipTrack, ContentBuilder,
+    CubicBezier, CubicBezierTrack, DamageRegion, Effect, FollowerLayer, LayerLink, LeaderLayer,
+    MotionTrack, OverPopupsLayer, PopupLayer, SceneBackground, SceneNodeId, SceneOp, SceneOwner,
+    SceneWriter, TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::Canvas;
 use flui_painting::paint::{Clip, FilterQuality, TextureId};
@@ -153,8 +153,29 @@ fn leaf(writer: &mut SceneWriter<'_>, node: SceneNodeId) -> SceneOp {
 /// A patch changes the surfaces of the popups whose pages it draws otherwise, the window's, or
 /// both, and a popup on the page of another has a page of its own.
 ///
-/// Red-check: note a page for any republished content that holds its layer, for a node of the
-/// window, or for one on the page of a popup above it.
+/// Red-check: note a page for any republished content that holds its layer.
+/// ```diff
+/// src/scene/popups.rs
+/// -    if Arc::ptr_eq(old, new) {
+/// -        return before.entry == after.entry;
+/// -    }
+/// -    same_run((old, Some(before.entry)), (new, Some(after.entry)))
+/// +    Arc::ptr_eq(old, new) && before.entry == after.entry
+/// ```
+///
+/// Red-check: note a page for a node of the window.
+/// ```diff
+/// src/scene/popups.rs
+/// -                let page = pages.iter_mut().find(|(id, _)| Some(*id) == popup);
+/// +                let page = pages.iter_mut().find(|(id, _)| popup.is_none_or(|popup| *id == popup));
+/// ```
+///
+/// Red-check: note a page for what is on the page of a popup above it.
+/// ```diff
+/// src/scene/popups.rs
+/// -                .any(|(_, layer)| layer.get() == at && Some(*layer) != top)
+/// +                .any(|_| false)
+/// ```
 pub(crate) fn damage_under_a_popup_counts_toward_its_surface() {
     let mut window = Window::new();
     let [side, page, inner] = window.nodes;
@@ -253,7 +274,13 @@ pub(crate) fn damage_under_a_popup_counts_toward_its_surface() {
 /// The page of a popup is another once another node shows it, though the node was there before,
 /// and none once nothing does.
 ///
-/// Red-check: note a page by the contents a patch published alone.
+/// Red-check: note a page by the contents a patch published alone, whichever node holds them.
+/// ```diff
+/// src/scene/popups.rs
+/// -    if before.node != after.node {
+/// -        return false;
+/// -    }
+/// ```
 pub(crate) fn a_popup_shown_by_another_node_has_another_page() {
     let (menu, _) = two_popups();
     let mut owner = SceneOwner::new();
@@ -291,7 +318,20 @@ pub(crate) fn a_popup_shown_by_another_node_has_another_page() {
 /// A follower on a page changes it as its leader in the window moves, and a track moves the page
 /// it is on alone.
 ///
-/// Red-check: leave the moved followers out of `Changes`, or answer for every track of the scene.
+/// Red-check: leave the moved followers out of `Changes`.
+/// ```diff
+/// src/scene/popups.rs
+/// -            for (_, follower) in changes.followers {
+/// -                mark(above.entry(*follower));
+/// -            }
+/// ```
+///
+/// Red-check: answer for every track of the scene.
+/// ```diff
+/// src/scene/popups.rs
+/// -            if shown.holds(Address { node, entry }) {
+/// +            if true {
+/// ```
 pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
     let (menu, submenu) = two_popups();
     let link = LayerLink::new();
@@ -388,6 +428,11 @@ pub(crate) fn a_page_follows_what_moves_it_from_the_window() {
 /// content, is no part of that other page.
 ///
 /// Red-check: compare the whole of the outer layer's scope.
+/// ```diff
+/// src/scene/popups.rs
+/// -                .any(|(_, layer)| layer.get() == at && Some(*layer) != top)
+/// +                .any(|_| false)
+/// ```
 pub(crate) fn a_popup_on_the_page_of_another_is_no_part_of_it() {
     let (menu, submenu) = two_popups();
     let mut owner = SceneOwner::new();
@@ -418,6 +463,12 @@ pub(crate) fn a_popup_on_the_page_of_another_is_no_part_of_it() {
 /// A follower on a page is found where one comes before it on its link as their leader moves.
 ///
 /// Red-check: note the followers the patch pairs, alone.
+/// ```diff
+/// src/scene/popups.rs
+/// -                    for (_, entry) in new.followers() {
+/// -                        mark(above.entry(Address { node, entry }));
+/// -                    }
+/// ```
 pub(crate) fn a_follower_on_a_page_is_found_past_one_that_arrives() {
     let (menu, _) = two_popups();
     let link = LayerLink::new();
@@ -461,6 +512,11 @@ pub(crate) fn a_follower_on_a_page_is_found_past_one_that_arrives() {
 /// entries in the same order.
 ///
 /// Red-check: compare the entries of a page without the depth each stands at.
+/// ```diff
+/// src/scene/popups.rs
+/// -            (Some((a, depth)), Some((b, now))) if depth == now && same_entry(old, a, new, b) => {}
+/// +            (Some((a, _)), Some((b, _))) if same_entry(old, a, new, b) => {}
+/// ```
 pub(crate) fn a_page_changes_as_a_recording_leaves_its_effect() {
     let (menu, _) = two_popups();
     let mut owner = SceneOwner::new();
@@ -491,7 +547,19 @@ pub(crate) fn a_page_changes_as_a_recording_leaves_its_effect() {
 /// A new image of a texture draws the page it is on again, and no other: not a page whose popup
 /// shows on it, nor one of a popup the window took out.
 ///
-/// Red-check: answer for every user of the texture, or for the detached ones too.
+/// Red-check: answer for every user of the texture.
+/// ```diff
+/// src/scene/popups.rs
+/// -        .any(|user| geometry.is_attached(user.node) && shown.holds(*user))
+/// +        .any(|user| geometry.is_attached(user.node))
+/// ```
+///
+/// Red-check: answer for the detached users too.
+/// ```diff
+/// src/scene/popups.rs
+/// -        .any(|user| geometry.is_attached(user.node) && shown.holds(*user))
+/// +        .any(|user| shown.holds(*user))
+/// ```
 pub(crate) fn a_texture_draws_the_page_it_is_on() {
     let (menu, submenu) = two_popups();
     let [window, on_menu, on_submenu] = [1, 2, 3].map(TextureId::new);
@@ -529,4 +597,366 @@ pub(crate) fn a_texture_draws_the_page_it_is_on() {
     owner.writer().push(publish(root, empty));
     owner.apply(SURFACE).expect("the menu leaves");
     assert!(!owner.current().popup_draws(submenu, [on_submenu]));
+}
+
+/// What a window draws over its popups is on the surface of each whose page it meets, at its place
+/// from the corner of the page in device pixels, and a patch that changes it there changes that
+/// page alone: not one it does not meet, nor one it stands beside.
+///
+/// Red-check: note no page for it.
+/// ```diff
+/// src/scene/popups.rs
+/// -        note_what_is_over((base, next), &mut pages, changes);
+/// ```
+///
+/// Red-check: note every page of the window.
+/// ```diff
+/// src/scene/popups.rs
+/// -        if !kept || before.next().is_some() {
+/// +        if true {
+/// ```
+///
+/// Red-check: place it from the page's corner in the page layer's own space, not in the window.
+/// ```diff
+/// src/scene/geometry/over_page.rs
+/// -        let (left, top) = to_window.project_plane_point(page.left(), page.top())?;
+/// +        let (left, top) = (page.left(), page.top());
+/// ```
+pub(crate) fn what_is_over_the_popups_is_on_the_pages_it_meets() {
+    let (menu, other) = two_popups();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let [over, held] = [writer.mint_node(), writer.mint_node()];
+    let op = leaf(&mut writer, held);
+    writer.push(op);
+    let on_page = recorded(&mut writer);
+    let shown = |content: &mut ContentBuilder| {
+        under(content, OverPopupsLayer, |content| {
+            content.slot(held);
+        });
+    };
+    let mut content = BoundaryContent::builder();
+    shown(&mut content);
+    writer.push(publish(over, content.finish()));
+    // A window of two device pixels to one, with a page 100 by 10 at (200, 100) and one at (0, 50).
+    let mut content = BoundaryContent::builder();
+    let scaled = |at| TransformLayer::at_rest(at);
+    under(
+        &mut content,
+        scaled(Matrix4::scaling(2.0, 2.0, 1.0)),
+        |window| {
+            for (popup, x, y) in [(menu, 200.0, 100.0), (other, 0.0, 50.0)] {
+                let at = scaled(Matrix4::translation(x, y, 0.0));
+                under(window, at, |window| {
+                    under(window, popup_layer(popup, 100.0), |page| {
+                        page.chunk(Arc::clone(&on_page));
+                    });
+                });
+            }
+            // It cuts all of it in the window.
+            under(window, ClipRectLayer::new(AREA, Clip::HardEdge), |window| {
+                window.slot(over);
+            });
+        },
+    );
+    writer.push(publish(root, content.finish()));
+    owner.apply(SURFACE).expect("the window applies");
+
+    type Edit<'a> = &'a dyn Fn(&mut SceneWriter<'_>);
+    let to = |x, y| move |writer: &mut SceneWriter<'_>| writer.push(place(over, x, y));
+    let draws_again = |writer: &mut SceneWriter<'_>| {
+        let op = leaf(writer, held);
+        writer.push(op);
+    };
+    let inner_moves = |writer: &mut SceneWriter<'_>| writer.push(place(held, 1.0, 0.0));
+    let twice = |writer: &mut SceneWriter<'_>| {
+        let mut content = BoundaryContent::builder();
+        for _ in 0..2 {
+            under(&mut content, OverPopupsLayer, |_| {});
+        }
+        writer.push(publish(over, content.finish()));
+    };
+    // Whether the page of each changed, and where the layer is on it.
+    type Row<'a> = (&'a str, Edit<'a>, [bool; 2], [Option<(f64, f64)>; 2]);
+    let rows: [Row<'_>; 9] = [
+        (
+            "onto the menu",
+            &to(195.0, 95.0),
+            [true, false],
+            [Some((-10.0, -10.0)), None],
+        ),
+        (
+            "where it is",
+            &to(195.0, 95.0),
+            [false; 2],
+            [Some((-10.0, -10.0)), None],
+        ),
+        (
+            "along the menu",
+            &to(250.0, 95.0),
+            [true, false],
+            [Some((100.0, -10.0)), None],
+        ),
+        (
+            "drawn again",
+            &draws_again,
+            [true, false],
+            [Some((100.0, -10.0)), None],
+        ),
+        (
+            "what it holds moved",
+            &inner_moves,
+            [true, false],
+            [Some((100.0, -10.0)), None],
+        ),
+        (
+            "what it holds put where it is",
+            &inner_moves,
+            [false; 2],
+            [Some((100.0, -10.0)), None],
+        ),
+        (
+            "onto the other",
+            &to(5.0, 55.0),
+            [true, true],
+            [None, Some((10.0, 10.0))],
+        ),
+        ("off both", &to(150.0, 0.0), [false, true], [None; 2]),
+        ("drawn again off both", &draws_again, [false; 2], [None; 2]),
+    ];
+    let mut run = |what: &str, edit: Edit<'_>| {
+        let before = owner.current().clone();
+        edit(&mut owner.writer());
+        owner.apply(SURFACE).expect("the patch applies");
+        let now = owner.current();
+        [menu, other].map(|popup| {
+            let corners: Vec<_> = now
+                .over_popup(popup)
+                .map(|(_, to_page)| {
+                    let (x, y) = to_page.transform_point(0.0, 0.0);
+                    let far = to_page.transform_point(10.0, 10.0);
+                    assert_eq!(far, (x + 20.0, y + 20.0), "{what}");
+                    (x, y)
+                })
+                .collect();
+            assert!(corners.len() <= 1, "{what}");
+            let changed = now.popup_changed(popup) != before.popup_changed(popup);
+            (changed, corners.first().copied())
+        })
+    };
+    for (what, edit, changed, at) in rows {
+        let expected = [(changed[0], at[0]), (changed[1], at[1])];
+        assert_eq!(run(what, edit), expected, "{what}");
+    }
+    // Two that draw nothing meet no page.
+    let _ = run("onto the menu again", &to(195.0, 95.0));
+    assert_eq!(run("holds nothing", &twice)[0], (true, None));
+}
+
+/// What moves or is textured over the popups is drawn again on the page it is over, and what is on
+/// the page of a popup itself is that page's alone, though it asks to be over the popups.
+///
+/// Red-check: answer `popup_moved` and `popup_draws` for the page alone.
+/// ```diff
+/// src/scene/popups.rs
+/// -            over: over.map(|(at, _)| at).collect(),
+/// +            over: SmallVec::new(),
+/// ```
+///
+/// Red-check: show a layer under a popup over the others.
+/// ```diff
+/// src/scene/popups.rs
+/// -                Above::new(geometry).entry(at).is_some()
+/// +                false
+/// ```
+pub(crate) fn what_moves_over_a_popup_moves_its_page() {
+    let (menu, submenu) = two_popups();
+    let texture = TextureId::new(1);
+    let start = TrackTime::from_nanos(5_000_000);
+    let whole = Duration::from_millis(100);
+    let slide = CubicBezierTrack::try_new(CubicBezier::EASE_IN_OUT, start, whole, 0.0, 9.0);
+    let slide: MotionTrack = slide.expect("a curve track").into();
+    let slides =
+        TransformLayer::tracked(Matrix4::IDENTITY, TransformTrack::translation(slide, slide));
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let mut canvas = Canvas::new();
+    canvas.draw_texture(texture, AREA, None, FilterQuality::Low, 1.0);
+    let version = writer.next_content_version().expect("a version");
+    let textured = Arc::new(Chunk::new(RenderId::new(3), 0, version, canvas.finish()));
+    let over = |content: &mut ContentBuilder| {
+        under(content, OverPopupsLayer, |content| {
+            under(content, slides.clone(), |content| {
+                content.chunk(Arc::clone(&textured));
+            });
+        });
+    };
+    // On the page of the submenu, or in the window, beside the menu's page.
+    // Or in the window apart from both.
+    let mut shown = |on_submenu: bool, apart: f64| {
+        let mut content = BoundaryContent::builder();
+        under(&mut content, popup_layer(menu, 10.0), |_| {});
+        under(&mut content, popup_layer(submenu, 10.0), |page| {
+            if on_submenu {
+                over(page);
+            }
+        });
+        if !on_submenu {
+            let at = TransformLayer::at_rest(Matrix4::translation(apart, 0.0, 0.0));
+            under(&mut content, at, |content| over(content));
+        }
+        owner.writer().push(publish(root, content.finish()));
+        owner.apply(SURFACE).expect("the window applies");
+        let version = owner.current();
+        [menu, submenu].map(|popup| {
+            let answers = [
+                version.over_popup(popup).next().is_some(),
+                version.popup_moved(popup, start, start.saturating_add(whole)),
+                version.popup_draws(popup, [texture]),
+            ];
+            answers.map(usize::from)
+        })
+    };
+    assert_eq!(shown(false, 0.0), [[1, 1, 1], [1, 1, 1]], "over both");
+    assert_eq!(shown(false, 100.0), [[0; 3]; 2], "over neither");
+    assert_eq!(shown(true, 0.0), [[0, 0, 0], [0, 1, 1]], "on one");
+}
+
+/// Two layers over one page are on it in the order the window paints them, whichever was published
+/// last, and the page is drawn again where they change places. One inside another is drawn with it,
+/// and one that holds the popup itself lies under its page.
+///
+/// Red-check: answer them in the order they are indexed.
+/// ```diff
+/// src/scene/popups.rs
+/// -                over.sort_by_cached_key(|over| painted_at(geometry, *over));
+/// ```
+///
+/// Red-check: leave out the rule that one inside another is held.
+/// ```diff
+/// src/scene/popups.rs
+/// -                    || (self.over.iter()).any(|over| !under(*over) && geometry.is_inside(at, *over))
+/// ```
+///
+/// Red-check: leave out that one which holds the popup holds nothing.
+/// ```diff
+/// src/scene/popups.rs
+/// -                    || (self.over.iter()).any(|over| !under(*over) && geometry.is_inside(at, *over))
+/// +                    || (self.over.iter()).any(|over| geometry.is_inside(at, *over))
+/// ```
+pub(crate) fn what_is_over_a_popup_is_in_the_order_of_the_window() {
+    let (menu, _) = two_popups();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let nodes = [writer.mint_node(), writer.mint_node()];
+    let holds = |writer: &mut SceneWriter<'_>, at, layers: usize| {
+        let mut content = BoundaryContent::builder();
+        for _ in 0..layers {
+            content.push_effect(OverPopupsLayer, RenderId::new(2), 0);
+        }
+        content.chunk(recorded(writer));
+        for _ in 0..layers {
+            content.pop_effect();
+        }
+        writer.push(publish(at, content.finish()));
+    };
+    for node in nodes {
+        holds(&mut writer, node, 1);
+    }
+    let beside = recorded(&mut writer);
+    let window = |nodes: [SceneNodeId; 2], holds_popup: bool| {
+        let mut content = BoundaryContent::builder();
+        if holds_popup {
+            content.push_effect(OverPopupsLayer, RenderId::new(3), 0);
+        }
+        under(&mut content, popup_layer(menu, 10.0), |_| {});
+        if holds_popup {
+            content.chunk(Arc::clone(&beside));
+            content.pop_effect();
+        }
+        for node in nodes {
+            content.slot(node);
+        }
+        publish(root, content.finish())
+    };
+    writer.push(window(nodes, false));
+    owner.apply(SURFACE).expect("the window applies");
+    let mut apply = |edit: &dyn Fn(&mut SceneWriter<'_>)| {
+        edit(&mut owner.writer());
+        owner.apply(SURFACE).expect("the patch applies");
+        let version = owner.current();
+        let over: Vec<_> = version.over_popup(menu).map(|(at, _)| at.node).collect();
+        (version.popup_changed(menu) == Some(version.id()), over)
+    };
+    let [first, second] = nodes;
+    assert_eq!(apply(&|_| ()).1, [first, second]);
+    let again = apply(&|writer| holds(writer, first, 2));
+    assert_eq!(again, (true, vec![first, second]), "one inside another");
+    let swapped = apply(&|writer| writer.push(window([second, first], false)));
+    assert_eq!(swapped, (true, vec![second, first]));
+    let held = apply(&|writer| writer.push(window([second, first], true)));
+    assert_eq!(held.1, [second, first], "it holds the popup");
+    let both = apply(&|writer| {
+        let mut content = BoundaryContent::builder();
+        under(&mut content, OverPopupsLayer, |content| {
+            under(content, popup_layer(menu, 10.0), |_| {});
+            content.slot(first);
+        });
+        content.slot(second);
+        writer.push(publish(root, content.finish()));
+    });
+    assert_eq!(
+        both.1,
+        [first, second],
+        "it holds the popup and one of them"
+    );
+    let empty = apply(&|writer| {
+        let mut content = BoundaryContent::builder();
+        under(&mut content, popup_layer(menu, 0.0), |_| {});
+        content.slot(first);
+        writer.push(publish(root, content.finish()));
+    });
+    assert_eq!(empty.1, [], "a page of no area");
+}
+
+/// The page of a popup under a scale is drawn at the window's, so what goes over it is there as far
+/// as the page is drawn, not as far as it would be in the window.
+///
+/// Red-check: bound the page by the place it has in the window.
+/// ```diff
+/// src/scene/geometry/over_page.rs
+/// -            shown.width().max(page.width()),
+/// -            shown.height().max(page.height()),
+/// +            shown.width(),
+/// +            shown.height(),
+/// ```
+pub(crate) fn a_page_under_a_scale_is_whole_for_what_is_over_it() {
+    let (menu, _) = two_popups();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let over = writer.mint_node();
+    let mut content = BoundaryContent::builder();
+    let ink = recorded(&mut writer);
+    under(&mut content, OverPopupsLayer, |content| {
+        content.chunk(ink);
+    });
+    writer.push(publish(over, content.finish()));
+    let mut content = BoundaryContent::builder();
+    let half = TransformLayer::at_rest(Matrix4::scaling(0.5, 0.5, 1.0));
+    under(&mut content, half, |content| {
+        under(content, popup_layer(menu, 100.0), |_| {});
+    });
+    content.slot(over);
+    writer.push(publish(root, content.finish()));
+    owner.apply(SURFACE).expect("the window applies");
+    for (x, meets) in [(70.0, true), (110.0, false)] {
+        owner.writer().push(place(over, x, 0.0));
+        owner.apply(SURFACE).expect("the window applies");
+        let on_page = owner.current().over_popup(menu).next().is_some();
+        assert_eq!(on_page, meets, "{x}");
+    }
 }

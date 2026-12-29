@@ -56,7 +56,7 @@ enum Why {
 impl BoundsRefit {
     /// Brings `next`'s stored bounds up to date with the patch that made it
     /// from `base`, whose stored bounds are. `moved` holds the followers
-    /// whose transform the patch changed, by their address in either version;
+    /// the patch moved, showed or hid, by their address in either version;
     /// `reads` counts the effects and slots read to do so.
     pub(super) fn run(
         &mut self,
@@ -110,7 +110,7 @@ impl BoundsRefit {
             };
             let scope = taken.unwrap_or_else(|| {
                 let geometry = Geometry::new(next);
-                *reads += geometry.structural_len(node) as u64;
+                *reads += geometry.subtree_reads(node) as u64;
                 geometry.subtree_scope(node)
             });
             // What is not finite has no bound to store.

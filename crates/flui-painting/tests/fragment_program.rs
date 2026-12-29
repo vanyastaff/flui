@@ -142,6 +142,21 @@ fn a_program_naming_a_slot_texture_or_sampler_is_refused() {
              fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { return flui_image(0u, uv); }",
         ),
         (
+            "redefining flui_image_grad",
+            "fn flui_image_grad(slot: u32) -> vec4<f32> { return vec4<f32>(f32(slot)); }
+             fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> { return flui_image_grad(0u); }",
+        ),
+        (
+            "redefining flui_uv_dx",
+            "fn flui_uv_dx() -> vec2<f32> { return vec2<f32>(0.0); }
+             fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { return uv.xyxy; }",
+        ),
+        (
+            "redefining flui_uv_dy",
+            "fn flui_uv_dy() -> vec2<f32> { return vec2<f32>(0.0); }
+             fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { return uv.xyxy; }",
+        ),
+        (
             "redefining flui_input",
             "fn flui_input(offset: vec2<f32>) -> vec4<f32> { return vec4<f32>(offset, 0.0, 1.0); }
              fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> { return flui_input(vec2<f32>(0.0)); }",

@@ -127,6 +127,7 @@ mod agent_serve;
 mod agent_side;
 mod agent_stability;
 mod agent_step;
+mod agent_surfaces;
 mod agent_trail;
 mod agent_typing;
 mod agent_wait;
@@ -149,6 +150,7 @@ mod sampling;
 mod settlement;
 mod tracks;
 mod unsettled;
+pub use unsettled::TurnDue;
 
 pub use crate::runtime_services::RuntimeHostServices;
 pub(crate) use agent::AgentError;
@@ -341,6 +343,8 @@ pub struct UiRuntime {
     window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
     /// The ticks of a window's motion tracks ([`RuntimeHostServices::with_track_ticks`]).
     track_ticks: Option<crate::runtime_services::TrackTicksSource>,
+    /// Whether frames move the motion tracks ([`RuntimeHostServices::with_tracks_in_frames`]).
+    tracks_in_frames: bool,
     /// The fan-out of the host's native journal, once the host attached one: the recordings of
     /// the `native` layer join it.
     native_lines: RefCell<Option<agent_record::NativeLines>>,

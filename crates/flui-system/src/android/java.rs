@@ -27,9 +27,12 @@
 //! the listener interfaces `Java::proxy` implements.
 
 mod alert;
+mod app;
 mod keystore;
 mod notify;
 mod saf;
+mod shortcuts;
+mod spelling;
 mod starts;
 
 use flui_foundation::sync::CrossThreadMutex;
@@ -64,6 +67,8 @@ use crate::off_owner::OffOwner;
 use crate::os::Os;
 use crate::owner::android::native_call::jni_native;
 use crate::providers::{Providers, Provision};
+use crate::quick_actions::lane::LaneQuickActions;
+use crate::quick_actions::{QuickActionCapability, QuickActions};
 use crate::secrets::lane::{LaneSecrets, blocking};
 use crate::secrets::sealed::SealedFiles;
 use crate::secrets::{SecretCapability, Secrets};
@@ -71,27 +76,30 @@ use crate::share::{Share, ShareCapability};
 use crate::user_dirs::{UserDirCapability, UserDirs};
 
 /// What a call Android makes through a `FluiCallback` runs: it is given the
-/// calling thread's environment, the interface method's name, and the `int`
-/// the method carries (`OnClickListener.onClick`'s button), else 0.
-type Called = Box<dyn FnMut(&mut Env<'_>, &str, i32) + Send>;
+/// calling thread's environment, the interface method's name, the `int`
+/// the method carries (`OnClickListener.onClick`'s button), else 0, and the
+/// method's first argument, else `null`.
+type Called = Box<dyn FnMut(&mut Env<'_>, &str, i32, &JObject<'_>) + Send>;
 
 /// The closure one `FluiCallback` runs, for as long as Java holds the
 /// object.
 struct CallbackSlot(CrossThreadMutex<Option<Called>>);
 
 impl CallbackSlot {
-    fn new(called: impl FnMut(&mut Env<'_>, &str, i32) + Send + 'static) -> Arc<Self> {
+    fn new(
+        called: impl FnMut(&mut Env<'_>, &str, i32, &JObject<'_>) + Send + 'static,
+    ) -> Arc<Self> {
         Arc::new(Self(CrossThreadMutex::new(Some(Box::new(called)))))
     }
 
     /// Run the closure for one call. It runs outside the lock, so a call
     /// Android makes from inside it finds nothing to run and returns.
-    fn call(&self, env: &mut Env<'_>, method: &str, argument: i32) {
+    fn call(&self, env: &mut Env<'_>, method: &str, argument: i32, first: &JObject<'_>) {
         let taken = self.0.lock().take();
         let Some(mut called) = taken else {
             return;
         };
-        called(env, method, argument);
+        called(env, method, argument, first);
         *self.0.lock() = Some(called);
     }
 }
@@ -102,6 +110,7 @@ extern "system" fn called<'local>(
     handle: jlong,
     method: JString<'local>,
     argument: jint,
+    first: JObject<'local>,
 ) {
     jni_native(
         "FluiCallback.called",
@@ -117,7 +126,7 @@ extern "system" fn called<'local>(
                 // it is not collected, and `released`, the one place the
                 // reference is given back, has not run for it.
                 let slot = unsafe { &*(handle as *const CallbackSlot) };
-                slot.call(env, &method, argument);
+                slot.call(env, &method, argument, &first);
             }
             Ok(())
         },
@@ -419,12 +428,12 @@ impl Java {
         // whose parameters are the JNI environment, the receiver (the
         // callback for the instance method `called`, the class for the
         // static `released`), and what each signature names: a `long`, a
-        // `String` and an `int`, and a `long`; each returns `void`.
+        // `String`, an `int` and an `Object`, and a `long`; each returns `void`.
         let natives = unsafe {
             [
                 NativeMethod::from_raw_parts(
                     jni_str!("called"),
-                    jni_str!("(JLjava/lang/String;I)V"),
+                    jni_str!("(JLjava/lang/String;ILjava/lang/Object;)V"),
                     called as *mut std::ffi::c_void,
                 ),
                 NativeMethod::from_raw_parts(
@@ -597,8 +606,8 @@ fn host<C: Capability>(
 }
 
 /// The Android providers: the launcher, the file dialogs, the message box,
-/// the share sheet, the user's folders, the system information and the
-/// grants; autostart, global shortcuts, the launcher entry and the jump list
+/// the share sheet, the user's folders, the system information, the grants
+/// and the quick actions; autostart, global shortcuts and the launcher entry
 /// are refused, since an Android application has none of them.
 pub(crate) fn providers() -> Providers {
     Providers {
@@ -708,9 +717,26 @@ pub(crate) fn providers() -> Providers {
                 ctx,
             ))
         }),
+        spelling: Provision::provided(spelling::provide),
         autostart: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         global_shortcuts: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         taskbar: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-        jump_list: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+        quick_actions: Provision::provided(|ctx: &ProviderContext<'_>| {
+            let (activity, java) = host::<QuickActionCapability>(ctx, Reach::FrameworkOnly)?;
+            let refusal = Unsupported::of::<QuickActionCapability>;
+            let has_them = shortcuts::has_shortcuts(&activity)
+                .ok_or(refusal(UnsupportedReason::Unavailable))?;
+            if !has_them {
+                return Err(refusal(UnsupportedReason::NotOnThisDevice));
+            }
+            let list = shortcuts::DynamicShortcuts::of(java, &activity)
+                .ok_or(refusal(UnsupportedReason::Unavailable))?;
+            QuickActions::try_new(
+                LaneQuickActions::new(ctx, OffOwner::clone(&OffOwner::of(ctx)), move || {
+                    list.clone()
+                }),
+                ctx,
+            )
+        }),
     }
 }

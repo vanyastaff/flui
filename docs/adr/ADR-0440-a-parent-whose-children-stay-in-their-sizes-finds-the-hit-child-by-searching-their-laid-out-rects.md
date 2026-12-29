@@ -25,7 +25,7 @@ and 6 078 at 3 000 (`perf/baseline/dashboard_hover_row_{300,3000}.toml`).
 A flex lays its children out one after another along its main axis, so the child under a point is
 the one whose laid-out interval holds the point's main coordinate, which a binary search finds.
 The search is only right if no child is hit outside its own laid-out rect, and nothing held a child
-to that: a `RenderTransform`, a `RenderFractionalTranslation`, a `RenderRotatedBox`, a
+to that: a `RenderTransform`, a `RenderFractionalTranslation`, a
 `RenderAnimatedTransform`, a follower, a `RenderContainer` with a transform and a `RenderHitSlop`
 are all hit outside their size on purpose, and any `hit_test` may claim a point its walk hands it.
 Which nodes may a parent leave out of a hit test, who guarantees it, and in which crate does the

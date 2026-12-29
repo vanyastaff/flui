@@ -402,6 +402,8 @@ mod recording;
 mod rich_text_example;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
+#[path = "scene3d_environment_map.rs"]
+mod scene3d_environment_map;
 
 #[test]
 fn scene3d_contract() {
@@ -414,12 +416,20 @@ fn scene3d_contract() {
                 s3d::glb_roundtrip_and_malformed_chunk_rejection,
             ),
             (
+                "the_made_meshes_face_outwards_and_carry_pictures_unmirrored",
+                s3d::the_made_meshes_face_outwards_and_carry_pictures_unmirrored,
+            ),
+            (
                 "bvh_sah_split_and_watertight_raycast",
                 s3d::bvh_sah_split_and_watertight_raycast,
             ),
             (
                 "scene3d_draw_ops_bounds_finiteness_and_fingerprint",
                 s3d::scene3d_draw_ops_bounds_finiteness_and_fingerprint,
+            ),
+            (
+                "a_ray_answers_every_instance_nearest_first",
+                s3d::a_ray_answers_every_instance_nearest_first,
             ),
             (
                 "punctual_lights_and_radiance_reach_equality_and_fingerprint",
@@ -456,8 +466,12 @@ mod placeholder_spans;
 mod shape_cache;
 #[path = "shapes_contract.rs"]
 mod shapes_contract;
+#[path = "shared_text.rs"]
+mod shared_text;
 #[path = "skip_ink.rs"]
 mod skip_ink;
+#[path = "soft_hyphen.rs"]
+mod soft_hyphen;
 #[path = "text_boundaries.rs"]
 mod text_boundaries;
 #[path = "text_context.rs"]
@@ -540,6 +554,10 @@ fn text_fill_contract() {
             (
                 "a_new_gradient_shapes_and_lays_out_nothing",
                 tf::a_new_gradient_shapes_and_lays_out_nothing,
+            ),
+            (
+                "a_colour_given_at_paint_fills_what_names_none",
+                tf::a_colour_given_at_paint_fills_what_names_none,
             ),
             (
                 "two_trees_over_one_shaping_keep_their_gradients",
@@ -1162,6 +1180,11 @@ fn value_contract() {
             (
                 "spoken_text_compares_without_being_built",
                 values::spoken_text_compares_without_being_built,
+            ),
+            #[cfg(feature = "serde")]
+            (
+                "a_spans_rare_parts_are_serialized_and_printed_as_its_own",
+                values::a_spans_rare_parts_are_serialized_and_printed_as_its_own,
             ),
             (
                 "image_transforms_refuse_what_they_cannot_invert",

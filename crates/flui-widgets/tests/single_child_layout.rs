@@ -9,6 +9,7 @@ use flui_foundation::geometry::{Axis, EdgeInsets, Offset, Size};
 use flui_objects::{RenderFractionalTranslation, RenderTransform};
 use flui_painting::{Alignment, BoxFit};
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_view::IntoView;
@@ -322,9 +323,11 @@ pub(crate) fn painting_transforms_hand_their_options_to_the_render_object() {
                 .transform_hit_tests(transform_hit_tests)
                 .child(leaf()),
         ));
-        let read = t.frame().read_all::<RenderFractionalTranslation, bool>(
-            RenderFractionalTranslation::transform_hit_tests,
-        );
+        let read = t
+            .frame()
+            .read_all::<Mounted<RenderFractionalTranslation>, bool>(|shown| {
+                shown.configuration().transform_hit_tests()
+            });
         assert_eq!(
             read.into_iter()
                 .map(|(_, value)| value)

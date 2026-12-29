@@ -13,6 +13,7 @@ mod ahead;
 mod batches;
 mod bindings;
 mod dfg;
+mod environments;
 #[cfg(all(test, feature = "testing"))]
 pub(crate) use dfg::sample_dfg;
 mod cards;
@@ -28,6 +29,7 @@ mod pipelines;
 mod recording;
 mod resources;
 mod uniforms;
+mod visibility;
 
 pub(crate) use ahead::{ScenesAhead, join_scenes_ahead};
 pub(crate) use kept::{ResolvedImage, SceneImageCache, SceneImageHolder, UnlentCaches};
@@ -43,7 +45,14 @@ use crate::{
     error::Result,
     record::instancing::TextureInstance,
     replay::{GpuReplay, GroupCompositeSpec, ReplayContext},
-    resources::{GpuResources, texture_pool::PooledTexture},
+    resources::{
+        GpuResources,
+        image_range::ImageRangeBinding,
+        texture_cache::{
+            CachedTexture, TexelRoute, TextureKey, TextureLoadError, WholeImageReader,
+        },
+        texture_pool::PooledTexture,
+    },
 };
 
 const SHADOW_MAP_SIZE: u32 = 1024;
@@ -258,21 +267,29 @@ impl GpuReplay {
         drawn
     }
 
-    /// Draws each of `surfaces` into a pooled texture of its own size, which
-    /// `textures` holds under the same index.
+    /// Draws each of `surfaces` that `levels_of` answers levels for, by its index and size, into level
+    /// zero of a pooled texture of that size and as many levels, which
+    /// `textures` holds under the same index. The levels after it are the caller's to draw.
     pub(super) fn rasterize_live_surfaces(
         &mut self,
         surfaces: &[IsolatedSurface],
-        textures: &mut Vec<PooledTexture>,
+        levels_of: impl Fn(usize, (u32, u32)) -> Option<u32>,
+        textures: &mut Vec<Option<PooledTexture>>,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<()> {
         textures.clear();
-        for surface in surfaces {
+        for (index, surface) in surfaces.iter().enumerate() {
             let dim = (surface.width.max(1), surface.height.max(1));
-            let texture =
-                ctx.resources
-                    .layer_texture_pool_mut()
-                    .acquire(dim.0, dim.1, ctx.surface_format);
+            let Some(levels) = levels_of(index, dim) else {
+                textures.push(None);
+                continue;
+            };
+            let texture = ctx.resources.layer_texture_pool_mut().acquire_chain(
+                dim.0,
+                dim.1,
+                ctx.surface_format,
+                levels,
+            );
             self.over_attachment(
                 crate::pixel_space::AttachmentOrigin::ROOT,
                 dim,
@@ -281,12 +298,12 @@ impl GpuReplay {
                     replay.render_items_to_offscreen(
                         &surface.items,
                         &surface.final_segment,
-                        RenderTarget::sampleable(texture.view(), texture.texture()),
+                        RenderTarget::sampleable(texture.target(), texture.texture()),
                         ctx,
                     )
                 },
             )?;
-            textures.push(texture);
+            textures.push(Some(texture));
         }
         Ok(())
     }
@@ -344,35 +361,55 @@ fn note_clamped(replay_resources: &mut crate::replay::ReplayResources, textures:
     }
 }
 
-pub(super) fn load_material_color_image(
-    resources: &mut GpuResources,
-    image: &Image,
-) -> Option<(
-    wgpu::TextureView,
-    Option<crate::resources::image_range::ImageRangeBinding>,
-)> {
-    let (cache, ledger) = resources.texture_cache_and_memory_mut();
-    match cache.load_admitted(
-        crate::resources::texture_cache::TextureKey::as_given(image, true),
-        ledger,
-    ) {
-        Ok(cached) => Some((cached.view.clone(), cached.range.clone())),
-        // The cache warned once when it stored the refusal.
-        Err(crate::resources::texture_cache::TextureLoadError::Refused(_)) => None,
-        // The image has no texels to sample. Reported when the frame is finished.
-        Err(error) => {
-            cache.note_unsampled(
-                crate::resources::texture_cache::WholeImageReader::Material,
-                error,
-            );
-            None
-        }
-    }
+/// The texture of an image shown as a colour in a 3D scene.
+pub(super) struct ColorTexture {
+    pub(super) view: wgpu::TextureView,
+    pub(super) range: Option<ImageRangeBinding>,
+    /// Whether its colours are multiplied by their alpha, or every texel is opaque: the sampler
+    /// then interpolates them without the colour of a transparent texel.
+    pub(super) is_premultiplied: bool,
 }
 
-pub(super) fn load_material_image(
+/// The texture of `image` as a colour, `None` where it did not load: the one an image shader
+/// tiles, premultiplied but where the texels cannot be (ADR-0501 §1).
+pub(super) fn load_color_texture(
+    resources: &mut GpuResources,
+    image: &Image,
+) -> Option<ColorTexture> {
+    load_whole(resources, TextureKey::standalone(image, true), |cached| {
+        ColorTexture {
+            view: cached.view.clone(),
+            range: cached.range.clone(),
+            is_premultiplied: cached.route() == TexelRoute::Sampled,
+        }
+    })
+}
+
+/// The texture of `image` as data (a normal, a metallic-roughness map), whose alpha multiplies
+/// nothing; `None` where it did not load.
+pub(super) fn load_data_texture(
     resources: &mut GpuResources,
     image: &Image,
 ) -> Option<wgpu::TextureView> {
-    load_material_color_image(resources, image).map(|(view, _)| view)
+    load_whole(resources, TextureKey::as_given(image, true), |cached| {
+        cached.view.clone()
+    })
+}
+
+fn load_whole<T>(
+    resources: &mut GpuResources,
+    key: TextureKey,
+    read: impl FnOnce(&CachedTexture) -> T,
+) -> Option<T> {
+    let (cache, ledger) = resources.texture_cache_and_memory_mut();
+    match cache.load_admitted(key, ledger) {
+        Ok(cached) => Some(read(cached)),
+        // The cache warned once when it stored the refusal.
+        Err(TextureLoadError::Refused(_)) => None,
+        // The image has no texels to sample. Reported when the frame is finished.
+        Err(error) => {
+            cache.note_unsampled(WholeImageReader::Material, error);
+            None
+        }
+    }
 }

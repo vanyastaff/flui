@@ -6,11 +6,12 @@
 //! A test on Direct3D compares the text made here with the text wgpu makes for each pipeline of
 //! the engine (`gpu_context::bytecode_tests`), so an update of wgpu that changes a rule fails there.
 
+use flui_foundation::ShortSort as _;
 use std::sync::Arc;
 
 use wgpu::naga::{
     Module, ResourceBinding, ShaderStage,
-    back::{hlsl, pipeline_constants::process_overrides},
+    back::{PipelineConstants, hlsl, pipeline_constants::process_overrides},
     front::wgsl,
     valid::{Capabilities, ModuleInfo, ValidationFlags, Validator},
 };
@@ -124,6 +125,16 @@ fn write(
         &constants,
     )
     .map_err(|error| NotWritten::because(&error))?;
+    // wgpu applies the overrides twice: wgpu-core gives them their values as it checks the stage,
+    // and hands wgpu-hal a module that still lists them, which is then compacted without the
+    // expressions the first turn folded. The names of the text are numbered after that.
+    let (module, info) = process_overrides(
+        &module,
+        &info,
+        Some((kind, stage.entry_point)),
+        &PipelineConstants::default(),
+    )
+    .map_err(|error| NotWritten::because(&error))?;
     let mut source = String::new();
     let mut written = hlsl::Writer::new(
         &mut source,
@@ -181,7 +192,7 @@ fn options(groups: &[Group<'_>]) -> Result<hlsl::Options, NotWritten> {
             .flat_map(|entries| entries.iter())
             .map(|entry| Ok((entry.binding, Register::of(entry)?)))
             .collect::<Result<Vec<_>, NotWritten>>()?;
-        entries.sort_unstable_by_key(|(binding, _)| *binding);
+        entries.sort_short_by_key(|(binding, _)| *binding);
         let mut bind = |binding, target| {
             options
                 .binding_map

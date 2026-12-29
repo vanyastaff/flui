@@ -721,6 +721,10 @@ fn write_layer(out: &mut String, tree: &LayerTree, id: LayerId, depth: usize) {
             out.push_str(&indent);
             out.push_str("AnnotatedRegion\n");
         }
+        Layer::OverPopups(_) => {
+            out.push_str(&indent);
+            out.push_str("OverPopups\n");
+        }
         Layer::Popup(popup) => {
             let r = popup.page();
             out.push_str(&indent);
@@ -738,11 +742,13 @@ fn write_layer(out: &mut String, tree: &LayerTree, id: LayerId, depth: usize) {
             out.push_str(&indent);
             let _ = writeln!(
                 out,
-                "MeshSurface bounds=({},{} {}x{})",
+                "MeshSurface bounds=({},{} {}x{}) zoom={}x{}",
                 f(r.left()),
                 f(r.top()),
                 f(r.width()),
                 f(r.height()),
+                f(m.zoom()[0]),
+                f(m.zoom()[1]),
             );
         }
     }

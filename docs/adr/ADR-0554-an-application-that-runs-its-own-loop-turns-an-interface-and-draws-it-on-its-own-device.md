@@ -101,6 +101,16 @@ ui.resize(size, scale)?;
 let turn = ui.turn(now);
 ```
 
+**Whose a pointer is.** `input` answers `Yes` when something of the interface takes the pointer where it is: the
+render tree's own answer, so a label or a button does and a translucent region does not. The
+answer of a press holds for its contact until the end, and that of a pinch or a swipe for it, so a drag that leaves a
+slider still moves it, and a turn of the scene does not stop where it passes under a panel. A wheel is asked
+anew each time, except that the list it turns keeps it until it rests. Before the first picture and while the
+interface is hidden a press is the application's. An application that gives its scene
+only what was answered `No` needs no geometry of the interface; one whose scene is touched too gives each
+contact's event by itself, since a frame of several has one answer. A key is `Yes` when a widget or a
+shortcut handled it.
+
 `Turn` holds everything the application decides on:
 
 ```rust
@@ -129,11 +139,12 @@ an embedded interface does not have: its display is the application's loop.
 `EmbeddedUi` is `!Send`: it stays on the thread that made it, as every `UiRuntime` does. `turn` takes
 `&mut self` and `input` too, so a callback of the interface cannot call back into either.
 
-`flui-embed` implements `PlatformWindow` for an interface with no window: its state is what the
-application said (size, scale, visible, focused), and window commands and popups are refused at
-admission, so a menu stays inside the interface. What the interface asks of its surroundings goes
-through the seams every host has: the cursor and the text-input target are read from `EmbeddedUi`
-after a turn, and the rest are capabilities the application registers
+`flui-embed` implements `PlatformWindow` for an interface with no window of its own: its state is what
+the application said (size, scale, visible, focused). The application's window is not the interface's to
+change, so `ctx.window()` answers `None` as in any tree without a window, and a menu stays inside the
+interface. What the interface asks of its surroundings goes through the seams every host has: the
+cursor and the text-input target are read from `EmbeddedUi` after a turn, and the rest are capabilities
+the application registers
 ([ADR-0152](ADR-0152-capability-seam-revised.md)); one it does not register answers the typed
 `Unsupported` it answers on any host.
 
@@ -147,8 +158,12 @@ a given start (`starting_at`), since today it starts at the instant it is made.
 - A `now` before the last one is taken as the last one. The clock never runs back and never panics
   for it.
 - Input carries an `EventTime`, the offset from the first `now`; `ui.event_time(instant)` makes one.
-  An event later than the clock is delivered as of the next turn's `now`.
-- Time stands still between turns.
+  A key is delivered when it is handed over, since the application asks at once whether it was used; a
+  pointer too, unless a frame is not on the screen yet: then the turn that hears of its end delivers it
+  (ADR-0305 §4).
+  One later than the last turn brings the clock to its own time first, so an application that collects
+  its input between two turns has a long press at its time all the same.
+- Between turns the clock moves only with the events.
 
 ### 4. A frame is a value that settles itself
 
@@ -189,20 +204,21 @@ let mut painter = EmbeddedPainter::try_new(ui.link(), host_device, format)?;
 
 painter.draw(frame)?;              // submits on the application's queue
 let view = painter.texture();      // sampled by the application, premultiplied alpha
-painter.composite(&mut encoder, &target_view)?; // or blended over its target in one pass
+painter.composite(&mut encoder, &target_view, format); // or blended over its target in one pass
 ```
 
 `PaintLink` is `Send` and moved into the painter. `ui.link()` makes one each time it is called, and the
 interface listens to the newest, so it has one painter at a time and never waits for the last one:
 
-- A painter dropped with its interface alive, the render thread restarted or a screen closed, is
-  followed by `EmbeddedPainter::try_new(ui.link(), …)`. Between the two the interface's turns go on and
+- An application that dropped its painter, restarted its render thread or closed a screen, makes the
+  next with `EmbeddedPainter::try_new(ui.link(), …)`. Between the two the interface's turns go on and
   its frames settle by `Drop`.
 - A painter whose link is no longer the newest answers `draw` with `Unlinked`, and the frame settles
-  undrawn.
-- A link that comes first, a painter dropped and a new device or format each tell the interface that
-  nothing stands of what it had shown. The interface answers with a whole frame at its next turn, at
-  rest and with its time stopped too, since no backoff applies to it.
+  undrawn. One that was drawing as the link was made settles a frame that failed as skipped, and takes no
+  image of an external texture from the painter that follows it.
+- A new link and a new device each tell the interface that nothing stands of what it had shown. The
+  interface answers with a whole frame at its next turn, at rest and with its time stopped too: a wait
+  that a failed frame left is over with what failed it.
 - What a drawn frame left out and the next may draw (`RedrawOwed`), and a fault a browser reports after
   the frame settled, travel the same way: the link says that a frame is owed and wakes. A window's
   executor does this for itself, and here no executor stands between.
@@ -210,9 +226,15 @@ interface listens to the newest, so it has one painter at a time and never waits
 
 An interface at rest draws nothing: the application samples what is there. The texture is cleared to
 transparent, so it stands over a scene as an overlay or on a surface inside it. A small change draws
-its damage alone. That needs a retained image, which only a window's slot has: an offscreen slot today
-draws every frame whole (`FramePlan::Direct`), so the slot of an embedded interface runs the window
-slot's retained plan, and the retained image is itself what the painter lends, with no blit after it.
+its damage alone. That needs a retained image, which an offscreen slot has not: it draws every frame
+whole (`FramePlan::Direct`). So an embedded interface has a slot of its own kind,
+`SlotTarget::Standing`. It runs the window slot's retained plan, and the retained image is itself what
+the painter lends, with no blit after it.
+
+What the engine keeps from one frame for the next (its transient pools) goes ten seconds after the last
+frame. A window's executor turns by itself then. This one turns only inside a call of the application's,
+so `composite` looks at the clock, and an application that samples the texture itself calls
+`release_idle`.
 
 `draw` submits on its own. Work the application submits after it sees the new pixels, and work
 submitted before does not, which is the order of the calls. A resized interface gets a new texture
@@ -220,10 +242,23 @@ with the first frame of the new size that is drawn without a fault; until then `
 one, so the painter keeps both while it draws.
 
 **After a fault** `texture()` is still the image the frame was drawn into, and what the fault left in it
-may show until the next frame, which draws it whole. A window never shows such an image, because it
-presents a copy of the retained one (ADR-0464), and lets the retained one go. The painter lends the
-retained one itself: a copy would double the memory of every interface to hide what a fault, already a
-defect or an exhausted device, shows for one frame.
+may show until the next frame, which draws it whole. A fault of the first frame of a new size leaves the
+old one, and takes the new one with it. A window never shows such an image, because it presents a copy of
+the retained one (ADR-0464), and lets the retained one go. The painter lends the retained one itself: a
+copy would double the memory of every interface to hide what a fault, already a defect or an exhausted
+device, shows for one frame. A browser tells of a fault only after the frame settled. The old image has
+gone by then, so what the fault left is what shows, and the next frame is drawn into another image, since
+the fault may name this one itself.
+
+**The colours in the texture are encoded.** The engine's shaders write what a window's surface stores: sRGB-encoded
+colours, premultiplied by alpha. A texture of an sRGB format would encode them a second time, and every colour
+would come out too light, so a standing slot refuses one. Most applications draw into an sRGB target or
+one of floats, which take light, so `composite` decodes there: it divides by the alpha, decodes and multiplies
+again. An sRGB view of the texture would decode in the sampler, and is not lent: it decodes a
+premultiplied colour, which leaves a dark edge around whatever is translucent.
+
+A hidden interface keeps its texture, also when the system is short of memory: the application may still
+sample it. The application frees it by dropping the painter.
 
 ### 6. A borrowed device keeps its owner's handlers, and the engine hears through them
 
@@ -327,14 +362,10 @@ it is the first thing an engine's author meets.
 - Bad, because a third host joins the runner and the test kit.
 - Neutral, because the crate stays `evolving` until two applications outside this repository use it.
 
-ADR-0083's "A public embedder API … is still designed separately" and its list of the runtime's
-dependents name this record in the change that adds the crate.
-
 ### Confirmation
 
 - The compiler: `EmbeddedUi` is `!Send`, `EmbeddedFrame` and `PaintLink` are `Send`
-  (`static_assertions`), `Turn` is `#[must_use]`, and a compile-fail case shows that a callback cannot
-  hold `EmbeddedUi` while `turn` runs.
+  (`static_assertions`), `Turn` is `#[must_use]`, and `turn` and `input` take `&mut self`.
 - Turn: `managed_and_embedded_runs_draw_the_same_scenes` (one script of input, resizes and times
   through `Headless` and through `EmbeddedUi`), `a_long_press_comes_due_while_two_frames_are_held`,
   `a_timeline_that_starts_in_the_past_delivers_a_double_tap`, `a_track_runs_to_rest_and_the_turns_stop`.
@@ -342,12 +373,18 @@ dependents name this record in the change that adds the crate.
   `two_hundred_dropped_frames_leave_no_backoff`, `frames_drawn_out_of_order_leave_the_newer_picture`,
   `the_newer_of_two_dropped_leaves_the_older_its_answer`,
   `a_dropped_last_frame_of_a_track_is_drawn_again_at_rest`.
+- Input: `a_contact_is_whose_it_began_on`, `two_contacts_are_answered_for_apart`, `a_hover_is_whose_it_is_over`,
+  `a_hidden_interface_takes_no_press`, `a_mouse_released_elsewhere_hovers_again`, `a_pinch_is_whose_it_began_on`,
+  `a_swipe_is_whose_it_began_on`, `a_wheel_heard_later_keeps_what_follows_it`,
+  `a_wheel_is_of_what_it_turns`, `a_press_before_the_first_picture_is_not_heard_later`.
 - Painter: `a_fault_is_drawn_over_whole_and_the_texture_stays_lent`,
   `a_resize_that_faults_keeps_the_old_texture`, `what_a_frame_left_out_is_drawn_at_rest`,
-  `a_painter_made_again_draws_the_whole_interface`, `a_painter_with_an_older_link_draws_nothing`.
-- Cost: `an_interface_at_rest_draws_nothing` (1000 turns with nothing due: no frame, no submission,
-  no allocation by `CountingAllocator`) and `a_caret_draws_its_damage_alone`, by the engine's
-  counters and a readback.
+  `a_painter_made_again_draws_the_whole_interface`, `a_painter_with_an_older_link_draws_nothing`,
+  `a_colour_is_the_one_a_widget_names_on_every_target`.
+- Cost: `an_interface_at_rest_draws_nothing` (1000 turns with nothing due: no frame and
+  no allocation by `CountingAllocator`), `a_change_draws_its_damage_alone` and
+  `a_texture_is_drawn_alone_and_again_by_the_next_painter` by the engine's counters, and
+  `an_interface_at_rest_gives_back_what_the_engine_kept`.
 - Device, with the application's own handlers installed, on wgpu's no-op backend (it checks, refuses and
   loses as any other):
   `an_error_of_the_application_is_not_a_frames_fault` and its reverse,

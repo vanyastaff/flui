@@ -319,7 +319,7 @@ generated-file header is refused untouched rather than overwritten
 
 The base names `FluiActivity` with `hasCode`, `singleTop` and the back flag
 (`the_base_names_flui_activity_with_the_code_it_needs`), whose comment says what the host does: it
-registers an `OnBackInvokedCallback` only while the route tree handles Back, so the root route's
+registers its callback for Back only while the route tree handles it, so the root route's
 back is the system's; a launch in another
 application's task is forwarded to the application's own task (ADR-0366). Its class comes from the dex
 `flui-native` declares (`android.dex`, schema 2), which the packager without Gradle stores in the
@@ -387,7 +387,9 @@ entry's `Name`, the Android label and the web title. `[app] languages` is a `Lan
 one tag, none twice, each of the three subtags Android, Apple and Windows agree on, in one case,
 so every writer takes it as it is (`a_tag_the_systems_read_apart_is_refused`); the Android resource
 that lists them is linked by the packager without Gradle and lies where Gradle packs it
-(`build/android_locales.rs`). The file is refused past `MAX_CONFIG_BYTES`
+(`build/android_locales.rs`). `[app] orientation` is an `AppOrientation`, one word for the activity's
+`android:screenOrientation`, the iPhone's orientation list and the web manifest's `orientation`
+(`orientation.rs`, ADR-0567 §3). The file is refused past `MAX_CONFIG_BYTES`
 before it is decoded (`a_project_file_is_checked_when_it_loads`). Schemes and domains are the
 application's own: a crate another crate of the build links by a normal or build edge is refused
 when it declares them (`only_the_application_declares_the_links_it_opens`), since the run admits

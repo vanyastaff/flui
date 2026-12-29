@@ -1,5 +1,6 @@
 //! Render-tree wiring of the element tree: render-parent order after a build, the positions of a lazy host's children, and render subtree relocation.
 
+use flui_foundation::ShortSort as _;
 use flui_foundation::arena::{FrameArena, FrameVec};
 use flui_foundation::{ElementId, RenderId};
 use flui_rendering::lazy::{LazySlot, lazy_slot_of};
@@ -88,7 +89,7 @@ fn append_lazy_children<A: std::alloc::Allocator + Copy>(
         }
     }
 
-    lazy_children.sort_unstable();
+    lazy_children.sort_short();
     desired_children.reserve(lazy_children.len());
     for &(_, child) in &lazy_children {
         desired_children.push(child);
@@ -251,7 +252,7 @@ impl ElementTree {
                         }
                     }
                 }
-                lazy_ordered.sort_unstable();
+                lazy_ordered.sort_short();
                 let desired_children: Vec<RenderId> =
                     lazy_ordered.into_iter().map(|(_, child)| child).collect();
                 let _ = owner.set_render_children(render_parent_id, &desired_children);
@@ -368,7 +369,7 @@ impl ElementTree {
 
         // Top-down order settles an ancestor's child list before any descendant
         // moves children under itself, so no intermediate step closes a cycle.
-        dirty_parents.sort_unstable_by_key(|&(depth, element_id, _)| (depth, element_id));
+        dirty_parents.sort_short_by_key(|&(depth, element_id, _)| (depth, element_id));
 
         // Allocate the fixed-size slice table before `flat_children` so
         // `flat_children` stays at the top of the bump cursor and can extend
@@ -642,6 +643,22 @@ pub(super) fn detach_render_relocation(relocation: &mut RenderRelocation) {
             .detach_render_subtrees(&roots)
             .expect("BUG: render relocation preflight must guarantee a detachable disjoint batch")
     });
+    relocation.detached_render_subtrees = Some(token);
+}
+
+/// [`detach_render_relocation`] of a subtree inside an inactive one, whose detached batch
+/// `within` holds the subtree's render nodes.
+pub(super) fn split_render_relocation(
+    relocation: &mut RenderRelocation,
+    within: &mut flui_rendering::pipeline::DetachedRenderSubtrees,
+) {
+    let Some(pipeline) = &relocation.pipeline else {
+        return;
+    };
+    let roots: Vec<_> = relocation.frontier.iter().map(|&(_, root)| root).collect();
+    let token = pipeline
+        .with_mut(|owner| owner.split_detached_render_subtrees(within, &roots))
+        .expect("BUG: an inactive element's token holds the render nodes of all under it");
     relocation.detached_render_subtrees = Some(token);
 }
 

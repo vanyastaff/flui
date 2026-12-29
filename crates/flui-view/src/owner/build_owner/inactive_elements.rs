@@ -62,6 +62,11 @@ impl InactiveElement {
         self.detached_render_subtrees.is_some()
     }
 
+    /// The render-relocation token the record still owns.
+    pub(crate) fn detached_render_subtrees_mut(&mut self) -> Option<&mut DetachedRenderSubtrees> {
+        self.detached_render_subtrees.as_mut()
+    }
+
     /// Take the record's render-relocation token, leaving the record behind.
     pub(crate) fn take_detached_render_subtrees(&mut self) -> Option<DetachedRenderSubtrees> {
         self.detached_render_subtrees.take()
@@ -69,29 +74,6 @@ impl InactiveElement {
 }
 
 impl BuildOwner {
-    /// Add an element to the inactive list.
-    ///
-    /// Called when an element is deactivated (e.g., its parent rebuilds without
-    /// it). The element will be unmounted in `finalize_tree()`.
-    pub fn add_to_inactive(&mut self, id: ElementId, depth: usize) {
-        self.inactive_elements.push(InactiveElement::new(id, depth));
-    }
-
-    /// Remove an element from the inactive list and return its relocation token.
-    ///
-    /// Called when an element is reactivated (e.g., moved via GlobalKey).
-    /// A returned token must be reattached or released for finalization.
-    #[must_use]
-    pub fn remove_from_inactive(&mut self, id: ElementId) -> Option<DetachedRenderSubtrees> {
-        let index = self
-            .inactive_elements
-            .iter()
-            .position(|inactive| inactive.id() == id)?;
-        self.inactive_elements
-            .remove(index)
-            .take_detached_render_subtrees()
-    }
-
     /// Check if there are inactive elements pending unmount.
     pub fn has_inactive_elements(&self) -> bool {
         !self.inactive_elements.is_empty()
@@ -129,11 +111,26 @@ impl BuildOwner {
     /// next frame, which the schedule requested.
     pub(crate) fn finalize_tree_and_build_what_waits(&mut self, tree: &mut ElementTree) {
         self.finalize_tree(tree);
-        if !self.external_inbox.has_pending() {
-            return;
+        if self.build_what_waits(tree) {
+            self.finalize_tree(tree);
         }
-        self.build_scope_impl(tree);
-        self.finalize_tree(tree);
+    }
+
+    /// Builds what waits in the external inbox, as
+    /// [`Self::finalize_tree_and_build_what_waits`] does; whether anything did.
+    pub(in crate::owner) fn build_what_waits(&mut self, tree: &mut ElementTree) -> bool {
+        let waits = self.external_inbox.has_pending();
+        if waits {
+            self.build_scope_impl(tree);
+        }
+        waits
+    }
+
+    /// Whether the frame's layout builds more of the tree: a layout builder and
+    /// a lazy host build their children there, and one may claim by its
+    /// `GlobalKey` an element that the frame's build let go.
+    pub(crate) fn layout_builds_children(&self) -> bool {
+        !self.layout_builder_registry.is_empty() || !self.child_manager_registry.borrow().is_empty()
     }
 
     /// Verify this frame's `GlobalKey` declarations, then clear them.
@@ -168,7 +165,10 @@ impl BuildOwner {
     /// Returns the first panic of what the elements held or of a subscriber told
     /// of the sweep, for the caller to resume once its own work is done.
     #[must_use]
-    pub(super) fn unmount_inactive_elements(&mut self, tree: &mut ElementTree) -> FirstPanic {
+    pub(in crate::owner) fn unmount_inactive_elements(
+        &mut self,
+        tree: &mut ElementTree,
+    ) -> FirstPanic {
         let mut failure = FirstPanic::new();
         if self.inactive_elements.is_empty() {
             let now = self.retired.mark();
@@ -250,11 +250,9 @@ impl BuildOwner {
             inherited_dependencies: &mut self.inherited_dependencies,
             keep_alive: self.keep_alive.clone(),
             unmount_hooks: self.unmount_hooks.clone(),
-            frame_wake: super::super::element_owner::FrameWake::Now(
-                self.on_build_scheduled.as_deref(),
-            ),
+            frame_wake: super::super::element_owner::FrameWake::Now(self.scheduler.request_frame()),
             external_inbox: &self.external_inbox,
-            external_request_frame: self.on_build_scheduled.as_ref(),
+            external_scheduler: &self.scheduler,
             build_view: None,
             child_manager_registry: &self.child_manager_registry,
             layout_builder_registry: &self.layout_builder_registry,

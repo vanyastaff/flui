@@ -9,6 +9,7 @@ mod bezier;
 mod blur;
 mod clip;
 mod color;
+mod repeat;
 mod spring;
 mod transform;
 
@@ -22,6 +23,7 @@ pub use blur::BlurTrack;
 pub(crate) use clip::difference;
 pub use clip::{ClipMotion, ClipTrack, inset_shape};
 pub use color::ColorTrack;
+pub use repeat::RepeatTrack;
 pub use spring::{Spring, SpringTrack};
 pub use transform::TransformTrack;
 pub(crate) use transform::{Moves, scaled_about};
@@ -150,10 +152,12 @@ pub enum TrackError {
     NeverRests,
 }
 
-/// One value's motion from a start to a rest, as a pure function of time (ADR-0439 §1).
+/// One value's motion from a start to a rest, or without end, as a pure function of time
+/// (ADR-0439 §1).
 ///
 /// Before its start it holds its first value; from the time it settles
-/// ([`settles_at`](Self::settles_at)) it holds its resting value exactly, with no velocity.
+/// ([`settles_at`](Self::settles_at)) it holds its resting value exactly, with no velocity. A
+/// [`RepeatTrack`] settles at the end of the timeline, which is never.
 /// Both readers of a track (the raster side at a tick, the hit test at an event's time) call
 /// [`evaluate`](Self::evaluate), which reads nothing but the track and the time.
 ///
@@ -181,6 +185,8 @@ pub enum MotionTrack {
     Spring(SpringTrack),
     /// A cubic Bézier easing over a fixed duration.
     CubicBezier(CubicBezierTrack),
+    /// A motion that repeats without end.
+    Repeat(RepeatTrack),
 }
 
 impl MotionTrack {
@@ -190,15 +196,18 @@ impl MotionTrack {
         match self {
             Self::Spring(track) => track.evaluate(at),
             Self::CubicBezier(track) => track.evaluate(at),
+            Self::Repeat(track) => track.evaluate(at),
         }
     }
 
-    /// The first time from which the track holds its resting value.
+    /// The first time from which the track holds its resting value; [`TrackTime::REST`] for one that
+    /// never does.
     #[must_use]
     pub fn settles_at(&self) -> TrackTime {
         match self {
             Self::Spring(track) => track.settles_at(),
             Self::CubicBezier(track) => track.settles_at(),
+            Self::Repeat(track) => track.settles_at(),
         }
     }
 
@@ -208,12 +217,13 @@ impl MotionTrack {
         at >= self.settles_at()
     }
 
-    /// The value the track comes to rest at.
+    /// The value the track comes to rest at, and the one it starts from where it never does.
     #[must_use]
     pub fn rest(&self) -> f64 {
         match self {
             Self::Spring(track) => track.rest(),
             Self::CubicBezier(track) => track.rest(),
+            Self::Repeat(track) => track.rest(),
         }
     }
 
@@ -225,6 +235,7 @@ impl MotionTrack {
         match self {
             Self::Spring(track) => track.extent(),
             Self::CubicBezier(track) => track.extent(),
+            Self::Repeat(track) => track.extent(),
         }
     }
 
@@ -243,12 +254,13 @@ impl MotionTrack {
         match self {
             Self::Spring(track) => track.try_scaled(factor, rest_distance).map(Self::Spring),
             Self::CubicBezier(track) => track.try_scaled(factor).map(Self::CubicBezier),
+            Self::Repeat(track) => track.try_scaled(factor).map(Self::Repeat),
         }
     }
 
     /// The track that takes this one's place at `at` and goes to `to`: it starts from this
     /// track's value and velocity at `at`, so neither jumps (ADR-0439 §3), and keeps this
-    /// one's spring or curve.
+    /// one's spring or curve. A motion without end arrives there a period later.
     ///
     /// # Errors
     /// `to` is not finite, or the new track rests past the end of the timeline.
@@ -257,6 +269,7 @@ impl MotionTrack {
         match self {
             Self::Spring(track) => track.try_continuing(at, from, to).map(Self::Spring),
             Self::CubicBezier(track) => track.try_continuing(at, from, to).map(Self::CubicBezier),
+            Self::Repeat(track) => track.try_ending(at, from, to).map(Self::CubicBezier),
         }
     }
 }
@@ -264,6 +277,12 @@ impl MotionTrack {
 impl From<SpringTrack> for MotionTrack {
     fn from(track: SpringTrack) -> Self {
         Self::Spring(track)
+    }
+}
+
+impl From<RepeatTrack> for MotionTrack {
+    fn from(track: RepeatTrack) -> Self {
+        Self::Repeat(track)
     }
 }
 
@@ -392,23 +411,24 @@ impl TrackCadence {
     }
 }
 
-/// The raster side drew a scene's last moving track at rest (ADR-0439 §6).
+/// The raster side drew a scene at a tick at which its tracks have come to rest, all but those that
+/// repeat without end (ADR-0439 §6).
 ///
 /// The UI side does not wait for it to know when a track rests: it reads
 /// [`MotionTrack::settles_at`], the same number the raster side stops at. The report says the
-/// screen now shows the resting frame, for a reader of what is on screen.
+/// screen now shows them at rest, for a reader of what is on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TrackSettled {
-    /// The frame whose scene came to rest, the newest the slot drew: an owner that has sent
+    /// The frame whose tracks came to rest, the newest the slot drew: an owner that has sent
     /// a later one since reads a report of a scene it replaced.
     pub frame: FrameStamp,
-    /// The tick the resting frame was sampled at.
+    /// The tick the frame was sampled at: each track that settles does by then.
     pub at: TrackTime,
 }
 
 impl TrackSettled {
-    /// `frame` came to rest at the tick `at`.
+    /// Tracks of `frame` came to rest at the tick `at`.
     #[must_use]
     pub const fn new(frame: FrameStamp, at: TrackTime) -> Self {
         Self { frame, at }
@@ -457,9 +477,27 @@ impl TrackTicks {
 mod tests {
     use super::*;
 
-    /// Red-check: count a tick drawn a little late as one passed over, or none passed over; leave
-    /// the settle time out of [`TrackCadence::passed_over`], and refreshes of a scene at rest
-    /// count as missed.
+    /// Red-check: count a tick drawn a little late as one passed over.
+    /// ```diff
+    /// src/track.rs
+    /// -        let steps = (at.0.saturating_sub(before.0)).saturating_add(interval / 2) / interval;
+    /// +        let steps = at.0.saturating_sub(before.0).div_ceil(interval);
+    /// ```
+    ///
+    /// Red-check: count none passed over.
+    /// ```diff
+    /// src/track.rs
+    /// -        (if steps < moving { steps } else { moving }).saturating_sub(1)
+    /// +        0
+    /// ```
+    ///
+    /// Red-check: leave the settle time out of [`TrackCadence::passed_over`], and refreshes of a scene
+    /// at rest count as missed.
+    /// ```diff
+    /// src/track.rs
+    /// -        (if steps < moving { steps } else { moving }).saturating_sub(1)
+    /// +        steps.saturating_sub(1)
+    /// ```
     #[test]
     fn ticks_that_came_between_two_draws_of_a_moving_scene_are_passed_over() {
         let at = TrackTime::from_nanos;

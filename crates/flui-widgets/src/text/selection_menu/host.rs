@@ -54,6 +54,30 @@ impl MenuSettings {
     }
 }
 
+/// Takes a popup about to open, to open it with commands of its own on top, now or in a
+/// moment; or gives it back.
+type Lead = Rc<dyn Fn(MenuOpening) -> Result<(), MenuOpening>>;
+
+/// A popup about to open. Dropped, or opened after its owner closed the menu or opened it
+/// anew, it opens nothing.
+pub(crate) struct MenuOpening {
+    host: Weak<MenuHost>,
+    opening: u64,
+    cause: MenuCause,
+    position: Option<Offset<f64>>,
+}
+
+impl MenuOpening {
+    /// Opens the popup with those of `commands` the owner can perform now, and under them the
+    /// items it offers anyway. Returns whether it opened.
+    pub(crate) fn open(self, ctx: &mut EventContext<'_>, commands: Vec<GestureCommand>) -> bool {
+        self.host
+            .upgrade()
+            .filter(|host| host.opening.get() == self.opening)
+            .is_some_and(|host| host.present(ctx, self.cause, self.position, commands))
+    }
+}
+
 /// A field's or area's menu as its last build resolved it.
 #[derive(Default)]
 pub(crate) struct MenuHost {
@@ -67,6 +91,11 @@ pub(crate) struct MenuHost {
     presenter: RefCell<Option<MenuPresenter>>,
     policy: Cell<Option<SelectionMenuPolicy>>,
     items: RefCell<Option<Rc<[MenuItem]>>>,
+    /// The bindings the items perform through.
+    chain: RefCell<Option<ActionChain>>,
+    lead: RefCell<Option<Lead>>,
+    /// Counts the popups about to open and those closed.
+    opening: Cell<u64>,
     warned: Cell<bool>,
     /// The reading direction at the owner, which its toolbar, and an
     /// editable field's handles and magnifier, keep though they are built in
@@ -148,6 +177,7 @@ impl MenuHost {
             .chain(settings.commands.iter().cloned())
             .map(|command| MenuItem::new(command, chain.clone()))
             .collect::<Rc<[MenuItem]>>();
+        drop(self.chain.replace(chain));
         // An open popup holds the items it opened with: when the commands or
         // their bindings change under the same look, it closes with the
         // retired ones rather than offer what the owner no longer does.
@@ -216,6 +246,14 @@ impl MenuHost {
         self.direction.get()
     }
 
+    /// The platform whose conventions the owner follows as of its last
+    /// [`configure`](Self::configure).
+    pub(crate) fn platform(&self) -> flui_platform::TargetPlatform {
+        self.platform
+            .get()
+            .unwrap_or(flui_platform::TargetPlatform::Unknown)
+    }
+
     /// Every item, offered or not.
     pub(crate) fn items(&self) -> Rc<[MenuItem]> {
         self.items.borrow().clone().unwrap_or_else(|| Rc::from([]))
@@ -235,34 +273,85 @@ impl MenuHost {
         self.presenter.borrow().is_some() && self.items().iter().any(MenuItem::is_enabled)
     }
 
+    /// Lets `lead` take each popup about to open.
+    pub(crate) fn set_lead(&self, lead: impl Fn(MenuOpening) -> Result<(), MenuOpening> + 'static) {
+        drop(self.lead.replace(Some(Rc::new(lead))));
+    }
+
     /// Opens the popup with the items offered now, raised by `cause` at
-    /// `position` on the surface that shows the owner. Returns whether it opened.
+    /// `position` on the surface that shows the owner. Returns whether it opened,
+    /// or will once what leads it is known.
     pub(crate) fn open(
+        self: &Rc<Self>,
+        ctx: &mut EventContext<'_>,
+        cause: MenuCause,
+        position: Option<Offset<f64>>,
+    ) -> bool {
+        if !self.can_open() {
+            self.close_retired();
+            return false;
+        }
+        self.opening.update(|openings| openings.wrapping_add(1));
+        let opening = MenuOpening {
+            host: Rc::downgrade(self),
+            opening: self.opening.get(),
+            cause,
+            position,
+        };
+        let lead = self.lead.borrow().clone();
+        let opening = match lead {
+            Some(lead) => match lead(opening) {
+                Ok(()) => return true,
+                Err(opening) => opening,
+            },
+            None => opening,
+        };
+        opening.open(ctx, Vec::new())
+    }
+
+    fn present(
         &self,
         ctx: &mut EventContext<'_>,
         cause: MenuCause,
         position: Option<Offset<f64>>,
+        commands: Vec<GestureCommand>,
     ) -> bool {
         self.close_retired();
         let presenter = self.presenter.borrow().clone();
         let Some(presenter) = presenter else {
             return false;
         };
-        let items: Rc<[MenuItem]> = self.offered().into();
+        let chain = self.chain.borrow().clone();
+        let mut items: Vec<MenuItem> = commands
+            .into_iter()
+            .map(|command| MenuItem::new(command, chain.clone()))
+            .filter(MenuItem::is_enabled)
+            .collect();
+        let led = !items.is_empty();
+        let offered = self.offered().into_iter().enumerate();
+        items.extend(offered.map(|(at, item)| item.group_start(led && at == 0)));
         if items.is_empty() {
             return false;
         }
-        presenter.present(ctx, MenuRequest::new(Menu::flat(items), cause, position));
+        let menu = Menu::flat(items.into());
+        presenter.present(ctx, MenuRequest::new(menu, cause, position));
         true
     }
 
-    /// Closes the popup the owner has open, and the retired ones.
+    /// Closes the popup the owner has open, and the retired ones, and opens none that was
+    /// about to.
     pub(crate) fn close(&self) {
+        self.give_up_opening();
         self.close_retired();
         let popup = self.popup.borrow().clone();
         if let Some(popup) = popup {
             popup.close();
         }
+    }
+
+    /// Opens no popup that was about to: the user went on.
+    pub(crate) fn give_up_opening(&self) {
+        self.opening.update(|openings| openings.wrapping_add(1));
     }
 
     /// Whether a rebuild retired a popup that waits to close.

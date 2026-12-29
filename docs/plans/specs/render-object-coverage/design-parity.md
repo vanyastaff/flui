@@ -124,8 +124,8 @@ left stale. `RenderToolbarItems` still clips its paint from such a flag (its gap
   offset), and `perform_layout` is `begin`, `lay_out`, `commit(ctx, ..)`; `paint` clips only
   when `clip(behavior, size)` is `Some`, and `describe_approximate_paint_clip` returns the same
   value for every child. The bool fields and their resets are gone.
-- **The public accessor stays.** `has_visual_overflow()` on each object returns the record's
-  bool, and `RenderAnimatedInset` gains one. Its meaning is unchanged where a layout succeeds;
+- **The public accessor stays.** `has_visual_overflow()` on an object that holds a record returns the record's
+  bool; a box written as its configuration (ADR-0521) has none. Its meaning is unchanged where a layout succeeds;
   after a layout that fails, that a descendant degraded or whose size the walk refused, it
   reports `true`, the state `begin` wrote. `flui-testing` reads it
   (`crates/flui-testing/src/widgets.rs`); `flui-rendering`'s `docs/TESTING.md` shows how a test
@@ -279,7 +279,7 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
 - **`BlockSemantics`** *(proposed, `crates/flui-widgets/src/semantics/`)* builds a `Semantics`
   with `block_previous_siblings`. No render object: ADR-0226 made the barrier a property of the
   configuration, and `RenderSemanticsAnnotations` carries it. The sentence that defers
-  `BlockSemantics` in `packages/flui-material/src/drawer.rs` is corrected in the same change;
+  `BlockSemantics` in `crates/flui-material/src/drawer.rs` is corrected in the same change;
   ADR-0020's "Not carried" line lists what the modal route carries and stays. Removing the
   barrier republishes the earlier siblings; R9's restore test holds that they return under the
   ids and with the text they had. Whether a platform adapter announces a returning live region is

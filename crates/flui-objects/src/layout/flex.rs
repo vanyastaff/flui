@@ -13,7 +13,7 @@ use flui_rendering::{
         BoxLayoutContext,
     },
     parent_data::{FlexFit, FlexParentData},
-    traits::{RenderBox, TextBaseline},
+    traits::{ContentFit, RenderBox, TextBaseline},
 };
 
 /// Direction of the flex layout.
@@ -179,8 +179,7 @@ pub struct RenderFlex {
     ///   all children (the highest baseline).
     /// - Vertical flex: first child in list order that has a baseline.
     ///
-    /// Mirrors the eager-record convention of `AligningShiftedBox::child_baselines`
-    /// (`shifted_box.rs:138-141`).  Reset to `[None; 2]` on layout when no
+    /// Recorded for both kinds, so the querying parent can choose. Reset to `[None; 2]` on layout when no
     /// children are present or none report a baseline.
     reported_baselines: [Option<f64>; 2],
 }
@@ -872,8 +871,7 @@ impl RenderFlex {
 /// Maps a [`TextBaseline`] kind to an index into `[Option<f64>; 2]` arrays
 /// such as [`RenderFlex::reported_baselines`].
 ///
-/// Mirrors the convention in `AligningShiftedBox::child_baselines`
-/// (`shifted_box.rs:155-158`): index 0 = Alphabetic, 1 = Ideographic.
+/// Index 0 is alphabetic, 1 is ideographic.
 fn baseline_kind_index(baseline: TextBaseline) -> usize {
     match baseline {
         TextBaseline::Alphabetic => 0,
@@ -988,6 +986,10 @@ impl RenderBox for RenderFlex {
         Ok(flex_sizes.size)
     }
 
+    fn content_fit(&self, _size: Size) -> ContentFit {
+        ContentFit::HoldsChildren
+    }
+
     fn compute_dry_layout(
         &self,
         constraints: BoxConstraints,
@@ -1023,8 +1025,7 @@ impl RenderBox for RenderFlex {
     /// - Vertical: the **first** child baseline in list order —
     ///   `child_baseline + child_offset.dy`.
     ///
-    /// Both kinds are recorded eagerly so the querying parent can choose;
-    /// this mirrors `AligningShiftedBox::actual_baseline` (`shifted_box.rs:154`).
+    /// Both kinds are recorded eagerly so the querying parent can choose.
     fn compute_distance_to_actual_baseline(
         &self,
         baseline: TextBaseline,

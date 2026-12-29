@@ -110,8 +110,8 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object_mut().reassemble());
     }
 
-    /// The scene this node's paint effects stated a track in was drawn with every track settled
-    /// at `at` (ADR-0439 §6): dispatches to [`RenderObject::track_settled`] on the underlying
+    /// The scene this node's paint effects stated a track in was drawn with one of them settled
+    /// by `at` (ADR-0439 §6): dispatches to [`RenderObject::track_settled`] on the underlying
     /// object and answers the marks it returns.
     pub(crate) fn track_settled(&mut self, at: flui_layer::TrackTime) -> crate::RenderUpdateImpact {
         with_entry!(self, entry => entry.render_object_mut().track_settled(at))
@@ -120,9 +120,27 @@ impl RenderNode {
     /// Dispatches to [`RenderObject::sample_animations`] on the underlying object.
     pub(crate) fn sample_animations(
         &mut self,
-        failure: &mut flui_foundation::panic::FirstPanic,
+        sampling: &mut crate::layout::Sampling,
     ) -> crate::RenderUpdateImpact {
-        with_entry!(self, entry => entry.render_object_mut().sample_animations(failure))
+        with_entry!(self, entry => entry.render_object_mut().sample_animations(sampling))
+    }
+
+    /// Dispatches to [`RenderObject::take_draft`] on the underlying object.
+    pub(crate) fn take_draft(&mut self) -> Option<crate::layout::DueDraft> {
+        with_entry!(self, entry => {
+            let was_asked = entry.state().has_answers();
+            let draft = entry.render_object_mut().take_draft()?;
+            Some(draft.of_a_node_asked(was_asked))
+        })
+    }
+
+    /// Dispatches to [`RenderObject::settle_draft`] on the underlying object.
+    pub(crate) fn settle_draft(
+        &mut self,
+        draft: crate::layout::DueDraft,
+        verdict: crate::layout::Verdict,
+    ) -> Option<crate::layout::Settled> {
+        with_entry!(self, entry => entry.render_object_mut().settle_draft(draft, verdict))
     }
 
     /// Tree-lifecycle hook (ADR-0013): hands the freshly-inserted render
@@ -217,6 +235,18 @@ impl RenderNode {
             Self::Box(entry) => entry.render_object().excludes_semantics_subtree(),
             Self::Sliver(entry) => entry.render_object().excludes_semantics_subtree(),
         }
+    }
+
+    /// What this node's render object keeps painted over the leading edge once the child in
+    /// `child_slot` is scrolled to it.
+    pub(crate) fn pinned_before_child(
+        &self,
+        child_slot: usize,
+        parent_data: Option<&dyn crate::parent_data::ParentData>,
+    ) -> crate::traits::PinnedBefore {
+        with_entry!(self, entry => {
+            entry.render_object().pinned_before_child(child_slot, parent_data)
+        })
     }
 
     /// Returns a reference to the Box entry, if this is a Box node.
@@ -792,7 +822,7 @@ impl RenderNode {
     /// This node's current layout generation — see
     /// `RenderState::layout_generation`.
     #[inline]
-    pub fn layout_generation(&self) -> u64 {
+    pub fn layout_generation(&self) -> u32 {
         with_entry!(self, entry => entry.state().layout_generation())
     }
 
@@ -800,21 +830,31 @@ impl RenderNode {
     /// `RenderState::advance_layout_generation` for why this belongs at the
     /// commit rather than at layout entry.
     #[inline]
-    pub(crate) fn advance_layout_generation(&self) -> u64 {
+    pub(crate) fn advance_layout_generation(&self) -> u32 {
         with_entry!(self, entry => entry.state().advance_layout_generation())
     }
 
     /// Record that `parent` laid this node out during its `parent_generation`
     /// pass — see `RenderState::set_placed_by` for why both halves are stored.
     #[inline]
-    pub(crate) fn set_placed_by(&self, parent: flui_foundation::RenderId, parent_generation: u64) {
+    pub(crate) fn set_placed_by(&self, parent: flui_foundation::RenderId, parent_generation: u32) {
         with_entry!(self, entry => entry.state().set_placed_by(parent, parent_generation));
+    }
+
+    /// Records that `parent` left this node out of its `parent_generation` pass.
+    #[inline]
+    pub(crate) fn set_left_out_by(
+        &self,
+        parent: flui_foundation::RenderId,
+        parent_generation: u32,
+    ) {
+        with_entry!(self, entry => entry.state().set_left_out_by(parent, parent_generation));
     }
 
     /// Whether this node was laid out as a child during the parent's current
     /// pass — see `RenderState::was_placed_by`.
     #[inline]
-    pub fn was_placed_by(&self, parent: flui_foundation::RenderId, parent_generation: u64) -> bool {
+    pub fn was_placed_by(&self, parent: flui_foundation::RenderId, parent_generation: u32) -> bool {
         with_entry!(self, entry => entry.state().was_placed_by(parent, parent_generation))
     }
 

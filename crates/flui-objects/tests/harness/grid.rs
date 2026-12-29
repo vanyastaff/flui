@@ -26,6 +26,7 @@ use flui_objects::{
 use flui_painting::paint::Clip;
 use flui_painting::typography::TextSpan;
 use flui_painting::{Alignment, AlignmentDirectional, AlignmentGeometry};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     RenderError, RenderUpdateImpact,
     constraints::BoxConstraints,
@@ -903,8 +904,8 @@ pub(super) fn harness_grid_intrinsics_match_its_layout() {
             node("lower", box_node(paragraph("lower words"))).at(GridParentData::new().row(3)),
             node(
                 "half",
-                box_node(RenderAspectRatio::new(AspectRatioFactor::new_unchecked(
-                    2.0,
+                box_node(Mounted::new(RenderAspectRatio::new(
+                    AspectRatioFactor::new_unchecked(2.0),
                 ))),
             )
             .at(GridParentData::new().row(4)),
@@ -1408,8 +1409,11 @@ pub(super) fn harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_lengt
             )),
             node(
                 "low",
-                box_node(RenderBaseline::new(TextBaseline::Alphabetic, 1e300))
-                    .child(box_node(paragraph("low"))),
+                box_node(Mounted::new(RenderBaseline::new(
+                    TextBaseline::Alphabetic,
+                    1e300,
+                )))
+                .child(box_node(paragraph("low"))),
             )
             .at(GridParentData::new()
                 .row(1)

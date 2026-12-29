@@ -1,6 +1,6 @@
 //! Per-instance GPU data for the instanced pipelines: `RectInstance`,
 //! `EllipticalRectInstance`, `ArcInstance`,
-//! `TextureInstance` and `GlyphInstance`, and
+//! `TextureInstance` and `PlacedGlyphInstance`, and
 //! `InstanceBatch<T>`, the growable run of one kind that a segment holds.
 //!
 //! Each primitive kind draws N instances of one mesh, a quad or a box in two parts
@@ -10,6 +10,7 @@
 //! bytes, and each exposes the `wgpu::VertexBufferLayout` its pipeline is
 //! built with.
 
+use super::glyph_quad::GlyphQuad;
 use crate::record::{
     state_stack::{Fitted, NotSnapped},
     texel_read::TexelRead,
@@ -96,9 +97,7 @@ const _: () = assert!(std::mem::size_of::<ArcInstance>() == 80);
 
 const _: () = assert!(std::mem::size_of::<CompactRoundedRectInstance>() == 68);
 
-const _: () = assert!(std::mem::size_of::<GlyphInstance>() == 80);
-
-const _: () = assert!(std::mem::size_of::<CompactGlyphInstance>() == 60);
+const _: () = assert!(std::mem::size_of::<PlacedGlyphInstance>() == 80);
 
 /// The widest circular corner a box takes in the instanced SDFs that carry one
 /// radius a corner: half its shorter side. The side of a box moved by a part of
@@ -734,6 +733,11 @@ impl TextureInstance {
         .with_read(TexelRead::WHOLE)
     }
 
+    /// The slot of the segment's clip table that cuts the quad.
+    pub(crate) const fn clip_id(&self) -> u32 {
+        self.clip_and_read[0]
+    }
+
     /// Attach a segment `ClipTable` slot index (`0` = unclipped).
     #[must_use]
     #[inline]
@@ -797,7 +801,7 @@ impl TextureInstance {
 }
 
 /// What a glyph quad samples and how its coverage is drawn: lane 2 of
-/// [`GlyphInstance::atlas`], which the glyph shaders read as an integer
+/// [`PlacedGlyphInstance::atlas`], which the glyph shaders read as an integer
 /// (`include/glyph_page.wgsl`), a bit field of the [`GlyphPageKind`], the [`GlyphPageInk`] and
 /// the stripes the glyph is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -903,7 +907,7 @@ impl GlyphPage {
     const BGR_BIT: u8 = 32;
 
     /// The bits the shaders read.
-    const fn bits(self) -> u8 {
+    pub(crate) const fn bits(self) -> u8 {
         let kind = match self.kind {
             GlyphPageKind::Mask => 0,
             GlyphPageKind::Color => 1,
@@ -924,7 +928,7 @@ impl GlyphPage {
         kind | ink | stripes
     }
 
-    /// The page as lane 2 of [`GlyphInstance::atlas`].
+    /// The page as lane 2 of [`PlacedGlyphInstance::atlas`].
     #[must_use]
     pub(crate) fn lane(self) -> f32 {
         f32::from(self.bits())
@@ -936,10 +940,20 @@ impl GlyphPage {
         lane >= Self::GRADIENT_BIT as f32
     }
 
+    /// Whether the coverage is drawn in a gradient.
+    pub(crate) const fn is_gradient(self) -> bool {
+        matches!(self.ink, GlyphPageInk::Gradient)
+    }
+
     /// The page `lane` holds; `None` for a value [`Self::lane`] never writes.
     #[must_use]
     pub(crate) fn from_lane(lane: f32) -> Option<Self> {
-        let bits = lane as u8;
+        let page = Self::from_bits(lane as u8)?;
+        (page.lane() == lane).then_some(page)
+    }
+
+    /// The page of [`Self::bits`]; `None` for bits it never writes.
+    pub(crate) fn from_bits(bits: u8) -> Option<Self> {
         let kind = match bits & (Self::STRIPES_BIT | 3) {
             0 => GlyphPageKind::Mask,
             1 => GlyphPageKind::Color,
@@ -961,7 +975,7 @@ impl GlyphPage {
             Self::BGR_BIT => page.in_stripes(Some(SubpixelOrder::Bgr))?,
             _ => return None,
         };
-        (page.lane() == lane).then_some(page)
+        (page.bits() == bits).then_some(page)
     }
 }
 
@@ -980,7 +994,7 @@ impl GlyphPage {
 /// part divided by the raster scale.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub(crate) struct GlyphInstance {
+pub(crate) struct PlacedGlyphInstance {
     /// Quad rectangle `[x, y, width, height]` in the space `transform` maps
     /// from.
     pub dst_rect: [f32; 4],
@@ -1002,15 +1016,7 @@ pub(crate) struct GlyphInstance {
     pub clip_id: u32,
 }
 
-impl GlyphInstance {
-    /// Whether the glyph is coverage drawn in the instance's one colour: neither the texels of a
-    /// colour image nor a gradient.
-    pub(crate) fn is_in_its_own_colour(&self) -> bool {
-        let lane = self.atlas[2];
-        !GlyphPage::lane_is_gradient(lane)
-            && GlyphPage::from_lane(lane).is_some_and(|page| page.kind != GlyphPageKind::Color)
-    }
-
+impl PlacedGlyphInstance {
     /// A glyph quad covering `dst_rect` in device pixels, sampled from a
     /// mask or colour `page` at texel `(u, v)`.
     #[must_use]
@@ -1061,26 +1067,6 @@ impl GlyphInstance {
             origin: [0.0; 3],
             clip_id: 0,
         }
-    }
-
-    /// The page this quad samples; `None` for a lane no constructor wrote.
-    #[must_use]
-    pub(crate) fn page(&self) -> Option<GlyphPage> {
-        GlyphPage::from_lane(self.atlas[2])
-    }
-
-    /// Samples `page` from now on, one that lies where the quad's did.
-    pub(crate) fn set_page(&mut self, page: GlyphPage) {
-        self.atlas[2] = page.lane();
-    }
-
-    /// The quad drawn as a silhouette ([`GlyphPage::silhouette`]).
-    #[must_use]
-    pub(crate) fn silhouette(mut self) -> Self {
-        if let Some(page) = self.page() {
-            self.atlas[2] = page.silhouette().lane();
-        }
-        self
     }
 
     /// The quad drawn in the gradient whose header stands at `header` of the segment's stops
@@ -1353,37 +1339,6 @@ impl CompactRoundedRectInstance {
             6 => Float32,
             7 => Uint32,
             8 => Uint32x2,
-        ];
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: ATTRIBUTES,
-        }
-    }
-}
-
-/// Compact 60-byte axis-aligned glyph for early-Z pass 2, with its clip
-/// slot and packed scissor (ADR-0427 §3).
-#[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct CompactGlyphInstance {
-    pub(crate) dst_rect: [f32; 4],
-    pub(crate) atlas_z: [f32; 4],
-    pub(crate) color: [f32; 4],
-    /// Index into the segment's `@group(2)` `clip_table` (`0` = unclipped).
-    pub(crate) clip_id: u32,
-    /// [`pack_texel_scissor`] of the glyph's scissor.
-    pub(crate) scissor: [u32; 2],
-}
-
-impl CompactGlyphInstance {
-    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
-        const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
-            2 => Float32x4,
-            3 => Float32x4,
-            4 => Float32x4,
-            5 => Uint32,
-            6 => Uint32x2,
         ];
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,

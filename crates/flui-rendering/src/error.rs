@@ -260,6 +260,18 @@ impl RenderError {
         )
     }
 
+    /// The object said it has no size under these constraints. A tree that is broken (a missing node, a
+    /// cycle, a wrong protocol), a caught panic and text that is not ready are no such answer.
+    pub(crate) fn is_dry_layout_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::InvalidConstraints { .. }
+                | Self::InvalidGeometry { .. }
+                | Self::UnboundedConstraint { .. }
+                | Self::ContractViolation { .. }
+        )
+    }
+
     /// Creates an [`InvalidConstraints`](Self::InvalidConstraints) error.
     #[must_use]
     pub fn invalid_constraints(render_object: &'static str, reason: &'static str) -> Self {

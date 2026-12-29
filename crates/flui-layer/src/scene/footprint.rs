@@ -3,20 +3,20 @@
 //! (ADR-0304 §4, §6).
 
 use std::cell::Cell;
-use std::sync::Arc;
 
 use flui_foundation::SlotSet;
 use flui_foundation::geometry::{RRect, Rect};
 use smallvec::SmallVec;
 
 use super::bounds::BoundsRefit;
-use super::content::{BoundaryContent, Entry, EntryIndex, LinkRole};
-use super::geometry::{
-    ContentLanding, Geometry, Links, Reach, Scope, ToSurface, Watch, map_out_spread,
-};
+use super::changes::{Changes, ReplacedEffects, replaced_beside_links};
+use super::content::{BoundaryContent, EffectScope, Entry, EntryIndex};
+use super::geometry::{ContentLanding, Geometry, Reach, Scope, ToSurface, map_out_spread};
+use super::holders::Feature;
 use super::id::NodeKey;
 use super::table::TableCost;
-use super::version::{Address, VersionInner};
+use super::unmoved::{Unmoved, UnmovedScratch};
+use super::version::{Address, NodeRecord, VersionInner};
 use crate::damage::closure::{Closure, Closures, FilterReads, close_over};
 use crate::damage::{DamageRect, DamageRegion, FullReason, Region};
 use crate::layer::Layer;
@@ -31,11 +31,10 @@ pub(crate) struct PatchFacts<'p> {
     /// A node whose operations leave no footprint: the planted defect the
     /// property test must catch.
     pub(crate) skip: Option<NodeKey>,
-    /// Whether the pass reads once what many footprints share: an effect
-    /// update's inside and the chain both versions share, and the chain into
-    /// a republished content for each of its chunks. `false` reads each
-    /// version's and each entry's own, the path a test holds the shared one
-    /// equal to.
+    /// Whether the pass skips the followers the patch cannot have moved, and reads once what many
+    /// footprints share: an effect update's inside and the chain both versions share, and the
+    /// chain into a republished content for each of its chunks. `false` resolves every follower
+    /// and reads each version's and each entry's own, the path a test holds this one equal to.
     pub(crate) share: bool,
 }
 
@@ -76,16 +75,18 @@ impl FootprintCost {
 pub(crate) struct DamageScratch {
     /// The footprints found so far, in surface pixels.
     rects: Vec<Rect<f64>>,
-    /// The followers whose transform the patch changed.
+    /// The followers the patch moved, showed or hid ([`moved_followers`]).
     moved: Vec<(Address, Address)>,
     bounds: BoundsRefit,
     pairs: FollowerPairs,
+    unmoved: UnmovedScratch,
+    replaced: ReplacedEffects,
     content: ContentScratch,
     closures: Closures,
 }
 
 impl DamageScratch {
-    /// The followers whose transform the last patch changed, before and after it.
+    /// The followers the last patch moved, showed or hid, before and after it.
     pub(super) fn moved_followers(&self) -> &[(Address, Address)] {
         &self.moved
     }
@@ -166,10 +167,18 @@ pub(crate) fn patch_damage(
         moved,
         bounds,
         pairs,
+        unmoved,
+        replaced,
         content,
         closures,
     } = scratch;
-    moved_followers(base, next, facts, &mut cost, pairs, moved);
+    moved.clear();
+    if next.holders.of(Feature::Follower).next().is_some()
+        && !(facts.share && replaced_beside_links(base, next, facts))
+    {
+        let changes = Changes::new(base, next, facts, replaced);
+        moved_followers(base, next, &changes, &mut cost, pairs, unmoved, moved);
+    }
     bounds.run(base, next, facts, moved, table, &mut cost.bounds_reads);
 
     let (old, new) = (Geometry::new(base), Geometry::new(next));
@@ -312,7 +321,7 @@ pub(crate) fn track_damage(
     let (before, after) = (geometry.at(from), geometry.at(to));
     let RedrawScratch { rects, closures } = scratch;
     let mut footprints = Footprints::new(rects);
-    for (_, &key) in version.tracked.iter() {
+    for key in version.holders.of(Feature::Track) {
         let Some(record) = version.record(key) else {
             continue;
         };
@@ -509,61 +518,64 @@ pub(crate) fn texture_damage(
     )
 }
 
-/// The followers of `next` whose transform differs from their pair's in
-/// `base`, as `(before, after)` addresses, into `moved`. A follower is paired
+/// The followers of `next` that stand elsewhere than their pair in `base`, as `(before, after)` addresses, into `moved`, ascending by the address after. A follower is paired
 /// with the one of the same rank on the same link in the same node.
 ///
-/// A follower that hides when its leader's branch clips its anchor counts as
-/// moved too when the patch touched or placed a node on that branch, in
-/// either version: a clip there can show or hide it with the transform
-/// unchanged, and its footprint covers it either way. So does one whose
-/// chain passes through such a follower: hidden, it hides the chain.
+/// The two are compared as the scene shows them, so one that a leader's clip, its own or that of a
+/// follower on its chain, hides in one version alone has moved. One hidden in both is compared with
+/// no clip consulted, since the stored bounds hold it where it would stand.
+///
+/// With `facts.share` a follower [`Unmoved`] holds is passed over without being resolved.
 fn moved_followers(
     base: &VersionInner,
     next: &VersionInner,
-    facts: &PatchFacts<'_>,
+    changes: &Changes<'_>,
     cost: &mut FootprintCost,
     pairs: &mut FollowerPairs,
+    unmoved: &mut UnmovedScratch,
     moved: &mut Vec<(Address, Address)>,
 ) {
-    moved.clear();
-    // No content of either version holds a link: no follower to pair, and
-    // no link to count.
-    if base.links.len() == 0 && next.links.len() == 0 {
-        return;
-    }
-    let changed = |key: NodeKey| facts.touched.contains(key) || facts.placed.contains(key);
-    let watch = Watch {
-        resolutions: Cell::new(0),
-        changed: &changed,
-        hiding_changed: Cell::new(false),
-    };
-    let (old, new) = (
-        Geometry::watching(base, &watch),
-        Geometry::watching(next, &watch),
-    );
+    let facts = changes.facts;
+    let resolutions = Cell::new(0);
+    let [old, new] = [base, next].map(|version| Geometry::new(version).counted(&resolutions));
+    let [old_shown, new_shown] =
+        [base, next].map(|version| Geometry::shown(version).counted(&resolutions));
     pairs.fill(
         base,
         next,
         facts.touched.as_slice(),
         &mut cost.pairing_reads,
     );
-    for (_, users) in next.links.iter() {
-        for &after in &users.followers {
+    let mut unmoved = Unmoved::new(base, next, changes, unmoved);
+    for node in next.holders.of(Feature::Follower) {
+        let content = next.record(node).map(NodeRecord::content);
+        for (_, entry) in content.into_iter().flat_map(|content| content.followers()) {
+            let after = Address { node, entry };
+            if facts.share && unmoved.holds(after) {
+                continue;
+            }
             let Some(before) = pairs.before(base, next, after) else {
                 continue;
             };
-            watch.hiding_changed.set(false);
-            let then = old.resolve(before, 0);
-            let now = new.resolve(after, 0);
-            if then != now || watch.hiding_changed.get() {
+            // One the root does not reach stands where its own nodes put it, and nowhere
+            // on the surface.
+            let attached = old.is_attached(before.node) == new.is_attached(after.node);
+            let shown = old_shown.resolve(before, 0);
+            // A clip hides a follower and moves none, so one shown in both stands where it would
+            // with no clip consulted.
+            let stays = attached
+                && shown == new_shown.resolve(after, 0)
+                && (shown.is_ok() || old.resolve(before, 0) == new.resolve(after, 0));
+            if !stays {
                 moved.push((before, after));
             }
         }
     }
-    cost.followers_resolved = cost
-        .followers_resolved
-        .saturating_add(watch.resolutions.get());
+    debug_assert!(
+        moved.is_sorted_by_key(|(_, after)| (after.node.table_key(), after.entry)),
+        "BUG: the nodes that hold a follower are read ascending, and so are their entries"
+    );
+    cost.followers_resolved = cost.followers_resolved.saturating_add(resolutions.get());
 }
 
 /// How the followers of each republished boundary pair across the patch:
@@ -599,7 +611,7 @@ impl FollowerPairs {
             let (Some(before), Some(after)) = (base.record(key), next.record(key)) else {
                 continue;
             };
-            if Arc::ptr_eq(before.content(), after.content()) {
+            if before.content().shares_lists(after.content()) {
                 continue;
             }
             let start = self.pairs.len();
@@ -615,11 +627,11 @@ impl FollowerPairs {
     }
 
     /// The follower in `base` that `after` (in `next`) continues: the same
-    /// entry when the node kept its content, the one of the same link and
+    /// entry when the node kept its content or the lists of its effects, the one of the same link and
     /// rank among that link's followers when it was republished.
     fn before(&self, base: &VersionInner, next: &VersionInner, after: Address) -> Option<Address> {
         let (old, new) = (base.record(after.node)?, next.record(after.node)?);
-        if Arc::ptr_eq(old.content(), new.content()) {
+        if old.content().shares_lists(new.content()) {
             return Some(after);
         }
         let at = self
@@ -650,15 +662,9 @@ fn pair_followers(
 ) {
     let followers =
         |content: &BoundaryContent, out: &mut Vec<(u64, EntryIndex)>, reads: &mut u64| {
-            let links = content.links();
-            *reads = reads.saturating_add(u64::try_from(links.len()).unwrap_or(u64::MAX));
+            *reads = reads.saturating_add(u64::try_from(content.links().len()).unwrap_or(u64::MAX));
             out.clear();
-            out.extend(
-                links
-                    .iter()
-                    .filter(|(_, role, _)| *role == LinkRole::Follower)
-                    .map(|(link, _, entry)| (link.id(), *entry)),
-            );
+            out.extend((content.followers()).map(|(link, entry)| (link.id(), entry)));
             // Within a link, by entry: its followers in paint order.
             out.sort_unstable();
         };
@@ -833,8 +839,8 @@ fn content_damage(
 /// `before`'s stream, so only the effects whose layer changed draw
 /// differently, and each topmost one (none of the effects it sits under
 /// changed) damages its scope under both versions, as the general pairing
-/// would. It costs the content's effects and the scopes of the changed ones,
-/// never the content's other chunks.
+/// would. It costs the blocks of layers the two contents do not share
+/// ([`BoundaryContent::changed_effects`]) and the scopes of the changed ones.
 fn effects_damage(
     key: NodeKey,
     before: &BoundaryContent,
@@ -844,19 +850,15 @@ fn effects_damage(
     footprints: &mut Footprints<'_>,
     facts: &PatchFacts<'_>,
 ) {
-    let (entries, effects) = (after.entries(), after.effects());
-    // Whether each effect, or one it sits under, changed.
-    let mut changed: SmallVec<[bool; 32]> = SmallVec::with_capacity(effects.len());
-    let mut tops: SmallVec<[EntryIndex; 4]> = SmallVec::new();
-    for (position, effect) in effects.iter().enumerate() {
-        let own = !before
-            .layer_at(position)
-            .same_effect(after.layer_at(position));
-        // An effect stands after the one it sits under.
-        let above = effect.outer().is_some_and(|outer| changed[outer]);
-        changed.push(own || above);
-        if own && !above {
-            tops.push(effect.entry);
+    let entries = after.entries();
+    // The topmost of the changed effects, each with whether one under it changed
+    // too: they come in paint order, an effect before those in its scope.
+    let mut tops: SmallVec<[(EffectScope, bool); 4]> = SmallVec::new();
+    for position in before.changed_effects(after) {
+        let effect = after.effect_scope(position);
+        match tops.last_mut() {
+            Some((top, under_changed)) if effect.entry.get() < top.end() => *under_changed = true,
+            _ => tops.push((effect, false)),
         }
     }
     // An effect none of whose descendants changed, over slots that draw the
@@ -865,19 +867,11 @@ fn effects_damage(
     // space that holds it is read once when the patch left every node above
     // the boundary, and the boundary's placement, as they were and no
     // follower sits on it.
-    let chain_kept = facts.share && same_chain(key, after, new, facts);
+    let chain_kept = facts.share && same_chain(key, new, facts);
     let structural = after.structural();
     let mut reaches: SmallVec<[(Reach, Reach); 4]> = SmallVec::with_capacity(tops.len());
-    for &index in &tops {
-        let position = after
-            .effect_position(index)
-            .expect("BUG: a changed effect is among its content's effects");
-        let end = after.effect_scope(position).end();
-        let under_changed = effects[position + 1..]
-            .iter()
-            .zip(&changed[position + 1..])
-            .take_while(|(effect, _)| effect.entry.get() < end)
-            .any(|(_, &changed)| changed);
+    for &(effect, under_changed) in &tops {
+        let (index, end) = (effect.entry, effect.end());
         let from = structural.partition_point(|entry| *entry <= index);
         let to = structural.partition_point(|entry| entry.get() < end);
         let slots_same = structural[from..to]
@@ -894,9 +888,9 @@ fn effects_damage(
             } else {
                 old.entry_chain(key, index)
             };
-            let reach = |geometry: Geometry<'_>, chain: Option<&Links<'_>>| {
+            let reach = |geometry, chain: Option<&_>| {
                 chain.map_or(Reach::Nothing, |chain| {
-                    geometry.effect_reach(chain, key, index, inside)
+                    Geometry::effect_reach(geometry, chain, key, index, inside)
                 })
             };
             (
@@ -925,20 +919,9 @@ fn effects_damage(
 /// Whether both versions read one chain from the surface into `key`'s
 /// content: the patch placed neither `key` nor any node above it,
 /// republished none above it, and no follower is on the way (a follower's
-/// transform is resolved in each version on its own). `after` is `key`'s
-/// content in `new`.
-fn same_chain(
-    key: NodeKey,
-    after: &BoundaryContent,
-    new: Geometry<'_>,
-    facts: &PatchFacts<'_>,
-) -> bool {
-    if facts.placed.contains(key)
-        || after
-            .links()
-            .iter()
-            .any(|(_, role, _)| *role == LinkRole::Follower)
-    {
+/// transform is resolved in each version on its own).
+fn same_chain(key: NodeKey, new: Geometry<'_>, facts: &PatchFacts<'_>) -> bool {
+    if facts.placed.contains(key) || new.holds_followers(key) {
         return false;
     }
     let mut at = key;
@@ -1063,7 +1046,7 @@ pub(crate) fn close_filtered(
     closures.clear();
     let mut waiting: SmallVec<[_; 8]> = SmallVec::new();
     for &(geometry, version) in versions {
-        for (_, &key) in version.filtered.iter() {
+        for key in version.holders.of(Feature::Closure) {
             let Some(record) = version.record(key) else {
                 continue;
             };
@@ -1107,7 +1090,10 @@ pub(crate) fn close_filtered(
                         closures.push_moving(layer, &space.ctm, content, &space.sweeps);
                     }
                     Reach::Nothing => {}
-                    Reach::Unbounded | Reach::NonFinite => closures.push(Closure::Unbounded),
+                    // Under a camera the kernel has no one size: the whole of what the filter shows.
+                    Reach::Unbounded | Reach::NonFinite => {
+                        closures.push(over_all_of(geometry.entry_reach(at.node, at.entry)));
+                    }
                 }
             }
             false
@@ -1167,17 +1153,22 @@ fn direct_closures(
             Entry::Slot { .. } => false,
         };
         if whole {
-            match geometry.entry_reach(key, index) {
-                Reach::Rect(bounds) => out.push(Closure::Bounded {
-                    reads: bounds,
-                    writes: bounds,
-                }),
-                Reach::Nothing => {}
-                Reach::Unbounded | Reach::NonFinite => out.push(Closure::Unbounded),
-            }
+            out.push(over_all_of(geometry.entry_reach(key, index)));
         }
     }
     foreground
+}
+
+/// The closure of an entry that shows in `reach` and reads any of it.
+fn over_all_of(reach: Reach) -> Closure {
+    match reach {
+        Reach::Rect(bounds) => Closure::Bounded {
+            reads: bounds,
+            writes: bounds,
+        },
+        Reach::Nothing => Closure::None,
+        Reach::Unbounded | Reach::NonFinite => Closure::Unbounded,
+    }
 }
 
 /// Whether `reach`, grown by a pixel of rounding on each side, meets a rect

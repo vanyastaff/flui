@@ -50,6 +50,7 @@ use flui_rendering::delegates::{
     FlowDelegate, FlowPaintingContext, MultiChildLayoutContext, MultiChildLayoutDelegate,
     SingleChildLayoutDelegate,
 };
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::{
     BoxParentData, FlexFit, FlexParentData, MultiChildLayoutParentData, StackParentData,
     TableCellParentData, TableCellVerticalAlignment,
@@ -176,7 +177,7 @@ pub(super) fn harness_align_places_its_child_at_each_of_nine_alignments() {
     for (name, alignment) in NINE_ALIGNMENTS {
         let run = frame(
             over(
-                box_node(RenderAlign::new(alignment)),
+                box_node(Mounted::new(RenderAlign::new(alignment))),
                 vec![leaf(40.0, 20.0)],
             ),
             BoxConstraints::tight(Size::new(100.0, 100.0)),
@@ -270,7 +271,10 @@ pub(super) fn harness_align_factors_size_the_box_from_its_child() {
         ),
     ];
     for (name, align, constraints, size, offset) in cases {
-        let run = frame(over(box_node(align), vec![leaf(40.0, 20.0)]), constraints);
+        let run = frame(
+            over(box_node(Mounted::new(align)), vec![leaf(40.0, 20.0)]),
+            constraints,
+        );
         mismatches.check(name, "box size", run.box_geometry(run.root()), size);
         mismatches.check(
             name,
@@ -980,7 +984,7 @@ pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
         })
     };
     let mut run = frame(
-        box_node(RenderIntrinsicHeight::new())
+        box_node(Mounted::new(RenderIntrinsicHeight::new()))
             .child(box_node(RenderWrap::new()).label("wrap").child(wide())),
         BoxConstraints::new(0.0, 100.0, 0.0, 1000.0),
     );
@@ -991,10 +995,10 @@ pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
     assert_eq!(run.max_intrinsic_height(wrap, INF), 20.0);
 
     let mut run = frame(
-        box_node(RenderIntrinsicWidth::new(None, None)).child(
+        box_node(Mounted::new(RenderIntrinsicWidth::new(None, None))).child(
             box_node(RenderWrap::new().with_direction(Axis::Vertical))
                 .label("wrap")
-                .child(box_node(RenderRotatedBox::new(1)).child(wide())),
+                .child(box_node(Mounted::new(RenderRotatedBox::new(1))).child(wide())),
         ),
         BoxConstraints::new(0.0, 1000.0, 0.0, 100.0),
     );
@@ -1925,7 +1929,11 @@ pub(super) fn harness_fitted_box_maps_its_child_for_each_fit() {
         ] {
             let run = frame(
                 over(
-                    box_node(RenderFittedBox::new(fit, Alignment::CENTER, Clip::None)),
+                    box_node(Mounted::new(RenderFittedBox::new(
+                        fit,
+                        Alignment::CENTER,
+                        Clip::None,
+                    ))),
                     vec![leaf(width, height)],
                 ),
                 BoxConstraints::tight(Size::new(200.0, 100.0)),
@@ -1995,7 +2003,11 @@ pub(super) fn harness_fitted_box_alignment_places_the_fitted_child() {
     for (name, fit, alignment, (width, height), expected) in cases {
         let run = frame(
             over(
-                box_node(RenderFittedBox::new(fit, alignment, Clip::None)),
+                box_node(Mounted::new(RenderFittedBox::new(
+                    fit,
+                    alignment,
+                    Clip::None,
+                ))),
                 vec![leaf(width, height)],
             ),
             BoxConstraints::tight(Size::new(200.0, 100.0)),
@@ -2079,7 +2091,10 @@ pub(super) fn harness_fractionally_sized_box_sizes_and_aligns_its_child() {
         ),
     ];
     for (name, render, constraints, size, child) in cases {
-        let run = frame(over(box_node(render), vec![leaf(30.0, 30.0)]), constraints);
+        let run = frame(
+            over(box_node(Mounted::new(render)), vec![leaf(30.0, 30.0)]),
+            constraints,
+        );
         mismatches.check(name, "box size", run.box_geometry(run.root()), size);
         mismatches.check(name, "child", placements(&run, 1)[0], child);
     }
@@ -2105,7 +2120,7 @@ pub(super) fn harness_rotated_box_turns_swap_size_and_rotate_its_child() {
     for (turns, size, corners) in cases {
         let run = frame(
             over(
-                box_node(RenderRotatedBox::new(turns)),
+                box_node(Mounted::new(RenderRotatedBox::new(turns))),
                 vec![leaf(60.0, 40.0)],
             ),
             BoxConstraints::loose(Size::new(200.0, 200.0)),
@@ -2126,7 +2141,10 @@ pub(super) fn harness_rotated_box_turns_swap_size_and_rotate_its_child() {
     // child [0, 200] × [0, 50], so a 60×100 leaf becomes 60×50 and the box
     // reports 50×60.
     let run = frame(
-        over(box_node(RenderRotatedBox::new(1)), vec![leaf(60.0, 100.0)]),
+        over(
+            box_node(Mounted::new(RenderRotatedBox::new(1))),
+            vec![leaf(60.0, 100.0)],
+        ),
         BoxConstraints::loose(Size::new(50.0, 200.0)),
     );
     mismatches.check(
@@ -2218,11 +2236,11 @@ pub(super) fn harness_constraints_transform_box_drops_the_free_axes() {
     for (name, axis, alignment, constraints, size, child) in cases {
         let run = frame(
             over(
-                box_node(RenderConstraintsTransformBox::new(
+                box_node(Mounted::new(RenderConstraintsTransformBox::new(
                     alignment,
                     axis,
                     Clip::None,
-                )),
+                ))),
                 vec![leaf(150.0, 30.0)],
             ),
             constraints,
@@ -2284,7 +2302,7 @@ pub(super) fn harness_constrained_box_enforces_its_constraints_within_the_parent
     for (name, additional, constraints, (width, height), size) in cases {
         let run = frame(
             over(
-                box_node(RenderConstrainedBox::new(additional)),
+                box_node(Mounted::new(RenderConstrainedBox::new(additional))),
                 vec![leaf(width, height)],
             ),
             constraints,
@@ -2348,7 +2366,7 @@ pub(super) fn harness_limited_box_caps_only_its_unbounded_axes() {
     ];
     for (name, limited, constraints, (width, height), size) in cases {
         let run = frame(
-            over(box_node(limited), vec![leaf(width, height)]),
+            over(box_node(Mounted::new(limited)), vec![leaf(width, height)]),
             constraints,
         );
         mismatches.check(name, "box size", run.box_geometry(run.root()), size);
@@ -2367,8 +2385,8 @@ pub(super) fn harness_limited_box_predicts_the_baseline_it_lays_out() {
     });
     let mut run = frame(
         over(
-            box_node(RenderLimitedBox::height(50.0)),
-            vec![box_node(RenderAlign::new(Alignment::CENTER)).child(line)],
+            box_node(Mounted::new(RenderLimitedBox::height(50.0))),
+            vec![box_node(Mounted::new(RenderAlign::new(Alignment::CENTER))).child(line)],
         ),
         constraints,
     );
@@ -2433,7 +2451,10 @@ pub(super) fn harness_aspect_ratio_solves_its_size_from_the_constraints() {
     for (name, ratio, constraints, size) in cases {
         let render =
             RenderAspectRatio::new(AspectRatioFactor::try_new(ratio).expect("a positive ratio"));
-        let run = frame(over(box_node(render), vec![leaf(10.0, 10.0)]), constraints);
+        let run = frame(
+            over(box_node(Mounted::new(render)), vec![leaf(10.0, 10.0)]),
+            constraints,
+        );
         mismatches.check(name, "box size", run.box_geometry(run.root()), size);
         mismatches.check(name, "child size", run.box_geometry(run.id("c0")), size);
     }
@@ -2486,7 +2507,10 @@ pub(super) fn harness_padding_insets_its_child_per_edge() {
         ),
     ];
     for (name, padding, constraints, size, child) in cases {
-        let run = frame(over(box_node(padding), vec![leaf(30.0, 30.0)]), constraints);
+        let run = frame(
+            over(box_node(Mounted::new(padding)), vec![leaf(30.0, 30.0)]),
+            constraints,
+        );
         mismatches.check(name, "box size", run.box_geometry(run.root()), size);
         mismatches.check(name, "child", placements(&run, 1)[0], child);
     }
@@ -2525,9 +2549,9 @@ pub(super) fn harness_transform_and_fractional_translation_move_only_paint() {
         // fraction (0.5, 0.25) of 40×40: origin at (20, 10)
         (
             "fractional translation",
-            box_node(RenderFractionalTranslation::translated(
+            box_node(Mounted::new(RenderFractionalTranslation::translated(
                 TranslationFraction::new(0.5, 0.25),
-            )),
+            ))),
             (20.0, 10.0),
             (50.0, 45.0),
             (5.0, 5.0),
@@ -3489,6 +3513,7 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
             dry_baseline: None,
         },
         Case {
+            // the areas report their bottom edges, 40, and the leaf without a baseline has its own, 50
             name: "baseline cells whose height follows their width",
             table: table(area_widths()).with_text_baseline(Some(TextBaseline::Alphabetic)),
             cells: vec![
@@ -3499,13 +3524,13 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
             constraints: BoxConstraints::new(0.0, 100.0, 0.0, INF),
             size: Size::new(100.0, 50.0),
             placements: vec![
-                placed(0.0, 0.0, 30.0, 40.0),
-                placed(30.0, 0.0, 30.0, 40.0),
-                placed(60.0, 40.0, 40.0, 50.0),
+                placed(0.0, 10.0, 30.0, 40.0),
+                placed(30.0, 10.0, 30.0, 40.0),
+                placed(60.0, 0.0, 40.0, 50.0),
             ],
             intrinsic_widths: (80.0, 160.0),
             min_intrinsic_height: 50.0,
-            dry_baseline: Some(40.0),
+            dry_baseline: Some(50.0),
         },
         Case {
             name: "combinators over a content column",
@@ -3675,8 +3700,8 @@ pub(super) fn harness_table_aligns_cells_vertically_in_their_row() {
 /// `RenderTable.performLayout` for `baseline` cells: the row's
 /// `beforeBaseline` is the largest baseline, its `afterBaseline` the largest
 /// `height − baseline`, and the row is at least `before + after` tall; a
-/// baseline cell sits at `before − its baseline`, and one with no baseline,
-/// whose entry in `baselines` stays 0, at `before`.
+/// baseline cell sits at `before − its baseline`. One with no baseline stands on that line with its
+/// bottom edge, where Flutter puts its top there and so draws it past the row (CSS 2.2 §17.5.3).
 pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
     let mut mismatches = Mismatches::default();
     let baseline = |height, alphabetic| {
@@ -3700,28 +3725,34 @@ pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
                 baseline(30.0, Some(20.0)),
                 baseline(20.0, Some(5.0)),
                 baseline(10.0, None),
+                baseline(40.0, None),
+                baseline(20.0, Some(5.0)),
+                baseline(20.0, Some(20.0)),
             ],
         ),
         constraints,
     );
     let case = "baseline row";
     // before = max(20, 5) = 20; after = max(30 − 20, 20 − 5) = 15;
-    // row = max(10, 20 + 15) = 35; the cell with no baseline counts 0 for
-    // it and sits at 20 − 0
+    // row = 20 + 15 = 35; the cell with no baseline counts its 10 for before and
+    // sits at 20 − 10. In the second row it is the tallest: before = 40, row = 55
     mismatches.check(
         case,
         "box size",
         run.box_geometry(run.root()),
-        Size::new(150.0, 35.0),
+        Size::new(150.0, 90.0),
     );
     mismatches.check(
         case,
         "cells",
-        placements(&run, 3),
+        placements(&run, 6),
         vec![
             placed(0.0, 0.0, 50.0, 30.0),
             placed(50.0, 15.0, 50.0, 20.0),
-            placed(100.0, 20.0, 50.0, 10.0),
+            placed(100.0, 10.0, 50.0, 10.0),
+            placed(0.0, 35.0, 50.0, 40.0),
+            placed(50.0, 70.0, 50.0, 20.0),
+            placed(100.0, 55.0, 50.0, 20.0),
         ],
     );
     // the dry layout of the row lines the dry baselines up the same way
@@ -3730,7 +3761,7 @@ pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
         case,
         "dry layout",
         run.dry_layout(root, constraints),
-        Size::new(150.0, 35.0),
+        Size::new(150.0, 90.0),
     );
     mismatches.assert_none("table baseline row");
 }
@@ -4032,7 +4063,10 @@ pub(super) fn harness_intrinsic_width_steps_its_child_to_whole_steps() {
     for (name, step_width, step_height, constraints, size) in cases {
         let run = frame(
             over(
-                box_node(RenderIntrinsicWidth::new(step_width, step_height)),
+                box_node(Mounted::new(RenderIntrinsicWidth::new(
+                    step_width,
+                    step_height,
+                ))),
                 vec![box_node(ExpandingLeaf)],
             ),
             constraints,
@@ -4077,7 +4111,7 @@ pub(super) fn harness_intrinsic_height_forces_its_child_to_its_intrinsic_height(
     for (name, constraints, size) in cases {
         let run = frame(
             over(
-                box_node(RenderIntrinsicHeight::new()),
+                box_node(Mounted::new(RenderIntrinsicHeight::new())),
                 vec![box_node(ExpandingLeaf)],
             ),
             constraints,
@@ -4102,10 +4136,10 @@ pub(super) fn harness_sized_overflow_box_claims_its_size_and_aligns_an_overflowi
     for (name, alignment) in NINE_ALIGNMENTS {
         let run = frame(
             over(
-                box_node(RenderSizedOverflowBox::new(
+                box_node(Mounted::new(RenderSizedOverflowBox::new(
                     alignment,
                     Size::new(60.0, 40.0),
-                )),
+                ))),
                 vec![leaf(100.0, 20.0)],
             ),
             BoxConstraints::loose(Size::new(200.0, 200.0)),
@@ -4129,7 +4163,7 @@ pub(super) fn harness_sized_overflow_box_claims_its_size_and_aligns_an_overflowi
     // the requested size is constrained: 300×300 under a loose 200
     let run = frame(
         over(
-            box_node(RenderSizedOverflowBox::centered(300.0, 300.0)),
+            box_node(Mounted::new(RenderSizedOverflowBox::centered(300.0, 300.0))),
             vec![leaf(100.0, 20.0)],
         ),
         BoxConstraints::loose(Size::new(200.0, 200.0)),
@@ -4150,7 +4184,7 @@ pub(super) fn harness_sized_overflow_box_claims_its_size_and_aligns_an_overflowi
     // a tight parent sizes the child too: both 80×80
     let run = frame(
         over(
-            box_node(RenderSizedOverflowBox::centered(60.0, 40.0)),
+            box_node(Mounted::new(RenderSizedOverflowBox::centered(60.0, 40.0))),
             vec![leaf(100.0, 20.0)],
         ),
         BoxConstraints::tight(Size::new(80.0, 80.0)),
@@ -4263,9 +4297,9 @@ pub(super) fn harness_constrained_overflow_box_fits_and_aligns_for_each_fit() {
     {
         let run = frame(
             over(
-                box_node(RenderConstrainedOverflowBox::new(
+                box_node(Mounted::new(RenderConstrainedOverflowBox::new(
                     alignment, min_width, max_width, min_height, max_height, fit,
-                )),
+                ))),
                 vec![leaf(150.0, 30.0)],
             ),
             at_most_100,
@@ -4362,7 +4396,7 @@ pub(super) fn harness_baseline_moves_its_child_baseline_to_the_offset() {
     for (name, kind, offset, alphabetic, constraints, size, top) in cases {
         let run = frame(
             over(
-                box_node(RenderBaseline::new(kind, offset)),
+                box_node(Mounted::new(RenderBaseline::new(kind, offset))),
                 vec![box_node(SizedBaselineProbe {
                     box_size: Size::new(40.0, 30.0),
                     alphabetic_offset: alphabetic,

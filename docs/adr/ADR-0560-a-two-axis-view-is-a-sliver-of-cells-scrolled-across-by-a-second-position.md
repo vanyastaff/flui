@@ -120,6 +120,8 @@ pub struct CellAxis { /* private */ }
 impl CellAxis {
     /// `count` tracks of `extent`.
     pub fn uniform(count: usize, extent: f64) -> Self;
+    /// A track for each of `extents`, as long as it says.
+    pub fn listed(extents: impl Into<Rc<[f64]>>) -> Self;
     /// `count` tracks, each as long as `extents` answers.
     pub fn varied(count: usize, extents: Rc<dyn ItemExtentDelegate>) -> Self;
     /// The first `tracks` stay at the leading edge.
@@ -137,6 +139,9 @@ policy, and both directions use one text.
 - **A varied axis** keeps the offset index of `RenderSliverVariedExtentList`: one `Virtualizer`, asked by
   ordinal (ADR-0453 §7), with that list's bound on the extents one layout asks for and its estimate
   for the rest.
+- **A listed axis** adds its extents up when it is made. Its sum and the place of every track are exact
+  whatever the number of tracks, no layout asks for an extent, and two lists are compared by their
+  values, so a build that writes the same list lays nothing out again.
 - **An extent that is not finite or is negative** fails the layout with the typed error of that list. No
   constructor panics.
 - **A cell is laid out tight** to its row and its column. A track sized by its content is what
@@ -153,7 +158,7 @@ policy, and both directions use one text.
   end are neither built nor painted, so pinning a thousand rows costs a window of them. The body
   shows between the two.
 - What the rows cover leaves with the table, as a sticky row leaves with its list: the reveal of a
-  later sliver does not count it (`obstruction_past_its_end`).
+  later sliver does not count it (`SliverGeometry::pinned_extent`).
 
 ### §3 A declined cell is a hole
 
@@ -191,14 +196,20 @@ sliver it is.
   up the chain, where the page's scrollable takes the main axis (the chain latches each axis to its
   own consumer already). A release hands the main axis its velocity at once, beside the fling
   across, and not when that one ends. The page's vertical recognizer stays in the arena and loses
-  to the pan, the deeper member. A connection of the application between the two hears one sequence
-  with both axes. What neither takes is the overscroll of the axis it is on, by that scrollable's
-  physics.
+  to the pan, the deeper member, when one move takes both past their slop. For that the pan of a
+  scrollable uses the slop of a drag along an axis: the free pan's own is twice as wide for a mouse
+  (`DEFAULT_MOUSE_PAN_SLOP`), and a slow drag would go to the page. A connection of the application
+  between the two hears one sequence, both axes of the drag, its release and the end of the run
+  across; one above the page hears both runs, under one sequence id. What neither takes is the
+  overscroll of the axis it is on, by that scrollable's physics.
 - **An axis whose content fits** takes no part and blocks nothing.
 - **A wheel or a touchpad** over the cells takes the horizontal part across and leaves the vertical part
   to the page, by the wheel claim every scrollable makes.
 - **A reveal** of a cell, asked by the focus or by assistive technology, goes through the scope of the
-  sliver, which moves the columns, and then the page's, which moves the rows (ADR-0168).
+  sliver, which moves the columns, and then the page's, which moves the rows (ADR-0168). A scroll
+  ancestor hands the next one its own viewport as the target, and the sliver has none. So a scope of one
+  axis cuts the target to its window on that axis alone and hands on the target's own extent on the other,
+  whichever of the two asks. Otherwise a cell built below the window would never be scrolled to.
   `PlaceInViewport` holds what covers the target at each of the two ends, in place of one obstruction,
   and `unobstructed_span` insets both: a trailing row of totals covers a cell as a leading header
   does. A pinned cell is covered by nothing on the axis it is pinned on, and moves nothing there.
@@ -208,21 +219,61 @@ sliver it is.
 
 ### §6 What a cell publishes
 
-- **A scroll node across.** The sliver publishes one node with the scroll source of the second position,
-  its scroll actions to the two sides and the reveal, as a `Scrollable` does of its viewport, unless
-  the columns fit. The rows are the page's node's.
+- **A scroll node across.** The sliver publishes one node. While the columns do not fit it holds the scroll
+  source of the second position, its scroll actions to the two sides and the reveal, as a `Scrollable`
+  does of its viewport. The rows are the page's node's. A sliver whose columns fit and that is no table
+  publishes no node.
 - **The clip of what is published** grows by the cache extent on both axes, so a cell that was built
   beside the window is read as one below it is.
 - **A table only when it is one.** A map of tiles is no table. With `semantics_label` or `as_table()` the
-  node holds a `Table` whose `TableShape` counts the rows and columns of the two axes, and the host's
-  builder wraps each built child in a `Cell` with the `CellPosition` its key names, counted from one.
-  A cell of a pinned leading row is a `ColumnHeader` and one of a pinned leading column a `RowHeader`.
+  node is there whether the columns fit or not. It holds a `Table` whose `TableShape` counts the rows and
+  columns of the two axes, and the host's builder wraps each built child in a `Cell` with the
+  `CellPosition` its key names, counted from one. A cell of a pinned leading row is a `ColumnHeader` and
+  one of a pinned leading column a `RowHeader`.
 
 No node stands between the table and its cells: a row has no render object here, and the regions a
 render object publishes are flat lists (`crates/flui-semantics/src/regions.rs`), which cannot hold a
-child. A platform that finds a cell through a row node gets the row's number from the cell alone.
-Whether each platform's reader is content with that is measured before the change that builds this
-section lands, and where one is not, the sliver keeps `as_table()` out of its API until regions nest.
+child. A row node would not carry the row's number to a reader either. The adapters of the AccessKit
+release in `Cargo.lock` give a native reader no numeric row or column of a node: none of the five
+(Windows, macOS, iOS, Android, AT-SPI) reads `row_index` or `column_index`, and the Windows one passes on
+their text forms alone. The web mirror writes no `aria-rowindex` and no `aria-colindex`. So the place of a cell
+is published and not heard today, for `SliverTable`, which has row nodes, as well. Two things follow, both
+of the hosts and for both tables:
+
+- **On the web** the mirror writes the counts and the indices, and puts the cells of a table that have no
+  row above them under a `role="row"` element for each row, since ARIA wants a cell inside a row.
+- **On the others** the numbers wait for the adapters. Until then `docs/gaps.md` says that a reader hears the
+  cell and not its place.
+
+### §7 What an application writes
+
+A sheet that fills its room is one constructor, with a value for each axis and a closure for a cell:
+
+```rust
+TwoAxisScrollView::new(
+    CellAxis::uniform(orders.len() + 1, 40.0).pinned_leading(1),
+    CellAxis::listed([64.0, 240.0, 120.0, 120.0]).pinned_leading(1),
+    move |cell| orders.text_of(cell).map(Text::new),
+)
+```
+
+It scrolls on both axes, pins the header and the first column, shows both bars and needs no controller,
+no delegate and no type for a cell. Flutter's
+[`TableView.builder`](https://pub.dev/documentation/two_dimensional_scrollables/latest/two_dimensional_scrollables/TableView/TableView.builder.html)
+says the same with a `TableSpan` built for each row and column and a `TableViewCell` around each child.
+The closure is an `F: Fn(CellIndex) -> Option<V>` with `V: IntoView`: `None` is the hole of §3, and cells of
+several view types are boxed, as in a `Vec` of children. `semantics_label`, `diagonal_drag`,
+`clip` and a controller for each axis are setters.
+
+The same three arguments make a part of a page:
+
+```rust
+CustomScrollView::new((
+    SliverToBoxAdapter::new().child(summary),
+    SliverCells::new(rows, columns, cell),
+    SliverToBoxAdapter::new().child(notes),
+))
+```
 
 ### Targets
 
@@ -234,11 +285,10 @@ section lands, and where one is not, the sliver keeps `as_table()` out of its AP
 | A step across with other slivers in the window | none of them runs its layout | `a_step_across_lays_out_no_other_sliver` |
 | The scan of `resident_slot` | the second buffer lands where the scan costs over 5% more instructions (ADR-0453) | `two_axis_window_fill` |
 
-The fourth row needs a change of the viewport. A sliver is no relayout boundary, so a step across marks
-the viewport, which today runs the layout of every sliver that shows. It already reuses the settled
-answer of a sliver outside the window whose constraints are equal (`try_cached_sliver_geometry`); the
-change drops the condition on the window. Where a sliver turns out to rely on being laid out again
-under equal constraints, that is a mark it owes, and the row holds it.
+The fourth row rests on the viewport. A sliver is no relayout boundary, so a step across marks the
+viewport, which lays out the slivers a change reaches and serves the settled geometry of the others
+(`viewport_lays_out_only_the_slivers_a_change_reaches`). A sliver that comes to rely on a layout under
+equal constraints owes a mark of its own.
 
 ### Consequences
 
@@ -253,7 +303,8 @@ under equal constraints, that is a mark it owes, and the row holds it.
 - Bad, because rows inserted above the window move what shows: a uniform axis corrects nothing, as the
   fixed-extent list does not, and a varied one corrects what its answers moved, as the varied list does.
 - Bad, because columns cannot be corrected in the pass that measured them. A varied axis across is
-  exact up to the list's limit of 10,000 tracks, and past it the width is an estimate.
+  exact up to the list's limit of 10,000 tracks, and past it the width is an estimate. A
+  listed one is exact.
 - Bad, because a merged cell has no key of its own: one that begins outside the region is not built.
   Spans are left out.
 - Neutral, because `SliverTable` stays: its columns are sized by their content and are all built. The
@@ -270,7 +321,8 @@ under equal constraints, that is a mark it owes, and the row holds it.
   that records a demand, §3 and the Confirmation name the sliver and its tests. The record of a lazy
   host in the box's layout leaf (`erased_layout.rs`) has no user left and is deleted.
 - ADR-0521 §3: `Lazy<E, D>` takes the key as its first parameter.
-- ADR-0168: a target may be covered at both ends.
+- ADR-0168: a target may be covered at both ends, and a scope of one axis hands on the target's extent on
+  the other.
 - `docs/gaps.md`: one bullet for each of §1 to §6, which RC25 removes.
 
 ### Confirmation
@@ -292,6 +344,8 @@ under equal constraints, that is a mark it owes, and the row holds it.
   `a_sideways_drag_or_wheel_on_a_cell_of_a_page_moves_the_columns`,
   `a_free_drag_moves_the_page_and_the_columns_in_one_sequence`,
   `a_cell_the_focus_comes_to_shows_beside_the_pinned_ones` (both ends, both axes, each reversed),
+  `a_cell_above_or_below_the_window_is_revealed` (by the focus and by assistive technology),
+  `a_slow_mouse_drag_on_a_free_table_moves_the_columns`, `a_table_whose_columns_fit_is_still_a_table`,
   `a_cell_is_announced_at_its_row_and_column`,
   `assistive_technology_scrolls_the_columns_and_reads_the_cells_beside_the_window`.
 - **The compiler:** `InBox` refuses `Lazy`, as ADR-0521's compile-fail case holds.
@@ -363,10 +417,10 @@ under equal constraints, that is a mark it owes, and the row holds it.
 
 ## More information
 
-- **Not verified:** that one release can start two flings in one sequence of the chain, for every
-  device; that no sliver relies on a layout under equal constraints; that each platform reads a cell
-  without a row node (§6). They are the first steps of the change that builds this record, before
-  its render object.
+- **Held on `main`:** one release starts a run on each of two axes in one sequence, for a finger, a pen
+  and a mouse (`one_release_flings_a_viewer_and_its_page_on_an_axis_each`), and a viewport serves the
+  settled geometry of a sliver no change reaches (Targets).
+- **Read in the sources:** what each adapter passes on of a cell's place (§6). No screen reader ran.
 - **Elsewhere.** CSS tables pin through sticky cells, which stay in the document, and web grids
   render pinned, windowed and pinned runs of columns, which is `AxisRuns`. A search found no lazy layout
   over two axes in Compose itself; third-party ones exist

@@ -10,7 +10,7 @@
 use std::ops::Range;
 
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::{FilterQuality, FragmentShader, ImageShader};
+use flui_painting::paint::{FragmentShader, ImageShader};
 use smallvec::SmallVec;
 
 use super::{
@@ -24,14 +24,15 @@ use crate::{
     device::{
         RenderTarget,
         domain::PreparedCost,
-        samples::{PassDepth, SingleCoverage, StrokeDepth},
+        samples::{DepthUse, PassDepth, SingleCoverage},
     },
     error::{Error, Result},
     filters::program::{program_textures, resolve_program_slots},
     pipelines::{
         fragment_program::{
             FillOutput, FragmentProgramHostUniforms, ImageShaderFlags, ImageShaderUniforms,
-            MeshGradientUniforms, ProgramGeometry, ProgramUse, VertexBlendFactors, tile_code,
+            MeshGradientUniforms, ProgramGeometry, ProgramUse, TiledRead, VertexBlendFactors,
+            tile_code,
         },
         samplers::Tiling,
         textures::texture_bind_group,
@@ -55,7 +56,7 @@ use crate::{
     },
     resources::{
         generation::Generation,
-        texture_cache::{TexelRoute, TextureKey, TextureLoadError, WholeImageReader},
+        texture_cache::{TextureKey, TextureLoadError, WholeImageReader},
         uniform_pool::{DynamicUniformBinding, RingBlock},
     },
     shaders::keys::ShaderGeometryKind,
@@ -95,10 +96,9 @@ enum BoundVertices {
 struct ShaderImage {
     view: wgpu::TextureView,
     range: Option<ImageRangeBinding>,
-    mip_count: u32,
+    read: TiledRead,
     /// The sides of its level zero, shorter than the image's where that is past the texture side.
     sides: [u32; 2],
-    route: TexelRoute,
     generation: Generation,
 }
 
@@ -123,7 +123,7 @@ pub(super) fn draws_over_a_region(fill: &ShaderFill) -> bool {
     keeps_coverage_apart(fill) || fill.blend.is_advanced()
 }
 
-/// The pipeline that draws `fill` in a pass of `stroke_depth`.
+/// The pipeline that draws `fill` in a pass of `depth_use`.
 ///
 /// # Errors
 /// [`Error::InvalidFragmentShader`] where the device refuses the program of the fill.
@@ -131,19 +131,19 @@ fn pipeline_of<'p>(
     pipelines: &'p mut PipelineSet,
     device: &'p wgpu::Device,
     fill: &ShaderFill,
-    stroke_depth: StrokeDepth,
+    depth_use: DepthUse,
 ) -> Result<&'p wgpu::RenderPipeline> {
     let (gpu, pipelines) = pipelines.fragment_programs_on(device);
     let (output, geometry) = (output_of(fill), fill.geometry.kind());
     let (program, program_use) = match &fill.paint {
         ShaderFillPaint::Image(_) => {
-            return Ok(pipelines.image_shader(gpu, output, geometry, stroke_depth));
+            return Ok(pipelines.image_shader(gpu, output, geometry, depth_use));
         }
         ShaderFillPaint::Gradient(_) => return Ok(pipelines.mesh_gradient(gpu, output)),
         ShaderFillPaint::Program { shader, .. } => (shader.program(), ProgramUse::Paint),
         ShaderFillPaint::Mask(shader) => (shader.program(), ProgramUse::Mask),
     };
-    let geometry = ProgramGeometry::from_kind(geometry, stroke_depth);
+    let geometry = ProgramGeometry::from_kind(geometry, depth_use);
     pipelines.fragment_program(gpu, program, output, geometry, program_use)
 }
 
@@ -164,9 +164,9 @@ impl GpuReplay {
         for fill in &segment.shader_fills {
             // A pass opens whatever its draws answer, so a fill the device has no pipeline for is
             // told here, before the segment draws any of itself.
-            let stroke_depth =
-                StrokeDepth::from_present(fill.single_coverage == SingleCoverage::Required);
-            if let Err(error) = pipeline_of(ctx.pipelines, ctx.device, fill, stroke_depth) {
+            let depth_use =
+                DepthUse::from_present(fill.single_coverage == SingleCoverage::Required);
+            if let Err(error) = pipeline_of(ctx.pipelines, ctx.device, fill, depth_use) {
                 tracing::warn!(?error, "a shader fill has no pipeline");
                 if !fill.is_mask() {
                     return Err(error);
@@ -216,10 +216,8 @@ impl GpuReplay {
             tracing::warn!("image shader draw refused: image missing");
             return Ok(None);
         };
-        let quality = shader.filter_quality;
-        let reads_mips = matches!(quality, Some(FilterQuality::Medium | FilterQuality::High));
-        let key = TextureKey::standalone(image, reads_mips);
-        let Some(loaded) = load_shader_image(&key, ctx)? else {
+        let key = TextureKey::standalone(image, TiledRead::reads_levels(shader));
+        let Some(loaded) = load_shader_image(shader, &key, ctx)? else {
             ctx.resources.record_shader_image_missing();
             return Ok(None);
         };
@@ -247,13 +245,8 @@ impl GpuReplay {
                 tile_code(shader.tile_mode_y),
                 0,
                 ImageShaderFlags {
-                    // A `KTX2` image keeps its own levels at every quality, so the quality, not
-                    // the level count, decides whether they are read.
-                    mip_levels: if reads_mips { loaded.mip_count } else { 0 },
-                    nearest: quality == Some(FilterQuality::None),
-                    straight: loaded.route == TexelRoute::Walked,
+                    read: loaded.read,
                     ranged: loaded.range.is_some(),
-                    bicubic: quality == Some(FilterQuality::High),
                     vertex_colors: fill.geometry.vertex_blend().is_some(),
                 }
                 .bits(),
@@ -354,7 +347,7 @@ impl GpuReplay {
             device,
             pipelines,
         } = open;
-        let stroke_depth = pass.stroke_depth();
+        let depth_use = pass.depth_use();
         let mut bound_pipeline = None;
         let mut bound_textures = None;
         let mut bound_vertices = None;
@@ -386,7 +379,7 @@ impl GpuReplay {
                     (tiles.drawn.clone(), FillVertices::Tiles(tiles))
                 }
             };
-            let pipeline = match pipeline_of(pipelines, device, fill, stroke_depth) {
+            let pipeline = match pipeline_of(pipelines, device, fill, depth_use) {
                 Ok(pipeline) => pipeline,
                 Err(error) => {
                     tracing::warn!(?error, "a shader fill has no pipeline in this pass");
@@ -404,7 +397,7 @@ impl GpuReplay {
             block.bind(2, pass);
             pass.set_scissor(scissor);
             if fill.single_coverage == SingleCoverage::Required {
-                pass.step_single_coverage(PassDepth::single_coverage(stroke_depth), *size);
+                pass.step_single_coverage(PassDepth::single_coverage(depth_use), *size);
             }
             match geometry {
                 FillVertices::None => pass.draw(drawn, 0..1),
@@ -521,7 +514,7 @@ impl GpuReplay {
             ctx.resources,
             "Shader Fill",
             load,
-            StrokeDepth::from_present(single_coverage == SingleCoverage::Required),
+            DepthUse::from_present(single_coverage == SingleCoverage::Required),
         );
         self.draw_fill_in(
             inputs,
@@ -739,20 +732,23 @@ fn prepare_mesh_gradient(
     )
 }
 
-/// The image of `key` on the device; `None` where it cannot be one texture there, which the
-/// frame's end reports.
+/// The image of `shader` on the device, under `key`; `None` where it cannot be one texture there,
+/// which the frame's end reports.
 ///
 /// # Errors
 /// [`Error::PreparedResourceLimit`] where the memory ledger's hard limit refuses it.
-fn load_shader_image(key: &TextureKey, ctx: &mut ReplayContext<'_>) -> Result<Option<ShaderImage>> {
+fn load_shader_image(
+    shader: &ImageShader,
+    key: &TextureKey,
+    ctx: &mut ReplayContext<'_>,
+) -> Result<Option<ShaderImage>> {
     let (cache, ledger) = ctx.resources.texture_cache_and_memory_mut();
     match cache.load_admitted(key.clone(), ledger) {
         Ok(entry) => Ok(Some(ShaderImage {
             view: entry.view.clone(),
             range: entry.range.clone(),
-            mip_count: entry.mip_count,
+            read: TiledRead::of(shader, entry),
             sides: [entry.view.texture().width(), entry.view.texture().height()],
-            route: entry.route(),
             generation: entry.generation,
         })),
         // The cache warned once when it stored the refusal.

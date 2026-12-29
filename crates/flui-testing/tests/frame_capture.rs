@@ -12,6 +12,7 @@ use flui_painting::typography::{FontWeight, TextStyle};
 use flui_platform::TargetPlatform;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter, SingleChildLayoutDelegate};
+use flui_rendering::layout::Mounted;
 use flui_testing::FrameReport;
 use flui_testing::frame::{FrameCapture, Seam};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
@@ -324,7 +325,7 @@ fn a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike() {
     });
     let paddings = |t: &mut Tester| {
         t.frame()
-            .render_all::<RenderPadding>()
+            .render_all::<Mounted<RenderPadding>>()
             .iter()
             .map(|found| found.render)
             .collect::<Vec<RenderId>>()

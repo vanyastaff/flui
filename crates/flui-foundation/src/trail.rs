@@ -102,7 +102,7 @@ fn is_crate_dir(dir: &str, name: &str) -> bool {
 
 /// The framework's crates, by the name of their package: what a [`type_name`](std::any::type_name)
 /// and a path are compared with, so an application named `flui-notes` is an application.
-const FRAMEWORK_CRATES: [&str; 29] = [
+const FRAMEWORK_CRATES: [&str; 30] = [
     "flui-animation",
     "flui-app",
     "flui-assets",
@@ -110,6 +110,7 @@ const FRAMEWORK_CRATES: [&str; 29] = [
     "flui-cupertino",
     "flui-devtools",
     "flui-driver",
+    "flui-embed",
     "flui-engine",
     "flui-foundation",
     "flui-hot-reload",
@@ -733,7 +734,7 @@ mod tests {
                 "/home/ann/.cargo/registry/src/x/flui-widgets-0.1.0/src/lib.rs",
                 true,
             ),
-            (r"C:\flui\packages\flui-material\src\button.rs", true),
+            (r"C:\flui\crates\flui-material\src\button.rs", true),
             ("crates/flui-widgets/tests/main.rs", false),
             ("/home/ann/flui-widgets-demo/src/lib.rs", false),
             ("src/lib.rs", false),
@@ -754,9 +755,7 @@ mod tests {
             .lines()
             .filter_map(|line| {
                 let member = line.trim_start().strip_prefix('"')?;
-                let name = member
-                    .strip_prefix("crates/")
-                    .or_else(|| member.strip_prefix("packages/"))?;
+                let name = member.strip_prefix("crates/")?;
                 name.split('"').next()
             })
             .collect();

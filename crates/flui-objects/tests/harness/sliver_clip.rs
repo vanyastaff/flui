@@ -18,7 +18,8 @@ use flui_objects::{
     ClipOverlapBehavior, HeaderFrameRecord, RenderColoredBox, RenderConstrainedOverflowBox,
     RenderIgnorePointer, RenderInputRegion, RenderPinnedHeaderSliver, RenderSemanticsAnnotations,
     RenderSizedBox, RenderSliverClip, RenderSliverClipRRect, RenderSliverClipRect,
-    RenderSliverConstrainedCrossAxis, RenderSliverToBoxAdapter, RenderViewport, SliverClipGeometry,
+    RenderSliverConstrainedCrossAxis, RenderSliverMainAxisGroup, RenderSliverToBoxAdapter,
+    RenderViewport, SliverClipGeometry,
 };
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
@@ -311,6 +312,34 @@ pub(super) fn harness_sliver_clip_rect_follows_the_pinned_edge() {
                 "{case}: hit"
             );
         }
+
+        // A header that a group pins leaves with it, so a clip of the group follows the edge of the
+        // header before it to its end. The group is 200 long, and at 190 its last 10 are past that
+        // edge.
+        let size = sized(axis, HEADER, CROSS);
+        let group = sliver_node(RenderSliverMainAxisGroup::new())
+            .child(
+                sliver_node(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
+                    .child(box_node(RenderColoredBox::red(size.width, size.height))),
+            )
+            .child(adapted(axis, CONTENT - HEADER));
+        let run = frame(
+            axis,
+            viewport(
+                axis,
+                190.0,
+                [
+                    header(axis),
+                    rect_clip(ClipOverlapBehavior::FollowEdge).child(group),
+                    filler(axis, 300.0),
+                ],
+            ),
+        );
+        assert_eq!(
+            reported::<Rect>(&run),
+            Some(physical(axis, (HEADER, HEADER + 10.0), (0.0, CROSS))),
+            "{axis:?}: a group whose header leaves with it"
+        );
 
         // Geometry the commit accepts that no sliver of this crate reports. An obstruction longer
         // than the scroll extent leaves the maximum paint rectangle's leading edge at the
@@ -1082,14 +1111,14 @@ pub(super) fn harness_sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_e
         } else {
             (None, Some(70.0))
         };
-        let wide = box_node(RenderConstrainedOverflowBox::new(
+        let wide = box_node(Mounted::new(RenderConstrainedOverflowBox::new(
             Alignment::TOP_LEFT,
             width,
             width,
             height,
             height,
             flui_objects::OverflowBoxFit::DeferToChild,
-        ))
+        )))
         .child(content(axis, CONTENT, 70.0));
         let run = frame(
             axis,

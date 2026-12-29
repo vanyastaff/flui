@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use flui_animation::{MotionSpec, ProxyAnimation, SharedCurve, curves};
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, RelativeRect, Size};
+use flui_foundation::geometry::{Axis, EdgeInsets, Matrix4, Offset, RelativeRect, Size};
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
 use flui_layer::LayerLink;
 use flui_objects::*;
@@ -101,15 +101,16 @@ fn inset_clip() -> InsetClip {
     }
 }
 
+/// A motion whose owner is gone.
 fn size_motion() -> SizeMotionHandle {
-    SizeMotion::new(
-        MotionSpec::Curve {
-            duration: Duration::from_millis(100),
-            curve: SharedCurve::new(curves::LINEAR),
-        },
-        None,
-    )
-    .handle()
+    SizeMotion::new(None).handle()
+}
+
+fn linear_run() -> MotionSpec {
+    MotionSpec::Curve {
+        duration: Duration::from_millis(100),
+        curve: SharedCurve::new(curves::LINEAR),
+    }
 }
 
 /// A stack holding a leader and a follower of one link.
@@ -130,7 +131,7 @@ pub(super) type BuildTree = fn() -> TreeNode;
 /// Each type of `RENDER_OBJECT_TYPES`, with the tree that holds it.
 pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderAlign", || {
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(leaf())
+        box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(leaf())
     }),
     ("RenderSizedBox", || {
         box_node(RenderSizedBox::new(Some(50.0), Some(40.0)))
@@ -178,7 +179,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         )
     }),
     ("RenderPadding", || {
-        box_node(RenderPadding::new(EdgeInsets::all(4.0))).child(leaf())
+        box_node(Mounted::new(RenderPadding::new(EdgeInsets::all(4.0)))).child(leaf())
     }),
     ("RenderCustomSingleChildLayoutBox", || {
         box_node(RenderCustomSingleChildLayoutBox::new(
@@ -204,22 +205,23 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
                 .with_multi_child_layout_parent_data(super::multi_child_layout_parent_data("body")),
         )
     }),
-    ("RenderCenter", || {
-        box_node(RenderCenter::new()).child(leaf())
-    }),
     ("RenderAspectRatio", || {
-        box_node(RenderAspectRatio::new(AspectRatioFactor::new_unchecked(
-            2.0,
+        box_node(Mounted::new(RenderAspectRatio::new(
+            AspectRatioFactor::new_unchecked(2.0),
         )))
         .child(leaf())
     }),
     ("RenderBaseline", || {
-        box_node(RenderBaseline::new(TextBaseline::Alphabetic, 10.0)).child(leaf())
+        box_node(Mounted::new(RenderBaseline::new(
+            TextBaseline::Alphabetic,
+            10.0,
+        )))
+        .child(leaf())
     }),
     ("RenderConstrainedBox", || {
-        box_node(RenderConstrainedBox::new(BoxConstraints::loose(Size::new(
-            30.0, 30.0,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::loose(Size::new(30.0, 30.0)),
+        )))
         .child(leaf())
     }),
     ("RenderContainer", || {
@@ -237,7 +239,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderLimitedBox", || {
-        box_node(RenderLimitedBox::width(60.0)).child(leaf())
+        box_node(Mounted::new(RenderLimitedBox::width(60.0))).child(leaf())
     }),
     ("RenderOffstage", || {
         let hidden = || Mounted::new(RenderOffstage::hidden());
@@ -288,15 +290,25 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderAnimatedAlign", || {
-        box_node(RenderAnimatedAlign::new(AlignMotion::Alignment(held(
+        box_node(Mounted::new(RenderAnimatedAlign::new(Rc::new(held(
             Alignment::BOTTOM_RIGHT,
-        ))))
+        )))))
+        .child(leaf())
+    }),
+    ("RenderAnimatedSizeFactor", || {
+        box_node(Mounted::new(RenderAnimatedSizeFactor::new(
+            Axis::Horizontal,
+            Rc::new(held(0.5)),
+            Alignment::TOP_LEFT,
+        )))
         .child(leaf())
     }),
     ("RenderAnimatedInset", || {
-        box_node(RenderAnimatedInset::new(held(RelativeRect::from_ltrb(
-            1.0, 2.0, 3.0, 4.0,
-        ))))
+        let rect = RelativeRect::from_ltrb(1.0, 2.0, 3.0, 4.0);
+        box_node(Mounted::new(RenderAnimatedInset::new(
+            Rc::new(held(rect)),
+            Clip::HardEdge,
+        )))
         .child(leaf())
     }),
     ("RenderAnimatedDecoratedBox", || {
@@ -306,6 +318,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderPaintAnchor", || {
         box_node(Mounted::new(RenderPaintAnchor)).child(leaf())
+    }),
+    ("RenderOverPopups", || {
+        box_node(Mounted::new(RenderOverPopups)).child(leaf())
     }),
     ("RenderPopup", || {
         let id = flui_foundation::IdMint::new()
@@ -333,21 +348,23 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(RenderTransform::new(Matrix4::translation(5.0, 5.0, 0.0))).child(leaf())
     }),
     ("RenderFittedBox", || {
-        box_node(RenderFittedBox::new(
+        box_node(Mounted::new(RenderFittedBox::new(
             BoxFit::Contain,
             Alignment::CENTER,
             Clip::None,
-        ))
+        )))
         .child(leaf())
     }),
     ("RenderFractionallySizedBox", || {
-        box_node(RenderFractionallySizedBox::new().with_width_factor(FractionFactor::HALF))
-            .child(leaf())
+        box_node(Mounted::new(
+            RenderFractionallySizedBox::new().with_width_factor(FractionFactor::HALF),
+        ))
+        .child(leaf())
     }),
     ("RenderFractionalTranslation", || {
-        box_node(RenderFractionalTranslation::translated(
+        box_node(Mounted::new(RenderFractionalTranslation::translated(
             TranslationFraction::new(1.0, 0.0),
-        ))
+        )))
         .child(leaf())
     }),
     ("RenderDecoratedBox", || {
@@ -387,7 +404,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderBlendGroup::new(BlendMode::Multiply))).child(leaf())
     }),
     ("RenderMask", || {
-        box_node(RenderMask::new()).child(leaf()).child(leaf())
+        box_node(Mounted::new(RenderMask))
+            .child(leaf())
+            .child(leaf())
     }),
     ("RenderColorFiltered", || {
         box_node(Mounted::new(RenderColorFiltered::new(ColorFilter::sepia()))).child(leaf())
@@ -743,34 +762,33 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
     }),
     ("RenderIntrinsicWidth", || {
-        box_node(RenderIntrinsicWidth::unconstrained()).child(leaf())
+        box_node(Mounted::new(RenderIntrinsicWidth::unconstrained())).child(leaf())
     }),
     ("RenderIntrinsicHeight", || {
-        box_node(RenderIntrinsicHeight::new()).child(leaf())
+        box_node(Mounted::new(RenderIntrinsicHeight::new())).child(leaf())
     }),
     ("RenderConstrainedOverflowBox", || {
-        box_node(RenderConstrainedOverflowBox::centered()).child(leaf())
+        box_node(Mounted::new(RenderConstrainedOverflowBox::centered())).child(leaf())
     }),
     ("RenderSizedOverflowBox", || {
-        box_node(RenderSizedOverflowBox::centered(80.0, 60.0)).child(leaf())
+        box_node(Mounted::new(RenderSizedOverflowBox::centered(80.0, 60.0))).child(leaf())
     }),
     ("RenderConstraintsTransformBox", || {
-        box_node(RenderConstraintsTransformBox::new(
+        box_node(Mounted::new(RenderConstraintsTransformBox::new(
             Alignment::CENTER,
             None,
             Clip::None,
-        ))
+        )))
         .child(leaf())
     }),
     ("RenderRotatedBox", || {
-        box_node(RenderRotatedBox::new(1)).child(leaf())
+        box_node(Mounted::new(RenderRotatedBox::new(1))).child(leaf())
     }),
     ("RenderAnimatedSize", || {
-        box_node(RenderAnimatedSize::new(
+        box_node(Mounted::new(RenderAnimatedSize::new(
             size_motion(),
-            Alignment::CENTER,
-            Clip::HardEdge,
-        ))
+            linear_run(),
+        )))
         .child(leaf())
     }),
     ("RenderSliverScrollingPersistentHeader", || {
@@ -913,7 +931,7 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderSingleChildViewport", "scroll_offset", "0"),
     ("RenderWrap", "has_visual_overflow", "false"),
     ("RenderWrap", "shown", "3"),
-    ("RenderAnimatedSize", "state", "Stable"),
+    ("RenderAnimatedSize", "state", "Start"),
     (
         "RenderSliverFloatingPersistentHeader",
         "effective_scroll_offset",

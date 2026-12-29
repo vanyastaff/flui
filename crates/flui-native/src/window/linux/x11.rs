@@ -987,7 +987,10 @@ pub(crate) mod support {
                     requests_attention: Native,
                     excludes_from_capture: WindowCapability::NOT_ON_THIS_PLATFORM,
                     keeps_screen_on: WindowCapability::Emulated,
+                    turns_screen: WindowCapability::NOT_ON_THIS_PLATFORM,
+                    locks_orientation: WindowCapability::NOT_ON_THIS_PLATFORM,
                     popups: WindowCapability::Native,
+                    menu_bar: WindowCapability::NOT_ON_THIS_PLATFORM,
                     reports_presentation: WindowCapability::Absent(
                         CapabilityAbsence::NOT_ON_THIS_DEVICE
                     ),

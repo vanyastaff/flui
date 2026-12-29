@@ -1,8 +1,8 @@
 //! The Apple owner thread: AppKit's run loop and delegate on macOS,
 //! `UIApplicationMain` with its application and scene delegates on iOS.
 //!
-//! - `macos`: the `NSApplication` loop, the owner lane every thread-affine
-//!   AppKit call travels through, and the wake pump;
+//! - `macos`: the `NSApplication` loop, the owner lane work reaches it by from
+//!   elsewhere or on a later turn, and the wake pump;
 //! - `opened_urls`: what AppKit and UIKit hand an application to open, links
 //!   and documents, as a pure rule;
 //! - `terminate_gate`: how the macOS loop answers `applicationShouldTerminate:`
@@ -26,6 +26,8 @@
 
 #[cfg(target_os = "ios")]
 pub(crate) mod ios;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod joined_menus;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod key_route;
 #[cfg(any(target_os = "macos", test))]

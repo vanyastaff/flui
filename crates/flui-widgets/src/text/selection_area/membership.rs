@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use flui_objects::SubtreeAnchor;
 use flui_painting::styling::Color;
-use flui_painting::typography::PlaceholderOrdinal;
+use flui_painting::typography::{PlaceholderOrdinal, SharedText};
 use flui_semantics::SemanticsAnchor;
 use flui_view::{BoxedView, LifecycleContext, ViewExt};
 
@@ -32,7 +32,7 @@ impl SelectionMembership {
     /// publishes its paragraph's id in `anchor` when it has one, and in an
     /// anchor of its own otherwise.
     pub(in crate::text) fn follow(
-        held: &mut Option<Self>,
+        held: &mut Option<Box<Self>>,
         anchor: Option<&SubtreeAnchor>,
         ctx: &dyn LifecycleContext,
     ) {
@@ -57,7 +57,7 @@ impl SelectionMembership {
         }
         let entry = Rc::new(SelectableEntry {
             anchor: SemanticsAnchor::new(),
-            text: RefCell::new(Rc::from("")),
+            text: RefCell::default(),
             placeholders: RefCell::default(),
             host: RefCell::new(host),
             subtree: anchor.cloned().unwrap_or_default(),
@@ -66,11 +66,11 @@ impl SelectionMembership {
             rebuild: RefCell::new(Some(ctx.rebuild_handle())),
         });
         registry.register(&entry);
-        *held = Some(Self {
+        *held = Some(Box::new(Self {
             entry,
             registry,
             color,
-        });
+        }));
     }
 
     /// Leaves the area. Its registry may be read while the text goes, so the
@@ -84,7 +84,7 @@ impl SelectionMembership {
     /// it and the ordinal of each one a widget fills.
     pub(in crate::text) fn set_text(
         &self,
-        text: Rc<str>,
+        text: SharedText,
         placeholders: Vec<(usize, Option<PlaceholderOrdinal>)>,
     ) {
         let old = self.entry.text.replace(text);

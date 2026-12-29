@@ -35,6 +35,7 @@
 //! - **Intrinsics and dry layout** run the same placement and resolution over the children's
 //!   intrinsic sizes, so the dry size is the layout's size.
 
+use flui_foundation::ShortSort as _;
 use std::num::NonZeroUsize;
 
 use flui_foundation::TextDirection;
@@ -50,7 +51,7 @@ use flui_rendering::{
         BoxLayoutContext, PaintContext,
     },
     parent_data::ParentData,
-    traits::{RenderBox, TextBaseline},
+    traits::{ContentFit, RenderBox, TextBaseline},
 };
 
 use super::tracks::{self, INLINE_TRACKS, IntrinsicQuery, TrackExtents, TrackSize};
@@ -443,7 +444,7 @@ fn content_extents(
                     .any(|t| t.reads_content())
         })
         .collect();
-    spanning.sort_by_key(|&child| spans[child].1);
+    spanning.sort_short_by_key(|&child| spans[child].1);
     for child in spanning {
         let (start, span) = spans[child];
         let wanted = finite_extent_of(child)?;
@@ -1147,6 +1148,10 @@ impl RenderBox for RenderGrid {
             self.hit_rows.clear();
         }
         result
+    }
+
+    fn content_fit(&self, _size: Size) -> ContentFit {
+        ContentFit::HoldsChildren
     }
 
     fn compute_dry_layout(

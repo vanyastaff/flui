@@ -183,7 +183,7 @@ pub struct ElementOwner<'a> {
     pub(crate) reactive: &'a crate::reactive::Reactive,
 
     /// How `schedule_build_for` requests a frame without re-borrowing the
-    /// owner: through a snapshot of `BuildOwner::on_build_scheduled`, or,
+    /// owner: through a snapshot of the hook of `BuildOwner::scheduler`, or,
     /// inside a build pass, after it.
     pub(crate) frame_wake: FrameWake<'a>,
 
@@ -239,11 +239,8 @@ pub struct ElementOwner<'a> {
     /// the handoff and therefore neither record nor leave state behind.
     pub(crate) lifecycle_panic_handoff: &'a Cell<LifecyclePanicHandoff>,
 
-    /// Reference to `BuildOwner::on_build_scheduled` as the shareable `Arc`
-    /// (the [`Self::frame_wake`] field above carries the `&dyn Fn` view used
-    /// for the in-frame fire). An [`ExternalBuildScheduler`] clones this so a
-    /// listener tick can request a frame from outside the build.
-    pub(crate) external_request_frame: Option<&'a Arc<dyn Fn() + Send + Sync>>,
+    /// `BuildOwner::scheduler`, which an element clones at mount.
+    pub(crate) external_scheduler: &'a ExternalBuildScheduler,
 
     /// Live-tree access during a `build_scope` drain. `Some` only
     /// while an element's `build()` runs; `None` on every other lifecycle
@@ -405,7 +402,7 @@ impl ElementOwner<'_> {
     /// rebuilds ends the frame describing a child it no longer has, and the
     /// reservation ledger cannot see it because it never reserved. This is
     /// the record that closes that hole.
-    pub fn displace_global_key(
+    pub(crate) fn displace_global_key(
         &mut self,
         losing_parent: ElementId,
         child: ElementId,
@@ -420,7 +417,7 @@ impl ElementOwner<'_> {
     ///
     /// Pushed onto the depth-sorted heap so parents rebuild before
     /// children. Reentrant scheduling accumulates the additional cause without
-    /// adding a second heap entry. Fires `on_build_scheduled` for a fresh
+    /// adding a second heap entry. Fires the wake callback for a fresh
     /// entry, or retries a wake that panicked after an earlier commit;
     /// inside a build pass the wake is owed to the end of the pass.
     pub fn schedule_build_for(&mut self, id: ElementId, depth: usize, reason: RebuildReason) {
@@ -450,10 +447,7 @@ impl ElementOwner<'_> {
     /// shared inbox `build_scope` drains, and to request a frame. It stands in for a
     /// backreference to the owner, which arena elements cannot hold.
     pub(crate) fn external_scheduler(&self) -> ExternalBuildScheduler {
-        ExternalBuildScheduler::from_parts(
-            Arc::clone(self.external_inbox),
-            self.external_request_frame.map(Arc::clone),
-        )
+        self.external_scheduler.clone()
     }
 
     /// Mark a dependent as having received an inherited-dependency
@@ -472,7 +466,7 @@ impl ElementOwner<'_> {
     /// `did_change_dependencies` fires at most once per
     /// dependency-change-then-rebuild cycle even if multiple inherited
     /// ancestors fire in the same update phase.
-    pub fn note_dependency_change(&mut self, id: ElementId) {
+    pub(crate) fn note_dependency_change(&mut self, id: ElementId) {
         self.pending_dependency_changes.insert(id);
     }
 
@@ -481,7 +475,7 @@ impl ElementOwner<'_> {
     /// Called from `ElementBase::unmount` paths so a dependent that
     /// leaves the tree before its rebuild ever runs does not leave a
     /// stale entry behind. No-op if the id is not present.
-    pub fn clear_pending_dependency_change(&mut self, id: ElementId) {
+    pub(crate) fn clear_pending_dependency_change(&mut self, id: ElementId) {
         self.pending_dependency_changes.remove(id);
     }
 
@@ -532,7 +526,7 @@ impl ElementOwner<'_> {
     /// reconciliation, when a parent drops a child without unmounting
     /// it). `BuildOwner::finalize_tree` drains the queue at frame end
     /// and unmounts each entry deepest-first.
-    pub fn push_inactive(&mut self, id: ElementId, depth: usize) {
+    pub(crate) fn push_inactive(&mut self, id: ElementId, depth: usize) {
         self.inactive_elements.push(InactiveElement::new(id, depth));
     }
 
@@ -562,6 +556,18 @@ impl ElementOwner<'_> {
             .iter()
             .find(|entry| entry.id() == id)
             .is_some_and(super::build_owner::InactiveElement::holds_detached_render_subtrees)
+    }
+
+    /// The render-relocation token of the queued entry for `id`, for a retake
+    /// that takes part of what it holds.
+    pub(crate) fn inactive_detached_render_subtrees(
+        &mut self,
+        id: ElementId,
+    ) -> Option<&mut flui_rendering::pipeline::DetachedRenderSubtrees> {
+        self.inactive_elements
+            .iter_mut()
+            .find(|entry| entry.id() == id)?
+            .detached_render_subtrees_mut()
     }
 
     /// Remove an element from the inactive queue.
@@ -594,36 +600,13 @@ impl ElementOwner<'_> {
     /// `ElementTree::remove`), because `retake_inactive_global_key` activates
     /// from `Inactive`. The unmount-only pushes in `sliver_adaptor` leave the
     /// element `Active` on purpose and rely on never being retake candidates.
-    pub fn is_inactive(&self, id: ElementId) -> bool {
+    pub(crate) fn is_inactive(&self, id: ElementId) -> bool {
         self.inactive_elements.iter().any(|entry| entry.id() == id)
     }
 
-    /// Iterate over inactive entries without draining.
-    ///
-    /// `BuildOwner::finalize_tree` uses an owned-drain pattern with
-    /// `mem::take` to avoid re-entrancy hazards during recursive
-    /// unmounts; this iterator is for introspection / debug-only.
-    pub fn finalize_inactive(&self) -> impl Iterator<Item = ElementId> + '_ {
-        self.inactive_elements.iter().map(InactiveElement::id)
-    }
-
     /// Number of elements queued for end-of-frame unmount.
-    pub fn inactive_len(&self) -> usize {
+    pub(crate) fn inactive_len(&self) -> usize {
         self.inactive_elements.len()
-    }
-
-    /// Number of `GlobalKey`s currently registered.
-    pub fn global_key_count(&self) -> usize {
-        self.global_keys.len()
-    }
-
-    /// Number of `GlobalKey` declarations recorded so far this frame.
-    ///
-    /// Diagnostic surface for tests that assert the reservation ledger is
-    /// being populated at all; the verification itself reads the ledger by
-    /// identity, never by size.
-    pub fn global_key_reservation_is_empty(&self) -> bool {
-        self.global_key_reservations.is_empty()
     }
 
     /// Number of dirty elements pending rebuild.

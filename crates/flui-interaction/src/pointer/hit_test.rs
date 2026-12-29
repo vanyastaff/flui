@@ -11,8 +11,9 @@ use crate::containment::keep_first;
 pub use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point};
 use flui_platform::input::pointer::{
-    ButtonChange, PanZoomEvent, PointerMove, PointerPosition, PointerSample, ScrollDelta,
-    ScrollEvent, ScrollUnit, SmartZoomEvent, SwipeOffset, TouchpadSwipeEvent, TouchpadSwipePhase,
+    ButtonChange, CancelReason, PanZoomEvent, PointerCancel, PointerMove, PointerPosition,
+    PointerSample, ScrollDelta, ScrollEvent, ScrollUnit, SmartZoomEvent, SwipeOffset,
+    TouchpadSwipeEvent, TouchpadSwipePhase,
 };
 
 use crate::{
@@ -586,6 +587,18 @@ impl Drop for HitTestResult {
     }
 }
 
+/// Destroy each hit-test entry's metadata payload individually under
+/// containment, keeping the first failure (ADR-0281 §3).
+pub(crate) fn retire_hit_entries(entries: &mut [HitTestEntry], first: &mut FirstPanic) {
+    for entry in entries {
+        let Some(metadata) = entry.metadata.take() else {
+            continue;
+        };
+        let retired = caught(|| drop(metadata));
+        keep_first(first, retired, "hit-test metadata retirement");
+    }
+}
+
 impl HitTestResult {
     /// Retire framework-owned entries individually after dispatch, outside any
     /// binding borrow. An opaque payload's destructor may reenter or fail.
@@ -596,13 +609,7 @@ impl HitTestResult {
     /// Destroy each entry's payload on its own, under containment, keeping
     /// the first failure.
     fn retire_entries(&mut self, first: &mut FirstPanic) {
-        for entry in &mut self.path {
-            let Some(metadata) = entry.metadata.take() else {
-                continue;
-            };
-            let retired = caught(|| drop(metadata));
-            keep_first(first, retired, "hover hit-test metadata retirement");
-        }
+        retire_hit_entries(&mut self.path, first);
     }
 
     /// Creates an empty hit test result. It allocates nothing until an entry
@@ -1223,7 +1230,9 @@ pub(crate) struct LocalEvent(Option<PointerEvent>);
 
 impl LocalEvent {
     /// `event` through `transform`, a composed global-to-local transform.
-    /// `None` when a position of it cannot be localized.
+    /// `None` when a position of it cannot be localized, but for an `Up`: it
+    /// ends the contact wherever it lands, so an entry whose plane has no point
+    /// there hears the contact cancelled and not left pressed.
     pub(crate) fn localize(
         &mut self,
         event: &PointerEvent,
@@ -1237,7 +1246,16 @@ impl LocalEvent {
                 })
                 .ok()?;
         } else {
-            self.0 = Some(transform_pointer_event(event, transform)?);
+            let local = transform_pointer_event(event, transform);
+            self.0 = Some(match (local, event) {
+                (Some(local), _) => local,
+                (None, PointerEvent::Up(up)) => PointerEvent::Cancel(PointerCancel::new(
+                    up.pointer,
+                    up.sample.time,
+                    CancelReason::InvalidInput,
+                )),
+                (None, _) => return None,
+            });
         }
         self.0.as_ref()
     }

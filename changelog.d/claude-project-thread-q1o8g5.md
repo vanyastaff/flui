@@ -16,7 +16,7 @@
   `asks_child_outside_size`, for a box whose child is shown elsewhere; and `line` with `Line`, which
   hides the baseline of the child. `RenderObject::draws_itself` answers whether a node paints more
   than its child: one that does not shows neither its opacity nor its filter while it has no child.
-- **`flui-rendering`**: the hook `clip`, one `PaintClip` that cuts the picture, the hits and the
+- **`flui-rendering`**: the hook `clip`, one `PaintClip`, or none, that cuts the picture, the hits and the
   semantics of a box wrapper alike. `PaintClip::contains` and `PaintClip::approximate_bounds` answer
   a hit and the bounds for assistive technology, and `traits::read_path_clip` the path the last paint
   asked for.
@@ -33,17 +33,45 @@
   with the motion track that may draw it alone. All the ticks before a frame cost one read of the
   animation, and a changed value marks what `#[affects(..)]` of the field names. `layout::Sampled` is a
   value that can be read so and `layout::Track` a track; `RenderObject::sample_animations` reads them.
+  A value may move the layout: such a change is read before a layout alone, and a tick later in the
+  frame waits for the next one. `Tracked::with_fallback` is what stands until the first usable value.
 - **`flui-rendering`**: the hook `offstage`, for a wrapper that takes itself and its child out of the
   picture and keeps the child laid out.
 - **`flui-rendering`**: a field of a configuration can be a configuration itself: `#[affects(part)]`
   updates it, marks what its own fields say and listens to its sources, and
   `#[affects(part = semantics)]` holds one in an `Option` and names what its arrival and departure mark.
+- **`flui-rendering`**: `pipeline::NotedLayouts`, what `PipelineCell::note_layout_marks` is given in place
+  of a set of nodes. A tick of an animation nobody has read counts beside a layout mark.
 - **`flui-foundation`**: `ChangeNotifier::is_same`, whether two notifiers are clones of one.
 - **`flui-objects`**: `ClipShape`, the trait of a shape that `RenderClip` cuts its child to, open to
   an application's own shape.
 - **`flui-view`**: `ConfiguredView`, a render view that answers what its render object is configured
   with, in place of a function that creates it and one that updates it. `unmounted` releases what
   `configure` registered, and the targets registered by an update that panics are withdrawn.
+- **`flui-rendering`**: `layout::BoxLayout`, the layout of a box of one child in one body. The walk
+  runs it to lay the box out and to answer an intrinsic size, a dry layout and a dry baseline, so a
+  size asked is the size taken. The body is given a `Room`, whose `limit` tells no limit from a
+  question about the content, and with the kind of children `One` a `Kid`, which is laid out once,
+  has a size only then, and is hidden unless it is placed. The hook `same_room` names two rooms the
+  box cannot tell apart.
+- **`flui-rendering`**: the kind of children `One<BoxProtocol, Kept>`, whose node keeps where its last
+  layout placed the child. A hook reads it as `Shown::child_rect`, `is_sound` and `overflows`; a type
+  that keeps no place does not compile with one.
+- **`flui-rendering`**: the hook `present` with `Presented`: one matrix says where a child is shown over
+  where the layout placed it, and the picture, the coordinates, the hits and the semantics follow it.
+- **`flui-rendering`**: for a body of a `BoxLayout`, `Laid::line`, the baseline of a laid out child,
+  live and predicted alike; `Kid::overlay`, a child that decides nothing of the size and is not asked
+  for one; and `Room::OPEN`, `open`, `flipped` and `clamp_keeping_ratio`.
+
+- **`flui-rendering`**: the kind of children `Many<BoxProtocol>`, for a box of several: its body is lent
+  `Kids`, an iterator that gives each child once. The hook `only_drawn` names a child that is painted
+  and neither hit nor presented, and `clip_in_paint` cuts a node as `clip` does, in its own picture and
+  without a layer. The `paint` hook of such a box is given a context that paints a child by its slot.
+- **`flui-rendering`**: what a node remembers from frame to frame, `#[remembers(M)]` on a configuration, and
+  `layout::Cx`, the third argument of a `BoxLayout` body. `memory` reads it, `remember` and
+  `remember_settled` leave the next one, and `propose` asks something outside, a `Decides`, to start a
+  motion or move a position. Both are taken over once a frame, after its last layout, however often the
+  body ran, and a question leaves neither.
 
 ### Changed
 
@@ -129,6 +157,30 @@
   `RenderIgnorePointer`.
 - **`flui-rendering`**: a sliver that answers `joins_hits_below` joins the path of a hit below it, as a
   box does.
+- **`flui-objects`**: `RenderPadding`, `RenderAlign`, `RenderConstrainedBox`, `RenderLimitedBox`,
+  `RenderAspectRatio`, `RenderFractionallySizedBox`, `RenderIntrinsicWidth` and
+  `RenderIntrinsicHeight` are configurations, mounted as `Mounted::new(RenderPadding::new(insets))`
+  and changed by `Mounted::update`.
+  `RenderAlign` is inspected with its `alignment`, and a `Center` as a `RenderAlign`.
+- **`flui-objects`**: `RenderBaseline`, `RenderConstrainedOverflowBox`, `RenderSizedOverflowBox`,
+  `RenderConstraintsTransformBox`, `RenderRotatedBox`, `RenderFittedBox` and
+  `RenderFractionalTranslation` are configurations too, mounted as
+  `Mounted::new(RenderRotatedBox::new(1))` and changed by `Mounted::update`.
+- **`flui-rendering`**: `RenderObject::forwards_baseline_to_only_child` is given the kind of baseline that
+  is asked for, so a box can forward one kind and place the other.
+- **`flui-objects`**: a box turned by no quarter, or by a whole turn, and a `RenderFittedBox` that
+  only moves its child paint without a layer of their own.
+- **`flui-objects`**: `RenderAnimatedAlign` and `RenderAnimatedInset` are configurations: `new` takes the
+  `Rc<dyn Animation<_>>` itself, and that of the inset the clip as well. `RenderAnimatedSizeFactor` is the
+  box as large along one axis as its child times an animated factor, which the former had as a mode.
+- **`flui-objects`**: `RenderAnimatedSize` is a configuration as well, and what it follows is a memory of its
+  node.
+- **`flui-widgets`**: `AlignTransition`, `SizeTransition` and `PositionedTransition` have no state.
+- **`flui-objects`**: a `RenderRotatedBox` is hit inside its size alone, as a padding is: a child that
+  shows itself elsewhere is out of its reach there. A child fitted into a box without an area is not
+  announced to assistive technology, as it is not seen.
+- **`flui-testing`**: `has_visual_overflow` of a widget test answers for a `FittedBox`, an `AnimatedSize` and an
+  `UnconstrainedBox` whether the box cuts a child, so `false` where it clips nothing.
 
 ### Fixed
 
@@ -169,6 +221,17 @@
   former ones come back, not served the layout from before the failure.
 - **`flui-widgets`**: a `Listener` whose captured value panics when it is dropped still releases the
   rest of its claims.
+- **`flui-objects`**: a `RenderConstrainedBox` or a `RenderLimitedBox` asked for its height at no width in
+  particular, or for its width at no height, asks its child within its own limits, as its layout does. So
+  the answer above a text held to a width is the height the text takes. A `RenderIntrinsicWidth` with a
+  step for the height asks its child for it as its layout does too.
+- **`flui-objects`**: the intrinsic sizes of a `RenderBaseline`, a `RenderFittedBox` and the overflow
+  boxes are the sizes their layouts take: a line placed below its child adds to the height, a fitted box
+  answers for the scaled child, and an overflow box asks its child within the bounds it lays it out in.
+- **`flui-objects`**: a `RenderConstrainedOverflowBox` that fills its room takes the size of its child
+  along an axis without an end, not an infinite one.
+- **`flui-rendering`**: a box whose parent laid it out and left it out of the picture lends the parent
+  no baseline.
 
 ### Removed
 
@@ -223,3 +286,16 @@
   create_default_parent_data}`. `RenderObject::sized_by_parent` goes too: an object that answered `true`
   was a relayout boundary under loose constraints, and now only tight constraints or the root make one.
 - **`flui-rendering`**: `RenderAbstractViewport`, `RevealedOffset` and further items without a caller.
+- **`flui-objects`**: `RenderCenter`, in place of which stands `RenderAlign::new(Alignment::CENTER)`,
+  with `with_width_factor` and `with_height_factor`.
+- **`flui-objects`**: `RenderMask::new` and its `Default`: the mask is a unit struct, mounted by
+  `Mounted::new(RenderMask)`.
+- **`flui-objects`**: the setters of the fifteen boxes of one child that are configurations now, and
+  `has_visual_overflow` of `RenderConstraintsTransformBox` and `RenderFittedBox`, and `scale_factors`,
+  `align_offset`, `source_offset` and `effective_transform` of the latter.
+- **`flui-objects`**: `AnimatedSizeState`, and the setters of `RenderAnimatedSize`, its `state` and its
+  `has_visual_overflow`.
+- **`flui-testing`**: `fitted_box_transform` of a widget test, which nothing read.
+- **`flui-objects`**: `RenderLimitedBox::DEFAULT_MAX_WIDTH` and `DEFAULT_MAX_HEIGHT`, which were `None`.
+- **`flui-rendering`**: `context::DryBaselineChildRequest` and `context::DryBaselineChildResponse`: a dry
+  baseline asks its child by `DryLayoutChildRequest`.

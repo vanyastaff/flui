@@ -680,8 +680,28 @@ pub(crate) fn a_step_is_the_smallest_power_of_the_fourth_root_of_a_half_that_cov
 /// axis of zero, whatever the size function answers; a request prints which
 /// kind it is.
 ///
-/// Red-check: clamp an axis into `0..=source`, or leave a source axis of zero
-/// at zero (the answers of zero stay zero, or the clamp panics).
+/// Red-check: clamp an axis into `0..=source` and the answers of zero stay zero.
+/// ```diff
+/// src/paint/image_request.rs
+/// -            width.clamp(1, source.0.max(1)),
+/// -            height.clamp(1, source.1.max(1)),
+/// +            width.clamp(0, source.0.max(1)),
+/// +            height.clamp(0, source.1.max(1)),
+/// ```
+///
+/// Red-check: leave a source axis of zero at zero where the request names no size.
+/// ```diff
+/// src/paint/image_request.rs
+/// -            return (source.0.max(1), source.1.max(1));
+/// +            return source;
+/// ```
+///
+/// Red-check: leave a source axis of zero at zero under an answered size and the clamp panics.
+/// ```diff
+/// src/paint/image_request.rs
+/// -            width.clamp(1, source.0.max(1)),
+/// +            width.clamp(1, source.0),
+/// ```
 pub(crate) fn a_request_size_stays_within_the_source() {
     let answering = |size: (u32, u32)| ImageRequest::new(move |_source| size);
     for (request, source, kept) in [

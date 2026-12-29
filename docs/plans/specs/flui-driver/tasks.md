@@ -44,7 +44,7 @@
 | FD20 | Performance: samples, `PerfReport`, budgets, `perf.expect` | partly | protocol types in `crates/flui-protocol/src/perf.rs`; the runtime's part moved to testing-platform TP2; per-target budgets and the driver's `perf.expect` are missing |
 | FD21 | Accessibility audit | partly | `crates/flui-runtime/src/ui_runtime/agent_audit.rs`, `crates/flui-semantics/src/audit.rs`; the runtime's part moved to testing-platform TP2; `audit.alternatives` in the driver and the `a11y-audit` scenario are missing |
 | FD22 | Exploration | done | `crates/flui-driver/src/explore.rs`, `tests/explore.rs`: the search, what must hold, shortening, a failure written as a test; `flui drive explore` (`crates/flui-cli/src/commands/drive/explore.rs`); `app.explore` of a run (`crates/flui-cli/src/agent/explorer.rs`), so `app_explore` through MCP |
-| FD23 | Layout facts, assertions and lint | partly | WCAG text contrast in `crates/flui-rendering/src/audit.rs` (testing-platform TP2); layout facts, `layout.expect`, `audit.layout`, `audit.text_scale`, `audit.screen` and the benchmark are missing |
+| FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; layout facts, `layout.expect`, `audit.text_scale` and the benchmark are missing |
 | FD24 | Layout snapshot and annotated capture | not started | no `layout.snapshot` |
 | FD25 | Parity coverage and `cargo xtask parity` | not started | no `parity` gate or `--parity` report |
 | FD26 | Self-contained: baseline review, reports, devices, `--repeat`, `--offline` | not started | no `report.write` or `baseline.accept` |
@@ -228,7 +228,7 @@ graph LR
 - **Changes:**
   - `flui-semantics::audit` rules (unnamed, focus order with text direction, target size by
     `GestureSettings::min_target`, no alternative from the arena's recognizer registry);
-  - `audit.accessibility` in the agent;
+  - `audit.screen` in the agent;
   - `audit.alternatives` composed in the driver (gesture vs alternative, compared by snapshot
     delta);
   - the `a11y-audit` scenario.
@@ -254,10 +254,10 @@ graph LR
   - the background colour beneath text comes from the scene's paints, and a text whose background
     they do not determine is not checked (ADR-0400 §5);
   - `flui-rendering::audit` holds the geometry rules: off centre, near-miss alignment, uneven gap,
-    overlap, clipped and truncated text, outside window or safe area, WCAG contrast;
+    content with no room, cut text, outside window or safe area, WCAG contrast;
   - `layout.facts`, `layout.expect` (the CLI and MCP method; the Rust handle `expect(..)` is
     replaced by `Tester` reads, ADR-0400),
-    `audit.layout` with per-app thresholds and waivers;
+    per-app thresholds and waivers for `audit.screen`;
   - `audit.screen`, and `checked` and `not_checked` in `Report` with the verdict clause;
   - finding outcomes (`error`, `warning`, `needs_review`, `suppressed`);
   - the per-platform target-size profiles with the ATF exemptions;

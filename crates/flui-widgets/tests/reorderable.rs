@@ -341,6 +341,7 @@ fn texts_at(t: &mut Tester, name: &str) -> Vec<Offset> {
                 .painter()
                 .text()
                 .map_or_default(flui_painting::typography::InlineSpan::to_plain_text)
+                .to_string()
         })
         .into_iter()
         .filter(|(_, shown)| shown == name)
@@ -612,7 +613,7 @@ pub(crate) fn a_drag_shows_the_feedback_and_never_a_second_copy_of_the_row() {
     /// How many boxes the frame lays out at the size of a row's content, beside its 44-wide handle.
     fn contents(t: &mut Tester) -> usize {
         t.frame()
-            .render_all::<RenderConstrainedBox>()
+            .render_all::<Mounted<RenderConstrainedBox>>()
             .iter()
             .filter(|content| content.size == Some(Size::new(356.0, ROW)))
             .count()
@@ -904,7 +905,7 @@ fn text_at(t: &mut Tester, name: &str) -> Offset {
 /// its box has around its centre, which the scale of the lift keeps in place.
 fn proxy_at(t: &mut Tester) -> Option<Offset> {
     t.frame()
-        .render_all::<RenderConstrainedBox>()
+        .render_all::<Mounted<RenderConstrainedBox>>()
         .into_iter()
         .find(|proxy| proxy.size == Some(Size::new(120.0, ROW)))
         .and_then(|proxy| proxy.rect())

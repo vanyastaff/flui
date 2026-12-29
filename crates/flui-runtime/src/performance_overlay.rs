@@ -171,7 +171,7 @@ pub(crate) fn draw_label(
     font_size: f32,
     color: Color,
 ) -> Result<(), TextLayoutError> {
-    let spans = [(label.to_owned(), None)];
+    let spans = [(label.into(), None)];
     let paragraph = text
         .shape(&ParagraphSpec::new(&spans, font_size, TextDirection::Ltr))?
         .to_shaped();
@@ -312,7 +312,7 @@ mod tests {
             runs.collect()
         }
         let shape = |text: &mut TextContext| {
-            let spans = [("GPU 0123456789.".to_owned(), None)];
+            let spans = [("GPU 0123456789.".into(), None)];
             text.shape(&ParagraphSpec::new(&spans, 11.0, TextDirection::Ltr))
                 .expect("the reference paragraph fixture has valid layout inputs")
                 .to_shaped()

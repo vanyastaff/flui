@@ -18,6 +18,7 @@
 //! in `tests`), so no callback it hands a render object can carry it elsewhere.
 
 use crate::context::{DryLayoutChildRequest, DryLayoutChildResponse};
+use crate::layout::line_seen_from_above;
 use crate::parent_data::CloneParentData;
 use crate::pipeline::TextLender;
 use crate::storage::{ChildTransforms, EnterRefusal, EnteredNode, TreeLease};
@@ -33,17 +34,20 @@ use std::cell::{Cell, RefCell};
 
 use crate::{
     constraints::{BoxConstraints, SliverConstraints, SliverGeometry},
+    layout::Room,
     parent_data::ParentData,
     protocol::{
-        BoxProtocol, DegradationProbe, LazyHostRecord, Protocol, ProvisionalProbe, SliverProtocol,
-        StagedTransform,
+        BoxProtocol, ChildStanding, DegradationProbe, LazyHostRecord, Protocol, ProvisionalProbe,
+        SliverProtocol, StagedTransform,
     },
     storage::{ErasedConstraints, RenderNode, RenderTree},
 };
 
 use super::buffer_pool::{BufferPool, Pooled};
 use super::poison::{LayoutFailureKind, LayoutPoison};
-use super::query::{Memo, QueryPoisonContext, dry_baseline_query, dry_layout_query};
+use super::query::{
+    Memo, QueryPoisonContext, dry_baseline_query, dry_layout_query, refused, room_query,
+};
 
 /// The child lists a layout walk checks out for each node it lays out, kept
 /// by the owner across frames so a pass over a settled tree allocates none.
@@ -112,7 +116,7 @@ trait WalkedChild {
     fn child(&self) -> RenderId;
     fn parent_data_slot(&mut self) -> &mut Option<Box<dyn ParentData>>;
     fn offset(&self) -> Offset;
-    fn laid_out_this_pass(&self) -> bool;
+    fn standing(&self) -> ChildStanding;
 
     /// What the parent decided about the transform the child is placed under. Only a sliver
     /// places a child under one.
@@ -134,8 +138,8 @@ impl WalkedChild for crate::protocol::ErasedChildState {
         self.offset
     }
 
-    fn laid_out_this_pass(&self) -> bool {
-        self.laid_out_this_pass
+    fn standing(&self) -> ChildStanding {
+        self.standing
     }
 }
 
@@ -152,8 +156,8 @@ impl WalkedChild for crate::protocol::ErasedSliverChildState {
         self.offset
     }
 
-    fn laid_out_this_pass(&self) -> bool {
-        self.laid_out_this_pass
+    fn standing(&self) -> ChildStanding {
+        self.standing
     }
 
     fn transform(&self) -> StagedTransform {
@@ -252,7 +256,7 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
                         node.set_offset(Offset::ZERO);
                         transforms.write(id, node, None);
                     }
-                    node.set_placed_by(frame.id(), generation.wrapping_sub(1));
+                    node.set_left_out_by(frame.id(), generation);
                     children_stay_in_size = false;
                     return_parent_data(state, &mut entered, self.parent);
                     continue;
@@ -265,11 +269,16 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
             if let Some(transform) = transform {
                 transforms.write(id, node, transform);
             }
-            if state.laid_out_this_pass() {
-                node.set_placed_by(frame.id(), generation);
-                children_stay_in_size &= node.hit_test_stays_in_size();
-            } else {
-                children_stay_in_size = false;
+            match state.standing() {
+                ChildStanding::Shown => {
+                    node.set_placed_by(frame.id(), generation);
+                    children_stay_in_size &= node.hit_test_stays_in_size();
+                }
+                ChildStanding::Unmentioned => children_stay_in_size = false,
+                ChildStanding::LeftOut => {
+                    node.set_left_out_by(frame.id(), generation);
+                    children_stay_in_size = false;
+                }
             }
             return_parent_data(state, &mut entered, self.parent);
         }
@@ -449,6 +458,9 @@ pub(super) struct SubtreeArena<'tree> {
     /// subtree, at any depth. A parent that must not act on a stand-in — a
     /// viewport about to publish scroll dimensions — asks before it commits.
     degradation_events: Cell<u64>,
+    /// How often a question about a content went on over a refusal ([`refused`]): an answer computed
+    /// over a rise of it is not kept. No degradation: the layout that asked is as good as any.
+    refusals: Cell<u64>,
     /// Provisional layout events recorded during this walk (for example, a
     /// layout builder whose child build is still pending in this frame's
     /// fixpoint), observed by enclosing viewports via [`ProvisionalProbe`].
@@ -487,6 +499,7 @@ impl<'tree> SubtreeArena<'tree> {
             layout_successes: RefCell::new(Vec::new()),
             baseline_reads,
             degradation_events: Cell::new(0),
+            refusals: Cell::new(0),
             provisional_events: Cell::new(0),
             lazy_hosts,
             dry_cache_invalidations: RefCell::new(Vec::new()),
@@ -636,11 +649,13 @@ impl<'tree> SubtreeArena<'tree> {
             failures,
             successes,
             stand_ins,
+            refusals,
             ..
         } = ctx;
         if stand_ins > 0 || !failures.is_empty() {
             self.note_degradation();
         }
+        self.refusals.set(self.refusals.get() + refusals);
         self.layout_failures.borrow_mut().extend(failures);
         self.layout_successes.borrow_mut().extend(successes);
         result
@@ -783,9 +798,9 @@ pub(super) struct ChainLine {
 /// The distance from the top of box `id` to its first baseline of `baseline` kind, from the
 /// layout committed in the tree.
 ///
-/// A forwarding box has no baseline of its own and cannot reach its child from
-/// `actual_baseline_raw` (that query takes no context), so it flags the forward and the walk
-/// continues to its only child, adding that child's committed vertical offset. A valid chain
+/// A forwarding box answers its own line where it has one over a child. Else it cannot reach its
+/// child from `actual_baseline_raw` (that query takes no context), so it flags the forward and the
+/// walk continues to its only child, adding that child's committed vertical offset. A valid chain
 /// cannot visit more nodes than the lease holds, which bounds a malformed cycle without
 /// truncating a deep valid tree. A node entered up the stack (a cyclic edge back to a frame of the
 /// walk) ends the chain with no baseline.
@@ -801,7 +816,9 @@ pub(super) fn distance_to_actual_baseline(
         line,
         crosses_boundary,
     };
-    for hop in 0..lease.capacity() {
+    // The node above and its last layout: a child that one left out has no line in it.
+    let mut above = None;
+    for _ in 0..lease.capacity() {
         let Ok(entered) = lease.enter(node_id) else {
             return answer(Ok(None), crosses_boundary);
         };
@@ -810,26 +827,35 @@ pub(super) fn distance_to_actual_baseline(
             return answer(Ok(None), crosses_boundary);
         };
         crosses_boundary |= node.is_relayout_boundary();
-        if hop != 0 {
+        if let Some((parent, generation)) = above {
+            if !node.was_placed_by(parent, generation) {
+                return answer(Ok(None), crosses_boundary);
+            }
             offset_y += node.offset().dy;
         }
-        if entry.render_object().forwards_baseline_to_only_child() {
+        above = Some((node_id, node.layout_generation()));
+        if entry
+            .render_object()
+            .forwards_baseline_to_only_child(baseline)
+        {
             // Walk on; a proxy with no child has no baseline.
             let Some(&grandchild) = node.children().first() else {
                 return answer(Ok(None), crosses_boundary);
             };
+            // A box that says where its line is over a child, whatever the child has.
+            let own = entry.render_object().actual_baseline_raw(baseline);
+            if !matches!(own, Ok(None)) {
+                let line =
+                    own.map(|line| line.and_then(|line| line_seen_from_above(line, offset_y)));
+                return answer(line, crosses_boundary);
+            }
             node_id = grandchild;
             continue;
         }
         let line = entry
             .render_object()
             .actual_baseline_raw(baseline)
-            .map(|baseline| {
-                baseline.and_then(|value| {
-                    let shifted = value + offset_y;
-                    shifted.is_finite().then_some(shifted)
-                })
-            });
+            .map(|line| line.and_then(|line| line_seen_from_above(line, offset_y)));
         return answer(line, crosses_boundary);
     }
     answer(Ok(None), crosses_boundary)
@@ -1102,6 +1128,7 @@ fn layout_subtree_borrowed_impl(
     let (
         owes_layout,
         cached_geometry,
+        same_constraints,
         constraints_match,
         has_cached_constraints,
         geometry_degraded,
@@ -1125,7 +1152,8 @@ fn layout_subtree_borrowed_impl(
         // the third is a defect (see the short-circuit below). Collapsing
         // them loses the distinction at the only point that can still tell
         // them apart.
-        let constraints_match = entry.state().has_constraints(&constraints)
+        let same_constraints = entry.state().has_constraints(&constraints);
+        let constraints_match = same_constraints
             || match (entry.state().constraints(), entry.state().geometry()) {
                 (Some(cached), Some(size))
                     if crate::constraints::Constraints::is_tight(cached)
@@ -1158,6 +1186,7 @@ fn layout_subtree_borrowed_impl(
         (
             owes_layout,
             cached_geometry,
+            same_constraints,
             constraints_match,
             has_cached_constraints,
             geometry_degraded,
@@ -1175,6 +1204,11 @@ fn layout_subtree_borrowed_impl(
             // hit, so without this the pass above would look healthy.
             if geometry_degraded {
                 arena.note_degradation();
+            }
+            // The layout holds under constraints other than its own: the node records the ones it
+            // now stands under, which an inspector shows and a later layout from it starts at.
+            if !same_constraints && let Some(entry) = frame.node_mut().as_box_mut() {
+                entry.state_mut().set_constraints(constraints);
             }
             return Ok(geometry);
         }
@@ -1326,6 +1360,7 @@ fn layout_subtree_borrowed_impl(
             if sliver.needs_layout()
                 || sliver.state().geometry_degraded()
                 || sliver.state().layout_uncommitted()
+                || sliver.state().layout_provisional()
             {
                 return None;
             }
@@ -1355,6 +1390,23 @@ fn layout_subtree_borrowed_impl(
             )
         };
 
+        // Invoked when the Box parent asks a child for its size in a room (`Kid::ask`).
+        let ask_child =
+            move |child_id: RenderId,
+                  room: Room|
+                  -> crate::error::RenderResult<flui_foundation::geometry::Size> {
+                outcomes.settle(
+                    child_id,
+                    None,
+                    arena.dry_query(|walk, ctx| room_query(walk, ctx, child_id, room)),
+                    room.clamp(flui_foundation::geometry::Size::ZERO),
+                    "layout_dirty_root: a box child failed to say its size in a room; \
+                 returning the least size of the room to the caller's layout. \
+                 The failure is recorded against the child's retry \
+                 budget (layout poison).",
+                )
+            };
+
         let mut ctx = crate::protocol::DriverBoxLayoutContext {
             constraints,
             children: &mut child_states,
@@ -1366,6 +1418,7 @@ fn layout_subtree_borrowed_impl(
             layout_sliver_child: &lay_out_sliver,
             settled_sliver: &settled_sliver,
             child_intrinsic: &box_intrinsic,
+            ask_child: &ask_child,
             text: arena.text.source(id),
             dry_cache_invalidated: false,
         };
@@ -1522,6 +1575,8 @@ fn box_intrinsic_query_borrowed_impl(
         .collect();
 
     let degradations_before = arena.degradation_count();
+    let refusals_before = arena.refusals.get();
+    let one_body = entry.render_object().takes_rooms();
     let value = {
         let mut child_query = |index: usize,
                                request: DryLayoutChildRequest|
@@ -1549,7 +1604,26 @@ fn box_intrinsic_query_borrowed_impl(
                 }
                 DryLayoutChildRequest::DryLayout(constraints) => arena
                     .dry_query(|walk, ctx| dry_layout_query(walk, ctx, child_id, constraints))
+                    .or_else(|err| {
+                        if !one_body {
+                            return Err(err);
+                        }
+                        arena.refusals.set(arena.refusals.get() + 1);
+                        refused(err, constraints)
+                    })
                     .map(DryLayoutChildResponse::DryLayout),
+                DryLayoutChildRequest::Content(room) => {
+                    match arena.dry_query(|walk, ctx| room_query(walk, ctx, child_id, room)) {
+                        Ok(size) => {
+                            arena.note_layout_success(child_id);
+                            Ok(DryLayoutChildResponse::DryLayout(size))
+                        }
+                        Err(err) => {
+                            arena.note_layout_failure(id, child_id, &err, None);
+                            Err(err)
+                        }
+                    }
+                }
                 DryLayoutChildRequest::Baseline(constraints, baseline) => arena
                     .dry_query(|walk, ctx| {
                         dry_baseline_query(walk, ctx, child_id, constraints, baseline)
@@ -1571,7 +1645,7 @@ fn box_intrinsic_query_borrowed_impl(
     // Only cache answers computed without a degraded descendant, so an extent
     // built on a poisoned descendant's stand-in is never served as clean after
     // that descendant recovers.
-    if arena.degradation_count() == degradations_before {
+    if arena.degradation_count() == degradations_before && arena.refusals.get() == refusals_before {
         entry
             .state_mut()
             .layout_cache_mut()
@@ -1785,6 +1859,7 @@ fn layout_sliver_subtree_borrowed_impl(
             )
         };
 
+        let unbuilt_below = ProvisionalProbe::new(&arena.provisional_events);
         let mut ctx = crate::protocol::DriverSliverLayoutContext {
             constraints,
             children: &mut child_states,
@@ -1824,6 +1899,9 @@ fn layout_sliver_subtree_borrowed_impl(
         entry
             .state()
             .record_committed_layout(arena.degradation_count() > events_before);
+        entry
+            .state()
+            .record_provisional_layout(unbuilt_below.provisional());
         entry.state_mut().set_geometry(geometry);
         entry.state_mut().set_constraints(constraints);
 

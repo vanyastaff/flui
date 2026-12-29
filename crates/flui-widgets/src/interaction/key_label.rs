@@ -1,7 +1,8 @@
 //! How a key is written in a menu.
 
 use flui_platform::TargetPlatform;
-use flui_platform::input::keyboard::{Key, NamedKey};
+use flui_platform::input::keyboard::{Key, Modifiers, NamedKey};
+use flui_platform::menu::MenuKey;
 
 use super::shortcuts::SingleActivator;
 
@@ -61,6 +62,45 @@ impl SingleActivator {
         }
         label.push_str(&trigger);
         label
+    }
+}
+
+impl SingleActivator {
+    /// The key for a menu the system draws, which writes it itself.
+    pub(crate) fn menu_key(&self) -> MenuKey {
+        let held = [
+            (self.control, Modifiers::CONTROL),
+            (self.shift == Some(true), Modifiers::SHIFT),
+            (self.alt, Modifiers::ALT),
+            (self.meta, Modifiers::META),
+        ];
+        let held = held.into_iter().filter(|(is_held, _)| *is_held);
+        let modifiers = held.fold(Modifiers::NONE, |all, (_, one)| all | one);
+        MenuKey::new(self.trigger.clone(), modifiers)
+    }
+
+    /// The key in the `aria-keyshortcuts` grammar, the same on every platform: `Control+Shift+S`.
+    pub(crate) fn aria(&self) -> String {
+        let trigger = match &self.trigger {
+            Key::Named(key) => key.as_str().to_owned(),
+            Key::Character(text) => match text.as_str() {
+                " " => "Space".to_owned(),
+                "+" => "Plus".to_owned(),
+                text => text.to_uppercase(),
+            },
+            _ => return String::new(),
+        };
+        let held = [
+            (self.control, "Control+"),
+            (self.alt, "Alt+"),
+            (self.shift == Some(true), "Shift+"),
+            (self.meta, "Meta+"),
+        ];
+        held.into_iter()
+            .filter(|(held, _)| *held)
+            .map(|(_, name)| name)
+            .chain([trigger.as_str()])
+            .collect()
     }
 }
 

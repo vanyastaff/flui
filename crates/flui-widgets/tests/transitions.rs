@@ -27,8 +27,8 @@ use flui_foundation::geometry::Matrix4;
 use flui_foundation::geometry::{RelativeRect, Size};
 use flui_foundation::{RenderId, TextDirection};
 use flui_objects::{
-    RenderAnimatedAlign, RenderAnimatedDecoratedBox, RenderAnimatedInset, RenderAnimatedTransform,
-    RenderSemanticsAnnotations, TranslationFraction,
+    RenderAnimatedAlign, RenderAnimatedDecoratedBox, RenderAnimatedInset, RenderAnimatedSizeFactor,
+    RenderAnimatedTransform, RenderSemanticsAnnotations, TranslationFraction,
 };
 use flui_painting::styling::BoxDecoration;
 use flui_painting::styling::Color;
@@ -351,7 +351,7 @@ pub(crate) fn size_ticks_without_rebuilding() {
     let c = controller();
     let view = SizeTransition::new(scalar(&c)).child(child_box());
     ticks_without_rebuilding(view, &c, "size", |t, v| {
-        let (size, origin) = node_geometry::<RenderAnimatedAlign>(t);
+        let (size, origin) = node_geometry::<Mounted<RenderAnimatedSizeFactor>>(t);
         assert_eq!(size, Size::new(200.0, SIDE * v), "size at {v}");
         assert_eq!(origin, (0.0, (SIDE * v - SIDE) / 2.0), "child at {v}");
         if v == 0.5 {
@@ -367,7 +367,7 @@ pub(crate) fn align_ticks_without_rebuilding() {
     );
     let view = AlignTransition::new(alignment, child_box());
     ticks_without_rebuilding(view, &c, "align", |t, v| {
-        let (size, origin) = node_geometry::<RenderAnimatedAlign>(t);
+        let (size, origin) = node_geometry::<Mounted<RenderAnimatedAlign>>(t);
         assert_eq!(size, Size::new(200.0, 200.0));
         let free = 200.0 - SIDE;
         assert_eq!(origin, (free * v, free * v), "child at {v}");
@@ -391,7 +391,7 @@ pub(crate) fn positioned_ticks_without_rebuilding() {
         probe(ColoredBox::new(CHILD_FILL)),
     ),));
     ticks_without_rebuilding(view, &c, "positioned", |t, v| {
-        let (size, origin) = node_geometry::<RenderAnimatedInset>(t);
+        let (size, origin) = node_geometry::<Mounted<RenderAnimatedInset>>(t);
         assert_eq!(size, Size::new(200.0, 200.0), "fills the stack");
         assert_eq!(origin, (20.0 * v, 40.0 * v), "child at {v}");
         let child = children(t)[0].size.expect("the child is laid out");
@@ -450,7 +450,7 @@ pub(crate) fn reduced_motion_lands_on_the_end_value() {
     }
 
     let (laid, _owner) = settle(|t| SizeTransition::new(t).child(child_box()));
-    let node = laid.find_by_render_type("RenderAnimatedAlign");
+    let node = laid.find_by_render_type("RenderAnimatedSizeFactor");
     assert_eq!(laid.size(node).height, SIDE);
 
     let (laid, _owner) = settle(|t| {
@@ -766,6 +766,16 @@ pub(crate) fn swapping_the_decoration_keeps_the_render_object() {
         DecoratedBoxTransition::new(fading(&second, Color::GREEN), child_box()).foreground(),
     ));
     assert_eq!(node(&mut t), before, "the swap keeps the node");
+    let last = t
+        .frame()
+        .draw_list()
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Rect { paint, .. } => Some(paint.color),
+            _ => None,
+        })
+        .next_back();
+    assert_eq!(last, Some(Color::GREEN), "drawn over the child now");
     assert_eq!(decoration_fill(&mut t), Color::GREEN);
 
     first.set_value(1.0).expect("no build is running");

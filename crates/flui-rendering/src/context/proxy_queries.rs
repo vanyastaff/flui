@@ -190,7 +190,7 @@ macro_rules! forward_single_child_baselines {
         // walks to the child on this object's behalf. Both forwards live in
         // this one macro so a proxy cannot answer the dry and live queries
         // differently.
-        fn forwards_baseline_to_only_child(&self) -> bool {
+        fn forwards_baseline_to_only_child(&self, _: $crate::traits::TextBaseline) -> bool {
             true
         }
     };

@@ -9,7 +9,7 @@ use std::thread;
 use flui_foundation::TextDirection;
 use flui_painting::parley_text::{ParagraphLayout, ParagraphSpec};
 use flui_painting::testing::font_collection_holders;
-use flui_painting::typography::{FontWeight, TextStyle};
+use flui_painting::typography::{FontWeight, SharedText, TextStyle};
 use flui_painting::{FontCollection, TextContext, TextLayoutResult};
 
 const PROBE_MONO: &[u8] = include_bytes!("../assets/fonts/probe-mono-100.ttf");
@@ -17,12 +17,12 @@ const PROBE_MONO: &[u8] = include_bytes!("../assets/fonts/probe-mono-100.ttf");
 /// overflows its width.
 const LATIN: &str = "The quick brown fox jumps over the lazy dog and runs back home again.";
 
-fn spec(spans: &[(String, Option<TextStyle>)], max_width: Option<f32>) -> ParagraphSpec<'_> {
+fn spec(spans: &[(SharedText, Option<TextStyle>)], max_width: Option<f32>) -> ParagraphSpec<'_> {
     ParagraphSpec::new(spans, 16.0, TextDirection::Ltr).max_width(max_width)
 }
 
-fn plain(text: &str) -> Vec<(String, Option<TextStyle>)> {
-    vec![(text.to_owned(), None)]
+fn plain(text: &str) -> Vec<(SharedText, Option<TextStyle>)> {
+    vec![(text.into(), None)]
 }
 
 fn invalid_direct_shape_size_does_not_unwind(font_size: f32) {
@@ -181,7 +181,7 @@ pub(crate) fn a_face_registered_after_the_fork_shapes_in_every_ui_runtime() {
         .with_font_family("FLUI Probe Mono")
         .with_font_weight(FontWeight::W100)
         .with_font_size(f64::from(SIZE));
-    let spans = vec![("AAAA".to_owned(), Some(style))];
+    let spans = vec![("AAAA".into(), Some(style))];
     let width = |context: &mut TextContext| {
         context
             .shape(&ParagraphSpec::new(&spans, SIZE, TextDirection::Ltr))
@@ -240,7 +240,7 @@ pub(crate) fn runs_between_rows_are_the_ones_that_ink_there() {
     let mut shaped = |text: &[(&str, f64)]| {
         let spans = text
             .iter()
-            .map(|&(text, size)| (text.to_owned(), Some(TextStyle::new().with_font_size(size))))
+            .map(|&(text, size)| (text.into(), Some(TextStyle::new().with_font_size(size))))
             .collect::<Vec<_>>();
         let mut paragraph = spec(&spans, None);
         let style = TextStyle::new().with_font_family("Roboto");

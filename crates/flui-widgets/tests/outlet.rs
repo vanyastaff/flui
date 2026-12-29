@@ -90,6 +90,8 @@ enum OtherRoute {
 thread_local! {
     /// Whether a `Fuse` panics when it is printed.
     static LIT: Cell<bool> = const { Cell::new(false) };
+    /// Whether the next `Fuse` dropped panics.
+    static BURNS_ON_DROP: Cell<bool> = const { Cell::new(false) };
     /// What the next `Fuse` printed does: it navigates.
     static DETOUR: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
 }
@@ -104,6 +106,12 @@ impl FromStr for Fuse {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         text.parse().map(Self)
+    }
+}
+
+impl Drop for Fuse {
+    fn drop(&mut self) {
+        assert!(!BURNS_ON_DROP.take(), "a route panics as it is dropped");
     }
 }
 
@@ -2148,4 +2156,189 @@ fn a_shell_uncovered_with_the_page_that_holds_its_router_is_asked_for_its_outlet
         settle(&mut t);
     });
     assert_eq!(log.count_containing("mounted no `Outlet<"), 1, "{log}");
+}
+
+/// A page that counts itself while it is mounted.
+#[derive(Clone, StatefulView)]
+struct CountedPage(Rc<Cell<usize>>);
+
+struct CountedPageState(Rc<Cell<usize>>);
+
+impl StatefulView for CountedPage {
+    type State = CountedPageState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> CountedPageState {
+        self.0.set(self.0.get() + 1);
+        CountedPageState(Rc::clone(&self.0))
+    }
+}
+
+impl ViewState<CountedPage> for CountedPageState {
+    fn build(&self, _view: &CountedPage, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::new(10.0, 10.0)
+    }
+
+    fn dispose(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
+}
+
+/// Where the keyed `Outlet` of [`Moving`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    /// Alone in the shell.
+    Shell,
+    /// Under no shell.
+    Outside,
+    /// In the shell below another `Outlet`, which shows the run.
+    Waiting,
+}
+
+/// A Router whose shell's `Outlet` moves by its key.
+struct Moving {
+    t: Tester,
+    place: Rc<Cell<Place>>,
+    rebuild: Rc<ValueNotifier<u32>>,
+    router: RouterHandle<AppRoute>,
+    /// How many pages of the keyed `Outlet` are mounted.
+    pages: Rc<Cell<usize>>,
+    /// The handle of each page it built.
+    built: Rc<RefCell<Vec<PageHandle>>>,
+}
+
+impl Moving {
+    fn open() -> Self {
+        let place = Rc::new(Cell::new(Place::Shell));
+        let rebuild = Rc::new(ValueNotifier::new(0_u32));
+        let handle: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
+        let pages = Rc::new(Cell::new(0));
+        let built: Rc<RefCell<Vec<PageHandle>>> = Rc::default();
+        let key = GlobalKey::<()>::new();
+        let keyed = {
+            let (pages, built) = (Rc::clone(&pages), Rc::clone(&built));
+            move || {
+                let (pages, built) = (Rc::clone(&pages), Rc::clone(&built));
+                let page = move |_page: &SettingsRoute, ctx: &dyn BuildContext| {
+                    let handle = PageHandle::of(ctx).expect("a page");
+                    built.borrow_mut().push(handle);
+                    CountedPage(Rc::clone(&pages)).boxed()
+                };
+                Keyed {
+                    key: key.clone(),
+                    child: Outlet::new(page).boxed(),
+                }
+                .boxed()
+            }
+        };
+        let app = {
+            let (place, handle) = (Rc::clone(&place), Rc::clone(&handle));
+            let rebuild = Rc::clone(&rebuild) as Rc<dyn ValueListenable<u32>>;
+            ValueListenableBuilder::new(rebuild, move |_ctx, _, _child| {
+                let at = place.get();
+                let (handle, shown) = (Rc::clone(&handle), keyed.clone());
+                let page = move |route: &AppRoute, ctx: &dyn BuildContext| {
+                    *handle.borrow_mut() = Some(Router::<AppRoute>::of(ctx).expect("a Router"));
+                    let in_shell = matches!(route, AppRoute::Settings(_));
+                    let mut placed = vec![SizedBox::new(10.0, 10.0).boxed()];
+                    if in_shell && at == Place::Waiting {
+                        let holder = |_page: &SettingsRoute, _ctx: &dyn BuildContext| {
+                            SizedBox::new(10.0, 10.0).boxed()
+                        };
+                        placed.push(Expanded::new(Outlet::new(holder)).boxed());
+                    }
+                    if in_shell && at != Place::Outside {
+                        placed.push(Expanded::new(shown()).boxed());
+                    }
+                    Column::new(placed).boxed()
+                };
+                let mut placed = vec![
+                    Expanded::new(Router::new(settings(SettingsRoute::Privacy), page)).boxed(),
+                ];
+                if at == Place::Outside {
+                    placed.push(Expanded::new(keyed()).boxed());
+                }
+                Column::new(placed).boxed()
+            })
+        };
+        let mut t = Tester::mount(app);
+        settle(&mut t);
+        let router = handle.borrow().clone().expect("a page was built");
+        Self {
+            t,
+            place,
+            rebuild,
+            router,
+            pages,
+            built,
+        }
+    }
+
+    /// Pops the page on top through its own handle.
+    fn pop_page(&mut self) {
+        let built = self.built.take();
+        let top = built.iter().rfind(|page| page.is_current());
+        assert_eq!(top.expect("a page is on top").pop(), Ok(true));
+        settle(&mut self.t);
+    }
+
+    /// Moves the `Outlet` and answers how many of its pages are mounted then.
+    fn go(&mut self, place: Place) -> usize {
+        self.place.set(place);
+        self.rebuild.notify();
+        settle(&mut self.t);
+        self.pages.get()
+    }
+}
+
+/// An `Outlet` that spends a while where it shows nothing, outside every shell or waiting for the
+/// one that shows its run, shows the run's pages once each after: those it had before are gone.
+#[test]
+fn an_outlet_back_in_its_shell_keeps_no_page_from_before_it_left() {
+    let mut app = Moving::open();
+    let opened = app.pages.get();
+    assert_eq!(opened, app.router.stack().len() - 1, "the run's pages show");
+    for _ in 0..2 {
+        assert_eq!(app.go(Place::Outside), 0);
+        assert_eq!(app.go(Place::Shell), opened, "from outside");
+        assert_eq!(app.go(Place::Outside), 0);
+        assert_eq!(app.go(Place::Waiting), 0);
+        assert_eq!(app.go(Place::Shell), opened, "after the wait");
+    }
+
+    let before = app.router.stack().len();
+    app.pop_page();
+    settle(&mut app.t);
+    assert_eq!(app.router.stack().len(), before - 1);
+    assert_eq!(app.pages.get(), opened - 1);
+}
+
+/// A page from before the `Outlet` left, whose route panics as it is dropped, leaves an `Outlet`
+/// that took the run over from another all the same: a pop of its page reaches the Router.
+#[test]
+fn an_outlet_takes_its_run_over_though_an_earlier_page_panics_as_it_goes() {
+    let mut app = Moving::open();
+    app.router.go("/settings/note/1").expect("a route");
+    settle(&mut app.t);
+    assert_eq!(app.go(Place::Outside), 0);
+    app.router.go("/settings/privacy").expect("a route");
+    assert_eq!(app.go(Place::Waiting), 0);
+    BURNS_ON_DROP.set(true);
+    app.place.set(Place::Shell);
+    app.rebuild.notify();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0287: the test observes the panic a page raises as it is dropped"
+    )]
+    let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| settle(&mut app.t)));
+    assert!(
+        !BURNS_ON_DROP.get(),
+        "the earlier page was dropped: {frame:?}"
+    );
+    settle(&mut app.t);
+    assert_eq!(app.pages.get(), app.router.stack().len() - 1);
+
+    let before = app.router.stack().len();
+    app.pop_page();
+    settle(&mut app.t);
+    assert_eq!(app.router.stack().len(), before - 1);
 }

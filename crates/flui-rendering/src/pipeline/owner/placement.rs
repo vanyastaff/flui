@@ -22,6 +22,7 @@ use crate::input_regions::map_rect;
 use crate::storage::RenderNode;
 
 use super::PipelineOwner;
+use super::follower_places::FollowerPlace;
 use super::subtree_arena::ensure_stack;
 
 /// Where one render node's local space is drawn in the window after the last frame
@@ -104,7 +105,7 @@ impl PipelineOwner {
     /// ([`paint_enters`](Self::paint_enters)), and it is no follower the last composite resolved
     /// to hidden.
     pub(super) fn shows_in_picture(&self, id: RenderId, node: &RenderNode) -> bool {
-        !self.last_hidden_follower_ids.contains(&id) && Self::paint_enters(node)
+        !self.follower_places.is_hidden(id) && Self::paint_enters(node)
     }
 
     /// Whether the paint walk goes into `node`: not skipped, laid out, and not a sliver its
@@ -121,7 +122,7 @@ impl PipelineOwner {
     /// order painted every child; one that did lists the slots it drew, and leaves out a
     /// child it does not show (an `Offstage` child, an overlay entry an opaque one covers). Before a
     /// parent's first paint, every slot counts as drawn.
-    pub(super) fn last_paint_drew_slot(&self, parent_id: RenderId, slot: usize) -> bool {
+    pub(crate) fn last_paint_drew_slot(&self, parent_id: RenderId, slot: usize) -> bool {
         self.last_child_paint_orders
             .get(&parent_id)
             .is_none_or(|order| order.iter().any(|entry| entry.slot == slot))
@@ -254,8 +255,8 @@ impl PipelineOwner {
     /// `CompositedTransformFollower` placed against its leader), the same placement the
     /// engine paints its subtree with and hit-testing applies.
     pub(super) fn compose_follower_placement(&self, id: RenderId, transform: &mut Matrix4) {
-        if let Some(follower) = self.last_follower_transforms.get(&id) {
-            *transform *= *follower;
+        if let Some(FollowerPlace::At(follower)) = self.follower_places.get(id) {
+            *transform *= follower;
         }
     }
 }

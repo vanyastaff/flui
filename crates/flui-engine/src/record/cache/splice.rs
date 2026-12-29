@@ -8,10 +8,11 @@ use crate::pixel_space::RootRect;
 use crate::record::budget::{BudgetVec, RecordingBudget};
 use crate::record::clip_slot::ClipSlot;
 use crate::record::command_ir::{
-    CachedImageDraw, DrawSegment, ResidentMeshDraw, ScissorRect, ShaderFill,
+    CachedImageDraw, DrawRun, DrawSegment, ResidentMeshDraw, ScissorRect, ShaderFill,
 };
+use crate::record::glyph_quad::{GlyphInstance, GlyphQuad};
 use crate::record::ink::PixelBox;
-use crate::record::instancing::GlyphInstance;
+use crate::record::instancing::PlacedGlyphInstance;
 use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, Shift};
 
 /// The state a recording is spliced under: the scissor, SDF clip and clip
@@ -49,9 +50,9 @@ struct Placing<'a> {
     /// The entry's SDF clip in the segment's clip table.
     clip_id: u32,
     offsets: Offsets,
-    /// The glyphs the pixels the chunk can change leave, as [`kept_glyphs`] counts them;
+    /// The glyphs the pixels the chunk can change leave, as [`Kept`] counts them;
     /// `None` where it leaves all.
-    kept: Option<&'a [usize]>,
+    kept: Option<Kept<'a>>,
 }
 
 impl Placing<'_> {
@@ -91,6 +92,7 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         radial_gradient_batch: _,
         sweep_gradient_batch: _,
         glyph_batch: _,
+        placed_glyph_batch: _,
         // `splice_geometry`
         current_gradient_stops: _,
         gradient_mesh_vertices: _,
@@ -99,16 +101,20 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         indices: _,
         resident_mesh_instances: _,
         // `splice_images_and_fills`. A chunk that draws an external image is not
-        // kept, and `takes_stripes` is told of the whole segment once the frame is
-        // recorded.
+        // kept, and `takes_stripes` and `has_edges` are told of the whole segment once the frame is
+        // recorded. The panes of glass among the draws are the segment's own.
         cached_images: _,
         external_images: _,
         shader_fills: _,
         textured_mesh_vertices: _,
         textured_mesh_indices: _,
         takes_stripes: _,
+        has_edges: _,
+        parted: _,
+        shown_beneath: _,
         // `splice_regions`
         glyph_scissors: _,
+        placed_glyph_scissors: _,
         rect_scissors: _,
         elliptical_rect_scissors: _,
         arc_scissors: _,
@@ -131,6 +137,7 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         radial_gradients: _,
         sweep_gradients: _,
         glyphs: _,
+        placed_glyphs: _,
         // `splice_geometry`
         stops: _,
         mesh_vertices: _,
@@ -145,6 +152,7 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         textured_mesh_indices: _,
         // `splice_regions`
         glyph_scissors: _,
+        placed_glyph_scissors: _,
         rect_scissors: _,
         elliptical_rect_scissors: _,
         arc_scissors: _,
@@ -289,7 +297,7 @@ impl DrawSegment {
     }
 
     /// The length of each arena a run indexes.
-    fn arena_bases(&self) -> ArenaBases {
+    pub(crate) fn arena_bases(&self) -> ArenaBases {
         ArenaBases {
             rects: self.rect_batch.instances.len(),
             elliptical_rects: self.elliptical_rect_batch.instances.len(),
@@ -304,6 +312,7 @@ impl DrawSegment {
             external_images: self.external_images.len(),
             shader_fills: self.shader_fills.len(),
             glyphs: self.glyph_batch.instances.len(),
+            placed_glyphs: self.placed_glyph_batch.instances.len(),
         }
     }
 
@@ -319,6 +328,7 @@ impl DrawSegment {
             && recording.radial_gradients.is_empty()
             && recording.sweep_gradients.is_empty()
             && recording.glyphs.is_empty()
+            && recording.placed_glyphs.is_empty()
             && recording.cached_images.is_empty());
         if names_an_entry {
             self.clip_table
@@ -341,6 +351,7 @@ impl DrawSegment {
             radial_gradients,
             sweep_gradients,
             glyphs,
+            placed_glyphs,
             ..
         } = at.recording;
         let (shift, clip_id, stops) = (at.shift, at.clip_id, at.offsets.stops);
@@ -407,23 +418,26 @@ impl DrawSegment {
             },
         );
 
-        let placed = |glyph| {
-            moved::<GlyphInstance>(glyph, shift)
-                .with_stops_after(stops)
-                .with_clip_id(clip_id)
-        };
-        let arena = &mut self.glyph_batch.instances;
-        match at.kept {
-            None => extend_placed(budget, arena, glyphs, same, placed),
-            Some(kept) => arena.extend(
-                budget,
-                glyphs
-                    .iter()
-                    .zip(kept.windows(2))
-                    .filter(|(_, counts)| counts[1] > counts[0])
-                    .map(|(&glyph, _)| placed(glyph)),
-            ),
-        }
+        extend_kept(
+            budget,
+            &mut self.glyph_batch.instances,
+            glyphs,
+            at.kept.map(|kept| kept.glyphs),
+            at.leaves_instances(),
+            |glyph: GlyphInstance| moved(glyph, shift).with_clip_id(clip_id),
+        );
+        extend_kept(
+            budget,
+            &mut self.placed_glyph_batch.instances,
+            placed_glyphs,
+            at.kept.map(|kept| kept.placed_glyphs),
+            same,
+            |glyph: PlacedGlyphInstance| {
+                moved(glyph, shift)
+                    .with_stops_after(stops)
+                    .with_clip_id(clip_id)
+            },
+        );
     }
 
     /// Appends the gradient stops, and the triangles of gradients and paths.
@@ -522,16 +536,26 @@ impl DrawSegment {
         let recording = at.recording;
         let scissor = at.ambient.scissor;
         let budget = &mut self.budget;
-        for region in &recording.glyph_scissors {
-            let count = match at.kept {
-                None => region.count,
-                Some(kept) => {
+        for (regions, captured, kept) in [
+            (
+                &mut self.glyph_scissors,
+                &recording.glyph_scissors,
+                at.kept.map(|kept| kept.glyphs),
+            ),
+            (
+                &mut self.placed_glyph_scissors,
+                &recording.placed_glyph_scissors,
+                at.kept.map(|kept| kept.placed_glyphs),
+            ),
+        ] {
+            for region in captured {
+                let count = kept.map_or(region.count, |kept| {
                     let start = region.start as usize;
                     kept_count(kept, start..start + region.count as usize)
+                });
+                if count > 0 {
+                    Self::push_scissor_span(budget, regions, scissor, count);
                 }
-            };
-            if count > 0 {
-                Self::push_scissor_span(budget, &mut self.glyph_scissors, scissor, count);
             }
         }
         for (regions, captured) in [
@@ -581,8 +605,31 @@ impl DrawSegment {
     }
 }
 
-/// The glyphs of `recording`, moved by `shift`, that `shown` leaves, as
-/// [`kept_glyphs`] counts them into `scratch`; `None` where it leaves all. A
+/// Which glyphs of a recording a splice keeps: for each index `i` of a list, how many before `i`
+/// it keeps, so `kept[i + 1] > kept[i]` keeps glyph `i` and a range `a..b` of the recording's is
+/// `kept[a]..kept[b]` of the ones spliced.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Kept<'a> {
+    glyphs: &'a [usize],
+    placed_glyphs: &'a [usize],
+}
+
+impl Kept<'_> {
+    /// What of its range `run` keeps; `None` for a run of no glyphs, which keeps all.
+    pub(super) fn of(self, run: &DrawRun) -> Option<std::ops::Range<usize>> {
+        let (kept, range) = match run {
+            DrawRun::Glyph(range) => (self.glyphs, range),
+            DrawRun::PlacedGlyph(range) | DrawRun::GradientGlyph(range) => {
+                (self.placed_glyphs, range)
+            }
+            _ => return None,
+        };
+        Some(kept[range.start]..kept[range.end])
+    }
+}
+
+/// The glyphs of `recording`, moved by `shift`, that `shown` leaves, counted in
+/// `scratch`; `None` where it leaves all. A
 /// recording holds the glyphs of its window; the ones wholly outside the
 /// pixels the chunk can change are left out here, as recording the chunk here would have left
 /// them out. A scissor that holds every glyph's extent leaves out none, and
@@ -590,48 +637,52 @@ impl DrawSegment {
 fn kept_under<'a>(
     recording: &ChunkRecording,
     shift: Option<PixelShift>,
-    scissor: ScissorRect,
+    shown: ScissorRect,
     scratch: &'a mut Vec<usize>,
-) -> Option<&'a [usize]> {
-    let scissor = scissor?;
-    let glyphs = &recording.glyphs;
+) -> Option<Kept<'a>> {
+    let shown = shown?;
     let holds_all = recording
         .glyph_extent
-        .is_some_and(|extent| holds(scissor, moved(extent, shift)));
-    if glyphs.is_empty() || holds_all || !kept_glyphs(glyphs, shift, scissor, scratch) {
+        .is_some_and(|extent| holds(shown, moved(extent, shift)));
+    // Asked before a list is written: most splices leave out none.
+    let leaves_out = !holds_all
+        && (any_outside(&recording.glyphs, shift, shown)
+            || any_outside(&recording.placed_glyphs, shift, shown));
+    if !leaves_out {
         return None;
     }
-    Some(scratch)
+    scratch.clear();
+    count_kept(&recording.glyphs, shift, shown, scratch);
+    let glyphs = scratch.len();
+    count_kept(&recording.placed_glyphs, shift, shown, scratch);
+    let (glyphs, placed_glyphs) = scratch.split_at(glyphs);
+    Some(Kept {
+        glyphs,
+        placed_glyphs,
+    })
 }
 
-/// Which of `glyphs`, each moved by `shift`, a recording here would have
-/// kept under `scissor`, written into `kept`: for each index `i`, how many
-/// glyphs before `i` are kept, so `kept[i + 1] > kept[i]` keeps glyph `i` and
-/// a range `a..b` of the recording's glyphs is `kept[a]..kept[b]` of the ones
-/// spliced. `false`, and `kept` left as it was, when the scissor leaves out
-/// none.
-fn kept_glyphs(
-    glyphs: &[GlyphInstance],
+/// Whether `shown` leaves out one of `glyphs`, each moved by `shift`.
+fn any_outside<T: GlyphQuad>(glyphs: &[T], shift: Option<PixelShift>, shown: RootRect) -> bool {
+    glyphs
+        .iter()
+        .any(|&glyph| outside_scissor(&moved(glyph, shift), Some(shown)))
+}
+
+/// Appends to `kept` the counts [`Kept`] holds of `glyphs`, each moved by `shift`, under `shown`.
+fn count_kept<T: GlyphQuad>(
+    glyphs: &[T],
     shift: Option<PixelShift>,
-    scissor: RootRect,
+    shown: RootRect,
     kept: &mut Vec<usize>,
-) -> bool {
-    let outside = |glyph: &GlyphInstance| outside_scissor(&moved(*glyph, shift), Some(scissor));
-    let Some(first) = glyphs.iter().position(outside) else {
-        return false;
-    };
-    kept.clear();
-    kept.extend(0..=first);
-    // Glyph `first` is left out.
-    let mut count = first;
-    kept.push(count);
-    for glyph in &glyphs[first + 1..] {
-        if !outside(glyph) {
-            count += 1;
-        }
+) {
+    kept.reserve(glyphs.len() + 1);
+    kept.push(0);
+    let mut count = 0;
+    for &glyph in glyphs {
+        count += usize::from(!outside_scissor(&moved(glyph, shift), Some(shown)));
         kept.push(count);
     }
-    true
 }
 
 /// How many of the glyphs in `range` `kept` keeps.
@@ -641,17 +692,11 @@ fn kept_count(kept: &[usize], range: std::ops::Range<usize>) -> u32 {
 }
 
 /// Whether recording `glyph` under `scissor` would have left it out: the
-/// cull of `batches/text.rs`, by the same rule for both grid and field
-/// (affine/MSDF) placements.
-fn outside_scissor(glyph: &GlyphInstance, scissor: ScissorRect) -> bool {
-    match crate::record::batches::field_quad_bounds(
-        glyph.transform,
-        [glyph.origin[0], glyph.origin[1]],
-        glyph.dst_rect,
-    ) {
-        Some((x, y, w, h)) => crate::record::batches::outside_scissor(scissor, x, y, w, h),
-        None => true,
-    }
+/// cull of `batches/text.rs`.
+fn outside_scissor(glyph: &impl GlyphQuad, scissor: ScissorRect) -> bool {
+    glyph
+        .device_box()
+        .is_none_or(|(x, y, w, h)| crate::record::batches::outside_scissor(scissor, x, y, w, h))
 }
 
 /// Whether `scissor` holds every pixel of `extent`, so it culls no glyph
@@ -686,6 +731,24 @@ fn extend_placed<T: Copy>(
     }
 }
 
+/// [`extend_placed`] with the items that `kept`, counted as [`Kept`] counts them, keeps.
+fn extend_kept<T: Copy>(
+    budget: &mut RecordingBudget,
+    arena: &mut BudgetVec<T>,
+    items: &[T],
+    kept: Option<&[usize]>,
+    same: bool,
+    place: impl Fn(T) -> T,
+) {
+    let Some(kept) = kept else {
+        extend_placed(budget, arena, items, same, place);
+        return;
+    };
+    let kept = items.iter().zip(kept.windows(2));
+    let kept = kept.filter(|(_, counts)| counts[1] > counts[0]);
+    arena.extend(budget, kept.map(|(&item, _)| place(item)));
+}
+
 /// Appends the vertex indices `items`, whose vertices begin at `first`.
 fn extend_offset(
     budget: &mut RecordingBudget,
@@ -706,7 +769,7 @@ mod tests {
     fn outside_scissor_culls_affine_glyphs_like_recording() {
         let scissor = Some(RootRect::new(0, 0, 100, 100));
         let mask = |origin: [f32; 2]| {
-            GlyphInstance::with_rgba(
+            PlacedGlyphInstance::with_rgba(
                 [0.0, 0.0, 10.0, 10.0],
                 [0; 2],
                 GlyphPage::new(GlyphPageKind::Mask),

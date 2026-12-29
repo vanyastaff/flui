@@ -5,4 +5,5 @@
 
 pub(crate) mod ime;
 pub(crate) mod input;
+pub mod spelling;
 pub mod store;

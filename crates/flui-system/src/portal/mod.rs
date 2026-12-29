@@ -761,6 +761,7 @@ pub(crate) fn providers(reach: Reach) -> Providers {
         grants: Provision::provided(move |ctx: &ProviderContext<'_>| {
             Ok::<_, Unsupported>(Grants::new(grants::PortalGrants::new(grants(ctx)), ctx))
         }),
+        spelling: Provision::provided(crate::spelling::linux::provide),
         status_icons: Provision::provided(move |ctx: &ProviderContext<'_>| {
             let portal = status_icons(ctx);
             let app = portal.reach.borrow().app_id.clone();
@@ -808,11 +809,11 @@ pub(crate) fn providers(reach: Reach) -> Providers {
             });
             Notifications::try_new(backend, ctx)
         }),
-        // No portal shows a message box or a share sheet, and the jump list
-        // is Windows': refused for good, never faked.
+        // No portal shows a message box or a share sheet, and a desktop reads the
+        // actions of an icon from the desktop entry: refused for good, never faked.
         message_boxes: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         share: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-        jump_list: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+        quick_actions: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         os: Provision::provided(|ctx: &ProviderContext<'_>| {
             Ok::<_, Unsupported>(Os::new(os::LinuxOs::read(), ctx))
         }),

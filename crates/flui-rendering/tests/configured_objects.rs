@@ -18,15 +18,15 @@ use flui_objects::{
     RenderColoredBox, RenderInputRegion, RenderParagraph, RenderSliverToBoxAdapter, RenderStack,
     RenderViewport,
 };
-use flui_painting::paint::{BlendMode, ColorFilter, Paint};
+use flui_painting::paint::{BlendMode, Clip, ColorFilter, Paint};
 use flui_painting::styling::Color;
 use flui_painting::typography::TextSpan;
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry};
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
 use flui_rendering::layout::{
-    Boundary, Hit, Hooks, Line, Mounted, Render, RenderConfig, Source, SubtreeAnchor, Targets,
-    Through, Watched,
+    Boundary, Hit, Hooks, Line, Mounted, Render, RenderConfig, Shown, Source, SubtreeAnchor,
+    Targets, Through, Watched,
 };
 use flui_rendering::parent_data::{BoxParentData, SliverPhysicalParentData};
 use flui_rendering::pipeline::{LocalRenderInvalidationHandle, PipelineOwner};
@@ -34,7 +34,9 @@ use flui_rendering::protocol::{BoxProtocol, Protocol, SliverProtocol};
 use flui_rendering::testing::{
     BoxQueryRun, FrameRun, Probe, RenderTester, TreeNode, box_node, sliver_node,
 };
-use flui_rendering::traits::{PaintEffects, PaintFilter, PaintOpacity, RenderObject, TextBaseline};
+use flui_rendering::traits::{
+    PaintClip, PaintEffects, PaintFilter, PaintOpacity, RenderObject, TextBaseline,
+};
 use flui_semantics::SemanticsConfiguration;
 
 /// A value equal to every other of its number, whatever its `copy`: which of two equal values a
@@ -262,7 +264,12 @@ fn a_through_node_states_the_contract_of_a_wrapper() {
         TypeId::of::<SliverPhysicalParentData>()
     );
     assert!(RenderObject::<BoxProtocol>::hit_test_stays_in_size(&plain));
-    assert!(RenderObject::<BoxProtocol>::forwards_baseline_to_only_child(&plain));
+    assert!(
+        RenderObject::<BoxProtocol>::forwards_baseline_to_only_child(
+            &plain,
+            TextBaseline::Alphabetic
+        )
+    );
     assert!(!RenderObject::<SliverProtocol>::hit_test_stays_in_size(
         &plain
     ));
@@ -453,7 +460,7 @@ fn an_offstage_box_is_out_of_the_picture_with_its_child_laid_out() {
         (
             node.hit_slop_area(least, PointerKind::Touch).is_some(),
             node.blocks_hit_slop(),
-            node.forwards_baseline_to_only_child(),
+            node.forwards_baseline_to_only_child(TextBaseline::Alphabetic),
             node.paint_effects(least).opacity.map(PaintOpacity::alpha),
             node.excludes_semantics_subtree(),
         )
@@ -945,6 +952,49 @@ fn an_effect_with_nothing_under_it_is_no_layer() {
     assert_eq!(layers(box_node(Mounted::new(Fading {}))), 0);
 }
 
+/// Cut to its box twice: whichever hook comes last says how.
+#[derive(Debug, RenderConfig, Inspect)]
+struct CutTwice<const LAYER_LAST: bool> {}
+
+fn whole_box<const LAYER_LAST: bool>(shown: &Shown<'_, CutTwice<LAYER_LAST>>) -> PaintClip {
+    let rect = Rect::from_origin_size(Point::ZERO, shown.size);
+    PaintClip::Rect {
+        rect,
+        behavior: Clip::HardEdge,
+    }
+}
+
+impl<const LAYER_LAST: bool> Render for CutTwice<LAYER_LAST> {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = if LAYER_LAST {
+        Hooks::<Self>::NONE
+            .clip_in_paint(|shown| Some(whole_box(shown)))
+            .clip(|shown| Some(whole_box(shown)))
+    } else {
+        Hooks::<Self>::NONE
+            .clip(|shown| Some(whole_box(shown)))
+            .clip_in_paint(|shown| Some(whole_box(shown)))
+    };
+}
+
+/// The clip of a layer stands over nothing too; one in the picture goes with what it would cut.
+#[test]
+fn the_later_of_two_clip_hooks_holds() {
+    let clips = |node: TreeNode| {
+        let run = RenderTester::mount(node)
+            .with_size(Size::new(40.0, 40.0))
+            .run_frame();
+        let clips = |tree: &flui_layer::LayerTree| {
+            tree.iter()
+                .filter(|(_, node)| matches!(node.layer(), Layer::ClipRect(_)))
+                .count()
+        };
+        run.layer_tree().map_or(0, clips)
+    };
+    assert_eq!(clips(box_node(Mounted::new(CutTwice::<true> {}))), 1);
+    assert_eq!(clips(box_node(Mounted::new(CutTwice::<false> {}))), 0);
+}
+
 /// Is hit itself in its left half, behind its child.
 #[derive(Debug, RenderConfig, Inspect)]
 struct LeftSide {}
@@ -1015,8 +1065,10 @@ fn a_child_shown_elsewhere_is_asked_outside_the_size() {
     const SIZE: Size = Size::new(40.0, 30.0);
     /// The outcome at `(x, 5)`, over a child hit everywhere from 50 on.
     fn outcome(node: &dyn RenderObject<BoxProtocol>, x: f64) -> (bool, bool) {
-        let outcome = node.hit_test_raw(Offset::new(x, 5.0), 1, SIZE, &mut |_, at, _| {
-            at.is_some_and(|at| at.dx >= 50.0)
+        let position = Offset::new(x, 5.0);
+        // A child asked at no position of its own is asked where it was placed: at the origin.
+        let outcome = node.hit_test_raw(position, 1, SIZE, &mut |_, at, _| {
+            at.unwrap_or(position).dx >= 50.0
         });
         (outcome.add_self, outcome.blocks_below)
     }
@@ -1040,7 +1092,7 @@ struct Lineless {}
 
 impl Render for Lineless {
     type Children = Through;
-    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.line(Line::None);
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.line(|_, _| Line::None);
 }
 
 /// A box without a line answers no baseline before a layout and forwards none after it.
@@ -1066,7 +1118,12 @@ fn a_box_without_a_line_has_no_baseline() {
         None
     );
     let node = Mounted::new(Lineless {});
-    assert!(!RenderObject::<BoxProtocol>::forwards_baseline_to_only_child(&node));
+    assert!(
+        !RenderObject::<BoxProtocol>::forwards_baseline_to_only_child(
+            &node,
+            TextBaseline::Alphabetic
+        )
+    );
 }
 
 /// Names itself where it is told to, if anywhere.
@@ -1400,17 +1457,16 @@ fn a_driver_notes_a_node_marked_for_layout_once() {
         .local_render_invalidation_handle(node)
         .expect("the node is attached");
     let pipeline = flui_rendering::pipeline::PipelineCell::new(owner);
-    let mut asked = flui_foundation::SlotSet::new();
+    let mut noted = flui_rendering::pipeline::NotedLayouts::default();
 
     handle.mark_needs_paint().expect("the node is attached");
-    assert!(!pipeline.note_layout_marks(&mut asked), "a paint mark");
+    assert!(!pipeline.note_layout_marks(&mut noted), "a paint mark");
     handle.mark_needs_layout().expect("the node is attached");
     assert!(
-        pipeline.note_layout_marks(&mut asked),
+        pipeline.note_layout_marks(&mut noted),
         "beside a paint mark"
     );
-    assert!(!pipeline.note_layout_marks(&mut asked), "noted before");
-    assert_eq!(asked.as_slice(), [node]);
+    assert!(!pipeline.note_layout_marks(&mut noted), "noted before");
 }
 
 /// Sources whose withdrawals panic leave no other listened to, and the node keeps none.

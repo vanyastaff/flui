@@ -11,35 +11,39 @@ use std::time::Duration;
 use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size, Vec2};
 use flui_foundation::{IdMint, PopupId, PressId, TextDirection};
 use flui_interaction::events::{
-    PointerButton, PointerEvent, PointerKind, make_down_event_for_id,
+    PointerButton, PointerEvent, PointerEventExt as _, PointerKind, make_down_event_for_id,
     make_down_event_for_id_with_button, make_move_event, make_move_event_for_id,
     make_up_event_for_id, make_up_event_for_id_with_button,
 };
 use flui_interaction::focus::FocusNode;
 use flui_interaction::gesture::MultiTapCount;
 use flui_interaction::ids::PointerId;
-use flui_interaction::pointer::HitTestBehavior;
+use flui_interaction::pointer::{EventPropagation, HitTestBehavior, PointerDispatch};
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_painting::typography::TextSpan;
 use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, Modifiers, NamedKey};
 use flui_platform::input::pointer::{
-    PointerButtons, PointerMove, PointerPosition, PointerSample, PointerSource,
+    PointerButtons, PointerMove, PointerPosition, PointerSample, PointerSource, ScrollEvent,
 };
 use flui_platform::popup::{PopupArea, PopupDismissal, PopupEvent, PopupShow, WorkAreas};
-use flui_platform::{EventTime, PlatformInput, WindowExtent, WindowMode};
+use flui_platform::{EventTime, PlatformInput, TargetPlatform, WindowExtent, WindowMode};
 use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::{JournalParams, PointerDevice, ScrollPhase};
+use flui_protocol::method::InputJournal;
 use flui_protocol::wire::Role;
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::gesture::{Gesture, Wheel};
+use flui_testing::scenario::{Connection as _, HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_testing::widgets::SharedSignal;
+use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, WindowHandle};
 use flui_widgets::{
     Actions, Align, CallbackAction, ContextMenuArea, DefaultTextStyle, Directionality, DragSlot,
     EditableText, GestureCommand, GestureDetector, Intent, LayoutBuilder, Listener, MenuAnchor,
-    MenuBar, MenuEntry, Padding, PageHandle, PlacementSide, PopupPlacement, PopupRoute, RawButton,
-    SelectionArea, SelectionController, SizedBox, Stack, TapRegion, Text, TextEditingController,
-    WidgetsApp,
+    MenuBar, MenuEntry, MouseRegion, Padding, PageHandle, PlacementSide, PopupPlacement,
+    PopupRoute, RawButton, SelectionArea, SelectionController, SizedBox, Stack, TapRegion, Text,
+    TextEditingController, WidgetsApp,
 };
 
 const TICK: Duration = Duration::from_millis(16);
@@ -179,6 +183,176 @@ fn a_menu_at_the_window_edge_opens_past_it() {
     t.finish();
 }
 
+/// A scenario aims at an item by what it says, wherever the item is shown: its
+/// press goes to the popup, as the system's would.
+///
+/// Red-check: send every input of the agent to the window.
+#[test]
+fn a_scenario_taps_an_item_past_the_window_edge() {
+    let (page, exports) = menu();
+    let mut t = open(page, Some(screen()));
+    t.tap(&find::text("Export"));
+    settle(&mut t);
+    let show = shown(&mut t);
+    assert_eq!(rect(&show).top(), 100.0, "past the window's edge");
+    t.tap(&find::text("Export PDF"));
+    settle(&mut t);
+    assert_eq!(exports.get(), 1);
+    assert!(shows_none(&mut t), "choosing closes the menu");
+    t.finish();
+}
+
+/// What the window and the page of a popup under [`BUTTON`] heard, in its own coordinates.
+type Heard = Rc<RefCell<Vec<String>>>;
+
+/// A window showing a page of 50 by 50 on a popup, and what the two hear of a pointer.
+fn heard_page(area: PopupArea) -> (Tester, Heard) {
+    let log = Heard::default();
+    let region = |name: &'static str, child: BoxedView| {
+        let (enters, exits) = (Rc::clone(&log), Rc::clone(&log));
+        MouseRegion::new()
+            .on_enter(move |_, _, _| enters.borrow_mut().push(format!("{name} enter")))
+            .on_exit(move |_, _, _| exits.borrow_mut().push(format!("{name} exit")))
+            .child(child)
+    };
+    let hears = |name: &'static str| {
+        let log = Rc::clone(&log);
+        move |_: &mut EventContext<'_>, heard: PointerDispatch<'_>| {
+            let at = heard.local.position();
+            let at = at.map_or_else(String::new, |at| format!(" {} {}", at.dx, at.dy));
+            log.borrow_mut().push(format!("{name}{at}"));
+        }
+    };
+    let turns = |name: &'static str| {
+        let log = Rc::clone(&log);
+        move |scroll: &ScrollEvent| {
+            let at = scroll.position.get();
+            log.borrow_mut().push(format!("{name} {} {}", at.x, at.y));
+            EventPropagation::Stop
+        }
+    };
+    let page = Listener::new()
+        .behavior(HitTestBehavior::Opaque)
+        .on_pointer_down(hears("down"))
+        .on_pointer_move(hears("move"))
+        .on_pointer_up(hears("up"))
+        .on_pointer_cancel(hears("cancel"))
+        .on_scroll_claim(turns("scroll"))
+        .child(SizedBox::new(50.0, 50.0));
+    let page = region("page", page.boxed()).boxed();
+    let opener = Opener::new(move || {
+        let page = page.clone();
+        below(move |_| page.clone())
+    });
+    let window = Listener::new()
+        .on_scroll_claim(turns("window scroll"))
+        .child(WidgetsApp::new(opener.clone()));
+    let mut t = mount(region("window", window.boxed()), Some(area));
+    opener.push();
+    settle(&mut t);
+    (t, log)
+}
+
+/// A point of the window, and one of the page where [`heard_page`] stands: 20 by 30 on it.
+const IN_WINDOW: LogicalPoint = LogicalPoint::new(150.0, 20.0);
+const ON_PAGE: LogicalPoint = LogicalPoint::new(45.0, 130.0);
+
+/// A pointer of a scenario is on the surface under it, as a system's is. A mouse that goes from the
+/// window to a popup leaves the window, and back again, after a cancelled press and whatever its
+/// source is named; a wheel moves no mouse. A contact and a scroll in phases that began on the
+/// popup stay its own wherever they go, in the coordinates of its page, a scroll without its `Began` too.
+///
+/// Red-check: send no `Leave` to the surface a pointer goes from; send a contact, or a scroll in
+/// phases, to the surface under each of its events; forget the mouse at a cancel.
+#[test]
+fn a_scenario_pointer_is_on_the_surface_under_it() {
+    let (mut t, log) = heard_page(screen());
+    let corner = rect(&shown(&mut t)).min;
+    assert_eq!(corner, Point::new(25.0, 100.0), "premise");
+    let mut hears_of = |step: &dyn Fn(&mut Tester)| {
+        step(&mut t);
+        settle(&mut t);
+        log.take()
+    };
+    let mouse = HeldPointer::mouse();
+    let other = HeldPointer::named("another mouse", PointerDevice::Mouse);
+    let onto_page = ["window exit", "page enter"];
+    let onto_window = ["page exit", "window enter"];
+    assert_eq!(hears_of(&|t| mouse.move_to(t, IN_WINDOW)), ["window enter"]);
+    assert_eq!(hears_of(&|t| mouse.move_to(t, ON_PAGE)), onto_page);
+    assert_eq!(hears_of(&|t| other.move_to(t, IN_WINDOW)), onto_window);
+    assert_eq!(hears_of(&|t| other.move_to(t, ON_PAGE)), onto_page);
+    let _ = hears_of(&|t| other.press(t, ON_PAGE));
+    assert_eq!(hears_of(&|t| other.cancel(t)), ["cancel"]);
+    let wheel = |at| Gesture::new().wheel(Wheel::at(at).scroll(0.0, 5.0)).build();
+    let turned = hears_of(&|t| t.perform(&wheel(IN_WINDOW)));
+    assert_eq!(turned, ["window scroll 150 20"]);
+    assert_eq!(hears_of(&|t| other.move_to(t, IN_WINDOW)), onto_window);
+
+    let finger = HeldPointer::touch();
+    for ends in [HeldPointer::release, HeldPointer::cancel] {
+        let pressed = hears_of(&|t| finger.press(t, ON_PAGE));
+        assert_eq!(pressed, ["down 20 30"]);
+        let dragged = hears_of(&|t| finger.move_to(t, IN_WINDOW));
+        assert_eq!(dragged, ["move 125 -80"]);
+        let ended = hears_of(&|t| ends(&finger, t));
+        assert!(ended == ["up 125 -80"] || ended == ["cancel"], "{ended:?}");
+    }
+
+    let phase = |at, phase| {
+        let wheel = Wheel::at(at).in_phase(phase, 0.0, 5.0);
+        Gesture::new().wheel(wheel).build()
+    };
+    for (at, step, heard) in [
+        (ON_PAGE, ScrollPhase::Began, "scroll 20 30"),
+        (IN_WINDOW, ScrollPhase::Changed, "scroll 125 -80"),
+        (IN_WINDOW, ScrollPhase::Ended, "scroll 125 -80"),
+        (IN_WINDOW, ScrollPhase::Began, "window scroll 150 20"),
+        (ON_PAGE, ScrollPhase::Ended, "window scroll 45 130"),
+        (ON_PAGE, ScrollPhase::Changed, "scroll 20 30"),
+        (IN_WINDOW, ScrollPhase::Changed, "scroll 125 -80"),
+        (IN_WINDOW, ScrollPhase::Cancelled, "scroll 125 -80"),
+    ] {
+        let heard_of = hears_of(&|t| t.perform(&phase(at, step)));
+        assert_eq!(heard_of, [heard], "{step:?}");
+    }
+    t.finish();
+}
+
+/// A contact is told where it is on the page as the page stands now, and the agent's journal where
+/// it was in the window.
+///
+/// Red-check: count from the corner the page had when the contact began; journal what the popup
+/// was told.
+#[test]
+fn a_contact_on_a_page_that_moves_is_where_it_is_on_it() {
+    let (mut t, log) = heard_page(output());
+    let asked = shown(&mut t);
+    let at = |x, y| Rect::from_ltwh(x, y, 50.0, 50.0);
+    place(&mut t, &asked, at(25.0, 100.0), PlacementSide::Below);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, ON_PAGE);
+    settle(&mut t);
+    place(&mut t, &asked, at(35.0, 110.0), PlacementSide::Below);
+    finger.move_to(&mut t, LogicalPoint::new(46.0, 131.0));
+    settle(&mut t);
+    assert_eq!(log.take(), ["down 20 30", "move 11 21"]);
+
+    let window = t.window();
+    let journal = t
+        .connection_mut()
+        .call::<InputJournal>(JournalParams::new(window))
+        .expect("the agent answers");
+    let points: Vec<_> = journal
+        .entries
+        .iter()
+        .filter_map(|entry| entry.at)
+        .collect();
+    assert_eq!(points.first(), Some(&ON_PAGE));
+    assert_eq!(points.last(), Some(&LogicalPoint::new(46.0, 131.0)));
+    t.finish();
+}
+
 /// Red-check: open the popup without asking the window for its area.
 #[test]
 fn a_menu_falls_back_into_the_overlay_where_no_surface_is_offered() {
@@ -230,7 +404,9 @@ fn alt_on_a_cyrillic_layout_opens_the_latin_title() {
     let bar = MenuBar::new(SizedBox::new(10.0, 10.0))
         .file([command("Export")])
         .menu("Окно", [command("Copy"), command("Cut")]);
-    let mut t = open(Directionality::new(TextDirection::Ltr, bar), Some(screen()));
+    let page = Directionality::new(TextDirection::Ltr, bar);
+    let app = PlatformConvention::new(TargetPlatform::Linux, WidgetsApp::new(page));
+    let mut t = mount(app, Some(screen()));
     // The key of F types "а", and that of J "о".
     let lines = [(Code::KeyF, "а"), (Code::KeyJ, "о")].map(|(code, typed)| {
         let event = KeyEventBuilder::new(code)

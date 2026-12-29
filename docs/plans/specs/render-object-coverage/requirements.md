@@ -93,7 +93,7 @@ more than their name suggests:
 
 | Flutter object | What the code shows | Consequence |
 |----------------|---------------------|-------------|
-| `RenderBlockSemantics` | `Semantics::block_previous_siblings` sets the sibling barrier of ADR-0226. No `BlockSemantics` widget exists, and one document (`packages/flui-material/src/drawer.rs`) says FLUI has none | A widget by composition (R9), no render object |
+| `RenderBlockSemantics` | `Semantics::block_previous_siblings` sets the sibling barrier of ADR-0226. No `BlockSemantics` widget exists, and one document (`crates/flui-material/src/drawer.rs`) says FLUI has none | A widget by composition (R9), no render object |
 | `RenderPerformanceOverlay` | `crates/flui-runtime/src/performance_overlay.rs` and `UiRuntime::set_performance_overlay` draw the overlay as a runtime-composed scene node | Covered by a different design (R18) |
 | `Magnifier` (`_RenderMagnification`) | `crates/flui-widgets/src/magnifier.rs` has `RawMagnifier`, a composition over `BackdropFilter` and clips | Covered, nothing to build |
 | `RenderSliverClipRect`, `RenderSliverClipRRect` | `rendering/sliver_clip.dart` gives them a `ClipOverlapBehavior` | R3 takes the overlap behaviour too |
@@ -676,7 +676,7 @@ Acceptance: `block_semantics_hides_what_was_painted_before_it`,
 `an_expanded_child_of_an_overflow_bar_is_refused`,
 `an_overflow_bar_lays_its_row_out_in_the_ambient_direction`,
 `an_overflow_bar_hands_its_settings_to_its_layout`. The one document that says FLUI has no
-`BlockSemantics`, `packages/flui-material/src/drawer.rs`, is corrected in the same change;
+`BlockSemantics`, `crates/flui-material/src/drawer.rs`, is corrected in the same change;
 ADR-0020's "Not carried" line, which lists what the modal route carries, stays.
 
 Flutter's record:
@@ -1260,7 +1260,7 @@ Acceptance: `a_geometry_observer_reports_a_size_change_once`,
 `a_geometry_observer_reports_nothing_when_nothing_changed`,
 `an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame` (frames of an unrelated
 animation that each apply a scene, and the perf scenario
-`perf_observers_under_a_spinner_report_nothing_while_nothing_moves`),
+`perf_scaling_observers_under_a_spinner_report_nothing_while_nothing_moves`),
 `a_geometry_observer_reports_where_its_moved_or_shown_subtree_lands` (a global-key move
 and an offstage round trip),
 `a_hidden_window_shown_again_reports_only_what_changed`,
@@ -1500,11 +1500,10 @@ effect.
 
 Acceptance: `harness_item_effect_scales_an_item_at_the_viewport_edge`,
 `harness_item_effect_leaves_a_stuck_header_in_place_over_its_rows`,
-`harness_the_fixed_extent_list_and_the_grid_without_an_effect_paint_and_hit_as_before`,
 `harness_item_effect_is_hit_through_its_transform`,
 `harness_item_effect_leaves_the_scroll_extent_unchanged`,
 `harness_item_effect_with_a_non_finite_transform_hides_the_item`,
-`harness_a_sliver_without_an_effect_maps_its_children_as_before`; widget test
+`harness_a_sliver_without_an_effect_shows_its_items_as_laid_out`; widget test
 `scrolling_a_list_with_an_item_effect_rebuilds_nothing`.
 
 Pitfalls elsewhere (recollection): hit testing against the untransformed rectangle; a layer per

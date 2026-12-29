@@ -41,11 +41,12 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, RRect};
 use flui_layer::{SceneBackground, TrackTime};
 use flui_painting::paint::ImageFilter;
+use flui_painting::styling::Color;
 use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner, SemanticsAssembly};
 use flui_rendering::testing::frame as reads;
 pub(crate) use flui_rendering::testing::frame::scene_commands;
-pub use flui_rendering::testing::frame::{DrawList, RenderGeometry};
+pub use flui_rendering::testing::frame::{DrawList, RenderGeometry, ShownCommand};
 
 pub use self::capture::{CaptureHeader, FrameCapture, NotComparable};
 #[cfg(not(target_arch = "wasm32"))]
@@ -237,6 +238,19 @@ where
             .map_or_default(|tree| flui_rendering::testing::inspect::clip_rrects_at(tree, at))
     }
 
+    /// The colour of every tint of the scene the window presented last, depth first, as the raster
+    /// side draws it at [`shown_at`](Self::shown_at): what a painter or a fill draws in a moving
+    /// colour is recorded in white, inside a tint (ADR-0439 §2). Empty when no scene was presented.
+    #[must_use]
+    pub fn tints(&self) -> Vec<Color> {
+        let at = self.shown_at().unwrap_or(TrackTime::REST);
+        self.tester
+            .connection()
+            .host()
+            .and_then(|host| host.sink().layer_tree())
+            .map_or_default(|tree| flui_rendering::testing::inspect::tints_at(tree, at))
+    }
+
     /// The time the raster side samples the scene presented last at the clock's reading now: the
     /// tick of the cadence the window stated with that scene that is drawn then (ADR-0439 §4), the
     /// time a pointer event dispatched now hits the scene's tracks at. `None` before a scene
@@ -264,6 +278,21 @@ where
                 .and_then(|host| host.sink().version()),
             |_| true,
         )
+    }
+
+    /// Every draw command of the scene the window presented last, in paint order, with the place,
+    /// the opacity, the tint and the clip its layers give it at [`shown_at`](Self::shown_at): how
+    /// a test reads a drawing the raster side moves with no frame of the tree (ADR-0439 §2).
+    #[must_use]
+    pub fn shown_commands(&self) -> Vec<ShownCommand> {
+        let at = self.shown_at().unwrap_or(TrackTime::REST);
+        let host = self.tester.connection().host();
+        let Some(version) = host.and_then(|host| host.sink().version()) else {
+            return Vec::new();
+        };
+        let root = version.node(version.root());
+        let frame = root.and_then(|root| root.content().slots().next());
+        frame.map_or_default(|frame| reads::shown_commands(version, frame, at, |_| true))
     }
 
     /// What the frames of the tester's last move of its clock did ([`pump`](Tester::pump),

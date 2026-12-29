@@ -7,7 +7,7 @@ use std::cell::Cell;
 
 use flui_foundation::geometry::Offset;
 
-use super::RenderState;
+use super::{LayoutRecord as _, RenderState};
 use crate::protocol::Protocol;
 
 // ============================================================================
@@ -118,8 +118,8 @@ impl<P: Protocol> RenderState<P> {
     /// This node's current layout generation — bumped once per real layout of
     /// this node, and stamped onto the children it lays out.
     #[inline]
-    pub fn layout_generation(&self) -> u64 {
-        self.layout_generation.get()
+    pub fn layout_generation(&self) -> u32 {
+        self.layout.generation().get()
     }
 
     /// Advance to a fresh generation and return it.
@@ -134,11 +134,11 @@ impl<P: Protocol> RenderState<P> {
     ///
     /// Wrapping is deliberate and harmless: the comparison is equality against
     /// the parent's *current* value, so a wrap would have to coincide with a
-    /// child untouched for exactly 2^64 of its parent's layouts.
+    /// child untouched for exactly 2³² of its parent's layouts, more than a year of one at every refresh of 120 Hz.
     #[inline]
-    pub(crate) fn advance_layout_generation(&self) -> u64 {
-        let next = self.layout_generation.get().wrapping_add(1);
-        self.layout_generation.set(next);
+    pub(crate) fn advance_layout_generation(&self) -> u32 {
+        let next = self.layout.generation().get().wrapping_add(1);
+        self.layout.generation().set(next);
         next
     }
 
@@ -150,9 +150,20 @@ impl<P: Protocol> RenderState<P> {
     /// times, so a child reparented between two of them would match on the
     /// number alone.
     #[inline]
-    pub(crate) fn set_placed_by(&self, parent: flui_foundation::RenderId, parent_generation: u64) {
+    pub(crate) fn set_placed_by(&self, parent: flui_foundation::RenderId, parent_generation: u32) {
         self.placed_generation.set(parent_generation);
         self.placed_by.set(Some(parent));
+    }
+
+    /// Records that the parent identified by `parent` left this node out of its `parent_generation`
+    /// pass, so that a node no layout has placed yet is not taken for a placed one.
+    #[inline]
+    pub(crate) fn set_left_out_by(
+        &self,
+        parent: flui_foundation::RenderId,
+        parent_generation: u32,
+    ) {
+        self.set_placed_by(parent, parent_generation.wrapping_sub(1));
     }
 
     /// Whether this node was laid out as a child during the parent's current
@@ -171,7 +182,7 @@ impl<P: Protocol> RenderState<P> {
     /// A node stamped by nobody counts as placed. Absent evidence the gate
     /// must not remove anything — see `RenderState::placed_generation`.
     #[inline]
-    pub fn was_placed_by(&self, parent: flui_foundation::RenderId, parent_generation: u64) -> bool {
+    pub fn was_placed_by(&self, parent: flui_foundation::RenderId, parent_generation: u32) -> bool {
         self.placed_by.get().is_none_or(|stamped_by| {
             stamped_by == parent && self.placed_generation.get() == parent_generation
         })

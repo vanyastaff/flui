@@ -1,5 +1,6 @@
 //! The commands behind the ids a system was told (ADR-0534 §3).
 
+use flui_foundation::ShortSort as _;
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
@@ -37,7 +38,9 @@ pub enum MenuChoice<C> {
 ///
 /// An id belongs to a command. It stays while an equal command is in the menu,
 /// wherever it moves to, and is never given to another. So a choice made in a
-/// picture that was replaced meanwhile is still the choice the user made.
+/// picture that was replaced meanwhile is still the choice the user made. Commands
+/// may be equal and not the same (two files of one name): the open picture goes on
+/// meaning those it was opened with.
 #[derive(Debug)]
 pub struct MenuTable<C> {
     /// Every entry of the menu drawn last, each submenu ahead of its entries.
@@ -47,6 +50,9 @@ pub struct MenuTable<C> {
     /// The ids in the picture that is open, in order, each with whether the user
     /// can choose it there. Those stay known.
     open: Vec<(MenuEntryId, bool)>,
+    /// Commands of the open picture whose id the menu gave to an equal one since:
+    /// what was open goes on meaning those.
+    replaced: Vec<(MenuEntryId, C)>,
     /// The first and the last id this menu was given. One before the first is of a
     /// menu before, as of an icon shown under the same name. Ids of other menus
     /// alive at the same time may lie between.
@@ -97,6 +103,7 @@ impl<C> Default for MenuTable<C> {
             shown: Vec::new(),
             retired: VecDeque::new(),
             open: Vec::new(),
+            replaced: Vec::new(),
             given: None,
         }
     }
@@ -140,7 +147,14 @@ impl<C: Clone + Eq> MenuTable<C> {
             .zip(kept)
         {
             match known.what {
-                What::Command { command, .. } if is_kept => dropped.push(command),
+                What::Command { command, .. } if is_kept => {
+                    let is_first = !self.replaced.iter().any(|(id, _)| *id == known.id);
+                    if is_first && offered(&self.open, known.id).is_some() {
+                        self.replaced.push((known.id, command));
+                    } else {
+                        dropped.push(command);
+                    }
+                }
                 What::Command {
                     command,
                     is_enabled,
@@ -160,36 +174,42 @@ impl<C: Clone + Eq> MenuTable<C> {
     /// The system opened `picture`: every command in it stays known until
     /// [`closed`](Self::closed), whatever the menu becomes.
     pub fn opened(&mut self, picture: &MenuPicture) {
-        fn ids(entries: &[PictureEntry], into: &mut Vec<(MenuEntryId, bool)>) {
-            for entry in entries {
-                let is_offered = matches!(
-                    entry.kind,
-                    PictureKind::Command {
-                        is_enabled: true,
-                        ..
-                    }
-                );
-                into.push((entry.id, is_offered));
-                if let PictureKind::Submenu { entries, .. } = &entry.kind {
-                    ids(entries, into);
-                }
-            }
-        }
+        self.open_all([picture.entries()]);
+    }
+
+    /// The system opened a menu of `bar`, as [`opened`](Self::opened) says of
+    /// one menu.
+    pub fn opened_bar(&mut self, bar: &super::MenuBarPicture) {
+        let single = [&bar.settings, &bar.quit].into_iter().flatten();
+        let menus = bar.menus.iter().map(|menu| menu.menu.entries());
+        self.open_all(single.map(std::slice::from_ref).chain(menus));
+    }
+
+    fn open_all<'a>(&mut self, menus: impl IntoIterator<Item = &'a [PictureEntry]>) {
         self.open.clear();
-        ids(picture.entries(), &mut self.open);
-        self.open.sort_unstable();
-        drop(self.forget());
+        for entries in menus {
+            ids(entries, &mut self.open);
+        }
+        self.open.sort_short();
+        let replaced = std::mem::take(&mut self.replaced);
+        drop((replaced, self.forget()));
     }
 
     /// The system closed the menu, and its choice was told if it had one.
     pub fn closed(&mut self) {
         self.open.clear();
-        drop(self.forget());
+        let replaced = std::mem::take(&mut self.replaced);
+        drop((replaced, self.forget()));
     }
 
     /// What `id` stands for.
     #[must_use]
     pub fn choice(&self, id: MenuEntryId) -> MenuChoice<C> {
+        if self.is_offered(id)
+            && let Some((_, command)) = self.replaced.iter().find(|(open, _)| *open == id)
+        {
+            return MenuChoice::Command(command.clone());
+        }
         if let Some(known) = self.shown.iter().find(|known| known.id == id) {
             return match &known.what {
                 What::Command {
@@ -298,6 +318,7 @@ impl<C: Clone + Eq> Drawing<'_, C> {
                         is_enabled: shown.is_enabled,
                         mark: shown.mark,
                         is_default: shown.is_default,
+                        key: shown.key.clone(),
                     },
                 })
             }
@@ -359,5 +380,22 @@ impl<C: Clone + Eq> Drawing<'_, C> {
         let first = self.given.as_ref().map_or(id, |given| *given.start());
         self.given = Some(first..=id);
         Ok(id)
+    }
+}
+
+/// Adds the ids of `entries` to `into`, each with whether it can be chosen.
+fn ids(entries: &[PictureEntry], into: &mut Vec<(MenuEntryId, bool)>) {
+    for entry in entries {
+        let is_offered = matches!(
+            entry.kind,
+            PictureKind::Command {
+                is_enabled: true,
+                ..
+            }
+        );
+        into.push((entry.id, is_offered));
+        if let PictureKind::Submenu { entries, .. } = &entry.kind {
+            ids(entries, into);
+        }
     }
 }

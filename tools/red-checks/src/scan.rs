@@ -7,14 +7,24 @@ use anyhow::{Context as _, Result, bail, ensure};
 
 /// What opens the comment that names a break.
 const RED_CHECK: &str = "Red-check:";
+/// What opens the diff of a break.
+const DIFF: &str = "```diff";
 
 /// One break a test's comment names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Break {
     /// The function under the comment: a test, or a case that a test of its package runs.
     pub site: Site,
-    /// The file it changes, from the root of the test's package.
-    pub file: PathBuf,
+    /// The file it changes, from the root of the test's package, or from the checkout's.
+    file: PathBuf,
+    is_from_checkout: bool,
+    /// The places of the file it changes, all at once: two guards that answer alike fall together.
+    hunks: Vec<Hunk>,
+}
+
+/// One place of a file, as it is and as a break leaves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Hunk {
     /// The lines the code has, without their indentation.
     before: Vec<String>,
     /// The lines the break puts there.
@@ -43,16 +53,20 @@ impl Break {
         let mut breaks = Vec::new();
         let mut at = 0;
         while at < lines.len() {
-            let is_named = comment(lines[at]).is_some_and(|said| said.starts_with(RED_CHECK));
-            if !is_named {
-                at += 1;
+            let said = lines[at..].iter().map_while(|line| comment(line));
+            let end = at + said.clone().count();
+            let holds_a_diff = said.clone().any(|said| said.trim_end() == DIFF);
+            ensure!(
+                !(holds_a_diff && said.clone().any(is_misspelled)),
+                "{}:{}: a comment with a break's diff says `{RED_CHECK}`",
+                file.display(),
+                at + 1
+            );
+            if !said.clone().any(|said| said.contains(RED_CHECK)) {
+                at = end + 1;
                 continue;
             }
-            let end = at
-                + lines[at..]
-                    .iter()
-                    .take_while(|line| comment(line).is_some())
-                    .count();
+            at += said.take_while(|said| !said.contains(RED_CHECK)).count();
             let diffs =
                 diffs(&lines[at..end]).with_context(|| format!("{}:{}", file.display(), at + 1))?;
             if !diffs.is_empty() {
@@ -76,7 +90,7 @@ impl Break {
     }
 
     fn of(diff: &[&str], site: Site) -> Result<Self> {
-        let (file, hunk) = diff
+        let (file, hunks) = diff
             .split_first()
             .filter(|(file, _)| {
                 Path::new(file)
@@ -84,30 +98,37 @@ impl Break {
                     .is_some_and(|kind| kind == "rs" || kind == "wgsl")
             })
             .context("the first line of a break's diff is the file it changes")?;
-        let side = |own: char, other: char| -> Vec<String> {
-            hunk.iter()
-                .filter(|line| !line.starts_with(other))
-                .map(|line| line.strip_prefix(own).unwrap_or(line).trim().to_owned())
-                .filter(|line| !line.is_empty())
-                .collect()
-        };
-        let (before, after) = (side('-', '+'), side('+', '-'));
-        let file = PathBuf::from(file.trim());
-        // Only a file of the package is written, and only in the worktree.
+        let file = file.trim();
+        let from_checkout = file.strip_prefix('/');
+        let is_from_checkout = from_checkout.is_some();
+        let file = PathBuf::from(from_checkout.unwrap_or(file));
+        // A run writes to the file: it is one of the worktree's.
         ensure!(
             file.components()
                 .all(|part| matches!(part, Component::Normal(_))),
-            "a break changes a file of its package, not {}",
+            "a break changes a file of the checkout, not {}",
             file.display()
         );
-        ensure!(!before.is_empty(), "a break's diff has a line of the code");
-        ensure!(before != after, "a break's diff changes something");
+        let hunks = hunks
+            .split(|line| line.starts_with("@@"))
+            .map(Hunk::of)
+            .collect::<Result<_>>()?;
         Ok(Self {
             site,
             file,
-            before,
-            after,
+            is_from_checkout,
+            hunks,
         })
+    }
+
+    /// The file it changes, from the root of the checkout, where its test is one of `package`'s.
+    #[must_use]
+    pub fn file_from_checkout(&self, package: &Path) -> PathBuf {
+        if self.is_from_checkout {
+            self.file.clone()
+        } else {
+            package.join(&self.file)
+        }
     }
 
     /// `text`, the file it changes, broken.
@@ -116,19 +137,41 @@ impl Break {
     ///
     /// The lines it changes are not in `text`, or are there more than once.
     pub fn apply(&self, text: &str) -> Result<String> {
+        self.hunks.iter().try_fold(text.to_owned(), |text, hunk| {
+            hunk.apply(&text)
+                .with_context(|| self.file.display().to_string())
+        })
+    }
+}
+
+impl Hunk {
+    fn of(lines: &[&str]) -> Result<Self> {
+        let side = |own: char, other: char| -> Vec<String> {
+            lines
+                .iter()
+                .filter(|line| !line.starts_with(other))
+                .map(|line| line.strip_prefix(own).unwrap_or(line).trim().to_owned())
+                .filter(|line| !line.is_empty())
+                .collect()
+        };
+        let (before, after) = (side('-', '+'), side('+', '-'));
+        ensure!(!before.is_empty(), "a break's diff has a line of the code");
+        ensure!(before != after, "a break's diff changes something");
+        Ok(Self { before, after })
+    }
+
+    fn apply(&self, text: &str) -> Result<String> {
         let lines: Vec<&str> = text.lines().collect();
         let mut found = (0..lines.len()).filter_map(|start| self.stands_at(&lines, start));
         let Some(place) = found.next() else {
             bail!(
-                "{} no longer has the lines:\n{}",
-                self.file.display(),
+                "the file no longer has the lines:\n{}",
                 self.before.join("\n")
             );
         };
         ensure!(
             found.next().is_none(),
-            "{} has these lines more than once; a line around them tells which:\n{}",
-            self.file.display(),
+            "the file has these lines more than once; a line around them tells which:\n{}",
             self.before.join("\n")
         );
         let broken = lines[..place.start]
@@ -230,6 +273,31 @@ impl Site {
     }
 }
 
+/// The lines of `text`, from 1, where a comment names a break in words alone: no machine tries it.
+#[must_use]
+pub fn in_words(text: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut unread = None;
+    for (at, line) in text.lines().enumerate() {
+        let said = comment(line);
+        if said.is_none() || line.contains("Red-check") {
+            found.extend(unread.take());
+        }
+        if line.trim_start().starts_with("//") && line.contains("Red-check") {
+            unread = Some(at + 1);
+        } else if said.is_some_and(|said| said.trim_end() == DIFF) {
+            unread = None;
+        }
+    }
+    found.extend(unread);
+    found
+}
+
+/// Whether the words that open a break stand in `said` in another form.
+fn is_misspelled(said: &str) -> bool {
+    said.matches("Red-check").count() != said.matches(RED_CHECK).count()
+}
+
 /// What a line of a doc comment says.
 fn comment(line: &str) -> Option<&str> {
     let said = line.trim_start().strip_prefix("///")?;
@@ -258,7 +326,7 @@ fn diffs<'a>(comment_lines: &[&'a str]) -> Result<Vec<Vec<&'a str>>> {
     let mut open: Option<Vec<&str>> = None;
     for said in comment_lines.iter().filter_map(|line| comment(line)) {
         match (&mut open, said.trim_end()) {
-            (None, "```diff") => open = Some(Vec::new()),
+            (None, DIFF) => open = Some(Vec::new()),
             (Some(_), "```") => diffs.extend(open.take()),
             (Some(diff), line) => diff.push(line),
             (None, _) => {}

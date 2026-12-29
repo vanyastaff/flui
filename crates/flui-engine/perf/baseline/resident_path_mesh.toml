@@ -1,8 +1,8 @@
-# Written for ADR-0466 §3 (`resident_path_mesh` perf scenario);
+# Written by `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf`;
 # counts, not timings.
 
 [resident_path_mesh]
+v10000_uploaded_bytes = 40
+v1000_uploaded_bytes = 40
 v100_uploaded_bytes = 4376
 v256_uploaded_bytes = 40
-v1000_uploaded_bytes = 40
-v10000_uploaded_bytes = 40

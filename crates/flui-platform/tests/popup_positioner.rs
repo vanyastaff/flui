@@ -41,8 +41,31 @@ fn put(asked: &Positioner, bounds: Rect, flipped: bool) -> Offset<f64> {
 /// Where there is room, a compositor puts a popup where FLUI puts it: over every side, alignment
 /// and direction.
 ///
-/// Red-check: leave the reading direction out of the side or of the alignment, or the gravity on
-/// the side of the anchor, or drop what the window cuts off the gap.
+/// Red-check: leave the reading direction out of the side.
+/// ```diff
+/// src/window/popup/positioner.rs
+///          let placement = &self.placement;
+/// -        let edge_of = |side| Edge::of(side, self.direction);
+/// +        let edge_of = |side| Edge::of(side, TextDirection::Ltr);
+/// ```
+/// Red-check: leave the reading direction out of the alignment.
+/// ```diff
+/// src/window/popup/positioner.rs
+/// -        let starts = if vertical && self.direction == TextDirection::Rtl {
+/// +        let starts = if false {
+/// ```
+/// Red-check: leave the gravity on the side of the anchor.
+/// ```diff
+/// src/window/popup/positioner.rs
+/// -            gravity: corner(-along),
+/// +            gravity: corner(along),
+/// ```
+/// Red-check: drop what the window cuts off the gap.
+/// ```diff
+/// src/window/popup/positioner.rs
+/// -            (start, end, (gap - held) * f64::from(away))
+/// +            (start, end, 0.0)
+/// ```
 #[test]
 fn a_placement_maps_to_the_positioner_it_means() {
     let area = Rect::from_ltrb(0.0, 0.0, 1000.0, 800.0);
@@ -70,6 +93,13 @@ fn a_placement_maps_to_the_positioner_it_means() {
 /// fits on its fallback side alone.
 ///
 /// Red-check: tell the gap as an offset.
+/// ```diff
+/// src/window/popup/positioner.rs
+/// -            let (start, end) = ((low - gap).max(from), (high + gap).min(to));
+/// -            let held = if away < 0 { low - start } else { end - high };
+/// -            (start, end, (gap - held) * f64::from(away))
+/// +            (low, high, gap * f64::from(away))
+/// ```
 #[test]
 fn a_flipped_popup_keeps_its_gap() {
     use PlacementSide::{Above, Below, End, Start};
@@ -98,7 +128,21 @@ fn a_flipped_popup_keeps_its_gap() {
 /// it hangs from, and `NoFit::Shrink` lets it be cut while `NoFit::Overlap` lets it cover the anchor. A fallback on the other axis and the margin
 /// change nothing: a positioner holds neither.
 ///
-/// Red-check: flip for any fallback listed, or slide along the edge alone under `NoFit::Overlap`.
+/// Red-check: flip for any fallback listed.
+/// ```diff
+/// src/window/popup/positioner.rs
+/// -            flip: [flips && !vertical, flips && vertical],
+/// +            flip: {
+/// +                let any = placement.sides().count() > 1;
+/// +                [any && !vertical, any && vertical]
+/// +            },
+/// ```
+/// Red-check: slide along the edge alone under `NoFit::Overlap`.
+/// ```diff
+/// src/window/popup/positioner.rs
+/// -            slide: [vertical || !resize, !vertical || !resize],
+/// +            slide: [vertical, !vertical],
+/// ```
 #[test]
 fn a_positioner_says_what_may_change_and_drops_the_rest() {
     use PlacementSide::{Above, Below, End, Start};
@@ -128,7 +172,20 @@ fn a_positioner_says_what_may_change_and_drops_the_rest() {
 /// the popup lies past that edge of the anchor, a pixel of rounding aside. A popup moved over its
 /// anchor counts as on the first side.
 ///
-/// Red-check: read the first side for a flipped popup, or leave the reading direction out.
+/// Red-check: read the first side for a flipped popup.
+/// ```diff
+/// src/window/popup/positioner.rs
+/// -        flipped.filter(|_| past > -ROUNDING).unwrap_or(first)
+/// +        first
+/// ```
+/// Red-check: leave the reading direction out.
+/// ```diff
+/// src/window/popup/positioner.rs
+/// -        let edge_of = |side| Edge::of(side, self.direction);
+/// -        let first = self.placement.sides[0];
+/// +        let edge_of = |side| Edge::of(side, TextDirection::Ltr);
+/// +        let first = self.placement.sides[0];
+/// ```
 #[test]
 fn a_place_says_which_side_the_popup_is_on() {
     use PlacementSide::{Above, Below, End, Start};

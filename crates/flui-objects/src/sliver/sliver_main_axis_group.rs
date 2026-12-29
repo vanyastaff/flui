@@ -23,7 +23,7 @@ use flui_rendering::{
     constraints::{GrowthDirection, SliverGeometry},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
     parent_data::SliverPhysicalParentData,
-    traits::RenderSliver,
+    traits::{PinnedBefore, RenderSliver},
 };
 
 /// Inline capacity for per-child scratch offsets in [`RenderSliverMainAxisGroup`]:
@@ -56,6 +56,8 @@ pub struct RenderSliverMainAxisGroup {
     /// committed by the last layout, used to push each overlapped child's
     /// leading clip edge in [`RenderSliver::describe_approximate_paint_clip`].
     effective_direction: AxisDirection,
+    /// The growth direction the last layout walked the children in.
+    growth_direction: GrowthDirection,
     /// Per-child leading-edge clip inset from the group's leading edge, set
     /// when a preceding pinned or returning floating child overlaps that child.
     child_clip_corrections: SmallVec<[f64; INLINE_GROUP_CHILDREN]>,
@@ -66,6 +68,7 @@ impl Default for RenderSliverMainAxisGroup {
         Self {
             laid_out_child_count: 0,
             effective_direction: AxisDirection::TopToBottom,
+            growth_direction: GrowthDirection::Forward,
             child_clip_corrections: SmallVec::new(),
         }
     }
@@ -99,6 +102,19 @@ impl RenderSliver for RenderSliverMainAxisGroup {
     type Arity = Variable;
     type ParentData = SliverPhysicalParentData;
 
+    /// The children laid out before this one, which are the later ones where the group grows in
+    /// reverse.
+    fn pinned_before_child(
+        &self,
+        child_slot: usize,
+        _parent_data: Option<&SliverPhysicalParentData>,
+    ) -> PinnedBefore {
+        PinnedBefore::Children(match self.growth_direction {
+            GrowthDirection::Forward => 0..child_slot,
+            GrowthDirection::Reverse => child_slot + 1..self.laid_out_child_count,
+        })
+    }
+
     fn inspect_layout(&self, out: &mut Fields<'_>) {
         out.field("laid_out_children", &self.laid_out_child_count);
     }
@@ -110,6 +126,7 @@ impl RenderSliver for RenderSliverMainAxisGroup {
         let constraints = *ctx.constraints();
         let child_count = ctx.child_count();
         self.laid_out_child_count = child_count;
+        self.growth_direction = constraints.growth_direction;
         self.child_clip_corrections.clear();
 
         if child_count == 0 {
@@ -130,6 +147,7 @@ impl RenderSliver for RenderSliverMainAxisGroup {
             smallvec![0.0_f64; child_count];
         let mut child_paint_extents: SmallVec<[f64; INLINE_GROUP_CHILDREN]> =
             smallvec![0.0_f64; child_count];
+        let mut child_overflows = false;
         let mut child_clip_corrections: SmallVec<[f64; INLINE_GROUP_CHILDREN]> =
             smallvec![0.0_f64; child_count];
 
@@ -172,6 +190,7 @@ impl RenderSliver for RenderSliverMainAxisGroup {
                 return Ok(SliverGeometry::scroll_offset_correction(correction));
             }
 
+            child_overflows |= child_geometry.has_visual_overflow;
             let child_paint_offset = layout_offset + child_geometry.paint_origin;
             child_paint_offsets[index] = child_paint_offset;
             child_paint_extents[index] = child_geometry.paint_extent;
@@ -250,9 +269,12 @@ impl RenderSliver for RenderSliverMainAxisGroup {
         Ok(SliverGeometry::new(scroll_offset, paint_extent, 0.0)
             .with_max_paint_extent(max_paint_extent)
             .with_max_scroll_obstruction(max_scroll_obstruction_extent)
+            // What a group pins leaves with it.
+            .with_pinned_extent(0.0)
             .with_cache_extent(cache_extent)
             .with_visual_overflow(
-                scroll_offset > constraints.remaining_paint_extent
+                child_overflows
+                    || scroll_offset > constraints.remaining_paint_extent
                     || constraints.scroll_offset > 0.0,
             ))
     }

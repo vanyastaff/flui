@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use flui_foundation::TextDirection;
 use parley::style::{FontFeatures, FontWeight, LineHeight, OverflowWrap, StyleProperty};
@@ -12,6 +12,7 @@ use super::bold_advance::{BoldAdvance, bold_advances};
 use super::breaking::{Kept, allocated, break_above, break_width, line_limit, placing_alignment};
 use super::cutting::Cutting;
 use super::family::{family, holds_exactly};
+use super::hyphen::{Hyphenated, fit_hyphens, narrowest_with_hyphens};
 use super::kept_lines::KeptLines;
 use super::label::Label;
 use super::line_boxes::LineBoxes;
@@ -25,10 +26,10 @@ use crate::parley_text::inline_box;
 use crate::parley_text::shape_cache::{Held, Made, Shaping};
 use crate::parley_text::stable_widths::{StableWidths, break_lines};
 use crate::text_layout::{SPARE_SPAN_TEXT, TextContext, TextLayoutError};
-use crate::typography::{FontStyle, TextAlign, TextOverflow, TextStyle};
+use crate::typography::{FontStyle, Hyphens, SharedText, TextAlign, TextOverflow, TextStyle};
 
 /// What stands for the text an ellipsis leaves out, in every script.
-pub(super) const ELLIPSIS: &str = "…";
+static ELLIPSIS: LazyLock<SharedText> = LazyLock::new(|| "…".into());
 
 /// What an earlier shaping leaves the next one.
 pub(crate) enum Dropped {
@@ -277,9 +278,12 @@ impl TextContext {
         let kept = if let Some(cutting) = &mut cutting {
             let max_lines = line_limit(paragraph.max_lines);
             let text = Arc::clone(&shaped.text);
-            let text = &*text;
+            let text = Hyphenated {
+                text: &text,
+                hyphens: shaped.hyphens,
+            };
             cutting.set_height(paragraph.max_height);
-            let hard = cutting.cut_hard_lines(shaped.laid_out(), text, box_width, max_lines);
+            let hard = cutting.cut_hard_lines(shaped.laid_out(), text.text, box_width, max_lines);
             #[cfg(any(test, feature = "testing"))]
             {
                 self.rebroken += u64::from(hard.is_none() && !shaped_anew);
@@ -292,7 +296,7 @@ impl TextContext {
                 count: lines.kept,
                 dropped: lines.total > lines.kept,
                 reach: lines.reach,
-                text: cutting.kept_text(text, &lines),
+                text: cutting.kept_text(text.text, &lines),
                 stable_widths: lines.stable(box_width),
             }
         } else {
@@ -313,6 +317,17 @@ impl TextContext {
                     break_lines(layout, stable_widths, width, em, steps_back)
                 }
             };
+            let text = Arc::clone(&shaped.text);
+            let of = Hyphenated {
+                text: &text,
+                hyphens: shaped.hyphens,
+            };
+            // The widths beside this one were tried with no hyphen on a line.
+            let stable_widths = if fit_hyphens(shaped.layout_mut(), of, width, usize::MAX, None) {
+                StableWidths::only(width)
+            } else {
+                stable_widths
+            };
             Kept::of(paragraph, shaped, width, stable_widths, justified)
         };
         let wraps = paragraph.wrap && cutting.is_none();
@@ -328,7 +343,12 @@ impl TextContext {
                 None => (break_width(paragraph.shaped_width()), usize::MAX),
             };
             let aligned = Some((alignment, alignment_width));
-            break_above(shaped.layout_mut(), width, above, aligned);
+            let text = Arc::clone(&shaped.text);
+            let of = Hyphenated {
+                text: &text,
+                hyphens: shaped.hyphens,
+            };
+            break_above(shaped.layout_mut(), of, width, above, aligned);
             #[cfg(any(test, feature = "testing"))]
             {
                 self.rebroken += 1;
@@ -338,7 +358,7 @@ impl TextContext {
         let cuts = cutting.as_ref().map_or(&[][..], |cutting| &cutting.lines);
         let mut lines = KeptLines::of(shaped.laid_out(), kept.count, cuts, kept.reach, line_height);
         if justified {
-            lines = lines.justified(shaped.laid_out(), cuts);
+            lines = lines.justified(shaped.laid_out(), shaped.hyphenated(), cuts);
         }
         let layout = shaped.laid_out();
         lines = lines.at_the_foot_of_the_text(layout, cuts, || match &cutting {
@@ -397,7 +417,7 @@ impl TextContext {
         paragraph: &ParagraphSpec<'_>,
     ) -> Result<(Arc<Shaping>, f32), TextLayoutError> {
         let ellipsis = self.shape(&ParagraphSpec {
-            spans: &[(ELLIPSIS.to_owned(), None)],
+            spans: &[(SharedText::clone(&ELLIPSIS), None)],
             inline_boxes: &[],
             max_width: None,
             min_width: 0.0,
@@ -407,6 +427,7 @@ impl TextContext {
             max_lines: None,
             wrap: false,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             ..*paragraph
         })?;
         let width = ellipsis.reach();
@@ -486,7 +507,7 @@ impl TextContext {
         // borrows it (`resolve_families`).
         // The properties go into the context's scratch, so a shaping allocates
         // for them only past what an earlier one grew it to.
-        let mut style_scratch = std::mem::take(&mut self.style_scratch);
+        let mut style_scratch = emptied(std::mem::take(&mut self.style_scratch));
         let mut span_scratch = std::mem::take(&mut self.span_scratch);
         for style in paragraph
             .default_style
@@ -592,7 +613,7 @@ impl TextContext {
         let mut properties = style_scratch.drain(..);
         {
             let mut push_root =
-                |property: StyleProperty<'static, Unpainted>| match strut.takes(&property) {
+                |property: StyleProperty<'_, Unpainted>| match strut.takes(&property) {
                     true if !tail.is_empty() => builder.push(property, tail.clone()),
                     true => {}
                     false => builder.push_default(property),
@@ -651,7 +672,7 @@ impl TextContext {
             }
         }
         drop(properties);
-        self.style_scratch = style_scratch;
+        self.style_scratch = emptied(style_scratch);
         self.span_scratch = span_scratch;
         inline_box::push(&mut builder, paragraph.inline_boxes, &text);
         // It clears what the layout held, and allocates only past its capacity.
@@ -661,14 +682,31 @@ impl TextContext {
         if !widths.min.is_finite() || !widths.max.is_finite() {
             return Err(TextLayoutError::NonFiniteGeometry);
         }
+        let of_text = (widths.min, widths.max);
+        let hyphens = paragraph.hyphens;
+        let of = Hyphenated {
+            text: &text,
+            hyphens,
+        };
+        let narrowest = narrowest_with_hyphens(into.layout_mut(), of, of_text);
         into.layout_mut().break_all_lines(paragraph.shaped_width());
         into.forget();
-        into.text = text;
-        into.content_widths = (widths.min, widths.max);
+        (into.text, into.hyphens) = (text, hyphens);
+        into.content_widths = (narrowest, widths.max);
         into.set_closer = sets_closer(paragraph);
         into.one_line_box = set_one_line_box(paragraph);
         Ok(())
     }
+}
+
+/// The allocation of `properties`, empty, for properties that borrow of another paragraph.
+///
+/// A property is invariant over what it borrows, so the vector is collected again; the standard
+/// library collects a vector into one of the same layout in place.
+fn emptied<'to>(
+    properties: Vec<StyleProperty<'_, Unpainted>>,
+) -> Vec<StyleProperty<'to, Unpainted>> {
+    properties.into_iter().map_while(|_| None).collect()
 }
 
 /// `text` as Parley is handed it: a CR directly before an LF becomes a

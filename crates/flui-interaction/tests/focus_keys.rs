@@ -489,6 +489,15 @@ fn grouped() -> Grouped {
 ///
 /// Red-check: publish the edge from the ancestors the node has at the settlement, and `first`
 /// hears nothing.
+/// ```diff
+/// src/focus/manager.rs
+/// -        let (mut previous_path, _) = self.retell_path();
+/// -        if let Some(previous) = &previous {
+/// -            previous_path.retain(|told| !Rc::ptr_eq(told, previous));
+/// -        }
+/// +        let _ = self.retell_path();
+/// +        let previous_path: FocusPath = previous.iter().flat_map(|node| node.ancestors()).collect();
+/// ```
 fn the_ancestors_of_a_removed_focused_node_hear_it_go() {
     let g = grouped();
     let (heard, _listening) = hear_focus(&[("first", &g.first), ("second", &g.second)]);
@@ -512,6 +521,11 @@ fn the_ancestors_of_a_removed_focused_node_hear_it_go() {
 /// change starts from the new parent.
 ///
 /// Red-check: move it without telling the change of its ancestors, and neither parent hears.
+/// ```diff
+/// src/focus/focus_scope.rs
+/// -                    manager.primary_moved_in_tree();
+/// +                    drop(manager);
+/// ```
 fn a_focused_node_that_moves_tells_both_parents() {
     let g = grouped();
     let (edges, _edges) = record_edges(&g.manager);
@@ -532,6 +546,17 @@ fn a_focused_node_that_moves_tells_both_parents() {
 ///
 /// Red-check: deliver every node under the failure state the round began with, and the close tells
 /// another node: the one that closes it, again, or the one that is still to hear.
+/// ```diff
+/// src/focus/focus_scope.rs
+/// -                .map(|manager| manager.notification_failure_scope(recovery.has_failure()));
+/// +                .map(|manager| manager.notification_failure_scope(false));
+/// +            let began = recovery.has_failure();
+///              self.listeners
+///                  .notify_listeners_with_recovery_watched(recovery, &|recovery| {
+///                      if let Some(latch) = &latch {
+/// -                        latch.preserve(recovery.has_failure());
+/// +                        latch.preserve(recovery.has_failure() && !began);
+/// ```
 fn a_close_after_a_failed_focus_listener_keeps_the_failure() {
     let changes: [fn(&Grouped); 2] = [
         |g| g.attachment.reparent(&g.second).expect("moves"),
@@ -559,6 +584,19 @@ fn a_close_after_a_failed_focus_listener_keeps_the_failure() {
 /// the manager.
 ///
 /// Red-check: read the failure once for a channel's delivery, and the close tells the nodes.
+/// ```diff
+/// src/focus/focus_scope.rs
+/// -                        latch.preserve(recovery.has_failure());
+/// +                        let _ = (latch, recovery);
+/// ```
+/// ```diff
+/// src/focus/manager.rs
+///              &(previous, new),
+///              &mut round.scope(),
+///              &|recovery| {
+/// -                failure_guard.preserve(recovery.has_failure());
+/// +                let _ = (&failure_guard, recovery);
+/// ```
 fn a_close_after_a_failed_listener_of_the_same_channel_keeps_the_failure() {
     type Listen = fn(&Grouped, Box<dyn Fn()>) -> flui_foundation::Subscription;
     type Change = fn(&Grouped);
@@ -610,6 +648,11 @@ fn a_close_after_a_failed_listener_of_the_same_channel_keeps_the_failure() {
 /// A close whose node listener failed tells neither the nodes after it nor the manager's listeners.
 ///
 /// Red-check: tell the manager's listeners whatever the nodes' did, and they hear the close.
+/// ```diff
+/// src/focus/manager.rs
+/// -            if previous.is_some() && self.notification_depth.get() == 0 && !round.has_failure() {
+/// +            if previous.is_some() && self.notification_depth.get() == 0 {
+/// ```
 fn a_close_that_failed_tells_no_manager_listener() {
     let g = grouped();
     let (edges, _edges) = record_edges(&g.manager);
@@ -624,6 +667,12 @@ fn a_close_that_failed_tells_no_manager_listener() {
 ///
 /// Red-check: tell the parents outside a notification, and the request is applied before the new
 /// parent hears the focus come.
+/// ```diff
+/// src/focus/manager.rs
+/// -            let _guard = NotificationDepthGuard::enter(&self.notification_depth);
+///              self.tell_path_change(&mut round);
+///          }
+/// ```
 fn a_request_from_the_parent_a_focused_node_left_waits_for_the_move() {
     let g = grouped();
     let (edges, _edges) = record_edges(&g.manager);
@@ -645,6 +694,11 @@ fn a_request_from_the_parent_a_focused_node_left_waits_for_the_move() {
 /// up, as it does when its parent bars them in place, and that parent never hears a focus come.
 ///
 /// Red-check: keep the focus of a node that cannot take it, and it stays primary.
+/// ```diff
+/// src/focus/manager.rs
+/// -        if !primary.can_request_focus() {
+/// +        if false {
+/// ```
 fn a_focused_node_that_moves_under_a_barred_parent_gives_the_focus_up() {
     let g = grouped();
     g.second.set_descendants_are_focusable(false);
@@ -659,6 +713,11 @@ fn a_focused_node_that_moves_under_a_barred_parent_gives_the_focus_up() {
 /// current and what it asked for while it waited is granted.
 ///
 /// Red-check: move it as within one tree, and its attachment is stale from the start.
+/// ```diff
+/// src/focus/focus_scope.rs
+/// -            if manager.is_none() && expected_manager.is_some() {
+/// +            if false {
+/// ```
 fn a_node_adopted_from_a_tree_without_a_manager_joins_the_live_one() {
     let manager = FocusManager::new();
     let (loose, node) = (FocusNode::new(), FocusNode::new());
@@ -1081,6 +1140,15 @@ fn unit_is_one_tab_stop() {
 ///
 /// Red-check: make every node below the boundary a candidate. Down from the last row lands on the
 /// list, whose entry is that row again; Right from beside the last row lands on that row.
+/// ```diff
+/// src/focus/traversal.rs
+/// -        if !unit || inside {
+/// +        if true {
+///              stack.extend(node.children().into_iter().rev());
+///          }
+/// -        if !inside {
+/// +        if true {
+/// ```
 fn an_arrow_leaves_a_unit_and_enters_it_through_its_entry() {
     let fixture = list_fixture(None);
     let ListFixture {
@@ -1853,4 +1921,40 @@ fn a_tap_is_a_press_nothing_went_with() {
     let with_control = alt().with_modifiers(Modifiers::ALT | Modifiers::CONTROL);
     let _ = manager.dispatch_key_event(&with_control);
     assert!(!manager.is_tap(&release()), "Control was held");
+    let _ = manager.dispatch_key_event(&release());
+
+    let letter = |state| key(state, Key::character("a"), Code::KeyA);
+    let _ = manager.dispatch_key_event(&letter(KeyState::Down(KeyPress::First)));
+    assert!(!taps(&|| {}), "a letter was held");
+    let _ = manager.dispatch_key_event(&letter(KeyState::Up));
+    let _ = manager.dispatch_key_event(&release());
+    let repeat = letter(KeyState::Down(KeyPress::AutoRepeat));
+    assert!(
+        !taps(&|| {
+            let _ = manager.dispatch_key_event(&repeat);
+        }),
+        "a letter pressed in another window is held"
+    );
+    let right = down(NamedKey::Alt, Code::AltRight).with_modifiers(Modifiers::ALT);
+    assert!(!taps(&|| {
+        let _ = manager.dispatch_key_event(&right);
+        assert!(!manager.is_tap(&up(NamedKey::Alt, Code::AltRight)));
+        let _ = manager.dispatch_key_event(&up(NamedKey::Alt, Code::AltRight));
+    }));
+}
+
+/// A tap ends with its release though a handler of that panics.
+#[test]
+fn a_tap_ends_as_a_handler_of_its_release_panics() {
+    let alt = |state| key(state, Key::Named(NamedKey::Alt), Code::AltLeft);
+    let manager = FocusManager::new();
+    manager.add_global_key_handler(Rc::new(|event: &KeyEvent| {
+        assert_ne!(event.state, KeyState::Up, "the handler's own failure");
+        KeyEventResult::Ignored
+    }));
+    let _ = manager.dispatch_key_event(&alt(KeyState::Down(KeyPress::First)));
+    assert!(manager.is_tap(&alt(KeyState::Up)));
+    let release = std::panic::AssertUnwindSafe(|| manager.dispatch_key_event(&alt(KeyState::Up)));
+    assert!(std::panic::catch_unwind(release).is_err());
+    assert!(!manager.is_tap(&alt(KeyState::Up)));
 }

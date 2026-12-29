@@ -1,11 +1,11 @@
 //! Text span types for rich text.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use cursor_icon::CursorIcon;
 use smallvec::SmallVec;
 
-use super::{TextBaseline, TextStyle};
+use super::{SharedText, TextBaseline, TextStyle};
 use crate::text_boundaries::OBJECT_REPLACEMENT;
 use flui_foundation::geometry::Size;
 
@@ -52,14 +52,15 @@ impl InlineSpan {
         }
     }
 
-    /// Returns the plain text content.
+    /// The text of its spans in order, a placeholder as its one character: the span's own shared
+    /// text where it has no children, and a new one otherwise.
     #[must_use]
     #[inline]
-    pub fn to_plain_text(&self) -> String {
+    pub fn to_plain_text(&self) -> SharedText {
         match self {
             Self::Text(span) => span.to_plain_text(),
             // The object replacement character stands for the placeholder.
-            Self::Placeholder(_) => PlaceholderSpan::TEXT.to_owned(),
+            Self::Placeholder(_) => PlaceholderSpan::shared_text().clone(),
         }
     }
 
@@ -130,7 +131,7 @@ impl InlineSpan {
     pub fn links(&self) -> Vec<&TextLink> {
         DocumentOrder::of(self)
             .filter_map(|span| match span {
-                Self::Text(span) if span.link_covers_content() => span.link.as_ref(),
+                Self::Text(span) if span.link_covers_content() => span.link(),
                 Self::Text(_) | Self::Placeholder(_) => None,
             })
             .collect()
@@ -236,7 +237,7 @@ fn plain_piece(span: &InlineSpan) -> &str {
 /// authored label, or else its text, before its children's, and nothing for a placeholder.
 fn semantics_pieces(span: &InlineSpan) -> impl Iterator<Item = &str> {
     DocumentOrder::of(span).filter_map(|span| match span {
-        InlineSpan::Text(span) => span.semantics_label.as_deref().or(span.text.as_deref()),
+        InlineSpan::Text(span) => span.semantics_label().or(span.text.as_deref()),
         InlineSpan::Placeholder(_) => None,
     })
 }
@@ -312,24 +313,134 @@ impl std::fmt::Display for TextLink {
 /// an optional semantic label for accessibility, and the link and mouse
 /// cursor its text has. A link and a cursor cover the span's children too,
 /// unless a child sets its own.
-#[derive(Debug, Default, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Default, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct TextSpan {
     /// Text content.
-    pub text: Option<String>,
+    pub text: Option<SharedText>,
     /// Style for this span.
     pub style: Option<TextStyle>,
     /// Child spans.
     pub children: Vec<InlineSpan>,
-    /// Semantic label for accessibility.
-    pub semantics_label: Option<String>,
-    /// Mouse cursor over this span's text. Unset, a link that something
-    /// handles shows [`CursorIcon::Pointer`] and other text defers to what
-    /// is under it.
-    pub mouse_cursor: Option<CursorIcon>,
-    /// Where this span's text links to.
-    pub link: Option<TextLink>,
+    /// What few spans have: a label for accessibility, a mouse cursor, a link.
+    rare: Option<Box<RareParts>>,
+}
+
+/// What few spans have, out of line: a page holds a span for every text on it.
+#[derive(Default, Clone, PartialEq)]
+struct RareParts {
+    semantics_label: Option<String>,
+    mouse_cursor: Option<CursorIcon>,
+    link: Option<TextLink>,
+}
+
+/// Every part of a span under its own name: how a span prints and how it is serialized, whichever
+/// of its parts are out of line.
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename = "TextSpan")
+)]
+struct SpanParts<'a> {
+    text: &'a Option<SharedText>,
+    style: &'a Option<TextStyle>,
+    children: &'a [InlineSpan],
+    semantics_label: Option<&'a str>,
+    mouse_cursor: Option<CursorIcon>,
+    link: Option<&'a TextLink>,
+}
+
+impl<'a> From<&'a TextSpan> for SpanParts<'a> {
+    fn from(span: &'a TextSpan) -> Self {
+        let TextSpan {
+            text,
+            style,
+            children,
+            rare,
+        } = span;
+        let (semantics_label, mouse_cursor, link) = match rare.as_deref() {
+            Some(RareParts {
+                semantics_label,
+                mouse_cursor,
+                link,
+            }) => (semantics_label.as_deref(), *mouse_cursor, link.as_ref()),
+            None => (None, None, None),
+        };
+        Self {
+            text,
+            style,
+            children,
+            semantics_label,
+            mouse_cursor,
+            link,
+        }
+    }
+}
+
+impl std::fmt::Debug for TextSpan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let SpanParts {
+            text,
+            style,
+            children,
+            semantics_label,
+            mouse_cursor,
+            link,
+        } = SpanParts::from(self);
+        f.debug_struct("TextSpan")
+            .field("text", text)
+            .field("style", style)
+            .field("children", &children)
+            .field("semantics_label", &semantics_label)
+            .field("mouse_cursor", &mouse_cursor)
+            .field("link", &link)
+            .finish()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for TextSpan {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        SpanParts::from(self).serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for TextSpan {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// [`SpanParts`], owned.
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "TextSpan")]
+        struct Owned {
+            text: Option<SharedText>,
+            style: Option<TextStyle>,
+            children: Vec<InlineSpan>,
+            semantics_label: Option<String>,
+            mouse_cursor: Option<CursorIcon>,
+            link: Option<TextLink>,
+        }
+        let Owned {
+            text,
+            style,
+            children,
+            semantics_label,
+            mouse_cursor,
+            link,
+        } = Owned::deserialize(deserializer)?;
+        let has_rare = semantics_label.is_some() || mouse_cursor.is_some() || link.is_some();
+        Ok(Self {
+            text,
+            style,
+            children,
+            rare: has_rare.then(|| {
+                Box::new(RareParts {
+                    semantics_label,
+                    mouse_cursor,
+                    link,
+                })
+            }),
+        })
+    }
 }
 
 impl TextSpan {
@@ -347,9 +458,7 @@ impl TextSpan {
             children,
             // Neither shaping nor paint reads these; `RenderParagraph::set_text`
             // diffs them through its span runs and the semantics text.
-            semantics_label: _,
-            mouse_cursor: _,
-            link: _,
+            rare: _,
         } = self;
         if *text != other.text || children.len() != other.children.len() {
             return false;
@@ -371,7 +480,7 @@ impl TextSpan {
     /// Creates a new text span with the given text.
     #[must_use]
     #[inline]
-    pub fn new(text: impl Into<String>) -> Self {
+    pub fn new(text: impl Into<SharedText>) -> Self {
         Self {
             text: Some(text.into()),
             ..Default::default()
@@ -381,7 +490,7 @@ impl TextSpan {
     /// Creates a new text span with text and style.
     #[must_use]
     #[inline]
-    pub fn styled(text: impl Into<String>, style: TextStyle) -> Self {
+    pub fn styled(text: impl Into<SharedText>, style: TextStyle) -> Self {
         Self {
             text: Some(text.into()),
             style: Some(style),
@@ -416,11 +525,31 @@ impl TextSpan {
         self
     }
 
+    /// The label an accessibility reader says in place of the span's own text.
+    #[must_use]
+    pub fn semantics_label(&self) -> Option<&str> {
+        self.rare.as_ref()?.semantics_label.as_deref()
+    }
+
+    /// The mouse cursor over this span's text. Unset, a link that something
+    /// handles shows [`CursorIcon::Pointer`] and other text defers to what
+    /// is under it.
+    #[must_use]
+    pub fn mouse_cursor(&self) -> Option<CursorIcon> {
+        self.rare.as_ref()?.mouse_cursor
+    }
+
+    /// Where this span's text links to.
+    #[must_use]
+    pub fn link(&self) -> Option<&TextLink> {
+        self.rare.as_ref()?.link.as_ref()
+    }
+
     /// Adds a semantic label for accessibility.
     #[must_use]
     #[inline]
     pub fn with_semantics_label(mut self, label: impl Into<String>) -> Self {
-        self.semantics_label = Some(label.into());
+        self.rare.get_or_insert_default().semantics_label = Some(label.into());
         self
     }
 
@@ -428,7 +557,7 @@ impl TextSpan {
     #[must_use]
     #[inline]
     pub fn with_mouse_cursor(mut self, cursor: CursorIcon) -> Self {
-        self.mouse_cursor = Some(cursor);
+        self.rare.get_or_insert_default().mouse_cursor = Some(cursor);
         self
     }
 
@@ -436,7 +565,7 @@ impl TextSpan {
     #[must_use]
     #[inline]
     pub fn with_link(mut self, link: impl Into<TextLink>) -> Self {
-        self.link = Some(link.into());
+        self.rare.get_or_insert_default().link = Some(link.into());
         self
     }
 
@@ -449,19 +578,25 @@ impl TextSpan {
         fn has_unlinked_content(span: &TextSpan) -> bool {
             span.text.as_deref().is_some_and(|text| !text.is_empty())
                 || span.children.iter().any(|child| match child {
-                    InlineSpan::Text(child) => child.link.is_none() && has_unlinked_content(child),
+                    InlineSpan::Text(child) => {
+                        child.link().is_none() && has_unlinked_content(child)
+                    }
                     InlineSpan::Placeholder(_) => true,
                 })
         }
-        self.link.is_some() && has_unlinked_content(self)
+        self.link().is_some() && has_unlinked_content(self)
     }
 
-    /// Returns the plain text content of this span and all children.
+    /// The text of this span and all its children in order: its own shared text where it has no
+    /// children, and a new one otherwise.
     #[must_use]
-    pub fn to_plain_text(&self) -> String {
-        let mut result = self.text.clone().unwrap_or_default();
+    pub fn to_plain_text(&self) -> SharedText {
+        if self.children.is_empty() {
+            return self.text.clone().unwrap_or_default();
+        }
+        let mut result = self.text().unwrap_or_default().to_owned();
         result.extend(DocumentOrder::beneath(self).map(plain_piece));
-        result
+        result.into()
     }
 
     /// Visits this text span and the text spans beneath it; a placeholder has no
@@ -503,7 +638,7 @@ impl TextSpan {
     #[must_use]
     #[inline]
     pub fn has_semantics(&self) -> bool {
-        self.semantics_label.is_some()
+        self.semantics_label().is_some()
     }
 
     /// Returns the text content, if any.
@@ -574,6 +709,12 @@ impl PlaceholderSpan {
             Err(_) => panic!("BUG: a character is encoded as UTF-8"),
         }
     };
+
+    /// [`Self::TEXT`], as the text of a span the shaper is given.
+    pub(crate) fn shared_text() -> &'static SharedText {
+        static TEXT: LazyLock<SharedText> = LazyLock::new(|| PlaceholderSpan::TEXT.into());
+        &TEXT
+    }
 
     /// A box of the stated size whose baseline is its bottom edge.
     #[must_use]

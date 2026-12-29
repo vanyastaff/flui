@@ -9,8 +9,8 @@ error[E0277]: the trait bound `String: MotionValue` is not satisfied
             Text
             TranslationFraction
             f64
+            flui_objects::proxy::inset_clip::InsetClip
             flui_sdk::geometry::Offset
             flui_sdk::geometry::Rect
             flui_sdk::geometry::Size
-            flui_sdk::painting::Alignment
-            flui_sdk::painting::styling::Color
+          and $N others

@@ -47,6 +47,10 @@ impl ReplayResources {
         &self.frame_graph
     }
 
+    pub(crate) fn frame_graph_mut(&mut self) -> &mut FrameGraph {
+        &mut self.frame_graph
+    }
+
     /// Lowers `items` onto the frame graph and binds its transients from
     /// `layer_pool` (ADR-0429), adding the time it took to `content_phases`.
     pub(crate) fn lower_frame(

@@ -20,6 +20,7 @@
 //! The walk computes window coordinates. Committing puts each node into a space of its own
 //! ([`placing`]), so that content which moved whole changes one node above it and not itself.
 
+use flui_foundation::ShortSort as _;
 use flui_foundation::arena::{FrameArena, FrameBox, FrameVec};
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::{RenderId, TextDirection};
@@ -51,6 +52,7 @@ mod marks;
 mod placing;
 mod presented;
 mod regions;
+mod revealed;
 mod text_runs;
 
 #[cfg(any(test, feature = "testing"))]
@@ -308,6 +310,8 @@ struct BuiltSemanticsNode<'f> {
     /// Everything below the node, merged content included, lies inside the
     /// rect of the node above it: see [`PendingSemanticsNode::form`].
     contained: bool,
+    /// See [`PendingSemanticsNode::is_popup`].
+    is_popup: bool,
     /// The node is a popup's page or has one below it.
     holds_popup: bool,
     /// A child, at any depth but not under a set of its own, declares its
@@ -477,6 +481,7 @@ impl<'f> PendingSemanticsNode<'f> {
             reveal_rect: self.reveal_rect,
             clips_children,
             contained,
+            is_popup: self.is_popup,
             holds_popup,
             child_declares_position: self.children.iter().any(SemanticsChild::declares_position),
             placement: Placement::default(),
@@ -891,6 +896,7 @@ fn build_semantics_fragments_impl<'f>(
                     reveal_rect: Rect::ZERO,
                     clips_children: false,
                     contained: true,
+                    is_popup: false,
                     holds_popup: false,
                     child_declares_position: false,
                     placement: Placement::default(),
@@ -1417,7 +1423,7 @@ fn merge_child_fragments<'f>(
 ) -> (FrameVec<'f, SemanticsChild<'f>>, bool) {
     // Stable sorting preserves declarative order for equal keys and unkeyed
     // siblings. Sort before folding, so merged labels follow reading order too.
-    fragments.sort_by(|a, b| {
+    fragments.sort_short_by(|a, b| {
         fn key<'a>(
             fragment: &'a SemanticsFragment<'_>,
         ) -> Option<&'a flui_semantics::SemanticsSortKey> {
@@ -1606,7 +1612,7 @@ fn in_reading_order(
     direction: TextDirection,
     scratch: &FrameArena,
 ) {
-    children.sort_by(|a, b| by_sort_key(a.sort_key(), b.sort_key()));
+    children.sort_short_by(|a, b| by_sort_key(a.sort_key(), b.sort_key()));
     let keyed = children
         .iter()
         .take_while(|child| child.sort_key().is_some())

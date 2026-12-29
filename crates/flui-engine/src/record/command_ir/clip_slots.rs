@@ -29,10 +29,13 @@ impl DrawSegment {
             DrawRun::Shadow(range) => self.shadow_batch.instances[range.clone()]
                 .iter()
                 .all(|draw| draw.clip_id() != 0),
-            DrawRun::Glyph(range) | DrawRun::GradientGlyph(range) => self.glyph_batch.instances
-                [range.clone()]
-            .iter()
-            .all(|draw| draw.clip_id != 0),
+            DrawRun::Glyph(range) => self.glyph_batch.instances[range.clone()]
+                .iter()
+                .all(|draw| draw.clip_id() != 0),
+            DrawRun::PlacedGlyph(range) | DrawRun::GradientGlyph(range) => {
+                (self.placed_glyph_batch.instances[range.clone()].iter())
+                    .all(|draw| draw.clip_id != 0)
+            }
             DrawRun::LinearGradient(range) => self.linear_gradient_batch.instances[range.clone()]
                 .iter()
                 .all(|draw| draw.clip_id != 0),
@@ -54,7 +57,7 @@ impl DrawSegment {
                 .all(|draw| draw.instance.clip_and_read[0] != 0),
             DrawRun::ExternalImage(range) => self.external_images[range.clone()]
                 .iter()
-                .all(|(_, instance, _, _)| instance.clip_and_read[0] != 0),
+                .all(|image| image.instance.clip_and_read[0] != 0),
             DrawRun::ShaderFill(range) => self.shader_fills[range.clone()]
                 .iter()
                 .all(|fill| holds(&fill.clip)),
@@ -224,9 +227,18 @@ impl DrawSegment {
                     },
                 );
             }
-            DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => {
+            DrawRun::Glyph(_) => {
                 each(
                     &mut self.glyph_batch.instances[range],
+                    name,
+                    |draw, name| {
+                        *draw = draw.with_clip_id(name.id);
+                    },
+                );
+            }
+            DrawRun::PlacedGlyph(_) | DrawRun::GradientGlyph(_) => {
+                each(
+                    &mut self.placed_glyph_batch.instances[range],
                     name,
                     |draw, name| {
                         draw.clip_id = name.id;
@@ -249,13 +261,9 @@ impl DrawSegment {
                 draw.instance.clip_and_read[0] = name.id;
             }),
             DrawRun::ExternalImage(_) => {
-                each(
-                    &mut self.external_images[range],
-                    name,
-                    |(_, instance, ..), name| {
-                        instance.clip_and_read[0] = name.id;
-                    },
-                );
+                each(&mut self.external_images[range], name, |image, name| {
+                    image.instance.clip_and_read[0] = name.id;
+                });
             }
             DrawRun::Tess(_) => each(&mut self.tess_batches[range], name, |batch, name| {
                 batch.clip = name.slot;
@@ -310,6 +318,7 @@ const fn has_a_box_a_draw(run: &DrawRun) -> bool {
         | DrawRun::PathTiles(_)
         | DrawRun::ShaderFill(_)
         | DrawRun::Glyph(_)
+        | DrawRun::PlacedGlyph(_)
         | DrawRun::GradientGlyph(_) => false,
     }
 }

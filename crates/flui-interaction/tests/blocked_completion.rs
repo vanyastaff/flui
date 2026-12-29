@@ -201,6 +201,21 @@ const COMPLETED: [Completed; 5] = [
 
 /// Red-check: announce a gesture when its recognizer asks for the contact, and each row hears it
 /// before the preferred branch decided.
+/// ```diff
+/// src/gesture/recognizers/long_press.rs
+///                  self.contact.accept_with_recovery(scope);
+/// +                self.deliver_start(contact.id, details);
+/// ```
+/// ```diff
+/// src/gesture/recognizers/double_tap.rs
+/// -        let decided = undecided.is_empty();
+/// +        let decided = true;
+/// ```
+/// ```diff
+/// src/gesture/recognizers/multi_tap.rs
+/// -        if remaining.is_empty() {
+/// +        if true {
+/// ```
 #[test]
 fn a_completed_gesture_is_announced_once_it_wins() {
     for row in COMPLETED {
@@ -219,6 +234,27 @@ fn a_completed_gesture_is_announced_once_it_wins() {
 }
 
 /// Red-check: keep a completed gesture whose contest was lost, and no row hears its cancel.
+/// ```diff
+/// src/gesture/recognizers/long_press.rs
+/// -                .map(|index| slot.remove(index))
+/// +                .and_then(|_| None::<PendingLongPressUp>)
+///          };
+///          if let Some(PendingLongPressUp { details, .. }) = pending {
+/// ```
+/// ```diff
+/// src/gesture/recognizers/double_tap.rs
+/// -                .map(|index| slot.remove(index))
+/// +                .and_then(|_| None::<PendingDoubleTap>)
+///          };
+///          if let Some(mut pending) = pending {
+/// ```
+/// ```diff
+/// src/gesture/recognizers/multi_tap.rs
+/// -                .map(|index| slot.remove(index))
+/// +                .and_then(|_| None::<PendingMultiTap>)
+///          };
+///          if let Some(PendingMultiTap { entries, details }) = cancelled {
+/// ```
 #[test]
 fn a_completed_gesture_that_loses_is_cancelled_once() {
     for row in COMPLETED {
@@ -231,6 +267,21 @@ fn a_completed_gesture_that_loses_is_cancelled_once() {
 }
 
 /// Red-check: let `cancel` pass over the completed gestures, and their rows are announced after it.
+/// ```diff
+/// src/gesture/recognizers/long_press.rs
+/// -        let pending = std::mem::take(&mut *self.pending_ups.borrow_mut());
+/// +        let pending = Vec::<PendingLongPressUp>::new();
+/// ```
+/// ```diff
+/// src/gesture/recognizers/double_tap.rs
+/// -        let pending = std::mem::take(&mut *self.pending_completions.borrow_mut());
+/// +        let pending = Vec::<PendingDoubleTap>::new();
+/// ```
+/// ```diff
+/// src/gesture/recognizers/multi_tap.rs
+/// -        let pending = std::mem::take(&mut *self.pending_completions.borrow_mut());
+/// +        let pending = Vec::<PendingMultiTap>::new();
+/// ```
 #[test]
 fn a_cancelled_recognizer_drops_the_gesture_it_completed() {
     for row in COMPLETED {
@@ -246,6 +297,21 @@ fn a_cancelled_recognizer_drops_the_gesture_it_completed() {
 
 /// Red-check: leave out the `Drop` of the completed gestures, and the released rows keep a member
 /// in their contests.
+/// ```diff
+/// src/gesture/recognizers/long_press.rs
+/// -        for pending in std::mem::take(self.pending_ups.get_mut()) {
+/// +        for pending in Vec::<PendingLongPressUp>::new() {
+/// ```
+/// ```diff
+/// src/gesture/recognizers/double_tap.rs
+/// -        for pending in std::mem::take(self.pending_completions.get_mut()) {
+/// +        for pending in Vec::<PendingDoubleTap>::new() {
+/// ```
+/// ```diff
+/// src/gesture/recognizers/multi_tap.rs
+/// -        for pending in std::mem::take(self.pending_completions.get_mut()) {
+/// +        for pending in Vec::<PendingMultiTap>::new() {
+/// ```
 #[test]
 fn a_dropped_recognizer_leaves_the_contests_of_the_gesture_it_completed() {
     for row in COMPLETED {
@@ -279,6 +345,12 @@ fn a_dropped_recognizer_leaves_the_contests_of_the_gesture_it_completed() {
 /// A released press that waits for its win does not keep the recognizer from the next one.
 ///
 /// Red-check: end the waiting press with the next one's cancel, and it is never announced.
+/// ```diff
+/// src/gesture/recognizers/long_press.rs
+///              PointerEvent::Cancel(_) => {
+/// -                self.cancel_active();
+/// +                self.cancel();
+/// ```
 #[test]
 fn a_cancelled_press_leaves_the_one_that_waits() {
     let twice = Desk::new(long_press);
@@ -303,6 +375,30 @@ fn a_cancelled_press_leaves_the_one_that_waits() {
 ///
 /// Red-check: announce on the first win, or on the second contact's win alone, and the tap is heard
 /// with a finger undecided.
+/// ```diff
+/// src/gesture/recognizers/double_tap.rs
+/// -                    if entries.is_empty() {
+/// +                    if true {
+/// ```
+/// ```diff
+/// src/gesture/recognizers/double_tap.rs
+/// -                    entries.retain(|entry| entry.contest() != contest);
+/// -                    if entries.is_empty() {
+/// +                    let second = entries.last().map(GestureArenaEntry::contest) == Some(contest);
+/// +                    entries.retain(|entry| entry.contest() != contest);
+/// +                    if entries.is_empty() || second {
+/// ```
+/// ```diff
+/// src/gesture/recognizers/multi_tap.rs
+/// -                    if entries.is_empty() {
+/// +                    if true {
+/// ```
+/// ```diff
+/// src/gesture/recognizers/multi_tap.rs
+/// -                    if entries.is_empty() {
+/// +                    let second = entries.iter().all(|e| e.contest().pointer() <= contest.pointer());
+/// +                    if entries.is_empty() || second {
+/// ```
 #[test]
 fn a_gesture_of_two_contests_needs_both() {
     for row in COMPLETED.iter().filter(|row| row.announced == ["tap"]) {
@@ -326,6 +422,14 @@ fn a_gesture_of_two_contests_needs_both() {
 ///
 /// Red-check: keep the second contact tracked while the verdicts are asked for, and each row hears
 /// one cancel more.
+/// ```diff
+/// src/gesture/recognizers/double_tap.rs
+/// -        let mut first = caught(|| self.contact.stop_tracking());
+/// +        let mut first = FirstPanic::new();
+/// @@
+///          self.ask_pending(&second_entry, &mut first);
+/// +        keep_first(&mut first, caught(|| self.contact.stop_tracking()), "stop tracking");
+/// ```
 #[test]
 fn a_double_tap_cancelled_as_it_completes_ends_once() {
     type Slot = Rc<RefCell<std::rc::Weak<DoubleTapGestureRecognizer>>>;

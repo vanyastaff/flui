@@ -131,6 +131,11 @@ fn height(watch: &LeaderWatch) -> Option<f64> {
 /// frame scheduled.
 ///
 /// Red-check: queue every watch after each paint (the steady frame notifies).
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -            changed: reading,
+/// +            changed: { let live = self.live.borrow(); live.of_link.values().flatten().filter_map(Weak::upgrade).collect() },
+/// ```
 #[test]
 fn a_watch_hears_only_changes() {
     let scene = Scene::new(20.0);
@@ -162,6 +167,11 @@ fn a_watch_hears_only_changes() {
 /// inside the same rectangle is heard; one that repaints the text is not.
 ///
 /// Red-check: compare the watched leaders' geometry alone (the second text is not heard).
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -        if same_reading(previous, geometry) && *self.parts.borrow() == parts {
+/// +        if same_reading(previous, geometry) {
+/// ```
 #[test]
 fn a_watch_hears_other_boxes_in_the_same_rectangle() {
     let link = LayerLink::new();
@@ -222,6 +232,12 @@ fn a_frame_run_without_the_cell_is_heard() {
 /// A link no leader publishes under reads `None` and delivers nothing.
 ///
 /// Red-check: report a watch's last value as a change on every paint.
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+///  match (a, b) {
+/// -    (None, None) => true,
+/// +    (None, None) => false,
+/// ```
 #[test]
 fn a_watch_without_a_leader_reads_none() {
     let scene = Scene::new(20.0);
@@ -238,6 +254,11 @@ fn a_watch_without_a_leader_reads_none() {
 /// newest value.
 ///
 /// Red-check: schedule a delivery for each change (two notifications).
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -        if self.queued.replace(true) {
+/// +        if false {
+/// ```
 #[test]
 fn changes_before_the_lane_runs_deliver_once() {
     let scene = Scene::new(20.0);
@@ -253,6 +274,11 @@ fn changes_before_the_lane_runs_deliver_once() {
 /// A dropped watch releases its listeners and later frames run as before.
 ///
 /// Red-check: hold watches strongly in the pipeline (the capture stays).
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// +        std::mem::forget(Rc::clone(&entry));
+///  LeaderWatch(entry)
+/// ```
 #[test]
 fn a_dropped_watch_releases_its_listeners() {
     let scene = Scene::new(20.0);
@@ -277,6 +303,12 @@ fn a_dropped_watch_releases_its_listeners() {
 ///
 /// Red-check: clear the queued flag after the listeners run (the panic
 /// leaves it set and the second change is never delivered).
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -                entry.queued.set(false);
+///  entry.notifier.notify_listeners();
+/// +                entry.queued.set(false);
+/// ```
 #[test]
 fn a_panicking_listener_keeps_the_next_delivery() {
     let scene = Scene::new(20.0);
@@ -300,6 +332,11 @@ fn a_panicking_listener_keeps_the_next_delivery() {
 ///
 /// Red-check: start every watch at `None` (it stays `None` while the scene
 /// holds).
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -            geometry: Cell::new(geometry),
+/// +            geometry: Cell::new(None),
+/// ```
 #[test]
 fn a_late_watch_starts_from_the_committed_leader() {
     let scene = Scene::new(20.0);
@@ -315,8 +352,12 @@ fn a_late_watch_starts_from_the_committed_leader() {
 /// A leader moved without a resize is heard, with where it now stands: a
 /// follower placed against the window learns its leader scrolled.
 ///
-/// Red-check: leave the origin out of the compared geometry (the move is
-/// not heard).
+/// Red-check: compare the size alone (the move is not heard).
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -            a.size == b.size
+/// +            a.size == b.size || a.size == b.size
+/// ```
 #[test]
 fn a_moved_leader_is_heard() {
     let scene = Scene::new(20.0);
@@ -369,8 +410,18 @@ impl Drop for DropProbe {
 /// offers.
 ///
 /// Red-check: drop the replaced version inside the `with_mut` that reports
-/// the applied scene, or apply inside `run_cell_frame`'s checkout (the drop
-/// finds the pipeline borrowed).
+/// the applied scene (the drop finds the pipeline borrowed).
+/// ```diff
+/// src/pipeline/owner/cell.rs
+/// -        if let Some(applied) = self.with_mut(|owner| owner.scene_applied(scene)) {
+/// -            applied.announce();
+/// -        }
+/// +        self.with_mut(|owner| {
+/// +            if let Some(applied) = owner.scene_applied(scene) {
+/// +                applied.announce();
+/// +            }
+/// +        });
+/// ```
 #[test]
 fn a_replaced_version_drops_outside_the_pipeline_borrow() {
     use flui_objects::RenderAnnotatedRegion;
@@ -434,6 +485,11 @@ fn a_replaced_version_drops_outside_the_pipeline_borrow() {
 ///
 /// Red-check: drop the unapplied patch's records inside the paint pass (the
 /// drop finds the pipeline borrowed).
+/// ```diff
+/// src/pipeline/owner/paint/records.rs
+/// -            writer.discard(refreshed.into_content());
+/// +            drop(refreshed.into_content());
+/// ```
 #[test]
 fn an_unapplied_patch_drops_outside_the_pipeline_borrow() {
     use flui_objects::{RenderAnnotatedRegion, RenderRepaintBoundary};
@@ -628,6 +684,15 @@ fn absence_epoch_advances_across_deferred_offstage_round_trip() {
 ///
 /// Red-check: leave `clip` or `transform` out of `LeaderGeometry`'s
 /// comparison (a frame that changes only it is not heard).
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -                && rects(a.clip, b.clip)
+/// ```
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -                    (Some(a), Some(b)) => a.m.iter().zip(b.m.iter()).all(|(x, y)| close(*x, *y)),
+/// +                    (Some(_), Some(_)) => true,
+/// ```
 #[test]
 fn a_leader_watch_reports_a_change_of_its_clip_and_transform() {
     use flui_foundation::geometry::{Matrix4, Rect};
@@ -639,7 +704,7 @@ fn a_leader_watch_reports_a_change_of_its_clip_and_transform() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, registry) = tree::mount(
         &mut owner,
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
+        box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(
             box_node(Mounted::new(RenderClipRect::of(
                 RectClip(Some(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0))),
                 Clip::HardEdge,
@@ -759,6 +824,11 @@ enum ClipAgreement {
 /// Red-check: cut the watch's clip by the presented clip (the pinned row
 /// reports `0,40..200,100`), or report no clip on the chain as the window
 /// alone (the rows with a clip fail).
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -            Some(clip) => window.intersect(&clip),
+/// +            Some(_) => Some(window),
+/// ```
 #[test]
 fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow() {
     use flui_foundation::geometry::{EdgeInsets, Matrix4, Rect};
@@ -774,9 +844,9 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
     use flui_rendering::view::ScrollPosition;
 
     fn sized(width: f64, height: f64) -> TreeNode {
-        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-            width, height,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(width, height)),
+        )))
     }
 
     let leader = |link: LayerLink| {
@@ -798,13 +868,21 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
     let scenes: [(&str, Build, ClipAgreement); 6] = [
         (
             "no clip",
-            |leader| box_node(RenderPadding::new(EdgeInsets::only_left(20.0))).child(leader),
+            |leader| {
+                box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                    20.0,
+                ))))
+                .child(leader)
+            },
             ClipAgreement::Same,
         ),
         (
             "a clip cuts it",
             |leader| {
-                box_node(RenderPadding::new(EdgeInsets::only_left(20.0))).child(
+                box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                    20.0,
+                ))))
+                .child(
                     box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
                         .child(sized(50.0, 30.0).child(leader)),
                 )
@@ -816,7 +894,10 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
             |leader| {
                 box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
                     sized(70.0, 70.0).child(
-                        box_node(RenderPadding::new(EdgeInsets::only_left(30.0))).child(
+                        box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                            30.0,
+                        ))))
+                        .child(
                             box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
                                 .child(sized(60.0, 40.0).child(leader)),
                         ),
@@ -891,7 +972,8 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
             let (root, registry) = tree::mount(
                 &mut owner,
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
-                    box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(build(leader(link))),
+                    box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT)))
+                        .child(build(leader(link))),
                 ),
             );
             owner.set_root_id(Some(root));
@@ -955,6 +1037,11 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
 ///
 /// Red-check: compare readings bit for bit (a ratio of 1.1 moves the
 /// logical transform and clip by a unit in the last place).
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -const ROUNDING: f64 = 1e-9;
+/// +const ROUNDING: f64 = 0.0;
+/// ```
 #[test]
 fn a_stationary_leader_is_not_heard_at_a_new_scale_factor() {
     for shift in [7.0, 13.7, 33.3, 101.9] {
@@ -999,7 +1086,7 @@ fn geometry_in(
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, _registry) = tree::mount(
         &mut owner,
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(build(
+        box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(build(
             box_node(Mounted::new(RenderLeaderLayer::new(link)))
                 .child(box_node(RenderColoredBox::red(80.0, 60.0))),
         )),
@@ -1025,6 +1112,16 @@ fn geometry_in(
 ///
 /// Red-check: leave the window out of the clip, or swap its width and
 /// height (the window reads 200 by 300).
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -            Some(clip) => window.intersect(&clip),
+/// +            Some(clip) => Some(clip),
+/// ```
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -        let window = Rect::from_origin_size(Point::ZERO, window);
+/// +        let window = Rect::from_origin_size(Point::ZERO, Size::new(window.height, window.width));
+/// ```
 #[test]
 fn a_watch_cuts_its_leaders_clip_by_the_window() {
     use flui_foundation::geometry::{Matrix4, Rect};
@@ -1086,8 +1183,12 @@ fn a_watch_cuts_its_leaders_clip_by_the_window() {
 /// the window as if it were unclipped. The same clip in front of the eye is
 /// read.
 ///
-/// Red-check: read an unmappable clip as no clip (the clip reads the window
-/// and the transform is `Some`).
+/// Red-check: read a leader with no place as one under no clip (the clip reads the window).
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -        clip: placed.map_or(Rect::ZERO, |(_, clip)| clip),
+/// +        clip: placed.map_or(Rect::from_origin_size(Point::ZERO, window), |(_, clip)| clip),
+/// ```
 #[test]
 fn a_clip_behind_the_eye_gives_the_leader_no_place() {
     use flui_foundation::geometry::{Matrix4, Rect};
@@ -1159,7 +1260,7 @@ impl Watched {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, registry) = tree::mount(
             &mut owner,
-            box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
+            box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(
                 box_node(RenderTransform::new(perspective)).child(
                     box_node(Mounted::new(RenderClipRect::of(
                         RectClip(Some(clip)),
@@ -1267,6 +1368,26 @@ fn open_clip() -> flui_foundation::geometry::Rect {
 ///
 /// Red-check: compare with `<`, scale the tolerance by the smaller place or
 /// by none below a pixel, or replace the value held at each reading.
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -        |x: f64, y: f64| x == y || (x - y).abs() <= ROUNDING * x.abs().max(y.abs()).max(1.0);
+/// +        |x: f64, y: f64| x == y || (x - y).abs() < ROUNDING * x.abs().max(y.abs()).max(1.0);
+/// ```
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -        |x: f64, y: f64| x == y || (x - y).abs() <= ROUNDING * x.abs().max(y.abs()).max(1.0);
+/// +        |x: f64, y: f64| x == y || (x - y).abs() <= ROUNDING * x.abs().min(y.abs()).max(1.0);
+/// ```
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -        |x: f64, y: f64| x == y || (x - y).abs() <= ROUNDING * x.abs().max(y.abs()).max(1.0);
+/// +        |x: f64, y: f64| x == y || (x - y).abs() <= ROUNDING * x.abs().max(y.abs());
+/// ```
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+///  if same_reading(previous, geometry) && *self.parts.borrow() == parts {
+/// +            self.geometry.set(geometry);
+/// ```
 #[test]
 fn a_watch_hears_a_move_past_rounding_and_not_one_within_it() {
     use flui_foundation::geometry::Matrix4;
@@ -1315,6 +1436,23 @@ fn a_watch_hears_a_move_past_rounding_and_not_one_within_it() {
 /// edge.
 ///
 /// Red-check: leave one edge out of the clip's comparison.
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -            close(a.left(), b.left())
+/// +            true
+/// ```
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -            && close(a.top(), b.top())
+/// ```
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -            && close(a.right(), b.right())
+/// ```
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -            && close(a.bottom(), b.bottom())
+/// ```
 #[test]
 fn a_watch_hears_each_edge_of_its_clip_alone() {
     use flui_foundation::geometry::{Matrix4, Rect};
@@ -1353,6 +1491,11 @@ fn a_watch_hears_each_edge_of_its_clip_alone() {
 /// changes: the clip read is the one held to rounding.
 ///
 /// Red-check: compare the clip bit for bit.
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -                && rects(a.clip, b.clip)
+/// +                && a.clip == b.clip
+/// ```
 #[test]
 fn a_stationary_clip_is_not_heard_at_a_new_scale_factor() {
     use flui_foundation::geometry::{Matrix4, Rect};
@@ -1378,6 +1521,16 @@ fn a_stationary_clip_is_not_heard_at_a_new_scale_factor() {
 /// axis; one that only touches the window's top edge leaves `Rect::ZERO`.
 ///
 /// Red-check: drop a clip under a pixel, or keep one of no height.
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -        .filter(|clip| clip.width() > 0.0 && clip.height() > 0.0)
+/// +        .filter(|clip| clip.width() >= 1.0 && clip.height() >= 1.0)
+/// ```
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -        .filter(|clip| clip.width() > 0.0 && clip.height() > 0.0)
+/// +        .filter(|clip| clip.width() > 0.0)
+/// ```
 #[test]
 fn a_watch_keeps_a_sliver_of_clip_and_drops_one_of_no_area() {
     use flui_foundation::geometry::{Matrix4, Rect};
@@ -1405,8 +1558,9 @@ fn a_watch_keeps_a_sliver_of_clip_and_drops_one_of_no_area() {
 }
 
 /// A leader whose corner a perspective puts behind the eye has no origin; a
-/// steady frame then is not heard. Under a clip partly behind the eye it has
-/// no transform; a steady frame then is not heard, while a move of its
+/// steady frame then is not heard, nor one at a new scale factor, which reads
+/// the leader again. Under a clip partly behind the eye it has no transform;
+/// neither frame is heard then, while a move of its
 /// corner along either axis is, and so is its corner leaving for behind the
 /// eye. A clip that leaves nothing and then has no rect at all is heard,
 /// its corner and clip unchanged.
@@ -1414,6 +1568,28 @@ fn a_watch_keeps_a_sliver_of_clip_and_drops_one_of_no_area() {
 /// Red-check: count an absent origin or transform as unlike another absent
 /// one, or leave out the origin or one of its coordinates when there is no
 /// transform.
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+///  && match (a.origin, b.origin) {
+/// -                    (None, None) => true,
+/// +                    (None, None) => false,
+/// ```
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+///  && match (a.transform, b.transform) {
+/// -                    (None, None) => true,
+/// +                    (None, None) => false,
+/// ```
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -                    (Some(a), Some(b)) => close(a.x, b.x) && close(a.y, b.y),
+/// +                    (Some(a), Some(b)) => close(a.x, b.x),
+/// ```
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -                    (Some(a), Some(b)) => close(a.x, b.x) && close(a.y, b.y),
+/// +                    (Some(a), Some(b)) => close(a.y, b.y),
+/// ```
 #[test]
 fn a_watch_compares_an_absent_origin_or_transform() {
     use flui_foundation::geometry::{Matrix4, Rect};
@@ -1434,6 +1610,7 @@ fn a_watch_compares_an_absent_origin_or_transform() {
         "premise: no origin, a transform: {geometry:?}"
     );
     watched.steady();
+    watched.set_scale(1.3);
     assert_eq!(watched.heard.get(), 1, "no origin twice is not a change");
 
     // w = 1 + x / 100: the clip reaches behind the eye left of x = -100.
@@ -1446,6 +1623,7 @@ fn a_watch_compares_an_absent_origin_or_transform() {
     );
     assert_eq!(watched.geometry().transform, None, "premise: no transform");
     watched.steady();
+    watched.set_scale(1.3);
     assert_eq!(watched.heard.get(), 1, "no transform twice is not a change");
     for (case, shift) in [
         ("along x", Matrix4::translation(10.0, 0.0, 0.0)),
@@ -1496,6 +1674,16 @@ fn a_watch_compares_an_absent_origin_or_transform() {
 /// absent, along either axis, rather than published infinite.
 ///
 /// Red-check: check one coordinate of the origin, or none.
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -            .filter(|origin| origin.x.is_finite() && origin.y.is_finite()),
+/// +            .filter(|origin| origin.x.is_finite()),
+/// ```
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -            .filter(|origin| origin.x.is_finite() && origin.y.is_finite()),
+/// +            .filter(|origin| origin.y.is_finite()),
+/// ```
 #[test]
 fn a_corner_past_the_finite_in_logical_pixels_has_no_origin() {
     use flui_foundation::geometry::Matrix4;
@@ -1792,6 +1980,10 @@ fn a_panic_while_watches_are_told_of_a_change_loses_none() {
 /// measures what is shown counts it as shown.
 ///
 /// Red-check: cut the clip of a leader on a popup to the window.
+/// ```diff
+/// src/pipeline/owner/leader_watch.rs
+/// -            Some(clip) if placement.on_popup => Some(clip),
+/// ```
 #[test]
 fn a_leader_on_a_popup_past_the_window_is_heard_whole() {
     let popup = flui_foundation::IdMint::new().next().expect("an id");

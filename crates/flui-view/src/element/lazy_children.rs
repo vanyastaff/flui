@@ -12,6 +12,7 @@
 //! render object finds a child through the position stamped in its parent data
 //! ([`LazySlot::stamp`]), and the tree reaches a host's children through its manager.
 
+use flui_foundation::ShortSort as _;
 use std::any::TypeId;
 use std::fmt;
 
@@ -364,7 +365,7 @@ impl<K: LazyKey> LazyChildren<K> {
                 self.unbuilt.push(key);
             }
         }
-        self.unbuilt.sort_unstable();
+        self.unbuilt.sort_short();
         self.unbuilt.dedup();
     }
 
@@ -501,7 +502,7 @@ impl<K: LazyKey> LazyChildren<K> {
             }
         }
         if self.keys.len() > resident_keys {
-            self.keys.sort_unstable();
+            self.keys.sort_short();
             self.keys.dedup();
         }
     }
@@ -610,7 +611,7 @@ impl<K: LazyKey> LazyChildren<K> {
             key,
             child: old.child,
         }));
-        self.spare.sort_unstable_by_key(|resident| resident.key);
+        self.spare.sort_short_by_key(|resident| resident.key);
         std::mem::swap(&mut self.residents, &mut self.spare);
         self.spare.clear();
         debug_assert!(
@@ -698,7 +699,7 @@ impl<K: LazyKey> Declined<K> {
     }
 
     fn sort(&mut self) {
-        self.keys.sort_unstable();
+        self.keys.sort_short();
         self.keys.dedup();
     }
 

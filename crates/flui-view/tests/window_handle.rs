@@ -10,6 +10,9 @@ use std::rc::Rc;
 use flui_foundation::geometry::{Point, Rect, Size};
 use flui_foundation::{IdMint, PressId, TextDirection};
 use flui_objects::RenderSizedBox;
+use flui_platform::menu::{
+    BarPlace, MenuBarEvent, MenuBarMenus, MenuBarPicture, MenuCommand, MenuTable,
+};
 use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
     PopupPlacement, WorkAreas,
@@ -669,6 +672,542 @@ fn a_window_that_keeps_no_screen_on_refuses_the_hold() {
     assert_eq!(*submitted.borrow(), []);
 }
 
+const FULL: WindowCommand = WindowCommand::SetMode(WindowMode::Fullscreen);
+const NORMAL: WindowCommand = WindowCommand::SetMode(WindowMode::Normal);
+const MAXIMIZED: WindowCommand = WindowCommand::SetMode(WindowMode::Maximized);
+
+/// A window whose mode the test sets, and what it was asked.
+struct Moded {
+    control: StubControl,
+    source: WindowSource,
+    handle: WindowHandle,
+}
+
+impl Moded {
+    fn new(mode: WindowMode) -> Self {
+        let control = StubControl::default();
+        let source = WindowSource::new(control.clone());
+        let window = Self {
+            handle: source.handle(),
+            control,
+            source,
+        };
+        window.stands(mode);
+        window
+    }
+
+    fn stands(&self, mode: WindowMode) {
+        let state = self.control.state().with_mode(mode);
+        *self.control.stands.borrow_mut() = Some(state);
+    }
+
+    /// The system reports `mode`.
+    fn is(&self, mode: WindowMode) {
+        self.stands(mode);
+        self.source.publish(self.control.state());
+        self.source.drain();
+    }
+
+    fn enter(&self) -> flui_view::FullscreenHold {
+        self.handle.enter_fullscreen().expect("accepted")
+    }
+
+    /// What the window was asked since the last look.
+    fn asked(&self) -> Vec<WindowCommand> {
+        std::mem::take(&mut self.control.submitted.borrow_mut())
+    }
+}
+
+/// The last hold dropped gives the window the mode it had before the first, also
+/// before the system answered; one that was fullscreen already stays so.
+#[test]
+fn the_last_hold_gives_the_window_its_mode_back() {
+    for (before, asked) in [
+        (WindowMode::Normal, NORMAL),
+        (WindowMode::Maximized, MAXIMIZED),
+    ] {
+        let window = Moded::new(before);
+        let film = window.enter();
+        assert_eq!(window.asked(), [FULL]);
+        window.is(WindowMode::Fullscreen);
+        let captions = window.enter();
+        drop(film);
+        assert_eq!(window.asked(), [], "the other hold still stands");
+        drop(captions);
+        assert_eq!(window.asked(), std::slice::from_ref(&asked));
+
+        let window = Moded::new(before);
+        drop(window.enter());
+        assert_eq!(window.asked(), [FULL, asked], "not there yet");
+    }
+
+    let window = Moded::new(WindowMode::Fullscreen);
+    drop(window.enter());
+    assert_eq!(window.asked(), [], "it was fullscreen without a hold");
+    let film = window.enter();
+    window.is(WindowMode::Normal);
+    assert!(film.has_left(), "the user took it out all the same");
+    drop(film);
+    assert_eq!(window.asked(), []);
+    window.is(WindowMode::Fullscreen);
+
+    let hold = window.enter();
+    window.source.close();
+    drop(hold);
+    assert_eq!(window.asked(), []);
+    let closed = window.handle.enter_fullscreen().map(drop);
+    assert_eq!(closed, Err(SubmitError::Closed));
+}
+
+/// Only a window that was there can leave: not one on its way in, which another
+/// change may publish, nor a minimized one. One that left takes no mode away,
+/// and a new hold enters again.
+#[test]
+fn a_window_the_user_took_out_of_fullscreen_is_left_alone() {
+    let window = Moded::new(WindowMode::Normal);
+    let film = window.enter();
+    window.is(WindowMode::Normal);
+    assert!(!film.has_left(), "it is on its way");
+    window.is(WindowMode::Fullscreen);
+    window.is(WindowMode::Minimized);
+    assert!(!film.has_left(), "it is minimized");
+    window.is(WindowMode::Fullscreen);
+    assert_eq!(window.asked(), [FULL]);
+
+    window.is(WindowMode::Maximized);
+    assert!(film.has_left());
+    drop(film);
+    assert_eq!(window.asked(), [], "the user's mode stands");
+
+    let film = window.enter();
+    window.is(WindowMode::Fullscreen);
+    window.is(WindowMode::Normal);
+    let again = window.enter();
+    assert_eq!(window.asked(), [FULL, FULL]);
+    assert!(!again.has_left(), "it is on its way");
+    window.is(WindowMode::Fullscreen);
+    assert!(film.has_left(), "it is fullscreen for the other hold");
+    window.is(WindowMode::Normal);
+    assert!(again.has_left());
+    window.is(WindowMode::Fullscreen);
+    assert!(!film.has_left() && !again.has_left(), "the user came back");
+    window.is(WindowMode::Normal);
+    drop((film, again));
+    assert_eq!(
+        window.asked(),
+        [NORMAL],
+        "a split screen hears that nobody asks"
+    );
+}
+
+/// A page that takes the place of another keeps the window fullscreen, whichever
+/// of them is first to take or to let go.
+#[test]
+fn a_page_after_another_keeps_the_window_fullscreen() {
+    let window = Moded::new(WindowMode::Maximized);
+    let first = window.enter();
+    window.is(WindowMode::Fullscreen);
+    drop(first);
+    let second = window.enter();
+    assert_eq!(window.asked(), [FULL, MAXIMIZED, FULL]);
+    window.is(WindowMode::Fullscreen);
+    drop(second);
+    assert_eq!(window.asked(), [MAXIMIZED]);
+    window.is(WindowMode::Maximized);
+    drop(window.enter());
+    assert_eq!(window.asked(), [FULL, MAXIMIZED]);
+}
+
+/// A minimized window is not brought up by the hold that goes: it is asked out
+/// of fullscreen as it comes back, unless a new hold came before.
+#[test]
+fn a_minimized_window_leaves_fullscreen_as_it_comes_back() {
+    let window = Moded::new(WindowMode::Normal);
+    let film = window.enter();
+    window.is(WindowMode::Fullscreen);
+    window.is(WindowMode::Minimized);
+    window.asked();
+    drop(film);
+    assert_eq!(window.asked(), []);
+    window.is(WindowMode::Fullscreen);
+    assert_eq!(window.asked(), [NORMAL]);
+    window.is(WindowMode::Fullscreen);
+    assert_eq!(window.asked(), [], "asked once");
+    window.is(WindowMode::Normal);
+
+    let film = window.enter();
+    window.is(WindowMode::Fullscreen);
+    window.is(WindowMode::Minimized);
+    drop(film);
+    let next = window.enter();
+    window.is(WindowMode::Fullscreen);
+    assert_eq!(window.asked(), [FULL]);
+    drop(next);
+    assert_eq!(window.asked(), [NORMAL]);
+}
+
+/// A window minimized on its way in was never fullscreen: the next hold asks it
+/// in again, and its coming back as it was is no leave.
+#[test]
+fn a_window_minimized_on_its_way_in_is_asked_again() {
+    let window = Moded::new(WindowMode::Normal);
+    let film = window.enter();
+    window.is(WindowMode::Minimized);
+    drop(film);
+    let next = window.enter();
+    assert_eq!(window.asked(), [FULL, FULL]);
+    window.is(WindowMode::Normal);
+    assert!(!next.has_left(), "it is on its way");
+    window.is(WindowMode::Fullscreen);
+    drop(next);
+    assert_eq!(window.asked(), [NORMAL]);
+}
+
+/// The mode stays the application's after the user or a split screen took the
+/// window out and it came back.
+#[test]
+fn a_mode_the_application_set_stays_its_own_through_a_leave() {
+    let set_full = |window: &Moded| {
+        let set = window.handle.set_mode(WindowMode::Fullscreen);
+        set.expect("accepted");
+    };
+    for back_again in [true, false] {
+        let window = Moded::new(WindowMode::Normal);
+        let film = window.enter();
+        window.is(WindowMode::Fullscreen);
+        window.is(WindowMode::Normal);
+        set_full(&window);
+        if back_again {
+            window.is(WindowMode::Fullscreen);
+        }
+        window.asked();
+        drop(film);
+        assert_eq!(window.asked(), [], "set after the user left");
+
+        let window = Moded::new(WindowMode::Normal);
+        let film = window.enter();
+        window.is(WindowMode::Fullscreen);
+        set_full(&window);
+        window.is(WindowMode::Normal);
+        if back_again {
+            window.is(WindowMode::Fullscreen);
+        }
+        window.asked();
+        drop(film);
+        assert_eq!(window.asked(), [], "set before the split screen");
+    }
+
+    let window = Moded::new(WindowMode::Maximized);
+    let film = window.enter();
+    for mode in [
+        WindowMode::Fullscreen,
+        WindowMode::Maximized,
+        WindowMode::Fullscreen,
+    ] {
+        window.is(mode);
+    }
+    window.asked();
+    drop(film);
+    assert_eq!(window.asked(), [MAXIMIZED], "the mode it had");
+}
+
+/// A mode the application set as the window was on its way in, or there, ends
+/// what the holds asked, and a hold taken after it has the window to itself.
+#[test]
+fn a_hold_after_a_mode_the_application_set_gives_the_window_back() {
+    for arrived in [false, true] {
+        let window = Moded::new(WindowMode::Normal);
+        let film = window.enter();
+        if arrived {
+            window.is(WindowMode::Fullscreen);
+        }
+        window
+            .handle
+            .set_mode(WindowMode::Normal)
+            .expect("accepted");
+        assert!(film.has_left(), "arrived: {arrived}");
+        assert_eq!(window.asked(), [FULL, NORMAL]);
+        let next = window.enter();
+        assert_eq!(window.asked(), [FULL], "arrived: {arrived}");
+        window.is(WindowMode::Fullscreen);
+        drop(film);
+        assert_eq!(window.asked(), []);
+        drop(next);
+        assert_eq!(window.asked(), [NORMAL], "arrived: {arrived}");
+    }
+}
+
+/// A fullscreen state after the application set another mode answers what was
+/// asked before: it is no return, and a new hold asks all the same.
+#[test]
+fn a_late_answer_is_not_taken_for_the_users_return() {
+    let window = Moded::new(WindowMode::Normal);
+    let film = window.enter();
+    let set = |mode| window.handle.set_mode(mode).expect("accepted");
+    set(WindowMode::Normal);
+    window.is(WindowMode::Fullscreen);
+    assert!(film.has_left(), "granted late");
+    window.asked();
+    let next = window.enter();
+    assert_eq!(window.asked(), [FULL], "though it still is fullscreen");
+    window.is(WindowMode::Normal);
+    assert!(!next.has_left(), "it is on its way");
+    drop(next);
+
+    set(WindowMode::Normal);
+    set(WindowMode::Fullscreen);
+    window.is(WindowMode::Fullscreen);
+    assert!(!film.has_left(), "the application brought it back");
+    window.asked();
+    drop(film);
+    assert_eq!(window.asked(), [], "and it is the application's");
+}
+
+/// A mode the application set is not set back; a window it minimized is no such
+/// one.
+#[test]
+fn a_mode_the_application_set_is_not_set_back() {
+    let window = Moded::new(WindowMode::Normal);
+    let film = window.enter();
+    window.is(WindowMode::Fullscreen);
+    window
+        .handle
+        .set_mode(WindowMode::Fullscreen)
+        .expect("accepted");
+    window.asked();
+    drop(film);
+    assert_eq!(window.asked(), []);
+
+    let window = Moded::new(WindowMode::Normal);
+    let film = window.enter();
+    window.is(WindowMode::Fullscreen);
+    window
+        .handle
+        .set_mode(WindowMode::Minimized)
+        .expect("accepted");
+    window.is(WindowMode::Minimized);
+    window.is(WindowMode::Fullscreen);
+    window.asked();
+    drop(film);
+    assert_eq!(window.asked(), [NORMAL]);
+}
+
+/// The newest hold decides, one that is changed keeps its place, and the last
+/// one gone lets the screen turn.
+#[test]
+fn the_newest_hold_decides_the_orientation() {
+    use flui_platform::ScreenOrientation::{Current, Landscape, Portrait};
+    let hold = |orientation| WindowCommand::HoldOrientation(orientation);
+
+    let window = Moded::new(WindowMode::Normal);
+    let take = |orientation| {
+        window
+            .handle
+            .hold_orientation(orientation)
+            .expect("accepted")
+    };
+    let app = take(Portrait);
+    let film = take(Landscape);
+    assert_eq!(
+        window.asked(),
+        [hold(Some(Portrait)), hold(Some(Landscape))]
+    );
+    app.set(Current).expect("accepted");
+    assert_eq!(window.asked(), [], "the film is newer");
+    drop(film);
+    assert_eq!(
+        window.asked(),
+        [hold(Some(Portrait))],
+        "as the page had it, not as the film left it"
+    );
+    app.set(Current).expect("accepted");
+    assert_eq!(
+        window.asked(),
+        [],
+        "asked again before the screen turned back"
+    );
+    drop(app);
+    assert_eq!(window.asked(), [hold(None)]);
+    let app = take(Current);
+    drop(take(Current));
+    assert_eq!(
+        window.asked(),
+        [hold(Some(Current))],
+        "nothing turned the screen"
+    );
+    drop(app);
+    window.asked();
+
+    for (width, height, stood) in [(400.0, 800.0, Portrait), (800.0, 400.0, Landscape)] {
+        let content = Size::new(width, height);
+        let mut state = window.control.state();
+        state.content_size = flui_platform::WindowExtent::try_new(content).expect("an extent");
+        *window.control.stands.borrow_mut() = Some(state);
+        let game = take(Current);
+        let film = take(if stood == Portrait {
+            Landscape
+        } else {
+            Portrait
+        });
+        let caption = take(Current);
+        window.asked();
+        drop(film);
+        assert_eq!(window.asked(), [], "the caption is newer");
+        drop(caption);
+        assert_eq!(window.asked(), [hold(Some(stood))], "in either order");
+        drop(game);
+        window.asked();
+    }
+
+    let late = take(Landscape);
+    window.source.close();
+    window.asked();
+    assert_eq!(late.set(Portrait), Err(SubmitError::Closed));
+    drop(late);
+    assert_eq!(window.asked(), []);
+}
+
+/// A covered hold asks for nothing and keeps the way up its page had, which it
+/// asks for where another one turned the screen; it comes back as the newest.
+#[test]
+fn a_covered_hold_keeps_the_way_up_its_page_had() {
+    use flui_platform::ScreenOrientation::{Current, Landscape, Portrait};
+    let hold = |orientation| WindowCommand::HoldOrientation(orientation);
+    let window = Moded::new(WindowMode::Normal);
+    let content = |width, height| {
+        let mut state = window.control.state();
+        let content = Size::new(width, height);
+        state.content_size = flui_platform::WindowExtent::try_new(content).expect("an extent");
+        *window.control.stands.borrow_mut() = Some(state);
+    };
+    let take = |orientation| {
+        let held = window.handle.hold_orientation(orientation);
+        held.expect("accepted")
+    };
+
+    for covered_first in [true, false] {
+        content(400.0, 800.0);
+        let game = take(Current);
+        if covered_first {
+            game.cover();
+            game.cover();
+            assert_eq!(window.asked(), [hold(Some(Current)), hold(None)]);
+        }
+        let film = take(Landscape);
+        game.cover();
+        content(800.0, 400.0);
+        window.asked();
+        drop(film);
+        assert_eq!(window.asked(), [hold(None)], "a covered page holds nothing");
+        game.set(Current).expect("accepted");
+        game.uncover().expect("accepted");
+        assert_eq!(window.asked(), [hold(Some(Portrait))]);
+        game.uncover().expect("accepted");
+        assert_eq!(window.asked(), []);
+        drop(game);
+        window.asked();
+    }
+
+    content(400.0, 800.0);
+    let game = take(Current);
+    game.cover();
+    content(800.0, 400.0);
+    window.asked();
+    game.uncover().expect("accepted");
+    assert_eq!(window.asked(), [hold(Some(Current))], "the user turned it");
+    let film = take(Portrait);
+    window.asked();
+    drop(film);
+    assert_eq!(
+        window.asked(),
+        [hold(Some(Landscape))],
+        "as it stands since"
+    );
+    drop(game);
+    window.asked();
+
+    content(400.0, 800.0);
+    let page = take(Portrait);
+    page.cover();
+    let film = take(Landscape);
+    content(800.0, 400.0);
+    drop(film);
+    window.asked();
+    page.set(Current).expect("accepted");
+    page.uncover().expect("accepted");
+    assert_eq!(
+        window.asked(),
+        [hold(Some(Portrait))],
+        "changed behind the film, before the screen turned back"
+    );
+    drop(page);
+    window.asked();
+
+    let first = take(Portrait);
+    let second = take(Landscape);
+    first.cover();
+    first.set(Current).expect("accepted");
+    assert_eq!(window.asked().len(), 2, "covered, it stays so");
+    first.uncover().expect("accepted");
+    assert_eq!(window.asked(), [hold(Some(Portrait))], "it is the newest");
+    drop(second);
+    assert_eq!(window.asked(), []);
+    window.source.close();
+    assert_eq!(first.uncover(), Err(SubmitError::Closed));
+}
+
+/// What the window cannot do is refused to the caller and leaves what stands.
+#[test]
+fn an_orientation_the_window_cannot_hold_is_refused() {
+    use flui_platform::ScreenOrientation::{Current, Landscape};
+    let mut parts = WindowCapabilities::ALL.into_parts();
+    parts.turns_screen = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    parts.enters_fullscreen = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let control = StubControl {
+        capabilities: parts
+            .into_capabilities()
+            .publish()
+            .expect("the process has publications left"),
+        ..StubControl::default()
+    };
+    let submitted = Rc::clone(&control.submitted);
+    let source = WindowSource::new(control);
+    let handle = source.handle();
+    let held = handle.hold_orientation(Current).expect("accepted");
+    assert!(handle.hold_orientation(Landscape).is_err());
+    assert!(held.set(Landscape).is_err());
+    assert!(handle.enter_fullscreen().is_err());
+    assert_eq!(
+        *submitted.borrow(),
+        [WindowCommand::HoldOrientation(Some(Current))]
+    );
+}
+
+/// A hold the window refuses to uncover stays covered: it decides nothing when a
+/// newer one goes.
+#[test]
+fn a_refused_uncover_leaves_the_hold_covered() {
+    use flui_platform::ScreenOrientation::{Landscape, Portrait};
+    let hold = |orientation| WindowCommand::HoldOrientation(orientation);
+    let window = Moded::new(WindowMode::Normal);
+    let page = window.handle.hold_orientation(Landscape).expect("accepted");
+    page.cover();
+    assert_eq!(window.asked(), [hold(Some(Landscape)), hold(None)]);
+
+    let able = window.control.state();
+    let mut parts = WindowCapabilities::ALL.into_parts();
+    parts.turns_screen = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let unable = parts.into_capabilities().publish().expect("room for one");
+    *window.control.stands.borrow_mut() = Some(able.clone().with_capabilities(unable));
+    assert!(page.uncover().is_err());
+    *window.control.stands.borrow_mut() = Some(able);
+
+    drop(window.handle.hold_orientation(Portrait).expect("accepted"));
+    assert_eq!(window.asked(), [hold(Some(Portrait)), hold(None)]);
+    page.uncover().expect("accepted");
+    assert_eq!(window.asked(), [hold(Some(Landscape))]);
+}
+
 /// A page of 120 by 80 under an anchor.
 fn page() -> PopupPage {
     PopupPage::new(
@@ -712,6 +1251,15 @@ fn popup_commands(
 }
 
 /// Red-check: send the generation `show` carries, or drop the close.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        let mut show = PopupShow::new(entry.id, page).generation(generation);
+/// +        let mut show = PopupShow::new(entry.id, page);
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                shared.close_popup(self.entry.id);
+/// ```
 #[test]
 fn a_popup_is_shown_under_its_own_id_until_it_is_dropped() {
     let control = StubControl::default();
@@ -744,6 +1292,16 @@ fn a_popup_is_shown_under_its_own_id_until_it_is_dropped() {
 }
 
 /// Red-check: hear a placement of any generation, of any popup, or with no area.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            } if generation != last || !has_area(rect) => {}
+/// +            } if generation != generation || !has_area(rect) => {}
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            } if generation != last || !has_area(rect) => {}
+/// +            } if generation != last => {}
+/// ```
 #[test]
 fn a_placed_answer_of_an_older_generation_is_dropped() {
     let (source, handle) = mount(Some(StubControl::default()));
@@ -785,6 +1343,16 @@ fn a_placed_answer_of_an_older_generation_is_dropped() {
 /// would open the popup again.
 ///
 /// Red-check: leave the stage as it was on a dismissal, or send no close.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        let before = entry.stage.replace(Stage::Dismissed);
+/// +        let before = entry.stage.get();
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+///  // popup again.
+/// -            first.contain(|| self.close_popup(entry.id));
+/// ```
 #[test]
 fn a_dismissed_popup_is_told_once_and_stays_closed() {
     let control = StubControl::default();
@@ -807,6 +1375,10 @@ fn a_dismissed_popup_is_told_once_and_stays_closed() {
 }
 
 /// Red-check: leave the generation of the refused request as the last one.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                    entry.stage.set(before);
+/// ```
 #[test]
 fn a_refused_request_leaves_the_popup_as_it_was_asked_for_last() {
     let control = StubControl::default();
@@ -829,6 +1401,14 @@ fn a_refused_request_leaves_the_popup_as_it_was_asked_for_last() {
 }
 
 /// Red-check: note the request after the window took it.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        entry.stage.set(Stage::Asked(generation));
+///  let asked_before = entry.asked.replace(Some(show.page.size));
+///  self.control
+///  .submit(WindowCommand::Popup(PopupCommand::Show(Box::new(show))))
+/// +            .inspect(|_| entry.stage.set(Stage::Asked(generation)))
+/// ```
 #[test]
 fn a_window_may_answer_inside_the_request() {
     let control = StubControl::default();
@@ -853,6 +1433,14 @@ fn a_window_may_answer_inside_the_request() {
 /// let go of as the window closes or goes.
 ///
 /// Red-check: keep `heard` past the close.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            let heard = entry.heard.take();
+/// +            let heard = entry.heard.borrow().clone();
+///  first.contain(|| drop(heard));
+/// -            first.contain(|| drop(entry));
+/// +            std::mem::forget(entry);
+/// ```
 #[test]
 fn a_closed_window_lets_go_of_what_hears_of_its_popups() {
     for drops_the_source in [false, true] {
@@ -960,6 +1548,20 @@ fn shows(submitted: &RefCell<Vec<WindowCommand>>) -> Vec<(PopupPage, PopupGenera
 /// back.
 ///
 /// Red-check: compare neither the page nor its corner, translate no anchor, or ask a hidden window.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        if entry.followed.borrow().as_ref() == Some(&page) {
+/// +        if entry.followed.borrow().is_some() {
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        page.anchor = page.anchor.translate(moved + (Point::ZERO - parent));
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        if !on_screen(&state) {
+/// +        if false {
+/// ```
 #[test]
 fn a_laid_out_popup_is_asked_for_as_it_changes() {
     let control = StubControl::default();
@@ -1009,6 +1611,15 @@ fn a_laid_out_popup_is_asked_for_as_it_changes() {
 /// parent does not have yet, and goes before its parent, whose owner hears last.
 ///
 /// Red-check: leave the parent's corner out, ask for the child first, or close the parent first.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        page.anchor = page.anchor.translate(moved + (Point::ZERO - parent));
+/// +        page.anchor = page.anchor.translate(moved);
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                    .filter(|parent| matches!(parent.stage.get(), Stage::Asked(_)))
+/// ```
 #[test]
 fn a_popup_of_a_popup_stands_by_its_page() {
     let control = StubControl::default();
@@ -1106,6 +1717,10 @@ fn a_popup_stands_on_an_older_one() {
 /// its page had no area is a new one to the window system, which refuses a press it answered.
 ///
 /// Red-check: name the press for each request, or for the first alone.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                entry.opened_by.set(None);
+/// ```
 #[test]
 fn a_popup_shown_again_names_no_press() {
     let control = StubControl::default();
@@ -1141,6 +1756,10 @@ fn a_popup_shown_again_names_no_press() {
 /// A page the window refuses to show leaves no popup that is open and shown nowhere.
 ///
 /// Red-check: log the refusal alone.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                first.contain(|| self.dismiss_popup(entry, PopupDismissal::System));
+/// ```
 #[test]
 fn a_laid_out_popup_the_window_refuses_is_dismissed() {
     let (source, handle) = mount(Some(StubControl::default()));
@@ -1162,6 +1781,23 @@ fn a_laid_out_popup_the_window_refuses_is_dismissed() {
 ///
 /// Red-check: drop any one comparison of the window with what it was, or compare positions across
 /// displays.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        self.size == state.content_size
+/// +        true
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            && on_screen(state) == self.on_screen
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            && !self.moved_to(state)
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            && self.has_its_monitor_in(&state.popup_area)
+/// ```
 #[test]
 fn a_window_that_changed_under_its_popup_takes_it_away() {
     let displays = DisplayRegistry::new();
@@ -1251,6 +1887,11 @@ fn a_window_that_changed_under_its_popup_takes_it_away() {
 /// the turn that would tell it or by what hears of another.
 ///
 /// Red-check: take the displaced popups away whether the window closed or not.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                if !self.closed.get() {
+/// +                if true {
+/// ```
 #[test]
 fn a_closed_window_tells_no_popup_it_displaced() {
     let displays = DisplayRegistry::new();
@@ -1290,6 +1931,17 @@ fn a_closed_window_tells_no_popup_it_displaced() {
 /// window as it was then: that window keeps it, and one that changes after takes it away.
 ///
 /// Red-check: note how the window stood after any request it took, or forget it after any close.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        if entry.stage.get() == Stage::Asked(generation) {
+/// +        if true {
+///  entry.window.replace(Some(standing));
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        if entry.stage.get() == Stage::Emptied(last) {
+/// +        if true {
+/// ```
 #[test]
 fn a_popup_shown_again_inside_a_request_stands_by_the_newer_window() {
     let displays = DisplayRegistry::new();
@@ -1336,6 +1988,12 @@ fn a_popup_shown_again_inside_a_request_stands_by_the_newer_window() {
 }
 
 /// Red-check: ask for every popup of the frame, though the window closed at one.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            if self.shared.closed.get() {
+/// +            if false {
+///  break;
+/// ```
 #[test]
 fn a_window_closed_as_a_popup_is_refused_is_asked_for_no_other() {
     let control = StubControl::default();
@@ -1359,6 +2017,15 @@ fn a_window_closed_as_a_popup_is_refused_is_asked_for_no_other() {
 ///
 /// Red-check: compare each state with the one the popup was asked for in, or call a late position a
 /// move.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                window.went_on_to(state);
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            _ => before != now && self.area != state.popup_area,
+/// +            _ => before != now,
+/// ```
 #[test]
 fn a_window_measured_again_and_again_keeps_its_popup() {
     let displays = DisplayRegistry::new();
@@ -1404,6 +2071,10 @@ fn a_window_measured_again_and_again_keeps_its_popup() {
 /// dropped.
 ///
 /// Red-check: note the popup as closed before the window took the request.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                entry.stage.set(Stage::Asked(last));
+/// ```
 #[test]
 fn an_emptied_popup_the_window_failed_to_close_is_closed_later() {
     let control = StubControl::default();
@@ -1427,6 +2098,11 @@ fn an_emptied_popup_the_window_failed_to_close_is_closed_later() {
 }
 
 /// Red-check: leave a dropped popup's stage as it was.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        let before = self.entry.stage.replace(Stage::Dismissed);
+/// +        let before = self.entry.stage.get();
+/// ```
 #[test]
 fn a_popup_dropped_by_what_hears_of_another_stays_closed() {
     let control = StubControl::default();
@@ -1476,6 +2152,11 @@ fn source_state(handle: &WindowHandle) -> WindowState {
 ///
 /// Red-check: note the page as asked for before the window took it, or close before the listener
 /// is taken.
+/// ```diff
+/// src/window_handle/popup.rs
+/// +        entry.followed.replace(Some(page.clone()));
+///  match self.show_popup(entry, page.clone(), state) {
+/// ```
 #[test]
 fn a_failed_request_is_made_again_and_costs_no_other_popup() {
     let control = StubControl::default();
@@ -1513,4 +2194,98 @@ fn a_failed_request_is_made_again_and_costs_no_other_popup() {
     assert!(std::panic::catch_unwind(report).is_err());
     assert_eq!(*heard.borrow(), [gone]);
     answers.replace(None);
+}
+
+/// A picture of one menu whose one command says `label`.
+fn menus(label: &str) -> MenuBarPicture {
+    let entry = MenuCommand::new(label, label.to_owned()).into();
+    let bar = MenuBarMenus::try_new(None, None, [(BarPlace::File, "File".into(), vec![entry])]);
+    let bar = bar.expect("a well formed menu");
+    MenuTable::new().draw_bar(&bar).expect("ids left")
+}
+
+/// The window is given a picture once for as long as it stays the same, that of
+/// the claim made last, the one before when that goes, and at last none.
+#[test]
+fn the_menu_bar_shows_the_claim_made_last() {
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (source.expect("window"), handle.expect("window"));
+    let sent = || {
+        let sent = submitted.take().into_iter().map(|command| match command {
+            WindowCommand::MenuBar(picture) => picture.map(|picture| *picture),
+            other => panic!("only menus are asked for, not {other:?}"),
+        });
+        sent.collect::<Vec<_>>()
+    };
+    let heard: Rc<RefCell<Vec<&str>>> = Rc::default();
+    let claim = |name: &'static str, offers: bool| {
+        let heard = Rc::clone(&heard);
+        let claim = handle.claim_menu_bar(move |_| heard.borrow_mut().push(name), move |_| offers);
+        claim.expect("the window has a bar")
+    };
+    let (first, second) = (menus("first"), menus("second"));
+
+    let page = claim("page", true);
+    assert_eq!(sent(), [], "nothing to show yet");
+    page.show(first.clone()).expect("accepted");
+    page.show(first.clone()).expect("accepted");
+    assert_eq!(sent(), [Some(first.clone())]);
+
+    let id = first.menus[0].menu.entries()[0].id;
+    let next = claim("next page", false);
+    next.show(second.clone()).expect("accepted");
+    page.show(menus("behind")).expect("accepted");
+    assert_eq!(sent(), [Some(second)], "one that is behind waits");
+    source.menu_bar(MenuBarEvent::Opened);
+    assert!(!source.is_menu_entry_enabled(id));
+    page.show(first.clone()).expect("accepted");
+    drop(next);
+    assert_eq!(sent(), [Some(first)]);
+    source.menu_bar(MenuBarEvent::Opened);
+    assert!(source.is_menu_entry_enabled(id));
+    assert_eq!(*heard.borrow(), ["next page", "page"]);
+
+    drop(page);
+    assert_eq!(sent(), [None]);
+    source.menu_bar(MenuBarEvent::Opened);
+    assert!(!source.is_menu_entry_enabled(id));
+    assert_eq!(heard.borrow().len(), 2);
+}
+
+/// A window without such a bar refuses the claim, and one that closed lets go
+/// of what heard of it and is asked for nothing more.
+#[test]
+fn the_menu_bar_ends_with_its_window() {
+    let control = StubControl {
+        capabilities: WindowCapabilities::NONE
+            .publish()
+            .expect("the process has publications left"),
+        ..StubControl::default()
+    };
+    let (_source, handle) = mount(Some(control));
+    let refused = handle.expect("window").claim_menu_bar(|_| {}, |_| true);
+    assert!(matches!(refused, Err(SubmitError::Admission(_))));
+
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (source.expect("window"), handle.expect("window"));
+    let held = Rc::new(());
+    let kept = Rc::downgrade(&held);
+    let heard = move |_| {
+        let _ = &held;
+    };
+    let bar = handle.claim_menu_bar(heard, |_| true);
+    let bar = bar.expect("the window has a bar");
+    bar.show(menus("Save")).expect("accepted");
+    submitted.take();
+    source.close();
+    let id = menus("Save").menus[0].menu.entries()[0].id;
+    assert!(!source.is_menu_entry_enabled(id));
+    assert_eq!(bar.show(menus("Open")), Err(SubmitError::Closed));
+    drop(bar);
+    assert_eq!(kept.strong_count(), 0);
+    assert_eq!(*submitted.borrow(), []);
 }

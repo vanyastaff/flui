@@ -10,10 +10,12 @@
 //! ```
 //! use flui_foundation::geometry::{Offset, Size};
 //! use flui_objects::{RenderColoredBox, RenderPadding};
+//! use flui_rendering::layout::Mounted;
 //! use flui_rendering::testing::{RenderReads, RenderTester, box_node};
 //!
 //! let run = RenderTester::mount(
-//!     box_node(RenderPadding::all(10.0)).child(box_node(RenderColoredBox::red(50.0, 40.0))),
+//!     box_node(Mounted::new(RenderPadding::all(10.0)))
+//!         .child(box_node(RenderColoredBox::red(50.0, 40.0))),
 //! )
 //! .with_size(Size::new(200.0, 200.0))
 //! .run_frame();
@@ -33,7 +35,7 @@ use std::any::{Any, type_name};
 
 use flui_foundation::RenderId;
 
-pub use self::draw_list::{DrawList, scene_commands};
+pub use self::draw_list::{DrawList, ShownCommand, scene_commands, shown_commands};
 pub use self::geometry::{RenderGeometry, ids_of_type, of_type, subtree};
 use super::Probe;
 use crate::pipeline::PipelineOwner;

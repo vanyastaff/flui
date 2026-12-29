@@ -43,7 +43,7 @@ mod tail;
 mod window;
 
 pub(crate) use self::admission::Admission;
-pub(crate) use self::capture::{ChunkRecording, SegmentMark};
+pub(crate) use self::capture::{ArenaBases, ChunkRecording, SegmentMark};
 pub(crate) use self::key::{
     AmbientKey, CachePolicy, ChunkOrigin, ChunkSlot, RasterKey, RecordingKey, ResourceEpoch,
 };
@@ -881,6 +881,7 @@ mod tests {
             radial_gradients: Vec::new(),
             sweep_gradients: Vec::new(),
             glyphs: Vec::new(),
+            placed_glyphs: Vec::new(),
             stops: Vec::new(),
             mesh_vertices: Vec::new(),
             mesh_indices: Vec::new(),
@@ -895,6 +896,7 @@ mod tests {
             resident_mesh_batches: Vec::new(),
             grown_resident_batch: None,
             glyph_scissors: Vec::new(),
+            placed_glyph_scissors: Vec::new(),
             rect_scissors: Vec::new(),
             elliptical_rect_scissors: Vec::new(),
             arc_scissors: Vec::new(),

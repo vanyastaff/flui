@@ -3,7 +3,7 @@
 // The Mitchell-Netravali cubic every bicubic read of the engine weighs its 16
 // taps by: the resample filter (`effects/resample.wgsl`, which imports it as a
 // WESL module) and the `FilterQuality::High` magnification of an image draw
-// (`texture_sampled.wgsl`, `texture_walked.wgsl`) and of an image shader (`image_shader.wgsl`),
+// (`texture_sampled.wgsl`, `texture_walked.wgsl`) and of a tiled image (`include/tiled_read.wgsl`),
 // whose assemblies in `shaders.rs` prepend this file (ADR-0457 §1).
 //
 // Taps are premultiplied before they are weighed: a cubic over straight
@@ -58,10 +58,28 @@ fn magnifies_for_cubic(texel_dx: vec2<f32>, texel_dy: vec2<f32>) -> bool {
     return largest < 0.999;
 }
 
-/// A weighted sum of premultiplied taps made a premultiplied colour again: the
-/// negative lobes can push alpha out of `0..=1` and a channel past alpha or
-/// below zero. Alpha is clamped first, then each channel to it.
-fn clamp_premultiplied(sum: vec4<f32>) -> vec4<f32> {
+/// The straight colours of the texels a cubic weighs, widened from `0..=1`: an extended
+/// colour lies past either end (an HDR highlight, a channel outside sRGB).
+struct ColorSpan {
+    least: vec3<f32>,
+    most: vec3<f32>,
+}
+
+fn unit_span() -> ColorSpan {
+    return ColorSpan(vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+/// `span` with the colour of the premultiplied `texel` in it.
+fn span_with(span: ColorSpan, texel: vec4<f32>) -> ColorSpan {
+    let color = texel.rgb / max(texel.a, 1e-6);
+    return ColorSpan(min(span.least, color), max(span.most, color));
+}
+
+/// A cubic's weighted sum of premultiplied taps made a premultiplied colour again: the negative
+/// lobes can push alpha out of `0..=1`, and a channel past the colours that were weighed. Alpha is
+/// clamped first, then each channel to what `span` holds of it, so an overshoot stops at the
+/// brightest texel and a highlight stays as bright as it is.
+fn clamp_to_span(sum: vec4<f32>, span: ColorSpan) -> vec4<f32> {
     let alpha = clamp(sum.a, 0.0, 1.0);
-    return vec4<f32>(clamp(sum.rgb, vec3<f32>(0.0), vec3<f32>(alpha)), alpha);
+    return vec4<f32>(clamp(sum.rgb, span.least * alpha, span.most * alpha), alpha);
 }

@@ -17,6 +17,7 @@ use crate::{
         command_ir::{DrawItem, DrawSegment},
         frame_text::FramePart,
         ink::PixelBox,
+        layer_share::Part,
     },
     replay::scene3d::ScenesAhead,
     replay::{GpuReplay, ReplayContext},
@@ -32,6 +33,15 @@ pub(crate) struct PartialRectRun {
 }
 
 impl PartialRectRun {
+    /// The rect as a part of its frame whose layers share targets among themselves.
+    pub(crate) fn shared_part(&mut self) -> Part<'_> {
+        let pixels = self.part().pixels;
+        Part {
+            items: &mut self.items,
+            pixels,
+        }
+    }
+
     /// The rect as a part of its frame whose text is settled by itself: it is cleared and
     /// drawn anew.
     pub(crate) fn part(&self) -> FramePart {
@@ -136,6 +146,7 @@ impl GpuReplay {
         mut run: ItemRun<'_, '_>,
     ) -> Result<()> {
         let tail = tail.filter(|segment| !segment.is_empty());
+
         if matches!(run.first_load, wgpu::LoadOp::Clear(_)) && !first_pass_is_a_segment(items, tail)
         {
             let _clear = run.target.begin_single_sample_pass(
@@ -176,7 +187,7 @@ impl GpuReplay {
         run: &mut ItemRun<'_, '_>,
     ) -> Result<()> {
         let target = run.target;
-        if !matches!(item, DrawItem::Segment(_)) {
+        if !matches!(item, DrawItem::Segment(_)) && !waits_for_a_segment(item) {
             ctx.clear_waiting_rect(target);
         }
         match item {
@@ -260,11 +271,16 @@ impl std::fmt::Display for ItemGroup {
     }
 }
 
+/// Whether `item` is a layer whose quads a segment draws, so its turn leaves the target as it is.
+fn waits_for_a_segment(item: &DrawItem) -> bool {
+    matches!(item, DrawItem::OpacityLayer(layer) if layer.shown_as.is_some())
+}
+
 /// Whether the first pass of a run is a segment's, which then takes the run's
 /// clear instead of a clear pass of its own: the first item is a segment, or
-/// there is no item and the tail holds draws.
+/// there is no item and the tail holds draws. An item that waits for a segment is passed over.
 fn first_pass_is_a_segment(items: &[DrawItem], tail: Option<&DrawSegment>) -> bool {
-    match items.first() {
+    match items.iter().find(|item| !waits_for_a_segment(item)) {
         Some(DrawItem::Segment(_)) => true,
         Some(_) => false,
         None => tail.is_some_and(|segment| !segment.is_empty()),

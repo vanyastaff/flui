@@ -266,7 +266,7 @@ Three properties follow:
   `Container`.
 
 **Intrinsics:** a tight additional width or height answers before the child
-is queried, matching `RenderConstrainedBox`. Without that short-circuit a
+is queried. Without that short-circuit a
 `LayoutBuilder` (or any child that rejects speculative intrinsic queries)
 would be asked even though the result is discarded.
 
@@ -816,7 +816,8 @@ motion and take only the builder.
 `AnimatedSize` moves during layout, so its owner lives in the view state, not
 the render object (ADR-0190): the state binds the `SizeMotion` to the
 ambient `VsyncScope` in `did_change_dependencies`, and the render object holds
-a non-owning `SizeMotionHandle` it retargets from `perform_layout`. It moves on
+a non-owning `SizeMotionHandle`, by which its layout proposes a run and the end of the
+frame's layout starts it (ADR-0521 §5). It moves on
 a critically damped spring unless told otherwise.
 
 `changing_only_the_duration_preserves_motion_and_sets_a_new_deadline` pins the
@@ -914,16 +915,19 @@ translation, so no new render object is needed.
 `motion::target_reverses_mid_flight_without_a_jump` and
 `motion::a_scale_effect_keeps_its_alignment_fixed` pin the three.
 
-### A shimmer publishes its phase; each skeleton paints its share
+### A shimmer publishes its sweep; each skeleton paints its share
 
-`Shimmer` owns one sweep and publishes its phase to the subtree; a `Skeleton`
+`Shimmer` owns one sweep, a `RepeatingMotion`, and publishes it to the subtree: a track the raster side
+moves the band by with no frame of the tree, or a phase to repaint by where the motion clock is not at
+its own rate (ADR-0439 §2). A shimmer that stands still has neither, and its skeletons are flat; a `Skeleton`
 paints its own slice of the one band, offset by its position under the
 shimmer's paint anchor, so every placeholder in a shimmer shares a band
 without an offscreen group. The shimmer effect over arbitrary content is a
 `ShaderMask` layer instead, which the engine already applies. The render-side choice is recorded in
 `flui-objects`' `ARCHITECTURE.md` ("Skeletons paint their own share of one
-shimmer band"). `skeletons_share_one_band` and
-`a_shimmer_effect_masks_the_child_mid_sweep` pin the two.
+shimmer band"). `skeletons_share_one_band`, `a_shimmer_sweeps_with_no_frame_of_the_tree`,
+`a_shimmer_keeps_its_place_as_the_clock_changes_pace` and
+`a_shimmer_effect_masks_the_child_mid_sweep` pin them.
 
 ### Particles step on the frame clock and stop when idle
 
@@ -1190,13 +1194,13 @@ around the row's `Focus`, the control's press and the menu item's
 offers them with its custom action; it reads what a call gives into a copy of the
 intent and performs that, and one filled with a value out of its own bounds is
 offered to nobody and does nothing on any path. A command's key that the platform reserves (traversal,
-Escape, Back, closing a window or tab, typing and text editing, including the
+Escape, Back, the context menu, closing a window or tab, typing and text editing, including the
 Cocoa Control-letter bindings) is dropped with a `flui.a11y` warning;
 `ShowContextMenuIntent`'s keys are root bindings of `DefaultFocusTraversal`
-(Menu and Shift+F10, none on Apple platforms), and the in-crate
+(Menu and Shift+F10, Control+Enter on Apple platforms), and the in-crate
 `gesture_key_collision_table` checks every platform's defaults against the
 reserved table, which only the running platform's mounted tree could reach:
-the menu keys and `RefreshIntent`'s keys take nothing reserved, and the keys
+the menu keys open the menu and nothing else, `RefreshIntent`'s keys take nothing reserved, and the keys
 `InteractiveViewer` and `AnchoredDrag` bind themselves (zoom, the anchor
 arrows) take at most what a focused field keeps first, never traversal,
 Escape, Back or closing.
@@ -2526,16 +2530,30 @@ then publishes the driver's actual binding state for retained callbacks.
 `viewer_focal_fling_advances_then_stops_on_new_input` covers initial detachment,
 detachment during coast, frame-work drainage and fresh motion after reattachment.
 
-### Wheel precision selects local animation policy
+### Wheel precision and the snap policy select what a packet does
 
-`Scrollable` applies `Precise` and `Unknown` wheel packets immediately, stopping
-the previous synthetic trajectory once. A `Notched` packet uses the existing
-animation controller for a 150 ms ease-out. Repeated accepted ticks add to the
-committed outstanding destination, then animate from the displayed pixels;
-restarting does not discard unfinished distance. Accepted motion identity is
-committed before activity callbacks, so reentry cannot let an older handler
-overwrite newer work. A current drag, controller replacement or unmount retires
-that owner's motion. Independent presentations use their own clock and state.
+A scrollable whose snap policy counts in targets (`SnapPolicy::step` answers) reads a packet as
+steps or as pixels, by its unit and precision (`wheel_steps`, `scroll/item_step.rs`):
+
+| Packet | Under a policy that steps | Under any other |
+|---|---|---|
+| `Detents` | that many targets, the parts of one carried (`CarriedDetents`) | pixels, by the row of its precision below |
+| `Notched`, in `Lines` or `Pixels` | one target, by the sign | eased over 150 ms |
+| anything else | at once, then the settle of a quiet stream | `Notched` eased over 150 ms, the rest at once |
+
+A step eases over the same 150 ms. An immediate packet stops the previous synthetic trajectory
+once. Repeated accepted ticks add to the committed outstanding destination, then animate from the
+displayed pixels; restarting does not discard unfinished distance. Accepted motion identity is
+committed before activity callbacks, so reentry cannot let an older handler overwrite newer work. A
+current drag, controller replacement or unmount retires that owner's motion. Independent
+presentations use their own clock and state.
+
+Every move counted in targets, a notch, an arrow key or an assistive step, starts from one base
+(`ScrollOwner::step_base`): the target of a notch's run while that run is live, else what is shown.
+What is carried of a detent is dropped by a reversal, another device or latch, and a base that
+moved. At the end of the range the packet is left to the enclosing scrollable. The policy is asked
+before the target of a notch or the sequence changes, so one that panics or answers an offset that is not finite
+moves nothing.
 
 This is an authored local default. There is no wired `SystemPreferences` or
 duration-scale producer supplying this scroll policy. Ambient vsync remains
@@ -2544,7 +2562,11 @@ required for animated progress. Public rows
 `precise_and_unknown_wheels_interrupt_synthetic_motion_once`,
 `replacing_or_unmounting_a_scrollable_retires_its_notched_motion` and
 `dragging_interrupts_notched_motion_and_windows_progress_independently` pin
-distance, interruption, retirement and independent-clock behavior.
+distance, interruption, retirement and independent-clock behavior;
+`a_wheel_packet_steps_or_scrolls_by_its_unit_and_precision`,
+`a_high_resolution_wheel_steps_once_per_whole_detent`,
+`a_step_counts_from_the_notches_target_and_else_from_the_item_shown` and
+`a_scrollable_whose_policy_has_no_step_scrolls_a_notch_as_before` pin the steps.
 
 Win32 packet distance alone does not establish a device's physical notch
 capability. Microsoft documents smaller-than-120 wheel messages for finer
@@ -2745,7 +2767,7 @@ reveal in a sequence of its own. `CollapsingHeader`, `RefreshIndicator` and `Anc
 decline. Row: `a_participant_declining_programmatic_scrolls_hears_none_of_them`.
 
 A wheel or trackpad sequence ends at its binding latch's idle deadline
-(`scroll/nested/idle_end.rs`): after handling each packet, moved or not, the leaf (the
+(`scroll/nested/sequence_deadline.rs`): after handling each packet, moved or not, the leaf (the
 `Scrollable`'s scroll claim, the viewer's plain-wheel pan) reads
 `GestureArena::dispatched_latch_end` and moves its sequence's one deadline registration
 (`GestureArena::register_deadline`) to the lapse the binding reports, or ends the sequence
@@ -2753,6 +2775,17 @@ there for a packet that ends the latch (an end phase). The poll disarms before i
 sequence, which then ends `Released` after its last run; ending any other way withdraws the
 registration. The time is the binding's (1500 ms phase-less, 3000 ms phased), so the latch and
 the sequence end together. Row: `an_idle_wheel_sequence_ends_at_its_latch_deadline`.
+
+The sequence holds a second deadline for a leaf whose snap policy counts in targets
+(`SnapPolicy::step`, ADR-0544 §4). A stream without phases does not say where it ends, so the leaf
+settles from rest 150 ms after its last packet, as a run of the sequence through the owner that
+serves the leaf then. A phased stream, and one whose latch ends first, settles when the latch does. A
+notch whose run a participant cut short settles where that run ends, and a press in the quiet before the
+settle holds the wheel as it holds the settle (`ScrollOwner::awaits_settle`).
+Any other leaf stays where the last packet left it. Rows:
+`a_quiet_stream_settles_a_wheel_before_its_latch_ends`,
+`a_packet_after_a_quiet_settle_scrolls_from_what_is_shown`,
+`a_contact_before_a_quiet_settle_cancels_it`, `a_phased_stream_settles_when_it_ends`.
 
 A pass is one walk of a sequence through its chain: a step, a hand-off, a release, a start or an
 end (`ScrollSequence::pass`). It counts itself into every scrollable of the chain, through the
@@ -2888,7 +2921,7 @@ ends by a `SliverFractionalPadding` (below). With a
 snap policy the key handler turns whole targets instead: from where a release would rest it asks
 the policy for the next target as a 1000 px/s flick either way, so an arrow along the axis,
 PageUp/PageDown and Space/Shift+Space (either axis; reading order on a horizontal one) land on
-a page, and a key does not play the release spring. `PageSnap` and `AnchorSnap` take the next
+a page, and a key does not play the release spring. Under a policy that steps an arrow asks `SnapPolicy::step` instead, and a page key lands on the target a page on, at least one further (`ScrollOwner::step_by`). `PageSnap` and `AnchorSnap` take the next
 target in the fling's direction from a target's own offset as well, and treat half a device pixel
 off a target as on it, so a scrollable resting a hair off its page still turns a whole one.
 `AnchorSnap` holds offsets, not keys (ADR-0209 §9). `Scrollable::allowed_devices` filters the
@@ -3283,6 +3316,49 @@ press, a hover or the app leaving the front pause it until the control or
 says which do). `carousel::reduced_motion_stops_autoplay_and_moves_at_once`,
 `carousel::single_advance_moves_one_item_from_where_the_drag_began` and
 `carousel::index_changes_are_heard_once_each` pin the three.
+
+### A list wheel keeps the item it is heading for
+
+An offset of a `ListWheelScrollView` means an item only through its `WheelRun`: the item extent and the
+count (`scroll/list_wheel/run.rs`, ADR-0544 §3). The view's state owns that one value and lends it to
+the controller and to `WheelSnap`; the selected item is computed from it and the offset, and nothing
+stores it. `WheelRun::succeeded_by` replaces the run whole when the view changes and answers the
+offset that shows the same item: the one at the target of a motion in flight, else the nearest one, as
+far from the centre as it stood. Where the item kept its slot and the extent is the same, nothing
+moves and the motion goes on.
+
+The new offset goes through `ScrollOffsetWriter::restate`, which tells the viewport and the nodes that
+describe the position but no scroll listener, and brings the new range along, so that a jump made
+before the next layout is not clamped to the old one. Where the offset stands and the count alone
+changed, the range is the old one until that layout. The run and the offset are both in place before
+the end of a motion is told. While there are no items the run keeps the one asked for.
+`on_selected_item_changed` runs after the frame, with the item selected then, where it is another than
+the last one told. A controller drives the wheel given it last, and the one before when that one leaves:
+in a rebuild that moves it, the wheel it leaves may let go before or after the other takes it.
+
+A looping wheel is the same wheel over 2^31 slots, begun beside slot 2^30 (`WheelRun`'s `Items::Loop`).
+A slot shows item `(slot - base) mod count` in turn `(slot - base) div count`. A change of the count or the
+order leaves the slot and its turn and moves `base`, so the wheel stands still. The sliver counts slots;
+`scroll/list_wheel/copies.rs` builds a slot's item, keys it by its turn and its own key, so that two copies
+in sight keep a state each, and announces it as its item in a set of `count`. Home and End ask
+`ScrollViewConfig::items`, which a looping wheel answers with the ends of its turn. The same items name
+the wheel's position for a platform (`RenderSemanticsAnnotations::with_scroll_items`). A reveal, by focus
+or by assistive technology, turns the wheel until the item that holds the target is in its middle, unless
+that item shows where the wheel would rest now (`PlaceOnWheel` in `scrollable.rs`); assistive technology
+then only stops a wheel in motion.
+
+Rows: `a_wheel_keeps_its_item_when_its_extent_changes` (at rest, in a notch, a turn, a fling and a
+drag), `a_motion_goes_on_where_the_change_leaves_its_item_its_place`,
+`a_wheel_whose_items_arrive_late_stands_on_its_initial_item`,
+`a_wheel_follows_its_items_key_when_the_order_changes`,
+`a_wheel_reports_its_selected_item_once_per_change`,
+`a_selected_item_the_data_loses_before_the_frame_is_not_told`,
+`a_controller_moved_to_another_mounted_wheel_drives_that_one`,
+`a_looping_wheel_keeps_its_item_when_its_extent_count_or_loop_changes`,
+`a_looping_wheel_of_three_items_keeps_a_state_for_each_copy`,
+`an_assistive_reveal_centres_a_cut_off_wheel_item`, `focus_on_a_cut_off_wheel_item_centres_it`,
+`a_wheel_publishes_its_item_and_a_looping_one_no_pixel_position`; in `flui-rendering`,
+`an_offset_said_anew_is_published_and_heard_only_as_an_extent`.
 
 ### `PageView` reports page changes after the frame, in order
 

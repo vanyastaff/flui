@@ -62,12 +62,12 @@ use flui_rendering::{
         BoxDryBaselineContext, BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext,
         BoxLayoutContext, PaintContext,
     },
+    layout::Room,
     parent_data::BoxParentData,
     traits::{Motion, PaintEffects, RenderBox, TextBaseline},
 };
 
 use crate::decoration_paint::paint_decoration;
-use crate::layout::align::positioned_box_size;
 use crate::layout::transform::{
     matrix_collapses, offset_of_unlayered, paint_transform, transform_owns_layer,
 };
@@ -597,8 +597,7 @@ impl RenderBox for RenderContainer {
             // content constraints directly and the box is exactly its size.
             let (align_offset, content_size) = if let Some(alignment) = self.alignment {
                 let child_size = ctx.layout_child(0, content_constraints.loosen())?;
-                let content_size =
-                    positioned_box_size(&content_constraints, child_size, None, None);
+                let content_size = Room::from(content_constraints).fill(child_size);
                 (
                     alignment.along_size(content_size - child_size),
                     content_size,
@@ -731,7 +730,7 @@ impl RenderBox for RenderContainer {
             match self.alignment {
                 Some(_) => {
                     let child_size = ctx.child_dry_layout(0, content_constraints.loosen())?;
-                    positioned_box_size(&content_constraints, child_size, None, None)
+                    Room::from(content_constraints).fill(child_size)
                 }
                 None => ctx.child_dry_layout(0, content_constraints)?,
             }
@@ -761,8 +760,7 @@ impl RenderBox for RenderContainer {
             Some(alignment) => {
                 let loose = content_constraints.loosen();
                 let child_size = ctx.child_dry_layout(0, loose)?;
-                let content_size =
-                    positioned_box_size(&content_constraints, child_size, None, None);
+                let content_size = Room::from(content_constraints).fill(child_size);
                 let dy = alignment.along_size(content_size - child_size).dy;
                 (loose, dy)
             }
@@ -797,7 +795,13 @@ impl RenderBox for RenderContainer {
         );
 
         if let Some(decoration) = &self.decoration {
-            paint_decoration(ctx, decoration, rect, DecorationPaintOptions::default());
+            paint_decoration(
+                ctx,
+                decoration,
+                None,
+                rect,
+                DecorationPaintOptions::default(),
+            );
         }
         if let Some(color) = self.color {
             let fill = |ctx: &mut PaintContext<'_, Single>, color| {
@@ -923,9 +927,9 @@ impl RenderBox for RenderContainer {
         //
         // When an alignment is set, the stack also inserts an `Align` level
         // whose own box is the CONTENT area — inside the margin AND the
-        // padding, narrower still (`RenderPositionedBox`/
-        // `AligningShiftedBox::hit_test` gate on their own box the same
-        // way) — so that box gates too, on top of whatever the paragraph
+        // padding, narrower still (`RenderAlign`
+        // is hit in its own box alone, the same
+        // way), so that box gates too, on top of whatever the paragraph
         // above already established.
         if self.has_child {
             let has_gated_level = self.padding.is_some()

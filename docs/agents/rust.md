@@ -1,6 +1,6 @@
 # Rust in the crates
 
-For production code under `crates/`, `packages/` and `src/`. The two headings are the lists
+For production code under `crates/` and `src/`. The two headings are the lists
 [`AGENTS.md`](../../AGENTS.md) describes; tests, views, rendering and hosts have files of their own
 beside this one.
 
@@ -15,6 +15,7 @@ beside this one.
 | State two threads share, for a crossing ADR-0323 §2 names | `flui_foundation::sync::CrossThreadMutex`, `CrossThreadCondvar`, or `CrossThreadReentrantMutex` where the holder may lock again (ADR-0418); the atomics of `flui_foundation::sync::atomic`, `sync::thread::start` and `sync::crossing` where `Schedules` explores the protocol | a raw `parking_lot` or std lock, a lock around state one thread touches |
 | A list of listeners | `Notifier<Arg>` or `ChangeNotifier`, whose `listen` and `subscribe` return a `Subscription`; `flui_foundation::Hosted` for a value shared through one `Rc` that tells its readers; `flui_painting::PaintSource` for a record read at paint (ADR-0423 §1) | a `Vec` of callbacks behind a `notifying: bool` |
 | A hash table keyed by ids or fingerprints the process mints | `rustc_hash::FxHashMap` or `FxHashSet`; a per-frame set over tree ids is `flui_foundation::SlotSet` or `SlotIndex` | `FxHash*` for keys an application or its content supplies (view keys, authored sizes, font names, paths): those keep std with `#[expect(clippy::disallowed_types, reason = "…")]` |
+| Sort a list that is short, as most are, or sorted seldom | `flui_foundation::ShortSort`: `sort_short`, `sort_short_by`, `sort_short_by_key`, compiled once for all types | the sorts of `std`, 6 to 20 KB of a release build for each type and comparison; they stay for a list that may be long and in no order (a scene, a path, a tree), and in tests |
 | A new identity | `flui_foundation::sequence::IdMint`, `AtomicIdMint` where two threads mint from one domain, or a generational key over `GenSlots` (ADR-0313) | `wrapping_add`, a `pub` integer field, an ID taken from an OS handle or a pointer |
 | Read or write a local pipe or socket without blocking | `flui_protocol::endpoint::PolledStream` | a write probe, chunking or `Ok(0)` mapping of your own; `set_recv_timeout` on a Windows pipe, which has none |
 

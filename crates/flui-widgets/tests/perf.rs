@@ -51,8 +51,11 @@
     reason = "ADR-0400: moves to Tester::measure with its lay_out harness"
 )]
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
+use flui_foundation::Listenable;
 use flui_layer::TextureRegistration;
 use flui_painting::DrawOp;
 use flui_painting::paint::{Image as PixelImage, TextureId};
@@ -71,15 +74,19 @@ use flui_testing::widgets::SharedSignal;
 use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    ColoredBox, Column, Expanded, GeometryObserver, MotionBuilder, MouseRegion, RawButton,
-    RepaintBoundary, ScrollController, ScrollListener, ScrollView, SingleChildScrollView, SizedBox,
-    SliverList, Text, Texture, Viewport,
+    AnchoredText, ColoredBox, Column, Expanded, GeometryObserver, MotionBuilder, MouseRegion,
+    Positioned, RawButton, RepaintBoundary, ScrollController, ScrollListener, ScrollView,
+    SingleChildScrollView, SizedBox, SliverList, Stack, Text, TextAnchor, TextFollower, Texture,
+    Viewport, WidgetState, WidgetStates, WidgetStatesController,
 };
 
 #[path = "perf/gradient_text.rs"]
 mod gradient_text;
 #[path = "perf/long_field.rs"]
 mod long_field;
+
+#[path = "perf/wheel_scroll.rs"]
+mod wheel_scroll;
 
 #[path = "perf/baseline.rs"]
 mod baseline;
@@ -2017,28 +2024,54 @@ impl ViewState<LoadingSlot> for LoadingSlotState {
     }
 }
 
+/// What each row of a [`SpinnerScreen`] holds.
+#[derive(Clone)]
+enum RowHolds {
+    /// Its label.
+    Label,
+    /// Its label under a `GeometryObserver` that counts its reports here.
+    Observer(std::rc::Rc<std::cell::Cell<usize>>),
+    /// Its label, and a mark that stands by a word of it.
+    Follower,
+}
+
+/// The label of a row with a mark at its second word, as a comment has beside the text it is on.
+fn marked(row: usize, shade: u8) -> SizedBox {
+    let word = TextAnchor::new();
+    let label = Text::new(format!("row {row}")).anchor(&word, AnchoredText::Range(4..5));
+    let mark = ColoredBox::new(Color::RED).child(SizedBox::new(4.0, 2.0));
+    SizedBox::new(WIDTH, ROW_HEIGHT).child(Stack::new((
+        ColoredBox::new(Color::rgb(shade, 80, 120)).child(label),
+        Positioned::new(TextFollower::new(&word, mark))
+            .left(0.0)
+            .top(0.0),
+    )))
+}
+
 /// A spinner over `rows` labelled rows in one eager column, none of them
 /// under a boundary of its own: the screen an application shows while one
-/// part of it loads. With `heard`, each row is under a `GeometryObserver`
-/// that counts its reports there.
+/// part of it loads. What stands in each row beside its label, `row_holds`
+/// says.
 #[derive(Clone, StatelessView)]
 struct SpinnerScreen {
     loading: SharedSignal<bool>,
     rows: usize,
-    heard: Option<std::rc::Rc<std::cell::Cell<usize>>>,
+    row_holds: RowHolds,
+    /// Whether the spinner is the first of the rows, in the boundary that paints them.
+    among: bool,
 }
 
 impl StatelessView for SpinnerScreen {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        let rows: Vec<BoxedView> = (0..self.rows)
+        let mut rows: Vec<BoxedView> = (0..self.rows)
             .map(|row| {
                 let shade = (row % 200) as u8;
                 let label = SizedBox::new(WIDTH, ROW_HEIGHT).child(
                     ColoredBox::new(Color::rgb(shade, 80, 120))
                         .child(Text::new(format!("row {row}"))),
                 );
-                match &self.heard {
-                    Some(heard) => {
+                match &self.row_holds {
+                    RowHolds::Observer(heard) => {
                         let heard = std::rc::Rc::clone(heard);
                         GeometryObserver::new(
                             move |_ctx, _geometry| heard.set(heard.get() + 1),
@@ -2046,41 +2079,48 @@ impl StatelessView for SpinnerScreen {
                         )
                         .boxed()
                     }
-                    None => label.boxed(),
+                    RowHolds::Follower => marked(row, shade).boxed(),
+                    RowHolds::Label => label.boxed(),
                 }
             })
             .collect();
-        Column::new(vec![
-            LoadingSlot {
-                loading: self.loading.clone(),
-            }
-            .boxed(),
-            Expanded::new(SingleChildScrollView::new().child(Column::new(rows))).boxed(),
-        ])
+        let spinner = LoadingSlot {
+            loading: self.loading.clone(),
+        }
+        .boxed();
+        let mut column = Vec::with_capacity(2);
+        if self.among {
+            rows.insert(0, spinner);
+        } else {
+            column.push(spinner);
+        }
+        column.push(Expanded::new(SingleChildScrollView::new().child(Column::new(rows))).boxed());
+        Column::new(column)
     }
 }
 
 /// What [`SPINNER_FRAMES`] frames of the spinner over `rows` rows did, summed,
 /// and the cost of their window. The frames before the window let the mount's
-/// work and the first ticks' buffers settle. With `heard`, every observer has
-/// reported once before the window and none reports inside it.
-fn spinner_cost(
-    rows: usize,
-    heard: Option<std::rc::Rc<std::cell::Cell<usize>>>,
-) -> (FrameReport, Cost) {
+/// work and the first ticks' buffers settle. Every observer of a row
+/// has reported once before the window and none reports inside it.
+fn spinner_cost(rows: usize, row_holds: RowHolds, among: bool) -> (FrameReport, Cost) {
     let loading = SharedSignal::new(true);
     let mut t = Tester::mount_unobserved(
         SpinnerScreen {
             loading: loading.clone(),
             rows,
-            heard: heard.clone(),
+            row_holds: row_holds.clone(),
+            among,
         },
         TestWindow::default(),
     );
     for _ in 0..3 {
         t.pump();
     }
-    let reports = || heard.as_ref().map(|heard| heard.get());
+    let reports = || match &row_holds {
+        RowHolds::Observer(heard) => Some(heard.get()),
+        RowHolds::Label | RowHolds::Follower => None,
+    };
     let before = reports();
     let mut total = FrameReport::default();
     let measured = t.measure(|t| {
@@ -2098,6 +2138,15 @@ fn spinner_cost(
     }
     // The load ends, so the end's settle finds nothing repeating.
     loading.set(false);
+    if let RowHolds::Follower = row_holds {
+        t.pump();
+        assert_eq!(
+            t.frame().report().probes.followers_read,
+            if among { rows as u64 } else { 0 },
+            "the frame without the spinner slides the rows whole, their marks with them, or paints \
+             them anew where the spinner was among them"
+        );
+    }
     t.finish();
     (total, measured.cost())
 }
@@ -2111,8 +2160,8 @@ fn spinner_cost(
 #[test]
 fn perf_scaling_a_spinner_costs_the_same_on_any_screen_size() {
     let [small_rows, large_rows] = SPINNER_ROWS;
-    let (small, small_cost) = spinner_cost(small_rows, None);
-    let (large, large_cost) = spinner_cost(large_rows, None);
+    let (small, small_cost) = spinner_cost(small_rows, RowHolds::Label, false);
+    let (large, large_cost) = spinner_cost(large_rows, RowHolds::Label, false);
     let _baseline = baseline::baselines().hold_scaling(
         ("spinner_over_100_rows", &small.counters(), &small_cost),
         ("spinner_over_1000_rows", &large.counters(), &large_cost),
@@ -2151,19 +2200,27 @@ const OBSERVED_ROWS: [usize; 2] = [100, 300];
 ///
 /// Each observer watches its leader, and an applied scene reads the watches under what it
 /// changed, so the spinner reads none. A steady frame asks the heap for nothing, as over plain
-/// rows; its instructions still grow with the rows, whose leaders are effects of the boundary the
-/// spinner turns in (`docs/gaps.md`, "An update of one effect reads the effects beside it").
+/// rows, and costs the same over a hundred observed rows as over three hundred.
 #[test]
-fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {
+fn perf_scaling_observers_under_a_spinner_report_nothing_while_nothing_moves() {
     let [small_rows, large_rows] = OBSERVED_ROWS;
     let small_heard = std::rc::Rc::new(std::cell::Cell::new(0));
     let large_heard = std::rc::Rc::new(std::cell::Cell::new(0));
-    let (small, small_cost) = spinner_cost(small_rows, Some(std::rc::Rc::clone(&small_heard)));
-    let (large, large_cost) = spinner_cost(large_rows, Some(std::rc::Rc::clone(&large_heard)));
-    let (plain, plain_cost) = spinner_cost(small_rows, None);
-    let baselines = baseline::baselines();
-    let _small_held = baselines.hold_measured("spinner_over_100_observed_rows", &[], &small_cost);
-    let _large_held = baselines.hold_measured("spinner_over_300_observed_rows", &[], &large_cost);
+    let (small, small_cost) = spinner_cost(
+        small_rows,
+        RowHolds::Observer(std::rc::Rc::clone(&small_heard)),
+        false,
+    );
+    let (large, large_cost) = spinner_cost(
+        large_rows,
+        RowHolds::Observer(std::rc::Rc::clone(&large_heard)),
+        false,
+    );
+    let (plain, plain_cost) = spinner_cost(small_rows, RowHolds::Label, false);
+    let _baseline = baseline::baselines().hold_scaling(
+        ("spinner_over_100_observed_rows", &[], &small_cost),
+        ("spinner_over_300_observed_rows", &[], &large_cost),
+    );
 
     assert_eq!(
         (small_heard.get(), large_heard.get()),
@@ -2201,6 +2258,75 @@ fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {
         (HeapCounts::default(), HeapCounts::default()),
         "a steady spinner frame over observed rows allocates nothing either"
     );
+}
+
+/// A spinner that is one of the rows: its transform and the leaders of a hundred, or of three
+/// hundred, observed rows are effects of one boundary. A tick replaces one of them, and the
+/// frame costs the same whatever stands beside it.
+#[test]
+fn perf_scaling_a_spinner_among_observed_rows_costs_the_one_effect_it_turns() {
+    let [small_rows, large_rows] = OBSERVED_ROWS;
+    let [small, large] = [small_rows, large_rows]
+        .map(|rows| spinner_cost(rows, RowHolds::Observer(std::rc::Rc::default()), true));
+    let _baseline = baseline::baselines().hold_scaling(
+        ("spinner_among_100_observed_rows", &[], &small.1),
+        ("spinner_among_300_observed_rows", &[], &large.1),
+    );
+
+    let frames = SPINNER_FRAMES as u64;
+    for (report, cost) in [&small, &large] {
+        assert_eq!(
+            (
+                counter(report, "scene_ops"),
+                counter(report, "damage_rects")
+            ),
+            (frames, frames),
+            "each frame patched the spinner's transform and nothing else: {report:#?}"
+        );
+        assert_eq!(report.probes.leaders_read, 0, "no leader turns with it");
+        assert_eq!(
+            cost.heap(),
+            HeapCounts::default(),
+            "a steady frame allocates nothing"
+        );
+    }
+}
+
+/// A spinner turns over a hundred, or three hundred, rows with a mark that stands by a word of
+/// each. No word moves, so a frame places no mark, for the picture or for a pointer, and costs the
+/// same over either.
+#[test]
+fn perf_scaling_a_spinner_over_marked_rows_places_no_mark() {
+    let [small_rows, large_rows] = OBSERVED_ROWS;
+    let [small, large] =
+        [small_rows, large_rows].map(|rows| spinner_cost(rows, RowHolds::Follower, false));
+    let (among, _) = spinner_cost(small_rows, RowHolds::Follower, true);
+    assert_eq!(
+        among.probes.followers_read, 0,
+        "nor with one among the rows"
+    );
+    let _baseline = baseline::baselines().hold_scaling(
+        ("spinner_over_100_marked_rows", &[], &small.1),
+        ("spinner_over_300_marked_rows", &[], &large.1),
+    );
+
+    let frames = SPINNER_FRAMES as u64;
+    for (report, cost) in [&small, &large] {
+        assert_eq!(
+            (
+                counter(report, "scene_ops"),
+                counter(report, "damage_rects")
+            ),
+            (frames, frames),
+            "each frame patched the transform of the spinner and nothing else: {report:#?}"
+        );
+        assert_eq!(report.probes.followers_read, 0, "no mark moves with it");
+        assert_eq!(
+            cost.heap(),
+            HeapCounts::default(),
+            "a steady frame allocates nothing"
+        );
+    }
 }
 
 /// Scroll steps each window of [`scroll_cost`] measures.
@@ -2494,4 +2620,26 @@ fn overlay_rebuild_avoids_cloning_covered_offstage_entries() {
         many_covered.allocated_bytes, one_covered.allocated_bytes,
         "OverlayState::build must not clone 64 covered non-maintained OverlayEntry handles on rebuild: many={many_covered:?} vs one={one_covered:?}"
     );
+}
+
+/// A states controller and the list of its first listener are one allocation;
+/// every interactive control makes one and listens to it.
+///
+/// Red-check: keep the listeners in a `ChangeNotifier` beside the states, and
+/// the first `listen` allocates again.
+#[test]
+fn a_listened_states_controller_is_one_allocation() {
+    let heard = Rc::new(Cell::new(0));
+    let listener: flui_foundation::ListenerCallback = {
+        let heard = Rc::clone(&heard);
+        Rc::new(move || heard.set(heard.get() + 1))
+    };
+    let (counts, (states, _listening)) = HeapCounts::during(|| {
+        let states = WidgetStatesController::new(WidgetStates::NONE);
+        let listening = states.listen(listener);
+        (states, listening)
+    });
+    assert_eq!(counts.allocations, 1, "{counts:?}");
+    states.update(WidgetState::Hovered, true);
+    assert_eq!(heard.get(), 1);
 }

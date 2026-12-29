@@ -16,6 +16,7 @@ use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::input::ActionSequence;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+use flui_rendering::layout::Mounted;
 use flui_semantics::SemanticsRole;
 use flui_testing::FrameReport;
 use flui_testing::heap::{CountingAllocator, HeapCounts};
@@ -65,13 +66,13 @@ fn a_typed_read_copies_the_geometry_of_the_render_object_under_the_element() {
     let shown = t.rect(&find::id("pad"));
     let mut frame = t.frame();
     let padding = frame
-        .geometry::<RenderPadding>(&find::id("pad"))
+        .geometry::<Mounted<RenderPadding>>(&find::id("pad"))
         .expect("one padding under the group");
     assert_eq!(padding.size, Some(Size::new(60.0, 50.0)));
     let bounds = padding.rect().expect("a laid-out box has bounds");
     assert_eq!(logical(bounds), shown);
     let child = frame
-        .geometry::<RenderConstrainedBox>(&find::id("pad"))
+        .geometry::<Mounted<RenderConstrainedBox>>(&find::id("pad"))
         .expect("one sized box under the group");
     assert_eq!(child.size, Some(Size::new(40.0, 30.0)));
     assert_eq!(
@@ -114,7 +115,7 @@ fn a_typed_read_of_one_names_how_many_it_found() {
         "{several:?}"
     );
     drop(several);
-    let none = frame.geometry::<RenderPadding>(&find::id("two"));
+    let none = frame.geometry::<Mounted<RenderPadding>>(&find::id("two"));
     assert!(
         matches!(
             none,
@@ -147,6 +148,7 @@ fn a_read_copies_a_field_of_the_render_object_under_the_element() {
                 .painter()
                 .text()
                 .map_or_default(flui_painting::typography::InlineSpan::to_plain_text)
+                .to_string()
         })
         .expect("one paragraph under the group");
     assert_eq!(shown, "right");
@@ -1073,6 +1075,10 @@ fn a_gesture_with_two_contacts_taps_under_each_of_them() {
             .build(),
     );
     assert_eq!([taps[0].get(), taps[1].get()], [1, 1]);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 
@@ -1989,6 +1995,7 @@ fn an_unobserved_tester_aims_at_the_render_object_a_read_picks() {
             .painter()
             .text()
             .map_or_default(flui_painting::typography::InlineSpan::to_plain_text)
+            .to_string()
     });
     let texts: Vec<&str> = read.iter().map(|(_, text)| text.as_str()).collect();
     assert_eq!(

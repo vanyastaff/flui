@@ -2,8 +2,8 @@
 //!
 //! A backdrop filter runs any image filter chain a layer filter runs, over one
 //! copy of the backdrop (ADR-0468): the chain is lowered to device passes at
-//! record, and its reads and frames are planned in [`backdrop_plan`](crate::record::backdrop_plan) at lowering and
-//! replay against the attachment's live backing.
+//! record, and its reads and frames are planned in [`backdrop_plan`](crate::record::backdrop_plan) at lowering
+//! against the attachment's live backing.
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlendMode, ImageFilter};
 use smallvec::SmallVec;
@@ -15,6 +15,7 @@ use crate::{
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
     record::command_ir::{BackdropOp, DrawItem, ImageFilterPass, RecordError},
     record::filter_chain::{self, DrawnKernels},
+    record::ink::PixelBox,
 };
 
 impl FramePainter {
@@ -86,7 +87,7 @@ impl FramePainter {
                 reason: "a backdrop filter requires RGBA8/BGRA8 Unorm or Rgba16Float",
             });
         }
-        // The rect each step reads is planned at lowering and replay, against
+        // The rect each step reads is planned at lowering, against
         // the backing.
         let mut steps: SmallVec<[ImageFilterPass; 1]> = SmallVec::new();
         let kernels = filter_chain::lower(filter, &matrix, &mut steps)
@@ -140,10 +141,34 @@ impl FramePainter {
             blend,
             group: group.cloned(),
             region_pass: self.region_pass,
+            ends_a_rect: false,
             stage: None,
         };
-        self.finish_current_segment();
-        self.draw_order.push(DrawItem::Backdrop(op));
+        if self.may_stand_under_the_open_segment(&op, domain) {
+            self.draw_order.push(DrawItem::Backdrop(op));
+        } else {
+            self.recording().target.push_apart(DrawItem::Backdrop(op));
+        }
         Ok(Some(kernels))
+    }
+
+    /// Whether `op`, of which `domain` can show, may be drawn before the open segment, which then goes
+    /// on past it: `op` reads what stood under an earlier pane of its group and writes no pixel the
+    /// segment draws.
+    fn may_stand_under_the_open_segment(&mut self, op: &BackdropOp, domain: Rect<f64>) -> bool {
+        let captures =
+            |earlier: &BackdropOp| op.is_in_the_group_of(earlier) && earlier.captures_in(domain);
+        let is_led = self.replay_resources.frame_graph().joins_composites()
+            && op.group.is_some()
+            && (self.draw_order.iter().rev())
+                .any(|item| matches!(item, DrawItem::Backdrop(earlier) if captures(earlier)));
+        if !is_led {
+            return false;
+        }
+        self.current_segment.is_empty()
+            || op.written().is_none_or(|written| {
+                let pane = PixelBox::of(written).rounded_out();
+                self.current_segment.is_apart_from(pane)
+            })
     }
 }

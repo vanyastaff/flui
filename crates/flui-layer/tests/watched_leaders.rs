@@ -304,21 +304,34 @@ pub(crate) fn a_patch_names_the_leaders_under_the_effects_it_changed() {
     scene.leaders.unwatch(spinner);
 
     for patch in [Change::Effects as fn(usize) -> Change, Change::Publish] {
-        let mut change = |scene: &mut Watched, at: usize, branch: Branch| {
-            branches[at] = branch;
+        let mut change = |scene: &mut Watched, changed: Vec<(usize, Branch)>| {
+            for (at, branch) in changed {
+                branches[at] = branch;
+            }
             scene.contents.insert(0, branches.clone());
             scene.changes.push(patch(0));
             scene.moved()
         };
         let y = scene.read.leader_origin(links[7]).expect("it is shown").y + 5.0;
-        assert_eq!(change(&mut scene, 0, turned(y)), [0_u64; 0], "the spinner");
-        assert_eq!(change(&mut scene, 8, row(7, y)), [all[7]], "one row");
+        assert_eq!(
+            change(&mut scene, vec![(0, turned(y))]),
+            [0_u64; 0],
+            "the spinner"
+        );
+        assert_eq!(
+            change(&mut scene, vec![(8, row(7, y))]),
+            [all[7]],
+            "one row"
+        );
+        // Far enough apart to stand in two blocks of layers.
+        let two = vec![(1, row(0, y)), (17, row(16, y))];
+        assert_eq!(change(&mut scene, two), [all[0], all[16]], "two rows");
         let moved = Branch {
             over: vec![shift(0.0, y)],
             ..slot(1)
         };
         assert_eq!(
-            change(&mut scene, 19, moved),
+            change(&mut scene, vec![(19, moved)]),
             all[18..],
             "a boundary of two"
         );

@@ -1,10 +1,13 @@
 //! [`RichText`] — lays out and paints a tree of styled inline spans as one
 //! paragraph, with the widgets that stand among them.
 
+use std::rc::Rc;
+
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::RenderParagraph;
-use flui_painting::TextSizing;
-use flui_painting::typography::{TextAlign, TextOverflow};
+use flui_painting::styling::Color;
+use flui_painting::typography::{Hyphens, TextAlign, TextOverflow};
+use flui_painting::{PaintValue, TextSizing};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{BoxedView, RenderObjectContext, RenderView, impl_render_view};
@@ -51,10 +54,14 @@ pub struct RichText {
     pub(super) max_lines: Option<u32>,
     pub(super) wrap: bool,
     pub(super) overflow: TextOverflow,
+    pub(super) hyphens: Hyphens,
     /// The sizing its spans are laid out at; `None` inherits the
     /// presentation's, which only [`Text`](crate::Text) asks for.
     pub(super) text_sizing: Option<TextSizing>,
     pub(super) font_weight_adjustment: i32,
+    /// What draws the text that names no fill, read at paint; [`Text`](crate::Text) gives the
+    /// ambient one, held once for every text below.
+    pub(super) live_color: Option<Rc<PaintValue<Color>>>,
     pub(super) site: CreationSite,
 }
 
@@ -72,8 +79,10 @@ impl RichText {
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: Hyphens::Manual,
             text_sizing: Some(TextSizing::fixed()),
             font_weight_adjustment: 0,
+            live_color: None,
             site: CreationSite::here(),
         }
     }
@@ -116,6 +125,14 @@ impl RichText {
         self
     }
 
+    /// Whether a line that ends at a soft hyphen (U+00AD) shows one. Unset, it does
+    /// ([`Hyphens::Manual`]).
+    #[must_use]
+    pub fn hyphens(mut self, hyphens: Hyphens) -> Self {
+        self.hyphens = hyphens;
+        self
+    }
+
     /// Size each span by `sizing`, as Flutter's `RichText` takes a
     /// `textScaler` (`basic.dart:6611`). Unset, each span keeps its authored
     /// size; [`Text`](crate::Text) passes the ambient
@@ -149,8 +166,10 @@ impl RichText {
             | paragraph.set_max_lines(self.max_lines)
             | paragraph.set_wrap(self.wrap)
             | paragraph.set_overflow(self.overflow)
+            | paragraph.set_hyphens(self.hyphens)
             | paragraph.set_text_sizing(self.text_sizing.clone())
             | paragraph.set_font_weight_adjustment(self.font_weight_adjustment)
+            | paragraph.set_live_color(self.live_color.as_deref().cloned())
     }
 }
 

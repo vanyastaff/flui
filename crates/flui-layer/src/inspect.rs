@@ -146,7 +146,11 @@ impl Inspect for Layer {
                 out.field("bounds", &layer.bounds()).unit(Unit::LogicalPx);
                 out.field("viewport", &layer.viewport())
                     .unit(Unit::LogicalPx);
+                let [across, down] = layer.zoom();
+                out.field("zoom_across", &across);
+                out.field("zoom_down", &down);
             }
+            Layer::OverPopups(_) => {}
             Layer::Popup(layer) => {
                 out.field("popup", &layer.id().get());
                 out.field("page", &layer.page()).unit(Unit::LogicalPx);

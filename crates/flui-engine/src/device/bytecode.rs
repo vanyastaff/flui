@@ -14,6 +14,7 @@
 pub(crate) mod fxc;
 pub(crate) mod hlsl;
 
+use flui_foundation::ShortSort as _;
 use std::{
     borrow::Cow,
     hash::Hasher as _,
@@ -418,7 +419,7 @@ impl Bytecode {
         entries.retain(|(idle_runs, _, code)| {
             *idle_runs <= MAX_IDLE_RUNS && code.refused.get().is_none()
         });
-        entries.sort_unstable_by_key(|(idle_runs, key, _)| (*idle_runs, *key));
+        entries.sort_short_by_key(|(idle_runs, key, _)| (*idle_runs, *key));
         let mut payload = Payload::default();
         for (idle_runs, key, code) in &entries {
             payload.push(*key, *idle_runs, &code.bytes);

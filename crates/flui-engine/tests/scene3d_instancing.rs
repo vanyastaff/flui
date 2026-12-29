@@ -2,6 +2,8 @@
 //! instanced draw per pass, from bind groups it keeps across frames
 //! (ADR-0434).
 
+use std::sync::Arc;
+
 use flui_engine::{
     testing::{FrameEncoder, FramePainter, record_scene_version},
     wgpu,
@@ -13,9 +15,10 @@ use flui_foundation::{
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
+    paint::Image,
     scene3d::{
-        Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d, Scene3d,
-        SpotLight3d,
+        Camera3d, DirectionalLight3d, EnvironmentLight3d, EnvironmentMap, Mesh3d, MeshInstance3d,
+        PbrMaterial, PointLight3d, Scene3d, SpotLight3d,
     },
     styling::Color,
 };
@@ -118,6 +121,49 @@ fn a_thousand_identical_meshes_draw_once_per_pass_from_kept_bind_groups() {
         empty_work.render_passes + 1,
         "the shadow pass is the one pass a scene with instances adds"
     );
+}
+
+/// A frame of ten scenes, two for each of five environment maps, one with a sun that casts and one
+/// without, makes its groups once: a warm frame creates none, however many maps it shows.
+///
+/// Red-check: bind the stand-in for every map and the cold frame makes eight groups fewer; keep
+/// four scene groups and the warm frame makes ten anew.
+#[test]
+fn a_warm_frame_of_five_environments_creates_no_bind_group() {
+    let Some(gpu) = gpu_or_skip() else {
+        return;
+    };
+    let cube = Mesh3d::cube(0.5);
+    let mut canvas = Canvas::new();
+    let mut left = 0.0;
+    for blue in [0, 50, 100, 150, 200] {
+        let pixel = Image::from_rgba8(1, 1, vec![90, 90, blue, 255]);
+        let map = EnvironmentMap::try_from_equirect(&pixel).expect("a pixel is a panorama");
+        for casts in [false, true] {
+            let sun = DirectionalLight3d::new([-0.3, -0.9, -0.3], [1.0; 3], 3.0).shadows(casts);
+            let scene = Scene3d::new(Camera3d::default())
+                .with_lights(vec![sun])
+                .with_environment(EnvironmentLight3d::from_map(map.clone(), 1.0))
+                .with_instance(MeshInstance3d::new(
+                    cube.clone(),
+                    PbrMaterial::from_color(Color::WHITE, 0.2).metallic(1.0),
+                    Matrix4::IDENTITY,
+                ));
+            canvas.draw_scene3d(Rect::from_xywh(left, 0.0, 24.0, 24.0), scene);
+            left += 24.0;
+        }
+    }
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    let scene = builder.build();
+    let mut painter = painter(&gpu);
+    let (_, cold) = frame(&gpu, &mut painter, &scene);
+    assert_eq!(
+        cold, 12,
+        "ten scene groups, a shadow group and a material group"
+    );
+    let (_, warm) = frame(&gpu, &mut painter, &scene);
+    assert_eq!(warm, 0, "a warm frame creates no bind group");
 }
 
 /// `count` copies of one quad on a 40-wide grid, alternate copies
@@ -253,4 +299,57 @@ fn a_warm_frame_of_many_viewport_sizes_creates_no_texture() {
         assert_eq!(warm.render_passes, cold.render_passes, "frame {step}");
         assert_eq!(warm.texture_creations, 0, "frame {step}: {warm:?}");
     }
+}
+
+/// A live surface costs its passes, one at least for each of its six levels, only where its face may
+/// be seen: of the six faces of a cube looked at square, one; with double-sided faces, all.
+///
+/// Red-check: answer `true` for every surface in `surfaces_seen`.
+#[test]
+fn a_face_turned_away_from_the_camera_draws_no_surface() {
+    let Some(gpu) = gpu_or_skip() else {
+        return;
+    };
+    let cube =
+        |faces: usize, double_sided: bool| {
+            let camera = Camera3d::perspective([0.0, 0.0, 4.0], [0.0, 0.0, 0.0], 0.8);
+            let turns = [0.0, 90.0, 180.0, 270.0].map(|y: f64| Matrix4::rotation_y(y.to_radians()));
+            let tips = [90.0, -90.0].map(|x: f64| Matrix4::rotation_x(x.to_radians()));
+            let scene = turns.into_iter().chain(tips).take(faces).fold(
+                Scene3d::new(camera),
+                |scene, turn| {
+                    let mut face = Canvas::new();
+                    face.draw_rect(
+                        Rect::from_xywh(0.0, 0.0, 32.0, 64.0),
+                        &flui_painting::paint::Paint::fill(Color::RED),
+                    );
+                    let material = PbrMaterial::from_color(Color::WHITE, 0.5)
+                        .double_sided(double_sided)
+                        .try_live_2d_surface(Arc::new(face.finish()), 64, 64, Color::BLACK)
+                        .expect("a surface of one depth");
+                    scene.with_instance(MeshInstance3d::new(
+                        Mesh3d::quad(1.0, 1.0),
+                        material,
+                        turn * Matrix4::translation(0.0, 0.0, 0.5),
+                    ))
+                },
+            );
+            let mut canvas = Canvas::new();
+            canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 256.0, 256.0), scene);
+            let mut builder = SceneBuilder::new();
+            builder.add_picture(canvas.finish());
+            let (work, _) = frame(&gpu, &mut painter(&gpu), &builder.build());
+            work.render_passes
+        };
+    let (none, one) = (cube(0, false), cube(1, false));
+    assert!(
+        one >= none + 6,
+        "a surface has a pass for each level: {none} and {one}"
+    );
+    assert_eq!(cube(6, false), one, "one face is towards the camera");
+    assert_eq!(
+        cube(6, true),
+        one + 5 * 6,
+        "each further face adds its six levels"
+    );
 }

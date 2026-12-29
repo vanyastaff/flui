@@ -196,7 +196,7 @@ struct ExecutorSlot {
     /// What the window shows of a moving scene; `None` for one at rest or with no track, and
     /// while nobody sees the window.
     tracks_seen: Option<tracks::TracksSeen>,
-    /// The settle time of the tracks the owner was told last rest on the screen.
+    /// The latest settle time of the tracks the owner was last told rest on the screen.
     rest_told: Option<TrackTime>,
     /// What the owner was last asked to draw the scene the slot shows again for.
     asked_to_redraw: redraw::AskedToRedraw,
@@ -1186,15 +1186,18 @@ impl<B: RasterBackend> RasterExecutor<B> {
         };
         held.owe_full(RESET);
         let mut caught = FirstPanic::new();
-        let released = caught.contain(|| backend.release(slot)).is_some();
+        caught.contain(|| backend.release(slot));
         // Counted once the backend let go of the surface, or panicked at it: an owner
         // that waits gives the window's surface back now.
-        let mut state = held.inbox.lock();
-        state.pending_releases = state.pending_releases.saturating_sub(1);
-        drop(state);
-        if !released {
-            hold_panic(&held.inbox, caught, first);
-        }
+        let failure = caught.into_caught().map(SlotFailure::Panicked);
+        let extra = {
+            let mut state = held.inbox.lock();
+            state.pending_releases = state.pending_releases.saturating_sub(1);
+            let extra = failure.and_then(|failure| state.hold_failure(failure));
+            drop(state);
+            extra
+        };
+        retire(None, extra, first);
     }
 
     fn restore(
@@ -1234,12 +1237,15 @@ impl<B: RasterBackend> RasterExecutor<B> {
             // surface.
             Some(Err(error)) => (
                 over_limit(&error).map_or(SurfaceEvent::RestoreRefused, SurfaceEvent::OverLimit),
-                Some(error),
+                Some(SlotFailure::Refused(error)),
             ),
             // The newest restore was not refused: it panicked, which the
             // owner hears as the slot's held panic, and the slot still wants
             // a surface.
-            None => (SurfaceEvent::RestorePanicked, None),
+            None => (
+                SurfaceEvent::RestorePanicked,
+                caught.into_caught().map(SlotFailure::Panicked),
+            ),
         };
         let (settled, extra) = {
             let mut state = held.inbox.lock();
@@ -1250,19 +1256,14 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 state.surface = state.surface.on(event);
             }
             let settled = state.generation == generation && state.surface.size.is_settled();
-            let extra = match failure {
-                Some(error) => state.hold_failure(SlotFailure::Refused(error)),
-                None => None,
-            };
+            // Under the hold that says the surface is gone, so an owner that
+            // reads one has the other.
+            let extra = failure.and_then(|failure| state.hold_failure(failure));
             drop(state);
             (settled, extra)
         };
         if settled {
             held.applied = generation;
-        }
-        if event == SurfaceEvent::RestorePanicked {
-            hold_panic(&held.inbox, caught, first);
-            return;
         }
         let refused = matches!(
             event,

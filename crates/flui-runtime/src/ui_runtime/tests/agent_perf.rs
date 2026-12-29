@@ -145,7 +145,19 @@ fn assert_refused(refused: &ErrorObject, code: ErrorCode, names: &str) {
 /// The ticks of motion tracks are the host's to count: a span reports those between its start and
 /// its stop, apart from the frames, and none where the host says nothing.
 ///
-/// Red-check: report the host's count at the stop alone, or put the ticks among the frames.
+/// Red-check: report the host's count at the stop alone.
+/// ```diff
+/// src/ui_runtime/agent_perf.rs
+/// -        let ticks = now?.since(self.ticks);
+/// +        let ticks = now?;
+/// ```
+/// Red-check: put the ticks among the frames.
+/// ```diff
+/// src/ui_runtime/agent_perf.rs
+/// -        report.track_ticks = span.ticks(ctx.runtime.track_ticks(ctx.state));
+/// +        report.track_ticks = span.ticks(ctx.runtime.track_ticks(ctx.state));
+/// +        report.frames += report.track_ticks.as_ref().map_or(0, |ticks| ticks.shown);
+/// ```
 #[test]
 fn a_perf_span_counts_the_ticks_of_motion_tracks_apart() {
     let (mut ui_runtime, window, mut sink) = shown();

@@ -722,6 +722,11 @@ fn a_failed_frame_counts_and_does_not_unwind() {
         fn location_requested(&self, _: String) {}
         fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
 
+        fn menu_bar(&self, _: flui_platform::menu::MenuBarEvent) {}
+        fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
+            false
+        }
+
         fn popup_input(
             &self,
             _: flui_foundation::PopupId,
@@ -956,6 +961,11 @@ fn the_run_hook_follows_each_run_whatever_it_delivered() {
         fn back_requested(&self) {}
         fn location_requested(&self, _: String) {}
         fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
+
+        fn menu_bar(&self, _: flui_platform::menu::MenuBarEvent) {}
+        fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
+            false
+        }
 
         fn popup_input(
             &self,

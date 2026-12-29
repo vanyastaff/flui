@@ -3,11 +3,13 @@
 
 mod background;
 mod bounds;
+mod changes;
 mod content;
 mod cull;
 mod footprint;
 mod from_tree;
 mod geometry;
+mod holders;
 mod id;
 mod inspect;
 mod marks;
@@ -16,6 +18,7 @@ mod pending;
 mod popups;
 mod siblings;
 mod table;
+mod unmoved;
 mod version;
 mod view;
 mod watched;
@@ -29,8 +32,8 @@ pub use footprint::RedrawScratch;
 pub(crate) use geometry::ToSurface;
 pub use id::{ContentVersion, Lineage, SceneNodeId, SceneNodeMarker, SceneVersionId};
 pub use owner::{
-    Applied, Placement, Reclaimed, ReleasedContents, SceneError, SceneOp, SceneOwner,
-    ScenePublication, SceneWriter, SurfaceKey,
+    Applied, MovedFollowers, Placement, Reclaimed, ReleasedContents, SceneError, SceneOp,
+    SceneOwner, ScenePublication, SceneWriter, SurfaceKey,
 };
 #[cfg(feature = "testing")]
 pub use version::SubtreeBounds;
