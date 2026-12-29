@@ -110,11 +110,11 @@ fn warm_hit_tests_reuse_their_result_storage() {
         .insert_child_render_object(root, Box::new(Mounted::new(RenderPadding::all(1.0))))
         .expect("padding attaches");
     let transform = owner
-        .insert_child_render_object(
+        .insert_child_render_object::<BoxProtocol>(
             padding,
-            Box::new(
+            Box::new(Mounted::new(
                 RenderTransform::scale(2.0, 2.0).with_alignment(flui_painting::Alignment::TOP_LEFT),
-            ),
+            )),
         )
         .expect("transform attaches");
     let row = owner

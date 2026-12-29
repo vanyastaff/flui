@@ -847,8 +847,9 @@ fn measure_counts_no_allocation_of_the_testers_own_steps() {
     let mut t = Tester::mount_unobserved(app, TestWindow::default());
     // The first tick after the mount grows the buffers a moved subtree's pass keeps; the
     // measured one is the steady tick every later frame of the slide repeats.
-    for value in [0.25, 0.375] {
-        controller.set_value(value).expect("no build is running");
+    controller.forward().expect("no build is running");
+    for millis in [75, 100] {
+        controller.tick_at(Duration::from_millis(millis));
         t.pump();
     }
 
@@ -864,7 +865,7 @@ fn measure_counts_no_allocation_of_the_testers_own_steps() {
     );
 
     let tick = t.measure(|t| {
-        controller.set_value(0.5).expect("no build is running");
+        controller.tick_at(Duration::from_millis(150));
         t.pump();
     });
     let report = t.frame().report().clone();

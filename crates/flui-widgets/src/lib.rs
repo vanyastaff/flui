@@ -382,8 +382,7 @@ pub use text::{
 };
 pub use transitions::{
     AlignTransition, AnimatedBuilder, AnimatedBuilderState, DecoratedBoxTransition, FadeTransition,
-    PositionedTransition, RotationTransition, RotationTransitionState, ScaleTransition,
-    ScaleTransitionState, SizeTransition, SlideTransition, SlideTransitionState,
+    PositionedTransition, RotationTransition, ScaleTransition, SizeTransition, SlideTransition,
     SliverFadeTransition,
 };
 pub use value_listenable_builder::{ValueListenableBuilder, ValueListenableBuilderState};

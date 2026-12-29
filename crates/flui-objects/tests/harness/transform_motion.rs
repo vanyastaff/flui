@@ -9,24 +9,33 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, ConstantAnimation, Curve, CurvedAnimation, DrivenController,
-    ProxyAnimation, Vsync,
+    Animation, AnimationController, AnimationStatus, ConstantAnimation, Curve, CurvedAnimation,
+    DrivenController, ProxyAnimation, StatusObserver, Vsync,
 };
-use flui_foundation::geometry::{Matrix4, Rect, Size};
-use flui_layer::{Layer, TrackTime};
+use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
+use flui_foundation::{
+    ChangeNotifier, Listenable, ListenerCallback, ListenerObserver, Subscription, TextDirection,
+};
+use flui_interaction::events::PointerKind;
+use flui_interaction::pointer::HitTestResult;
+use flui_layer::{
+    Layer, MotionTrack, Spring, SpringTrack, TrackTime, TransformLayer, TransformTrack,
+};
 use flui_objects::{
-    RenderAlign, RenderAnimatedTransform, RenderColoredBox, RenderContainer, RenderFlex,
-    RenderRepaintBoundary, RenderTransform, TransformMotion,
+    Movement, RenderAlign, RenderAnimatedTransform, RenderColoredBox, RenderContainer, RenderFlex,
+    RenderRepaintBoundary, RenderSizedOverflowBox, RenderTransform, Scaling, Shifting, Sliding,
+    TranslationFraction, Turning,
 };
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
 use flui_rendering::constraints::BoxConstraints;
-use flui_rendering::layout::Mounted;
+use flui_rendering::layout::{Mounted, Render, Through};
+use flui_rendering::pipeline::HitQuery;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::{
-    FrameRun, RenderReads, RenderTester, box_node, update_render_object,
+    FrameRun, Probe, RenderReads, RenderTester, box_node, update_render_object,
 };
-use flui_rendering::traits::{Motion, RenderBox};
+use flui_rendering::traits::Motion;
 use flui_rendering::{RenderObject, RenderUpdateImpact};
 
 /// Nodes a composited-layer update repaints in these shapes: the root row,
@@ -72,8 +81,8 @@ fn layer_motions(run: &FrameRun) -> Vec<Motion> {
 /// The motion `paint_effects` reports for the one `RenderAnimatedTransform`, `None` when it
 /// reports no transform.
 fn animated_effect(run: &FrameRun) -> Option<Motion> {
-    let reads = run.read_all::<RenderAnimatedTransform, Option<Motion>>(|node| {
-        RenderBox::paint_effects(node, CHILD)
+    let reads = run.read_all::<Mounted<RenderAnimatedTransform<Scaling>>, Option<Motion>>(|node| {
+        RenderObject::<BoxProtocol>::paint_effects(node, CHILD)
             .transform
             .map(|transform| transform.motion())
     });
@@ -108,9 +117,9 @@ pub(super) fn harness_animated_transform_states_its_motion() {
     let (_owner, c) = controller(0.5);
     let proxy = ProxyAnimation::new(Rc::new(c.clone()) as Rc<dyn Animation<f64>>);
     let mut run = mounted(
-        box_node(RenderAnimatedTransform::new(TransformMotion::Scale {
-            scale: proxy.clone(),
-        }))
+        box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
+            Rc::new(proxy.clone()),
+        )))
         .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height))),
     );
     assert_eq!(
@@ -231,9 +240,11 @@ pub(super) fn harness_animated_transform_states_its_motion() {
 fn disposal_keeps_the_sample_until_reattach() {
     let (mut owner, c) = controller(0.5);
     let mut run = mounted(
-        box_node(RenderAnimatedTransform::new(TransformMotion::Scale {
-            scale: ProxyAnimation::new(Rc::new(c.clone()) as Rc<dyn Animation<f64>>),
-        }))
+        box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
+            Rc::new(ProxyAnimation::new(
+                Rc::new(c.clone()) as Rc<dyn Animation<f64>>
+            )),
+        )))
         .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height))),
     );
     c.forward().expect("no build is running");
@@ -250,7 +261,7 @@ fn disposal_keeps_the_sample_until_reattach() {
     );
 
     let transform = run
-        .only::<RenderAnimatedTransform>()
+        .only::<Mounted<RenderAnimatedTransform<Scaling>>>()
         .expect("one animated transform")
         .render;
     let boundary = run
@@ -289,70 +300,24 @@ fn reported(run: &FrameRun) -> Reported {
     }
 }
 
-/// For `RenderTransform` and `RenderContainer`, `paint`, `paint_effects` and
-/// the setters agree on a translation at rest (a child offset, no layer) and
-/// moving (a layer): the child stands at the same place either way, the
-/// motion's setter alone marks a paint at the crossing, a matrix change while
+/// For `RenderTransform` and `RenderContainer`, the picture, the layer and what an update marks
+/// agree on a translation at rest (a child offset, no layer) and moving (a layer): the child stands
+/// at the same place either way, the motion alone marks a paint at the crossing, a new matrix while
 /// moving patches the layer, and a scale owns its layer on both sides.
 pub(super) fn harness_a_moving_translation_owns_a_layer() {
-    type SetMotion = fn(&mut FrameRun, Motion) -> RenderUpdateImpact;
-    type SetMatrix = fn(&mut FrameRun, Matrix4) -> RenderUpdateImpact;
+    type Show = fn(&mut FrameRun, Matrix4, Motion) -> RenderUpdateImpact;
     type Effect = fn(&FrameRun) -> Option<Motion>;
 
-    fn transform_motion(run: &mut FrameRun, motion: Motion) -> RenderUpdateImpact {
-        let impact = Cell::new(RenderUpdateImpact::NONE);
-        let id = run.only::<RenderTransform>().expect("one transform").render;
-        update_render_object::<RenderTransform>(run.owner_mut(), id, |node| {
-            impact.set(node.set_motion(motion));
-            impact.get()
-        });
-        impact.get()
+    fn transform(matrix: Matrix4, motion: Motion) -> RenderTransform {
+        RenderTransform::new(matrix).with_motion(motion)
     }
-    fn transform_matrix(run: &mut FrameRun, matrix: Matrix4) -> RenderUpdateImpact {
-        let impact = Cell::new(RenderUpdateImpact::NONE);
-        let id = run.only::<RenderTransform>().expect("one transform").render;
-        update_render_object::<RenderTransform>(run.owner_mut(), id, |node| {
-            impact.set(node.set_transform(matrix));
-            impact.get()
-        });
-        impact.get()
+    fn container(matrix: Matrix4, motion: Motion) -> RenderContainer {
+        RenderContainer::new()
+            .with_transform(matrix)
+            .with_transform_motion(motion)
     }
-    fn transform_effect(run: &FrameRun) -> Option<Motion> {
-        run.read_all::<RenderTransform, Option<Motion>>(|node| {
-            RenderBox::paint_effects(node, CHILD)
-                .transform
-                .map(|transform| transform.motion())
-        })[0]
-            .1
-    }
-    fn container_motion(run: &mut FrameRun, motion: Motion) -> RenderUpdateImpact {
-        let impact = Cell::new(RenderUpdateImpact::NONE);
-        let id = run
-            .only::<Mounted<RenderContainer>>()
-            .expect("one container")
-            .render;
-        update_render_object::<Mounted<RenderContainer>>(run.owner_mut(), id, |node| {
-            let next = node.configuration().clone().with_transform_motion(motion);
-            impact.set(node.update(&mut { next }));
-            impact.get()
-        });
-        impact.get()
-    }
-    fn container_matrix(run: &mut FrameRun, matrix: Matrix4) -> RenderUpdateImpact {
-        let impact = Cell::new(RenderUpdateImpact::NONE);
-        let id = run
-            .only::<Mounted<RenderContainer>>()
-            .expect("one container")
-            .render;
-        update_render_object::<Mounted<RenderContainer>>(run.owner_mut(), id, |node| {
-            let next = node.configuration().clone().with_transform(matrix);
-            impact.set(node.update(&mut { next }));
-            impact.get()
-        });
-        impact.get()
-    }
-    fn container_effect(run: &FrameRun) -> Option<Motion> {
-        run.read_all::<Mounted<RenderContainer>, Option<Motion>>(|node| {
+    fn effect<R: RenderObject<BoxProtocol>>(run: &FrameRun) -> Option<Motion> {
+        run.read_all::<R, Option<Motion>>(|node| {
             RenderObject::<BoxProtocol>::paint_effects(node, CHILD)
                 .transform
                 .map(|transform| transform.motion())
@@ -361,33 +326,22 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
     }
 
     let translation = Matrix4::translation(10.0, 0.0, 0.0);
-    let cases: [(
-        &str,
-        flui_rendering::testing::TreeNode,
-        SetMotion,
-        SetMatrix,
-        Effect,
-    ); 2] = [
+    let child = || box_node(RenderColoredBox::red(CHILD.width, CHILD.height));
+    let cases: [(&str, flui_rendering::testing::TreeNode, Show, Effect); 2] = [
         (
             "RenderTransform",
-            box_node(RenderTransform::new(translation))
-                .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height))),
-            transform_motion,
-            transform_matrix,
-            transform_effect,
+            box_node(Mounted::new(transform(translation, Motion::AtRest))).child(child()),
+            |run, matrix, motion| updated(run, transform(matrix, motion)),
+            effect::<Mounted<RenderTransform>>,
         ),
         (
             "RenderContainer",
-            box_node(Mounted::new(
-                RenderContainer::new().with_transform(translation),
-            ))
-            .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height))),
-            container_motion,
-            container_matrix,
-            container_effect,
+            box_node(Mounted::new(container(translation, Motion::AtRest))).child(child()),
+            |run, matrix, motion| updated(run, container(matrix, motion)),
+            effect::<Mounted<RenderContainer>>,
         ),
     ];
-    for (name, node, set_motion, set_matrix, effect) in cases {
+    for (name, node, show, effect) in cases {
         let mut run = mounted(node);
         let at_rest = reported(&run);
         assert!(
@@ -409,7 +363,7 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
         assert_eq!(own_box(&run), at_rest.child[0], "{name}: at rest");
 
         assert_eq!(
-            set_motion(&mut run, Motion::Moving),
+            show(&mut run, translation, Motion::Moving),
             RenderUpdateImpact::PAINT,
             "{name}: the motion alone crosses into a layer"
         );
@@ -428,8 +382,9 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
         assert_eq!(own_box(&run), moving.child[0], "{name}: moving");
         assert!(crossing > PATCH_REPAINTS, "{name}: the crossing repaints");
 
+        let farther = Matrix4::translation(20.0, 0.0, 0.0);
         assert_eq!(
-            set_matrix(&mut run, Matrix4::translation(20.0, 0.0, 0.0)),
+            show(&mut run, farther, Motion::Moving),
             RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS,
             "{name}: a moving translation patches its layer"
         );
@@ -442,7 +397,7 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
         );
 
         assert_eq!(
-            set_motion(&mut run, Motion::AtRest),
+            show(&mut run, farther, Motion::AtRest),
             RenderUpdateImpact::PAINT,
             "{name}: coming to rest crosses back to an offset"
         );
@@ -456,11 +411,12 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
         );
 
         // A scale owns its layer at rest and moving: the flip is a patch.
-        let _ = set_matrix(&mut run, Matrix4::scaling(0.5, 0.5, 1.0));
+        let half = Matrix4::scaling(0.5, 0.5, 1.0);
+        let _ = show(&mut run, half, Motion::AtRest);
         pump(&mut run);
         assert_eq!(reported(&run).layers, [Motion::AtRest], "{name}");
         assert_eq!(
-            set_motion(&mut run, Motion::Moving),
+            show(&mut run, half, Motion::Moving),
             RenderUpdateImpact::COMPOSITED_LAYER_UPDATE,
             "{name}: a scale keeps its layer"
         );
@@ -469,108 +425,137 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
         assert!(flipped <= PATCH_REPAINTS, "{name}: {flipped} painted");
 
         // The identity while moving is no layer, and a flip on it marks nothing.
-        let _ = set_matrix(&mut run, Matrix4::IDENTITY);
+        let _ = show(&mut run, Matrix4::IDENTITY, Motion::Moving);
         pump(&mut run);
         assert!(reported(&run).layers.is_empty(), "{name}");
         assert_eq!(
-            set_motion(&mut run, Motion::AtRest),
+            show(&mut run, Matrix4::IDENTITY, Motion::AtRest),
             RenderUpdateImpact::NONE,
             "{name}: the identity has no layer to state"
         );
     }
 }
 
-/// A transform that states a track (ADR-0439 §2, §4) paints one layer that carries it, and a
-/// hit test that names a time finds the child where the layer's sample at that time draws it,
-/// to within half a pixel on each edge: mid-flight, at the start and at rest. A track that
-/// replaces a moving one patches the layer and keeps the place the child is hit at. While the
-/// track moves at the time asked about, the tree names no hit revision.
-pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
-    use flui_foundation::geometry::Offset;
-    use flui_interaction::events::PointerKind;
-    use flui_interaction::pointer::HitTestResult;
-    use flui_layer::{MotionTrack, Spring, SpringTrack, TrackTime, TransformTrack};
-    use flui_rendering::pipeline::HitQuery;
-    use flui_rendering::testing::Probe;
-
-    fn set_track(run: &mut FrameRun, track: Option<TransformTrack>) -> RenderUpdateImpact {
-        let impact = Cell::new(RenderUpdateImpact::NONE);
-        let id = run.only::<RenderTransform>().expect("one transform").render;
-        update_render_object::<RenderTransform>(run.owner_mut(), id, |node| {
-            impact.set(node.set_track(track));
-            impact.get()
-        });
+/// Gives the one node of configuration `T` its `next` one; what that marked.
+fn updated<T: Render>(run: &mut FrameRun, mut next: T) -> RenderUpdateImpact
+where
+    Mounted<T>: RenderObject<BoxProtocol>,
+{
+    let impact = Cell::new(RenderUpdateImpact::NONE);
+    let id = run.only::<Mounted<T>>().expect("one node").render;
+    update_render_object::<Mounted<T>>(run.owner_mut(), id, |node| {
+        impact.set(node.update(&mut next));
         impact.get()
-    }
-    /// The one transform layer of the last frame.
-    fn layer(run: &FrameRun) -> flui_layer::TransformLayer {
-        let layers: Vec<flui_layer::TransformLayer> = run.layer_tree().map_or_default(|tree| {
-            tree.iter()
-                .filter_map(|(_, node)| match node.layer() {
-                    Layer::Transform(layer) => Some(layer.clone()),
-                    _ => None,
-                })
-                .collect::<Vec<flui_layer::TransformLayer>>()
-        });
-        assert_eq!(layers.len(), 1, "one transform layer");
-        layers[0].clone()
-    }
-    /// Whether a touch at `(x, 20)` that asks about `at` reaches the button.
-    fn hits(run: &FrameRun, x: f64, at: TrackTime) -> bool {
-        let mut result = HitTestResult::new();
-        run.owner().hit_test(
-            Offset::new(x, 20.0),
-            HitQuery::at(PointerKind::Touch, at),
-            &mut result,
-        );
-        let button = run.id("button");
-        result.path().iter().any(|entry| entry.target == button)
-    }
+    });
+    impact.get()
+}
 
-    let mut run = mounted(
-        // The aligner is five buttons wide, so the button stays inside its ancestors' boxes
-        // along the whole flight: a position outside a box never reaches its children.
-        box_node(RenderTransform::new(Matrix4::IDENTITY)).child(
+/// Where the tracks of these rows start.
+const START: TrackTime = TrackTime::from_nanos(2_000_000_000);
+
+/// A spring from 0 to `to` that starts at [`START`], with 60 ms of it about half the way.
+fn spring_to(to: f64) -> MotionTrack {
+    let spring = Spring::try_with_damping_ratio(1.0, 900.0, 1.0).expect("a spring");
+    let distance = to.abs().max(1.0) * 1e-4;
+    MotionTrack::from(SpringTrack::try_new(spring, START, 0.0, to, distance).expect("a track"))
+}
+
+/// The track of the transform layer of the last frame, which has one.
+fn drawn(run: &FrameRun) -> TransformTrack {
+    let layers = layers(run);
+    let [layer] = layers.as_slice() else {
+        panic!("one transform layer expected, found {}", layers.len());
+    };
+    *layer.track().expect("the layer carries a track")
+}
+
+fn layers(run: &FrameRun) -> Vec<TransformLayer> {
+    run.layer_tree().map_or_default(|tree| {
+        tree.iter()
+            .filter_map(|(_, node)| match node.layer() {
+                Layer::Transform(layer) => Some(layer.clone()),
+                _ => None,
+            })
+            .collect::<Vec<TransformLayer>>()
+    })
+}
+
+/// Whether a touch at `(x, 20)` that asks about `at` reaches the button.
+fn hits(run: &FrameRun, x: f64, at: TrackTime) -> bool {
+    let mut result = HitTestResult::new();
+    run.owner().hit_test(
+        Offset::new(x, 20.0),
+        HitQuery::at(PointerKind::Touch, at),
+        &mut result,
+    );
+    let button = run.id("button");
+    result.path().iter().any(|entry| entry.target == button)
+}
+
+/// A button of [`CHILD`]'s size, at the left of a node five of it wide, so that it stays inside the
+/// boxes around it all its way: a point outside a box never reaches its children.
+fn button_in<T: Render<Children = Through>>(config: T) -> FrameRun
+where
+    Mounted<T>: RenderObject<BoxProtocol>,
+{
+    mounted(
+        box_node(Mounted::new(config)).child(
             box_node(Mounted::new(
                 RenderAlign::new(Alignment::TOP_LEFT).with_width_factor(5.0),
             ))
             .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height)).label("button")),
         ),
-    );
+    )
+}
+
+/// A transform that states a track (ADR-0439 §2, §4) paints one layer that carries it, and a
+/// hit test that names a time finds the child where the layer's sample at that time draws it,
+/// to within half a pixel on each edge: mid-flight, at the start and at rest. A track that
+/// replaces a moving one patches the layer and keeps the place the child is hit at. While the
+/// track moves at the time asked about, the tree names no hit revision. Where hits do not follow,
+/// the child is hit where it was laid out the whole way.
+pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
+    // One animation through every update: another would be another value to read.
+    let still: Rc<dyn Animation<Offset>> = Rc::new(ConstantAnimation::new(Offset::ZERO));
+    let drawn_by = |track: Option<(MotionTrack, MotionTrack)>| {
+        RenderAnimatedTransform::<Shifting>::new(Rc::clone(&still)).with_track(track)
+    };
+    let mut run = button_in(drawn_by(None));
     assert!(layer_motions(&run).is_empty(), "the identity owns no layer");
 
-    let start = TrackTime::from_nanos(2_000_000_000);
-    let spring = Spring::try_with_damping_ratio(1.0, 900.0, 1.0).expect("a spring");
-    let axis = |to: f64| {
-        MotionTrack::from(SpringTrack::try_new(spring, start, 0.0, to, 0.25).expect("an axis"))
-    };
-    let track = TransformTrack::translation(axis(120.0), axis(0.0));
-    let impact = set_track(&mut run, Some(track));
+    let track = (spring_to(120.0), spring_to(0.0));
     assert_eq!(
-        impact,
+        updated(&mut run, drawn_by(Some(track))),
         RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS,
         "a first track brings the layer"
     );
-    assert_eq!(set_track(&mut run, Some(track)), RenderUpdateImpact::NONE);
+    assert_eq!(
+        updated(&mut run, drawn_by(Some(track))),
+        RenderUpdateImpact::NONE
+    );
     pump(&mut run);
-    let tracked = layer(&run);
-    assert_eq!(tracked.track(), Some(&track));
+    let layers = layers(&run);
+    let [tracked] = layers.as_slice() else {
+        panic!("one transform layer expected, found {}", layers.len());
+    };
     assert_eq!(tracked.motion(), Motion::Moving);
+    let settled = drawn(&run).settles_at();
     // A hit revision promises nothing while the track moves at the time asked about: the same
     // revision answers differently a tick later (issue #3589).
-    let mid = start.saturating_add(Duration::from_millis(60));
+    let mid = START.saturating_add(Duration::from_millis(60));
     assert_eq!(run.owner().hit_revision(mid), None, "mid-flight");
     assert!(
-        run.owner().hit_revision(track.settles_at()).is_some(),
+        run.owner().hit_revision(settled).is_some(),
         "once the track settles"
     );
 
-    for (at, name) in [
-        (start, "at the start"),
+    let times = [
+        (START, "at the start"),
         (mid, "mid-flight"),
-        (track.settles_at(), "at rest"),
+        (settled, "at rest"),
         (TrackTime::REST, "with no time named"),
-    ] {
+    ];
+    for (at, name) in times {
         // Where the raster side draws the button's left edge at that tick.
         let (matrix, _motion) = tracked.sample(at);
         let (left, _) = matrix.transform_point(0.0, 0.0);
@@ -586,47 +571,50 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
         );
     }
     let (matrix, _motion) = tracked.sample(mid);
-    let (drawn, _) = matrix.transform_point(0.0, 0.0);
-    assert!(drawn > 41.0 && drawn < 79.0, "mid-flight at {drawn}");
-    // A query that names no time reads the track at rest, where the button is not yet.
-    let mut resting = HitTestResult::new();
-    run.owner().hit_test(
-        Offset::new(drawn + 20.0, 20.0),
-        PointerKind::Touch,
-        &mut resting,
-    );
-    let button = run.id("button");
+    let (seen, _) = matrix.transform_point(0.0, 0.0);
+    assert!(seen > 41.0 && seen < 79.0, "mid-flight at {seen}");
     assert!(
-        !resting.path().iter().any(|entry| entry.target == button),
-        "the resting button stands at 120"
+        !hits(&run, seen + 20.0, TrackTime::REST),
+        "a query that names no time finds the button at 120, where it is not yet"
     );
+
+    // Where hits stay with the layout, no time moves them, and nothing is painted for it.
+    assert_eq!(
+        updated(
+            &mut run,
+            drawn_by(Some(track)).with_transform_hit_tests(false)
+        ),
+        RenderUpdateImpact::NONE
+    );
+    for (at, name) in times {
+        assert!(
+            hits(&run, 0.5, at) && hits(&run, CHILD.width - 0.5, at),
+            "{name}: hit where it was laid out"
+        );
+        assert!(!hits(&run, CHILD.width + 0.5, at), "{name}: and only there");
+    }
+    let _ = updated(&mut run, drawn_by(Some(track)));
 
     // Turned back mid-flight: the layer is patched, and at the switch the button is hit where
     // it was drawn under the track it replaces.
-    let back = TransformTrack::translation(
-        axis(120.0).try_retarget(mid, 0.0).expect("a retarget"),
-        axis(0.0).try_retarget(mid, 0.0).expect("a retarget"),
-    );
+    let turned = |axis: MotionTrack| axis.try_retarget(mid, 0.0).expect("a retarget");
     assert_eq!(
-        set_track(&mut run, Some(back)),
+        updated(&mut run, drawn_by(Some((turned(track.0), turned(track.1))))),
         RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS
     );
     assert!(
         pump(&mut run) <= PATCH_REPAINTS,
         "a retarget patches the layer"
     );
-    assert_eq!(layer(&run).track(), Some(&back));
-    assert!(hits(&run, drawn + 0.5, mid) && !hits(&run, drawn - 0.5, mid));
+    assert_eq!(drawn(&run).matrix_at(TrackTime::REST), Matrix4::IDENTITY);
+    assert!(hits(&run, seen + 0.5, mid) && !hits(&run, seen - 0.5, mid));
     assert!(
         hits(&run, 0.5, TrackTime::REST),
         "it comes back to rest at 0"
     );
 
     // Without a track the identity paints with no layer again.
-    assert_eq!(
-        set_track(&mut run, None),
-        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
-    );
+    assert_eq!(updated(&mut run, drawn_by(None)), RenderUpdateImpact::PAINT);
     pump(&mut run);
     assert!(layer_motions(&run).is_empty(), "no track, no layer");
     assert!(
@@ -639,79 +627,207 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
 /// of no size, whose child draws outside it, still runs to its rest, and a slide whose direction
 /// turns mid-run goes on along the mirrored way.
 ///
-/// Red-check: tell the corner of a small node by its own size, or leave the drawn track as it was
-/// in `set_text_direction`.
+/// Red-check: tell the corner of a small node by its own size.
 /// ```diff
 /// src/proxy/animated_transform.rs
-/// -        let corner = centre.x.hypot(centre.y).max(OUTSIDE);
-/// +        let corner = centre.x.hypot(centre.y).max(1e-3);
+/// -    centre.x.hypot(centre.y).max(OUTSIDE)
+/// +    centre.x.hypot(centre.y).max(1e-3)
 /// ```
+/// Red-check: mark nothing for another reading direction.
 /// ```diff
 /// src/proxy/animated_transform.rs
-///                  self.kind = Kind::Slide(direction);
-///                  if self.drawn.is_some() {
-/// -                    self.drawn = self.track_over(self.cell.size());
+/// -    if shown == next {
+/// +    if true {
 /// ```
 pub(super) fn harness_an_animated_transforms_track_follows_its_node() {
-    use flui_foundation::TextDirection;
-    use flui_layer::{Spring, SpringTrack, TrackTime, TransformTrack};
-    use flui_objects::{TranslationFraction, ValueTrack};
-
-    fn moved(
-        run: &mut FrameRun,
-        change: impl Fn(&mut RenderAnimatedTransform) -> RenderUpdateImpact,
-    ) -> TransformTrack {
-        let id = run.only::<RenderAnimatedTransform>().expect("one").render;
-        update_render_object::<RenderAnimatedTransform>(run.owner_mut(), id, change);
-        run.read_all::<RenderAnimatedTransform, Option<TransformTrack>>(|node| {
-            node.drawn_track().copied()
-        })[0]
-            .1
-            .expect("a drawn track")
-    }
-    let start = TrackTime::from_nanos(2_000_000_000);
-    let spring = Spring::try_with_damping_ratio(1.0, 900.0, 1.0).expect("a spring");
-    let track = SpringTrack::try_new(spring, start, 0.0, 1.0, 1e-4)
-        .expect("a track")
-        .into();
-
-    for motion in [
-        TransformMotion::Scale {
-            scale: ProxyAnimation::new(Rc::new(ConstantAnimation::new(1.0))),
-        },
-        TransformMotion::Rotation {
-            turns: ProxyAnimation::new(Rc::new(ConstantAnimation::new(1.0))),
-        },
-    ] {
-        let mut run = mounted(
-            box_node(RenderAnimatedTransform::new(motion))
-                .child(box_node(RenderColoredBox::red(0.0, 0.0))),
+    /// The track drawn over a child of `size`.
+    fn track_of<M: Movement>(size: Size, node: RenderAnimatedTransform<M>) -> TransformTrack {
+        // A box of no size paints nothing itself: the child draws outside it.
+        let run = mounted(
+            box_node(Mounted::new(node))
+                .child(box_node(RenderColoredBox::red(size.width, size.height))),
         );
-        let drawn = moved(&mut run, |node| {
-            node.set_track(Some(ValueTrack::Scalar(track)))
-        });
-        // Just before it settles a point ten pixels out is a tenth of a pixel from its rest.
-        let rests = drawn.settles_at();
+        drawn(&run)
+    }
+    let still = || Rc::new(ConstantAnimation::new(1.0));
+    // Its own rest is coarse, a quarter of a turn or of the size: the node says how near is near.
+    let spring = Spring::try_with_damping_ratio(1.0, 900.0, 1.0).expect("a spring");
+    let track = SpringTrack::try_new(spring, START, 0.0, 1.0, 0.25).expect("a track");
+    let track = Some(MotionTrack::from(track));
+    for tracked in [
+        track_of(
+            Size::ZERO,
+            RenderAnimatedTransform::<Scaling>::new(still()).with_track(track),
+        ),
+        track_of(
+            Size::ZERO,
+            RenderAnimatedTransform::<Turning>::new(still()).with_track(track),
+        ),
+    ] {
+        // Just before it settles a point fifty pixels out is within an eighth of one of its rest.
+        let rests = tracked.settles_at();
         let near = TrackTime::from_nanos(rests.as_nanos() - 1);
-        let (x, y) = drawn.matrix_at(near).transform_point(10.0, 0.0);
-        assert!((x - 10.0).hypot(y) < 0.11, "at ({x}, {y}) as it settles");
+        let (x, y) = tracked.matrix_at(near).transform_point(50.0, 0.0);
+        assert!((x - 50.0).hypot(y) < 0.126, "at ({x}, {y}) as it settles");
     }
 
-    let mut run = mounted(
-        box_node(RenderAnimatedTransform::new(TransformMotion::Slide {
-            offset: ProxyAnimation::new(Rc::new(ConstantAnimation::new(TranslationFraction::ZERO))),
-            text_direction: TextDirection::Ltr,
-        }))
-        .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height))),
-    );
-    let mid = start.saturating_add(Duration::from_millis(60));
-    let across = |track: TransformTrack| track.matrix_at(mid).transform_point(0.0, 0.0).0;
-    let ltr = across(moved(&mut run, |node| {
-        node.set_track(Some(ValueTrack::Pair(track, track)))
-    }));
-    let rtl = across(moved(&mut run, |node| {
-        node.set_text_direction(TextDirection::Rtl)
-    }));
+    let still: Rc<dyn Animation<TranslationFraction>> =
+        Rc::new(ConstantAnimation::new(TranslationFraction::ZERO));
+    let read = |direction| {
+        RenderAnimatedTransform::<Sliding>::new(Rc::clone(&still))
+            .with_text_direction(direction)
+            .with_track(Some((spring_to(1.0), spring_to(1.0))))
+    };
+    let mut run = button_in(read(TextDirection::Ltr));
+    let mid = START.saturating_add(Duration::from_millis(60));
+    let across = |run: &FrameRun| drawn(run).matrix_at(mid).transform_point(0.0, 0.0).0;
+    let ltr = across(&run);
+    let _ = updated(&mut run, read(TextDirection::Rtl));
+    pump(&mut run);
     assert!(ltr > 1.0, "on its way: {ltr}");
-    assert_eq!(rtl, -ltr);
+    assert_eq!(across(&run), -ltr);
+}
+
+/// A value whose way over the node is none is shown by no layer, whatever the value alone says: a
+/// slide of a node with no width stays where it lies, one past what a float holds shows nothing,
+/// and each change of the value between them and a common one leaves no stale picture.
+///
+/// Red-check: let an update pass a node that has no layer to patch, or that has none left.
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/paint/layer_updates.rs
+///                 .any(|(owner, _)| owner == target)
+///         }) {
+/// -            return None;
+/// +            return Some(SmallVec::new());
+/// ```
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/paint/layer_updates.rs
+///             if fresh.len() != slots.indices.len() || OwnReach::of(&fresh) != slots.reach {
+/// -                return None;
+/// +                continue;
+/// ```
+pub(super) fn harness_an_animated_transform_that_loses_its_layer_is_repainted() {
+    let place = Rc::new(Cell::new(0.25));
+    let source = Placed {
+        changed: ChangeNotifier::new(),
+        across: Rc::clone(&place),
+    };
+    let mut run = button_in(RenderAnimatedTransform::<Sliding>::new(Rc::new(
+        source.clone(),
+    )));
+    let width = 5.0 * CHILD.width;
+    let shown = |run: &mut FrameRun, dx: f64| {
+        place.set(dx);
+        source.changed.notify_listeners();
+        run.pump();
+        (
+            run.draw_list().rects_of(Color::RED),
+            layer_motions(run).len(),
+        )
+    };
+    let at = |x: f64| vec![Rect::from_xywh(x, 0.0, CHILD.width, CHILD.height)];
+    assert_eq!(shown(&mut run, 0.5), (at(0.5 * width), 1));
+    // The product with the width overflows: no layer, though the value alone has one.
+    assert_eq!(shown(&mut run, f64::MAX), (vec![], 0));
+    assert_eq!(shown(&mut run, 0.25), (at(0.25 * width), 1));
+
+    // A node of no width, where every fraction is no way.
+    place.set(0.25);
+    let mut run = mounted(
+        box_node(Mounted::new(RenderAnimatedTransform::<Sliding>::new(
+            Rc::new(source.clone()),
+        )))
+        .child(
+            box_node(Mounted::new(RenderSizedOverflowBox::new(
+                Alignment::TOP_LEFT,
+                Size::new(0.0, CHILD.height),
+            )))
+            .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height)).label("button")),
+        ),
+    );
+    for dx in [0.5, 0.75] {
+        assert_eq!(shown(&mut run, dx), (at(0.0), 0), "at {dx} of nothing");
+    }
+}
+
+/// A slide that is under way all the time, at the fraction the test sets.
+#[derive(Debug, Clone)]
+struct Placed {
+    changed: ChangeNotifier,
+    across: Rc<Cell<f64>>,
+}
+
+impl Listenable for Placed {
+    fn listen(&self, listener: ListenerCallback) -> Subscription {
+        self.changed.listen(listener)
+    }
+    fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
+        self.changed.listen_with_recovery(relay)
+    }
+}
+
+impl Animation<TranslationFraction> for Placed {
+    fn value(&self) -> TranslationFraction {
+        TranslationFraction::new(self.across.get(), 0.0)
+    }
+    fn status(&self) -> AnimationStatus {
+        AnimationStatus::Forward
+    }
+    fn is_animating(&self) -> bool {
+        true
+    }
+    fn listen_status_with_recovery(&self, _: StatusObserver) -> Subscription {
+        self.changed.listen(Rc::new(|| {}))
+    }
+}
+
+/// A transform turns about its alignment and its origin together: either is set without clearing the
+/// other, and `None` takes one away alone.
+///
+/// Red-check: let an alignment clear the origin.
+/// ```diff
+/// src/layout/transform.rs
+/// -        self.view.alignment = alignment.into();
+/// +        self.view.alignment = alignment.into();
+/// +        self.view.origin = None;
+/// ```
+pub(super) fn harness_a_transform_pivots_about_its_alignment_and_its_origin() {
+    let double = || RenderTransform::new(Matrix4::scaling(2.0, 2.0, 1.0));
+    let right = Offset::new(10.0, 0.0);
+    for (name, config, corner) in [
+        ("neither", double(), (0.0, 0.0)),
+        ("origin", double().with_origin(right), (-10.0, 0.0)),
+        (
+            "both",
+            double()
+                .with_origin(right)
+                .with_alignment(Alignment::CENTER),
+            (-30.0, -20.0),
+        ),
+        (
+            "the other way",
+            double()
+                .with_alignment(Alignment::CENTER)
+                .with_origin(right),
+            (-30.0, -20.0),
+        ),
+        (
+            "no alignment",
+            double()
+                .with_origin(right)
+                .with_alignment(Alignment::CENTER)
+                .with_alignment(None),
+            (-10.0, 0.0),
+        ),
+    ] {
+        let run = mounted(
+            box_node(Mounted::new(config))
+                .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height)).label("button")),
+        );
+        let place = run
+            .owner()
+            .transform_to(run.id("button"), run.id("transform"))
+            .expect("the button is below the transform");
+        assert_eq!(place.transform_point(0.0, 0.0), corner, "{name}");
+    }
 }

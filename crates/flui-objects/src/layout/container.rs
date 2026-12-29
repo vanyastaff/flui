@@ -45,13 +45,14 @@ use flui_painting::paint::Paint;
 use flui_painting::styling::{BoxDecoration, Color, DecorationPaintOptions};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hit, Hooks, Kept, KidsOf, One, Reading, Render, RenderConfig, Room, Stated,
+    BoxLayout, Cx, Hit, Hooks, Kept, KidsOf, One, Pose, Reading, Render, RenderConfig, Room, Stated,
 };
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::traits::{Motion, PaintTransform};
 use flui_rendering::{RenderResult, RenderUpdateImpact};
 
 use crate::decoration_paint::paint_decoration;
+use crate::layout::transform_change;
 
 /// A render object that composes `Container`'s optional layers in one node.
 ///
@@ -129,30 +130,11 @@ impl ShownThrough {
         let matrix = self.matrix.as_deref()?;
         Some(PaintTransform::new(*matrix, self.motion))
     }
-
-    fn has_layer(&self) -> bool {
-        self.transform()
-            .is_some_and(|transform| transform.needs_layer())
-    }
 }
 
-/// A layer that is there before and after is patched; one that comes or goes, and a move without a
-/// layer, are a paint. Semantics and coordinates follow the matrix alone.
 fn view_change(shown: &ShownThrough, next: &ShownThrough) -> RenderUpdateImpact {
     let is_moved = shown.matrix != next.matrix;
-    let picture = match (shown.has_layer(), next.has_layer()) {
-        (true, true) if is_moved || shown.motion != next.motion => {
-            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
-        }
-        (true, true) => RenderUpdateImpact::NONE,
-        (false, false) if !is_moved => RenderUpdateImpact::NONE,
-        _ => RenderUpdateImpact::PAINT,
-    };
-    if is_moved {
-        picture | RenderUpdateImpact::SEMANTICS
-    } else {
-        picture
-    }
+    transform_change(shown.transform(), next.transform(), is_moved)
 }
 
 /// A track without a colour draws nothing.
@@ -405,7 +387,7 @@ impl Render for RenderContainer {
     type Children = One<BoxProtocol, Kept>;
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
-        .transform(|shown| shown.node.view.transform())
+        .transform(|shown| shown.node.view.transform().map(Pose::from))
         // The order of the stack, where `DecoratedBox` encloses `ColoredBox`, which encloses the
         // content.
         .paint(|shown, ctx| {

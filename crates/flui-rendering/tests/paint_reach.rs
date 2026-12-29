@@ -1229,7 +1229,7 @@ pub(crate) fn a_clip_hides_through_a_group_that_keeps_the_reach_of_what_it_skipp
 pub(crate) fn a_child_under_its_own_transform_is_not_hidden_by_where_it_was_laid_out() {
     let mut stage = Stage::mount(Window::new(), |i, strip| {
         if i == 4 {
-            box_node(RenderTransform::scale(1.0, 0.25)).child(strip)
+            box_node(Mounted::new(RenderTransform::scale(1.0, 0.25))).child(strip)
         } else {
             strip
         }
@@ -1256,7 +1256,7 @@ pub(crate) fn a_child_under_its_own_transform_is_not_hidden_by_where_it_was_laid
     })
     .label("window")
     .child(first)
-    .child(box_node(RenderTransform::scale(1.0, 0.25)).child(group));
+    .child(box_node(Mounted::new(RenderTransform::scale(1.0, 0.25))).child(group));
     let mut stage = Stage::of(root, strips);
     assert_eq!(
         stage.frame().len(),

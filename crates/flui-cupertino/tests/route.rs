@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_cupertino::{CupertinoApp, CupertinoButton};
-use flui_objects::{RenderAnimatedTransform, RenderDecoratedBox};
+use flui_objects::{RenderAnimatedTransform, RenderDecoratedBox, Sliding};
 use flui_protocol::geometry::LogicalPoint;
 use flui_sdk::animation::{Curve, curves};
 use flui_sdk::painting::styling::Color;
@@ -192,7 +192,7 @@ pub fn cupertino_route_casts_its_edge_shadow_only_while_moving() {
 /// whichever reads the larger `|dx|`.
 fn pushed_primary_slide_dx(t: &mut Tester<Headless<Unobserved>>) -> f64 {
     let mut frame = t.frame();
-    let transitions = frame.render_all::<RenderAnimatedTransform>();
+    let transitions = frame.render_all::<Mounted<RenderAnimatedTransform<Sliding>>>();
     assert_eq!(
         transitions.len(),
         4,

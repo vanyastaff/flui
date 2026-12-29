@@ -3,7 +3,8 @@
 
 use flui_foundation::geometry::{Lerp, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
-use flui_rendering::layout::{Hooks, Presented, Render, RenderConfig, Through};
+use flui_layer::{MotionTrack, TrackTime};
+use flui_rendering::layout::{Hooks, Presented, Render, RenderConfig, Sampled, Through, Track};
 
 use crate::shown::seen_elsewhere;
 
@@ -39,6 +40,19 @@ impl TranslationFraction {
     #[must_use]
     pub fn resolve(&self, size: Size) -> Offset {
         Offset::new(size.width * self.dx, size.height * self.dy)
+    }
+}
+
+impl Sampled for TranslationFraction {
+    fn is_usable(&self) -> bool {
+        self.dx.is_finite() && self.dy.is_finite()
+    }
+}
+
+/// Across and down.
+impl Track<TranslationFraction> for (MotionTrack, MotionTrack) {
+    fn has_settled_at(&self, value: &TranslationFraction, at: TrackTime) -> bool {
+        self.0.has_settled_at(&value.dx, at) && self.1.has_settled_at(&value.dy, at)
     }
 }
 

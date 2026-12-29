@@ -6,6 +6,7 @@
 
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_objects::RenderTransform;
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{FrameRun, Probe, TreeNode, box_node};
 use flui_semantics::{SemanticsRegion, SemanticsRegionKey};
 
@@ -32,7 +33,7 @@ const HUNDRED: [(&str, SetClip); 3] = [
 ];
 
 fn moved(name: &'static str) -> TreeNode {
-    box_node(RenderTransform::new(Matrix4::IDENTITY)).label(name)
+    box_node(Mounted::new(RenderTransform::new(Matrix4::IDENTITY))).label(name)
 }
 
 /// A box of no size with no node of its own over `children`, so that nothing of it hides how far

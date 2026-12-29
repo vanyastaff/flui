@@ -4259,7 +4259,7 @@ fn assert_container_matches_stack(spec: ContainerStackCase) {
     // apply unchanged; the leaf gets its own `"leaf"` label underneath.
     let build_child = || -> TreeNode {
         match child_overflow_transform {
-            Some(matrix) => box_node(RenderTransform::new(matrix))
+            Some(matrix) => box_node(Mounted::new(RenderTransform::new(matrix)))
                 .label("child")
                 .child(box_node(RenderColoredBox::new(CHILD_COLOR, child)).label("leaf")),
             None => box_node(RenderColoredBox::new(CHILD_COLOR, child)).label("child"),
@@ -4328,7 +4328,7 @@ fn assert_container_matches_stack(spec: ContainerStackCase) {
         .child(node);
     levels.push("margin");
     if let Some(transform) = transform {
-        node = box_node(RenderTransform::new(transform))
+        node = box_node(Mounted::new(RenderTransform::new(transform)))
             .label("transform")
             .child(node);
         levels.push("transform");
@@ -4853,13 +4853,25 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
         } | RenderUpdateImpact::SEMANTICS;
         assert_eq!(impact, expected, "{case}");
     }
-    // A transform with no child paints nothing, so it owns no layer to patch.
-    let mut childless = RenderTransform::new(turn);
-    assert_eq!(
-        childless.set_transform(Matrix4::rotation_z(0.2)),
-        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS,
-        "a childless transform repaints"
-    );
+    // A transform with no child paints nothing, so it has no layer, and no change brings one.
+    let mut childless = RenderTester::mount(
+        box_node(RenderFlex::row()).child(
+            box_node(Mounted::new(RenderRepaintBoundary))
+                .child(box_node(Mounted::new(RenderTransform::new(turn))).label("transform")),
+        ),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    for matrix in [turn, Matrix4::rotation_z(0.2)] {
+        let id = childless.id("transform");
+        flui_rendering::testing::update_render_object::<Mounted<RenderTransform>>(
+            childless.owner_mut(),
+            id,
+            |node| node.update(&mut RenderTransform::new(matrix)),
+        );
+        childless.pump();
+        assert!(!childless.structure().contains(&"Transform"), "{matrix:?}");
+    }
 }
 
 /// A singular matrix compresses the subtree below a pixel, so nothing is
@@ -5014,7 +5026,10 @@ fn harness_a_transform_of_no_depth_shows_and_hits_its_child() {
         (huge, "a determinant that overflows"),
     ] {
         for (holder, node) in [
-            ("RenderTransform", box_node(RenderTransform::new(matrix))),
+            (
+                "RenderTransform",
+                box_node(Mounted::new(RenderTransform::new(matrix))),
+            ),
             (
                 "RenderContainer",
                 box_node(Mounted::new(RenderContainer::new().with_transform(matrix))),
@@ -6606,9 +6621,9 @@ fn animated_scale(controller: &AnimationController) -> FrameRun {
     RenderTester::mount(
         box_node(RenderFlex::row()).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderAnimatedTransform::new(TransformMotion::Scale {
-                    scale: animation_from(controller),
-                }))
+                box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
+                    Rc::new(animation_from(controller)),
+                )))
                 .label("transform")
                 .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
             ),
@@ -6637,6 +6652,20 @@ fn tick_to(
 /// transform and the child on top of it. `RenderAnimatedOpacity` measures the
 /// same in this shape.
 const PATCH_REPAINTS: u64 = 1;
+
+/// Moves the run of `controller` to `millis` after its start, pumps one frame and returns `(nodes
+/// painted, structure)`.
+fn clock_to(
+    run: &mut FrameRun,
+    controller: &AnimationController,
+    millis: u64,
+) -> (u64, Vec<&'static str>) {
+    let before = run.owner().counters().nodes_painted;
+    controller.tick_at(Duration::from_millis(millis));
+    run.pump();
+    let painted = run.owner().counters().nodes_painted - before;
+    (painted, run.structure())
+}
 
 fn harness_animated_transform_tick_dirty_marking() {
     let controller = ticking_controller(100, 1.0);
@@ -6689,19 +6718,19 @@ fn harness_animated_transform_tick_dirty_marking() {
     let mut run = RenderTester::mount(
         box_node(RenderFlex::row()).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderAnimatedTransform::new(TransformMotion::Slide {
-                    offset,
-                    text_direction: TextDirection::Ltr,
-                }))
+                box_node(Mounted::new(RenderAnimatedTransform::<Sliding>::new(
+                    Rc::new(offset),
+                )))
                 .child(box_node(RenderColoredBox::red(40.0, 40.0))),
             ),
         ),
     )
     .with_constraints(loose(200.0))
     .run_frame();
-    let (crossing, structure) = tick_to(&mut run, &slide, 0.25);
+    slide.forward().expect("no build is running");
+    let (crossing, structure) = clock_to(&mut run, &slide, 25);
     assert!(structure.contains(&"Transform"), "{structure:?}");
-    let (patched, _) = tick_to(&mut run, &slide, 0.5);
+    let (patched, _) = clock_to(&mut run, &slide, 50);
     assert!(
         patched <= PATCH_REPAINTS && patched < crossing,
         "a moving translation patches its layer: {patched} painted, {crossing} on the crossing"
@@ -6754,9 +6783,9 @@ fn harness_animated_transform_translates_by_logical_pixels() {
     let mut run = RenderTester::mount(
         box_node(RenderFlex::row()).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderAnimatedTransform::new(TransformMotion::Translate {
-                    offset,
-                }))
+                box_node(Mounted::new(RenderAnimatedTransform::<Shifting>::new(
+                    Rc::new(offset),
+                )))
                 .label("transform")
                 .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
             ),
@@ -6765,7 +6794,8 @@ fn harness_animated_transform_translates_by_logical_pixels() {
     .with_constraints(loose(200.0))
     .run_frame();
     assert!(run.hit(20.0, 20.0).contains(&run.id("child")), "at rest");
-    let (crossing, structure) = tick_to(&mut run, &controller, 0.5);
+    controller.forward().expect("no build is running");
+    let (crossing, structure) = clock_to(&mut run, &controller, 50);
     assert!(structure.contains(&"Transform"), "{structure:?}");
     assert!(
         run.hit(35.0, 20.0).contains(&run.id("child"))
@@ -6779,7 +6809,7 @@ fn harness_animated_transform_translates_by_logical_pixels() {
         Some((30.0, 5.0)),
         "the offset is logical pixels, not a fraction of the 40 px child"
     );
-    let (patched, _) = tick_to(&mut run, &controller, 1.0);
+    let (patched, _) = clock_to(&mut run, &controller, 75);
     assert!(
         patched <= PATCH_REPAINTS && patched < crossing,
         "a moving translation patches its layer: {patched} painted, {crossing} on the crossing"
@@ -6799,9 +6829,11 @@ fn harness_animated_transform_singular_paints_and_hits_nothing() {
         "a child scaled to zero is not hit"
     );
     let mut run = run;
-    run.update::<RenderAnimatedTransform>(run.id("transform"), |node| {
+    run.update::<Mounted<RenderAnimatedTransform<Scaling>>>(run.id("transform"), |node| {
+        let mut next = RenderAnimatedTransform::new(Rc::new(controller.clone()))
+            .with_transform_hit_tests(false);
         assert_eq!(
-            node.set_transform_hit_tests(false),
+            node.update(&mut next),
             flui_rendering::RenderUpdateImpact::NONE
         );
     });
@@ -6832,9 +6864,9 @@ fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
             )
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
-                    box_node(RenderAnimatedTransform::new(TransformMotion::Scale {
-                        scale: animation_from(controller),
-                    }))
+                    box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
+                        Rc::new(animation_from(controller)),
+                    )))
                     .child(
                         annotated(
                             RenderSemanticsAnnotations::from_configuration(labelled(
@@ -6960,11 +6992,11 @@ fn harness_animated_transform_non_finite_sample_keeps_the_last_matrix() {
     let controller = ScriptedAnimation::new(0.5);
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderRepaintBoundary)).child(
-            box_node(RenderAnimatedTransform::new(TransformMotion::Scale {
-                scale: ProxyAnimation::new(
+            box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
+                Rc::new(ProxyAnimation::new(
                     std::rc::Rc::new(controller.clone()) as std::rc::Rc<dyn Animation<f64>>
-                ),
-            }))
+                )),
+            )))
             .label("transform")
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
         ),
@@ -7008,10 +7040,9 @@ fn harness_animated_transform_non_finite_sample_keeps_the_last_matrix() {
         std::rc::Rc::new(slide) as std::rc::Rc<dyn Animation<f64>>,
     )) as std::rc::Rc<dyn Animation<TranslationFraction>>);
     let run = RenderTester::mount(
-        box_node(RenderAnimatedTransform::new(TransformMotion::Slide {
-            offset,
-            text_direction: TextDirection::Ltr,
-        }))
+        box_node(Mounted::new(RenderAnimatedTransform::<Sliding>::new(
+            Rc::new(offset),
+        )))
         .label("transform")
         .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
@@ -7072,11 +7103,11 @@ fn harness_animated_transform_reads_only_its_cached_sample() {
         reads: Arc::clone(&reads),
     };
     let mut run = RenderTester::mount(
-        box_node(RenderAnimatedTransform::new(TransformMotion::Rotation {
-            turns: ProxyAnimation::new(
+        box_node(Mounted::new(RenderAnimatedTransform::<Turning>::new(
+            Rc::new(ProxyAnimation::new(
                 std::rc::Rc::new(counting) as std::rc::Rc<dyn Animation<f64>>
-            ),
-        }))
+            )),
+        )))
         .label("transform")
         .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
@@ -7098,8 +7129,14 @@ fn harness_animated_transform_reads_only_its_cached_sample() {
     controller.set_value(0.25).expect("no build is running");
     assert_eq!(
         reads.load(std::sync::atomic::Ordering::SeqCst),
+        after_mount,
+        "a tick only asks for a frame"
+    );
+    run.pump();
+    assert_eq!(
+        reads.load(std::sync::atomic::Ordering::SeqCst),
         after_mount + 1,
-        "a tick reads the animation exactly once, in the listener"
+        "the frame reads the animation once"
     );
 }
 
@@ -7108,9 +7145,9 @@ fn harness_animated_transform_releases_proxy_after_tree_drop() {
     let parent: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller);
     let weak = std::rc::Rc::downgrade(&parent);
     let run = RenderTester::mount(
-        box_node(RenderAnimatedTransform::new(TransformMotion::Scale {
-            scale: ProxyAnimation::new(parent),
-        }))
+        box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
+            Rc::new(ProxyAnimation::new(parent)),
+        )))
         .child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
     .with_constraints(loose(200.0))
@@ -7123,7 +7160,7 @@ fn harness_animated_transform_releases_proxy_after_tree_drop() {
     assert!(
         weak.upgrade().is_none(),
         "dropping the tree without a detach must release the animation: the tick listener \
-         holds the proxy weakly"
+         names the node alone"
     );
 }
 
@@ -9088,7 +9125,7 @@ fn harness_a_moved_region_painter_retires_the_handlers_it_replaces_after_the_pha
             0.0, 0.0, 0.0, 0.0,
         ))))
         .child(
-            box_node(RenderTransform::new(Matrix4::IDENTITY))
+            box_node(Mounted::new(RenderTransform::new(Matrix4::IDENTITY)))
                 .label("transform")
                 .child(paint),
         ),
@@ -9101,10 +9138,10 @@ fn harness_a_moved_region_painter_retires_the_handlers_it_replaces_after_the_pha
     invalid.set(true);
     let transform = run.id("transform");
     let move_to = |run: &mut flui_rendering::testing::FrameRun, x| {
-        flui_rendering::testing::update_render_object::<RenderTransform>(
+        flui_rendering::testing::update_render_object::<Mounted<RenderTransform>>(
             run.owner_mut(),
             transform,
-            |node| node.set_transform(Matrix4::translation(x, 0.0, 0.0)),
+            |node| node.update(&mut RenderTransform::new(Matrix4::translation(x, 0.0, 0.0))),
         );
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()))
     };
@@ -9661,7 +9698,7 @@ fn harness_exclude_semantics_drops_descendant_content_but_keeps_layout() {
 
 fn harness_transform_paints_with_transform_layer() {
     let run = RenderTester::mount(
-        box_node(RenderTransform::uniform_scale(2.0))
+        box_node(Mounted::new(RenderTransform::uniform_scale(2.0)))
             .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -10336,20 +10373,22 @@ fn follower_overlay(follower: RenderFollowerLayer) -> TreeNode {
 /// resolution puts the child at (25, 30)-(55, 60) instead.
 fn harness_follower_layer_hit_tests_under_a_scaled_leader() {
     let link = LayerLink::new();
-    let scaled = box_node(RenderTransform::new(Matrix4::scaling(2.0, 2.0, 1.0)))
-        .with_stack_parent_data(
-            StackParentData::new()
-                .with_top(0.0)
-                .with_left(0.0)
-                .with_width(150.0)
-                .with_height(150.0),
-        )
-        .child(
-            box_node(Mounted::new(RenderPadding::new(EdgeInsets::new(
-                30.0, 0.0, 0.0, 25.0,
-            ))))
-            .child(box_node(Mounted::new(RenderLeaderLayer::new(link))).label("leader")),
-        );
+    let scaled = box_node(Mounted::new(RenderTransform::new(Matrix4::scaling(
+        2.0, 2.0, 1.0,
+    ))))
+    .with_stack_parent_data(
+        StackParentData::new()
+            .with_top(0.0)
+            .with_left(0.0)
+            .with_width(150.0)
+            .with_height(150.0),
+    )
+    .child(
+        box_node(Mounted::new(RenderPadding::new(EdgeInsets::new(
+            30.0, 0.0, 0.0, 25.0,
+        ))))
+        .child(box_node(Mounted::new(RenderLeaderLayer::new(link))).label("leader")),
+    );
 
     let run = RenderTester::mount(
         box_node(RenderStack::new())
@@ -10377,15 +10416,17 @@ fn harness_follower_layer_hit_tests_under_a_scaled_leader() {
 /// after subtracting the layout offset would hit-test x = 10-30 instead.
 fn harness_follower_layer_hit_tests_where_its_offset_content_paints() {
     let link = LayerLink::new();
-    let scaled = box_node(RenderTransform::new(Matrix4::scaling(2.0, 2.0, 1.0)))
-        .with_stack_parent_data(
-            StackParentData::new()
-                .with_top(0.0)
-                .with_left(0.0)
-                .with_width(150.0)
-                .with_height(150.0),
-        )
-        .child(box_node(Mounted::new(RenderLeaderLayer::new(link))).label("leader"));
+    let scaled = box_node(Mounted::new(RenderTransform::new(Matrix4::scaling(
+        2.0, 2.0, 1.0,
+    ))))
+    .with_stack_parent_data(
+        StackParentData::new()
+            .with_top(0.0)
+            .with_left(0.0)
+            .with_width(150.0)
+            .with_height(150.0),
+    )
+    .child(box_node(Mounted::new(RenderLeaderLayer::new(link))).label("leader"));
     let overlay = box_node(Mounted::new(RenderRepaintBoundary))
         .with_stack_parent_data(
             StackParentData::new()
@@ -10504,8 +10545,10 @@ fn harness_follower_layer_hides_with_a_clipped_leader() {
                     .with_height(100.0),
             )
             .child(
-                box_node(RenderTransform::new(Matrix4::translation(0.0, scroll, 0.0)))
-                    .child(box_node(Mounted::new(RenderLeaderLayer::new(link))).label("leader")),
+                box_node(Mounted::new(RenderTransform::new(Matrix4::translation(
+                    0.0, scroll, 0.0,
+                ))))
+                .child(box_node(Mounted::new(RenderLeaderLayer::new(link))).label("leader")),
             );
 
         let run = RenderTester::mount(box_node(RenderStack::new()).child(viewport).child(
@@ -18969,7 +19012,7 @@ fn harness_theater_skips_leading_children_in_layout_paint_and_hit_test() {
 /// compose every level, outermost first.
 fn harness_transform_to_composes_a_whole_chain() {
     let run = RenderTester::mount(
-        box_node(RenderTransform::uniform_scale(2.0))
+        box_node(Mounted::new(RenderTransform::uniform_scale(2.0)))
             .label("root")
             .child(
                 box_node(Mounted::new(RenderFractionalTranslation::translated(
@@ -20349,6 +20392,14 @@ fn family_clips_and_effects() {
             (
                 "an_animated_transforms_track_follows_its_node",
                 transform_motion::harness_an_animated_transforms_track_follows_its_node,
+            ),
+            (
+                "an_animated_transform_that_loses_its_layer_is_repainted",
+                transform_motion::harness_an_animated_transform_that_loses_its_layer_is_repainted,
+            ),
+            (
+                "a_transform_pivots_about_its_alignment_and_its_origin",
+                transform_motion::harness_a_transform_pivots_about_its_alignment_and_its_origin,
             ),
             (
                 "a_moving_translation_owns_a_layer",

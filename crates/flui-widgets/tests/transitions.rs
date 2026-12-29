@@ -28,7 +28,8 @@ use flui_foundation::geometry::{RelativeRect, Size};
 use flui_foundation::{RenderId, TextDirection};
 use flui_objects::{
     RenderAnimatedAlign, RenderAnimatedDecoratedBox, RenderAnimatedInset, RenderAnimatedSizeFactor,
-    RenderAnimatedTransform, RenderSemanticsAnnotations, TranslationFraction,
+    RenderAnimatedTransform, RenderSemanticsAnnotations, Scaling, Sliding, TranslationFraction,
+    Turning,
 };
 use flui_painting::styling::BoxDecoration;
 use flui_painting::styling::Color;
@@ -224,9 +225,24 @@ fn relative(node: &RenderGeometry, child: &RenderGeometry) -> Matrix4 {
     node * child.to_window.expect("the child is laid out")
 }
 
+/// The nodes of the slides, scales and rotations of the frame, in tree order; a tree holds one of
+/// the three.
+fn transforms(t: &mut Tester) -> Vec<RenderGeometry> {
+    let mut frame = t.frame();
+    let mut kinds = [
+        frame.render_all::<Mounted<RenderAnimatedTransform<Sliding>>>(),
+        frame.render_all::<Mounted<RenderAnimatedTransform<Scaling>>>(),
+        frame.render_all::<Mounted<RenderAnimatedTransform<Turning>>>(),
+    ];
+    kinds.sort_by_key(Vec::len);
+    let [none, nor_here, all] = kinds;
+    assert!(none.is_empty() && nor_here.is_empty(), "one kind in a tree");
+    all
+}
+
 /// The `index`-th transition node of the frame.
 fn transform_node(t: &mut Tester, index: usize) -> RenderGeometry {
-    t.frame().render_all::<RenderAnimatedTransform>()[index]
+    transforms(t)[index]
 }
 
 /// The child of the `index`-th transition node, mapped into that node.
@@ -738,6 +754,109 @@ pub(crate) fn swapping_the_animation_keeps_the_render_object() {
     );
 }
 
+/// A slide is drawn in a layer while a run holds its animation, and stands as a plain move once none
+/// does: also a run that is stopped where it is, which brings no new value.
+///
+/// Red-check: read a value that no run holds as one under way.
+/// ```diff
+/// /crates/flui-rendering/src/layout/tracked.rs
+/// -        let motion = Motion::when(source.is_animating());
+/// +        let motion = Motion::when(source.is_animating() || true);
+/// ```
+pub(crate) fn a_slide_that_stops_where_it_is_gives_its_layer_up() {
+    let c = controller();
+    let slide = SlideTransition::new(fraction(&c, TranslationFraction::new(1.0, 0.0)));
+    let mut t = Tester::mount(loosely(slide.child(child_box())));
+    let layers = |t: &mut Tester| t.frame().transforms().len();
+    c.forward().expect("no build is running");
+    c.tick_at(Duration::ZERO);
+    c.tick_at(Duration::from_millis(150));
+    t.pump();
+    assert_eq!(layers(&mut t), 1, "under way");
+    let half = matrix(&mut t, 0);
+    assert_matrix(half, slide_by(0.5, 0.0), "half-way");
+
+    c.stop().expect("no build is running");
+    let report = frame(&mut t);
+    assert_no_rebuild(&report, "a stop");
+    assert_eq!(layers(&mut t), 0, "at rest");
+    assert_eq!(matrix(&mut t, 0), half, "where it stopped");
+}
+
+/// A scale whose reading panics keeps the last one, picture and hits alike, and takes the next one
+/// that can be read.
+pub(crate) fn a_reading_that_panics_leaves_the_transition_where_it_was() {
+    #[derive(Clone, Debug)]
+    struct Failing {
+        of: AnimationController,
+        fails: std::rc::Rc<std::cell::Cell<Option<Asked>>>,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Asked {
+        Value,
+        Running,
+    }
+    impl Failing {
+        fn asked(&self, what: Asked) {
+            assert!(self.fails.get() != Some(what), "{what:?} fails");
+        }
+    }
+    impl flui_foundation::Listenable for Failing {
+        fn listen(
+            &self,
+            listener: flui_foundation::ListenerCallback,
+        ) -> flui_foundation::Subscription {
+            self.of.listen(listener)
+        }
+        fn listen_with_recovery(
+            &self,
+            relay: flui_foundation::ListenerObserver,
+        ) -> flui_foundation::Subscription {
+            self.of.listen_with_recovery(relay)
+        }
+    }
+    impl Animation<f64> for Failing {
+        fn value(&self) -> f64 {
+            self.asked(Asked::Value);
+            self.of.value()
+        }
+        fn status(&self) -> flui_animation::AnimationStatus {
+            self.of.status()
+        }
+        fn is_animating(&self) -> bool {
+            self.asked(Asked::Running);
+            self.of.is_animating()
+        }
+        fn listen_status_with_recovery(
+            &self,
+            observer: flui_animation::StatusObserver,
+        ) -> flui_foundation::Subscription {
+            self.of.listen_status_with_recovery(observer)
+        }
+    }
+
+    let c = controller();
+    c.set_value(0.5).expect("no build is running");
+    let fails = std::rc::Rc::new(std::cell::Cell::new(None));
+    let animation = std::rc::Rc::new(Failing {
+        of: c.clone(),
+        fails: std::rc::Rc::clone(&fails),
+    });
+    let mut t = Tester::mount(loosely(ScaleTransition::new(animation).child(child_box())));
+    for (asked, value) in [(Asked::Value, 0.25), (Asked::Running, 1.0)] {
+        let before = matrix(&mut t, 0);
+        fails.set(Some(asked));
+        c.set_value(value).expect("no build is running");
+        // Whether the host raises the failure of this frame or reports it later is its own rule.
+        let _reported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.pump()));
+        fails.set(None);
+        assert_eq!(matrix(&mut t, 0), before, "{asked:?}: the last reading");
+        c.set_value(value / 2.0).expect("no build is running");
+        t.pump();
+        assert_matrix(matrix(&mut t, 0), scale_by(value / 2.0), "the next one");
+    }
+}
+
 /// The same of a decoration, whose animation is a field of the render object: the new one is shown
 /// on the frame of the swap, and a side that changed with it is too.
 pub(crate) fn swapping_the_decoration_keeps_the_render_object() {
@@ -799,7 +918,7 @@ pub(crate) fn unmounted_transition_leaves_its_sibling_ticking() {
     t.replace_root(loosely(Column::new((ScaleTransition::new(scalar(&c))
         .child(child_box())
         .boxed(),))));
-    assert_eq!(t.frame().render_all::<RenderAnimatedTransform>().len(), 1);
+    assert_eq!(transforms(&mut t).len(), 1);
     c.set_value(0.25).expect("no build is running");
     let report = frame(&mut t);
     assert_no_rebuild(&report, "a tick after the removal");

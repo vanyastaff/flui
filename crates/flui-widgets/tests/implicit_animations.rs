@@ -1992,15 +1992,10 @@ pub(crate) fn implicit_widgets_land_on_their_target_under_reduced_motion() {
     land(
         |on| {
             AnimatedSlide::new(TranslationFraction::new(if on { 1.0 } else { 0.0 }, 0.0))
-                .child(SizedBox::new(20.0, 20.0))
+                .child(probe(CHILD, SizedBox::new(20.0, 20.0)))
                 .duration(slow)
         },
-        |t| {
-            t.frame()
-                .transforms()
-                .first()
-                .map_or(0.0, |matrix| matrix[(0, 3)])
-        },
+        |t| origin_of(t, CHILD).dx,
         100.0,
         "slide",
     );
