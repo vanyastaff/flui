@@ -2,12 +2,8 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
-<<<<<<< HEAD
 - **Revised:** 2026-12-29: §3, a surface has levels, and a material is read anisotropically; §4, a view has
   a child for each of several instances.
-=======
-- **Revised:** 2026-12-29: §3, a surface has levels, and a material is read anisotropically.
->>>>>>> origin/main
 - **Related:** [ADR-0436](ADR-0436-a-tilted-card-is-its-live-subtree-under-a-perspective-transform-and-a-scene-view-picks-meshes-by-raycast.md)
   §3 (the decision this builds: a mesh's surface is a child subtree of the scene view),
   [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
@@ -167,11 +163,6 @@ turned face keeps the detail it does not shorten. Two adapters may place those p
 [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
 §5 rules out for an image drawn in 2D: there one map holds for the whole draw and the host names the
 points, where a face under a perspective camera has another at each pixel.
-<<<<<<< HEAD
-=======
-
-### 4. `RenderScene3dView` holds the child and the hit enters it
->>>>>>> origin/main
 
 ### 4. `RenderScene3dView` holds the children and the hit enters the nearest
 
@@ -214,13 +205,9 @@ Scene3dView::new(scene)
 - Bad, because the child's paint transform, `RenderGeometry::to_window` and semantics bounds are
   its flat layout at the view's origin, not where the mesh shows it: the surface is not projected
   for assistive technology, and an input method's caret rectangle under it is wrong.
-<<<<<<< HEAD
 - Good, because several children stand in one 3D space, seen and hit by the depth the scene draws by.
 - Bad, because every child is recorded and rasterised in each frame that draws the scene, one on a face
   turned away from the camera included.
-=======
-- Bad, because one view binds one surface, to one instance.
->>>>>>> origin/main
 - Bad, because the surface's resolution is the device scale of the view: a surface shown larger than its
   size is magnified. Its levels cost a pass each in every frame that draws the scene, five for a surface
   of 32 texels a side or more.
