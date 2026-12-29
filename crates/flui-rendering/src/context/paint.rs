@@ -57,6 +57,7 @@ use flui_layer::{
 use flui_painting::paint::{BlendMode, Clip, Shader};
 use flui_painting::{Canvas, DamageExtent, DisplayList, MeasuringCanvas, RecordingCanvas};
 
+use crate::delegates::InkMotion;
 use crate::pipeline::{TextContextMut, TextSource, lend_text};
 use crate::traits::{PaintClip, PaintOpacity, PaintTransform};
 
@@ -924,6 +925,15 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.push_scope(FragmentScope::Tint(track));
         f(self);
         self.rec.pop_scope();
+    }
+
+    /// Draws with `draw` ink of this node's own that moves by `motion`: recorded once and drawn by
+    /// the raster side at each tick (ADR-0439 §2). [`InkMotion`] says in what order its parts apply.
+    ///
+    /// A track that settles stays in the scene until the node paints without it: a node whose
+    /// motion ends answers [`RenderBox::track_settled`](crate::traits::RenderBox::track_settled).
+    pub fn draw_in_motion(&mut self, motion: &InkMotion, draw: impl FnOnce(&mut Canvas)) {
+        (self.rec).within(motion.scopes(), |recorder| draw(recorder.canvas()));
     }
 
     /// Samples and filters the backdrop behind everything recorded inside

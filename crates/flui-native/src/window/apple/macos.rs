@@ -388,9 +388,7 @@ impl MacOSWindowState {
 impl std::fmt::Debug for MacOSWindow {
     // Hand-written: `ns_window` is shown by its address (its `Debug` would
     // message the object), and `WindowDelivery` is a callback payload; neither
-    // has a useful Debug form. `owner` (the dispatch lane) has no useful Debug
-    // representation either, so it is skipped along with them by
-    // `finish_non_exhaustive`.
+    // has a useful Debug form, so `finish_non_exhaustive` skips them.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MacOSWindow")
             .field("ns_window", &self.native_key())
@@ -580,12 +578,6 @@ impl MacOSWindow {
         } = opening.geometry;
         let placed_at = opening.at;
         let mut options = opening.options;
-        // A window's owner lane is the AppKit main queue — the one lane all
-        // other process AppKit traffic already serializes on (see
-        // `owner::apple::macos::owner_lane`) — which runs on the main thread
-        // the window is made on.
-        let owner = crate::owner::apple::macos::owner_queue();
-        let owner_is_main = true;
         options.frame = options
             .frame
             .at_open(&appkit_window_capabilities(windows.facts));
@@ -764,8 +756,6 @@ impl MacOSWindow {
         let this = ContentViewRef {
             view: objc_address(&content_view),
             closed: Arc::clone(&closed),
-            owner,
-            owner_is_main,
         };
         ns_window.setContentView(Some(&content_view));
         // The scale the window's metrics, and so its drawables, are sized by.
@@ -826,8 +816,6 @@ impl MacOSWindow {
 
         let redraw = Arc::new(MacOSRedraw::new(
             MainWeakWindow::new(&window, main),
-            owner,
-            owner_is_main,
             Arc::clone(content_view::frames(&window.view)),
         ));
         assert!(
@@ -1431,7 +1419,7 @@ impl PlatformWindow for MacOSWindow {
             .request(at, flui_platform::EventTime::now());
         if let Some((tick, delay)) = armed {
             let redraw = self.redraw();
-            schedule_timed_frame(redraw.owner(), redraw.window(), tick, delay);
+            schedule_timed_frame(redraw.window(), tick, delay);
         }
     }
 
@@ -2053,21 +2041,17 @@ impl MacOSWindow {
             return;
         };
         let window = self.redraw().window();
-        crate::owner::apple::macos::exec_after_on_owner(
-            crate::owner::apple::macos::owner_queue(),
-            delay,
-            move || {
-                let Some(window) = window.upgrade() else {
-                    return;
-                };
-                let mut read = window.wait_end_read.get();
-                let live = read.fired(end);
-                window.wait_end_read.set(read);
-                if live {
-                    window.publish_state();
-                }
-            },
-        );
+        crate::owner::apple::macos::exec_after_on_owner(delay, move || {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let mut read = window.wait_end_read.get();
+            let live = read.fired(end);
+            window.wait_end_read.set(read);
+            if live {
+                window.publish_state();
+            }
+        });
     }
 
     /// The window as AppKit reports it now; rectangles that describe no
@@ -2541,23 +2525,19 @@ impl MacOSWindow {
     /// a command admitted under the old one is superseded, not failed.
     fn read_again_when_the_step_gives_up(&self) {
         let window = self.redraw().window();
-        crate::owner::apple::macos::exec_after_on_owner(
-            crate::owner::apple::macos::owner_queue(),
-            ANIMATION_LIMIT,
-            move || {
-                let Some(window) = window.upgrade() else {
-                    return;
-                };
-                let gave_up = window
-                    .state
-                    .borrow_mut()
-                    .sequence
-                    .expire(std::time::Instant::now());
-                if gave_up {
-                    window.publish_state();
-                }
-            },
-        );
+        crate::owner::apple::macos::exec_after_on_owner(ANIMATION_LIMIT, move || {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let gave_up = window
+                .state
+                .borrow_mut()
+                .sequence
+                .expire(std::time::Instant::now());
+            if gave_up {
+                window.publish_state();
+            }
+        });
     }
 
     /// The window asked AppKit for `asked`, or AppKit started a transition

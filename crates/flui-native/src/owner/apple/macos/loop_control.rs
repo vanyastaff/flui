@@ -24,7 +24,7 @@ use flui_platform::capability::{DockEntry, DockMenu};
 use flui_platform::{Launch, SessionEndAnswer, SessionEndPhase};
 
 use super::owner_lane::{
-    exec_after_on_owner, exec_async_on_owner, owner_queue, report_contained_panic,
+    exec_after_on_owner, exec_async_on_owner, report_contained_panic,
     run_cleanup_guarded as cleanup_step,
 };
 use crate::{
@@ -131,7 +131,7 @@ impl LoopControl {
             let weak = weak.clone();
             let owner_signal = crate::owner::signal::OwnerSignal::new(Arc::new(move || {
                 let weak = weak.clone();
-                exec_async_on_owner(owner_queue(), move || {
+                exec_async_on_owner(move || {
                     cleanup_step(|| {
                         let main = MainThreadMarker::new()
                             .expect("BUG: the owner queue is the AppKit main queue");
@@ -191,7 +191,7 @@ impl LoopControl {
     /// process go, must not happen under the code that dropped the block.
     pub(super) fn session_end_released(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        exec_async_on_owner(owner_queue(), move || {
+        exec_async_on_owner(move || {
             cleanup_step(|| {
                 let main =
                     MainThreadMarker::new().expect("BUG: the owner queue is the AppKit main queue");
@@ -222,7 +222,7 @@ impl LoopControl {
         match self.gate(main, TerminateGate::terminate_requested) {
             Termination::Quit => {
                 let weak = Arc::downgrade(self);
-                exec_async_on_owner(owner_queue(), move || {
+                exec_async_on_owner(move || {
                     cleanup_step(|| {
                         let main = MainThreadMarker::new()
                             .expect("BUG: the owner queue is the AppKit main queue");
@@ -306,7 +306,7 @@ impl LoopControl {
         body: impl FnOnce(&Arc<Self>, MainThreadMarker) + Send + 'static,
     ) {
         let weak = Arc::downgrade(self);
-        exec_after_on_owner(owner_queue(), delay, move || {
+        exec_after_on_owner(delay, move || {
             let main =
                 MainThreadMarker::new().expect("BUG: the owner queue is the AppKit main queue");
             if let Some(control) = weak.upgrade() {
@@ -410,7 +410,7 @@ impl LoopControl {
     /// Queue a drain of the owed reopens on the main queue.
     fn queue_drain(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        exec_async_on_owner(owner_queue(), move || {
+        exec_async_on_owner(move || {
             cleanup_step(|| {
                 let main =
                     MainThreadMarker::new().expect("BUG: the owner queue is the AppKit main queue");
@@ -441,7 +441,7 @@ impl LoopControl {
             .request(&self.owner_signal, explicit_quit)
         {
             let weak = Arc::downgrade(self);
-            exec_async_on_owner(owner_queue(), move || {
+            exec_async_on_owner(move || {
                 let main =
                     MainThreadMarker::new().expect("BUG: the owner queue is the AppKit main queue");
                 if let Some(control) = weak.upgrade() {

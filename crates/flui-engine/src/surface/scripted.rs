@@ -7,6 +7,11 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+#[cfg(test)]
+use crate::device::clear::ClearColor;
+use crate::frame::present_damage::PresentDamage;
+use crate::surface::configuration::SurfaceOffer;
+
 /// What one acquisition of a test's window slot answers instead of its
 /// surface, which on wgpu's no-op backend hands out no texture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,4 +176,36 @@ impl Drop for ScriptedImage {
             self.dropped_by_an_unwind.fetch_add(1, Ordering::Relaxed);
         }
     }
+}
+
+/// What stands in for a window slot's surface in a test, and what the slot's frames
+/// left for it to read.
+#[derive(Default)]
+pub(crate) struct SlotDoubles {
+    /// What each acquire answers instead of the surface, in a test of a
+    /// surface no GPU presents to.
+    pub(crate) acquire_answers: Option<AcquireScript>,
+    /// What the surface offers instead of what the adapter reports, in a test
+    /// of a configuration the no-op adapter cannot offer (an HDR pair).
+    pub(crate) offered: Option<Arc<SurfaceOffer>>,
+    /// Whether the slot's surface is a placeholder from another
+    /// `wgpu::Instance` (the no-op factory paired with a hardware
+    /// `HeadlessRenderer` device), so reconfigures skip
+    /// `wgpu::Surface::configure`.
+    pub(super) is_surface_scripted: bool,
+    /// What each configure in a mode other than `Fifo` answers instead of the
+    /// device; `None` keeps the device's answer.
+    #[cfg(test)]
+    pub(crate) configure_script: Option<ScriptedConfigure>,
+    /// Make the next configure of a configured surface panic.
+    #[cfg(test)]
+    pub(crate) panic_in_next_configure: bool,
+    /// The damage each present was handed, in order.
+    pub(super) presented_damage: Vec<PresentDamage>,
+    /// The last scripted swapchain texture the slot presented, kept for
+    /// readback in `flui_engine::testing`.
+    pub(super) last_presented: Option<wgpu::Texture>,
+    /// What each frame drawn to the surface cleared to, in order.
+    #[cfg(test)]
+    pub(super) presented_clears: Vec<ClearColor>,
 }
