@@ -164,10 +164,11 @@ impl Order<'_> {
     }
 
     fn filter(&mut self, mut filter: Box<FilterOp>) {
-        let Some(quads) = filter.placed_quads(self.attachment) else {
+        let Some(mut quads) = filter.placed_quads(self.attachment) else {
             self.apart(DrawItem::Filter(filter));
             return;
         };
+        filter.color_in_its_quad(&mut quads);
         let content = self.number();
         filter.shown_as = Some(content);
         let (width, height) = filter.makes().size();

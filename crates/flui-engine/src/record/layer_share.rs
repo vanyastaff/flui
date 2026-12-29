@@ -94,6 +94,9 @@ impl Sharing<'_> {
         // What lies inside a layer first: with nothing between its segments it is one, which may share.
         for item in &mut items[held.clone()] {
             self.inside(item, pixels);
+            if let DrawItem::OpacityLayer(layer) = item {
+                layer.color_in_its_quad(pixels);
+            }
         }
         let end = share_in(items, held.clone(), pixels, self.pool);
         let (pool, shown) = (&mut *self.pool, &mut self.shown);
@@ -290,6 +293,7 @@ fn join(one: &mut PendingOpacityLayer, two: &mut PendingOpacityLayer) -> bool {
     shared.others.push(OwnedQuad {
         bounds: two.bounds,
         opacity: two.opacity,
+        coloring: two.coloring.take(),
         clip: two.composite_clip.take(),
     });
     if let Some(more) = two.shared.take() {

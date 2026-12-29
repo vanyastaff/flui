@@ -1840,6 +1840,8 @@ pub(crate) struct PendingOpacityLayer {
     /// the paint's mode, Porter-Duff or advanced, for `saveLayer` with an
     /// explicit one.
     pub(crate) blend: BlendMode,
+    /// The last of its filters, where the quad that shows it applies them (`record::layer_share`).
+    pub(crate) coloring: Option<Box<crate::record::image_source::ImageColoring>>,
     /// Color-filter chain applied to the rendered layer before compositing.
     ///
     /// Forwarded from [`SavedLayer::filters`](crate::record::compositor::SavedLayer::filters) at restore time. Empty chain =

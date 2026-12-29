@@ -194,8 +194,6 @@ mod tests {
 
         let nearest = &filters.color_matrix().sampler;
         assert_eq!(nearest, &filters.color_chain().sampler);
-        assert_eq!(nearest, &filters.mode().sampler);
-        assert_eq!(nearest, &filters.gamma().sampler);
         assert_eq!(nearest, &filters.morphology().sampler);
         assert_eq!(nearest, &filters.resample().nearest_sampler);
         assert_eq!(nearest, &filters.advanced_blend().nearest_sampler);
@@ -218,10 +216,8 @@ mod tests {
             ("BLUR", shaders::BLUR),
             ("COLOR_CHAIN", shaders::COLOR_CHAIN),
             ("COLOR_MATRIX", shaders::COLOR_MATRIX),
-            ("GAMMA", shaders::GAMMA),
             ("LUT_1D", shaders::LUT_1D),
             ("LUT_3D", shaders::LUT_3D),
-            ("MODE", shaders::MODE),
             ("MORPHOLOGY", shaders::MORPHOLOGY),
             ("RESAMPLE", shaders::RESAMPLE),
         ];
