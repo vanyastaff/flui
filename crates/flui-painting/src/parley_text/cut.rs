@@ -112,8 +112,8 @@ pub(super) struct Fitted {
 /// whether or not it fits.
 ///
 /// What is kept grows from nothing by one unit after the other, in an order the width has no
-/// say in, so a wider box never takes back what a narrower one shows, and a box as wide as
-/// what is shown shows the same.
+/// say in, so a wider box never takes back what a narrower one shows. A box as wide as what is
+/// shown shows the same, unless a unit of it moves the pen back.
 pub(super) fn fit(
     line: &[Unit],
     width: f32,
@@ -150,6 +150,8 @@ pub(super) fn fit(
     // The units before `head` and those from `tail` on are kept.
     let (mut head, mut tail) = (0, end);
     let (mut before, mut after) = (0.0_f32, 0.0_f32);
+    // A unit that moves the pen back is kept by a box that has room for the one before it.
+    let mut least = 0.0_f32;
     let more = loop {
         let at_start = match overflow {
             TextOverflow::StartEllipsis => false,
@@ -182,9 +184,9 @@ pub(super) fn fit(
         if shown > width {
             break if below { shown } else { shown.min(whole) };
         }
+        least = least.max(shown);
         (head, tail, before, after) = (next_head, next_tail, next_before, next_after);
     };
-    let nothing = head == 0 && tail == end;
     let shown = before + after + ellipsis;
     // The white space that ends the line is next to the ellipsis where that ends it.
     let (tail, hang) = if tail == end {
@@ -196,7 +198,7 @@ pub(super) fn fit(
         hidden: Some(head..tail),
         shown,
         hang,
-        least: if nothing { 0.0 } else { shown },
+        least,
         more,
     }
 }

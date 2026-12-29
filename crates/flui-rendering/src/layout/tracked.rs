@@ -9,7 +9,7 @@ use flui_animation::Animation;
 use flui_foundation::Subscription;
 use flui_foundation::geometry::{Offset, RelativeRect, Size};
 use flui_foundation::panic::FirstPanic;
-use flui_layer::{BlurTrack, MeshTrack, MotionTrack, TrackTime};
+use flui_layer::{BlurTrack, LensMix, LensTrack, MeshTrack, MotionTrack, TrackTime};
 use flui_painting::Alignment;
 use flui_painting::styling::{BoxDecoration, MeshGradient};
 
@@ -52,6 +52,12 @@ impl Sampled for RelativeRect {
 }
 
 impl Sampled for MeshGradient {
+    fn is_usable(&self) -> bool {
+        true
+    }
+}
+
+impl Sampled for LensMix {
     fn is_usable(&self) -> bool {
         true
     }
@@ -177,6 +183,15 @@ impl Track<MeshGradient> for MeshTrack {
 impl<V: Sampled, T: Track<V>> Track<InMotion<V>> for T {
     fn has_settled_at(&self, value: &InMotion<V>, at: TrackTime) -> bool {
         T::has_settled_at(self, &value.value, at)
+    }
+}
+
+/// `None` is no lens, which no track leads to.
+impl Track<Option<LensMix>> for LensTrack {
+    fn has_settled_at(&self, value: &Option<LensMix>, at: TrackTime) -> bool {
+        self.settles_at() <= at
+            && self.settles_at() != TrackTime::REST
+            && value.as_ref() == Some(self.rest())
     }
 }
 

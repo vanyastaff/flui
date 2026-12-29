@@ -8,14 +8,13 @@
 //! layouts every variant is created against. [`PipelineKey::from_paint`]
 //! decides which variant a [`Paint`](flui_painting::paint::Paint) needs, and the free functions are the mode
 //! tables for how a mode blends (`blend_state_for`, `weighted_blend_state`)
-//! and whether its coverage folds into alpha (`coverage_must_not_fold`,
-//! `needs_portable`). The name is `Variants`, not `Cache`, because
+//! and whether its coverage reaches the blender (`needs_portable`). The name is `Variants`, not `Cache`, because
 //! `wgpu::PipelineCache` is the driver's compiled-pipeline cache that
 //! `pipelines/store.rs` keeps between runs.
 
 use rustc_hash::FxHashMap;
 
-use flui_painting::paint::{BlendMode, CoverageClass};
+use flui_painting::paint::BlendMode;
 use wgpu::RenderPipeline;
 
 use crate::device::pipeline_descriptor::{PipelineDescriptor, Stage};
@@ -163,7 +162,7 @@ pub(crate) fn weighted_blend_state(factor: SourceFactor) -> wgpu::BlendState {
 ///
 /// `SrcOver` is exactly [`wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING`].
 ///
-/// The modes of [`CoverageClass::Advanced`] have no such state and answer `None`: a shape or a
+/// The modes of [`CoverageClass::Advanced`](flui_painting::paint::CoverageClass::Advanced) have no such state and answer `None`: a shape or a
 /// gradient under one is recorded apart (`BlendSources::draws_in_place`, `DrawItem::AdvancedShape`)
 /// before a pipeline key is built, and a shader fill draws `SrcOver`
 /// into an isolated target, so a caller names the routing that kept the mode
@@ -241,41 +240,13 @@ pub(crate) fn blend_state_for(mode: BlendMode) -> Option<wgpu::BlendState> {
     })
 }
 
-/// Whether folding partial coverage into the source alpha gives a wrong
-/// result for `mode`: the `Saturating`, `Replacing` and `Masking`
-/// classes of [`BlendMode::coverage_class`].
-///
-/// An anti-aliased edge is `mix(dst, blend(src, dst), coverage)`. A shader that folds the
-/// coverage into its premultiplied output has the blender compute
-/// `S * (src * coverage) + D(src * coverage) * dst` instead. No source factor `S` reads the
-/// source, so the source terms agree; the destination terms agree for every coverage exactly
-/// where `D` is one, or one less the source or its alpha, which are the `Absorbing` modes. The
-/// others need their coverage apart from their colour: by the weight a device with two blend
-/// sources takes ([`BlendKey::Weighted`]), or in the portable compositor.
-///
-/// `Advanced` modes fold exactly too, and mix through a copy of what is under them.
-pub(crate) fn coverage_must_not_fold(mode: BlendMode) -> bool {
-    match mode.coverage_class() {
-        CoverageClass::Saturating | CoverageClass::Replacing | CoverageClass::Masking => true,
-        CoverageClass::Absorbing | CoverageClass::Advanced => false,
-    }
-}
-
 /// Whether a tessellated draw, a gradient or an image with `mode` under anti-aliased
-/// coverage needs the portable compositor: `Plus` always, since no blend
-/// factor undoes its clamp, and the `Replacing` and `Masking` modes when the
-/// device has no second blend source to carry the coverage.
+/// coverage needs the portable compositor ([`BlendSources::needs_portable`]).
 ///
 /// A gradient's edge is always anti-aliased, so a gradient under such a mode
 /// is never drawn by a pipeline keyed by that mode.
 pub(crate) fn needs_portable(device: &wgpu::Device, mode: BlendMode) -> bool {
-    match mode.coverage_class() {
-        CoverageClass::Saturating => true,
-        CoverageClass::Replacing | CoverageClass::Masking => {
-            BlendSources::of(device) == BlendSources::One
-        }
-        CoverageClass::Absorbing | CoverageClass::Advanced => false,
-    }
+    BlendSources::of(device).needs_portable(mode)
 }
 
 /// The entry point that folds coverage into the source, for `mode` over a target of `format`.
@@ -698,6 +669,7 @@ pub(crate) fn isolation_bind_group_layout(gpu: PipelineDevice<'_>) -> GroupLayou
 mod blend_logic {
 
     use super::*;
+    use flui_painting::paint::CoverageClass;
 
     /// The modes a warm-up builds each keyed cache for are the modes `blend_state_for` has a
     /// state for, in declaration order. One left out of the list would be built on a frame.
@@ -872,7 +844,7 @@ mod blend_logic {
             }
 
             assert_eq!(
-                coverage_must_not_fold(mode),
+                crate::shaders::keys::coverage_must_not_fold(mode),
                 matches!(
                     class,
                     CoverageClass::Saturating | CoverageClass::Replacing | CoverageClass::Masking

@@ -8,10 +8,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Point, Rect, Size};
-use flui_foundation::{IdMint, PressId, TextDirection};
+use flui_foundation::{IdMint, NativeViewId, PressId, RenderId, TextDirection};
 use flui_objects::RenderSizedBox;
 use flui_platform::menu::{
     BarPlace, MenuBarEvent, MenuBarMenus, MenuBarPicture, MenuCommand, MenuTable,
+};
+use flui_platform::native_view::{
+    FocusSide, NativeViewCommand, NativeViewError, NativeViewEvent, NativeViewSource,
 };
 use flui_platform::popup::{
     PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
@@ -24,6 +27,7 @@ use flui_platform::{
     WindowState,
 };
 use flui_rendering::RenderUpdateImpact;
+use flui_rendering::layout::SubtreeAnchor;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::__runtime::{LifecycleSource, WindowSource};
@@ -2288,4 +2292,160 @@ fn the_menu_bar_ends_with_its_window() {
     drop(bar);
     assert_eq!(kept.strong_count(), 0);
     assert_eq!(*submitted.borrow(), []);
+}
+
+/// A source that makes nothing: the window's stub control never calls it.
+fn map() -> NativeViewSource {
+    NativeViewSource::new(|_| Err(NativeViewError::Panicked))
+}
+
+/// The commands of native views asked since the last call, each as its name and its view's id.
+fn view_commands(submitted: &RefCell<Vec<WindowCommand>>) -> Vec<(&'static str, NativeViewId)> {
+    let taken = submitted.take();
+    let named = taken.into_iter().map(|command| match command {
+        WindowCommand::NativeView(NativeViewCommand::Mount(mount)) => ("mount", mount.view),
+        WindowCommand::NativeView(NativeViewCommand::Focus(id, _)) => ("focus", id),
+        WindowCommand::NativeView(NativeViewCommand::Unmount(id)) => ("unmount", id),
+        other => panic!("no command of a native view: {other:?}"),
+    });
+    named.collect()
+}
+
+/// A window is asked for a view once, with the first area its node has, and hears of its end only
+/// where it was asked for it.
+#[test]
+fn a_native_view_is_asked_for_with_its_first_area_and_taken_down_with_its_handle() {
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    let stands = SubtreeAnchor::new();
+    let open = || handle.open_native_view(map(), stands.clone(), |_| {});
+    let view = open().expect("the window shows native views");
+    let node = RenderId::new(7);
+    let size = Size::new(120.0, 80.0);
+
+    source.mount_laid_out(|_| Some(size));
+    stands.publish(node);
+    for no_area in [
+        None,
+        Some(Size::new(120.0, 0.0)),
+        Some(Size::new(f64::INFINITY, 80.0)),
+    ] {
+        source.mount_laid_out(|_| no_area);
+    }
+    view.focus(FocusSide::Start).expect("nothing to ask yet");
+    assert_eq!(view_commands(&submitted), []);
+    assert!(source.awaits_native_views());
+
+    source.mount_laid_out(|asked| (asked == node).then_some(size));
+    source.mount_laid_out(|_| Some(size));
+    view.focus(FocusSide::Start).expect("asked");
+    assert!(!source.awaits_native_views());
+    let id = view.id();
+    drop(view);
+    assert_eq!(
+        view_commands(&submitted),
+        [("mount", id), ("focus", id), ("unmount", id)]
+    );
+
+    drop(open().expect("another"));
+    assert_eq!(
+        view_commands(&submitted),
+        [],
+        "one never made is not taken down"
+    );
+}
+
+/// The owner of a view hears of it until it is gone, and of no other; what it hears may drop it.
+///
+/// Red-check: keep what hears of a view that is gone.
+/// ```diff
+/// src/window_handle/native_view.rs
+/// -        self.stage.set(Stage::Gone);
+/// -        let heard = self.heard.take();
+/// +        let heard = self.heard.borrow().clone();
+/// ```
+#[test]
+fn a_native_view_is_heard_of_until_it_is_gone() {
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    let stands = SubtreeAnchor::new();
+    stands.publish(RenderId::new(7));
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let open = || {
+        let heard = Rc::clone(&heard);
+        handle
+            .open_native_view(map(), stands.clone(), move |event| {
+                heard.borrow_mut().push(event);
+            })
+            .expect("the window shows native views")
+    };
+    let (view, other) = (open(), open());
+    source.native_view(view.id(), NativeViewEvent::Ready);
+    assert_eq!(heard.take(), [], "nobody asked for it yet");
+    source.mount_laid_out(|_| Some(Size::new(120.0, 80.0)));
+    drop(other);
+    let gone = NativeViewEvent::Gone(NativeViewError::Panicked);
+    for event in [
+        NativeViewEvent::Ready,
+        gone.clone(),
+        NativeViewEvent::Placed,
+        gone.clone(),
+    ] {
+        source.native_view(view.id(), event);
+    }
+    assert_eq!(heard.take(), [NativeViewEvent::Ready, gone]);
+    assert_eq!(Rc::strong_count(&heard), 1, "nothing hears any more");
+    submitted.take();
+    drop(view);
+    assert_eq!(view_commands(&submitted), [], "it went by itself");
+
+    let held = Rc::new(RefCell::new(None));
+    let owner = Rc::clone(&held);
+    let view = handle
+        .open_native_view(map(), stands.clone(), move |_| drop(owner.take()))
+        .expect("the window shows native views");
+    source.mount_laid_out(|_| Some(Size::new(120.0, 80.0)));
+    let id = view.id();
+    *held.borrow_mut() = Some(view);
+    source.native_view(id, NativeViewEvent::Ready);
+    assert!(held.borrow().is_none());
+}
+
+#[test]
+fn a_window_without_native_views_or_closed_opens_none() {
+    let mut without = WindowCapabilities::ALL.into_parts();
+    without.native_views = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let (_source, handle) = mount(Some(StubControl {
+        capabilities: without.into_capabilities().publish().expect("published"),
+        ..StubControl::default()
+    }));
+    let open = |handle: &WindowHandle, token: &Rc<()>| {
+        let token = Rc::clone(token);
+        handle.open_native_view(map(), SubtreeAnchor::new(), move |_| {
+            let _ = Rc::strong_count(&token);
+        })
+    };
+    let token = Rc::new(());
+    let refused = open(&handle.expect("window"), &token);
+    assert!(refused.is_err_and(|error| error.unsupported().is_some()));
+
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    let view = open(&handle, &token).expect("the window shows native views");
+    source.close();
+    assert_eq!(Rc::strong_count(&token), 1, "a closed window lets go of it");
+    assert_eq!(view.focus(FocusSide::End), Err(SubmitError::Closed));
+    assert!(matches!(open(&handle, &token), Err(SubmitError::Closed)));
+    drop(view);
+    assert_eq!(
+        view_commands(&submitted),
+        [],
+        "a closed window is asked nothing"
+    );
 }

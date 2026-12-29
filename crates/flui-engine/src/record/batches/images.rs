@@ -4,6 +4,7 @@ use super::{
             AdvancedShapeOp, CachedImageDraw, DrawItem, DrawRun, DrawSegment, ExternalImage,
             ExternalSource,
         },
+        image_source::ImageColoring,
         instancing::TextureInstance,
         state_stack::{Fitted, GpuStateStack, NotSnapped},
         texel_read::{Footprint, ImageSampling, TexelRead, TexelWindow},
@@ -53,6 +54,8 @@ struct LoadedImage {
     route: TexelRoute,
     /// Whether the image has a range, which its sample passes through.
     ranged: bool,
+    /// Whether a sample may lie outside 0.0 to 1.0: of a wide or an HDR image.
+    past_one: bool,
     /// The texels that hold the image from its first one on: its own, and where it lies in whole
     /// cells the ones after them that repeat its edges (`CachedTexture::texels_held`).
     held: [u32; 2],
@@ -60,23 +63,21 @@ struct LoadedImage {
     tiles: Option<TileLayout>,
 }
 
-/// What an appended image quad is drawn with: its tint, its clip and the paint's blend
-/// mode and filter.
+/// What an appended image quad is drawn with: its colours, its clip and the paint's
+/// blend mode.
 #[derive(Clone, Copy)]
 struct ImageInk<'a> {
-    tint: Color,
+    colors: ImageColoring,
     clip_id: u32,
     state: &'a GpuStateStack,
     mode: BlendMode,
-    filter: Option<crate::record::image_source::ImageSourceFilter>,
 }
 
 impl ImageInk<'_> {
     /// `quad` showing the part `uv` of its texture, whose texels are read as `read` says.
     fn instance(&self, quad: &ImageQuad, uv: [f32; 4], read: TexelRead) -> TextureInstance {
-        let [red, green, blue, alpha] = self.tint.to_rgba_f32_array();
-        let tint = [red * alpha, green * alpha, blue * alpha, alpha];
-        placed_instance(quad, uv, tint, read.blended(self.mode)).with_clip_id(self.clip_id)
+        let read = read.blended(self.mode).of_alpha(self.colors.alpha_only);
+        placed_instance(quad, uv, self.colors.tint, read).with_clip_id(self.clip_id)
     }
 }
 
@@ -317,6 +318,7 @@ fn load_image(
         atlas: cached.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         route: cached.route(),
         ranged: cached.range.is_some(),
+        past_one: cached.range.is_some() || crate::shaders::is_extended_range(texture.format()),
         sides,
         held: cached.texels_held(sides),
         sampling: ImageSampling::new(quality, levels),
@@ -409,7 +411,7 @@ fn append_image(
             instance,
             scissor: ink.state.current_scissor(),
             mode: ink.mode,
-            filter: ink.filter,
+            filter: ink.colors.filter,
         },
     );
     segment.record_run(
@@ -467,9 +469,8 @@ impl DrawBatcher {
         {
             return;
         }
-        let filter = filter.map(crate::record::image_source::ImageSourceFilter::from_filter);
         let mode = paint.map_or(BlendMode::SrcOver, |paint| paint.blend_mode);
-        let tint = paint.map_or(Color::WHITE, |paint| paint.color);
+        let color = paint.map_or(Color::WHITE, |paint| paint.color);
         // One repeat of a repeated image, which shows its texels a unit each unless it is fitted.
         let over = match (repeat, tile) {
             (ImageRepeat::NoRepeat, _) => dst,
@@ -486,6 +487,10 @@ impl DrawBatcher {
         let Some(loaded) = load_image(target.segment, cache, image, paint, step, "image texture")
         else {
             return;
+        };
+        let colors = match filter {
+            Some(filter) => ImageColoring::filtered(filter, color, loaded.past_one),
+            None => ImageColoring::painted(color),
         };
         let tiling = ImageTiling {
             matrix,
@@ -513,11 +518,10 @@ impl DrawBatcher {
                     (checkpoint, Self::intern_state_clip(target, state))
                 });
                 let ink = ImageInk {
-                    tint,
+                    colors,
                     clip_id,
                     state,
                     mode,
-                    filter,
                 };
                 loaded.append(target.segment, image, quad, source, ink)
             });
@@ -528,11 +532,10 @@ impl DrawBatcher {
         }
         let recorded = target.segment.try_record_sibling(|content| {
             let ink = ImageInk {
-                tint,
+                colors,
                 clip_id: content.clip_table.intern(state.active_clip()).unwrap_or(0),
                 state,
                 mode: BlendMode::SrcOver,
-                filter,
             };
             let mut bounds = None;
             tiling.try_each(|quad, source| {
@@ -645,7 +648,7 @@ impl DrawBatcher {
         }
         let mode = paint.map_or(BlendMode::SrcOver, |p| p.blend_mode);
         let smooth = SmoothSides::of(paint);
-        let tint = paint.map_or(Color::WHITE, |p| p.color);
+        let colors = ImageColoring::painted(paint.map_or(Color::WHITE, |paint| paint.color));
         // The corners show a texel a unit, and the centre fewer where it is stretched.
         let stretched = |own: f64, side: u32, drawn: f64| {
             (own / (drawn - (f64::from(side) - own)).max(own)).min(1.0)
@@ -716,11 +719,10 @@ impl DrawBatcher {
         }
         if target.blends.draws_in_place(mode) {
             let ink = ImageInk {
-                tint,
+                colors,
                 clip_id: Self::intern_state_clip(target, state),
                 state,
                 mode,
-                filter: None,
             };
             for (quad, src) in validated[..count].iter().flatten() {
                 if !loaded.append(target.segment, image, quad, *src, ink) {
@@ -732,11 +734,10 @@ impl DrawBatcher {
 
         let recorded = target.segment.try_record_sibling(|content| {
             let ink = ImageInk {
-                tint,
+                colors,
                 clip_id: content.clip_table.intern(state.active_clip()).unwrap_or(0),
                 state,
                 mode: BlendMode::SrcOver,
-                filter: None,
             };
             let mut bounds = None;
             for (quad, src) in validated[..count].iter().flatten() {
@@ -759,9 +760,9 @@ impl DrawBatcher {
     ///
     /// Every mode takes the same quad route (`LoadedImage::append`, tiled
     /// images included): without colours, and under `Src`, a sprite is its
-    /// image; under `Modulate` its image tinted by its colour; every other mode
+    /// image; under a mode that comes to a product its image tinted by its colour; every other mode
     /// combines the interpolated sample with the sprite's colour through
-    /// `ImageSourceFilter::sprite_blend`, and in every case the paint's colour
+    /// a filter (`ImageColoring::sprite`), and in every case the paint's colour
     /// tints the result.
     #[expect(
         clippy::too_many_arguments,
@@ -816,41 +817,18 @@ impl DrawBatcher {
                 return;
             }
         }
-        let sprite_ink = |index: usize, clip_id: u32| -> ImageInk<'_> {
-            match (colors, color_blend) {
-                (None, _) | (Some(_), BlendMode::Src) => ImageInk {
-                    tint: paint.map_or(Color::WHITE, |p| p.color),
-                    clip_id,
-                    state,
-                    mode,
-                    filter: None,
-                },
-                (Some(colors), BlendMode::Modulate) => {
-                    let tint = colors.get(index).copied().unwrap_or(Color::WHITE);
-                    ImageInk {
-                        tint: paint.map_or(tint, |p| tint.multiply(p.color)),
-                        clip_id,
-                        state,
-                        mode,
-                        filter: None,
-                    }
+        let color = paint.map_or(Color::WHITE, |paint| paint.color);
+        let sprite_ink = |index: usize, clip_id: u32| ImageInk {
+            colors: match colors {
+                None => ImageColoring::painted(color),
+                Some(colors) => {
+                    let sprite = colors.get(index).copied().unwrap_or(Color::WHITE);
+                    ImageColoring::sprite(sprite, color_blend, color, loaded.past_one)
                 }
-                (Some(colors), blend) => {
-                    let color = colors.get(index).copied().unwrap_or(Color::WHITE);
-                    let tint = paint.map_or(Color::WHITE, |p| p.color);
-                    ImageInk {
-                        tint,
-                        clip_id,
-                        state,
-                        mode,
-                        filter: Some(
-                            crate::record::image_source::ImageSourceFilter::sprite_blend(
-                                color, blend,
-                            ),
-                        ),
-                    }
-                }
-            }
+            },
+            clip_id,
+            state,
+            mode,
         };
         if target.blends.draws_in_place(mode) {
             let clip_id = Self::intern_state_clip(target, state);
@@ -960,6 +938,8 @@ impl DrawBatcher {
                 texture: ExternalSource::Application(lease, sampling),
                 instance,
                 scissor: state.current_scissor(),
+                filter: None,
+                blend: BlendMode::SrcOver,
             },
         );
         target.segment.record_run(

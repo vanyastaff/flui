@@ -21,7 +21,9 @@ use super::shape_cache::{KeptShaping, LentParagraph, Shaping};
 use super::stable_widths::{StableWidths, steps_back};
 use crate::display_list::{OwnFill, ShapedFamily, ShapedParagraph, SpanDescription};
 use crate::text_layout::TextLayoutResult;
+use crate::typography::TextWrap;
 
+mod balance;
 mod bold_advance;
 mod box_rects;
 mod breaking;
@@ -43,6 +45,7 @@ mod style_properties;
 mod text_box;
 mod validity;
 mod widths;
+use balance::{is_balanced, narrowest_width};
 pub(super) use breaking::longest_line;
 use breaking::{allocated, break_above, break_width, trim_hard_breaks};
 use cutting::Cutting;
@@ -90,8 +93,8 @@ pub struct ParagraphLayout {
     dropped: bool,
     /// Whether its lines are the ones of that paragraph, so that it is painted as they were.
     stands_as_lent: bool,
-    /// Whether lines break at the width of the box.
-    wrap: bool,
+    /// Where the lines end.
+    wrap: TextWrap,
     /// What cuts the lines to the box; `None` where no ellipsis does.
     pub(super) cutting: Option<Box<Cutting>>,
     /// Where the kept text ends: at the end of the last kept line (its hard

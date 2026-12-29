@@ -135,7 +135,7 @@ impl ShownThrough {
 fn view_change(shown: &ShownThrough, next: &ShownThrough) -> RenderUpdateImpact {
     let is_moved = shown.matrix != next.matrix;
     let pose = |view: &ShownThrough| view.transform().map(Pose::from);
-    transform_change(pose(shown), pose(next), is_moved)
+    transform_change(pose(shown).as_ref(), pose(next).as_ref(), is_moved)
 }
 
 /// A track without a colour draws nothing.

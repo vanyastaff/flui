@@ -239,6 +239,8 @@ fn every_read_names_its_bound_or_is_fixed_size() {
         ("inspect.layer_tree", Parameter("max_nodes")),
         ("inspect.render_tree", Parameter("max_nodes")),
         ("inspect.widget_tree", Parameter("max_nodes")),
+        // At most sixteen gaps a line, and of each distance `LayoutPart::MAX_TERMS` parts.
+        ("layout.explain", FixedSize),
         ("perf.expect", FixedSize),
         ("perf.start", FixedSize),
         ("perf.stop", FixedSize),

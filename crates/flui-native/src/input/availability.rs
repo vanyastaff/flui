@@ -125,6 +125,7 @@ pub const fn web(gesture_events: bool) -> InputCapabilities {
         .pen(Native)
         .trackpad_gestures(if gesture_events { Native } else { Emulated })
         .outgoing_drag(Native)
+        .native_views(Native)
         .build()
 }
 

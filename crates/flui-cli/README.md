@@ -90,6 +90,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 |---------|--------------|
 | `flui create [NAME]` | Scaffold a project from a template. Prompts when `NAME` is omitted and a terminal is attached. |
 | `flui run` | Build and run with hot reload; hot-keys while running. |
+| `flui check` | Explore the app of the project for a short time and print one report: a score, the failures with the steps that reach them, the slow steps with the view that took the time, the screen defects. See [Checking an app in one run](#checking-an-app-in-one-run). |
 | `flui mcp` | MCP server over stdio that lets an AI agent read and drive an app started with `flui run --agent`. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui drive <group> <member>` | Make one call of an app started with `flui run --agent`: read its tree, tap, type, wait, audit, reload. See [From the command line](#from-the-command-line). |
 | `flui inspect` | Open a window beside an app started with `flui run --agent` that shows its trees, its picture and the properties of what you click; with `--trace DIR`, the window of a trace that a session left, step by step. See [Looking into a running app](#looking-into-a-running-app). |
@@ -295,7 +296,7 @@ The agent's client launches `flui mcp` in the same project; an application `flui
 made registers it in `.mcp.json`:
 
 ```json
-{ "mcpServers": { "flui": { "command": "flui", "args": ["mcp", "--caps", "control"] } } }
+{ "mcpServers": { "flui": { "command": "flui", "args": ["mcp", "--caps", "control,layout"] } } }
 ```
 
 `flui mcp` finds the session from the nearest `target/flui-agent.json`
@@ -317,6 +318,7 @@ lists the core ones, and `--caps` adds groups:
 | `pixels` | `window_rendered_screenshot` |
 | `record` | `window_announcements` |
 | `perf` | `perf_start` and `perf_stop` |
+| `layout` | `layout_explain`: how far a label is off the centre of its button, or one element from another, the gaps to its neighbours, and which padding, alignment or spacing did it, with its line |
 
 A tool that reaches past the app is listed only where you allow it: with `--caps control --allow files`
 `dialog_answer_path` answers an open file dialog with paths of the machine the app runs on, any of
@@ -627,6 +629,77 @@ recording, the JSON Lines `flui-native` replays, its header naming every device
 its rows read; `<dir>/index.json` names each file's stream, backend, rows and
 lost rows. A stream that lost rows keeps a `gap` line where it lost them, and a
 replay refuses the file there.
+
+## Checking an app in one run
+
+`flui check` answers what is wrong with an application and where it is slow, with no test written and
+no app running beforehand. It builds the project, starts the app and explores it as
+[`flui drive explore`](#finding-what-nobody-tried) does. After each step it asks the app what the
+step cost (`perf.stop`) and what is wrong with the screen it led to (`audit.screen`). A step the
+exploration hurries past, without waiting for the app, is measured together with the one after
+it. The step a run of the app ends with, such as the one that fails, is not measured, nor are the
+first frames of a window a step opens: its span begins once the step is over. It prints
+one report:
+
+```bash
+flui check                       # 200 steps or 45 seconds of steps, whichever ends first
+flui check --for 2m --seed 7     # longer, by other steps
+flui check --example gallery     # an example, with the features it requires
+flui check --min-score 80        # exits 1 under 80, for a script
+flui --json check                # the whole report as one `check.report` event
+```
+
+The report of an application with a panic behind one of its buttons, less the lines that say how
+often the steps failed:
+
+```text
+acceptance_app_faults: 70 of 100, failing
+108 steps, 4 screens, 482 frames in 41 s
+
+  Failures  20/40  1 found
+  Speed     30/30  frames ran 0.0 ms late a second (smooth under 5, disturbing from 10)
+                   95 of 100 frames under 6.5 ms, the longest 15.3 ms
+                   a step's window named no one refresh period: its frames are judged against 60 Hz
+  Screen    20/30  2 defects
+
+FAILURES
+callback_panic: injected fault: pressing Save note panics
+  1. tap button "Save note"
+```
+
+The score has three parts:
+
+| Part | Points | What costs them |
+|------|--------|-----------------|
+| Failures | 40 | 20 for each failure of the exploration: a panic, a hang, a failure in the log, input left held. The steps that reach it are shortened, as `flui drive explore` shortens them. |
+| Speed | 30 | The time frames ran past their refresh period for each second measured. Under 5 ms a second all 30 stay and at 10 ms half are left, the two bounds Apple gives for its hitch time ratio; at 20 ms none are. A span keeps its 64 longest frames: where a step presented more and all of those ran late, the report says the late time is a floor. A span that names no one refresh period is judged against 60 Hz, and the report says so. |
+| Screen | 30 | 5 for each defect `audit.screen` finds on a screen the steps led to: a control with no name, too small a target, text cut or of low contrast, a control no key reaches. A defect is one rule in one wording, however many elements and screens show it. The rules an audit could not run are named. |
+
+A part that could not be judged (speed where no frame was measured, the screen where the app
+answered no audit) is left out, and the score is taken over the others. 90 and above is `good`,
+50 and above `needs work`, under 50 `critical`, and a run with a failure is `failing` whatever
+its score.
+
+Under the score each finding has the step that shows it and the place it points at:
+
+- **Slow steps** name the step by its number among those of the check, what it did, how late its
+  frames ran, and the view whose builds took the longest in it with the line that creates it.
+- **Most build time** lists the views by the time their builds took over the whole run. A view of
+  the application that built three times or more because its parent did, and was never skipped,
+  is named with what lets it be skipped: `#[derive(ViewValue)]` on a field's type, `PartialEq` on
+  an enum, `should_skip_rebuild` in a hand-written `View`. A view of a crate named `flui` or
+  `flui_…` other than the package checked is taken for the framework's and not named.
+- **Screen defects** carry the rule, what `audit.screen` says of it, the step after which it
+  first showed, how many of the audits showed it and the most elements one of them showed it on.
+- **Controls that did nothing** are the taps after which no code ran and the tree stayed as it was.
+
+The last line is the command that takes the same steps again. The same seed takes the same steps
+only while the application stays as it is. `--for` bounds the steps; a failure found is then
+shortened for as long again at most, each failure for itself.
+
+The times are those of the build `flui run` makes, a development build, and each build of a view is
+timed while the check runs, so a frame costs more here than in a release: a time is not to be
+quoted as the app's.
 
 ## Frame times across runs
 

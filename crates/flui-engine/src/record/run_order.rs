@@ -304,9 +304,10 @@ const fn kind_index(run: &DrawRun) -> usize {
     }
 }
 
-/// Whether every draw of `run` composites source-over in the pass its
-/// neighbours share: another blend or an image's own filter may take a pass
-/// of its own, and the run it joined would follow it there.
+/// Whether every draw of `run` stays in the pass its
+/// neighbours share: another blend than source-over may take a pass
+/// of its own, and the run it joined would follow it there. A quad over a texture made outside
+/// is recorded only where it takes none.
 fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
     match run {
         DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
@@ -323,7 +324,7 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
         .all(|batch| batch.pipeline_key.blend_mode() == BlendMode::SrcOver),
         DrawRun::CachedImage(range) => segment.cached_images[range.clone()]
             .iter()
-            .all(|draw| draw.mode == BlendMode::SrcOver && draw.filter.is_none()),
+            .all(|draw| draw.mode == BlendMode::SrcOver),
         DrawRun::ShaderFill(range) => segment.shader_fills[range.clone()]
             .iter()
             .all(|fill| fill.blend == BlendMode::SrcOver && !fill.is_mask()),

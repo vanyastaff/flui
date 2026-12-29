@@ -14,6 +14,7 @@ mod text_language;
 mod text_metrics;
 mod text_spans;
 mod text_style;
+mod text_wrap;
 
 pub use baseline_shift::BaselineShift;
 pub use font_family::*;
@@ -28,3 +29,4 @@ pub use text_language::{InvalidTextLanguage, TextLanguage};
 pub use text_metrics::*;
 pub use text_spans::*;
 pub use text_style::*;
+pub use text_wrap::TextWrap;

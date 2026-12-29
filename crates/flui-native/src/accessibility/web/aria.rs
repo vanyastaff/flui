@@ -5,11 +5,14 @@
 //! host; the DOM side (`dom`) only writes the difference between two
 //! [`ElementSpec`]s.
 
+use std::rc::Rc;
+
 use accesskit::{
     Action, ActionData, AriaCurrent, HasPopup, Live, Node, NodeId, Orientation, Point, Rect, Role,
     Toggled,
 };
 use flui_foundation::ShortSort as _;
+use flui_semantics::grafted_native_view;
 
 /// The element a node is mirrored as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,13 +212,28 @@ pub(crate) fn scroll_offset(node: &Node, left: f64, top: f64) -> Option<Point> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ElementIds {
     scope: String,
+    /// The scope of the window's native views, whose elements are the window's.
+    views: Rc<str>,
+}
+
+/// The `id` of the element that holds the native view `view` of the window whose views are in
+/// `scope`.
+pub(crate) fn native_view_element(scope: &str, view: u64) -> String {
+    format!("{scope}-{view}")
 }
 
 impl ElementIds {
     pub(crate) fn new(scope: impl Into<String>) -> Self {
         Self {
             scope: scope.into(),
+            views: Rc::default(),
         }
+    }
+
+    /// Names the native views of the window by the scope their elements have.
+    pub(crate) fn with_views(mut self, scope: Rc<str>) -> Self {
+        self.views = scope;
+        self
     }
 
     /// The `id` of `node`'s element.
@@ -461,6 +479,10 @@ fn relations(node: &Node, ids: &ElementIds, attributes: &mut Vec<(&'static str, 
         if !targets.is_empty() {
             attributes.push((name, ids.list(targets)));
         }
+    }
+    // The view's own element, which lies under the canvas, is read where the node is.
+    if let Some(view) = grafted_native_view(node) {
+        attributes.push(("aria-owns", native_view_element(&ids.views, view)));
     }
 }
 
@@ -793,6 +815,8 @@ pub(crate) const fn aria_role(role: Role) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use accesskit::{Action, Affine, Node, NodeId, Rect, Role, Toggled};
+    use flui_foundation::{IdMint, NativeViewId};
+    use flui_semantics::{SemanticsNode, SemanticsTree, tree_to_update};
 
     use super::{ElementIds, ParentFrame, Scroll, describe, takes_text};
 
@@ -1033,6 +1057,23 @@ mod tests {
 
     /// The box an element gets inside its parent's, for the transforms a tree
     /// carries.
+    /// The semantics tree names the view, and the page the element that holds it.
+    #[test]
+    fn a_native_view_s_node_owns_the_view_s_element() {
+        let view = IdMint::<NativeViewId>::new().next().expect("a view");
+        let of = flui_foundation::RenderId::new(7);
+        let mut place = SemanticsNode::new().with_source_render_id(of);
+        place.config_mut().set_native_view(view);
+        let mut tree = SemanticsTree::new();
+        let root = tree.insert(place);
+        tree.set_root(Some(root));
+        let update = tree_to_update(&tree, None).expect("a rooted tree");
+        let (id, node) = &update.nodes[0];
+        let ids = ElementIds::new("t").with_views("v".into());
+        let spec = describe(*id, node, ParentFrame::default(), true, &ids);
+        assert_eq!(attribute(&spec, "aria-owns"), Some("v-1"));
+    }
+
     #[test]
     fn an_element_is_placed_in_its_parent_s_box() {
         struct Case {

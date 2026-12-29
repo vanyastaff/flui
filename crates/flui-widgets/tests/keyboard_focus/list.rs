@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use flui_interaction::focus::KeyEventResult;
+use flui_interaction::focus::{FocusCause, KeyEventResult};
 use flui_platform::input::keyboard::{Key, KeyPress, KeyState, NamedKey};
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
 use flui_view::ViewExt;
@@ -95,6 +95,12 @@ fn tab_once(app: &mut LaidOut) {
     settle(app);
 }
 
+/// Which way the focus came to where it is: what a row that is entered at an end of its own, a
+/// native view, asks.
+fn came(app: &LaidOut) -> Option<FocusCause> {
+    app.focus_manager().primary_focus()?.focus_cause()
+}
+
 /// Tab stops once at the list, on its first row; the arrows, Page Down, End
 /// and Home move between rows, building the ones out of the band; Tab leaves
 /// the list, and Tab back returns to the row it left.
@@ -113,8 +119,10 @@ pub(crate) fn list_keyboard_navigation() {
 
     assert!(key(&mut app, NamedKey::ArrowDown));
     assert_eq!(focused(&app).as_deref(), Some("row1"));
+    assert_eq!(came(&app), Some(FocusCause::Traversal));
     assert!(key(&mut app, NamedKey::ArrowUp));
     assert_eq!(focused(&app).as_deref(), Some("row0"));
+    assert_eq!(came(&app), Some(FocusCause::TraversalBack));
     assert!(key(&mut app, NamedKey::ArrowUp));
     assert_eq!(
         outer.get(),
@@ -180,10 +188,12 @@ pub(crate) fn list_keyboard_navigation() {
         Some("row9999"),
         "End builds and focuses the last row"
     );
+    assert_eq!(came(&app), Some(FocusCause::Traversal), "built for it");
     assert!(key(&mut app, NamedKey::ArrowDown));
     assert_eq!(outer.get(), 0, "the last row keeps its down arrow");
     assert!(key(&mut app, NamedKey::Home));
     assert_eq!(focused(&app).as_deref(), Some("row0"));
+    assert_eq!(came(&app), Some(FocusCause::TraversalBack), "built for it");
 
     assert!(key(&mut app, NamedKey::ArrowDown));
     tab_once(&mut app);

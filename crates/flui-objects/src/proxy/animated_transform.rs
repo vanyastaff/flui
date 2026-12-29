@@ -351,7 +351,7 @@ fn change<M: Movement>(
         Pose::from(PaintTransform::new(matrix, motion)).keeps_layer()
     };
     if shown.track.is_none() && next.track.is_none() {
-        return transform_change(Some(stands(shown)), Some(stands(next)), is_moved);
+        return transform_change(Some(&stands(shown)), Some(&stands(next)), is_moved);
     }
     let has_layer = |reading: Reading<'_, InMotion<M::Value>, M::Track>| {
         reading.track.is_some() || stands(reading).needs_layer()

@@ -18,12 +18,13 @@ use flui_protocol::input::{
     ScrollUntilVisibleParams, SwipeParams, TapParams, TypeMode, TypeTextParams,
 };
 use flui_protocol::inspect::{InspectLevel, InspectParams, InspectReading};
+use flui_protocol::layout::{ExplainParams, LayoutReading};
 use flui_protocol::locator::{LocateParams, Locator, Match, STRICT_CANDIDATES, resolve_strict};
 use flui_protocol::method::{
     AuditScreen, ElementActionability, ElementDoubleTap, ElementDragTo, ElementFling,
     ElementLocate, ElementLongPress, ElementPerformAction, ElementPressKeys, ElementScrollIntoView,
     ElementScrollUntilVisible, ElementSwipe, ElementTap, ElementTypeText, InputInject,
-    InspectRenderTree, InspectWidgetTree, Method, WindowMethod, WindowSnapshot,
+    InspectRenderTree, InspectWidgetTree, LayoutExplain, Method, WindowMethod, WindowSnapshot,
 };
 use flui_protocol::tree::{Node, ReadParams, TextLimit, Tree, WindowId, element_line, outline};
 use flui_protocol::verdict::Verdict;
@@ -506,6 +507,98 @@ impl<C: Connection> Tester<C> {
                 diagnosis: Box::new(self.diagnosis(&step, Vec::new(), Vec::new())),
             }),
         }
+    }
+
+    /// Where the one element `find` names stands and by whose doing: how far its content is off the
+    /// centre of the box drawn around it, the gaps between it and its neighbours, and which padding,
+    /// alignment or spacing made each. [`Self::explain_against`] asks about another element.
+    ///
+    /// ```
+    /// # use flui_testing::scenario::{Tester, find};
+    /// # use flui_painting::styling::Color;
+    /// # use flui_widgets::{Center, ColoredBox, Padding, RawButton, Text};
+    /// let face = Padding::only(16.0, 0.0, 4.0, 0.0).child(Text::new("Save"));
+    /// let face = ColoredBox::new(Color::rgb(0, 0, 80)).child(face);
+    /// let button = RawButton::new(face).on_pressed(|_| {});
+    /// let mut t = Tester::mount(Center::new().child(button));
+    /// let label = t.explain(&find::button("Save")).placed.expect("a label is drawn");
+    /// assert_eq!(label.right, 6.0);
+    /// assert_eq!(label.shifts[0].by.kind, "RenderPadding");
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_explain`] fails.
+    #[track_caller]
+    #[must_use]
+    pub fn explain(&mut self, find: &Find<One>) -> LayoutReading {
+        let result = self.try_explain(find);
+        self.raised(result)
+    }
+
+    /// Where the one element `find` names stands and by whose doing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_read`], and [`TestError::NotActionable`] for an element the last frame does not
+    /// show.
+    #[track_caller]
+    pub fn try_explain(&mut self, find: &Find<One>) -> Result<LayoutReading, TestError> {
+        self.explained(find, None, Location::caller())
+    }
+
+    /// Where the one element `find` names stands against the one `to` names, and by whose doing.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_explain_against`] fails.
+    #[track_caller]
+    #[must_use]
+    pub fn explain_against(&mut self, find: &Find<One>, to: &Find<One>) -> LayoutReading {
+        let result = self.try_explain_against(find, to);
+        self.raised(result)
+    }
+
+    /// Where the one element `find` names stands against the one `to` names.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_explain`].
+    #[track_caller]
+    pub fn try_explain_against(
+        &mut self,
+        find: &Find<One>,
+        to: &Find<One>,
+    ) -> Result<LayoutReading, TestError> {
+        self.explained(find, Some(to), Location::caller())
+    }
+
+    fn explained(
+        &mut self,
+        find: &Find<One>,
+        to: Option<&Find<One>>,
+        caller: &'static Location<'static>,
+    ) -> Result<LayoutReading, TestError> {
+        let step = self.step("explain", caller);
+        let _running = self.report.guard(step.verb, step.caller);
+        let of = self.resolve(&step, find)?.element;
+        let other = match to {
+            Some(to) => Some(self.resolve(&step, to)?.element),
+            None => None,
+        };
+        let mut params = ExplainParams::new(of);
+        params.to = other;
+        let reading = self
+            .connection
+            .call::<LayoutExplain>(params)
+            .map_err(|error| {
+                // The one of the two the frame does not show.
+                let is_the_other = matches!((&error, other), (CallError::Failed(object), Some(to))
+                    if object.handle.as_deref() == Some(to.element.to_string().as_str()));
+                let about = to.filter(|_| is_the_other).unwrap_or(find);
+                self.call_error(&step, Some(about.locator()), error)
+            })?;
+        Ok(self.returned(&step, reading))
     }
 
     /// The window's semantics tree, as an agent reads it.

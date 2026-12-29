@@ -49,6 +49,32 @@ pub struct FakeWindow {
     /// Whether a tick a renderer draws alone has room.
     ticks: std::sync::atomic::AtomicBool,
     ticks_settled: std::sync::atomic::AtomicUsize,
+    native_view_layer: CrossThreadMutex<Option<flui_platform::native_view::NativeViewLayer>>,
+    told_of_native_views: CrossThreadMutex<Vec<ToldOfNativeViews>>,
+}
+
+/// What a renderer told a [`FakeWindow`] of its native views.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum ToldOfNativeViews {
+    /// Where they stand in the frame about to be drawn
+    /// ([`SurfaceTarget::native_views_of_frame`](flui_platform::SurfaceTarget::native_views_of_frame)).
+    OfFrame {
+        /// The views the frame shows.
+        placed: Vec<flui_platform::native_view::NativeViewPlacement>,
+        /// Whether its surface can show any.
+        surface_shows_them: bool,
+        /// How many presents were announced before.
+        presents_before: usize,
+    },
+    /// Whether that frame was presented
+    /// ([`SurfaceTarget::native_views_settled`](flui_platform::SurfaceTarget::native_views_settled)).
+    Settled {
+        /// Whether it was.
+        presented: bool,
+        /// How many times a frame was about to be seen before.
+        shown_before: usize,
+    },
 }
 
 /// A present a renderer announced to a [`FakeWindow`].
@@ -90,7 +116,20 @@ impl FakeWindow {
             pacing: flui_platform::FramePacing::Display,
             ticks: std::sync::atomic::AtomicBool::new(true),
             ticks_settled: std::sync::atomic::AtomicUsize::new(0),
+            native_view_layer: CrossThreadMutex::default(),
+            told_of_native_views: CrossThreadMutex::default(),
         }
+    }
+
+    /// The window holds native views on `layer` from now on; none with `None`, as until told.
+    pub fn hold_native_views(&self, layer: Option<flui_platform::native_view::NativeViewLayer>) {
+        *self.native_view_layer.lock() = layer;
+    }
+
+    /// What a renderer told the window of its native views since the last call, in order.
+    #[must_use]
+    pub fn take_told_of_native_views(&self) -> Vec<ToldOfNativeViews> {
+        std::mem::take(&mut *self.told_of_native_views.lock())
     }
 
     /// Answer a renderer from now on that a tick it draws alone has `room`, or
@@ -249,6 +288,31 @@ impl flui_platform::SurfaceTarget for FakeWindow {
             latency: chain.as_ref().map(|chain| chain.latency),
             mode: chain.map(|chain| chain.mode),
         });
+    }
+
+    fn native_view_layer(&self) -> Option<flui_platform::native_view::NativeViewLayer> {
+        *self.native_view_layer.lock()
+    }
+
+    fn native_views_of_frame(&self, frame: flui_platform::native_view::NativeViewsOfFrame<'_>) {
+        let presents_before = self.announced.lock().len();
+        self.told_of_native_views
+            .lock()
+            .push(ToldOfNativeViews::OfFrame {
+                placed: frame.placed.to_vec(),
+                surface_shows_them: frame.surface_shows_them,
+                presents_before,
+            });
+    }
+
+    fn native_views_settled(&self, presented: bool) {
+        let shown_before = self.about_to_show.lock().len();
+        self.told_of_native_views
+            .lock()
+            .push(ToldOfNativeViews::Settled {
+                presented,
+                shown_before,
+            });
     }
 
     fn frame_pacing(&self) -> flui_platform::FramePacing {

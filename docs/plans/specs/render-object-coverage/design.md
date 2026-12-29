@@ -781,9 +781,9 @@ so a different answer can be given per item.
    once per contact whether a member other than the binding's own hold holds it on its down, and a
    held contact reports no `Tap`. Alternative: the scrollable marks the contact through the
    registry, a rule every widget that stops motion on a down would have to remember.
-9. **Do native views enter the contract, and on which hosts first?** Recommended: write the ADR
-   first; build the texture-backed path before OS composition; start with the host the owner
-   needs a web view or a video on.
+9. **Do native views enter the contract, and on which hosts first?** Decided by the owner on
+   2026-12-29: they do, by ADR-0577, under the surface and not in a texture, and the Web comes
+   first.
 10. **Which beyond-Flutter primitives are built?** Recommended: the eight of
     [design-beyond.md](design-beyond.md), in the order observers, anchored placement, first that
     fits, wrap overflow, sticky rows, tracks and grid, then the two gated ones. Each is

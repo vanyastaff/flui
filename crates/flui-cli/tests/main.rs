@@ -25,6 +25,7 @@ mod cli_analyze;
 #[path = "cli_build.rs"]
 mod cli_build;
 mod cli_build_pgo;
+mod cli_check;
 #[path = "cli_completions.rs"]
 mod cli_completions;
 #[path = "cli_create.rs"]

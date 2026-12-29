@@ -18,6 +18,7 @@
   painted is what was measured), [ADR-0114](ADR-0114-paragraph-allocation-line-alignment.md) (lines align in
   the allocated box), [ADR-0214](ADR-0214-selection-area-text-runs.md) (the runs assistive technology reads)
 - **Revised:** 2026-12-24: the ellipsis takes the root's fill, a colour or a gradient (ADR-0509).
+  2026-12-29: `wrap` takes a `TextWrap`, no longer a `bool` (ADR-0581).
 - **Sources:** [CSS Overflow 4](https://drafts.csswg.org/css-overflow-4/) §4.1 and §4.2 (the ellipsis has the
   block's style and no line height of its own, a cut word is "still shaped as if the word were not broken",
   "selecting the ellipsis should select the ellipsed text", an ellipsis without room is clipped);
@@ -94,12 +95,12 @@ pub enum TextOverflow {
 }
 
 Text::new(title).overflow(TextOverflow::Ellipsis)
-Text::new(path).wrap(false).overflow(TextOverflow::MiddleEllipsis)
+Text::new(path).wrap(TextWrap::NoWrap).overflow(TextOverflow::MiddleEllipsis)
 ```
 
 This is `flui_painting::typography::TextOverflow`, rewritten: `Fade`, which nothing draws, goes, and the default
-is what every text does today. `Text` and `RichText` take `overflow` and `wrap`, `Visible` and `true` where they
-are not set.
+is what every text does today. `Text` and `RichText` take `overflow` and `wrap` (ADR-0581), `Visible` and
+`TextWrap::Wrap` where they are not set.
 
 `TextPainter` owns both. It is told that a text does not wrap and how wide its box is, so a layout, a dry one
 and an intrinsic height answer alike; `RenderParagraph` hands its constraints over and keeps no rule of its own.

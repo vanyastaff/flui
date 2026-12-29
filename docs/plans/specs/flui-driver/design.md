@@ -171,7 +171,7 @@ placed by that record's procedure.
 | wait | examination | `wait.until` (A for app conditions; D adds a wall-clock or virtual deadline); `wait.settled`, `wait.frames` (A) |
 | os | lane | `os.snapshot`, `os.compare_projection`, `os.perform_actions`, `os.screenshot` (L) |
 | device | lane | `device.list`, `device.create`, `device.boot`, `device.wipe`, `device.shutdown` (L) |
-| layout | reserved | `layout.facts`, `layout.snapshot` (A); `layout.expect`, `layout.expect_snapshot`, `layout.annotated_screenshot` (D) |
+| layout | examination | `layout.explain` (A; ADR-0582); `layout.snapshot` (A); `layout.expect`, `layout.expect_snapshot`, `layout.annotated_screenshot` (D) |
 | pixels, baseline, trace, report | reserved | `pixels.capture` (a capture the app answered, as a trace names it), `pixels.capture_stable`, `pixels.expect_baseline`, `pixels.check`; `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write` (D) |
 
 `window.screenshot` is the last presented frame's image (ADR-0472) and
@@ -762,20 +762,11 @@ the text layout knows every line's ink bounds and baseline (`flui-painting` para
 `ink_bounds`, line metrics, `did_exceed_max_lines`). The driver checks facts and uses images only
 as evidence.
 
-**Facts the agent serves** (`layout.facts{nodes | locator}`, A). For each node, in one frame:
-
-- the render box in window-logical coordinates, after transforms;
-- the clip rect that applies;
-- for text: ink bounds, line boxes, first and last baselines, the resolved `TextStyle`,
-  `TextAlign`, whether it was ellipsized or exceeded its lines, and its painted colour;
-- the composited background colour beneath the text, from the scene's paints. When they do not
-  determine it (an image or gradient behind, an effect over it), the text is not checked and the
-  report lists it under `not_checked` (ADR-0400 §5);
-- the parent's layout kind (row, column, stack, overlay, wrap) and alignment;
-- the nearest semantics node and identifier.
-
-These come from a new `inspect` query on `flui-rendering` (box, clip, transform), and from
-`RenderParagraph`'s layout, exposed as data rather than diagnostics text.
+**What the agent serves** (`layout.explain{element, to?}`, A) is ADR-0582: how far an element's content
+is off the centre of the box drawn around it, or the element from another, the gaps between it and its
+neighbours, and the render object each part of either comes from. The background colour beneath a
+text comes from the scene's paints; when they do not determine it (an image or gradient behind, an
+effect over it), the text is not checked and the report lists it under `not_checked` (ADR-0400 §5).
 
 **Assertions** (`layout.expect`, D) are methods of the CLI and MCP `layout` group, and a `Tester`
 reads the same facts through `Tester::rect` and the layout reads of ADR-0400 §5. Each assertion
@@ -949,7 +940,7 @@ becomes a cannot-verify check, never a failure.
     `overlay_show_build_status`, `app_build`, `app_config`, `window_environment`), `input`
     (`input_perform_actions`, `input_inject`, `os_perform_actions`, the
     other gestures), `inspect`, `pixels`, `record` (with `trace_*`), `perf`, `audit`, `explore`,
-    `layout` (assertions, snapshots, annotated screenshots) and `vision` (coordinate targets and
+    `layout` (`layout_explain`, assertions, snapshots, annotated screenshots) and `vision` (coordinate targets and
     `os.screenshot`, as Playwright MCP gates coordinate tools).
 
   Tool failure is `isError` with the error object; protocol failure is a JSON-RPC error. A
@@ -1001,7 +992,7 @@ What the driver relies on:
 
 | Piece | Where | Driver consumer |
 |---|---|---|
-| `Inspect`, `Value`, `Meta`, `Sink`, `Fields`, `InspectTree`, `InspectId`, `Link`, `#[derive(Inspect)]` (resolved through `flui-sdk`) | `flui-foundation::inspect`, `flui-macros` | `inspect.*`, `layout.facts` (paragraph and box facts are `Inspect` fields with units) |
+| `Inspect`, `Value`, `Meta`, `Sink`, `Fields`, `InspectTree`, `InspectId`, `Link`, `#[derive(Inspect)]` (resolved through `flui-sdk`) | `flui-foundation::inspect`, `flui-macros` | `inspect.*`, `layout.explain` (paragraph and box facts are `Inspect` fields with units) |
 | Owned snapshot (`InspectNode`), typed accessors, structural diff | `flui-protocol` (serde, schemars), `flui-foundation` | protocol replies, layout snapshots, `trace.replay` divergences, report diffs |
 | Tree renderer with role styling, compact geometry `Display` | `flui-foundation` | CLI human output, report HTML, error text |
 | `View::inspect` (provided method), element `InspectTree` | `flui-view` | `inspect.widget_tree` |

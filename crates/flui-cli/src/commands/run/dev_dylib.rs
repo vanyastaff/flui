@@ -496,7 +496,7 @@ pub(crate) struct Builds<'a> {
     pub(crate) host: &'a str,
     /// The cargo profile, `dev` when `None`.
     pub(crate) profile: Option<&'a str>,
-    /// The features the run's mode turns on beyond the package's defaults, for the application's
+    /// The features the build turns on beyond the package's defaults, for the application's
     /// library and its image (`DesktopBuild::features`); the dylib takes the ones its build chose.
     pub(crate) features: &'a [String],
     /// The environment the application's floors give every build (ADR-0244 §10).

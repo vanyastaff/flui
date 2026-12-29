@@ -15,7 +15,7 @@
 - **Revised:** 2026-12-28 (§1: how a circle and an oval reach the instance, and which square corners
   of a stroke are a band, and a fill bounded by both pairs of its sides; §3: the solid part
   of a rounded box); 2026-12-29 (§3: the letters' instance, and the draws of the ordered pass among
-  the occluders)
+  the occluders, blend modes and filtered images with them)
 - **Sources:** `google/skia@main src/gpu/graphite/geom/BoundsManager.h` and
   `src/gpu/graphite/render/AnalyticRRectRenderStep.cpp`; `zed-industries/zed@gpui-0.2.0
   crates/gpui/src/scene.rs` (`BoundsTree`, `Quad`)
@@ -179,8 +179,9 @@ what lies under each); a segment of compact instances alone, a box among them, t
 two runs on.
 Of a run of boxes in which compact ones and others alternate, what follows the fourth change is one draw,
 whose opaque boxes hide only what is painted before it. The ordered pass
-keeps a segment that holds a draw at four samples, a mesh, a shader fill, a blend mode other than
-`SrcOver` or a filtered image. Dropping what is hidden before it is sent was the
+keeps a segment that holds a draw at four samples, a mesh, a shader fill or a draw whose coverage its
+blend mode keeps apart (`Plus` over a smooth edge). Another blend mode or an image's filter changes nothing: a
+pixel an opaque box covers ends in the colour of that box, whatever was mixed there. Dropping what is hidden before it is sent was the
 alternative: it saves the vertices as well, but only of a draw that lies wholly under one box, which a
 shadow under its card does not.
 
