@@ -125,7 +125,7 @@ pub(crate) async fn adapter_for(
             // WARP is asked for by name: the software adapter is this
             // attempt, not a host's configuration.
             force_fallback_adapter: attempt.software,
-            ..trusted_adapter_options(wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance), surface)
+            ..trusted_adapter_options(wgpu::PowerPreference::HighPerformance, surface)
         })
         .await
         .map_err(Error::adapter_request)
