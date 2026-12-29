@@ -19,6 +19,7 @@
     reason = "`NSApplication.activateIgnoringOtherApps` is deprecated in favour of `activate`, which only exists from macOS 14"
 )]
 
+pub(crate) mod bitmap;
 pub(crate) mod content_view;
 pub(crate) mod display_pass;
 mod dock_menu;
@@ -141,6 +142,7 @@ use crate::{
     platform::Platform,
 };
 use flui_platform::capability::DockMenu;
+use flui_platform::transfer::data::DragTransport;
 use flui_platform::{DisplayId, DisplaySnapshot, PlatformWindow, SystemPreferences};
 
 /// The windows the macOS loop tracks: the window feature's, which the loop
@@ -441,6 +443,13 @@ impl host::Preferences<MacOSLoop> for MacOSLoop {
 
     fn delivered(owner: &MacOSLoop, values: &SystemPreferences) {
         owner.preferences.delivered(values);
+    }
+}
+
+/// The drag position: the drops the content views share, which the table made.
+impl host::Drag<MacOSLoop> for MacOSLoop {
+    fn data_transfer(owner: &MacOSLoop) -> Rc<dyn DragTransport> {
+        Rc::clone(&owner.view_hooks.drops) as Rc<dyn DragTransport>
     }
 }
 

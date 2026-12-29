@@ -201,8 +201,8 @@ fn a_frame_states_when_its_tracks_are_seen() {
 /// Red-check: look at no settle time, and the last submits one.
 /// ```diff
 /// src/presentation/tracks.rs
-/// -        moves.then_some(stated.interval)
-/// +        Some(stated.interval)
+/// -        let (stated, _) = self.tracks_on_their_way()?;
+/// +        let stated = self.tracks_stated.get()?;
 /// ```
 #[test]
 fn another_interval_restates_the_cadence() {
@@ -269,6 +269,40 @@ fn a_track_on_its_way_keeps_the_application_unsettled() {
     assert_eq!(tickers().len(), 1, "about to rest");
     host.advance(Duration::from_millis(3));
     assert_eq!(tickers(), [], "at rest");
+}
+
+/// The application is unsettled until the window shows the track at rest: the time the track
+/// settles at falls between two ticks, and until the later one is drawn the picture is of the
+/// track on its way.
+///
+/// Red-check: end at the time the track settles.
+/// ```diff
+/// src/presentation/tracks.rs
+/// -        let rest = stated.cadence.shows_rest_from(stated.settles);
+/// +        let rest = stated.settles;
+/// ```
+#[test]
+fn a_track_is_on_its_way_until_the_tick_that_shows_it_at_rest() {
+    let host = ManualClock::new();
+    let mut sink = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let runtime = Slid::default().sliding(&host, &mut sink);
+    let cadence = sink.0.pop().flatten().expect("the slide states a cadence");
+    let moves = || {
+        let mut unsettled = Unsettled::new(host.now());
+        runtime.unsettled(&mut unsettled);
+        unsettled
+            .causes()
+            .any(|cause| cause.reason == UnsettledReason::Ticker)
+    };
+    let instant = Duration::from_nanos(1);
+    let resting = (0..500).find(|_| {
+        host.advance(cadence.interval().saturating_sub(instant));
+        let moved = moves();
+        host.advance(instant);
+        assert!(moved, "the slide ended between two ticks");
+        !moves()
+    });
+    assert!(resting.is_some(), "the slide rests");
 }
 
 /// A machine that begins to save energy, or ends it, has the window draw a frame while a track
@@ -528,12 +562,12 @@ fn slide(slid: &Slid) {
 }
 
 /// Where frames alone move the tracks, each frame at a later time publishes the scene again, and
-/// one at the same time has nothing to show. While the sink is full the slide is listed as waiting
-/// for it.
+/// one at the same time, or after the one that shows them at rest, has nothing to show. While the
+/// sink is full the slide is listed as waiting for it.
 #[test]
 fn frames_that_alone_move_the_tracks_publish_the_scene_at_each_later_time() {
     let host = ManualClock::new();
-    let (mut runtime, mut sink, [slid, _]) = boxes(&host);
+    let (mut runtime, mut sink, [slid, resting]) = boxes(&host);
     slide(&slid);
     let _ = runtime.pump(&mut host.clone(), &mut sink);
     let (scene, began) = sink.settle(&mut runtime, SubmitVerdict::Presented);
@@ -558,6 +592,20 @@ fn frames_that_alone_move_the_tracks_publish_the_scene_at_each_later_time() {
         assert_eq!(at, began.saturating_add(DEFAULT_REFRESH_PERIOD * refreshes));
     }
     assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame);
+
+    host.advance(Duration::from_secs(5));
+    for _ in 0..2 {
+        let _ = runtime.pump(&mut host.clone(), &mut sink);
+        assert_eq!(
+            sink.0.len(),
+            1,
+            "the frame that shows it at rest is the last"
+        );
+        host.advance(DEFAULT_REFRESH_PERIOD);
+        // A build that changes nothing has the next frame run.
+        let rebuild = resting.rebuild.borrow().clone().expect("the box is built");
+        rebuild.schedule(RebuildReason::StateChange);
+    }
 }
 
 /// A box that came to rest is told by the frame that shows it so, though another is still on its
@@ -631,9 +679,9 @@ fn a_refused_frame_leaves_the_tracks_of_the_one_after_it() {
 /// Red-check: compare with the clock's reading in `tracks_moved`.
 /// ```diff
 /// src/presentation/tracks.rs
-/// -                .is_some_and(|stated| stated.submitted_at < at)
+/// -                .is_some_and(|stated| stated.cadence.anchor() < at)
 /// +                .is_some_and(|stated| {
-/// +                    stated.submitted_at < TrackTime::now(self.clock().source())
+/// +                    stated.cadence.anchor() < TrackTime::now(self.clock().source())
 /// +                })
 /// ```
 #[test]

@@ -479,6 +479,19 @@ impl LayerDispatcher<'_> {
         });
     }
 
+    /// Record a gradient over a grid of points, in units of `rect`.
+    pub(crate) fn render_mesh_gradient(
+        &mut self,
+        mesh: &flui_painting::styling::MeshGradient,
+        rect: Rect<f64>,
+        paint: &Paint,
+        transform: &Matrix4,
+    ) {
+        self.with_transform(transform, |painter| {
+            painter.draw_mesh_gradient(mesh, rect, paint);
+        });
+    }
+
     /// Narrow the clip to a rectangle.
     pub(crate) fn clip_rect(
         &mut self,

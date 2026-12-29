@@ -217,6 +217,7 @@ pub(crate) fn replacement(op: DrawOp, reason: RefusalReason) -> Replacement {
         | DrawOp::Border { .. }
         | DrawOp::Points { .. }
         | DrawOp::Vertices { .. }
+        | DrawOp::MeshGradient { .. }
         | DrawOp::Color { .. }
         | DrawOp::Paint { .. }
         | DrawOp::Atlas { .. }
@@ -300,6 +301,11 @@ impl DrawOp {
                 blend_mode: _,
                 paint,
             } => paint_finite(paint),
+            DrawOp::MeshGradient {
+                rect,
+                mesh: _,
+                paint,
+            } => rect_finite(rect) && paint_finite(paint),
             DrawOp::Color { .. } => true,
             DrawOp::Paint { paint } => paint_finite(paint),
             DrawOp::Atlas { paint, .. } => optional_paint(paint),
@@ -324,7 +330,7 @@ impl DrawOp {
             | DrawOp::ImageNineSlice { paint, .. }
             | DrawOp::ImageFiltered { paint, .. }
             | DrawOp::Atlas { paint, .. } => paint.as_deref().is_some_and(blurs),
-            DrawOp::Vertices { paint, .. } => blurs(paint),
+            DrawOp::Vertices { paint, .. } | DrawOp::MeshGradient { paint, .. } => blurs(paint),
             DrawOp::ClipRect { .. }
             | DrawOp::ClipRRect { .. }
             | DrawOp::ClipRSuperellipse { .. }
@@ -439,8 +445,8 @@ pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
         StoredPayload::Atlas(atlas) => {
             atlas.sprites.iter().all(rect_finite) && atlas.transforms.iter().all(matrix_finite)
         }
-        // No filter is built from a number that is not finite.
-        StoredPayload::ColorFilter(_) => true,
+        // Neither is built from a number that is not finite.
+        StoredPayload::ColorFilter(_) | StoredPayload::MeshGradient(_) => true,
         StoredPayload::Spatial(spatial) => match spatial {
             super::payload::SpatialPlacement::Scene3d(scene) => scene.is_finite(),
             super::payload::SpatialPlacement::CardScene3d(group) => group.is_finite(),

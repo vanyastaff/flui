@@ -713,6 +713,14 @@ impl DrawSegment {
                 visit(reach.of(boxes), fill.scissor);
                 return Some(());
             }
+            ShaderFillGeometry::Patches => {
+                let [left, top, right, bottom] =
+                    transform_quad_aabb([0.0, 0.0, width, height], fill.transform, fill.translate)?;
+                // Their outer sides are smoothed over half a pixel, by triangles a pixel wider.
+                let drawn = [left - 1.0, top - 1.0, right + 1.0, bottom + 1.0];
+                visit(reach.of(([left, top, right, bottom], drawn)), fill.scissor);
+                return Some(());
+            }
             ShaderFillGeometry::Tiles(placed) => {
                 // A pixel is coloured whose box meets the contour.
                 let grown = MAX_HALF_BOX * placed.unit;
