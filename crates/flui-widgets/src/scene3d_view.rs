@@ -67,10 +67,11 @@ impl Scene3dView {
     /// scene's instance at `instance`, across that mesh's UVs: the instance's material keeps
     /// its other factors, and its base colour multiplies the child's pixels. The child is a
     /// live subtree, rendered into the material's surface in the frame that draws the scene,
-    /// and a tap on the instance at `uv` enters it at `uv * size`. A drag keeps the mapping of
-    /// the point it pressed at as it moves across the mesh, and the child's own geometry
-    /// (`RenderGeometry::to_window`, semantics bounds) is its flat layout at the view's origin,
-    /// not where the mesh shows it (`docs/gaps.md`).
+    /// and a tap on the instance at `uv` enters it at `uv * size`. The child stands where the mesh
+    /// shows it for a drag, for `RenderGeometry::to_window` and for assistive technology, and
+    /// one on a face turned away is not read out. That is exact on a flat mesh: a child of a curved
+    /// mesh, or of one of several faces, takes the box around the mesh, and a drag goes on in the
+    /// plane it pressed on (`docs/gaps.md`).
     ///
     /// Each call adds a child, and one for an instance that has a child replaces it. The state of
     /// a child without a key belongs to its instance: a rebuild that adds or leaves out other

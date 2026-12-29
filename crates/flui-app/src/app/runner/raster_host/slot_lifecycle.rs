@@ -418,7 +418,6 @@ impl RasterHost {
                 // and reads the device's rebuild deadline for its wake.
                 let clock: Rc<dyn flui_foundation::MonotonicClock> =
                     Rc::new(super::super::run_clock());
-                let backend: Box<dyn RasterBackend> = backend;
                 // A lost device's replacement is asked for on a worker, which
                 // asks every attached window for a frame: the frame gate
                 // counts the request's deadline, so that frame's turn installs

@@ -1,0 +1,352 @@
+//! Panes of glass that draw in the pass of the segment after them, with that segment going on past
+//! panes it does not meet, look as panes drawn where they stand.
+
+use super::{
+    clip_frames::Stage,
+    frame_graph::{lower_onto, lowered_onto},
+    held_draws::{Contents, KINDS, SIZE, draw, farthest},
+    *,
+};
+use crate::{
+    record::{
+        budget::RecordingBudget,
+        clip_table::MAX_SEGMENT_CLIPS,
+        command_ir::{DrawItem, RecordError},
+    },
+    tests::support::Numbers,
+};
+use flui_foundation::geometry::{Point, RRect};
+use flui_layer::BackdropGroupKey;
+use flui_painting::{
+    VertexMesh,
+    paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, Path, VertexBlendMode, VertexMode},
+    styling::Color,
+};
+
+/// Opens the clip `kind` names over `area`.
+fn clip_to(painter: &mut FramePainter, kind: u32, area: Rect<f64>) {
+    match kind {
+        0 => {}
+        1 => painter.clip_rect(area, Clip::AntiAlias),
+        2 => {
+            let mut path = Path::new();
+            path.move_to(Point::new(area.left(), area.top()));
+            path.line_to(Point::new(area.right(), area.center().y));
+            path.line_to(Point::new(area.left(), area.bottom()));
+            path.close();
+            painter.clip_path(&path);
+        }
+        _ => painter.clip_rrect(RRect::from_rect_circular(area, 8.0), Clip::AntiAlias),
+    }
+}
+
+/// Frames of panes of two groups and of none, under clips of every form and in layers, with draws of
+/// every kind on them and between them.
+///
+/// Red-check: let a pane stand under an open segment that it meets (`DrawSegment::is_apart_from`), or
+/// let panes go past one that captures (`FrameGraphBuilder::show_beneath`).
+#[test]
+fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
+    let mut stage = Stage::new(SIZE);
+    let contents = Contents::new(&mut stage);
+    let groups = [BackdropGroupKey::new(), BackdropGroupKey::new()];
+    let (mut own_passes, mut shared_passes) = (0, 0);
+    for seed in 1..=30 {
+        let mut frame = |apart: bool| {
+            let mut random = Numbers::new(seed);
+            stage
+                .frame(|painter| {
+                    painter.replay_resources.frame_graph_mut().keeps_panes_apart = apart;
+                    let ground = Rect::from_xywh(0.0, 0.0, 160.0, 70.0);
+                    painter.draw_rect(ground, &Paint::fill(Color::rgb(40, 120, 220)));
+                    for _ in 0..10 {
+                        let mut place = |bound: u32| f64::from(random.below(bound * 2)) / 2.0;
+                        let area = Rect::from_xywh(
+                            place(130),
+                            place(90),
+                            9.0 + place(40),
+                            9.0 + place(30),
+                        );
+                        let in_a_layer = random.below(6) == 0;
+                        if in_a_layer {
+                            let paint = Paint::fill(Color::BLACK).with_opacity(0.6);
+                            painter.save_layer(Some(area.inflate(6.0, 6.0)), &paint);
+                        }
+                        for _ in 0..=random.below(2) {
+                            painter.save();
+                            // Edges that are no whole pixels, and a pane that is turned.
+                            match random.below(5) {
+                                0 => painter.scale(1.03, 1.03),
+                                1 => painter.rotate(0.02),
+                                _ => {}
+                            }
+                            clip_to(painter, random.below(5), area);
+                            let sigma = [1.0, 4.0][random.below(2) as usize];
+                            let modes = [BlendMode::SrcOver, BlendMode::Multiply];
+                            let mode = modes[usize::from(random.below(6) == 0)];
+                            painter
+                                .record_backdrop_filter(
+                                    area,
+                                    &ImageFilter::blur(FilterLength::new(sigma)),
+                                    mode,
+                                    groups.get(random.below(3) as usize),
+                                )
+                                .expect("the backdrop records");
+                            if random.below(4) != 0 {
+                                let grown = [-4.0, -2.0, 3.0][random.below(3) as usize];
+                                let alpha = [255, 140][random.below(2) as usize];
+                                let color = Color::rgba(random.below(256) as u8, 90, 20, alpha);
+                                let within = area.inflate(grown, grown);
+                                draw(painter, random.below(KINDS), within, color, &contents);
+                            }
+                            painter.restore();
+                        }
+                        if in_a_layer {
+                            painter.restore_layer();
+                        }
+                    }
+                })
+                .expect("the frame renders")
+        };
+        let (own, shared) = (frame(true), frame(false));
+        let worst = farthest(&own.pixels, &shared.pixels);
+        assert!(worst.0 <= 1, "seed {seed}: {worst:?} levels off, x, y");
+        assert!(
+            shared.work.render_passes <= own.work.render_passes,
+            "seed {seed}"
+        );
+        own_passes += own.work.render_passes;
+        shared_passes += shared.work.render_passes;
+    }
+    assert!(
+        shared_passes * 20 < own_passes * 19,
+        "{shared_passes} passes where {own_passes} were"
+    );
+}
+
+const WINDOW: (u32, u32) = (640, 480);
+
+/// The items of a lowered frame in their order: a pane, a segment and the panes it draws beneath its
+/// own draws, or another.
+fn described(items: &[DrawItem]) -> Vec<String> {
+    let describe = |item: &DrawItem| match item {
+        DrawItem::Segment(segment) => format!("segment over {}", segment.panes_beneath),
+        DrawItem::Backdrop(_) => "pane".to_owned(),
+        _ => "other".to_owned(),
+    };
+    items.iter().map(describe).collect()
+}
+
+/// [`described`] of the frame `draw` records.
+fn items_of(draw: impl FnOnce(&mut FramePainter)) -> Vec<String> {
+    let (mut painter, items) = lowered_onto(WINDOW, draw);
+    painter.release_frame_graph_for_test();
+    described(&items)
+}
+
+fn pane(painter: &mut FramePainter, area: Rect<f64>, group: &BackdropGroupKey) {
+    let blur = ImageFilter::blur(FilterLength::new(4.0));
+    painter
+        .record_backdrop_filter(area, &blur, BlendMode::SrcOver, Some(group))
+        .expect("the backdrop records");
+}
+
+fn fill(painter: &mut FramePainter, area: Rect<f64>) {
+    painter.draw_rect(area, &Paint::fill(Color::rgba(40, 120, 220, 120)));
+}
+
+/// The card `at` of a page of rows of six.
+fn card(at: u32) -> Rect<f64> {
+    let (column, row) = (f64::from(at % 6), f64::from(at / 6));
+    Rect::from_xywh(4.0 + column * 100.0, 4.0 + row * 100.0, 90.0, 90.0)
+}
+
+/// What lies on the cards of a page is one segment after its panes; a mark that reaches under the next
+/// card has that card drawn over it.
+#[test]
+fn a_page_of_cards_is_its_panes_and_one_segment() {
+    let page = |count: u32, reach: f64| {
+        let group = BackdropGroupKey::new();
+        items_of(|painter| {
+            fill(painter, Rect::from_xywh(0.0, 0.0, 640.0, 480.0));
+            for card in (0..count).map(card) {
+                pane(painter, card, &group);
+                let (left, top) = (card.left() + 8.0, card.top() + 8.0);
+                fill(painter, Rect::from_xywh(left, top, reach, 12.0));
+            }
+        })
+    };
+    let mut cards = vec!["segment over 0"];
+    cards.extend(["pane"; 24]);
+    cards.push("segment over 24");
+    assert_eq!(page(24, 60.0), cards);
+    let over_one = ["pane", "segment over 1"];
+    let reaching = [&["segment over 0"], &over_one[..], &over_one, &over_one].concat();
+    assert_eq!(page(3, 110.0), reaching);
+}
+
+/// A pane its clip leaves nothing of captures no backdrop, so the next of its group reads what is drawn
+/// between them.
+#[test]
+fn a_pane_after_one_that_shows_nothing_reads_what_is_drawn_before_it() {
+    let under = |clip: Rect<f64>, first: Rect<f64>| {
+        let group = BackdropGroupKey::new();
+        items_of(|painter| {
+            painter.save();
+            painter.clip_rect(clip, Clip::HardEdge);
+            pane(painter, first, &group);
+            painter.restore();
+            fill(painter, card(1));
+            pane(painter, card(2), &group);
+            fill(painter, card(3));
+        })
+    };
+    let read = ["pane", "segment over 0", "pane", "segment over 1"];
+    assert_eq!(under(card(4), card(0)), read, "a clip apart from it");
+    let beside = Rect::from_xywh(card(0).right(), 4.0, 90.0, 90.0);
+    assert_eq!(under(beside, card(0)), read, "a clip that touches it");
+    let thin = Rect::from_ltrb(10.6, 4.0, 11.4, 90.0);
+    assert_eq!(under(thin, card(0)), read, "a clip that holds no centre");
+}
+
+/// The pass of a rect of a partial frame draws no pane of the rect before it.
+#[test]
+fn a_pane_stays_in_its_rect_of_a_partial_frame() {
+    let group = BackdropGroupKey::new();
+    let items = items_of(|painter| {
+        for (pass, area) in [(1, card(0)), (2, card(3))] {
+            painter.begin_region_pass(pass);
+            let rect = flui_layer::DamageRect::try_enclosing(area, WINDOW);
+            let rect = rect.expect("finite").expect("on the window");
+            let clear =
+                crate::device::clear::ClearColor::of(flui_layer::SceneBackground::default(), false);
+            painter.begin_partial_rect(rect, clear);
+            fill(painter, area);
+            pane(painter, area, &group);
+            painter.end_region_pass();
+        }
+    });
+    assert_eq!(items, ["segment over 0", "pane", "segment over 0", "pane"]);
+}
+
+/// A segment whose table of clips is full leaves a pane whose clip cuts it to a pass of its own.
+#[test]
+fn a_pane_keeps_its_pass_where_the_table_of_clips_is_full() {
+    let group = BackdropGroupKey::new();
+    let under = |shapes: usize| {
+        let items = items_of(|painter| {
+            painter.save();
+            painter.clip_rrect(RRect::from_rect_circular(card(0), 8.0), Clip::AntiAlias);
+            pane(painter, card(0), &group);
+            painter.restore();
+            for at in 0..shapes {
+                painter.save();
+                let area = Rect::from_xywh(at as f64 * 3.0, 200.0, 40.0, 40.0);
+                painter.clip_rrect(RRect::from_rect_circular(area, 9.0), Clip::AntiAlias);
+                fill(painter, area);
+                painter.restore();
+            }
+        });
+        items[1].clone()
+    };
+    // The table holds the entry of no clip beside them.
+    assert_eq!(under(MAX_SEGMENT_CLIPS - 2), "segment over 1");
+    assert_eq!(under(MAX_SEGMENT_CLIPS - 1), "segment over 0");
+}
+
+/// A frame lowered again draws each pane once.
+#[test]
+fn a_frame_lowered_twice_draws_its_panes_once() {
+    let group = BackdropGroupKey::new();
+    let (mut painter, mut items) = lowered_onto(WINDOW, |painter| {
+        pane(painter, card(0), &group);
+        pane(painter, card(1), &group);
+        fill(painter, card(1));
+    });
+    lower_onto(WINDOW, &mut painter, &mut items);
+    painter.release_frame_graph_for_test();
+    assert_eq!(described(&items), ["pane", "pane", "segment over 2"]);
+    let Some(DrawItem::Segment(segment)) = items.last() else {
+        panic!("the fill is recorded last");
+    };
+    assert_eq!((segment.runs.len(), segment.external_images.len()), (2, 2));
+}
+
+/// A list that is taken back takes its panes along, and the segment they stood under is told apart from
+/// the next pane by what is left of it.
+///
+/// Red-check: leave `parted.clear()` out of the segment's `rewind`, and the last pane parts the segment.
+#[test]
+fn a_list_taken_back_leaves_the_segment_open_to_the_next_pane() {
+    let group = BackdropGroupKey::new();
+    let items = items_of(|painter| {
+        pane(painter, card(0), &group);
+        fill(painter, card(0));
+        let scope = painter.begin_list();
+        painter.draw_circle(card(1).center(), 9.0, &Paint::fill(Color::WHITE));
+        pane(painter, card(2), &group);
+        let fault = RecordError::Geometry(crate::error::GeometryError::InvalidExtent);
+        painter.current_segment.budget.record_error(fault);
+        assert!(scope.finish(painter, None).is_some(), "the list is refused");
+        pane(painter, card(1), &group);
+        fill(painter, card(1));
+    });
+    assert_eq!(items, ["pane", "pane", "segment over 2"]);
+}
+
+/// A pane that is turned, whose bounds are no whole pixels, covers in a pass of four samples the
+/// pixels it covers in one of a single sample.
+#[test]
+fn a_turned_pane_is_no_softer_beside_a_mesh() {
+    let mut stage = Stage::new(SIZE);
+    let mut frame = |apart: bool| {
+        stage
+            .frame(|painter| {
+                painter.replay_resources.frame_graph_mut().keeps_panes_apart = apart;
+                // Its last pixels hold no ground, and the pane blurs some over them.
+                fill(painter, Rect::from_xywh(0.0, 0.0, 40.0, 40.0));
+                painter.save();
+                painter.rotate(0.036);
+                pane(
+                    painter,
+                    Rect::from_ltrb(11.0, 11.0, 41.0, 41.0),
+                    &BackdropGroupKey::new(),
+                );
+                painter.restore();
+                let corners = [(30.0, 45.0), (45.0, 30.0), (45.0, 45.0)];
+                let mesh = VertexMesh::new(
+                    VertexMode::TriangleFan,
+                    corners.map(Point::from).to_vec(),
+                    None,
+                    None,
+                    vec![0, 1, 2],
+                );
+                let paint = Paint::fill(Color::WHITE);
+                painter.draw_vertices(&mesh, VertexBlendMode::Src, &paint);
+            })
+            .expect("the frame renders")
+    };
+    let (own, beneath) = (frame(true), frame(false));
+    assert!(beneath.work.render_passes < own.work.render_passes);
+    let worst = farthest(&own.pixels, &beneath.pixels);
+    assert!(worst.0 <= 1, "{worst:?} levels off, x, y");
+}
+
+/// A segment whose recording may hold no more still draws the panes beneath it, which were charged as
+/// they were recorded: here the empty one that ends a layer.
+#[test]
+fn a_segment_with_no_budget_left_draws_its_panes() {
+    let (mut painter, items) = lowered_onto(WINDOW, |painter| {
+        painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
+        pane(painter, card(0), &BackdropGroupKey::new());
+        painter.current_segment.budget = RecordingBudget::new(0, 0);
+        painter.restore_layer();
+    });
+    painter.release_frame_graph_for_test();
+    let [DrawItem::OpacityLayer(layer)] = &items[..] else {
+        panic!("one layer is recorded");
+    };
+    let last = &layer.final_segment;
+    assert_eq!((last.runs.len(), last.external_images.len()), (1, 1));
+    assert!(last.recording_result().is_ok(), "the frame is not refused");
+}
