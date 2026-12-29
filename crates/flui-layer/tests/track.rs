@@ -847,7 +847,8 @@ mod mesh {
 
     use flui_foundation::geometry::{Offset, Point};
     use flui_layer::{
-        CubicBezier, CubicBezierTrack, MeshTrack, RepeatTrack, TrackError, TrackTime,
+        CubicBezier, CubicBezierTrack, MeshTrack, MotionTrack, RepeatTrack, Spring, SpringTrack,
+        TrackError, TrackTime,
     };
     use flui_painting::styling::{Color, MeshGradient, MeshHandles, MeshPoint};
 
@@ -1040,7 +1041,87 @@ mod mesh {
             assert!((was - is).abs() < 1e-9, "frame {frame}");
             runs = runs.max(format!("{follows:?}").matches("Run {").count());
         }
-        assert_eq!(runs, 3);
+        assert_eq!(runs, 8);
+    }
+
+    /// Quick and slow runs and springs that turn each other back never throw the mesh far past its
+    /// targets, but for the bounce a spring has by itself, and each turn keeps the speed.
+    #[test]
+    fn a_mesh_sent_elsewhere_again_and_again_does_not_fly_off() {
+        let to = |x| mesh(Color::RED, Point::new(x, 0.5));
+        let eased = |at, millis| {
+            let length = Duration::from_millis(millis);
+            MotionTrack::from(
+                CubicBezierTrack::try_new(CubicBezier::EASE_IN_OUT, after(at), length, 1.0, 0.0)
+                    .expect("a fade"),
+            )
+        };
+        let sprung = |at| {
+            let spring = Spring::try_new(1.0, 100.0, 10.0).expect("a spring of half damping");
+            MotionTrack::from(
+                SpringTrack::try_new(spring, after(at), 1.0, 0.0, 1e-4).expect("a fade"),
+            )
+        };
+        let play = |name: &str, sends: &[(u64, f64, MotionTrack)], most: f64| {
+            let mut track = MeshTrack::still(to(0.0));
+            let (mut least, mut furthest) = (0.0_f64, 0.0_f64);
+            for (turn, (at, x, fade)) in sends.iter().enumerate() {
+                let before = track.clone();
+                track = track.try_sent(to(*x), after(*at), *fade).expect("one grid");
+                let place = |track: &MeshTrack, at: f64| {
+                    let at = TrackTime::ZERO.saturating_add(Duration::from_secs_f64(at));
+                    middle(track, at).x
+                };
+                let now = Duration::from_millis(*at).as_secs_f64();
+                assert!(
+                    (place(&before, now) - place(&track, now)).abs() < 1e-9,
+                    "{name}, {turn}"
+                );
+                let ahead = |track| (place(track, now + 1e-5) - place(track, now)) / 1e-5;
+                let (was, is) = (ahead(&before), ahead(&track));
+                assert!((was - is).abs() < 0.05, "{name}, {turn}: {was}, {is}");
+                let until = sends.get(turn + 1).map_or(at + 6_000, |next| next.0);
+                for at in *at..until {
+                    let x = middle(&track, after(at)).x;
+                    (least, furthest) = (least.min(x), furthest.max(x));
+                }
+            }
+            assert!(
+                least > -0.2 && furthest < most,
+                "{name}: {least}, {furthest}"
+            );
+        };
+        play(
+            "a quick run and two slow ones",
+            &[
+                (0, 1.0, eased(0, 200)),
+                (100, 1.2, eased(100, 5_000)),
+                (120, 1.3, eased(120, 5_000)),
+            ],
+            1.301,
+        );
+        play(
+            "a bouncy spring turned back",
+            &[(0, 1.0, sprung(0)), (140, 0.0, sprung(140))],
+            0.8,
+        );
+        play(
+            "a bouncy spring cut short",
+            &[(0, 1.0, sprung(0)), (140, 0.0, eased(140, 600))],
+            0.9,
+        );
+        let mixed: Vec<_> = (0..40_u32)
+            .map(|turn| {
+                let at = u64::from(turn) * 20;
+                let fade = match turn % 3 {
+                    0 => eased(at, 200),
+                    1 => eased(at, 2_000),
+                    _ => sprung(at),
+                };
+                (at, f64::from(turn % 2), fade)
+            })
+            .collect();
+        play("many of each", &mixed, 1.1);
     }
 
     #[test]

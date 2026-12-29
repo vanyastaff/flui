@@ -4,6 +4,7 @@ use std::array::from_fn;
 use std::f64::consts::TAU;
 use std::iter::zip;
 use std::sync::Arc;
+use std::time::Duration;
 
 use flui_foundation::geometry::{Offset, Point};
 use flui_painting::styling::{Color, MeshGradient, MeshHandles, MeshPoint, PremultipliedOklab};
@@ -18,7 +19,7 @@ use super::{
 /// The runs add up, so two or three slow sways of periods that have no common one
 /// ([`Self::try_swaying`]) make a background that never repeats itself. A mesh sent elsewhere midway
 /// goes on with the speed each of its points had ([`Self::try_sent`]), whatever curve either run
-/// follows, and holds no more runs however often it is sent.
+/// follows, and holds a few runs however often it is sent.
 ///
 /// ```rust
 /// use std::time::Duration;
@@ -148,6 +149,9 @@ impl Bend {
 }
 
 impl MeshTrack {
+    /// The most runs a mesh is sent on at once, sways aside.
+    const MOST_SENT: usize = 8;
+
     /// `mesh`, with no run.
     #[must_use]
     pub fn still(mesh: MeshGradient) -> Self {
@@ -159,9 +163,9 @@ impl MeshTrack {
 
     /// The same motion under way to `mesh`, which it reaches as `fade`, a track from one to zero, ends.
     ///
-    /// What is left at `at` of the runs it was sent on before goes on at the speed each point had and
-    /// is gone when they would have ended or when `fade` ends, whichever comes first. Sways go on
-    /// beside it.
+    /// The runs it was sent on before go on beside this one, so each point keeps its speed, and are
+    /// gone when they would have ended or when `fade` ends, whichever comes first. Sways go on beside
+    /// it.
     ///
     /// # Errors
     /// [`TrackError::Grid`] where `mesh` has another number of columns or rows, and
@@ -189,35 +193,55 @@ impl MeshTrack {
         Ok(Self(Arc::new(Motion { rest: mesh, runs })))
     }
 
-    /// The sways, and the other runs as two that go on from where they are at `at` with their speed,
-    /// and settle as they would have, by `by` at the latest.
+    /// The runs under way at `at` beside one that ends at `by`: each as it is, but those that would
+    /// end later, or all it was sent on where they are [`Self::MOST_SENT`], fold into two.
+    ///
+    /// The two go on from the place and at the speed the folded had, and end by `by`. They take no
+    /// longer than keeps the way from swinging far past its end, which a cubic does where it is given
+    /// more time than its speed asks for.
     fn left_at(&self, at: TrackTime, by: TrackTime) -> Vec<Run> {
         let (sways, sent): (Vec<_>, Vec<_>) = (self.0.runs.iter())
             .filter(|run| run.weight.settles_at() > at)
             .partition(|run| matches!(run.weight, Weight::Sway(_)));
-        let mut runs: Vec<Run> = sways.into_iter().cloned().collect();
+        let folds_all = sent.len() >= Self::MOST_SENT;
+        let (sent, kept): (Vec<_>, Vec<_>) =
+            (sent.into_iter()).partition(|run| folds_all || run.weight.settles_at() > by);
+        let mut runs: Vec<Run> = sways.into_iter().chain(kept).cloned().collect();
+        let samples: Vec<TrackSample> = (sent.iter())
+            .map(|run| match &run.weight {
+                Weight::Track(track) => track.evaluate(at),
+                Weight::Sway(_) => TrackSample::default(),
+            })
+            .collect();
         let ends = (sent.iter())
             .map(|run| run.weight.settles_at())
             .fold(TrackTime::ZERO, TrackTime::max)
             .min(by);
-        let length = ends.saturating_duration_since(at);
+        let mut length = ends.saturating_duration_since(at);
+        if length.is_zero() {
+            return runs;
+        }
+        for TrackSample { value, velocity } in &samples {
+            // A cubic that leaves `value` at `velocity` for zero does not pass it within three times
+            // the quotient, and passes it by 4/27 of `velocity` times its length at most.
+            let calm = (3.0 * value.abs()).max(0.5) / velocity.abs();
+            if calm < length.as_secs_f64() {
+                length = Duration::from_secs_f64(calm).max(Duration::from_nanos(1));
+            }
+        }
         // `slow` leaves at rest and `even` at the speed of its mean, so `slow` of a way less `even` of
         // it leaves at that speed from no place.
         let fade = |y1| {
             let curve = CubicBezier::try_new(1.0 / 3.0, y1, 2.0 / 3.0, 1.0)?;
             CubicBezierTrack::try_new(curve, at, length, 1.0, 0.0)
         };
-        if sent.is_empty() || length.is_zero() {
-            return runs;
-        }
         let [slow, even] = [0.0, 1.0 / 3.0]
             .map(|y1| fade(y1).expect("BUG: a curve from one to zero in some time"));
-        let sum = |share: &dyn Fn(TrackSample) -> f64| -> Arc<[Way]> {
-            let shares: Vec<f64> = (sent.iter())
-                .map(|run| match &run.weight {
-                    Weight::Track(track) => share(track.evaluate(at)),
-                    Weight::Sway(_) => 0.0,
-                })
+        let seconds = length.as_secs_f64();
+        let sum = |share: fn(&TrackSample, f64) -> f64| -> Arc<[Way]> {
+            let shares: Vec<f64> = samples
+                .iter()
+                .map(|sample| share(sample, seconds))
                 .collect();
             (0..self.0.rest.points().len())
                 .map(|index| {
@@ -227,13 +251,12 @@ impl MeshTrack {
                 })
                 .collect()
         };
-        let length = length.as_secs_f64();
         runs.push(Run {
-            ways: sum(&|sample| sample.velocity.mul_add(length, sample.value)),
+            ways: sum(|sample, seconds| sample.velocity.mul_add(seconds, sample.value)),
             weight: Weight::Track(slow.into()),
         });
         runs.push(Run {
-            ways: sum(&|sample| -sample.velocity * length),
+            ways: sum(|sample, seconds| -sample.velocity * seconds),
             weight: Weight::Track(even.into()),
         });
         runs

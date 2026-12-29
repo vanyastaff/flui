@@ -167,8 +167,9 @@ or the colour is opaque (`try_elide_opacity_segment`), so a tick is then the ord
 takes a target and the filter's pass, its letters weighed by the contrast of the colour they are to get. A `MeshMotionLayer` shows a
 mesh gradient of its subtree with the points and colours of a `MeshTrack`: the mesh it rests at and a sum of runs, each of
 which moves every point its own way by one weight, a `MotionTrack` that fades from one to zero or a sway without end. A
-mesh sent to a third one midway goes on with the speed each point had: what is left of the runs before is folded into two
-that end no later than the new one, so three runs hold however often it is sent, and a tick costs a sum over the points. One progress
+mesh sent to a third one midway goes on with the speed each point had: the runs before go on beside the new one. Those
+that would end after it fold into two that end with it, and so do all once they are eight, so the runs stay few however often
+it is sent, and a tick costs a sum over the points. One progress
 between two meshes would lose that speed, and a track for each number of each point would cost a hundred evaluations a
 tick on a mesh of 3 by 3. The command below the layer draws a mesh that fills its box, which bounds what any other shows
 there, and the engine keeps no recording of it. There is no
