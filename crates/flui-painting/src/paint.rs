@@ -7,6 +7,7 @@ mod blur_kernel;
 mod canvas;
 mod clipping;
 mod device_kernel;
+mod digest;
 mod effect_parameter;
 mod effects;
 mod image;

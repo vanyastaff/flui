@@ -1280,6 +1280,10 @@ mod tests {
             Ok(flui_foundation::RasterCounters::default())
         }
 
+        fn present_recorded(&mut self, frame: WindowFrame<'_>) -> Result<String, RasterizeError> {
+            self.present(frame).map(|_| String::new())
+        }
+
         fn kept(&self) -> Result<RasterImage, RasterizeError> {
             Err("it draws nothing".into())
         }
@@ -1301,6 +1305,10 @@ mod tests {
             frame: WindowFrame<'_>,
         ) -> Result<flui_foundation::RasterCounters, RasterizeError> {
             self.given.present(frame)
+        }
+
+        fn present_recorded(&mut self, frame: WindowFrame<'_>) -> Result<String, RasterizeError> {
+            self.given.present_recorded(frame)
         }
 
         fn kept(&self) -> Result<RasterImage, RasterizeError> {
