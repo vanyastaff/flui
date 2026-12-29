@@ -406,6 +406,10 @@ fn spelling_of_a_field() {
                 crate::editable_text_spelling::only_a_field_the_user_writes_words_in_is_checked,
             ),
             (
+                "editable_text_spelling::a_field_edited_again_waits_for_no_old_answer",
+                crate::editable_text_spelling::a_field_edited_again_waits_for_no_old_answer,
+            ),
+            (
                 "editable_text_spelling::a_text_that_was_hidden_is_never_checked",
                 crate::editable_text_spelling::a_text_that_was_hidden_is_never_checked,
             ),

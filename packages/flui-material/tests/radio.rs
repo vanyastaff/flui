@@ -12,8 +12,8 @@
 //! **Not covered here:** the M3 default token-table branch
 //! order/combined-state values, the widget -> theme -> default tier
 //! precedence and `active_color`'s `!Disabled && Selected` gate (computed by
-//! `resolve_radio_ring_color`, outside `build`), and `RadioPainter`'s paint
-//! output. No test asserts them.
+//! `resolve_radio_ring_color`). No test asserts them. The colours of each state
+//! are read in `selection_states_at_paint.rs`.
 
 use std::cell::RefCell;
 use std::rc::Rc;

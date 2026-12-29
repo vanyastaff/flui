@@ -480,7 +480,7 @@ which also apply at once.
 body `Text` paints in `MaterialApp`'s red 48 px fallback without the
 publication; a `ListTile` title keeps `body_large`/`on_surface`).
 
-### A button's state colours are one record its surface reads at paint
+### A control's state colours are one record read at paint
 
 `ButtonStyleButtonCore`'s state and its controller's listener share one `ButtonStyleSource`, the
 one allocation the button makes for its painted state: a `flui_painting::PaintSource` (a
@@ -505,10 +505,17 @@ listener and the mounted surface's relay included
 `CountingAllocator` around each state change). This is the first step of ADR-0423:
 §4 adds the label's foreground to the record.
 The resolve, its commit and the listener are `src/state_source.rs`'s, generic over the family's
-`StateStyle`. `Checkbox` is the second family: its painter reads the fill, the mark's colour and
-the outline from its source and returns the source from `repaint`. Its state reads the theme in
-`build`, so it adds no element, and `did_update_view` writes the states under
-`FollowStates::before_build`, so that no resolver sees the old theme with the new view's states.
+`StateStyle`. `Checkbox`, `Radio` and `Switch` share `src/painted_control.rs`'s
+`PaintedControl` over it: the controller seeded with `Selected` and `Disabled`, the source and
+the listener, and so does `FloatingActionButton`, whose surface reads the elevation alone from it.
+Each gives what it paints (`PaintedStyle`); a selection control's painter reads them from the source and
+repaints for it, and a switch's painter for its toggle position too (`SwitchPaint`), the record
+holding the colours of both ends. The state reads the theme in `build`, so such a control adds no
+element, and `did_update_view` writes the states under `FollowStates::before_build`, so that no
+resolver of a painted colour sees the old theme with the new view's states (the well resolves its
+overlay in its own listener). A mounted one allocates its source and, in
+its painter's subscription, a relay and the gate that silences it; a switch adds its `SwitchPaint`
+and the pair of its two subscriptions.
 One function resolves every painted and build field of the style against the controller's states
 into locals, and only a whole resolve is committed; it runs in the controller's listener and in
 `build`, which follows every change of the view or of a dependency. Each holds the source's
@@ -531,6 +538,8 @@ build fields only when its commit held no reader's panic, so the next change of 
 rebuilds the button out of its error view. The label still takes the foreground at build, folded
 into its text style, so the text style compared for a rebuild carries it. A style or theme change
 that leaves the states alone commits in `build` and repaints the surface.
+`checkbox_states_at_paint`, `selection_states_at_paint`,
+`hovering_and_pressing_a_fab_repaints_without_building` and
 `button_states_at_paint` (the hover and press counts, a padding that varies by state, a
 panicking resolver, a style or theme change, a button removed while pressed),
 `a_resolver_that_panics_commits_no_field`, `a_panicking_record_reader_does_not_drop_the_rebuild`,

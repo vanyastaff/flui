@@ -1318,10 +1318,13 @@ impl RenderEditable {
             return SmallVec::new();
         }
         let lines = self.text.lines_between(shown.start, shown.end);
-        let (Some(first), Some(last)) = (
-            self.text.line_bounds(lines.start),
-            self.text.line_bounds(lines.end.saturating_sub(1)),
-        ) else {
+        let line = |at| self.text.line_bounds(at);
+        let ends = lines
+            .end
+            .checked_sub(1)
+            .filter(|last| lines.contains(last))
+            .and_then(|last| line(lines.start).zip(line(last)));
+        let Some((first, last)) = ends else {
             return SmallVec::new();
         };
         let from = self

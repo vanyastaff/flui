@@ -123,6 +123,7 @@ impl FieldSpelling {
             drop(self.marks.take());
             drop(self.shown.take());
             drop(self.waiting_menu.take());
+            drop(self.waiting.take());
             self.writing.set(None);
         }
     }

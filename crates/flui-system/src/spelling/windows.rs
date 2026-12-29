@@ -130,7 +130,7 @@ impl Language {
             // A word written twice is spelled right.
             if action != CORRECTIVE_ACTION_DELETE {
                 let start = start as usize;
-                refused.push(start..start + length as usize);
+                refused.push(start..start.saturating_add(length as usize));
             }
         }
         refused

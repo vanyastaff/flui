@@ -14,7 +14,8 @@
 //! order/combined-state values, the widget -> theme -> default tier
 //! precedence, `active_thumb_color`'s `!Disabled && Selected` gate and the
 //! `colorScheme.surface` alpha blend (computed by
-//! `resolve_switch_thumb_color`, outside `build`). No test asserts them.
+//! `resolve_switch_thumb_color`). No test asserts them. The colours of each
+//! state are read in `selection_states_at_paint.rs`.
 
 use std::cell::RefCell;
 use std::rc::Rc;

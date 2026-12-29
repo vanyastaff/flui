@@ -280,6 +280,29 @@ pub(crate) fn only_a_field_the_user_writes_words_in_is_checked() {
     assert_eq!(scene.marked(), [""; 0], "a host without a checker");
 }
 
+/// A field that is edited again asks at once, whatever it still waited for as it was closed.
+pub(crate) fn a_field_edited_again_waits_for_no_old_answer() {
+    let mut scene = Scene::new("one", |field| field);
+    scene.checker.hold();
+    let edited = Page {
+        controller: TextEditingController::with_text("twox"),
+        ..scene.page.clone()
+    };
+    let closed = Page {
+        configure: |field| field.read_only(true),
+        ..edited.clone()
+    };
+    scene.show(edited.clone());
+    scene.show(closed);
+    scene.show(edited);
+    assert!(scene.checker.release());
+    scene.settle();
+    assert_eq!(scene.marked(), [""; 0], "that was asked before it closed");
+    assert!(scene.checker.release(), "it did not ask again");
+    scene.settle();
+    assert_eq!(scene.marked(), ["twox"]);
+}
+
 /// A text that is hidden is shown to no checker: not the one a field gets in the same update that
 /// hides it, and not one that a button shows for a moment.
 pub(crate) fn a_text_that_was_hidden_is_never_checked() {

@@ -114,7 +114,10 @@ impl FieldSpelling {
         else {
             return Err(opening);
         };
-        let misspelled: Rc<str> = Rc::from(&controller.value().as_str()[at.clone()]);
+        let value = controller.value();
+        let Some(misspelled) = value.as_str().get(at.clone()).map(Rc::<str>::from) else {
+            return Err(opening);
+        };
         let ticket = self.menus.get().wrapping_add(1);
         self.menus.set(ticket);
 

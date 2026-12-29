@@ -43,10 +43,13 @@ enum Request {
 /// How the thread makes its dictionary.
 type Open = Box<dyn FnOnce() -> Option<Box<dyn Dictionary>> + Send>;
 
+/// The most requests that wait for a thread that is behind: a field has one out at a time.
+const MOST_WAITING: usize = 64;
+
 /// The way to the thread. Dropped, it ends it.
 pub(crate) struct CheckerThread {
     open: std::cell::Cell<Option<Open>>,
-    requests: OnceCell<Option<mpsc::Sender<Request>>>,
+    requests: OnceCell<Option<mpsc::SyncSender<Request>>>,
 }
 
 impl CheckerThread {
@@ -65,14 +68,16 @@ impl CheckerThread {
     /// Hand `request` to the thread. One it does not take drops, which answers nothing.
     fn send(&self, request: Request) {
         let requests = self.requests.get_or_init(|| start(self.open.take()?));
-        if let Some(requests) = requests {
-            let _ = requests.send(request);
+        if let Some(requests) = requests
+            && let Err(mpsc::TrySendError::Full(_)) = requests.try_send(request)
+        {
+            tracing::warn!("the spell checker is behind and takes no more");
         }
     }
 }
 
-fn start(open: Open) -> Option<mpsc::Sender<Request>> {
-    let (requests, asked) = mpsc::channel();
+fn start(open: Open) -> Option<mpsc::SyncSender<Request>> {
+    let (requests, asked) = mpsc::sync_channel(MOST_WAITING);
     std::thread::Builder::new()
         .name("flui-spelling".to_owned())
         .spawn(move || {
@@ -177,6 +182,23 @@ mod tests {
         spelling.learn("LOUD");
         assert_eq!(owner.settle(spelling.check("LOUD")), Ok(Vec::new()));
         assert_eq!(*learned.lock(), ["LOUD"]);
+    }
+
+    /// While the dictionary is read, a bounded number of requests wait; the rest is told so.
+    #[test]
+    fn a_thread_that_is_behind_takes_no_more() {
+        let owner = TestOwner::new();
+        let (open, opened) = mpsc::channel::<()>();
+        let slow = CheckerThread::new(move || opened.recv().ok().map(|()| Quiet(Arc::default())));
+        let spelling = spelling(&owner, slow);
+        let mut asked = Vec::new();
+        for _ in 0..MOST_WAITING + 3 {
+            asked.push(spelling.check("LOUD"));
+        }
+        open.send(()).expect("the thread waits");
+        let answered = asked.into_iter().flat_map(|words| owner.settle(words));
+        assert_eq!(answered.count(), MOST_WAITING);
+        assert_eq!(owner.settle(spelling.check("LOUD")), Ok(vec![0..4]));
     }
 
     #[test]
