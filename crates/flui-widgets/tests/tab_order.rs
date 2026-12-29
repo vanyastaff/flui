@@ -2,7 +2,8 @@
 //! `Semantics::reading_rank` for one that is read elsewhere, and never by where they are drawn.
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::Size;
+use flui_foundation::geometry::{Axis, Size};
+use flui_objects::VerticalDirection;
 use flui_painting::typography::TextSpan;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
@@ -10,8 +11,9 @@ use flui_testing::scenario::tree::nodes_below_window;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
-    Column, Directionality, InlineContentBuilder, ListView, Positioned, RawButton, Row,
-    ScrollController, ScrollView as _, Semantics, SizedBox, Stack, Text,
+    Column, Directionality, InlineContentBuilder, ListBody, ListView, OverflowBar, Positioned,
+    RawButton, Row, ScrollController, ScrollView as _, Semantics, SingleChildScrollView, SizedBox,
+    Stack, Text, Wrap,
 };
 
 use crate::common::{lay_out, loose};
@@ -249,4 +251,110 @@ fn the_order_stands_while_the_layout_is_withdrawn() {
     assert_eq!(shown.len(), 4);
     laid.pipeline_owner().withdraw_layout();
     assert_eq!(order(), shown);
+}
+
+/// Each layout shows its children in another order than it declares them, and is read and tabbed
+/// through as it is shown (ADR-0587).
+///
+/// Fails against an order by declaration and the children's own ranks alone.
+#[test]
+fn a_reversed_layout_is_read_as_it_is_shown() {
+    fn boxes() -> Vec<BoxedView> {
+        ["a", "b", "c", "d"]
+            .map(|name| SizedBox::new(100.0, 40.0).child(button(name)).boxed())
+            .to_vec()
+    }
+    let bar = |width: f64| {
+        SizedBox::width(width)
+            .child(OverflowBar::new(boxes()).overflow_direction(VerticalDirection::Up))
+            .boxed()
+    };
+    let wrap = |direction: Axis, width: f64, height: f64| {
+        SizedBox::new(width, height)
+            .child(
+                Wrap::new(boxes())
+                    .direction(direction)
+                    .vertical_direction(VerticalDirection::Up),
+            )
+            .boxed()
+    };
+    let body = |axis: Axis| {
+        SingleChildScrollView::new()
+            .scroll_direction(axis)
+            .child(ListBody::new(boxes()).main_axis(axis).reverse(true))
+            .boxed()
+    };
+    let cases: [(&str, BoxedView, [&str; 4]); 10] = [
+        (
+            "a column laid out upwards",
+            Column::new(boxes())
+                .vertical_direction(VerticalDirection::Up)
+                .boxed(),
+            ["d", "c", "b", "a"],
+        ),
+        (
+            "a rank of a child wins over the column's",
+            Column::new((
+                button("a"),
+                Semantics::new().reading_rank(-1).child(button("b")),
+                button("c"),
+                button("d"),
+            ))
+            .vertical_direction(VerticalDirection::Up)
+            .boxed(),
+            ["b", "d", "c", "a"],
+        ),
+        (
+            "a row, which upwards does not reorder",
+            Row::new(boxes())
+                .vertical_direction(VerticalDirection::Up)
+                .boxed(),
+            ["a", "b", "c", "d"],
+        ),
+        (
+            "a reversed list body",
+            body(Axis::Vertical),
+            ["d", "c", "b", "a"],
+        ),
+        (
+            "a reversed horizontal list body",
+            body(Axis::Horizontal),
+            ["d", "c", "b", "a"],
+        ),
+        (
+            "a reversed horizontal list body in right-to-left text",
+            Directionality::new(TextDirection::Rtl, body(Axis::Horizontal)).boxed(),
+            ["d", "c", "b", "a"],
+        ),
+        ("a bar that fits", bar(500.0), ["a", "b", "c", "d"]),
+        ("a bar that overflows", bar(250.0), ["d", "c", "b", "a"]),
+        (
+            "a wrap whose runs go upwards",
+            wrap(Axis::Horizontal, 210.0, 200.0),
+            ["c", "d", "a", "b"],
+        ),
+        (
+            "a vertical wrap whose runs are filled upwards",
+            wrap(Axis::Vertical, 300.0, 90.0),
+            ["b", "a", "d", "c"],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (case, content, order) in cases {
+        let mut t = Tester::mount(window(content));
+        let tree = t.snapshot();
+        let read: Vec<String> = nodes_below_window(&tree)
+            .into_iter()
+            .filter_map(|node| node.name.clone())
+            .filter(|name| name.len() == 1)
+            .collect();
+        let tabbed = visited(&mut t, "Tab", 4);
+        if read != order || tabbed != order {
+            wrong.push(format!(
+                "{case}: shown {order:?}, read {read:?}, tabbed {tabbed:?}"
+            ));
+        }
+        t.finish();
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
