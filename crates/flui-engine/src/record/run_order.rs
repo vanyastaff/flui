@@ -377,7 +377,7 @@ mod tests {
         pixel_space::RootRect,
         record::{
             budget::RecordingBudget,
-            cache::{ChunkRecording, SpliceAmbient},
+            cache::{CaptureWindow, ChunkRecording, SpliceAmbient},
             clip_chain::{ClipChain, ClipForm, ClipOp},
             clip_geometry::{ValidatedAffine, ValidatedClip},
             clip_slot::ClipSlot,
@@ -722,6 +722,7 @@ mod tests {
                 ClipSlot::NONE,
                 None,
                 PixelOrigin::from_bounded(0.0, 0.0),
+                &CaptureWindow::around((1000, 1000), None),
                 GlyphPlacements::default(),
             )
             .expect("the draws replay alone")
@@ -735,6 +736,7 @@ mod tests {
     ) {
         let ambient = SpliceAmbient {
             scissor,
+            shown: scissor,
             clip: ClipSlot::NONE,
             chain: &ClipChain::default(),
             origin: PixelOrigin::from_bounded(x, y),

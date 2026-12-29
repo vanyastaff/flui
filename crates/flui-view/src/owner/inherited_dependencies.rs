@@ -12,7 +12,7 @@
 //! element's next build; those of a lifecycle hook stand until it leaves
 //! (ADR-0074 §5.5).
 
-use flui_foundation::{ElementId, SlotKey as _};
+use flui_foundation::{ElementId, PagedVec, SlotKey as _};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::context::DependentRecord;
@@ -89,7 +89,7 @@ pub(super) struct Dependent {
 /// The reads of one element tree.
 #[derive(Debug)]
 pub(crate) struct InheritedDependencies {
-    edges: Vec<Edge>,
+    edges: PagedVec<Edge>,
     /// The first free place of `edges`.
     free: EdgeAt,
     /// Each element's first edge, by its slot. The edge names the element, so a
@@ -105,7 +105,7 @@ pub(crate) struct InheritedDependencies {
 impl Default for InheritedDependencies {
     fn default() -> Self {
         Self {
-            edges: Vec::new(),
+            edges: PagedVec::new(),
             free: EdgeAt::END,
             of_dependent: Vec::new(),
             of_provider: FxHashMap::default(),

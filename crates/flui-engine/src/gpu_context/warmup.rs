@@ -56,11 +56,18 @@ impl GpuContext {
     )]
     pub async unsafe fn load_pipeline_cache(&mut self, storage: Arc<dyn flui_platform::Storage>) {
         let adapter = self.adapter.get_info();
+        let domain = Arc::clone(&self.domain);
         // SAFETY: this function's contract is `PipelineStore::load`'s: only
         // the engine's `save` writes the name, so an envelope for this
         // adapter, or for this compiler, carries what `save` put in it.
-        self.pipeline_store =
-            unsafe { PipelineStore::load(self.domain.device(), &adapter, storage) }.await;
+        let load = unsafe { PipelineStore::load(domain.device(), &adapter, storage) };
+        let mut load = std::pin::pin!(load);
+        // The mark is a thread's, so each poll carries its own.
+        self.pipeline_store = std::future::poll_fn(|task| {
+            let _engine = domain.enter();
+            load.as_mut().poll(task)
+        })
+        .await;
     }
 
     /// Nothing kept yet, and what this run compiles saved to `storage`, for a
@@ -69,6 +76,7 @@ impl GpuContext {
     /// on a backend that has nothing to keep.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn start_pipeline_cache_cold(&mut self, storage: Arc<dyn flui_platform::Storage>) {
+        let _engine = self.domain.enter();
         let adapter = self.adapter.get_info();
         self.pipeline_store = PipelineStore::cold(self.domain.device(), &adapter, storage);
     }
@@ -97,13 +105,19 @@ impl GpuContext {
     }
 
     /// Queues `orders` for the warm-up, which the device's first order makes
-    /// (ADR-0513 §4); nothing while the device is lost or being replaced.
+    /// (ADR-0513 §4); nothing while the device is lost or being replaced, or for an application
+    /// that turned the warm-up off.
     pub(super) fn order(&mut self, orders: impl IntoIterator<Item = Order>) {
+        let _engine = self.domain.enter();
         // A warm-up keeps the code it was made with (`KeptCode`), which may be
         // loaded after a program is registered: with nothing to order there
         // is none yet.
         let mut orders = orders.into_iter().peekable();
-        if orders.peek().is_none() || self.rebuilding || self.domain.is_lost() {
+        if orders.peek().is_none()
+            || !self.warms_pipelines
+            || self.rebuilding
+            || self.domain.is_lost()
+        {
             return;
         }
         if self.warmup.is_none() {
@@ -362,6 +376,7 @@ impl GpuContext {
     /// when the context keeps [`crate::MAX_REGISTERED_PROGRAMS`] other
     /// programs; nothing is registered then.
     pub fn register_fragment_program(&mut self, draws: ProgramDraws) -> Result<()> {
+        let _engine = self.domain.enter();
         let program = draws.program();
         crate::pipelines::fragment_program::validate_program(program)?;
         self.programs.register(draws)?;
@@ -395,6 +410,7 @@ impl GpuContext {
     ///
     /// On wasm32 the executor's turn that drew calls it with a 2 ms budget.
     pub fn step_warmup(&mut self, budget: web_time::Duration) -> bool {
+        let _engine = self.domain.enter();
         if self.rebuilding || self.domain.is_lost() {
             return false;
         }

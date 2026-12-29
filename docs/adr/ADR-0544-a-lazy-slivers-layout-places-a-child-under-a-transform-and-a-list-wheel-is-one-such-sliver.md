@@ -37,12 +37,12 @@
 
 A list wheel draws each item under a transform that depends on where the item stands. An item
 effect (a scale, a fade or a tilt by an item's place in the viewport) does the same for a list
-or a grid. The seam of §1 is built and no sliver of
-`flui-objects` uses it yet, so the rest is still open:
+or a grid. The seam of §1 and the wheel sliver of §2 are built; the wheel's widget and the effects
+of the other lazy slivers are still open:
 
 | Fact | Evidence |
 |---|---|
-| A sliver's layout can place a child under a transform, and no sliver does. `RenderSliver` has no hook for the step: the erased default composes the sliver's own paint effects and the child's offset | `LayoutContext::place_child_under`, `crates/flui-rendering/src/context/layout.rs`; `RenderObject::apply_paint_transform`, `traits/render_object.rs` |
+| A sliver's layout can place a child under a transform, and of the lazy slivers the wheel alone does. `RenderSliver` has no hook for the step: the erased default composes the sliver's own paint effects and the child's offset | `LayoutContext::place_child_under`, `crates/flui-rendering/src/context/layout.rs`; `RenderObject::apply_paint_transform`, `traits/render_object.rs` |
 | A sliver's hit walk maps a press through the transform the child was placed under. The render object hands it none | `hit_test_sliver_subtree_impl`, `crates/flui-rendering/src/pipeline/owner/hit_test.rs` |
 | The step from a child to its parent is composed in one place for coordinate queries, input regions, presented nodes and semantics; the hit walk and paint read the same entry | `RenderTree::child_step`, `crates/flui-rendering/src/storage/tree.rs` |
 | Paint admits a child painted twice. The input-region walk, the presented-node walk and `painted_before` count it once, at its last paint, since the order kept for them holds a slot once | `keep_last_paints`, `crates/flui-rendering/src/pipeline/owner/paint/child_order.rs` |
@@ -137,7 +137,7 @@ publishing), and its loop is arithmetic on a slot number.
 |---|---|---|
 | Heap requests of a wheel's frame that scrolls and brings in no item | 0 above those of the same frame of a `SliverFixedExtentList` | the perf scenario `wheel_scroll_within_an_item`, its baseline file |
 | Items laid out in a frame: viewport 216, item 32, squeeze 1.45 | at most `ceil(216 · 1.45 / 32) + 3` = 13 | `harness_wheel_lays_out_its_window_whatever_the_item_count` |
-| The same counts at 10 items, 10 000 000 items and a looping wheel of 7 | equal | the same row |
+| The same counts at 20 items, 10 000 000 items and the run of a looping wheel | equal | the same row |
 | Offscreens of a wheel's frame | none at an off-centre opacity of 1; at any other, 1 at rest and at most 3 while it scrolls | `a_wheel_frame_opens_an_offscreen_for_its_fade_alone` (engine readback suite), `harness_wheel_paints_at_most_three_opacity_groups` |
 | Transforms inverted by a hit test | one per item asked, none for a sliver without transforms | the walk inverts in one place, for the child it is asked about; no count holds it yet |
 | Cost of the seam for a child without a transform | one flag test per reader, no byte in `RenderState` | a `const` size assertion on `RenderState` the seam adds; `list_10k_scroll_one_screen` and `app_start` unchanged |
@@ -236,11 +236,16 @@ impl RenderTree {
 
 ```rust
 // flui-objects, sliver/wheel/
-/// Pure arithmetic of a wheel: which slots are in its window, and the pose of each.
-pub struct WheelGeometry { /* item extent, viewport extent, cross extent, diameter ratio, perspective,
-                              squeeze, off-axis fraction, magnification: each a validated newtype */ }
-pub struct WheelPose { pub offset: Offset, pub transform: Matrix4, pub distance: f64 }
+/// What an application authors: diameter ratio, perspective, squeeze, off-axis fraction and
+/// magnification, each a validated newtype.
+pub struct WheelShape { .. }
+/// Pure arithmetic of a wheel over one viewport: which slots are in its window, and the pose of each.
+pub struct WheelGeometry { .. }
+/// Along the scroll axis ("main") and across it, so that a turned wheel needs no arithmetic of its own.
+pub struct WheelPose { pub main: f64, pub main_scale: f64, pub cross: f64, pub cross_scale: f64, pub distance: f64 }
 impl WheelGeometry {
+    /// `None` for a viewport without a finite extent above zero.
+    pub fn try_new(shape: &WheelShape, item_extent: WheelItemExtent, viewport: f64, cross: f64) -> Option<Self>;
     pub fn window(&self, offset: f64, slots: usize) -> Range<usize>;
     /// `None` for an item turned out of sight.
     pub fn pose(&self, slot: usize, offset: f64) -> Option<WheelPose>;
@@ -248,7 +253,8 @@ impl WheelGeometry {
     pub fn slot_at(&self, offset: f64, slots: NonZeroUsize) -> usize;
     pub fn offset_of(&self, slot: usize) -> f64;
 }
-pub struct RenderSliverWheel { /* WheelGeometry's parameters, slots, off-centre opacity, SliverParts */ }
+pub struct WheelConfig { pub item_extent: WheelItemExtent, pub shape: WheelShape, pub off_center_opacity: WheelOpacity }
+pub struct RenderSliverWheel { /* WheelConfig, item count, slots, demand, SliverParts */ }
 ```
 
 Below, `e` is the item extent, `V` and `C` the viewport's extent along and across the scroll axis, `s`
@@ -260,9 +266,15 @@ the squeeze, `m` the magnification, `n` the count and `o` the scroll offset.
    viewport: paint and hit-test extent are `V`. When the leading edge is pulled past, the viewport
    hands scroll offset 0 and a negative overlap (`viewport.rs:461-466`); the sliver takes
    `o = scroll_offset + min(overlap, 0)` and paints from `min(overlap, 0)`, as a pinned header does.
-2. **Its window is its own.** Slots whose flat distance from the centre is at most `V·s / 2`, and
-   one more on each side, whatever the viewport's cache extent. The widget gives the viewport none.
-   An item is laid out at `e` along the axis and at `C` across it, both tight, as a fixed-extent list's.
+2. **Its window is the items in sight**, whatever the viewport's cache extent. The widget gives the
+   viewport none. An item is in sight when it has a pose (point 6) that reaches into the viewport. The
+   window follows in closed form from the angle at which point 3 puts an item's centre on the viewport's
+   edge, or turns it out of sight before that. Without perspective that is Flutter's window, a flat
+   distance of `V·s / 2` from the centre. With it Flutter's window ends too early in a tall viewport: at
+   `V` 800, a ratio of 2 and `p` 0.003 the next item would still be drawn 84 px inside the edge, 8 px
+   high, so items come and go there. An item is laid out at `e` along the axis and at `C` across it,
+   both tight, as a fixed-extent list's. The window grows with `s / e` as the author chose them, and not
+   with the count.
 3. **The cylinder.** An item whose flat centre is `u` from the viewport's stands at the angle
    `θ = 2·u·θmax / (V·s)`, `θmax = asin(1 / diameter ratio)` (a quarter turn below 1), on a radius
    `r = V · diameter ratio / 2`: Flutter's rule. With perspective `p`, a point `h` along the item's
@@ -294,8 +306,8 @@ the squeeze, `m` the magnification, `n` the count and `o` the scroll offset.
 6. **Out of sight** is an item whose far edge projects no farther than its near one. `y` is a quotient of
    two linear functions of `h`, so that is one angle whatever the item's extent:
    `cos θ ≤ p·r / (1 + p·r)`. It is the quarter turn where `p` is 0, 75° at Flutter's picker values and
-   45° at `V` 800 with a ratio of 2. Such an item has no pose. It is laid out, announced only
-   if it is pinned (ADR-0265), and placed flat, so that its rectangle is finite.
+   45° at `V` 800 with a ratio of 2. Such an item has no pose and is not built. A pinned one is laid out
+   on the flat list, so that its rectangle is finite, and announced (ADR-0265).
 7. **The magnifier is a scale of the distance.** With `d` an item's distance from the centre in
    items, the wheel stretches the flat axis by
 
@@ -318,11 +330,12 @@ the squeeze, `m` the magnification, `n` the count and `o` the scroll offset.
    (`crates/flui-engine/src/record/compositor.rs:35`); at 1 there is no group.
 10. **Both axes.** The geometry is written along the main and the cross axis, and reversed axes come
     from the viewport.
-11. **Failure.** An unbounded cross axis is a layout error. Every parameter is finite and in range by
-    its type (`try_new`): an extent of at least one logical pixel, a perspective of 0 to 0.01, a
-    diameter ratio and a squeeze above 0. With point 4 a pose that is not finite cannot arise from them;
-    if one did, the refusal of §1.6 is the wheel's layout error, and it publishes nothing. A viewport of
-    no extent shows nothing.
+11. **Failure.** An unbounded viewport or cross axis is a layout error. Every parameter is finite and
+    in range by its type (`try_new`): an extent of 1 to 10 000 000 logical pixels, a perspective of 0
+    to 0.01, a diameter ratio, a squeeze and a magnification of 0.01 to 100. With point 4 a pose that
+    is not finite cannot arise from them; if one did, the refusal of §1.6 is the wheel's layout error,
+    and it publishes nothing. A viewport of no extent shows nothing and keeps the range, so the wheel
+    stands where it stood once the viewport opens again.
 
 An item is shown, announced or absent, as every lazy sliver's child (`shown.rs:60-70`). The facade exports
 the widget, `ListWheelScrollView`, and its controller; the sliver is an implementation of it and not a

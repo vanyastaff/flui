@@ -175,7 +175,8 @@ settles `Failed` instead, on the backoff, with the device kept; the first such d
 `Error::GpuFaultPersists { fault, rebuilds }` for the host, which logs it once. Two, because the
 first rebuild cures a device the faults left in a bad state, and a second that no presented draw
 follows shows the cause is what the frames draw; each rebuild re-requests the device, warms the
-pipelines again and repaints every window. A presented draw resets the count.
+pipelines again and repaints every window. A presented draw resets the count. A device an application
+lent is never rebuilt, so its count allows none (ADR-0554 §6).
 
 The fault reaches the application. The host's answer to the runtime carries
 `Option<flui_foundation::GpuFault>` beside the `SubmitVerdict`, and the runtime reports it as
