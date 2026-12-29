@@ -2,7 +2,7 @@
 
 use flui_painting::{
     paint::Image,
-    scene3d::{PbrMaterial, Scene3d},
+    scene3d::{GlbError, PbrMaterial, Scene3d},
 };
 use image::{ImageFormat, Rgba, RgbaImage};
 
@@ -13,7 +13,7 @@ const COLOURS: [[u8; 4]; 3] = [[10, 20, 30, 255], [40, 50, 60, 255], [70, 80, 90
 
 /// The material a file with one triangle, one image of a texel for each of [`COLOURS`] and
 /// `material` loads.
-fn load(material: &str) -> PbrMaterial {
+fn read(material: &str) -> Result<PbrMaterial, GlbError> {
     let mut bin: Vec<u8> = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
         .iter()
         .flat_map(|coordinate| coordinate.to_le_bytes())
@@ -44,8 +44,12 @@ fn load(material: &str) -> PbrMaterial {
         "nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}],"scene":0}}"#,
         total = bin.len(),
     );
-    let scene = Scene3d::from_glb_bytes(&build_glb(&json, &bin)).expect("the model reads");
-    scene.instances()[0].material.clone()
+    Scene3d::from_glb_bytes(&build_glb(&json, &bin))
+        .map(|scene| scene.instances()[0].material.clone())
+}
+
+fn load(material: &str) -> PbrMaterial {
+    read(material).expect("the model reads")
 }
 
 /// Each map goes to its own place with the factor beside it, which is one where the file states
@@ -95,4 +99,47 @@ fn a_material_takes_its_maps_and_their_factors() {
         (0.5, 0.25)
     );
     assert_eq!(stated.emissive, [4.0, 2.0, 1.0]);
+}
+
+/// A file whose factors no material can have is refused, as one with such a light is: a number
+/// past what an `f32` holds would leave a scene the canvas draws nothing of, and a glow below
+/// nothing would take light away.
+///
+/// Red-check: the factors of a file taken as they are
+/// ```diff
+/// src/scene3d/glb.rs
+/// -        if !mat.is_finite() || mat.emissive.iter().any(|&glow| glow < 0.0) {
+/// +        if mat.emissive.iter().any(|&glow| glow < 0.0) {
+/// ```
+///
+/// Red-check: a glow below nothing taken
+/// ```diff
+/// src/scene3d/glb.rs
+/// -        if !mat.is_finite() || mat.emissive.iter().any(|&glow| glow < 0.0) {
+/// +        if !mat.is_finite() {
+/// ```
+#[test]
+fn a_material_with_factors_none_can_have_refuses_the_file() {
+    let glow = |factor: &str, strength: &str| {
+        format!(
+            r#"{{"emissiveFactor":{factor},
+            "extensions":{{"KHR_materials_emissive_strength":{{"emissiveStrength":{strength}}}}}}}"#
+        )
+    };
+    for material in [
+        glow("[0,0,0]", "1e39"),
+        glow("[1,1e30,2]", "1e30"),
+        glow("[1,1,1]", "-4"),
+        r#"{"normalTexture":{"index":0,"scale":1e39}}"#.to_owned(),
+        r#"{"pbrMetallicRoughness":{"baseColorFactor":[1,1e39,1,1]}}"#.to_owned(),
+    ] {
+        assert_eq!(
+            read(&material).err(),
+            Some(GlbError::MalformedChunk),
+            "{material}"
+        );
+    }
+    // A strength past one is all of the map.
+    let strong = load(r#"{"occlusionTexture":{"index":1,"strength":1e39}}"#);
+    assert_eq!(strong.occlusion_strength, 1.0);
 }

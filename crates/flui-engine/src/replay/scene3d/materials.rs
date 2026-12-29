@@ -146,7 +146,7 @@ pub(super) fn mesh_instance(
     surface_samples_linear: bool,
 ) -> MeshInstance {
     let mut normal_cols = normal_matrix_cols(&inst.transform);
-    normal_cols[0][3] = inst.material.occlusion_strength;
+    normal_cols[0][3] = inst.material.occlusion_strength.clamp(0.0, 1.0);
     MeshInstance {
         model: inst.transform.to_cols_array_f32(),
         normal_col0: normal_cols[0],

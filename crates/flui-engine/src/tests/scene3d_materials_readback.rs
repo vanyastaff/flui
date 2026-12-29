@@ -90,6 +90,13 @@ fn a_surface_gives_off_the_light_of_its_emissive_map() {
 /// -    radiance = radiance + env_diff * open + env_spec * openToReflection(nDotV, open, alpha_roughness);
 /// +    radiance = radiance + (env_diff + env_spec) * open;
 /// ```
+///
+/// Red-check: a strength past one
+/// ```diff
+/// src/replay/scene3d/materials.rs
+/// -    normal_cols[0][3] = inst.material.occlusion_strength.clamp(0.0, 1.0);
+/// +    normal_cols[0][3] = inst.material.occlusion_strength;
+/// ```
 #[test]
 fn an_occlusion_map_darkens_the_environment_and_no_lamp() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -106,6 +113,16 @@ fn an_occlusion_map_darkens_the_environment_and_no_lamp() {
         assert_near(creased, radiance * (1.0 - 0.8 * strength), "a crease");
         assert_near(open, radiance, "the open");
     }
+
+    // The field takes any number, and more than all of the map is all of it.
+    let darkest = creased(rough().metallic(1.0).roughness(0.2));
+    let mut past = darkest.clone();
+    past.occlusion_strength = 40.0;
+    assert!(
+        render_160x100(&renderer, wall(surrounded(radiance), past))
+            == render_160x100(&renderer, wall(surrounded(radiance), darkest)),
+        "a strength past one"
+    );
 
     let mirror = rough().metallic(1.0).roughness(0.2);
     let pixels = render_160x100(&renderer, wall(surrounded(radiance), creased(mirror)));

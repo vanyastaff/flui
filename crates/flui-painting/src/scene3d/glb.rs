@@ -131,7 +131,7 @@ impl Scene3d {
         let accessors = parse_accessors(root_obj)?;
         let images = parse_embedded_images(root_obj, &views, bin_slice);
         let textures = parse_textures(root_obj);
-        let materials = parse_materials(root_obj, &textures, &images);
+        let materials = parse_materials(root_obj, &textures, &images)?;
         let parsed_meshes = parse_meshes(root_obj, &accessors, &views, bin_slice, &materials)?;
 
         let mut scene = Scene3d::new(Camera3d::default());
@@ -530,13 +530,15 @@ fn gltf_default_material() -> PbrMaterial {
     PbrMaterial::default().metallic(1.0).roughness(1.0)
 }
 
+/// The materials a file lists. One whose factors no material can have, a number past what an `f32`
+/// holds or a glow below nothing, refuses the file, as a light with such values does.
 fn parse_materials(
     root: &JsonObject,
     textures: &[Option<usize>],
     images: &[Option<Image>],
-) -> Vec<PbrMaterial> {
+) -> Result<Vec<PbrMaterial>, GlbError> {
     let Some(arr) = root.get("materials").and_then(JsonValue::as_arr) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
@@ -593,9 +595,12 @@ fn parse_materials(
                 mat.double_sided = true;
             }
         }
+        if !mat.is_finite() || mat.emissive.iter().any(|&glow| glow < 0.0) {
+            return Err(GlbError::MalformedChunk);
+        }
         out.push(mat);
     }
-    out
+    Ok(out)
 }
 
 fn parse_meshes(

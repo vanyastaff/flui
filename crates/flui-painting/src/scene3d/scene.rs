@@ -271,6 +271,8 @@ impl PbrMaterial {
     }
 
     /// Sets how far the normal map tilts a normal: `0.0` for not at all, `1.0` for as it is.
+    /// Any finite scale is taken: more than one tilts farther than the map says, and a negative one the
+    /// other way.
     #[must_use]
     pub const fn normal_scale(mut self, scale: f32) -> Self {
         self.normal_scale = scale;
