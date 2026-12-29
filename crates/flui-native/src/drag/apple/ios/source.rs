@@ -292,13 +292,21 @@ impl Source {
     }
 
     fn ended(&self, session: &ProtocolObject<dyn UIDragSession>, answer: UIDropOperation) {
+        self.forget_picture();
         let lift = self.lifts.borrow_mut().ended(&Session::of(session));
         if let Some(lift) = lift {
             lift.drag.session_ended(action_of(answer));
         }
     }
 
+    /// UIKit does not always ask for it, and its item holds the data of its drag.
+    fn forget_picture(&self) {
+        let picture = self.picture.take();
+        drop(picture);
+    }
+
     fn retire(&self) {
+        self.forget_picture();
         let lifts = self.lifts.borrow_mut().retire();
         for lift in lifts {
             lift.drag.abandon();

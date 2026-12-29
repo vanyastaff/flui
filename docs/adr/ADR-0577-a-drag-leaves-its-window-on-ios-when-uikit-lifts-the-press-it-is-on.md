@@ -138,7 +138,7 @@ item left its place as the drag began.
   animation returning to its start, or another lift, ends it. Once begun, only `session:didEndWithOperation:` ends it,
   since an iPad carries several drags at once. The window or its scene going ends every record. Each hook is called
   at most once.
-- A drop that a window of the application accepted is told by the item's `localContext`, and its conclusion alone is
+- A drop that a window of the application accepted is told by the session's `localContext`, and its conclusion alone is
   what the source hears: `didEndWithOperation:` may come before the target has its data. For another application the
   source hears the operation of `didEndWithOperation:`.
 - The picture is a snapshot of the window's view within `bounds`, taken in the call and

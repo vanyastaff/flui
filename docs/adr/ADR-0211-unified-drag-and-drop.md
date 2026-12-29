@@ -62,6 +62,10 @@ at the drop, and winit 0.31 has no outgoing DnD on X11
    window is a move with no target. Exceptions: item 11 (Web, iOS). As ADR-0312 §5 states it,
    `DragDropEvent` is for OS sessions only.
 
+   > On iOS the decision of item 11 is made as UIKit lifts the press and not at the start:
+   > [ADR-0577](ADR-0577-a-drag-leaves-its-window-on-ios-when-uikit-lifts-the-press-it-is-on.md) (Proposed)
+   > replaces that part, and the code already follows it.
+
    **Other windows of the runtime.** Where the backend places its windows on one desktop
    (`PlatformWindow::window_at` answers which window's content is topmost under a point given in
    the source window's coordinates; Win32 and the headless double do), a session leaving its window
@@ -143,6 +147,10 @@ at the drop, and winit 0.31 has no outgoing DnD on X11
    session never becomes an OS session on any platform, Web and iOS included, so the decision
    reads the type, never widget provenance. `AnchoredDrag` stays a one-dimensional offset
    widget, not DnD.
+
+   > On iOS the decision is made as UIKit lifts the press and not at the start:
+   > [ADR-0577](ADR-0577-a-drag-leaves-its-window-on-ios-when-uikit-lifts-the-press-it-is-on.md) (Proposed)
+   > replaces that part, and the code already follows it.
 10. **Native originating event.** Pointer assembly in `flui-native` keeps the native event that
     began each contact, because the OS start calls need it (AppKit's dragging-session event,
     the Wayland grab serial). It is dropped when the contact ends.
@@ -160,6 +168,10 @@ at the drop, and winit 0.31 has no outgoing DnD on X11
     escalation that needs the OS fails with `DragError::Unsupported` (winit's `NotSupported` maps
     to it) and the session stays in-window; incoming drags work. The drop action is read at the
     drop, never assumed from hover, so X11's late action fits.
+
+    > [ADR-0577](ADR-0577-a-drag-leaves-its-window-on-ios-when-uikit-lifts-the-press-it-is-on.md) (Proposed)
+    > replaces what this item says of iOS: the drag of a press leaves its window when UIKit lifts that press,
+    > which may be after the session started. The code already follows it.
 12. **Flag sets.** `TransferActions` becomes a `bitflags` 2 type in `flui-platform` with the
     same `COPY`, `MOVE` and `LINK`, replacing the hand-rolled `u8` with its own set algebra.
 13. **Escape and the cursor.** Escape cancels the drags that run in its presentation's window,

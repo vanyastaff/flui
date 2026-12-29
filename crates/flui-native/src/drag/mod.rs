@@ -27,7 +27,8 @@
 //!
 //! What the Windows, Apple, Android and Web files decide with no OS call (what
 //! crosses OLE, how a drag over the AppKit views is offered and answered and one out of
-//! them ends, which lifts of UIKit are drags, what a clip offers and holds, how `DataTransfer` types map) is a module of the
+//! them ends, which lifts of UIKit are drags, what a clip offers and holds, how
+//! `DataTransfer` types map) is a module of the
 //! file under `forbid(unsafe_code)`, and the file is compiled under
 //! `cfg(any(<os>, test))` with its OS side under `cfg(<os>)`, so every host
 //! checks it. The Windows file is also compiled under the `testing`
