@@ -1,5 +1,5 @@
 //! The vertices of the instances whose joints a pose moves, bent once for all the passes of a scene
-//! (ADR-0590).
+//! (ADR-0592).
 
 use std::{num::NonZeroU64, ops::Range};
 
@@ -27,7 +27,12 @@ impl DrawnMesh {
     }
 }
 
-/// The bent vertices of the scene being prepared, in a buffer the scenes of a frame share.
+/// The draws without a bent mesh after which the room for one goes: more than an animation slower than the
+/// screen leaves between two of its frames.
+const KEPT_DRAWS: u32 = 8;
+
+/// The bent vertices of the scene being prepared, in a buffer the scenes of a frame share. The room for them
+/// stays while meshes bend.
 #[derive(Default)]
 pub(super) struct BentVertices {
     data: FrameData,
@@ -36,6 +41,8 @@ pub(super) struct BentVertices {
     runs: Vec<(u32, Range<usize>)>,
     /// Where `vertices` went.
     region: Option<super::frame_data::Region>,
+    /// The draws since one bent a mesh.
+    unused: u32,
 }
 
 impl BentVertices {
@@ -69,6 +76,7 @@ impl BentVertices {
         if !self.vertices.is_empty() {
             let bytes = bytemuck::cast_slice(&self.vertices);
             self.region = Some(self.data.write(device, queue, bytes));
+            self.unused = 0;
         }
         complete
     }
@@ -96,7 +104,77 @@ impl BentVertices {
 
     /// The frame's last scene is submitted: the next one writes from the start.
     pub(super) fn end_frame(&mut self) {
+        self.unused += 1;
+        if self.unused > KEPT_DRAWS {
+            *self = Self::default();
+        }
         self.region = None;
         self.data.end_frame();
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use flui_foundation::geometry::Matrix4;
+    use flui_painting::scene3d::{Mesh3d, PbrMaterial, SkinPose3d, VertexJoints};
+
+    use super::*;
+    use crate::tests::support::{noop_device_and_queue, noop_device_and_queue_of_buffers};
+
+    /// A posed sphere of `(sectors + 1) * 21` vertices.
+    fn sphere(sectors: u32) -> MeshInstance3d {
+        let mesh = Mesh3d::uv_sphere(1.0, sectors, 20);
+        let joints = vec![VertexJoints::whole(0); mesh.vertices().len()];
+        let mesh = mesh.with_joints(joints).expect("a joint for each vertex");
+        MeshInstance3d::new(mesh, PbrMaterial::default(), Matrix4::IDENTITY)
+            .posed(SkinPose3d::new([Matrix4::IDENTITY]))
+    }
+
+    /// What does not fit a buffer of the device is not there, and what comes after it is.
+    ///
+    /// Red-check: a scene that lacks a mesh says that it has all of them
+    /// ```diff
+    /// src/replay/scene3d/bent.rs
+    /// -                complete = false;
+    /// +                complete = true;
+    /// ```
+    #[test]
+    fn what_a_buffer_does_not_hold_is_left_out() {
+        // 1360 vertices and the alignment of a region.
+        let (device, queue) = noop_device_and_queue_of_buffers(64 * 1024);
+        let mut bent = BentVertices::default();
+        let instances = [sphere(39), sphere(39), sphere(19)];
+        assert!(!bent.bend(&instances, &device, &queue));
+        let is_there =
+            |bent: &BentVertices| [0, 1, 2].map(|at| bent.holds(DrawnMesh::of(at, &instances[at])));
+        assert_eq!(is_there(&bent), [true, false, true]);
+        assert!(bent.of(1).is_none());
+        assert!(bent.bend(&instances[1..], &device, &queue));
+    }
+
+    /// The room for bent vertices goes when no mesh has bent for a while, and not between two frames of
+    /// an animation.
+    ///
+    /// Red-check: the room stays for as long as the window does
+    /// ```diff
+    /// src/replay/scene3d/bent.rs
+    /// -        self.unused += 1;
+    /// +        self.unused = 1;
+    /// ```
+    #[test]
+    fn the_room_for_bent_vertices_goes_when_nothing_bends() {
+        let (device, queue) = noop_device_and_queue();
+        let mut bent = BentVertices::default();
+        let room = |bent: &BentVertices| bent.vertices.capacity();
+        for _ in 0..3 {
+            assert!(bent.bend(&[sphere(39)], &device, &queue));
+            for _ in 0..KEPT_DRAWS {
+                bent.end_frame();
+                assert!(room(&bent) >= 40 * 21);
+            }
+        }
+        bent.end_frame();
+        assert_eq!(room(&bent), 0);
+        assert!(bent.region.is_none());
     }
 }

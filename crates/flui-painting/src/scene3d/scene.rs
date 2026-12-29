@@ -756,7 +756,7 @@ impl Scene3d {
             .unwrap_or(0)
     }
 
-    /// Whether camera, lights, environment, and instance transforms/materials are finite
+    /// Whether camera, lights, environment, and instance transforms, poses and materials are finite
     /// and representable in `f32` GPU world coordinates.
     #[must_use]
     pub fn is_finite(&self) -> bool {
@@ -766,6 +766,7 @@ impl Scene3d {
             && self.punctual_lights.iter().all(PunctualLight3d::is_finite)
             && self.instances.iter().all(|inst| {
                 inst.material.is_finite()
+                    && inst.has_finite_pose()
                     && inst
                         .transform
                         .m
@@ -785,9 +786,10 @@ impl Scene3d {
         })
     }
 
-    /// Casts a ray from logical `viewport_pt` inside `viewport` through every
-    /// [`MeshInstance3d`]'s SAH BVH, returning the nearest [`SceneHit`] and mapped
-    /// 2D surface coordinate (when the hit mesh displays a live 2D [`DisplayList`]).
+    /// Casts a ray from logical `viewport_pt` inside `viewport` through every [`MeshInstance3d`],
+    /// by the tree of its mesh or, where a pose bends it, by each of its triangles. Returns the nearest
+    /// [`SceneHit`] and mapped 2D surface coordinate (when the hit mesh displays a live 2D
+    /// [`DisplayList`]).
     ///
     /// It goes through the holes of a cut-out ([`AlphaMode::Cutout`]), as the eye does.
     #[must_use]

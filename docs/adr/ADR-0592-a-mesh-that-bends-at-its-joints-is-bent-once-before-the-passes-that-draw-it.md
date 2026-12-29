@@ -1,4 +1,4 @@
-# ADR-0590: A mesh that bends at its joints is bent once, before the passes that draw it
+# ADR-0592: A mesh that bends at its joints is bent once, before the passes that draw it
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
@@ -68,7 +68,9 @@ so an image of a scene is kept while its poses stay.
 `MeshInstance3d::bent_vertices` is the one place a vertex is bent. The engine writes what it answers into a
 vertex buffer, the hit test looks for the ray in it, and a surface on the mesh is placed by it.
 `MeshInstance3d::bounds` is the box around the reach of each joint in the pose, which holds the mesh, since a
-vertex stands between the places its joints take it to. It bounds the shadows.
+vertex stands between the places its joints take it to. It bounds the shadows, orders the instances, and is
+the box a child on a curved mesh stands in. A pose whose box is past an `f32` makes a scene that is not
+drawn, as a transform past one does.
 
 A normal goes by the cofactors of the blended map, so it stays square to a surface that a joint stretches.
 
@@ -77,7 +79,7 @@ A normal goes by the cofactors of the blended map, so it stays square to a surfa
 `BentVertices` bends the instances of a scene before its passes are prepared, into a buffer the scenes of a
 frame share and later frames use again. An instance so drawn is a batch of its own with the triangles of
 its mesh. No shader, pipeline, bind group or pass knows of joints. What does not fit a buffer of the device is
-not drawn, and the image of such a scene is not kept.
+not drawn, and the image of such a scene is not kept. The room goes after eight draws that bend nothing.
 
 The seam is the buffer: whatever fills it, by a compute pass where a device has one or with the offsets of
 morph targets added before the joints, the passes stay as they are.
@@ -88,8 +90,8 @@ morph targets added before the joints, the passes stay as they are.
 node with a skin follows the joints and not the node, as glTF says. The instances of one skin share a pose.
 A fifth joint of a vertex (`JOINTS_1`) is not read, which glTF allows, and the first four are taken to a sum
 of one. A joint outside the scene, a vertex that names a joint the skin does not have and fewer
-matrices than joints refuse the file, and so do more than 1 048 576 bent vertices in all, since a small
-file may place one mesh many times.
+matrices than joints refuse the file. So do more than 1 048 576 bent vertices or 3 145 728 bent indices in
+all, what the largest mesh has, since a small file may place one mesh many times.
 
 ### Consequences
 
@@ -98,9 +100,15 @@ file may place one mesh many times.
 - Good, because a skeleton has any number of joints up to 65 536.
 - Bad, because the raster thread pays for each vertex: 10 000 of them with four joints each take
   0.24 ms on one core of a virtual machine, optimized as a release is.
-- Bad, because the bent vertices are uploaded in each frame that shows another pose, 48 bytes each.
+- Bad, because a scene is bent and uploaded, 48 bytes a vertex, in each frame that draws it anew: one whose
+  camera or light alone moves too, and once for each size it is shown at.
+- Bad, because a ray, and the place of a child on the mesh, bend the mesh again on the UI thread, and the ray
+  looks at every triangle once it meets the box: the tree of the mesh is that of its rest. A mesh of a size
+  that this shows on asks for a tree refitted to the pose.
 - Bad, because instances of one mesh in one pose are bent each on its own.
-- Neutral, because a joint that mirrors turns its triangles inside out, as a transform that mirrors does.
+- Bad, because a skeleton whose root mirrors shows its triangles from inside. glTF gives such a mesh the
+  other front (`Specification.adoc:2250-2253`). A transform that mirrors has the same defect
+  ([#5127](https://github.com/vanyastaff/flui/issues/5127)).
 
 ### Confirmation
 
@@ -109,9 +117,13 @@ file may place one mesh many times.
   `a_ray_meets_a_mesh_where_it_is_bent`, `a_surface_on_a_mesh_goes_with_its_pose`,
   `a_pose_is_a_part_of_what_a_scene_shows`, `joints_that_do_not_fit_a_mesh_are_refused`,
   `a_mesh_with_a_skin_follows_its_joints`, `a_joint_past_the_numbers_of_a_shader_draws_nothing`,
+  `a_pose_past_the_numbers_of_a_shader_is_not_finite`, `a_child_is_hidden_and_sharp_by_the_pose`,
+  `a_file_bends_no_more_than_the_largest_mesh_has`, `joints_of_either_width_are_read`,
   `a_skin_gltf_does_not_allow_refuses_the_file`.
 - `flui-engine`'s `a_bent_mesh_is_drawn_as_one_made_so`: to the bit, against meshes made of the bent
-  vertices, for what is opaque, blended and cut out, with its shadow.
+  vertices, for what is opaque, blended and cut out, with its shadow;
+  `the_scenes_of_one_frame_each_draw_their_own_bent_meshes`, `what_a_buffer_does_not_hold_is_left_out` and
+  `the_room_for_bent_vertices_goes_when_nothing_bends`.
 
 ## Pros and cons of the options
 
@@ -143,4 +155,4 @@ file may place one mesh many times.
 
 - Good, because the engine does not change at all.
 - Bad, because a new `Mesh3d` in each frame hashes its vertices, builds a tree for rays and is a new entry of the
-  mesh cache, and the thread that answers input pays for vertices it does not look at.
+  mesh cache, in each frame, where option 1 costs that thread a bend for each ray.

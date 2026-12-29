@@ -1,4 +1,4 @@
-//! A mesh that bends: which joints each vertex follows, and where a pose puts them (ADR-0590).
+//! A mesh that bends: which joints each vertex follows, and where a pose puts them (ADR-0592).
 
 use std::{
     borrow::Cow,
@@ -242,10 +242,9 @@ fn bent(vertex: &Vertex3d, map: &JointMap) -> Vertex3d {
     // The cofactors are the inverse of the transpose times the determinant, so a normal stays square to
     // its surface under a joint that stretches, and there is one where the inverse is not.
     let cofactors = [cross(down, deep), cross(deep, across), cross(across, down)];
-    let side = (0..3)
-        .map(|at| across[at] * cofactors[0][at])
-        .sum::<f32>()
-        .signum();
+    let determinant: f32 = (0..3).map(|at| across[at] * cofactors[0][at]).sum();
+    // One past an `f32` may be no number, and then the vertex has the side it was made with.
+    let side = if determinant < 0.0 { -1.0 } else { 1.0 };
     let normal = cofactors.map(|row| {
         side * (row[0] * vertex.normal[0] + row[1] * vertex.normal[1] + row[2] * vertex.normal[2])
     });
@@ -296,6 +295,14 @@ impl MeshInstance3d {
     pub fn bent_vertices(&self) -> Option<impl ExactSizeIterator<Item = Vertex3d> + '_> {
         let (skin, pose) = self.bends()?;
         Some(skin.bend(self.mesh.vertices(), pose))
+    }
+
+    /// Whether its pose, if it has one, leaves each vertex at a place an `f32` holds.
+    pub(super) fn has_finite_pose(&self) -> bool {
+        self.bends().is_none_or(|(skin, pose)| {
+            let (low, high) = skin.bounds(pose);
+            low.iter().chain(&high).all(|part| part.is_finite())
+        })
     }
 
     /// The vertices as they are shown, before `transform`.

@@ -47,9 +47,9 @@ fn vertices(instance: &MeshInstance3d) -> Vec<Vertex3d> {
 
 #[track_caller]
 fn assert_near<const N: usize>(is: [f32; N], expected: [f32; N], case: &str) {
-    let apart = is.iter().zip(expected).map(|(a, b)| (a - b).abs());
+    let mut apart = is.iter().zip(expected).map(|(a, b)| (a - b).abs());
     assert!(
-        apart.fold(0.0, f32::max) < 1e-5,
+        apart.all(|apart| apart < 1e-5),
         "{case}: {is:?} is not {expected:?}"
     );
 }
@@ -111,9 +111,8 @@ fn a_vertex_stands_between_the_places_its_joints_take_it_to() {
 /// Red-check: a mirror turns a normal inside out
 /// ```diff
 /// src/scene3d/skin.rs
-/// -        .signum();
-/// +        .signum()
-/// +        .abs();
+/// -    let side = if determinant < 0.0 { -1.0 } else { 1.0 };
+/// +    let side = if determinant < 0.0 { 1.0 } else { 1.0 };
 /// ```
 #[test]
 fn a_normal_stays_square_to_what_a_joint_stretches() {
@@ -137,6 +136,14 @@ fn a_normal_stays_square_to_what_a_joint_stretches() {
         (
             "flat, with no normal of its own",
             Matrix4::scaling(0.0, 0.0, 1.0),
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0, 1.0],
+        ),
+        (
+            "past an f32 on the way",
+            Matrix4::rotation_y(0.7)
+                * Matrix4::rotation_x(0.6)
+                * Matrix4::scaling(1e20, 1e20, 1e20),
             [0.0, 0.0, 1.0],
             [1.0, 0.0, 0.0, 1.0],
         ),
@@ -263,6 +270,15 @@ fn a_pose_is_a_part_of_what_a_scene_shows() {
     assert_eq!(scene(1.0).content_hash(), scene(1.0).content_hash());
     assert_ne!(scene(1.0), scene(2.0));
     assert_ne!(scene(1.0).content_hash(), scene(2.0).content_hash());
+
+    let following = |joint| {
+        let mesh = Mesh3d::quad(1.0, 1.0);
+        mesh.with_joints(vec![VertexJoints::whole(joint); 4])
+            .expect("a joint for each vertex")
+    };
+    assert_eq!(following(1), following(1));
+    assert_ne!(following(1), following(2), "meshes whose joints differ");
+    assert_ne!(following(1).content_hash(), following(2).content_hash());
 }
 
 /// A flat surface on a mesh lands where the pose has it.
@@ -287,6 +303,54 @@ fn a_surface_on_a_mesh_goes_with_its_pose() {
     assert_near(bent, corner(moved), "as the mesh moved whole");
 }
 
+/// A pose that takes a vertex past an `f32` makes a scene that is not drawn: a shadow is cast over the box
+/// around all of its meshes, and there is none.
+///
+/// Red-check: only the numbers of the joints are looked at
+/// ```diff
+/// src/scene3d/scene.rs
+/// -                    && inst.has_finite_pose()
+/// ```
+#[test]
+fn a_pose_past_the_numbers_of_a_shader_is_not_finite() {
+    // The head is two high.
+    let scaled = |by: f64| seen(posed([Matrix4::scaling(by, by, by); 2]));
+    assert!(scaled(1e38).is_finite());
+    assert!(!scaled(3e38).is_finite());
+}
+
+/// Whether a mesh may be seen, and how large its surface has to be, go by its pose: a child on it is hidden
+/// from a reader and made as sharp as it is shown.
+///
+/// Red-check: a mesh is looked for where it was made
+/// ```diff
+/// src/scene3d/placement.rs
+/// -        let vertices = self.vertices();
+/// +        let vertices = self.mesh.vertices();
+/// ```
+///
+/// Red-check: a surface is as large as on the mesh that was made
+/// ```diff
+/// src/scene3d/placement.rs
+/// -            vertices: instance.vertices(),
+/// +            vertices: Cow::Borrowed(instance.mesh.vertices()),
+/// ```
+#[test]
+fn a_child_is_hidden_and_sharp_by_the_pose() {
+    let away = Matrix4::translation(100.0, 0.0, 0.0);
+    let is_shown = |instance: MeshInstance3d| seen(instance).may_show(0, 1.0);
+    assert!(is_shown(posed([Matrix4::IDENTITY; 2])));
+    assert!(!is_shown(posed([away; 2])));
+
+    let zoom =
+        |instance| seen(instance).surface_zoom(0, Size::new(10.0, 20.0), Size::new(400.0, 400.0));
+    let near = Matrix4::translation(0.0, 0.0, 4.0);
+    let moved = MeshInstance3d::new(strip(), PbrMaterial::default(), near);
+    let still = zoom(posed([Matrix4::IDENTITY; 2]));
+    assert_eq!(zoom(posed([near; 2])), zoom(moved));
+    assert!(zoom(posed([near; 2]))[0] > still[0], "{still:?}");
+}
+
 /// The strip in a file: node 0 holds it and stands elsewhere, node 1 is the joint of its foot and node 2,
 /// in node 1, the joint of its head, bound at a height of one. The animation lifts node 2.
 struct File {
@@ -300,6 +364,7 @@ struct File {
 const SKIN: &str = r#"{"joints":[1,2],"inverseBindMatrices":3}"#;
 /// Joints as bytes and weights as 16-bit shares.
 const JOINTS: &str = r#""bufferView":1,"componentType":5121,"count":6,"type":"VEC4""#;
+const WIDE_JOINTS: &str = r#""bufferView":1,"componentType":5123,"count":6,"type":"VEC4""#;
 const WEIGHTS: &str = r#""bufferView":2,"componentType":5123,"count":6,"type":"VEC4""#;
 
 impl Default for File {
@@ -324,8 +389,10 @@ impl File {
             .flat_map(|vertex| vertex.position)
             .collect();
         let followed = strip.joints().expect("a strip with joints");
+        let width = if self.joints == WIDE_JOINTS { 2 } else { 1 };
         let joints: Vec<u8> = (followed.iter())
-            .flat_map(|vertex| vertex.joints.map(|joint| joint as u8))
+            .flat_map(|vertex| vertex.joints)
+            .flat_map(|joint| joint.to_le_bytes().into_iter().take(width))
             .collect();
         let weights: Vec<u8> = (followed.iter())
             .flat_map(|vertex| {
@@ -512,6 +579,77 @@ fn a_skin_gltf_does_not_allow_refuses_the_file() {
         };
         assert!(file.read().is_err(), "{case}");
     }
+}
+
+/// A small file cannot ask for more bending than the largest mesh does: its nodes place one mesh many times,
+/// and each is bent, and looked through by a ray, on its own.
+///
+/// Red-check: the vertices of the instances are not counted
+/// ```diff
+/// src/scene3d/glb/nodes.rs
+/// -                self.bent[0] += mesh.vertices().len();
+/// ```
+///
+/// Red-check: their triangles are not
+/// ```diff
+/// src/scene3d/glb/nodes.rs
+/// -                self.bent[1] += mesh.indices().len();
+/// ```
+#[test]
+fn a_file_bends_no_more_than_the_largest_mesh_has() {
+    let read = |vertices: usize, indices: usize, nodes: usize| {
+        let mut binary = vec![0; 12 * vertices];
+        // A triangle that has an area.
+        for (at, part) in [(3, 1.0_f32), (7, 1.0)] {
+            binary[4 * at..4 * at + 4].copy_from_slice(&part.to_le_bytes());
+        }
+        // The joints and the weights of each vertex are zeros, so it follows the first joint.
+        let followed = binary.len();
+        binary.resize(followed + 4 * vertices, 0);
+        let listed = binary.len();
+        binary.extend([0, 1, 2].iter().cycle().take(indices));
+        binary.resize(binary.len().next_multiple_of(4), 0);
+        let places: Vec<String> = (0..nodes).map(|node| node.to_string()).collect();
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[{}]}}],"nodes":[{}],
+            "skins":[{{"joints":[0]}}],
+            "meshes":[{{"primitives":[{{"indices":2,"attributes":{{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":3}}}}]}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":{vertices},"type":"VEC3"}},
+                {{"bufferView":1,"componentType":5121,"count":{vertices},"type":"VEC4"}},
+                {{"bufferView":2,"componentType":5121,"count":{indices},"type":"SCALAR"}},
+                {{"bufferView":1,"componentType":5121,"normalized":true,"count":{vertices},"type":"VEC4"}}],
+            "bufferViews":[{{"buffer":0,"byteLength":{followed}}},
+                {{"buffer":0,"byteOffset":{followed},"byteLength":{}}},
+                {{"buffer":0,"byteOffset":{listed},"byteLength":{indices}}}],
+            "buffers":[{{"byteLength":{}}}]}}"#,
+            places.join(","),
+            vec![r#"{"mesh":0,"skin":0}"#; nodes].join(","),
+            4 * vertices,
+            binary.len(),
+        );
+        Scene3d::from_glb_bytes(&build_glb(&json, &binary)).err()
+    };
+    // 1 048 576 vertices and 3 145 728 indices.
+    assert_eq!(read(4_096, 3, 256), None);
+    assert_eq!(read(4_096, 3, 257), Some(GlbError::InvalidAccessor));
+    assert_eq!(read(3, 12_288, 256), None);
+    assert_eq!(read(3, 12_288, 257), Some(GlbError::InvalidAccessor));
+}
+
+/// Joints are read as 16-bit numbers as well as bytes.
+#[test]
+fn joints_of_either_width_are_read() {
+    let wide = File {
+        joints: WIDE_JOINTS,
+        ..File::default()
+    };
+    let joints = |file: File| {
+        let model = file.read().expect("a file with a skin");
+        let scene = model.scene();
+        let mesh = &scene.instances()[0].mesh;
+        mesh.joints().expect("they are read").to_vec()
+    };
+    assert_eq!(joints(wide), joints(File::default()));
 }
 
 /// An accessor of floats where joints are wanted.

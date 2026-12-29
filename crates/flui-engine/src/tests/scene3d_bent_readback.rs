@@ -1,8 +1,10 @@
 //! GPU readbacks of meshes that bend at their joints, against the same meshes made where they are bent
-//! (ADR-0590).
+//! (ADR-0592).
 
-use flui_foundation::geometry::Matrix4;
+use flui_foundation::geometry::{Matrix4, Rect};
+use flui_layer::SceneBuilder;
 use flui_painting::{
+    Canvas,
     scene3d::{
         AlphaMode, Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d,
         SkinPose3d, VertexJoints,
@@ -108,5 +110,57 @@ fn a_bent_mesh_is_drawn_as_one_made_so() {
         }
         let apart = bent.iter().zip(&made).filter(|(a, b)| a != b).count();
         assert_eq!(apart, 0, "{case}: bytes that are not alike");
+    }
+}
+
+/// The scenes of one frame share the buffer of bent vertices, and each draws its own: what one alone draws, at
+/// a place further in, and in a buffer that has grown while the others name the one before.
+///
+/// Red-check: every scene reads from the start
+/// ```diff
+/// src/replay/scene3d/bent.rs
+/// -        let byte = |vertex: usize| region.offset + (vertex * size_of::<GpuVertex3d>()) as u64;
+/// +        let byte = |vertex: usize| (vertex * size_of::<GpuVertex3d>()) as u64;
+/// ```
+#[test]
+fn the_scenes_of_one_frame_each_draw_their_own_bent_meshes() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let material = PbrMaterial::from_color(Color::rgb(220, 120, 40), 0.6);
+    let posed = |mesh: Mesh3d, joints: [Matrix4; 2]| {
+        let instance = MeshInstance3d::new(mesh, material.clone(), Matrix4::IDENTITY);
+        scene([instance.posed(SkinPose3d::new(joints))])
+    };
+    let left = Matrix4::translation(-0.9, 0.0, 0.0);
+    let right = Matrix4::translation(0.9, 0.2, 0.0);
+    // More vertices than the first buffer has room for.
+    let ball = Mesh3d::uv_sphere(0.4, 64, 32);
+    let whole = vec![VertexJoints::whole(1); ball.vertices().len()];
+    let ball = ball.with_joints(whole).expect("a joint for each vertex");
+    let scenes = [
+        posed(cube(), [left, left * Matrix4::rotation_y(0.5)]),
+        posed(cube(), [right, right * Matrix4::rotation_z(0.5)]),
+        posed(ball, [left, right]),
+        posed(cube(), [left, right]),
+    ];
+    let mut canvas = Canvas::new();
+    for (at, scene) in scenes.iter().enumerate() {
+        let place = Rect::from_xywh(0.0, 100.0 * at as f64, 160.0, 100.0);
+        canvas.draw_scene3d(place, scene.clone());
+    }
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    let together = renderer
+        .render_scene(&builder.build(), (160, 400))
+        .expect("the scenes render");
+    for ((at, scene), drawn) in scenes
+        .into_iter()
+        .enumerate()
+        .zip(together.chunks(160 * 100 * 4))
+    {
+        let alone = render_160x100(&renderer, scene);
+        let apart = alone.iter().zip(drawn).filter(|(a, b)| a != b).count();
+        assert_eq!(apart, 0, "scene {at}: bytes that are not alike");
     }
 }

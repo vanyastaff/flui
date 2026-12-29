@@ -4,6 +4,7 @@ use flui_foundation::geometry::{Matrix4, UnitQuaternion};
 
 use super::super::{
     camera::Camera3d,
+    mesh::MAX_MESH_INDICES,
     model::{Followed, Node, NodeLight, Place, Pose},
     scene::{MeshInstance3d, Scene3d},
 };
@@ -39,7 +40,7 @@ pub(super) fn place(root: &JsonObject, meshes: &[Parts]) -> Result<Placed, GlbEr
         nodes,
         meshes,
         lights: Lights::read(root),
-        bent_vertices: 0,
+        bent: [0; 2],
         placed: Placed {
             scene: Scene3d::new(Camera3d::default()),
             nodes: Vec::new(),
@@ -96,8 +97,9 @@ struct Walk<'a> {
     nodes: &'a [JsonValue],
     meshes: &'a [Parts],
     lights: Lights,
-    /// Those of the instances with a skin, which a frame bends each on its own.
-    bent_vertices: usize,
+    /// The vertices and the indices of the instances that bend, each of which is bent and looked through on
+    /// its own.
+    bent: [usize; 2],
     placed: Placed,
 }
 
@@ -146,8 +148,9 @@ impl Walk<'_> {
             self.placed.scene.push_instance(instance);
             let skin = skin.filter(|_| mesh.skin().is_some());
             if skin.is_some() {
-                self.bent_vertices += mesh.vertices().len();
-                if self.bent_vertices > MAX_GLB_TOTAL_VERTICES {
+                self.bent[0] += mesh.vertices().len();
+                self.bent[1] += mesh.indices().len();
+                if self.bent[0] > MAX_GLB_TOTAL_VERTICES || self.bent[1] > MAX_MESH_INDICES {
                     return Err(GlbError::InvalidAccessor);
                 }
             }
