@@ -1,4 +1,4 @@
-//! [`DecoratedSliver`]: paints a [`BoxDecoration`](flui_painting::styling::BoxDecoration) behind or in front of a sliver, over
+//! [`DecoratedSliver`]: paints a [`BoxDecoration`] behind or in front of a sliver, over
 //! everything the sliver can paint.
 
 use flui_foundation::CreationSite;
@@ -10,7 +10,7 @@ use flui_view::{Child, IntoView, RenderObjectContext, RenderView};
 
 use crate::Directionality;
 
-/// Paints a [`BoxDecoration`](flui_painting::styling::BoxDecoration) (colour, gradient, border, shadow, image) behind a **sliver**
+/// Paints a [`BoxDecoration`] (colour, gradient, border, shadow, image) behind a **sliver**
 /// child, over everything the sliver can paint, scrolled off or not.
 ///
 /// The decoration scrolls with the content and covers items a lazy list has not built, so its
