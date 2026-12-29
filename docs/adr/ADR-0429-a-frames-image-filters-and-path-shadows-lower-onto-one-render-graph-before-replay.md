@@ -193,8 +193,9 @@ before it. Tiles past the device's largest texture take another sheet, and so do
 that more than half of one sheet, and more than 131 072 texels, would lie empty.
 
 A page of 24 cards that fade in is two passes, with the ground under them and the labels between, in
-place of 49. One of 24 bubbles with a path shadow each is four, in place of 121, and one of 24 blurred cards
-121, in place of 145: each keeps the five its own blur takes.
+place of 49. One of 24 bubbles with a path shadow each is four, in place of 121, and one of 24 cards blurred by a
+sigma of 6 is 97, in place of 145: each keeps the four its own blur takes, which leaves the enlargement to the page's
+draw (ADR-0506 §3).
 
 Rejected: preparing each content by itself and drawing them all in one pass, which uploads and binds
 the arenas of every segment, where one segment has its runs joined
