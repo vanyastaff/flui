@@ -4,6 +4,9 @@
 - **Date:** 2026-12-28
 - **Revised:** 2026-12-29: the system's bar is a command of the window and two methods of its handler, not an object with a client (§3, §8), and AppKit looks for a key the user gave an entry itself (§7); §11 keeps the bar with the last key window
 - **Supersedes:** [ADR-0216](ADR-0216-gesture-alternatives.md) for the keys the entries of a menu bar may have (§6 below)
+- **Superseded-by:** [ADR-0550](ADR-0550-a-localized-string-is-a-message-of-a-typed-catalog-compiled-from-messageformat-2-sources.md)
+  for the last sentence of §10 only: the words of these entries, and the titles of the standard
+  menus, are messages of `WidgetsMessages`.
 - **Related:** [ADR-0023](ADR-0023-actions-shortcuts-seam.md) (intents, actions, shortcuts),
   [ADR-0350](ADR-0350-a-quit-the-user-asks-for-asks-every-window-and-a-phone-holds-its-background-for-the-writes-in-flight.md)
   (what Quit asks),
