@@ -39,30 +39,33 @@
 //! and desktop looks are still to replace. The popup a secondary click opens
 //! stays the plain one. The toolbar is built in the overlay, so its colours
 //! follow the app's `CupertinoTheme`, not one a page wraps the selection in.
-//! The pressed highlight of a button, the fade and size
+//! A button is tinted while a tap on it is held, until the contact lifts or
+//! moves past the tap slop. The bar cuts its buttons to its rounded corners,
+//! where they take no touch either.
+//! A label wider than its page ends in an ellipsis. The fade and size
 //! transition between pages and the swipe that steps them are not drawn yet
 //! (issue #3960).
 
 use std::rc::Rc;
 
 use flui_sdk::foundation::{Listenable, TextDirection};
-use flui_sdk::geometry::{EdgeInsets, Offset, Point, Radius, Size};
+use flui_sdk::geometry::{EdgeInsets, Offset, Point, Radius, Rect, Size};
 use flui_sdk::painting::paint::{Paint, Path, StrokeCap, StrokeJoin};
 use flui_sdk::painting::styling::{BorderRadius, BoxDecoration, BoxShadow, Color};
-use flui_sdk::painting::typography::{FontWeight, TextStyle};
+use flui_sdk::painting::typography::{FontWeight, TextOverflow, TextStyle};
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::platform::{Brightness, TargetPlatform};
 use flui_sdk::rendering::{BoxConstraints, HitTestBehavior};
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::BoxedView;
-use flui_sdk::view::EventContext;
 use flui_sdk::view::environment::{MediaQuery, PlatformConvention};
 use flui_sdk::view::prelude::*;
+use flui_sdk::widgets::__private::node::{ControlTap, InteractiveNode};
 use flui_sdk::widgets::{
-    Center, ConstrainedBox, CustomPaint, DecoratedBox, DefaultTextStyle, Directionality,
-    ExcludeSemantics, GestureDetector, MenuItem, Padding, PlainSelectionMenu, SelectionMenu,
-    SelectionPopup, Semantics, Text, ToolbarPageStep, ToolbarPages, ToolbarPlacementWatch,
-    ToolbarSide,
+    Center, ClipRRect, ConstrainedBox, CustomPaint, DecoratedBox, DefaultTextStyle, Directionality,
+    ExcludeSemantics, MenuItem, Padding, PlainSelectionMenu, SelectionMenu, SelectionPopup,
+    Semantics, Text, ToolbarPageStep, ToolbarPages, ToolbarPlacementWatch, ToolbarSide,
+    WidgetState, WidgetStatesController,
 };
 
 use crate::colors::CupertinoDynamicColor;
@@ -108,35 +111,111 @@ const DIVIDER: CupertinoDynamicColor = CupertinoDynamicColor::with_brightness(
 const LABEL: CupertinoDynamicColor =
     CupertinoDynamicColor::with_brightness(Color::BLACK, Color::WHITE);
 
+/// The highlight of a pressed button, Flutter's `_kToolbarPressedColor`.
+const PRESSED: CupertinoDynamicColor = CupertinoDynamicColor::with_brightness(
+    Color::rgba(0x00, 0x00, 0x00, 0x10),
+    Color::rgba(0xFF, 0xFF, 0xFF, 0x10),
+);
+
 /// The selection menu [`CupertinoApp`](crate::CupertinoApp) gives the
 /// selection areas and text fields beneath it.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CupertinoSelectionMenu;
 
-/// One button of the toolbar: `child` centred in its padding, `label` heard,
-/// `tap` run on a tap. It never takes the focus, so the field keeps it and
-/// its input session.
-#[track_caller]
-fn toolbar_button(
+/// One command of the toolbar: `child` centred in its padding, `label` heard,
+/// `item` performed on a tap, `pressed` painted behind it while a tap on it is
+/// held. It never takes the focus, so the field keeps it and its input
+/// session.
+#[derive(Clone, StatefulView)]
+struct ToolbarButton {
     child: BoxedView,
-    label: String,
-    tap: impl Fn(&mut EventContext<'_>) + 'static,
-) -> BoxedView {
-    Semantics::new()
-        .container(true)
-        .role(SemanticsRole::Button)
-        .label(label)
-        .child(
-            GestureDetector::new()
+    item: MenuItem,
+    pressed: Color,
+}
+
+/// The state of a [`ToolbarButton`]: the states its node writes.
+#[derive(Debug)]
+struct ToolbarButtonState {
+    states: WidgetStatesController,
+}
+
+impl StatefulView for ToolbarButton {
+    type State = ToolbarButtonState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        ToolbarButtonState {
+            states: WidgetStatesController::default(),
+        }
+    }
+}
+
+impl ViewState<ToolbarButton> for ToolbarButtonState {
+    fn build(&self, view: &ToolbarButton, _ctx: &dyn BuildContext) -> impl IntoView {
+        let item = view.item.clone();
+        Semantics::new()
+            .container(true)
+            .role(SemanticsRole::Button)
+            .label(view.item.label())
+            .child(
+                InteractiveNode::new(toolbar_button_look(
+                    view.child.clone(),
+                    &self.states,
+                    view.pressed,
+                ))
                 .behavior(HitTestBehavior::Opaque)
-                .on_tap(move |ctx| tap(ctx))
-                .child(toolbar_button_box(child)),
-        )
+                .tap(ControlTap::new().on_tap(move |ctx| {
+                    let _ = item.perform(ctx);
+                }))
+                .states(self.states.clone()),
+            )
+    }
+}
+
+/// The highlight of a pressed button, over the whole of it. It follows the
+/// press with a repaint and no build.
+#[derive(Debug)]
+struct PressPainter {
+    states: WidgetStatesController,
+    color: Color,
+}
+
+impl CustomPainter for PressPainter {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        if self.states.value().contains_state(WidgetState::Pressed) {
+            let whole = Rect::from_origin_size(Point::ZERO, ctx.size());
+            ctx.canvas().draw_rect(whole, &Paint::fill(self.color));
+        }
+    }
+
+    fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
+        (old as &dyn std::any::Any)
+            .downcast_ref::<Self>()
+            .is_none_or(|old| !old.states.is_same(&self.states) || old.color != self.color)
+    }
+
+    fn repaint(&self) -> Option<Rc<dyn Listenable>> {
+        Some(Rc::new(self.states.clone()))
+    }
+}
+
+/// A button's box with the highlight of its press behind it, without its role
+/// and tap: what a command and a page button draw, since [`ToolbarPages`] gives the latter
+/// its own.
+fn toolbar_button_look(
+    child: BoxedView,
+    states: &WidgetStatesController,
+    pressed: Color,
+) -> BoxedView {
+    CustomPaint::new()
+        .painter(PressPainter {
+            states: states.clone(),
+            color: pressed,
+        })
+        .child(toolbar_button_box(child))
         .boxed()
 }
 
-/// A button's box without its role and tap: what the toolbar's page buttons
-/// draw, since [`ToolbarPages`] gives those their own.
+/// A button's box: `child` centred in the button's padding.
 fn toolbar_button_box(child: BoxedView) -> BoxedView {
     ConstrainedBox::new(BoxConstraints::new(
         MIN_TARGET,
@@ -282,6 +361,7 @@ impl SelectionMenu for CupertinoSelectionMenu {
         let background = BACKGROUND.resolve_from(ctx);
         let label_color = LABEL.resolve_from(ctx);
         let divider = DIVIDER.resolve_from(ctx);
+        let pressed = PRESSED.resolve_from(ctx);
         let ratio = MediaQuery::device_pixel_ratio_of(ctx)
             .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
             .unwrap_or(1.0);
@@ -293,26 +373,26 @@ impl SelectionMenu for CupertinoSelectionMenu {
         let buttons: Vec<BoxedView> = items
             .iter()
             .map(|item| {
-                let chosen = item.clone();
-                toolbar_button(
-                    DefaultTextStyle::new(
+                ToolbarButton {
+                    child: DefaultTextStyle::new(
                         style.clone(),
-                        Text::new(item.label().to_owned()).max_lines(1),
+                        Text::new(item.label().to_owned())
+                            .max_lines(1)
+                            .overflow(TextOverflow::Ellipsis),
                     )
                     .boxed(),
-                    item.label().to_owned(),
-                    move |ctx| {
-                        let _ = chosen.perform(ctx);
-                    },
-                )
+                    item: item.clone(),
+                    pressed,
+                }
+                .boxed()
             })
             .collect();
         let pages = ToolbarPages::new(buttons)
             .divider(divider, 1.0 / ratio)
-            .page_button(move |step, ctx| {
+            .page_button(move |step, states, ctx| {
                 let rtl = Directionality::maybe_of(ctx) == Some(TextDirection::Rtl);
                 let points_left = (step == ToolbarPageStep::Back) != rtl;
-                toolbar_button_box(
+                toolbar_button_look(
                     CustomPaint::new()
                         .size(Size::new(CHEVRON_SIZE, CHEVRON_SIZE))
                         .painter(ChevronPainter {
@@ -320,6 +400,8 @@ impl SelectionMenu for CupertinoSelectionMenu {
                             points_left,
                         })
                         .boxed(),
+                    states,
+                    pressed,
                 )
             });
         let shadow = (CupertinoTheme::brightness_of(ctx) == Brightness::Light).then(|| {
@@ -335,7 +417,7 @@ impl SelectionMenu for CupertinoSelectionMenu {
                 .set_border_radius(Some(BorderRadius::all(Radius::circular(CORNER_RADIUS))))
                 .set_box_shadow(shadow),
         )
-        .child(pages);
+        .child(ClipRRect::circular(CORNER_RADIUS).child(pages));
         Semantics::new()
             .container(true)
             .role(SemanticsRole::Toolbar)
