@@ -39,6 +39,7 @@ mod keyboard_modifiers;
 mod motion_tracks;
 mod nested_scroll;
 mod pointer_vocabulary;
+mod random_trees;
 mod refresh_indicator;
 mod reorderable;
 mod reorderable_grid;

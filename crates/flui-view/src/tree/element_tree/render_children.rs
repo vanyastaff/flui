@@ -645,6 +645,22 @@ pub(super) fn detach_render_relocation(relocation: &mut RenderRelocation) {
     relocation.detached_render_subtrees = Some(token);
 }
 
+/// [`detach_render_relocation`] of a subtree inside an inactive one, whose detached batch
+/// `within` holds the subtree's render nodes.
+pub(super) fn split_render_relocation(
+    relocation: &mut RenderRelocation,
+    within: &mut flui_rendering::pipeline::DetachedRenderSubtrees,
+) {
+    let Some(pipeline) = &relocation.pipeline else {
+        return;
+    };
+    let roots: Vec<_> = relocation.frontier.iter().map(|&(_, root)| root).collect();
+    let token = pipeline
+        .with_mut(|owner| owner.split_detached_render_subtrees(within, &roots))
+        .expect("BUG: an inactive element's token holds the render nodes of all under it");
+    relocation.detached_render_subtrees = Some(token);
+}
+
 pub(super) fn attach_render_relocation(relocation: &mut RenderRelocation) {
     if relocation.frontier.is_empty() {
         return;

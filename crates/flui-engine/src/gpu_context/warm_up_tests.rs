@@ -140,19 +140,35 @@ fn gradients() -> [Shader; 3] {
     ]
 }
 
-/// A word in a gradient of its own.
-fn draw_gradient_text(canvas: &mut Canvas) {
+/// A turned word that a rounded clip cuts, a turned one and one in a gradient, a box over each that
+/// keeps their runs apart.
+fn draw_placed_texts(canvas: &mut Canvas) {
+    let style = TextStyle::new().with_font_size(14.0);
+    let word = |canvas: &mut Canvas, style: TextStyle| {
+        let mut painter = TextPainter::new()
+            .with_text(TextSpan::styled("fill", style))
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(&mut TextContext::new(&FontCollection::new()), 0.0, 100.0)
+            .expect("the fixture's text lays out");
+        painter.paint(canvas, Offset::new(8.0, 40.0));
+    };
+    let clip = RRect::from_rect_circular(Rect::from_xywh(4.0, 36.0, 24.0, 20.0), 10.0);
+    for is_clipped in [true, false] {
+        canvas.save();
+        if is_clipped {
+            canvas.clip_rrect_with(clip, ClipOp::Intersect, Clip::AntiAlias);
+        }
+        canvas.rotate(0.1);
+        word(canvas, style.clone());
+        canvas.restore();
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 30.0, 60.0, 40.0),
+            &Paint::fill(Color::WHITE),
+        );
+    }
     let gradient = LinearGradient::horizontal([Color::RED, Color::BLUE]);
-    let style = TextStyle::new()
-        .with_font_size(14.0)
-        .with_gradient(gradient);
-    let mut painter = TextPainter::new()
-        .with_text(TextSpan::styled("fill", style))
-        .with_text_direction(TextDirection::Ltr);
-    painter
-        .layout(&mut TextContext::new(&FontCollection::new()), 0.0, 100.0)
-        .expect("the fixture's text lays out");
-    painter.paint(canvas, Offset::new(8.0, 40.0));
+    word(canvas, style.with_gradient(gradient));
 }
 
 /// A mesh of an application, which is drawn from triangles whatever its paint.
@@ -221,7 +237,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         FilterQuality::Low,
         1.0,
     );
-    draw_gradient_text(&mut canvas);
+    draw_placed_texts(&mut canvas);
     let shaded = Paint::fill(Color::WHITE).with_shader(gradients()[0].clone());
     canvas.draw_path(&path, &shaded);
     draw_triangle(&mut canvas, &shaded);
@@ -376,7 +392,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         FilterQuality::Low,
         1.0,
     );
-    draw_gradient_text(&mut canvas);
+    draw_placed_texts(&mut canvas);
     canvas.draw_path(&path, &shaded);
     end_the_pass(&mut canvas);
     // Each kind again inside a four-sample `StrokeDepth::Present` pass
@@ -457,7 +473,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         FilterQuality::Low,
         1.0,
     );
-    draw_gradient_text(&mut canvas);
+    draw_placed_texts(&mut canvas);
     canvas.draw_path(&path, &shaded);
     builder.add_picture(canvas.finish());
     builder.build()

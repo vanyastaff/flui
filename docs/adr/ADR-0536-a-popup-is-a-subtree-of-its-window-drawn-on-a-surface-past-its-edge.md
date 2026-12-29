@@ -343,6 +343,7 @@ hands placement to the system.
   `a_popup_that_went_has_no_place`, `a_hidden_window_keeps_no_popup_asked_for_meanwhile`,
   `a_reactive_configure_moves_the_page`,
   `a_window_closes_its_popups_before_itself`, `a_press_on_the_surface_of_a_popup_is_its_input`,
+  `a_drag_over_a_popup_is_its_windows`,
   `a_popup_is_drawn_at_the_scale_of_its_window`, `a_press_on_a_popup_outlives_it`,
   `a_popup_that_panics_keeps_the_request_to_close` and `an_old_shell_keeps_popups_in_the_window` over the
   scripted compositor; `the_wayland_popup_conforms` under a headless Weston, sway, mutter and KWin (the
@@ -355,9 +356,10 @@ hands placement to the system.
   `the_focus_that_leaves_under_an_x11_menu_ends_the_keys`,
   `a_press_on_the_title_bar_takes_an_x11_menu_away`,
   `the_press_that_closed_an_x11_menu_opens_the_next`, `the_hover_follows_a_press_across_an_x11_menu`,
-  `a_drag_begun_under_an_x11_menu_drops` and
+  `a_drag_begun_under_an_x11_menu_drops`, `an_os_drag_over_an_x11_popup_is_its_windows` and
   `a_press_on_the_shadow_of_an_x11_popup_falls_through` under Xvfb and openbox.
-- `win32_popups` on Windows and the `popups::` cases of `appkit_window` on macOS (nightly), type-checked
+- `win32_popups` and the row `a_drag_over_a_popup_is_its_windows` of
+  `ole_drag_and_drop_on_real_windows` on Windows and the `popups::` cases of `appkit_window` on macOS (nightly), type-checked
   elsewhere.
 - Owed on devices: Win32 and AppKit popups past the edge, across two monitors of different scales, the
   outside press, Narrator and VoiceOver exploring a menu by point.

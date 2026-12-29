@@ -301,3 +301,33 @@ fn a_panic_in_the_check_for_duplicates_hides_no_other_duplicate() {
         assert_eq!(trees.owner.take_global_key_diagnostics(), [], "{case:?}");
     }
 }
+
+/// The frame's layout settles, and a state then panics as it is dropped. The frame ends there, so
+/// its declarations have their verdict there too, and the next frame starts with none of them.
+#[test]
+fn a_frame_that_a_destructor_ends_reports_its_duplicates() {
+    let copies = Rc::default();
+    let [one, removed] = [1, 2].map(|id| Key::new(id, &copies));
+    let mut trees = Trees::new();
+    trees.declare(vec![row(&[]).boxed(), row(&[&removed]).boxed()]);
+    trees.build();
+    trees.owner.finalize_tree(&mut trees.tree);
+    let rows = trees.children(trees.root);
+    declare_in(&mut trees, rows[0], &[&one]);
+    declare_in(&mut trees, rows[1], &[&one]);
+    trees.build();
+
+    removed.fails.set(Some(Part::State));
+    let pipeline = trees.pipeline.clone();
+    let ended = catch_unwind(AssertUnwindSafe(|| {
+        trees
+            .owner
+            .settle_layout_with_builders(&mut trees.tree, &pipeline)
+    }));
+
+    let payload = ended.expect_err("the destructor's panic goes on");
+    assert_eq!(payload_text(&*payload), Some("the key fails"));
+    let reports = trees.owner.take_global_key_diagnostics();
+    let hashes: Vec<_> = reports.iter().map(|report| report.key_hash).collect();
+    assert_eq!(hashes, [1]);
+}

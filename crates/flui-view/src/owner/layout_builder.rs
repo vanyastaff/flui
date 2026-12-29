@@ -36,12 +36,14 @@ use std::{
     rc::Rc,
 };
 
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, RenderId, SlotSet};
 use flui_objects::BuildDuringLayoutCell;
 // Only the `testing` registration helper names the concrete cell; the registry
 // itself is payload-blind.
 #[cfg(any(test, feature = "testing"))]
 use flui_objects::LayoutConstraintsCell;
+use flui_rendering::error::RenderError;
 use flui_rendering::pipeline::PipelineCell;
 use smallvec::SmallVec;
 
@@ -317,12 +319,18 @@ impl BuildOwner {
         tree: &mut ElementTree,
         pipeline: &PipelineCell,
     ) -> bool {
-        self.service_layout_builders_in_pass(tree, pipeline)
-            .any_rebuilt
+        let any_rebuilt = self
+            .service_layout_builders_in_pass(tree, pipeline)
+            .any_rebuilt;
+        if any_rebuilt {
+            self.finalize_tree(tree);
+        }
+        any_rebuilt
     }
 
     /// [`Self::service_layout_builders`], reporting also which scopes rebuilt
-    /// as their own target, the fixpoint's progress signal.
+    /// as their own target, the fixpoint's progress signal, and leaving the
+    /// elements it removed for the fixpoint to finalize.
     fn service_layout_builders_in_pass(
         &mut self,
         tree: &mut ElementTree,
@@ -371,9 +379,6 @@ impl BuildOwner {
                 BuildScopeTarget::Global,
                 Some(&live_scopes),
             );
-            if drain.any_rebuilt {
-                self.finalize_tree(tree);
-            }
             self.collapse_empty_build_scope_queues();
             return LayoutBuilderService::of(drain.any_rebuilt);
         }
@@ -484,9 +489,6 @@ impl BuildOwner {
                 .filter(|scope| !self.has_pending_layout_scope(*scope)),
         );
         if ready_scopes.is_empty() {
-            if any_rebuilt {
-                self.finalize_tree(tree);
-            }
             self.collapse_empty_build_scope_queues();
             return LayoutBuilderService::of(any_rebuilt);
         }
@@ -534,7 +536,6 @@ impl BuildOwner {
             }
         });
 
-        self.finalize_tree(tree);
         self.collapse_empty_build_scope_queues();
         LayoutBuilderService {
             any_rebuilt,
@@ -586,6 +587,9 @@ impl BuildOwner {
     /// §3). A node asked again before that is laid
     /// out by the final `run_frame` or the next frame, so render objects that
     /// ask in every layout cost one pass more and no error.
+    ///
+    /// [`Self::service_child_requests`] comes after it, as the frame's last
+    /// step: it verifies the `GlobalKey` declarations of the frame.
     pub fn run_frame_with_layout_builders(
         &mut self,
         tree: &mut ElementTree,
@@ -605,10 +609,66 @@ impl BuildOwner {
     /// a node the build removed — runs this, does its work, and then
     /// [`PipelineCell::run_frame`].
     ///
+    /// Elements the frame's build took out of the tree and that a `GlobalKey`
+    /// may still claim wait for the last pass, since a builder's or a lazy
+    /// host's child claims its key only as it is built here; they are unmounted
+    /// once the tree settles, or once a pass fails. What their disposal hands to
+    /// an element that stays is built and laid out before this returns, once.
+    ///
+    /// The frame's `GlobalKey` declarations are verified by
+    /// [`Self::service_child_requests`], the last step of a frame, and not here.
+    ///
     /// # Errors
     ///
     /// The first layout error of a pass.
     pub fn settle_layout_with_builders(
+        &mut self,
+        tree: &mut ElementTree,
+        pipeline: &PipelineCell,
+    ) -> Result<(), flui_foundation::TreeError<flui_rendering::error::RenderError>> {
+        let disposed = self.settle_and_unmount(tree, pipeline)?;
+        if disposed && self.build_what_waits(tree) {
+            self.settle_and_unmount(tree, pipeline)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::settle_passes`], then unmounts what they and the build before
+    /// them let go, also when a pass fails; answers whether there was any.
+    ///
+    /// The verdict on the frame's `GlobalKey` declarations is its end's
+    /// ([`Self::service_child_requests`]), or this one's where a pass or a
+    /// destructor fails, which ends the frame here.
+    ///
+    /// A pass that waits for text to be prepared ends nothing: the frame goes
+    /// on from it later, and what it let go may be claimed then. If it is
+    /// given up instead, the next frame's layout unmounts that.
+    fn settle_and_unmount(
+        &mut self,
+        tree: &mut ElementTree,
+        pipeline: &PipelineCell,
+    ) -> Result<bool, flui_foundation::TreeError<flui_rendering::error::RenderError>> {
+        let mut failure = FirstPanic::new();
+        let settled = failure.contain(|| self.settle_passes(tree, pipeline));
+        if let Some(Err(error)) = &settled
+            && matches!(**error, RenderError::TextPreparationPending(_))
+        {
+            return settled.expect("BUG: the passes answered").map(|()| false);
+        }
+        let disposed = self.has_inactive_elements();
+        failure.absorb(self.unmount_inactive_elements(tree));
+        if failure.is_held() || matches!(settled, Some(Err(_))) {
+            failure.contain(|| self.finalize_tree(tree));
+        }
+        failure.resume();
+        settled
+            .expect("BUG: a panic of the passes was resumed")
+            .map(|()| disposed)
+    }
+
+    /// The passes of [`Self::settle_layout_with_builders`], which unmount
+    /// nothing.
+    fn settle_passes(
         &mut self,
         tree: &mut ElementTree,
         pipeline: &PipelineCell,

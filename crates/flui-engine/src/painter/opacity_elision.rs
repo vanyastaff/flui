@@ -12,8 +12,8 @@ use crate::record::command_ir::{
     DrawItem, DrawRun, DrawSegment, GroupClip, LayerFilter, LayerFilterChain, ScissorRect,
     ScissorRegion,
 };
-use crate::record::ink::{PixelBox, sdf_box_bounds, transform_quad_aabb};
-use crate::record::instancing::GlyphInstance;
+use crate::record::glyph_quad::GlyphQuad;
+use crate::record::ink::{PixelBox, sdf_box_bounds};
 
 fn items_recording_ok(items: &[DrawItem]) -> bool {
     items.iter().all(|item| match item {
@@ -176,7 +176,10 @@ pub(super) fn try_elide_opacity_segment(
     if !segment.runs.iter().all(|r| {
         matches!(
             r.kind,
-            DrawRun::Rect(_) | DrawRun::Glyph(_) | DrawRun::GradientGlyph(_)
+            DrawRun::Rect(_)
+                | DrawRun::Glyph(_)
+                | DrawRun::PlacedGlyph(_)
+                | DrawRun::GradientGlyph(_)
         )
     }) {
         return false;
@@ -184,12 +187,14 @@ pub(super) fn try_elide_opacity_segment(
 
     // A colour image has no colour of its instance to replace, and a gradient more than one.
     if tint.is_some()
-        && !(segment.glyph_batch.instances.iter()).all(GlyphInstance::is_in_its_own_colour)
+        && !((segment.glyph_batch.instances.iter()).all(GlyphQuad::is_in_its_own_colour)
+            && (segment.placed_glyph_batch.instances.iter()).all(GlyphQuad::is_in_its_own_colour))
     {
         return false;
     }
 
-    let total = segment.rect_batch.len() + segment.glyph_batch.len();
+    let total =
+        segment.rect_batch.len() + segment.glyph_batch.len() + segment.placed_glyph_batch.len();
     if total == 0 {
         return true;
     }
@@ -263,12 +268,10 @@ pub(super) fn try_elide_opacity_segment(
         }
     }
 
-    for inst in &segment.glyph_batch.instances {
-        let Some(raw_aabb) = transform_quad_aabb(
-            inst.dst_rect,
-            inst.transform,
-            [inst.origin[0], inst.origin[1]],
-        ) else {
+    let letters = (segment.glyph_batch.instances.iter()).map(GlyphQuad::drawn_box);
+    let placed = (segment.placed_glyph_batch.instances.iter()).map(GlyphQuad::drawn_box);
+    for drawn in letters.chain(placed) {
+        let Some(raw_aabb) = drawn else {
             return false;
         };
         let ink_aabb = if raw_aabb.iter().all(|v| v.fract() == 0.0) {
@@ -293,12 +296,16 @@ pub(super) fn try_elide_opacity_segment(
     for inst in &mut segment.rect_batch.instances {
         inst.color = shown(inst.color);
     }
-    for inst in &mut segment.glyph_batch.instances {
-        inst.color = shown(inst.color);
+    for glyph in &mut segment.glyph_batch.instances {
+        glyph.recolor(shown);
+    }
+    for glyph in &mut segment.placed_glyph_batch.instances {
+        glyph.recolor(shown);
     }
     if let Some(parent) = parent_scissor {
         clamp_scissors(&mut segment.rect_scissors, parent);
         clamp_scissors(&mut segment.glyph_scissors, parent);
+        clamp_scissors(&mut segment.placed_glyph_scissors, parent);
     }
     true
 }
@@ -337,9 +344,9 @@ mod tests {
             20.0,
             &Paint::fill(Color::rgba(50, 100, 200, 200)),
         );
-        let _ = painter.current_segment.glyph_batch.add_budgeted(
+        let _ = painter.current_segment.placed_glyph_batch.add_budgeted(
             &mut painter.current_segment.budget,
-            crate::record::instancing::GlyphInstance::with_rgba(
+            crate::record::instancing::PlacedGlyphInstance::with_rgba(
                 [180.0, 180.0, 20.0, 24.0],
                 [0, 0],
                 crate::record::instancing::GlyphPage::new(
@@ -349,7 +356,7 @@ mod tests {
             ),
         );
         painter.current_segment.record_run(
-            crate::record::command_ir::DrawRun::Glyph(0..1),
+            crate::record::command_ir::DrawRun::PlacedGlyph(0..1),
             painter.state.clip_chain_ref(),
         );
         painter.restore_layer();
@@ -370,10 +377,10 @@ mod tests {
             })
             .expect("reintegrated segment must be present");
         assert_eq!(segment.rect_batch.len(), 2);
-        assert_eq!(segment.glyph_batch.len(), 1);
+        assert_eq!(segment.placed_glyph_batch.len(), 1);
         assert!((segment.rect_batch.instances[0].color[3] - 0.5).abs() < 1e-5);
         assert!((segment.rect_batch.instances[1].color[3] - (200.0 / 255.0) * 0.5).abs() < 1e-4);
-        assert!((segment.glyph_batch.instances[0].color[3] - 0.4).abs() < 1e-5);
+        assert!((segment.placed_glyph_batch.instances[0].color[3] - 0.4).abs() < 1e-5);
     }
 
     /// Boxes and glyphs take the colour of a tint with no target of its own, and keep their own
@@ -382,13 +389,18 @@ mod tests {
     #[test]
     fn a_tint_colours_boxes_and_glyphs_without_a_target() {
         use crate::record::command_ir::{DrawRun, LayerFilter};
-        use crate::record::instancing::{GlyphInstance, GlyphPage, GlyphPageKind};
+        use crate::record::glyph_quad::GlyphInstance;
+        use crate::record::instancing::{GlyphPage, GlyphPageKind};
 
+        // A letter rounds a channel to 16 bits.
+        let near = |drawn: [f32; 4], wanted: [f32; 4]| {
+            drawn.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 1e-5)
+        };
         // The colours drawn, or `None` where the layer took a target.
-        let drawn = |mode, page: GlyphPageKind, second: f64, alpha: f32| {
+        let drawn = |mode, page: GlyphPageKind, second: f64, [red, alpha]: [f32; 2]| {
             let mut painter = noop_painter();
             painter.begin_frame().expect("begin_frame");
-            let color = [0.25, 0.5, 0.75, alpha];
+            let color = [red, 0.5, 0.75, alpha];
             painter.save_layer_with_filter(
                 None,
                 LayerFilter::Mode {
@@ -404,12 +416,14 @@ mod tests {
             }
             let _ = painter.current_segment.glyph_batch.add_budgeted(
                 &mut painter.current_segment.budget,
-                GlyphInstance::with_rgba(
-                    [180.0, 180.0, 20.0, 24.0],
+                GlyphInstance::new(
+                    [180.0, 180.0],
+                    [20, 24],
                     [0, 0],
                     GlyphPage::new(page),
                     [1.0, 1.0, 1.0, 0.8],
-                ),
+                )
+                .expect("it fits"),
             );
             painter
                 .current_segment
@@ -421,8 +435,11 @@ mod tests {
                 if let DrawItem::OpacityLayer(layer) = item
                     && (mode, page) == (BlendMode::SrcIn, GlyphPageKind::Mask)
                 {
-                    let letter = &layer.final_segment.glyph_batch.instances[0];
-                    assert_eq!(letter.color, [0.25, 0.5, 0.75, 0.8], "weighed as drawn");
+                    let letter = layer.final_segment.glyph_batch.instances[0].color();
+                    assert!(
+                        near(letter, [red, 0.5, 0.75, 0.8]),
+                        "weighed as drawn: {letter:?}"
+                    );
                 }
             }
             (!layered).then(|| {
@@ -433,25 +450,33 @@ mod tests {
                     })
                     .expect("the content went into the parent");
                 let boxes = segment.rect_batch.instances.iter().map(|inst| inst.color);
-                let glyphs = segment.glyph_batch.instances.iter().map(|inst| inst.color);
+                let glyphs = (segment.glyph_batch.instances.iter()).map(GlyphInstance::color);
                 boxes.chain(glyphs).collect::<Vec<_>>()
             })
         };
-        let tinted = drawn(BlendMode::SrcIn, GlyphPageKind::Mask, 60.0, 0.5).expect("no target");
+        let tinted =
+            drawn(BlendMode::SrcIn, GlyphPageKind::Mask, 60.0, [0.25, 0.5]).expect("no target");
         assert_eq!(tinted.len(), 3);
         for (color, alpha) in tinted.iter().zip([0.5, 0.1, 0.4]) {
-            assert_eq!(color[..3], [0.25, 0.5, 0.75]);
-            assert!((color[3] - alpha).abs() < 1e-6, "{color:?}");
+            assert!(near(*color, [0.25, 0.5, 0.75, alpha]), "{color:?}");
         }
         for (mode, page, second) in [
             (BlendMode::SrcIn, GlyphPageKind::Color, 60.0),
             (BlendMode::SrcIn, GlyphPageKind::Mask, 30.0),
             (BlendMode::SrcAtop, GlyphPageKind::Mask, 60.0),
         ] {
-            assert_eq!(drawn(mode, page, second, 0.5), None, "{mode:?} at {second}");
+            assert_eq!(
+                drawn(mode, page, second, [0.25, 0.5]),
+                None,
+                "{mode:?} at {second}"
+            );
         }
-        let opaque = drawn(BlendMode::SrcIn, GlyphPageKind::Mask, 30.0, 1.0).expect("no target");
-        assert!((opaque[1][3] - 0.2).abs() < 1e-6, "{opaque:?}");
+        let opaque =
+            drawn(BlendMode::SrcIn, GlyphPageKind::Mask, 30.0, [0.25, 1.0]).expect("no target");
+        assert!((opaque[1][3] - 0.2).abs() < 1e-5, "{opaque:?}");
+        let wide =
+            drawn(BlendMode::SrcIn, GlyphPageKind::Mask, 60.0, [1.25, 0.5]).expect("no target");
+        assert_eq!(wide[2][0], 1.25, "a letter keeps a colour of a wide gamut");
     }
 
     /// A letter in a group that keeps a target of its own is weighed by the tint around the group.
@@ -460,7 +485,7 @@ mod tests {
     #[test]
     fn a_tint_weighs_the_letters_of_a_group_in_it() {
         use crate::record::command_ir::{DrawRun, LayerFilter};
-        use crate::record::instancing::{GlyphInstance, GlyphPage, GlyphPageKind};
+        use crate::record::instancing::{GlyphPage, GlyphPageKind, PlacedGlyphInstance};
 
         let mut painter = noop_painter();
         painter.begin_frame().expect("begin_frame");
@@ -478,9 +503,9 @@ mod tests {
                 &Paint::fill(Color::WHITE),
             );
         }
-        let _ = painter.current_segment.glyph_batch.add_budgeted(
+        let _ = painter.current_segment.placed_glyph_batch.add_budgeted(
             &mut painter.current_segment.budget,
-            GlyphInstance::with_rgba(
+            PlacedGlyphInstance::with_rgba(
                 [180.0, 180.0, 20.0, 24.0],
                 [0, 0],
                 GlyphPage::new(GlyphPageKind::Mask),
@@ -489,7 +514,7 @@ mod tests {
         );
         painter
             .current_segment
-            .record_run(DrawRun::Glyph(0..1), painter.state.clip_chain_ref());
+            .record_run(DrawRun::PlacedGlyph(0..1), painter.state.clip_chain_ref());
         painter.restore_layer();
         painter.restore_layer();
 
@@ -506,7 +531,7 @@ mod tests {
         let DrawItem::OpacityLayer(inner) = &outer.items[inner] else {
             unreachable!()
         };
-        let letter = &inner.final_segment.glyph_batch.instances[0];
+        let letter = &inner.final_segment.placed_glyph_batch.instances[0];
         assert_eq!(letter.color, [0.25, 0.5, 0.75, 0.8]);
     }
 

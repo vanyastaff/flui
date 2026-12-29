@@ -9,7 +9,7 @@ use crate::view::View;
 use super::super::containment::{ChildHookPanic, contain_cleanup, contain_window};
 use super::render_children::{
     RenderRelocation, attach_render_relocation, detach_render_relocation,
-    preflight_render_relocation,
+    preflight_render_relocation, split_render_relocation,
 };
 use super::{ChildPlace, ElementNode, ElementTree, InsertedChild, SubtreeRemoval};
 
@@ -208,17 +208,7 @@ fn retake_inactive_global_key(
     }
     relocation.detached_render_subtrees = owner.remove_inactive(candidate_id);
 
-    let parent_depth = tree.get(new_parent).map_or(0, ElementNode::depth);
-
-    // Route through the staleness-checked accessor. The candidate came from the
-    // live GlobalKey registry and was soft-removed (slot kept, generation NOT
-    // bumped), so its generation still matches and this resolves.
-    {
-        let node = tree.get_mut(candidate_id)?;
-        node.parent = Some(new_parent);
-        node.set_slot(new_slot);
-        node.set_depth(parent_depth + 1);
-    }
+    put_under(tree, owner, candidate_id, new_parent, new_slot)?;
 
     let relocated = RelocatedElement {
         id: candidate_id,
@@ -275,6 +265,18 @@ fn retake_active_global_key(
         return None;
     }
 
+    // The element may stand inside a subtree its parent let go already, which
+    // waits to be finalized: its hooks ran, and its render nodes are detached
+    // with that subtree's, whose token is split rather than minted again. With
+    // no token there is no right to them, as for an inactive candidate.
+    let waiting = waiting_ancestor(tree, owner, from_parent);
+    let moves_render_nodes = !relocation.frontier.is_empty() && relocation.pipeline.is_some();
+    if moves_render_nodes
+        && waiting.is_some_and(|top| !owner.inactive_holds_detached_render_subtrees(top))
+    {
+        return None;
+    }
+
     // Past the preflight the graft is going to happen. It pulls this child
     // out from under a parent that is still live, which is a legitimate
     // reparent only if `from_parent` goes on to rebuild without the child;
@@ -307,7 +309,12 @@ fn retake_active_global_key(
         );
     }
     tree.mark_render_reorder_needed_for(from_parent);
-    if let Err(caught) = catch(|| detach_render_relocation(&mut relocation)) {
+    let within = waiting
+        .filter(|_| moves_render_nodes)
+        .and_then(|top| owner.inactive_detached_render_subtrees(top));
+    if let Some(within) = within {
+        split_render_relocation(&mut relocation, within);
+    } else if let Err(caught) = catch(|| detach_render_relocation(&mut relocation)) {
         // The old parent gave the element up, and the new one has nothing to
         // attach: it is finalized, as an element that fails later in the retake
         // is.
@@ -315,14 +322,10 @@ fn retake_active_global_key(
         caught.raise();
     }
 
-    let parent_depth = tree.get(new_parent).map_or(0, ElementNode::depth);
-    tree.deactivate_subtree(candidate_id, owner);
-    {
-        let node = tree.get_mut(candidate_id)?;
-        node.parent = Some(new_parent);
-        node.set_slot(new_slot);
-        node.set_depth(parent_depth + 1);
+    if waiting.is_none() {
+        tree.deactivate_subtree(candidate_id, owner);
     }
+    put_under(tree, owner, candidate_id, new_parent, new_slot)?;
 
     let relocated = RelocatedElement {
         id: candidate_id,
@@ -331,6 +334,42 @@ fn retake_active_global_key(
         relocation,
     };
     Some(settle_retaken(tree, owner, key, view, relocated))
+}
+
+/// Name `parent` and `slot` in the node of the retaken `id`, with the depth it
+/// has there. The build queue learns of the move, since elements of the
+/// subtree may wait in it. `None` where the element is gone.
+fn put_under(
+    tree: &mut ElementTree,
+    owner: &mut crate::ElementOwner<'_>,
+    id: ElementId,
+    parent: ElementId,
+    slot: usize,
+) -> Option<()> {
+    let depth = tree.get(parent).map_or(0, ElementNode::depth) + 1;
+    let node = tree.get_mut(id)?;
+    owner.dirty_elements.note_subtree_moved();
+    node.parent = Some(parent);
+    node.set_slot(slot);
+    node.set_depth(depth);
+    Some(())
+}
+
+/// The element at the top of the subtree `id` stands in, where that subtree is
+/// out of the tree and waits to be finalized.
+fn waiting_ancestor(
+    tree: &ElementTree,
+    owner: &crate::ElementOwner<'_>,
+    id: ElementId,
+) -> Option<ElementId> {
+    if owner.inactive_len() == 0 {
+        return None;
+    }
+    let mut top = id;
+    while let Some(parent) = tree.get(top).and_then(ElementNode::parent) {
+        top = parent;
+    }
+    owner.is_inactive(top).then_some(top)
 }
 
 /// An element a retake put under its new parent: its node names the parent,

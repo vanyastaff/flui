@@ -345,6 +345,7 @@ impl WaylandWindow {
         // A field's store, application code, says where the caret is: with no popup borrowed.
         for (surface, corner) in corners {
             failure.contain(|| self.input.popup_placed(&surface, corner));
+            failure.contain(|| self.drag.popup_placed(self.id, &surface, corner));
         }
         for popup in done.into_iter().rev() {
             self.dismiss_popup(popup, failure);
@@ -468,6 +469,7 @@ impl WaylandWindow {
         }
         self.last_input.surface_gone(&taken.surface.0);
         self.input.detach_popup(&taken.surface.0);
+        failure.contain(|| self.drag.popup_gone(&taken.surface.0));
         taken.destroy();
     }
 

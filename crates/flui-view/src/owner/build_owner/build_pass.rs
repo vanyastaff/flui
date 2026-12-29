@@ -453,6 +453,18 @@ impl BuildOwner {
                 absorbed_mid_drain += absorbed_this_pop;
             }
             first_pop = false;
+            // The element built last may have retaken a keyed one, whose
+            // subtree waits under the depths it had, and in the queue of the
+            // layout builder it stood in or, let go, of none. A child of it
+            // would build before its parent, from the view its parent is about
+            // to replace, and take back what has moved away since.
+            if self.dirty_elements.take_subtree_moved() {
+                if matches!(target, BuildScopeTarget::All) {
+                    self.rekey_dirty_depths(tree);
+                } else {
+                    self.repartition_for(tree, target);
+                }
+            }
             let Some(dirty) = self.dirty_elements.pop() else {
                 break;
             };
@@ -594,10 +606,7 @@ impl BuildOwner {
                     result.any_rebuilt = true;
 
                     if !matches!(target, BuildScopeTarget::All) {
-                        let fresh_live_scopes = self.take_live_layout_scope_ids(tree);
-                        self.repartition_dirty(tree, &fresh_live_scopes);
-                        self.activate_build_target(target);
-                        self.recycle_live_layout_scope_ids(fresh_live_scopes);
+                        self.repartition_for(tree, target);
                     }
                     if let Some(memo) = scope_memo.as_mut() {
                         memo.clear();
