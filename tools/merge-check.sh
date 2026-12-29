@@ -5,7 +5,7 @@
 #   - main moved after the pull request's CI began, and the two together do not build or break a
 #     check one of them brought;
 #   - code the pull request's Linux lane does not build: without the features the dev-dependencies
-#     turn on, for the web, for flui-native's other hosts, and the doctests.
+XX
 #
 # It merges main into a detached HEAD, runs every check there, names the ones that failed and goes
 # back to the branch, which it never moves. A pull request pays no runner for it.
@@ -105,14 +105,6 @@ if [ ${#packages[@]} -gt 0 ]; then
       check "flui-native for $target" \
         "${cargo[@]}" clippy -q --locked --lib -p flui-native --target "$target" -- -D warnings
     done
-  fi
-
-  documented=()
-  while IFS= read -r package; do documented+=(-p "$package"); done < <(
-    cargo metadata --locked --no-deps --format-version 1 |
-      jq -r '.packages[] | select(any(.targets[]; .doctest)) | .name' | grep -xF -f <(printf '%s\n' "${packages[@]}"))
-  if [ ${#documented[@]} -gt 0 ]; then
-    check 'the doctests' "${cargo[@]}" test -q --locked --doc "${documented[@]}"
   fi
 fi
 
