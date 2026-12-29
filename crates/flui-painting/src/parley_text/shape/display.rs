@@ -20,6 +20,7 @@ use crate::glyphs::{FaceKey, Synthesis};
 use crate::parley_text::glyph_fills::GlyphFills;
 use crate::parley_text::line_ends::ROUNDED;
 use crate::parley_text::shape_cache::Shaping;
+use crate::parley_text::stable_widths::steps_back_by;
 use flui_foundation::geometry::{Rect, Size};
 
 impl ParagraphLayout {
@@ -137,7 +138,15 @@ impl ParagraphLayout {
         let hang = self.hang();
         let (left, right) = self.sides(hang);
         // Letters set closer than they are wide lead a pen out of its line and back.
-        let back = self.cutting.as_ref().map_or(0.0, |cutting| cutting.back);
+        let back = match &self.cutting {
+            Some(cutting) => cutting.back,
+            // A line a layout holds is here for the hyphen it ends with; no counted one has such letters.
+            None if self.counted.is_none() && self.shaping.steps_back() => {
+                let lines = self.shaping.layout().into_iter().flat_map(Layout::lines);
+                steps_back_by(lines.take(self.kept()))
+            }
+            None => 0.0,
+        };
         // A pen stands where the clusters before it were added to the start of its
         // line, which rounds otherwise than the line's own sum.
         let aside = back + (self.alignment_width.max(self.lines.reach) + hang) * ROUNDED;

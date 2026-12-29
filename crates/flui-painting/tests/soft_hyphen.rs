@@ -5,10 +5,12 @@
 
 use flui_foundation::TextDirection;
 use flui_painting::styling::Color;
-use flui_painting::typography::{TextAlign, TextOverflow, TextSpan, TextStyle};
-use flui_painting::{TextContext, TextPainter};
+use flui_painting::typography::{
+    InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextOverflow, TextSpan, TextStyle,
+};
+use flui_painting::{MeasuringCanvas, TextContext, TextPainter};
 
-use super::text_rewrap::{everything, fonts, keeping_nothing, painted, painter};
+use super::text_rewrap::{everything, extent, fonts, keeping_nothing, painted, painter};
 
 /// The glyphs `painter` paints that ink, line after line: each baseline, id and place.
 fn inked(painter: &TextPainter) -> Vec<(f32, u16, f32)> {
@@ -219,15 +221,36 @@ fn every_text_stands_in_every_box_as_it_does_laid_out_there() {
         "AV\u{ad}AV To\u{ad}To \u{62f}\u{627}\u{631}\u{ad}\u{62f}\u{627} in\u{ad}ter",
         "\u{ad}inter\u{ad} national\u{ad}\nly",
     ];
-    let fonts = fonts();
-    for text in texts {
+    let (fonts, mut measuring) = (fonts(), MeasuringCanvas::new());
+    let tight = TextStyle::new().with_letter_spacing(-6.0);
+    let mut spans: Vec<TextSpan> = texts.map(TextSpan::new).into();
+    // Letters that move the pen back, and a box in the text.
+    spans.push(
+        TextSpan::new(
+            "mmmmmmmm\u{ad}llllllllllllllllllll\u{ad}mmmm\u{ad}mmmmmmmm\u{ad}llll\u{ad}mmmm",
+        )
+        .with_style(tight),
+    );
+    spans.push(
+        TextSpan::new("in\u{ad}ter ")
+            .with_child(PlaceholderSpan::fixed(
+                50.0,
+                10.0,
+                PlaceholderAlignment::Baseline,
+            ))
+            .with_child(TextSpan::new(
+                "in\u{ad}ter\u{ad}na\u{ad}tion\u{ad}al in\u{ad}ter",
+            )),
+    );
+    for span in spans {
+        let text = InlineSpan::from(span.clone()).to_plain_text();
         for align in [
             TextAlign::Start,
             TextAlign::Center,
             TextAlign::End,
             TextAlign::Justify,
         ] {
-            let set = || painter(TextSpan::new(text)).with_text_align(align);
+            let set = || painter(span.clone()).with_text_align(align);
             let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
             let mut moved = set();
             for step in 0..60 {
@@ -241,6 +264,12 @@ fn every_text_stands_in_every_box_as_it_does_laid_out_there() {
                     everything(&moved, &mut ctx, text.len()),
                     everything(&fresh, &mut fresh_ctx, text.len()),
                     "{text:?} {align:?} at {width}"
+                );
+                let measured = extent(&mut measuring, &moved);
+                let drawn = painted(&moved).ink_bounds().expect("Roboto has bounds");
+                assert!(
+                    measured.contains_rect(&drawn),
+                    "{text:?} {align:?} at {width}: {measured:?} is measured and {drawn:?} drawn"
                 );
                 let narrowest = fresh.min_intrinsic_width(&mut fresh_ctx).expect("measures");
                 let lines = fresh.line_metrics();
@@ -271,4 +300,17 @@ fn a_soft_hyphen_at_the_end_of_the_text_takes_no_room() {
     soft.layout(&mut ctx, 0.0, 500.0).expect("lays out");
     let narrowest = soft.min_intrinsic_width(&mut ctx).expect("measures");
     assert_eq!(narrowest, width_of("international", &mut ctx));
+}
+
+/// A box that is one word with the part before a soft hyphen counts in the least width.
+#[test]
+fn the_narrowest_width_has_room_for_a_box_beside_the_hyphen() {
+    let mut ctx = TextContext::new(&fonts());
+    let object = PlaceholderSpan::fixed(50.0, 10.0, PlaceholderAlignment::Baseline);
+    // U+2060 keeps the word on the line of the box.
+    let word = TextSpan::new("\u{2060}in\u{ad}ter");
+    let mut soft = painter(TextSpan::new("").with_child(object).with_child(word));
+    soft.layout(&mut ctx, 0.0, 500.0).expect("lays out");
+    let narrowest = soft.min_intrinsic_width(&mut ctx).expect("measures");
+    assert_eq!(narrowest, 50.0 + width_of("in\u{2010}", &mut ctx));
 }

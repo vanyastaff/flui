@@ -125,6 +125,8 @@ pub(super) fn fit_hyphens(
 /// the line it broke is, and which text it holds only once all of them are broken.
 struct ClusterEnds {
     ends: Vec<ClusterEnd>,
+    /// Whether a cluster moves the pen back, as one spaced closer than it is wide does.
+    steps_back: bool,
     /// The ends the widths told wrong, each a byte of the text.
     corrected: FxHashMap<Broken, usize>,
 }
@@ -188,6 +190,7 @@ impl ClusterEnds {
             }
         }
         Self {
+            steps_back: ends.iter().any(|end| end.advance < 0.0),
             ends,
             corrected: FxHashMap::default(),
         }
@@ -293,6 +296,14 @@ impl ClusterEnds {
             BreakReason::Regular | BreakReason::Emergency => {
                 let reach = before + f64::from(line.metrics.advance);
                 let off = |end: &ClusterEnd| (end.sum - reach).abs();
+                if self.steps_back {
+                    // The sums are in no order.
+                    let line = rest.iter().position(|end| end.is_hard_break);
+                    let of_line = rest[..line.unwrap_or(rest.len())].iter().rev();
+                    let near = of_line.filter(ends_there);
+                    let nearest = near.min_by(|a, b| off(a).total_cmp(&off(b)));
+                    return nearest.map_or(last, |end| end.byte);
+                }
                 let (short, long) = rest.split_at(rest.partition_point(|end| end.sum < reach));
                 let short = short.iter().rfind(ends_there);
                 // Of the places at one width the breaker takes the last.
