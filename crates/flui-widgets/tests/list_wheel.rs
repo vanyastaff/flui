@@ -5,9 +5,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{SharedCurve, curves};
+use flui_animation::{MotionOverride, SharedCurve, curves};
 use flui_foundation::geometry::{Axis, Size};
-use flui_foundation::{ValueKey, ViewKey as _};
+use flui_foundation::{TextDirection, ValueKey, ViewKey as _};
 use flui_objects::{WheelItemExtent, WheelShape};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::ActionSequence;
@@ -17,7 +17,8 @@ use flui_testing::scenario::{FRAME, HeldPointer, Tester, find};
 use flui_view::prelude::*;
 use flui_view::{BuildContext, IntoView};
 use flui_widgets::{
-    Focus, GestureDetector, ListWheelController, ListWheelScrollView, SizedBox, Text,
+    BouncingScrollPhysics, Column, Directionality, GestureDetector, ListWheelController,
+    ListWheelScrollView, SizedBox, Text,
 };
 
 /// The length of the viewport along the axis, and across it.
@@ -395,31 +396,161 @@ fn a_wheel_reports_its_selected_item_once_per_change() {
 }
 
 #[test]
-fn a_controller_drives_one_wheel_and_takes_its_item_to_the_next() {
+fn a_controller_takes_its_item_to_the_next_wheel() {
     let controller = ListWheelController::with_initial_item(4);
-    let both = |controller: &ListWheelController| {
-        let half = |wheel: ListWheelScrollView| SizedBox::new(VIEW, VIEW / 2.0).child(wheel);
-        flui_widgets::Column::new((
-            half(wheel(controller, 60, ITEM)),
-            half(wheel(controller, 60, ITEM)),
-        ))
-    };
-    let mut t = mount(both(&controller));
+    let mut t = mount(wheel(&controller, 60, ITEM));
     controller.jump_to_item(30).expect("no build runs");
     t.pump();
-    assert_eq!(controller.selected_item(), Some(30));
-    let texts = t.find_all(&find::text("item 30").all());
-    assert_eq!(texts.len(), 1, "the second wheel stands on its own");
-
-    // Unmounted, it keeps the item for the wheel it is given next.
     show(&mut t, SizedBox::new(10.0, 10.0));
     assert_eq!(controller.selected_item(), None);
     show(&mut t, wheel(&controller, 60, ITEM));
     rests_on(&mut t, &controller, 30);
-    // Without the controller the wheel goes on from where it stands.
+
+    // Without the controller the wheel goes on from where it stands, a turn under way included.
+    turn(&controller, 40);
+    t.pump_for(Duration::from_millis(100));
     show(&mut t, ListWheelScrollView::builder(60, ITEM, named));
-    assert!(off_centre(&mut t, 30).abs() < 0.5);
     assert_eq!(controller.selected_item(), None);
+    t.pump_for(LONG);
+    assert!(off_centre(&mut t, 40).abs() < 0.5);
+
+    // It took the item it was heading for.
+    show(&mut t, SizedBox::new(10.0, 10.0));
+    show(&mut t, wheel(&controller, 60, ITEM));
+    rests_on(&mut t, &controller, 40);
+    t.finish();
+}
+
+/// Two wheels, one over the other, of items named `a …` and `b …`.
+fn pair(upper: Option<&ListWheelController>, lower: Option<&ListWheelController>) -> Constrain {
+    let half = |name: &'static str, controller: Option<&ListWheelController>| {
+        let mut wheel = ListWheelScrollView::builder(60, ITEM, move |index| {
+            Text::new(format!("{name} {index}"))
+        });
+        if let Some(controller) = controller {
+            wheel = wheel.controller(controller.clone());
+        }
+        SizedBox::new(VIEW, VIEW / 2.0).child(wheel)
+    };
+    root(Column::new((half("a", upper), half("b", lower))))
+}
+
+/// How far `item` stands from the middle of the upper or the lower wheel of a [`pair`].
+fn off_half(t: &mut Tester, item: &str, is_lower: bool) -> f64 {
+    let rect = t.rect(&find::text(item));
+    let middle = if is_lower { 0.75 * VIEW } else { 0.25 * VIEW };
+    rect.y + rect.height / 2.0 - middle
+}
+
+#[test]
+fn a_controller_moved_to_another_mounted_wheel_drives_that_one() {
+    let first = ListWheelController::with_initial_item(10);
+    let second = ListWheelController::with_initial_item(20);
+    let mut t = Tester::mount(pair(Some(&first), Some(&second)));
+    first.jump_to_item(12).expect("no build runs");
+    t.pump();
+
+    // Swapped in one rebuild.
+    t.replace_root(pair(Some(&second), Some(&first)));
+    t.pump();
+    assert!(off_half(&mut t, "a 20", false).abs() < 0.5);
+    assert!(off_half(&mut t, "b 12", true).abs() < 0.5);
+    second.jump_to_item(25).expect("no build runs");
+    t.pump();
+    assert!(off_half(&mut t, "a 25", false).abs() < 0.5);
+
+    // Handed down, then up, past a wheel that is left with none.
+    t.replace_root(pair(None, Some(&second)));
+    t.pump();
+    assert!(off_half(&mut t, "b 25", true).abs() < 0.5);
+    t.replace_root(pair(Some(&second), None));
+    t.pump();
+    second.jump_to_item(5).expect("no build runs");
+    t.pump();
+    assert!(off_half(&mut t, "a 5", false).abs() < 0.5);
+    assert!(off_half(&mut t, "b 25", true).abs() < 0.5);
+    t.finish();
+}
+
+#[test]
+fn a_wheel_under_reduced_motion_jumps() {
+    let controller = ListWheelController::new();
+    let mut t = mount(wheel(&controller, 60, ITEM));
+    t.platform().set_motion(MotionOverride::Reduce);
+    t.pump();
+    turn(&controller, 20);
+    t.pump();
+    rests_on(&mut t, &controller, 20);
+    t.finish();
+}
+
+/// Asks the controller for another item in its build.
+#[derive(Clone, StatelessView)]
+struct Moves {
+    controller: ListWheelController,
+    refused: Rc<Cell<Option<bool>>>,
+}
+
+impl StatelessView for Moves {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.refused
+            .set(Some(self.controller.jump_to_item(3).is_err()));
+        SizedBox::new(10.0, 10.0)
+    }
+}
+
+#[test]
+fn a_build_does_not_move_a_mounted_wheel() {
+    let controller = ListWheelController::with_initial_item(12);
+    let refused = Rc::new(Cell::new(None));
+    let child = Moves {
+        controller: controller.clone(),
+        refused: Rc::clone(&refused),
+    };
+    let t = mount(
+        ListWheelScrollView::builder(60, ITEM, move |_| child.clone())
+            .controller(controller.clone()),
+    );
+    assert_eq!(refused.get(), Some(true));
+    assert_eq!(controller.selected_item(), Some(12));
+    t.finish();
+}
+
+#[test]
+fn a_wheel_pulled_past_its_end_stays_pulled_when_its_extent_changes() {
+    let controller = ListWheelController::new();
+    let view =
+        |extent| wheel(&controller, 60, extent).physics(Rc::new(BouncingScrollPhysics::new()));
+    let mut t = mount(view(ITEM));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(100.0, 60.0));
+    finger.move_to(&mut t, pt(100.0, 90.0));
+    finger.move_to(&mut t, pt(100.0, 150.0));
+    let pulled = off_centre(&mut t, 0);
+    assert!(pulled > 5.0, "the first item is pulled down: {pulled}");
+    show(&mut t, view(40.0));
+    let now = off_centre(&mut t, 0);
+    assert!(now > 5.0, "{pulled} then {now}");
+    finger.release(&mut t);
+    t.pump_for(LONG);
+    rests_on(&mut t, &controller, 0);
+    t.finish();
+}
+
+#[test]
+fn a_selected_item_the_data_loses_before_the_frame_is_not_told() {
+    let controller = ListWheelController::new();
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let view = |count| {
+        let told = Rc::clone(&told);
+        wheel(&controller, count, ITEM)
+            .on_selected_item_changed(move |_ctx, item| told.borrow_mut().push(item))
+    };
+    let mut t = mount(view(60));
+    controller.jump_to_item(50).expect("no build runs");
+    show(&mut t, view(5));
+    t.pump();
+    assert_eq!(*told.borrow(), [4]);
     t.finish();
 }
 
@@ -475,35 +606,39 @@ fn a_tap_on_a_wheel_item_reaches_its_detector() {
 
 #[test]
 fn a_horizontal_wheel_turns_along_its_axis() {
-    let controller = ListWheelController::with_initial_item(10);
-    let mut t = mount(
-        wheel(&controller, 60, ITEM)
-            .scroll_direction(Axis::Horizontal)
-            .reverse(true),
-    );
-    let finger = HeldPointer::touch();
-    finger.press(&mut t, pt(60.0, 100.0));
-    finger.move_to(&mut t, pt(90.0, 100.0));
-    finger.move_to(&mut t, pt(150.0, 100.0));
-    t.pump_for(Duration::from_millis(300));
-    finger.release(&mut t);
-    t.pump_for(LONG);
-    let rested = controller.selected_item().expect("it has items");
-    assert!(
-        (12..=13).contains(&rested),
-        "a pull to the right brings later items: {rested}"
-    );
-    t.finish();
+    // Reversed in one direction of the text, as it is in the other.
+    for (direction, is_reversed) in [(TextDirection::Ltr, true), (TextDirection::Rtl, false)] {
+        let controller = ListWheelController::with_initial_item(10);
+        let mut t = mount(Directionality::new(
+            direction,
+            wheel(&controller, 60, ITEM)
+                .scroll_direction(Axis::Horizontal)
+                .reverse(is_reversed),
+        ));
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, pt(60.0, 100.0));
+        finger.move_to(&mut t, pt(90.0, 100.0));
+        finger.move_to(&mut t, pt(150.0, 100.0));
+        t.pump_for(Duration::from_millis(300));
+        finger.release(&mut t);
+        t.pump_for(LONG);
+        let rested = controller.selected_item().expect("it has items");
+        assert!(
+            (12..=13).contains(&rested),
+            "{direction:?}: a pull to the right brings later items: {rested}"
+        );
+        t.finish();
+    }
 }
 
 #[test]
-fn a_wheel_builds_what_is_in_sight_and_a_focused_child_stays() {
+fn a_wheel_builds_what_is_in_sight() {
     let built = Rc::new(RefCell::new(std::collections::BTreeSet::new()));
     let record = Rc::clone(&built);
     let t = mount(
         ListWheelScrollView::builder(1_000_000, ITEM, move |index| {
             record.borrow_mut().insert(index);
-            Focus::new(named(index))
+            named(index)
         })
         .shape(WheelShape::default())
         .controller(ListWheelController::with_initial_item(500_000)),

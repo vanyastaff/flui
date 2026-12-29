@@ -14,9 +14,12 @@ use super::view::Wheel;
 /// moves to another item.
 ///
 /// The selected item is the one nearest to the centre, while the wheel turns too. A controller
-/// drives at most one mounted wheel: a second one given it while the first is mounted logs a
-/// warning and runs on a controller of its own. One that lost its wheel keeps the item it stood
-/// on, and the next wheel given it opens there. Clones share the same controller.
+/// drives one wheel, the last one given it: that wheel opens on the item of the one before. One
+/// that lost its wheel keeps the item the wheel was heading for, and the next wheel given it
+/// opens there. Clones share the same controller.
+///
+/// Keep it in a state, not in a `build`: a wheel given another controller goes to that one's
+/// item, so one made anew in each build sends the wheel back with every rebuild.
 #[derive(Clone, Default)]
 pub struct ListWheelController {
     inner: Rc<Inner>,
@@ -104,14 +107,14 @@ impl ListWheelController {
         wheel.go_to(item, motion)
     }
 
-    /// Takes the controller for `wheel`: the item it opens on; `None` while another wheel
-    /// holds the controller.
-    pub(super) fn attach(&self, wheel: &Rc<Wheel>) -> Option<usize> {
-        if self.wheel().is_some() {
-            return None;
-        }
-        *self.inner.wheel.borrow_mut() = Rc::downgrade(wheel);
-        Some(self.inner.wanted.get())
+    /// Takes the controller for `wheel`, from the wheel that holds it if one does, and answers
+    /// the item to open on.
+    ///
+    /// The later wheel wins: in a rebuild that moves a controller to another wheel, the one it
+    /// leaves is rebuilt or disposed only after this.
+    pub(super) fn attach(&self, wheel: &Rc<Wheel>) -> usize {
+        let outgoing = self.inner.wheel.replace(Rc::downgrade(wheel)).upgrade();
+        outgoing.map_or_else(|| self.inner.wanted.get(), |held| held.heading_item())
     }
 
     /// `wheel` lets go, standing on `item`.

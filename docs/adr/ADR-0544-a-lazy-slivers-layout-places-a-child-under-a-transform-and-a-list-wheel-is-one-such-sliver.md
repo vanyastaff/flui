@@ -37,8 +37,8 @@
 
 A list wheel draws each item under a transform that depends on where the item stands. An item
 effect (a scale, a fade or a tilt by an item's place in the viewport) does the same for a list
-or a grid. The seam of §1 and the wheel sliver of §2 are built; the wheel's widget and the effects
-of the other lazy slivers are still open:
+or a grid. The seam of §1, the wheel sliver of §2 and the plain wheel widget of §3 are built. The
+looping wheel and the effects of the other lazy slivers are still open:
 
 | Fact | Evidence |
 |---|---|
@@ -381,7 +381,8 @@ reason only.
 
 **One rule for every change: the wheel keeps the item it is heading for.** The run and the offset are
 one fact, and one function replaces both. The state of `ListWheelScrollView` calls it when it is
-created and in `did_update_view`, and nothing else writes a `WheelRun`:
+created and in `did_update_view`. A controller writes the run in one case, the item `wanted` of a wheel
+without items, and nothing else writes a `WheelRun`:
 
 1. *The item* is the one at the target of the run in flight, a notch's, a release's or a programmatic
    one's; with none, the one nearest to the offset, with the offset's distance from it in items; with

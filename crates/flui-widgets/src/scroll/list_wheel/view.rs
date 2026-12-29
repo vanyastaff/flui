@@ -48,14 +48,17 @@ type FindIndex = Rc<dyn Fn(&dyn ViewKey) -> Option<usize>>;
 ///
 /// It fills what it is given, so it needs a bounded extent along its axis and across it.
 ///
+/// A state keeps the controller, and its `build` clones it:
+///
 /// ```no_run
 /// # use flui_widgets::{ListWheelController, ListWheelScrollView, SizedBox, Text};
-/// let minutes = ListWheelController::with_initial_item(30);
-/// let picker = SizedBox::height(216.0).child(
-///     ListWheelScrollView::builder(60, 32.0, |minute| Text::new(format!("{minute:02}")))
-///         .controller(minutes)
-///         .on_selected_item_changed(|_ctx, minute| println!("{minute} minutes")),
-/// );
+/// fn picker(minutes: &ListWheelController) -> SizedBox {
+///     SizedBox::height(216.0).child(
+///         ListWheelScrollView::builder(60, 32.0, |minute| Text::new(format!("{minute:02}")))
+///             .controller(minutes.clone())
+///             .on_selected_item_changed(|_ctx, minute| println!("{minute} minutes")),
+///     )
+/// }
 /// ```
 #[derive(Clone, StatefulView)]
 pub struct ListWheelScrollView {
@@ -154,8 +157,8 @@ impl ListWheelScrollView {
         self
     }
 
-    /// The controller that reads and moves the selected item; the wheel keeps one of its own
-    /// otherwise.
+    /// The controller that reads and moves the selected item. It is kept in a state and not made
+    /// in a `build`: a wheel given another controller goes to that one's item.
     #[must_use]
     pub fn controller(mut self, controller: ListWheelController) -> Self {
         self.controller = Some(controller);
@@ -247,7 +250,7 @@ pub(super) struct Wheel {
     scroll: ScrollController,
     run: Rc<Cell<WheelRun>>,
     /// The index the application was last told of, or opened the wheel on.
-    reported: Cell<usize>,
+    told: Cell<usize>,
     callback: RefCell<Option<ValueCallback<usize>>>,
     reduced_motion: Cell<bool>,
     post_frame: RefCell<Option<PostFrameHandle>>,
@@ -259,11 +262,17 @@ impl Wheel {
         self.run.get().item_at(self.scroll.pixels())
     }
 
-    /// The selected item, or the one the wheel stands on once it has any.
-    fn stands_on(&self) -> usize {
-        self.selected()
-            .or_else(|| self.run.get().wanted())
-            .unwrap_or(0)
+    /// The item a motion in flight takes the wheel to, else the selected one, else the one it
+    /// stands on once it has any.
+    pub(super) fn heading_item(&self) -> usize {
+        let run = self.run.get();
+        run.item_at(
+            self.scroll
+                .bound_for()
+                .unwrap_or_else(|| self.scroll.pixels()),
+        )
+        .or_else(|| run.wanted())
+        .unwrap_or(0)
     }
 
     pub(super) fn go_to(
@@ -311,34 +320,37 @@ impl Wheel {
         }
     }
 
-    /// Tells the application of the selected item, after this frame, if it is another than the
-    /// last one told.
+    /// Tells the application of the selected item after this frame, if it is another than the
+    /// last one told. What is told is read then: the data may have changed since.
     fn report(self: &Rc<Self>) {
-        let Some(item) = self.selected() else {
-            return;
-        };
-        if self.reported.replace(item) == item || self.callback.borrow().is_none() {
+        if self.selected().is_none_or(|item| item == self.told.get()) {
             return;
         }
         let post_frame = self.post_frame.borrow().clone();
         let Some(post_frame) = post_frame else {
-            tracing::warn!(
-                item,
-                "a wheel's selected item has no frame to be told after"
-            );
+            tracing::warn!("a wheel's selected item has no frame to be told after");
             return;
         };
         let wheel = Rc::downgrade(self);
         if let Err(error) = post_frame.schedule(move |_timing| {
-            let Some(wheel) = wheel.upgrade() else {
-                return;
-            };
-            let callback = wheel.callback.borrow().clone();
-            if let Some(callback) = callback {
-                wheel.writer.write(|ctx| callback(ctx, item));
+            if let Some(wheel) = wheel.upgrade() {
+                wheel.tell();
             }
         }) {
-            tracing::warn!(?error, item, "a wheel's selected item was not told");
+            tracing::warn!(?error, "a wheel's selected item was not told");
+        }
+    }
+
+    fn tell(&self) {
+        let Some(item) = self.selected() else {
+            return;
+        };
+        if self.told.replace(item) == item {
+            return;
+        }
+        let callback = self.callback.borrow().clone();
+        if let Some(callback) = callback {
+            self.writer.write(|ctx| callback(ctx, item));
         }
     }
 }
@@ -346,8 +358,8 @@ impl Wheel {
 /// Persistent state of a [`ListWheelScrollView`].
 pub struct ListWheelScrollViewState {
     wheel: Rc<Wheel>,
-    /// The controller the wheel is attached to: the application's, or the wheel's own.
-    controller: ListWheelController,
+    /// The application's controller.
+    controller: Option<ListWheelController>,
     snap: SharedSnapPolicy,
     scrolled: Option<Subscription>,
 }
@@ -360,29 +372,6 @@ impl fmt::Debug for ListWheelScrollViewState {
     }
 }
 
-/// `wheel` on `asked`, or on a controller of its own that stands on `item`; and the item to
-/// open on.
-fn attach(
-    asked: Option<&ListWheelController>,
-    wheel: &Rc<Wheel>,
-    item: usize,
-) -> (ListWheelController, usize) {
-    if let Some(asked) = asked {
-        if let Some(wanted) = asked.attach(wheel) {
-            return (asked.clone(), wanted);
-        }
-        tracing::warn!(
-            "a list wheel controller already drives a mounted wheel; this wheel runs on a \
-             controller of its own"
-        );
-    }
-    let own = ListWheelController::with_initial_item(item);
-    let item = own
-        .attach(wheel)
-        .expect("BUG: a new controller is held by no wheel");
-    (own, item)
-}
-
 impl StatefulView for ListWheelScrollView {
     type State = ListWheelScrollViewState;
 
@@ -392,15 +381,16 @@ impl StatefulView for ListWheelScrollView {
         let wheel = Rc::new(Wheel {
             scroll: ScrollController::new(),
             run: Rc::clone(&run),
-            reported: Cell::new(0),
+            told: Cell::new(0),
             callback: RefCell::new(self.on_selected_item_changed.clone()),
             reduced_motion: Cell::new(MediaQuery::motion_of(ctx) == Some(MotionPolicy::Reduce)),
             post_frame: RefCell::new(ctx.post_frame_handle()),
             writer: ctx.writer_source(),
         });
-        let (controller, item) = attach(self.controller.as_ref(), &wheel, 0);
+        let controller = self.controller.clone();
+        let item = controller.as_ref().map_or(0, |held| held.attach(&wheel));
         wheel.open(self, item);
-        wheel.reported.set(wheel.stands_on());
+        wheel.told.set(wheel.heading_item());
         let follower = Rc::downgrade(&wheel);
         let scrolled = wheel.scroll.listenable().listen(Rc::new(move || {
             if let Some(wheel) = follower.upgrade() {
@@ -435,15 +425,16 @@ impl ViewState<ListWheelScrollView> for ListWheelScrollViewState {
             (None, None) => false,
             _ => true,
         };
+        self.wheel.follow_view(old_view, new_view);
         if is_swapped {
-            self.wheel.follow_view(old_view, new_view);
-            let item = self.wheel.stands_on();
-            self.controller.detach(&self.wheel, item);
-            let (controller, item) = attach(new_view.controller.as_ref(), &self.wheel, item);
-            self.controller = controller;
-            self.wheel.open(new_view, item);
-        } else {
-            self.wheel.follow_view(old_view, new_view);
+            let incoming = new_view.controller.clone();
+            if let Some(outgoing) = std::mem::replace(&mut self.controller, incoming) {
+                outgoing.detach(&self.wheel, self.wheel.heading_item());
+            }
+            if let Some(controller) = &self.controller {
+                let item = controller.attach(&self.wheel);
+                self.wheel.open(new_view, item);
+            }
         }
         self.wheel.report();
     }
@@ -493,7 +484,9 @@ impl ViewState<ListWheelScrollView> for ListWheelScrollViewState {
 
     fn dispose(&mut self) {
         drop(self.scrolled.take());
-        self.controller.detach(&self.wheel, self.wheel.stands_on());
+        if let Some(controller) = &self.controller {
+            controller.detach(&self.wheel, self.wheel.heading_item());
+        }
         // The callback may hold the controller; the wheel does not outlive its state for it.
         let outgoing = self.wheel.callback.take();
         drop(outgoing);

@@ -383,6 +383,7 @@ fn an_offset_said_anew_is_published_and_heard_only_as_an_extent() {
     let (position, writer) = ScrollPosition::with_writer(40.0);
     let mut run = scrolled(&position);
     let scheduler = UpdateScheduler::new();
+    let frame = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
     position.set_flush_handle(PostFrameHandle::new(&scheduler));
     let heard = Rc::new(Cell::new(0));
     let hears = Rc::clone(&heard);
@@ -393,8 +394,7 @@ fn an_offset_said_anew_is_published_and_heard_only_as_an_extent() {
     let marks = Rc::clone(&marked);
     position.add_listener(Rc::new(move || marks.set(marks.get() + 1)));
     let turn = || {
-        OwnerFrame::try_new(&scheduler)
-            .expect("the scheduler has no live owner frame")
+        frame
             .drive_frame(flui_scheduler::Instant::now(), || {}, || {})
             .expect("live owner frame");
     };

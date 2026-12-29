@@ -3325,15 +3325,20 @@ moves and the motion goes on.
 
 The new offset goes through `ScrollOffsetWriter::restate`, which tells the viewport and the nodes that
 describe the position but no scroll listener, and brings the new range along, so that a jump made
-before the next layout is not clamped to the old one. The run and the offset are both in place before
+before the next layout is not clamped to the old one. Where the offset stands and the count alone
+changed, the range is the old one until that layout. The run and the offset are both in place before
 the end of a motion is told. While there are no items the run keeps the one asked for.
-`on_selected_item_changed` runs after the frame, once for each index the offset or a new run selected.
+`on_selected_item_changed` runs after the frame, with the item selected then, where it is another than
+the last one told. A controller drives the wheel given it last: in a rebuild that moves it, the wheel it
+leaves is rebuilt or disposed after the one it comes to.
 
 Rows: `a_wheel_keeps_its_item_when_its_extent_changes` (at rest, in a notch, a turn, a fling and a
 drag), `a_motion_goes_on_where_the_change_leaves_its_item_its_place`,
 `a_wheel_whose_items_arrive_late_stands_on_its_initial_item`,
 `a_wheel_follows_its_items_key_when_the_order_changes`,
-`a_wheel_reports_its_selected_item_once_per_change`; in `flui-rendering`,
+`a_wheel_reports_its_selected_item_once_per_change`,
+`a_selected_item_the_data_loses_before_the_frame_is_not_told`,
+`a_controller_moved_to_another_mounted_wheel_drives_that_one`; in `flui-rendering`,
 `an_offset_said_anew_is_published_and_heard_only_as_an_extent`.
 
 ### `PageView` reports page changes after the frame, in order

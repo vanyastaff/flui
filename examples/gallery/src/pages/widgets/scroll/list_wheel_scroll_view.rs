@@ -32,10 +32,43 @@ fn minute(index: usize) -> impl IntoView {
     Center::new().child(Text::new(format!("{index:02}")))
 }
 
-fn minutes() -> ListWheelScrollView {
+fn minutes(controller: &ListWheelController) -> ListWheelScrollView {
     ListWheelScrollView::builder(60, ITEM, minute)
-        .controller(ListWheelController::with_initial_item(30))
+        .controller(controller.clone())
         .semantic_label("Minutes")
+}
+
+fn hours(controller: &ListWheelController) -> ListWheelScrollView {
+    ListWheelScrollView::builder(24, ITEM, minute)
+        .controller(controller.clone())
+        .semantic_label("Hours")
+}
+
+/// Keeps the controller of the wheel `picker` draws, opened on `item`, from one build to the next.
+#[derive(Clone, StatefulView)]
+struct Opened {
+    item: usize,
+    picker: fn(&ListWheelController) -> BoxedView,
+}
+
+struct OpenedState {
+    controller: ListWheelController,
+}
+
+impl StatefulView for Opened {
+    type State = OpenedState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        OpenedState {
+            controller: ListWheelController::with_initial_item(self.item),
+        }
+    }
+}
+
+impl ViewState<Opened> for OpenedState {
+    fn build(&self, view: &Opened, _ctx: &dyn BuildContext) -> impl IntoView {
+        (view.picker)(&self.controller)
+    }
 }
 
 /// Names the item the wheel under it stands on.
@@ -43,6 +76,7 @@ fn minutes() -> ListWheelScrollView {
 struct Selected;
 
 struct SelectedState {
+    controller: ListWheelController,
     minute: Signal<usize>,
 }
 
@@ -51,6 +85,7 @@ impl StatefulView for Selected {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         SelectedState {
+            controller: ListWheelController::with_initial_item(30),
             minute: ctx.signal(30),
         }
     }
@@ -62,7 +97,10 @@ impl ViewState<Selected> for SelectedState {
         Column::new((
             Text::new(format!("{} minutes", minute.get(ctx))),
             SizedBox::height(8.0),
-            picker(minutes().on_selected_item_changed(move |ctx, index| minute.set(ctx, index))),
+            picker(
+                minutes(&self.controller)
+                    .on_selected_item_changed(move |ctx, index| minute.set(ctx, index)),
+            ),
         ))
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
     }
@@ -79,8 +117,10 @@ fn tight(off_axis: f64) -> WheelShape {
     shape
 }
 
-fn faded() -> WheelOpacity {
-    WheelOpacity::try_new(0.45).expect("an opacity in range")
+/// `wheel` on that cylinder, its other items faded.
+fn leaning(wheel: ListWheelScrollView, off_axis: f64) -> ListWheelScrollView {
+    let faded = WheelOpacity::try_new(0.45).expect("an opacity in range");
+    wheel.shape(tight(off_axis)).off_center_opacity(faded)
 }
 
 pub(super) const PAGE: Page = Page {
@@ -95,24 +135,26 @@ pub(super) const PAGE: Page = Page {
         },
         Story {
             name: "shape(): a tighter cylinder, its centre magnified; off_center_opacity(): the rest faded",
-            build: || picker(minutes().shape(tight(0.0)).off_center_opacity(faded())),
+            build: || {
+                Opened {
+                    item: 30,
+                    picker: |controller| picker(leaning(minutes(controller), 0.0)),
+                }
+                .boxed()
+            },
         },
         Story {
             name: "off_axis_fraction: the columns of a picker lean towards each other",
             build: || {
-                let column = |wheel: ListWheelScrollView, off_axis| {
-                    Expanded::new(picker(
-                        wheel.shape(tight(off_axis)).off_center_opacity(faded()),
-                    ))
-                };
                 Row::new((
-                    column(
-                        ListWheelScrollView::builder(24, ITEM, minute)
-                            .controller(ListWheelController::with_initial_item(7))
-                            .semantic_label("Hours"),
-                        -0.4,
-                    ),
-                    column(minutes(), 0.4),
+                    Expanded::new(Opened {
+                        item: 7,
+                        picker: |controller| picker(leaning(hours(controller), -0.4)),
+                    }),
+                    Expanded::new(Opened {
+                        item: 30,
+                        picker: |controller| picker(leaning(minutes(controller), 0.4)),
+                    }),
                 ))
                 .boxed()
             },
@@ -120,12 +162,18 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "scroll_direction(Axis::Horizontal): the wheel lies on its side",
             build: || {
-                SizedBox::height(64.0)
-                    .child(
-                        ColoredBox::new(swatch::GROUND)
-                            .child(minutes().scroll_direction(Axis::Horizontal)),
-                    )
-                    .boxed()
+                Opened {
+                    item: 30,
+                    picker: |controller| {
+                        SizedBox::height(64.0)
+                            .child(
+                                ColoredBox::new(swatch::GROUND)
+                                    .child(minutes(controller).scroll_direction(Axis::Horizontal)),
+                            )
+                            .boxed()
+                    },
+                }
+                .boxed()
             },
         },
     ],
