@@ -23,9 +23,9 @@ pub mod linux {
     /// The group `KDE` of Plasma's `kdeglobals`.
     const KDE: &str = "org.kde.kdeglobals.KDE";
 
-    /// `number` as Plasma's portal gives it: the text of the file.
-    fn text(number: i32) -> zbus::OwnedVariant {
-        zbus::OwnedVariant::try_from(zbus::Variant::from(number.to_string()))
+    /// `written` as Plasma's portal gives it: the text of the file.
+    fn text(written: &str) -> zbus::OwnedVariant {
+        zbus::OwnedVariant::try_from(zbus::Variant::from(written))
             .expect("a text is an owned value")
     }
 
@@ -207,9 +207,12 @@ pub mod linux {
         /// `None` is a backend without the key.
         accent: flui_foundation::sync::CrossThreadMutex<Option<(f64, f64, f64)>>,
         overlay_scrolling: AtomicBool,
-        /// GNOME's `double-click`, or Plasma's `DoubleClickInterval`, in milliseconds.
+        /// GNOME's `double-click`, in milliseconds.
         double_click: std::sync::atomic::AtomicI32,
+        /// Plasma lists its group `KDE`.
         kde: bool,
+        /// It has a `DoubleClickInterval` of 650 ms there: the user changed it.
+        plasma_interval: AtomicBool,
     }
 
     #[zbus::interface(name = "org.freedesktop.portal.Settings")]
@@ -235,11 +238,13 @@ pub mod linux {
                 (GNOME, "text-scaling-factor", scale.into()),
             ];
             let double_click = self.double_click.load(Ordering::SeqCst);
-            settings.push(if self.kde {
-                (KDE, "DoubleClickInterval", text(double_click))
-            } else {
-                (GNOME_MOUSE, "double-click", double_click.into())
-            });
+            settings.push((GNOME_MOUSE, "double-click", double_click.into()));
+            if self.kde {
+                settings.push((KDE, "LookAndFeelPackage", text("org.kde.breeze.desktop")));
+                if self.plasma_interval.load(Ordering::SeqCst) {
+                    settings.push((KDE, "DoubleClickInterval", text("650")));
+                }
+            }
             if let Some(accent) = accent {
                 let accent = zbus::OwnedVariant::try_from(zbus::Variant::from(accent))
                     .expect("an accent tuple is an owned value");
@@ -418,8 +423,9 @@ pub mod linux {
             scale_read: Arc::clone(&scale_read),
             accent: flui_foundation::sync::CrossThreadMutex::new(Some(ACCENT)),
             overlay_scrolling: AtomicBool::new(true),
-            double_click: std::sync::atomic::AtomicI32::new(650),
+            double_click: std::sync::atomic::AtomicI32::new(if kde { 500 } else { 650 }),
             kde,
+            plasma_interval: AtomicBool::new(true),
         };
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -523,15 +529,12 @@ pub mod linux {
                         .await
                         .double_click
                         .store(millis, Ordering::SeqCst);
-                    if kde {
-                        (
-                            KDE,
-                            "DoubleClickInterval",
-                            zbus::Variant::from(millis.to_string()),
-                        )
-                    } else {
-                        (GNOME_MOUSE, "double-click", zbus::Variant::from(millis))
-                    }
+                    server
+                        .get()
+                        .await
+                        .plasma_interval
+                        .store(false, Ordering::SeqCst);
+                    (GNOME_MOUSE, "double-click", zbus::Variant::from(millis))
                 }
                 Change::OverlayScrolling(overlay) => {
                     server
@@ -566,6 +569,7 @@ pub mod linux {
                         overlay_scrolling: AtomicBool::new(true),
                         double_click: std::sync::atomic::AtomicI32::new(650),
                         kde: false,
+                        plasma_interval: AtomicBool::new(false),
                     };
                     connection
                         .release_name("org.freedesktop.portal.Desktop")
@@ -1054,6 +1058,7 @@ pub mod linux {
                 | "accent-color"
                 | "overlay-scrolling"
                 | "double-click"
+                | "kde-double-click"
                 | "accent-withdrawn"
                 | "power-saver"
                 | "power-profile-unanswered"

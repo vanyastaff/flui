@@ -2402,39 +2402,10 @@ pub(crate) mod surfaces {
         /// read as each press comes.
         #[test]
         fn a_title_bar_goes_by_the_desktops_double_click() {
-            use std::sync::atomic::{AtomicU64, Ordering};
-
             use flui_platform::input::regions::InputRegionKind;
-            use flui_platform::{Brightness, SystemPreferences};
 
-            use crate::PlatformError;
             use crate::owner::linux::LinuxPreferences;
-            use crate::owner::sources::SystemPreferenceSource;
-
-            /// A desktop whose double click lasts so many milliseconds.
-            struct Desktop(AtomicU64);
-
-            impl SystemPreferenceSource for Desktop {
-                fn sample(&self) -> Result<SystemPreferences, PlatformError> {
-                    Ok(SystemPreferences::default())
-                }
-
-                fn delivered(&self, _: &SystemPreferences) {}
-            }
-
-            impl LinuxPreferences for Desktop {
-                fn appearance(&self) -> Brightness {
-                    Brightness::Light
-                }
-
-                fn saves_energy(&self) -> bool {
-                    false
-                }
-
-                fn double_click_interval(&self) -> Option<Duration> {
-                    Some(Duration::from_millis(self.0.load(Ordering::SeqCst)))
-                }
-            }
+            use crate::owner::linux::testing::DoubleClickDesktop;
 
             const BTN_LEFT: u32 = 0x110;
             let (ours, _theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
@@ -2443,7 +2414,7 @@ pub(crate) mod surfaces {
                 return;
             };
             let seat = WlSeat::inert(connection.backend().downgrade());
-            let desktop = Arc::new(Desktop(AtomicU64::new(900)));
+            let desktop = Arc::new(DoubleClickDesktop::new(900));
             let source: Arc<dyn LinuxPreferences> = Arc::clone(&desktop) as _;
             let portal = PortalSlot::default();
             portal.set(Some(&source));
@@ -2459,7 +2430,7 @@ pub(crate) mod surfaces {
             }
             // The compositor stamps the frame's presses: 700 ms apart each time.
             for (interval, expected) in [(900, Action::Maximize), (300, Action::Move)] {
-                desktop.0.store(interval, Ordering::SeqCst);
+                desktop.set(interval);
                 record.seat_gone(&seat);
                 (record.pointing.borrow_mut().pointers).moved(
                     &seat,
@@ -2488,7 +2459,7 @@ pub(crate) mod surfaces {
             record.set_regions(&[bar], DevicePixelRatio::default());
             record.content_moved(&seat, 100.0, 10.0);
             for (interval, expected) in [(60_000, Some(Action::Maximize)), (0, None)] {
-                desktop.0.store(interval, Ordering::SeqCst);
+                desktop.set(interval);
                 for serial in 3..5 {
                     record.content_button(&seat, serial, BTN_LEFT, true);
                     record.content_button(&seat, serial, BTN_LEFT, false);

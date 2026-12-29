@@ -122,3 +122,53 @@ mod session {
         }
     }
 }
+
+/// A desktop's preferences for a test of a Linux host's windows.
+#[cfg(all(test, linux_host))]
+pub(crate) mod testing {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    use flui_platform::{Brightness, SystemPreferences};
+
+    use super::LinuxPreferences;
+    use crate::PlatformError;
+    use crate::owner::sources::SystemPreferenceSource;
+
+    /// A desktop that names its double-click interval, in milliseconds, and nothing else.
+    pub(crate) struct DoubleClickDesktop(AtomicU64);
+
+    impl DoubleClickDesktop {
+        pub(crate) const fn new(millis: u64) -> Self {
+            Self(AtomicU64::new(millis))
+        }
+
+        /// The user sets another interval.
+        #[cfg(wayland_host)]
+        pub(crate) fn set(&self, millis: u64) {
+            self.0.store(millis, Ordering::SeqCst);
+        }
+    }
+
+    impl SystemPreferenceSource for DoubleClickDesktop {
+        fn sample(&self) -> Result<SystemPreferences, PlatformError> {
+            Ok(SystemPreferences::default())
+        }
+
+        fn delivered(&self, _: &SystemPreferences) {}
+    }
+
+    impl LinuxPreferences for DoubleClickDesktop {
+        fn appearance(&self) -> Brightness {
+            Brightness::Light
+        }
+
+        fn saves_energy(&self) -> bool {
+            false
+        }
+
+        fn double_click_interval(&self) -> Option<Duration> {
+            Some(Duration::from_millis(self.0.load(Ordering::SeqCst)))
+        }
+    }
+}

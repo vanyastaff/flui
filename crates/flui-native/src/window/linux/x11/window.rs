@@ -604,7 +604,7 @@ impl X11Window {
 
     /// How long the desktop lets a double click take, as the platform last
     /// heard it.
-    fn double_click(&self) -> Duration {
+    pub(crate) fn double_click(&self) -> Duration {
         (self.windows.upgrade()).map_or(DOUBLE_CLICK_INTERVAL, |windows| windows.double_click.get())
     }
 
