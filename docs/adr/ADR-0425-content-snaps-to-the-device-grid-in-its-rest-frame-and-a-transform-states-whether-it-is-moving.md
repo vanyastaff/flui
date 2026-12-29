@@ -8,6 +8,8 @@
   for §8's paint, with the target, the rows and the Confirmation line that name it: a clip's edge is one
   unit of the content, and no boundary keeps a factor
 - **Date:** 2026-12-08
+- **Revised:** 2026-12-28: §3, a chunk's fraction stands on a lattice; §6, an offset at an end stays there, and a range
+  that moves the place an attempt was laid out at asks for one more
 - **Supersedes:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) §6 for the tie of a
   content edge, where to snap, the animated layer, text, what layout snaps and the inner edge of a
   border, and §5 for `snap_device_edges` only; [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
@@ -42,11 +44,18 @@
 - **Revised:** 2026-12-23: §3 and §7 have a scope's stored kernel follow from the version, as ADR-0304
   §4 now has it, so it loses the pixel a motion added when the motion ends; it grew by the maximum and
   shrank only when the scope was published again. §4 names `DrawOp::BoxShadow`: a row for the outer
-  shadow without a blur, and the circle whose sharp shadow, uneven border and image stand where it
+  shadow without a blur, and the circle whose sharp shadow, border of sides that differ and image stand where it
   does. §8 reads the bound for a shrunk chain under a turning one too, as ADR-0304 §4 now keeps the
   pixels beside a corner; it named the scale alone. §4's clip rows say what cuts a rectangle off the
   grid since ADR-0489 has a scissor and a slot hold it, and a backdrop filter's bounds have a row of
   their own: they were covered with a layer's
+- **Revised:** 2026-12-28: §4 is built for a paragraph's top, an inset shadow, a dashed or bevelled
+  stroke of a rectangle and a layer's bounds, which have rows or clauses of their own. §3 says what
+  holds the row a paragraph moves by: the margin of its ink box, not a kernel, which a clip would
+  spend on its whole rectangle.
+- **Revised:** 2026-12-28: §2's table has a row for a child a sliver places under a transform
+  ([ADR-0544](ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md) §1),
+  and the layout context of a sliver has the ratio §5 names.
 
 ## Context and problem statement
 
@@ -183,7 +192,7 @@ each change builds"). *new* marks a test that does not exist at `8803f09`. The h
 | The flip of a statement | a patch that changes only the motion is one damage, of the scope's footprint with its kernel | `a_motion_flip_damages_the_scope_once`, scene, *new* | grid |
 | The cost of the statement | a frame under a moving scope allocates what the same frame allocates at rest, and its `RasterCounters::render_passes` (`crates/flui-foundation/src/raster_counters.rs:18`) equal the frame's at rest; `size_of::<TransformLayer>() <= 64` and `size_of::<Ctm>() <= size_of::<glam::DMat4>() + 56`, asserted in `const` | `a_frame_under_a_moving_scope_allocates_what_it_does_at_rest`, heap, *new*; `a_moving_scope_adds_no_pass`, engine readback, *new*; the two `const` assertions; `a_steady_state_frame_allocates_nothing` (`crates/flui-animation/tests/tick_allocation.rs`) and the `slide_transition_tick` perf scenario (`crates/flui-widgets/tests/perf.rs`) keep their counts | statement (the layer's size, the two kept counts), grid |
 | Recording cost per command | the first-frame and update rows of the `raster_share` bench (`crates/flui-app`) within 2% of `main` | a run by hand on a machine with an adapter and a display server, on the branch and on `main`, dated in the change; no job holds it | grid |
-| A list scrolled at a fractional speed at a ratio of 1.25 | each row keeps its device height over 16 frames, and the last row meets the viewport's end | `scrolled_rows_keep_their_device_heights`, facade readback in `sliver_clip_readbacks`, *new* | scroll |
+| A list scrolled at a fractional speed at a ratio of 1.25 | its content moves by whole device pixels, so each row keeps its device height, the last row meets the viewport's end, and once the rows are admitted a frame records only the ones it brings in | `harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset`, harness row over the three viewports; `a_fling_at_a_fractional_ratio_replays_its_rows`, engine readback | scroll |
 | A border of one logical pixel | each side covers one device row or column at ratios 1.25 and 1.5, at three fractional origins, and a child inset by `ResolvedBorder::insets` meets it | `a_one_logical_pixel_border_is_one_device_pixel`, batcher over `paint_border`, *new* | widths |
 | A clip's shared pixel under an ancestor scale of 0.5 | the cull keeps the node, a placement damages the pixel, and a boundary's paint keeps the child | `an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares`, scene, and `harness_a_boundary_under_a_scaled_ancestor_keeps_the_child_its_clip_edge_shares`, harness row, *new* | §8 |
 
@@ -306,6 +315,7 @@ rest. `PartialEq` on the layer compares the motion with the matrix. `OffsetLayer
 | A gesture that writes a controller with `set_value`: the drawer's drag (`drawer.rs:679`), the back swipe (`back_gesture.rs:125`) | `RenderAnimatedTransform` | `at_rest` on every frame of the drag, because the write ends the run (`controller.rs:974`); the run that settles the panel after the release is `moving`. The gesture's owner stating the hold is a later change |
 | any other `Transform`, a `Container`'s transform with no statement, `RotatedBox`, `FittedBox`, the caret's offset (`crates/flui-objects/src/text/paragraph.rs:268`, `editable.rs:429`), `RenderFlow` and any other caller of `PaintContext::with_transform` | `RenderTransform`, `RenderContainer` or a transform scope | `at_rest` |
 | the flexible space bar's title (`packages/flui-material/src/flexible_space_bar.rs:277`) | a `Transform` rebuilt as its bar collapses | `at_rest`: its scale follows a scroll offset, which is layout (§6) |
+| a child a sliver places under a transform: an item of a list wheel, an item under an effect (ADR-0544 §1) | the sliver's layout, `place_child_under` | `at_rest`: it follows a scroll offset, which is layout (§6) |
 | the frame's ratio layer (`crates/flui-rendering/src/pipeline/owner/paint.rs:402-412`), a follower's resolved transform, a placement | a layer | `at_rest` |
 | a hero's flight (a `Positioned`, `navigator/hero_flight.rs:14`), `AnimatedPositioned`, `AnimatedAlign`, `RenderFractionalTranslation`, `paint_child_at`, a canvas transform inside a painter | layout or a child offset: no scope | none: part of the rest frame |
 | scrolling | layout | none: §6 |
@@ -498,11 +508,15 @@ drawn.
 
 **Footprints.** A fitted edge of a rectangle is the floor or the ceiling of the coordinate it
 came from, so a settled rectangle lies inside the outward-rounded footprint ADR-0304 §4
-computes from the unsnapped bounds. Two things land further and each widens the kernel, in
+computes from the unsnapped bounds. Two things land further. The second widens the kernel, in
 device pixels, where the scene maps a scope out:
 
 - A paragraph's row takes two roundings (§4) and can land one device pixel from its unsnapped
-  place: a content that holds a paragraph has a kernel of at least one.
+  place. The box its glyphs ink within has a margin of two logical pixels and a twentieth of an em
+  on every side (`GLYPH_INK_MARGIN`), which holds that pixel and the one a bitmap rounds out by
+  wherever a logical pixel is a device pixel or more. A kernel of one for each content that holds a
+  paragraph was weighed: a clip over a scope with a kernel damages the clip's whole rectangle, and
+  most text stands under a clip. Below that scale the margin is short (`docs/gaps.md`).
 - A moving translation adds a rounding to everything below it. The link the scene maps through
   borrows the layer, which states the motion (`Link::Matrix`, `scene/geometry/links.rs`), and the
   two functions that walk links, `Scope::through` (`scene/geometry/scope.rs`) and
@@ -520,6 +534,16 @@ up, once `Carried` is built; until then it is drawn at its true matrix and adds 
 its bits are the rest frame's: `rest.scale` and the fraction of `rest.offset`. Two frames that
 fit geometry differently never share a recording, and a carried translation changes no bit of
 the key.
+
+The fraction of a chunk's translation, under either grid, stands on a lattice of 2^-20 of a
+device pixel (`Ctm::settled`), and the chunk is recorded under the settled transform, so a
+recording and its replay start from one fraction. Without it a row scrolled by whole device pixels
+misses its recording at a ratio that has, or whose inverse has, no finite binary form: its place is
+a product and a sum of rounded numbers, whose last bits differ from frame to frame. A step holds
+those bits and little more. A coarse one parts edges: at 1/1024 a row that ends at 100.498 and the row that begins there
+fit a device pixel apart, since the second settles across the point the fit turns at. Damage needs
+no margin for the half step: it moves the fit of an edge only near that point, and covering bounds
+hold the whole pixel around it.
 
 ### §4 Every pipeline takes its rectangle through one function
 
@@ -585,7 +609,8 @@ snaps in the moving frame. Three rules hold on every row:
 | Rectangle fill | an instance (`shapes.rs:136-203`); for a blend other than `SrcOver`, four vertices to the supersampled tile or the tessellated batch (`:204-264`) | `fit_edges`; the instance and the vertices take its corners | |
 | Rounded rectangle and rounded superellipse fill | an instance (`:300`, `:455-509`) | `fit_edges` on the bounds; radii as recorded, clamped to the fitted size | the corner curves |
 | Ring of two concentric shapes (`DrawOp::DRRect`, how a uniform border is painted) | the tessellator (`draw_drrect`, `:991`) | `fit_ring` on the two shapes' bounds; the tessellator takes the fitted shapes | corner curves; a ring whose inner shape leaves its outer one |
-| Stroke of a rectangle or a rounded rectangle | the tessellator (`:266-290`) | `fit_ring` on the outer and inner bounds of the ink | the shape of a join; a stroke of any other path |
+| Band of a border whose sides differ (`DrawOp::Border`, ADR-0561) | an `EllipticalRectInstance` (`record_border`, `elliptical_rings.rs`) | `fit_ring` on the outer edge and the hole; `fit_edges` on the outer edge of a band without a hole | corner curves; the band about a circle of one colour, which stands where the circle does |
+| Stroke of a rectangle or a rounded rectangle | the tessellator (`:266-290`) | `fit_ring` on the outer and inner bounds of the ink; a dash or a bevel of a rectangle is stroked about the middle of the fitted ink, at its width | the shape of a join; a hairline stroke; a dash or a bevel whose sides fit to different widths or that leaves no hole, and one of a rounded rectangle; a stroke of any other path |
 | Line | undashed, solid and `SrcOver`: an oriented quad (`try_draw_sdf_line`, `paths.rs:46-51`, `:555`, built by `with_affine_transform` at `:693`); any other: the tessellator | parallel to an axis, with butt or square caps: the ink rectangle through `fit_edges`, drawn as a rectangle instance in the solid case. A hairline (width 0) is the one device row or column that holds its centre line | an oblique line; round caps |
 | Gradient or other shader fill | the fill's carrier | `fit_edges` on the geometry; shader coordinates keep the unfitted local mapping, so stops do not move when the box snaps | |
 | Image, image region, texture | a quad (`ImageQuad`, `images.rs:76-83`) | `fit_edges` on the destination; the source maps onto the fitted destination, so an image at one texel per pixel is sampled at texel centres | |
@@ -595,12 +620,13 @@ snaps in the moving frame. Three rules hold on every row:
 | Antialiased rectangle clip | a clip link | `fit_edges`; a rectangle on whole pixels is a scissor too, since its coverage is 0 or 1 | off `Direct`, or thinner than a pixel: the draw's slot, or a mask, holds the coverage inside `fit_cover` |
 | Rounded and superellipse clip | a clip link, and a per-draw slot where the slot is the shape | `fit_edges` on the shape's bounds; `fit_cover` for the scissor in front of it (`clip_rect_enclosing`, `:477-479`) | corner curves |
 | Bounds of a backdrop filter | a clip link of its composite | `fit_edges`, as the fill that tints the panel: the link is hard, so at a tie its first column would be one before the fill's | |
-| Path clip bounds, layer, blur and filter bounds, offscreen targets | a scissor or a target's rectangle | `fit_cover`. A site that already holds a device rectangle and has no stack keeps `geometry::cover`, the same floor and ceiling: `layers/compositor.rs:269`, `:280`; `replay.rs:864`; `replay/composite.rs:270`; `filters/advanced_blend.rs:121`; damage in `flui-layer` (`scene/geometry.rs:440`) | |
+| Bounds of a saved layer (`DrawOp::SaveLayer`) | a clip link of its composite and the region it composites over | `fit_edges` for both, as a backdrop's | |
+| Path clip bounds, blur and filter bounds, offscreen targets | a scissor or a target's rectangle | `fit_cover`. A site that already holds a device rectangle and has no stack keeps `geometry::cover`, the same floor and ceiling: `layers/compositor.rs:269`, `:280`; `replay.rs:864`; `replay/composite.rs:270`; `filters/advanced_blend.rs:121`; damage in `flui-layer` (`scene/geometry.rs:440`) | |
 | Outer shadow of a box without a blur (`DrawOp::BoxShadow`) | the rounded rectangle fill's carrier | as that fill, at the shadow's offset. A `BoxShape::Circle` records its sharp shadow as the circle it is, drawn where it stands as the circle over it is | the corner curves |
 | Shadow or blur with a sigma above zero | its bounds | `fit_cover` | the blurred shape |
-| Inset shadow | an instance clipped to the box's silhouette (`draw_box_shadow`, `paths.rs`) | `fit_edges` on the silhouette's bounds, so it is cut where the box's fill ends | the blurred shape |
-| Text and its shadow (`painter/draw.rs:300`) | glyph quads placed by `placed_glyphs` (`paragraph.rs:359`) under `Direct` with one scale on both axes; under any other grid, and under `Direct` with two scales, the affine placement (`text.rs:82-131`, `:305`) | the engine fits the paragraph's top, `whole + fit(scale × y + fraction)` in `f64`, and passes it as the whole part of the cross axis with a zero offset; `placed_glyphs` adds `round(baseline × scale)` per run and keeps its floor, of zero. The terms stay apart, so a recording and its replay at another whole pixel place glyphs from the same bits | the main axis, which keeps its quarter-pixel bins; all of it under the affine placement |
-| Oval, circle (with a circle's border of uneven widths and the clip of its image, paths about its centre), arc, path, points, vertices, atlas, a 3D scene | their instances and tessellations; a circle under a similarity is a box in device pixels whose edges are not fitted (`RectInstance::disc`) | | all of it |
+| Inset shadow | an instance clipped to the box's silhouette (`draw_box_shadow`, `paths.rs`) | `fit_edges` on the silhouette's bounds, so it is cut where the box's fill ends | the blurred shape; the silhouette of a circle in one colour, which the command says (`EdgePlacement::AsRecorded`), as its fill is not fitted |
+| Text and its shadow (`painter/draw.rs:300`) | glyph quads placed by `placed_glyphs` (`paragraph.rs:359`) under `Direct` with one scale on both axes; under any other grid, and under `Direct` with two scales, the affine placement (`text.rs:82-131`, `:305`) | the engine fits the paragraph's top, `whole + fit(scale × y + fraction)` in `f64`, and passes it as the whole part of the cross axis with a zero offset; a run on the affine placement starts at the same row; `placed_glyphs` adds `round(baseline × scale)` per run and keeps its floor, of zero. The terms stay apart, so a recording and its replay at another whole pixel place glyphs from the same bits | the main axis, which keeps its quarter-pixel bins; under the affine placement the baselines within the paragraph, and all of it off the grid |
+| Oval, circle (with a circle's border of sides that differ, a band about its centre, and the clip of its image, a path), arc, path, points, vertices, atlas, a 3D scene | their instances and tessellations; a circle under a similarity is a box in device pixels whose edges are not fitted (`RectInstance::disc`) | | all of it |
 
 "Rounding to the device grid" of `crates/flui-engine/ARCHITECTURE.md` ("hard edges snap, bounds cover") becomes
 "content edges fit, bounds cover", with this table.
@@ -621,8 +647,10 @@ from the width:
 
 - **In painting.** `flui-painting` resolves a border's widths before it paints, each from the
   one expression `ratio × width`, and places the inner edge at the outer edge moved by the
-  resolved width, for a ring and for the four rectangles of a border with unequal sides
-  (`box_decoration_paint.rs:757-795`) alike. A whole number of device pixels moves a fit by
+  resolved width. The part of a side that `BorderSide::stroke_align` puts outside the box is a whole
+  number of device pixels too, so the band stays on the grid the box's own edge is fitted to. This
+  holds for a ring and for the four rectangles of a border with unequal sides
+  (`paint_border`, `box_decoration_paint.rs`) alike. A whole number of device pixels moves a fit by
   itself, so under the ratio layer the engine's two fitted edges are that many pixels apart on
   every side:
 
@@ -672,26 +700,27 @@ lays out from:
 
 ```rust
 // flui-objects, sliver/viewport/core.rs, private
-impl<O: ViewportOffset, L> ViewportCore<O, L> {
-    /// The proposal's position on the device grid of `ratio`, and never past an extent the
+/// The ends of the scroll range a viewport published last.
+struct ScrollRange { min: f64, max: f64 }
+impl ScrollRange {
+    /// The offset's position on the device grid of `ratio`, and never past an end the
     /// position itself is within.
-    fn layout_pixels(&self, proposal: &O::Layout, ratio: DevicePixelRatio) -> f64;
+    fn layout_pixels(self, pixels: f64, ratio: DevicePixelRatio) -> f64;
 }
 ```
 
-`RenderViewport` and `RenderShrinkWrappingViewport` read `ViewportLayout::pixels()` through it
-alone (`viewport.rs:525`, `:547`, `:552`; `shrink_wrapping.rs:316`, `:341`, `:346`), so the
-snap is the viewport's and not each implementor's: `ViewportOffset` and `ViewportLayout` keep
-their signatures, and `FixedViewportLayout`, `ScrollPosition` and an application's offset
-change nothing. The function answers
-`ratio.from_device_px(snap_device(ratio.to_device_px(p)))`; when `p` lies within the scroll
-extents and the snapped value does not, it answers the extent, so the end of the content is the
-one position laid out off the grid and the last row meets the viewport's end with no strip past
-it. `ViewportLayout` has no getter for the extents (`viewport_offset.rs:122-131`), and none is
-added: they are the viewport's own, the scroll extents `ViewportCore::layout` holds from its
-last attempt (`viewport.rs:349-350`), adjusted as they are applied at `:587-591`. Before a
-walk's first attempt they are the last layout's, so content that grew is laid out at the old
-end in that attempt and on the grid in the next. Corrections apply to the exact position, and
+Every viewport reads its offset through the rule alone: `RenderViewport` and
+`RenderShrinkWrappingViewport` for each attempt of their walk, and `RenderSingleChildViewport`
+once its box is measured. So the snap is the viewport's and not each implementor's:
+`ViewportOffset` and `ViewportLayout` keep their signatures, and `FixedViewportLayout`,
+`ScrollPosition` and an application's offset change nothing. The function answers
+`ratio.from_device_px(snap_device(ratio.to_device_px(p)))`, held within the range when `p` is
+within it and past an end when `p` is, and an offset that is exactly an end as it is: the ends are the one place laid out
+off the grid, and the last row meets the viewport's end with no strip past it and nothing cut.
+`ViewportLayout` has no getter for the extents, and none is added: they are the viewport's own,
+the range it published last. Before a walk's first attempt that is the last layout's, so content
+that grew is laid out at the old end in that attempt; a range that moves the place an attempt was
+laid out at asks for one more, within the same layout. Corrections apply to the exact position, and
 `ViewportOffset::pixels()`, the metrics and the physics keep it. The viewport reads the ratio
 from its layout context (§5), so it is laid out again when the ratio changes. Slivers then
 move by whole device pixels, every row keeps its device size, and a chunk that is not
@@ -800,7 +829,7 @@ Changed:
 | ADR-0098 §6 | "Layout snaps one thing: border and stroke widths" | Two: a viewport also reads its scroll offset on the device grid (§6) |
 | ADR-0098 §6 | "At paint, the inner edge is the snapped outer edge minus the resolved width." | Painting places the inner edge at the outer edge moved by the resolved width and the engine fits both edges. Under the ratio layer that is the clause's boundary, since a whole number of pixels moves a fit by itself; under a further scale each edge fits where it lies (§5) |
 | ADR-0098 §5 | "`pub fn snap_device_edges(rect: Rect<DeviceCoord>) -> Rect<DeviceCoord>;`" | Deleted with `snap_device_point`: content edges go through the engine's grid, and nothing else snapped a device rectangle (§1) |
-| ADR-0304 §4 | "Its kernel is how far, in device pixels, the filters in the subtree spread past those bounds once mapped" | Also one device pixel for a content that holds a paragraph, and one for each moving translation on the chain a scope is mapped through, added where the chain is walked (§3) |
+| ADR-0304 §4 | "Its kernel is how far, in device pixels, the filters in the subtree spread past those bounds once mapped" | Also one device pixel for each moving translation on the chain a scope is mapped through, added where the chain is walked (§3) |
 | ADR-0304 §4 | "A stored bound takes the chain above its node at a scale of 1 or more" | A stored bound is kept for both cases, and a chain that scales below 1 reads the one that keeps such a clip whole (§8) |
 | ADR-0304 §9 | "`RasterKey` is the canonical bits (ADR-0098 §4) of the linear part of the chunk's device transform and of the fractional part of its translation; the integer part is applied at replay" | Under `Direct` the bits are the rest frame's, with the grid's variant; the carried whole pixels are applied at replay with the integer part (§3) |
 | ADR-0490 §3 | "at a content's root it is a device pixel at the pipeline's pixel ratio" and "A scale the scene applies above the content is the one case the walk cannot see" | At a content's root it is the edge of the boundary's slot, from the factors the boundaries above it keep (§8) |
@@ -964,9 +993,9 @@ The grid change:
 
 The later changes:
 
-- Scroll: `harness_a_viewport_lays_out_at_a_whole_device_pixel_of_its_offset` (harness row,
+- Scroll: `harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset` (harness row,
   *new*: the three viewports, a position at the content's end, content that grew at the old end,
-  and an offset type of the harness whose `pixels()` does not snap) and
+  and the position, which stays exact) and
   `harness_a_ratio_change_lays_out_the_nodes_that_read_it` (harness row, *new*: a read in
   layout, in dry layout and in an intrinsic, each followed by a change of ratio).
 - `Carried`: the rows of `a_grid_follows_the_rest_frame` and of

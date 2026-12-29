@@ -2,27 +2,35 @@
 //! the child where the track draws it at the event's time, and the report that the track came
 //! to rest reaches the render object that stated it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{Cubic, Curve, MotionOverride, SharedCurve, SpringDescription, curves};
-use flui_foundation::geometry::{Angle, Matrix4, Rect, Vec2};
-use flui_layer::{TrackTime, TransformTrack};
+use flui_animation::{
+    Cubic, Curve, MotionOverride, MotionSpec, SharedCurve, SpringDescription, curves,
+};
+use flui_foundation::geometry::{Angle, Corners, EdgeInsets, Matrix4, Point, Rect, Size, Vec2};
+use flui_foundation::{ChangeNotifier, Listenable, Subscription};
+use flui_layer::{ColorTrack, TrackTime, TransformTrack};
 use flui_objects::{
     RenderAnimatedBackdropBlur, RenderAnimatedBlur, RenderAnimatedClipRRect, RenderAnimatedOpacity,
-    RenderAnimatedTransform, TranslationFraction,
+    RenderAnimatedTransform, RenderContainer, RenderCustomPaint, TranslationFraction,
 };
-use flui_painting::paint::ImageFilter;
+use flui_painting::DrawOp;
+use flui_painting::paint::{ImageFilter, Paint};
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+use flui_rendering::layout::Mounted;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{Tester, find};
+use flui_view::prelude::*;
 use flui_widgets::{
-    AnimatedBackdropBlur, AnimatedBlur, AnimatedClipRRect, AnimatedOpacity, AnimatedRotation,
-    AnimatedScale, AnimatedSlide, BackdropGroup, Center, ColoredBox, GestureDetector,
-    MotionBuilder, RotationPath, Semantics, SizedBox, Stack, TickerMode,
+    AnimatedBackdropBlur, AnimatedBlur, AnimatedClipRRect, AnimatedContainer, AnimatedOpacity,
+    AnimatedRotation, AnimatedScale, AnimatedSlide, BackdropGroup, Center, ColorMotion, ColoredBox,
+    CustomPaint, GestureDetector, MotionBuilder, MotionScope, RotationPath, Semantics, SizedBox,
+    Stack, TickerMode,
 };
 
 /// The button's side, in logical pixels.
@@ -236,12 +244,18 @@ fn sigmas(filters: &[ImageFilter]) -> Vec<f64> {
 /// How many of the three transforms, the fade and the blur carry a track now.
 fn tracks(t: &mut Tester) -> usize {
     let mut frame = t.frame();
-    let fades = frame.read_all::<RenderAnimatedOpacity, bool>(|node| node.drawn_track().is_some());
-    let blurs = frame.read_all::<RenderAnimatedBlur, bool>(|node| node.drawn_track().is_some());
-    let glass =
-        frame.read_all::<RenderAnimatedBackdropBlur, bool>(|node| node.drawn_track().is_some());
-    let clips =
-        frame.read_all::<RenderAnimatedClipRRect, bool>(|node| node.drawn_track().is_some());
+    let fades = frame.read_all::<Mounted<RenderAnimatedOpacity>, bool>(|node| {
+        node.configuration().drawn_track().is_some()
+    });
+    let blurs = frame.read_all::<Mounted<RenderAnimatedBlur>, bool>(|node| {
+        node.configuration().drawn_track().is_some()
+    });
+    let glass = frame.read_all::<Mounted<RenderAnimatedBackdropBlur>, bool>(|node| {
+        node.configuration().drawn_track().is_some()
+    });
+    let clips = frame.read_all::<Mounted<RenderAnimatedClipRRect>, bool>(|node| {
+        node.configuration().drawn_track().is_some()
+    });
     frame
         .read_all::<RenderAnimatedTransform, bool>(|node| node.drawn_track().is_some())
         .into_iter()
@@ -410,8 +424,8 @@ pub(crate) fn a_run_that_does_not_move_with_the_clock_states_no_track() {
 /// leaves the scene once the raster side reports the track at rest; a fade back in shows it again.
 /// Semantics hold what the fade ends at from its start.
 ///
-/// Red-check: let `RenderAnimatedOpacity::skip_paint` go by the resting alpha alone, leave its
-/// `track_settled` out, or let its `visits_child_for_semantics` go by the track that is drawn.
+/// Red-check: let the paint rule of `RenderAnimatedOpacity` go by the resting alpha alone, leave its
+/// `Track::settled` out, or let its `visits_child_for_semantics` go by the track that is drawn.
 pub(crate) fn a_fade_to_nothing_draws_its_child_until_the_track_rests() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |opacity: f64| {
@@ -464,7 +478,7 @@ pub(crate) fn a_fade_to_nothing_draws_its_child_until_the_track_rests() {
 /// A blur that clears is drawn all the way there with no frame from the tree, and once the raster
 /// side reports the track at rest the layer states the clear picture alone.
 ///
-/// Red-check: leave `track_settled` out of `RenderAnimatedBlur`, or read the filter at rest in
+/// Red-check: answer `None` from `BlurTrack`'s `Track::settled`, or read the filter at rest in
 /// `Frame::image_filters`.
 pub(crate) fn a_blur_that_clears_is_drawn_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
@@ -496,7 +510,7 @@ pub(crate) fn a_blur_that_clears_is_drawn_with_no_frame_of_the_tree() {
 /// raster side reports it clear, no backdrop is read, except by a pane of a group, which may read
 /// for the others.
 ///
-/// Red-check: leave `track_settled` out of `RenderAnimatedBackdropBlur`, the backdrop out of
+/// Red-check: answer `None` from `BlurTrack`'s `Track::settled`, the backdrop out of
 /// `Layer::track_settles_at`, or the group out of what `AnimatedBackdropBlur` builds.
 pub(crate) fn glass_that_clears_is_drawn_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
@@ -538,38 +552,302 @@ pub(crate) fn glass_that_clears_is_drawn_with_no_frame_of_the_tree() {
     }
 }
 
-/// Corners that open are drawn all the way with no frame from the tree, and once the raster side
-/// reports them at rest the layer states the radius alone.
+/// A row that opens into a card, its lower side and its corners, is drawn all the way with no frame
+/// from the tree, and once the raster side reports it at rest the layer states the shape alone.
 ///
-/// Red-check: leave `track_settled` out of `RenderAnimatedClip`, or the rounded clips out of
+/// Red-check: answer `None` from `Track::settled` of a motion track, or the rounded clips out of
 /// `Layer::track_settles_at`.
-pub(crate) fn corners_are_drawn_with_no_frame_of_the_tree() {
+pub(crate) fn a_clip_opens_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
-    let view = |radius: f64| {
+    let view = |radius: f64, hidden: f64| {
         Center::new().child(
-            AnimatedClipRRect::new(radius)
+            AnimatedClipRRect::new(0.0)
+                .radii(Corners::top(radius))
+                .inset(EdgeInsets::new(0.0, 0.0, hidden, 0.0))
                 .duration(HALF * 2)
                 .curve(curves::LINEAR)
                 .child(ColoredBox::new(Color::RED).child(SizedBox::new(SIDE, SIDE))),
         )
     };
-    let radii = |t: &mut Tester| -> Vec<f64> {
+    // The radius of an upper corner and of a lower one, and what is shown of the height.
+    let shown = |t: &mut Tester| {
         let clips = t.frame().clip_rrects();
-        clips.iter().map(|clip| clip.top_left.x).collect()
+        let [clip] = clips[..] else {
+            panic!("one clip: {clips:?}");
+        };
+        [clip.top_left.x, clip.bottom_left.x, clip.height()]
     };
-    let mut t = Tester::mount(view(40.0));
+    let mut t = Tester::mount(view(40.0, SIDE - 40.0));
     t.settle();
-    t.replace_root(view(0.0));
+    assert_eq!(shown(&mut t), [40.0, 0.0, 40.0]);
+    t.replace_root(view(0.0, 0.0));
     t.pump_for(HALF);
-    let shown = radii(&mut t);
+    let [upper, lower, height] = shown(&mut t);
     // The window shows a tick up to two refreshes old, a tenth of the run.
+    let half_way = 40.0 + (SIDE - 40.0) / 2.0;
+    assert!((upper - 20.0).abs() < 5.0, "half way at {upper}");
     assert!(
-        matches!(shown[..], [radius] if (radius - 20.0).abs() < 5.0),
-        "half way at {shown:?}"
+        (height - half_way).abs() < SIDE / 10.0,
+        "half way at {height}"
     );
+    assert_eq!(lower, 0.0);
     assert_eq!(t.frame().report().pipeline.frames_produced, 0);
 
     t.pump_for(HALF * 2);
-    assert_eq!(radii(&mut t), [0.0]);
+    assert_eq!(shown(&mut t), [0.0, 0.0, SIDE]);
     assert_eq!(tracks(&mut t), 0, "the settle report took the track off");
+}
+
+/// The background of a container goes to its new colour with no frame from the tree, starts from
+/// the one shown where it is turned back midway, and is an ordinary fill once it rests. A curve the
+/// raster side is not told rebuilds the container as it runs, and a colour that appears stands at once.
+///
+/// Red-check: leave the track out of the `Container` the state builds, and the colour jumps; leave
+/// out the relay of `MovingColor`, and the curve that is not told stands still.
+pub(crate) fn a_container_changes_its_colour_with_no_frame_of_the_tree() {
+    const HALF: Duration = Duration::from_millis(150);
+    let view = |color: Option<Color>, told: bool| {
+        let container = AnimatedContainer::new()
+            .child(SizedBox::new(SIDE, SIDE))
+            .duration(HALF * 2);
+        let container = match color {
+            Some(color) => container.color(color),
+            None => container,
+        };
+        Center::new().child(if told {
+            container.curve(curves::LINEAR)
+        } else {
+            container.curve(Untold(curves::LINEAR))
+        })
+    };
+    // The lightness of the background now, and whether a track draws it.
+    let shown = |t: &mut Tester| {
+        let mut frame = t.frame();
+        let at = frame.shown_at();
+        let grounds =
+            frame.read_all::<RenderContainer, (Option<Color>, Option<ColorTrack>)>(|node| {
+                (node.color(), node.drawn_color_track().cloned())
+            });
+        let [(_, (color, track))] = &grounds[..] else {
+            panic!("one container: {grounds:?}");
+        };
+        let color = match (track, at) {
+            (Some(track), Some(at)) => Some(track.color_at(at)),
+            _ => *color,
+        };
+        let light = color.map(|color| f64::from(color.to_premultiplied_oklab().l));
+        (light, track.is_some())
+    };
+    let light = |t: &mut Tester| shown(t).0.expect("a background");
+
+    let mut t = Tester::mount(view(None, true));
+    t.settle();
+    assert_eq!(shown(&mut t), (None, false));
+    t.replace_root(view(Some(Color::BLACK), true));
+    assert_eq!(shown(&mut t), (Some(0.0), false), "it appears at once");
+
+    t.replace_root(view(Some(Color::WHITE), true));
+    t.pump_for(HALF);
+    // The window shows a tick up to two refreshes old, a tenth of the run.
+    let half_way = light(&mut t);
+    assert!((half_way - 0.5).abs() < 0.12, "half way at {half_way}");
+    assert_eq!(t.frame().report().pipeline.frames_produced, 0);
+    t.replace_root(view(Some(Color::BLACK), true));
+    let turned = light(&mut t);
+    assert!((turned - half_way).abs() < 0.12, "{half_way} to {turned}");
+    t.pump_for(HALF * 2);
+    assert_eq!(shown(&mut t), (Some(0.0), false), "the track came off");
+
+    t.replace_root(view(Some(Color::WHITE), false));
+    t.pump_for(HALF);
+    let (half_way, tracked) = shown(&mut t);
+    assert!((half_way.expect("a background") - 0.5).abs() < 0.12);
+    assert!(!tracked, "a curve the raster side has no form of");
+    t.settle();
+    assert!((light(&mut t) - 1.0).abs() < 1e-3);
+    t.replace_root(view(None, true));
+    assert_eq!(shown(&mut t), (None, false));
+}
+
+/// A square a [`ColorMotion`] moves the colour of, black or white, with no view rebuilt for it.
+#[derive(Clone, StatefulView)]
+struct Lamp {
+    /// Set by the state, for the test to retarget through.
+    switch: Rc<RefCell<Option<Rc<LampMotion>>>>,
+}
+
+/// What the state of a [`Lamp`] shares with its painter.
+#[derive(Debug)]
+struct LampMotion {
+    color: RefCell<ColorMotion>,
+    repaint: Rc<ChangeNotifier>,
+    _relay: Subscription,
+    paints: Cell<u32>,
+}
+
+impl LampMotion {
+    fn go(&self, color: Color, curve: SharedCurve, duration: Duration) {
+        let motion = MotionSpec::default().duration(duration).curve(curve);
+        assert!(self.color.borrow_mut().retarget(color, &motion));
+        self.repaint.notify_listeners();
+    }
+}
+
+/// How far to the right a [`LampPainter`] leaves its canvas before it draws the square.
+const SHIFT: f64 = 7.0;
+
+#[derive(Debug)]
+struct LampPainter(Rc<LampMotion>);
+
+impl CustomPainter for LampPainter {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        self.0.paints.set(self.0.paints.get() + 1);
+        let whole = Rect::from_origin_size(Point::ZERO, ctx.size());
+        ctx.canvas().translate(SHIFT, 0.0);
+        self.0.color.borrow().draw(ctx, |canvas, color| {
+            canvas.draw_rect(whole, &Paint::fill(color));
+        });
+    }
+
+    fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+        false
+    }
+
+    fn repaint(&self) -> Option<Rc<dyn Listenable>> {
+        Some(Rc::clone(&self.0.repaint) as Rc<dyn Listenable>)
+    }
+
+    fn motion_settled(&self, at: TrackTime) {
+        self.0.color.borrow_mut().settle(at);
+    }
+}
+
+struct LampState(Rc<LampMotion>);
+
+impl StatefulView for Lamp {
+    type State = LampState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> LampState {
+        let color = ColorMotion::new("Lamp", Color::BLACK, &MotionScope::default());
+        let repaint = Rc::new(ChangeNotifier::new());
+        let tells = Rc::clone(&repaint);
+        let relay = color.listen(Rc::new(move || tells.notify_listeners()));
+        let motion = Rc::new(LampMotion {
+            color: RefCell::new(color),
+            repaint,
+            _relay: relay,
+            paints: Cell::new(0),
+        });
+        self.switch.replace(Some(Rc::clone(&motion)));
+        LampState(motion)
+    }
+}
+
+impl ViewState<Lamp> for LampState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.0.color.borrow_mut().follow(&MotionScope::of(ctx));
+    }
+
+    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+        self.0.color.borrow_mut().follow(&MotionScope::of(ctx));
+    }
+
+    fn build(&self, _view: &Lamp, _ctx: &dyn BuildContext) -> impl IntoView {
+        CustomPaint::new()
+            .size(Size::new(SIDE, SIDE))
+            .painter(LampPainter(Rc::clone(&self.0)))
+    }
+
+    fn dispose(&mut self) {
+        self.0.color.borrow_mut().dispose();
+    }
+}
+
+/// A painter's colour goes to each target with no frame from the tree between, from the colour
+/// shown where it is turned back, and is plain ink at rest; the painter lets the run go there. A
+/// curve the raster side is not told calls the painter at each frame. The ink stands at the origin
+/// of the box all along, whatever transform the painter left.
+///
+/// Red-check: follow without the clock of the runtime, and no track is stated.
+/// ```diff
+/// src/animated/color_motion.rs
+/// -        self.motion.set_clock(scope.clock.clone());
+/// ```
+/// Red-check: let go of any run, and the one stated after the report's ends.
+/// ```diff
+/// src/animated/tracked_motion.rs
+/// -        if (self.run.as_ref()).is_some_and(|run| run.settles_at() <= at) {
+/// +        if self.run.is_some() {
+/// ```
+pub(crate) fn a_painters_colour_moves_with_no_frame_of_the_tree() {
+    const HALF: Duration = Duration::from_millis(150);
+    let switch = Rc::default();
+    let mut t = Tester::mount(Center::new().child(Lamp {
+        switch: Rc::clone(&switch),
+    }));
+    t.settle();
+    let lamp = switch.borrow().clone().expect("a mounted lamp");
+    let light = |color: Color| f64::from(color.to_premultiplied_oklab().l);
+    let left = (t.frame().only::<RenderCustomPaint>())
+        .expect("one square")
+        .to_window
+        .expect("a placed square")
+        .translation_component()
+        .0;
+    // The lightness shown now, and whether a track draws it.
+    let shown = |t: &mut Tester| {
+        let tints = t.frame().tints();
+        let drawn = t.frame().draw_list();
+        for command in &drawn {
+            if matches!(command.op, DrawOp::Rect { .. }) {
+                assert_eq!(command.transform.translation_component().0, left);
+            }
+        }
+        let fills = drawn.colors();
+        match (&tints[..], &fills[..]) {
+            ([tint], [Color::WHITE]) => (light(*tint), true),
+            ([], [fill]) => (light(*fill), false),
+            other => panic!("one fill: {other:?}"),
+        }
+    };
+    let linear = || SharedCurve::new(curves::LINEAR);
+    assert_eq!(shown(&mut t), (0.0, false));
+
+    lamp.go(Color::WHITE, linear(), HALF * 2);
+    lamp.paints.set(0);
+    t.pump_for(HALF);
+    let (half_way, tracked) = shown(&mut t);
+    // The window shows a tick up to two refreshes old, a tenth of the run.
+    assert!(tracked && (half_way - 0.5).abs() < 0.12, "{half_way}");
+    let stated = lamp.paints.get();
+    t.pump_for(HALF / 2);
+    assert_eq!(lamp.paints.get(), stated, "no paint on the way");
+    assert_eq!(t.frame().report().pipeline.frames_produced, 0);
+
+    let (before, _) = shown(&mut t);
+    lamp.go(Color::BLACK, linear(), HALF * 2);
+    // The report of a run that rested earlier is none of this one's.
+    lamp.color.borrow_mut().settle(TrackTime::ZERO);
+    t.pump();
+    let (turned, tracked) = shown(&mut t);
+    assert!(
+        tracked && (turned - before).abs() < 0.12,
+        "{before} to {turned}"
+    );
+    t.pump_for(HALF * 3);
+    assert_eq!(shown(&mut t), (0.0, false), "the track came off");
+    assert!(lamp.color.borrow_mut().settle(TrackTime::ZERO), "let go");
+
+    lamp.go(
+        Color::WHITE,
+        SharedCurve::new(Untold(curves::LINEAR)),
+        HALF * 2,
+    );
+    lamp.paints.set(0);
+    t.pump_for(HALF);
+    let (half_way, tracked) = shown(&mut t);
+    assert!(!tracked && (half_way - 0.5).abs() < 0.12, "{half_way}");
+    assert!(lamp.paints.get() > 2, "each frame of it");
+    t.settle();
+    assert!((shown(&mut t).0 - 1.0).abs() < 1e-3);
 }

@@ -39,10 +39,7 @@ impl SceneHost {
     pub fn new() -> Self {
         Self {
             owner: SceneOwner::new(),
-            surface: SurfaceKey {
-                size: (800, 600),
-                generation: SurfaceGeneration::ZERO,
-            },
+            surface: SurfaceKey::new((800, 600), SurfaceGeneration::ZERO),
         }
     }
 

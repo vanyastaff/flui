@@ -395,6 +395,10 @@ impl SurfaceFormat {
 /// One plane of a DMA-BUF: the buffer and where the plane lies in it.
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a plane of a DMA-BUF is a file, an offset in it and a stride"
+)]
 pub struct DmaBufPlane {
     /// The DMA-BUF. Two planes of one buffer each hold a descriptor of it.
     pub fd: std::os::fd::OwnedFd,
@@ -417,8 +421,21 @@ impl DmaBuf {
     /// The planes of a buffer laid out by the DRM format modifier `modifier`
     /// (`DRM_FORMAT_MOD_LINEAR` is zero), in the order of the surface's
     /// [`SurfaceFormat`].
+    ///
+    /// # Safety
+    ///
+    /// Each plane's `fd` must be a DMA-BUF, and `modifier` and the plane's
+    /// `offset` and `stride` must be the layout its exporter gave it, whose
+    /// rows lie inside the buffer for the size and the format of the
+    /// [`ExternalSurface`] it is lent in. The engine hands the four to the
+    /// Vulkan driver as they are, which reads the buffer by them and need not
+    /// check them.
     #[must_use]
-    pub fn new(modifier: u64, planes: Vec<DmaBufPlane>) -> Self {
+    #[expect(
+        unsafe_code,
+        reason = "the layout reaches the driver unchecked; the caller vouches for it"
+    )]
+    pub const unsafe fn new(modifier: u64, planes: Vec<DmaBufPlane>) -> Self {
         Self { modifier, planes }
     }
 
@@ -469,6 +486,7 @@ impl DxgiSharedHandle {
 /// `generation` or assigns a new `buffer_id` so the raster side discards the
 /// stale import and imports the new backing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct SurfaceBufferKey {
     /// Producer-chosen identifier for a buffer in its pool.
     pub buffer_id: u64,

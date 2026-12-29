@@ -9,6 +9,21 @@ use super::UiRuntime;
 use crate::presentation::PresentationState;
 use crate::settledness::{HostHalf, Unsettled};
 
+/// What a host's loop has to run at one instant ([`UiRuntime::turn_due`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a host runs one of the two turns or none, and a `_` arm would lose one"
+)]
+pub enum TurnDue {
+    /// A frame: [`UiRuntime::pump`].
+    Frame,
+    /// A turn without one: [`UiRuntime::pump_background`].
+    Background,
+    /// Nothing is due.
+    Nothing,
+}
+
 impl UiRuntime {
     /// Lists into `into` what keeps this runtime from being idle at the instant `into` was
     /// gathered at ([`Unsettled::at`], set by [`Unsettled::new`]), each cause with what
@@ -29,8 +44,13 @@ impl UiRuntime {
     ///   window's frames run, and demand it alone holds is not listed, as with frames off: what
     ///   serves its work is its window being seen, the frame its window is asked for (the host's
     ///   half), the settlement the in-flight floor bounds (a `Timer`) or a rebuild;
+    /// - an animation of a presentation whose sink holds as many of its frames as it may is a
+    ///   `Ticker` that waits for something outside the application: no turn draws its next step
+    ///   before the sink settles a frame, and the settlement wakes the loop;
     /// - a motion track the raster side draws (ADR-0439) is a `Ticker` of its window until the
-    ///   time it comes to rest: no frame serves it, and what the window shows moves until then;
+    ///   time it comes to rest: no frame serves it, and what the window shows moves until then. One
+    ///   that only frames move is work of the next frame, and while the sink is full a `Ticker` that
+    ///   waits for the sink;
     /// - a task woken on the owner's driver is the application's own work, which the next turn
     ///   polls whatever any window holds: listed with no window as the frame it scheduled
     ///   (`FrameScheduled`) while frames are on, and as `PendingWork` while they are off, when a
@@ -84,7 +104,23 @@ impl UiRuntime {
                 if !presentation.closing_requested.get()
                     && presentation.animation_running(frames_enabled)
                 {
-                    self.list_for_next_turn(into, UnsettledReason::Ticker, Some(presentation.id()));
+                    if presentation.frames_in_flight().is_saturated() {
+                        let window = super::agent::window_of(presentation.id());
+                        into.outside(UnsettledReason::Ticker, Some(window));
+                    } else {
+                        self.list_for_next_turn(
+                            into,
+                            UnsettledReason::Ticker,
+                            Some(presentation.id()),
+                        );
+                    }
+                }
+                if presentation.is_shown()
+                    && presentation.owes_tracks()
+                    && presentation.frames_in_flight().is_saturated()
+                {
+                    let window = super::agent::window_of(presentation.id());
+                    into.outside(UnsettledReason::Ticker, Some(window));
                 }
                 if presentation.is_shown()
                     && let Some(rest) = presentation.tracks_rest_at()
@@ -125,11 +161,36 @@ impl UiRuntime {
         }
     }
 
+    /// What a host's loop has to run now, gathering into `into` what keeps the runtime from
+    /// being idle: a turn is due when the list's wake ([`Unsettled::wake`]) has come, and it is a
+    /// frame where frames run ([`Self::runs_frames`]) and a background turn where they do not.
+    /// The decision reads the list a host sleeps by, so a host never sleeps past a turn this
+    /// answers is due, nor wakes for one it answers is not. A host that also paces by a display
+    /// puts its own gate in front.
+    #[must_use]
+    pub fn turn_due(&self, into: &mut Unsettled) -> TurnDue {
+        let now = flui_foundation::MonotonicClock::now(&self.clock);
+        into.restart(now);
+        self.unsettled(into);
+        match into.wake() {
+            Some(at) if at <= now => {
+                if self.runs_frames() {
+                    TurnDue::Frame
+                } else {
+                    TurnDue::Background
+                }
+            }
+            Some(_) | None => TurnDue::Nothing,
+        }
+    }
+
     /// Lists `reason`, of `presentation`'s window or of the whole application, as the next turn
     /// serves it: at that presentation's dropped-frame retry while one is ahead and a turn at it
     /// serves it (`PresentationState::retry_served_at`), since the runtime attempts no frame of
     /// it sooner, and at the next turn otherwise. A retry holds only its own presentation's
     /// causes: another window's frames, and the application's own work, run at the next turn.
+    /// A cause of a presentation whose frame a report's callback asked for names where that
+    /// report was created ([`PostFrameHandle::asking_for`](flui_scheduler::PostFrameHandle::asking_for)).
     /// The one rule for the runtime's half and its host's, which lists its own causes of a
     /// window, and of the whole application, through it.
     pub fn list_for_next_turn(
@@ -140,13 +201,20 @@ impl UiRuntime {
     ) {
         let now = into.at();
         let window = presentation.map(super::agent::window_of);
+        let presentation = presentation.and_then(|id| self.presentations.get(id));
         let retry = presentation
-            .and_then(|id| self.presentations.get(id))
             .and_then(PresentationState::retry_served_at)
             .filter(|retry| *retry > now);
         match retry {
             Some(retry) => into.deadline(reason, window, retry),
             None => into.next_frame(reason, window),
+        }
+        // A ticker asks for its frames itself. For another reason the site is what first asked for
+        // a frame since the last one, which may serve more than this reason.
+        if reason != UnsettledReason::Ticker
+            && let Some(presentation) = presentation
+        {
+            into.asked_by(presentation.frame_asked_by());
         }
     }
 

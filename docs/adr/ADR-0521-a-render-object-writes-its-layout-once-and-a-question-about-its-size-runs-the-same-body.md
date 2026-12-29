@@ -286,15 +286,32 @@ swaps in each field that differs and joins what the fields say. Each field has
 `fn(&Old, &New) -> RenderUpdateImpact` where both values decide. A field without the attribute does not
 compile. The replaced values stay in `next`, which the element drops after it returned the borrow of
 the tree and applied the impact. A `by` field is swapped whatever the function answers, since two
-delegates cannot be compared. Only the derive implements the trait: its method is `#[doc(hidden)]`.
+delegates cannot be compared. Only the derive implements the trait, and a `Box` of a configuration
+forwards it: its method is `#[doc(hidden)]`.
 
-- **`Tracked<V>`** is a listened value in a field, **`Watched<T>`** a listened object without a value;
-  either may stand in an `Option` or a `Vec`. It holds its subscription while the node is mounted.
-  An update keeps the subscription and the sample of a source that stays, and subscribes to and samples
-  one that is new. A tick only marks. The value is sampled when its mark is drained, by the drain that
-  serves the mark, and a value that affects layout only by a drain before a layout: a body that runs
-  twice in a pass reads one sample. A sample that is not usable (`Sampled::usable`), or whose source
-  panics, leaves the last one.
+- **`Watched<T>`** is a listened object without a value, alone in a field, in an `Option` or in a `Vec`.
+  It holds its subscription while the node is mounted, and an update keeps that of a source that stays.
+- **`Tracked<V, T>`** is the value of an animation in a field, with the same subscription, and where the
+  raster may draw the motion alone the track `T` of it (ADR-0439). A tick only marks. The value is read
+  when its mark is drained: before the layout of a frame, once for all the ticks until then, and before
+  the paint or the semantics for a tick inside it, whose marks for a phase already past wait for the next
+  frame. It is also read when the animation is first listened to, and never as the field is made. So a
+  rebuild that brings the same animation keeps the subscription and the value and runs none of its code,
+  and a listener that a source kept after its subscription ended finds nothing changed. A value that is
+  not usable (`Sampled::is_usable`) leaves the last one, of another animation too, while the `None` of an
+  `Option` is a value to show; so does a read that
+  panics, and the panic goes on. The read is user code inside the frame, as a layout or a paint is: it may
+  not ask the pipeline. What a change marks is asked about a `Reading` before and one after, the value with
+  the track drawn in its place: the same rule answers an update, a tick and a track that has settled. The
+  track is left out once it has settled at the value the animation holds, and the same track stated again is
+  not drawn again. A value that affects layout is to be read only by a drain before a layout, so that a body
+  that runs twice in a pass reads one value: until that drain is told apart `#[affects(layout)]` is refused
+  on such a field, and a `by` function that answers a layout panics.
+- **A part** is a field that is a configuration itself, `#[affects(part)]`: an update goes into it, and its
+  fields say what they mark and what they listen to, for the node of the whole. One that may be absent
+  stands in an `Option` and names what its arrival and its departure mark, `#[affects(part = semantics)]`.
+  The hooks of the whole say what of a part they use. So the one node of a control (ADR-0322) holds the
+  configurations of the wrappers it stands for, and restates none of their rules.
 - **`Hooks<T>`** is a constant built from `NONE`. A hook that is not set costs no call: the table is a
   constant of the type.
 
@@ -304,6 +321,7 @@ delegates cannot be compared. Only the derive implements the trait: its method i
 | `fills_without_child` | the size `perform_layout` and `compute_dry_layout` give a `Through` box without a child: the largest of its constraints, in place of the least |
 | `answers` | none: the size for a room without running the body, or a refusal |
 | `paint`, `skip_paint` | the same; `paint` stands in place of painting the child, which it paints itself, and answers `RenderObject::draws_itself` |
+| `offstage` | none: the node paints and shows nothing, is not hit and leaves its descendants out of the semantics; its child is laid out as it would be shown, and the node takes the least room, whatever scroll correction the child asked for |
 | `hit` | `hit_test`, `hit_test_children`, `hit_test_self`, `joins_hits_below`; `blocks_hit_slop` follows from it: the child is not asked and the node blocks |
 | `hit_shape`, `hit_self`, `hit_area` | the part of the box `hit_test` accepts; `hit_test_self` where the node is hit in a part of what its child is asked in; `hit_slop_area`. Of a box alone: a type with one of them does not compile in a sliver tree |
 | `asks_child_outside_size` | the child of a box is asked at a position outside its size, where the child is shown elsewhere, and the node itself is not hit there. Of a box alone too |
@@ -321,7 +339,6 @@ delegates cannot be compared. Only the derive implements the trait: its method i
 | `stays_inside` | `HIT_TEST_STAYS_IN_SIZE` (ADR-0440) of a type that places its children; a `Through` box holds it unless it has `hit_area`, `bounds_no_hits` or `asks_child_outside_size` |
 | `same_room` | `constraints_hold`: two rooms the node cannot tell apart |
 | `identity` | `attach`, `detach`: the anchor (`SubtreeAnchor`) that names the node while it is mounted, and an update of the configuration that brings another moves the name |
-| `track` | `track_settled`: the motion the raster may draw alone |
 | `reassemble` | `reassemble`: what a development reload clears in the memory |
 
 The rest have no hook. `Arity`, `ParentData` and the sliver's
@@ -399,7 +416,7 @@ the first day. The old queries and `answer` meet in one place:
 | Asked | Of a node of the old form |
 |---|---|
 | a room without a content axis | `compute_dry_layout` |
-| a content axis | the intrinsic size of that end, given the upper end of the other axis, or infinity where that is `Open` or `Content`; across it the dry layout at that size |
+| a content axis | the intrinsic size of that end, given the upper end of the other axis, or infinity where that is `Open` or `Content`; across it the dry layout at that size, or the size of the room where it leaves no choice, for a node that answers no dry layout |
 | a line | `compute_dry_baseline`, or the live line after a commit |
 
 An old parent's intrinsic query is a room tight across at its number, or open across at infinity, asking
@@ -411,7 +428,7 @@ The families, each with its sliver twins and its users outside the catalog, move
 
 | Family | With it |
 |---|---|
-| Through: opacity, pointer and semantics wrappers, tap regions, leaders and followers; with them the listeners | the `identity`, `targets`, `track` and `effects` hooks |
+| Through: opacity, pointer and semantics wrappers, tap regions, leaders and followers; with them the listeners | the `identity`, `targets` and `effects` hooks |
 | One child: padding, alignment, limits, fitting, rotation, `AnimatedSize` | |
 | Many children: flex, wrap, stack, table, grid, `Flow` | `present`, `order` |
 | Delegates and builders: custom layouts, custom paint, `LayoutBuilder`, persistent headers | the public delegate traits, `PersistentHeaderRenderObject`, `flui-material`'s scaffold |
@@ -433,6 +450,8 @@ The families, each with its sliver twins and its users outside the catalog, move
   | `Flex` and `Table` with a row on a baseline | reports 30 and takes 35 |
   | `Table` with a `Fill` cell | counts the cell's content in the row, whose layout leaves it out |
   | `ConstrainedBox`, `Container` | asks its child across at the offered width, not at its own maximum |
+  | `LimitedBox`, and `ConstrainedBox` with a highest | the same along both axes: its child's height at the offered width and its width at the offered height, not at the limits it lays it out in |
+  | `IntrinsicWidth` with steps of the height | asks its child how high it is at the width it resolved, where its layout asks at the offered one |
   | `Image` | reads a loose limit across as its width: 200 for 100 |
   | `Wrap` | asks a child for its height at a width the wrap does not have |
 

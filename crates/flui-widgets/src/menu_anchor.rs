@@ -33,11 +33,14 @@ use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::SubtreeAnchor;
 use flui_rendering::pipeline::PipelineCell;
 use flui_view::BoxedView;
+use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
 
 use crate::anchored_box::AnchoredBox;
 use crate::interaction::actions::EnclosingActions;
-use crate::interaction::{GestureCommand, MenuCause, MenuItem, MenuRequest};
+use crate::interaction::{
+    GestureCommand, Menu, MenuCause, MenuEntry, MenuRequest, Shortcuts, UnboundKeys, menu_items,
+};
 use crate::localization::Directionality;
 use crate::navigator::NavigatorHandle;
 use crate::popup_menu::{MenuSession, MenuStyle, Presenter};
@@ -81,7 +84,7 @@ type AnchorBuilder = Rc<dyn Fn(MenuHandle, &dyn BuildContext) -> BoxedView>;
 #[derive(Clone, StatefulView)]
 pub struct MenuAnchor {
     builder: AnchorBuilder,
-    commands: Rc<[GestureCommand]>,
+    entries: Rc<[MenuEntry]>,
     style: Option<Rc<MenuStyle>>,
     offset: Offset<f64>,
     #[view(site)]
@@ -101,20 +104,29 @@ impl MenuAnchor {
     {
         Self {
             builder: Rc::new(move |menu, ctx| builder(menu, ctx).into_view().boxed()),
-            commands: Rc::from([]),
+            entries: Rc::from([]),
             style: None,
             offset: Offset::ZERO,
             site: CreationSite::here(),
         }
     }
 
-    /// Add `command` as the menu's last item.
+    /// Add `entry` at the end of the menu: a command, a
+    /// [`MenuEntry::separator`] or a [`MenuEntry::submenu`].
+    ///
+    /// A command's keys perform it while the focus is in the anchor's view or
+    /// in the open menu, and the menu shows the first of them. A key two
+    /// commands have is the earlier one's, with a warning for the other.
     #[must_use]
-    pub fn item(mut self, command: GestureCommand) -> Self {
-        let mut commands = self.commands.to_vec();
-        commands.push(command);
-        self.commands = Rc::<[GestureCommand]>::from(commands);
+    pub fn item(mut self, entry: impl Into<MenuEntry>) -> Self {
+        let mut entries = self.entries.to_vec();
+        entries.push(entry.into());
+        self.entries = Rc::from(entries);
         self
+    }
+
+    fn commands(&self) -> impl Iterator<Item = &GestureCommand> + '_ {
+        MenuEntry::commands(&self.entries).into_iter()
     }
 
     /// How the menu looks, in place of the theme-free [`MenuStyle::new`].
@@ -145,8 +157,7 @@ impl fmt::Debug for MenuAnchor {
             .field(
                 "items",
                 &self
-                    .commands
-                    .iter()
+                    .commands()
                     .map(GestureCommand::label)
                     .collect::<Vec<_>>(),
             )
@@ -160,7 +171,7 @@ struct AnchorShared {
     session: Rc<MenuSession>,
     /// How the last build would show the menu, and its items; `None` before
     /// the first build and after the anchor is gone.
-    request: RefCell<Option<(Presenter, Rc<[MenuItem]>)>>,
+    request: RefCell<Option<(Presenter, Menu)>>,
 }
 
 /// Opens and closes the menu of one mounted [`MenuAnchor`]: the handle its
@@ -189,14 +200,14 @@ impl MenuHandle {
             .request
             .borrow()
             .as_ref()
-            .map(|(presenter, items)| (presenter.clone(), Rc::clone(items)));
-        let Some((presenter, items)) = request else {
+            .map(|(presenter, menu)| (presenter.clone(), menu.clone()));
+        let Some((presenter, menu)) = request else {
             return;
         };
-        if items.is_empty() {
+        if menu.items.is_empty() {
             return;
         }
-        presenter.present(MenuRequest::new(items, MenuCause::Anchor, None));
+        presenter.present(MenuRequest::new(menu, MenuCause::Anchor, None));
     }
 
     /// Close the menu, if it is open.
@@ -233,6 +244,7 @@ impl StatefulView for MenuAnchor {
                 request: RefCell::new(None),
             }),
             owner: ctx.pipeline_owner(),
+            unbound: UnboundKeys::default(),
         }
     }
 }
@@ -242,6 +254,7 @@ pub struct MenuAnchorState {
     anchor: SubtreeAnchor,
     shared: Rc<AnchorShared>,
     owner: Option<PipelineCell>,
+    unbound: UnboundKeys,
 }
 
 impl fmt::Debug for MenuAnchorState {
@@ -267,11 +280,13 @@ impl ViewState<MenuAnchor> for MenuAnchorState {
 
     fn build(&self, view: &MenuAnchor, ctx: &dyn BuildContext) -> impl IntoView {
         let chain = EnclosingActions::depend_on(ctx);
-        let items: Rc<[MenuItem]> = view
-            .commands
-            .iter()
-            .map(|command| MenuItem::new(command.clone(), chain.clone()))
-            .collect();
+        let platform = PlatformConvention::of(ctx);
+        let menu = menu_items(view.entries.iter(), chain.as_ref(), |command| {
+            command.keys(platform).collect()
+        });
+        let items = Rc::clone(&menu.items);
+        let bound = items.iter().map(|item| item.keys().to_vec());
+        self.unbound.report(view.commands().zip(bound), platform);
         let presenter = Presenter {
             session: Rc::clone(&self.shared.session),
             navigator: NavigatorHandle::maybe_of(ctx),
@@ -282,11 +297,16 @@ impl ViewState<MenuAnchor> for MenuAnchorState {
             offset: view.offset,
             name: "MenuAnchor",
         };
-        let outgoing = self.shared.request.replace(Some((presenter, items)));
+        let outgoing = self.shared.request.replace(Some((presenter, menu)));
         drop(outgoing);
         let handle = MenuHandle {
             shared: Rc::clone(&self.shared),
         };
-        AnchoredBox::new(self.anchor.clone(), (view.builder)(handle, ctx))
+        let content = AnchoredBox::new(self.anchor.clone(), (view.builder)(handle, ctx));
+        items.iter().fold(Shortcuts::new(content), |keys, item| {
+            item.keys().iter().fold(keys, |keys, activator| {
+                keys.shared_shortcut(activator.clone(), item.shared_intent())
+            })
+        })
     }
 }

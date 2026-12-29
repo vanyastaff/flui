@@ -2,7 +2,8 @@
 //!
 //! Strictly opaque, pixel-aligned axis-aligned rectangles, each cut by its
 //! scissor, get monotonically decreasing depths in `(0.0, 1.0)` and draw front
-//! to back in one compact 36-byte instanced draw, so hardware Hi-Z rejects what
+//! to back in one compact 36-byte instanced draw, and with them the solid part of each opaque
+//! rounded box ([`solid_part`]), so hardware Hi-Z rejects what
 //! they hide. Every other draw then tests that depth, in the order of its run in
 //! the segment. Recording has joined the runs of a kind (`record::run_order`),
 //! so a page comes to about one draw a kind (ADR-0510).
@@ -25,9 +26,10 @@ use crate::{
         clip_chain::ClipForm,
         command_ir::{RecordedRun, spans_within},
         effects::LinearGradientInstance,
+        glyph_quad::CompactGlyphInstance,
         instancing::{
-            CompactGlyphInstance, CompactOpaqueRectInstance, CompactRoundedRectInstance,
-            GlyphInstance, GlyphPageKind, RectInstance, ShadowInstance, pack_texel_scissor,
+            CompactOpaqueRectInstance, CompactRoundedRectInstance, RectInstance, ShadowInstance,
+            pack_texel_scissor,
         },
     },
     replay::{GpuReplay, ReplayContext, quad},
@@ -99,6 +101,17 @@ impl EarlyZState {
         self.passes
     }
 
+    /// The depths of the last early-Z pass in the order its boxes were painted in, each with
+    /// whether an opaque rectangle has it: `None` where no pass was drawn.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn box_depths(&self) -> Option<Vec<(f32, bool)>> {
+        let opaque = self.opaque_rects.iter().map(|rect| (rect.depth_z, true));
+        let boxes = self.rounded_rects.iter().map(|rect| (rect.depth_z, false));
+        let mut depths: Vec<_> = opaque.chain(boxes).collect();
+        depths.sort_by(|one, other| other.0.total_cmp(&one.0));
+        (self.passes > 0).then_some(depths)
+    }
+
     /// Whether an early-Z pass since this state was made, or since a critical
     /// reclaim, drew a box or a circle through the compact rounded shader
     /// (`rect_rounded_z.wgsl`): each pass clears its arena and keeps its capacity.
@@ -150,17 +163,29 @@ fn is_compact_rounded_rect(inst: &RectInstance) -> bool {
         && inst.shape_flags == 0
 }
 
-/// Whether the compact glyph shader draws `glyph`: an axis-aligned quad, and
-/// no distance field with an edge bias (a silhouette's included), since the
-/// compact instance carries its depth in the bias's lane.
-fn is_compact_glyph(glyph: &GlyphInstance) -> bool {
-    glyph.transform == [1.0, 0.0, 0.0, 1.0]
-        && glyph.origin[0] == 0.0
-        && glyph.origin[1] == 0.0
-        && (glyph.atlas[3] == 0.0
-            || glyph
-                .page()
-                .is_some_and(|page| page.kind() != GlyphPageKind::Msdf))
+/// The least area of a [`solid_part`], cut by its scissor, worth a rectangle of its own, in
+/// device pixels: a smaller one hides less than its vertices cost.
+const LEAST_SOLID_AREA: f32 = 1024.0;
+
+/// The whole pixels a compact rounded box covers with its opaque colour, as one rectangle
+/// `[x, y, width, height]`: the box inset at each side by what its longer corner there takes,
+/// `r (1 - 1/√2)`, where a square between two arcs touches both. The centre of a pixel within it
+/// lies half a pixel or more inside every side and arc, which is where coverage is whole.
+///
+/// `None` for a box that hides nothing: a translucent one, a band, or one its clip may cut.
+fn solid_part(inst: &RectInstance) -> Option<[f32; 4]> {
+    const CORNER: f32 = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
+    if inst.color[3] < 1.0 || inst.stroke_width != 0.0 || inst.clip_id != 0 {
+        return None;
+    }
+    let [x, y, width, height] = inst.bounds;
+    let [top_left, top_right, bottom_right, bottom_left] = inst.corner_radii;
+    let left = (x + top_left.max(bottom_left) * CORNER).ceil();
+    let top = (y + top_left.max(top_right) * CORNER).ceil();
+    let right = (x + width - top_right.max(bottom_right) * CORNER).floor();
+    let bottom = (y + height - bottom_right.max(bottom_left) * CORNER).floor();
+    let (width, height) = (right - left, bottom - top);
+    (width > 0.0 && height > 0.0).then_some([left, top, width, height])
 }
 
 /// The compact instances a draw takes, and the pipeline that goes with them.
@@ -242,9 +267,7 @@ fn is_compact_run(segment: &DrawSegment, run: &DrawRun, clip: ClipForm) -> bool 
         DrawRun::Rect(range) => segment.rect_batch.instances[range.clone()]
             .iter()
             .all(|rect| is_strictly_opaque_rect(rect) || is_compact_rounded_rect(rect)),
-        DrawRun::Glyph(range) => segment.glyph_batch.instances[range.clone()]
-            .iter()
-            .all(is_compact_glyph),
+        DrawRun::Glyph(_) => true,
         DrawRun::Shadow(_) | DrawRun::LinearGradient(_) => clip != ClipForm::Slot,
         _ => false,
     }
@@ -281,11 +304,13 @@ impl EarlyZState {
         self.clear_batches();
         let texels = |scissor: ScissorRect| scissor_texels(scissor, size, origin);
         // Decreasing depths in (0.0, 1.0) in the order the runs are drawn in.
-        let steps = segment.rect_batch.len() + segment.runs.len();
+        // A box takes two, its own and one before it for its solid part.
+        let steps = 2 * segment.rect_batch.len() + segment.runs.len();
+        let depth_of = |step: usize| 1.0 - (step as f32) / ((steps + 2) as f32);
         let mut step = 0_usize;
         let mut next_depth = || {
             step += 1;
-            1.0 - (step as f32) / ((steps + 2) as f32)
+            depth_of(step)
         };
         for recorded in &segment.runs {
             let slots = clip_of(recorded) == ClipForm::Slot;
@@ -309,6 +334,23 @@ impl EarlyZState {
                                     });
                                 }
                                 continue;
+                            }
+                            // Nearer than the box itself, so it is not shaded twice, and
+                            // farther than whatever stands on it. The first box painted has
+                            // nothing beneath it to hide.
+                            let solid = (depth_z < depth_of(1))
+                                .then(|| solid_part(rect))
+                                .flatten()
+                                .and_then(|part| cut_by_scissor(part, scissor, origin))
+                                .filter(|&[_, _, width, height]| {
+                                    width * height >= LEAST_SOLID_AREA
+                                });
+                            if let Some(bounds) = solid {
+                                self.opaque_rects.push(CompactOpaqueRectInstance {
+                                    bounds,
+                                    color: rect.color,
+                                    depth_z: next_depth(),
+                                });
                             }
                             self.rounded_rects.push(CompactRoundedRectInstance {
                                 bounds: rect.bounds,
@@ -340,23 +382,20 @@ impl EarlyZState {
                         };
                         let packed = pack_texel_scissor(Some(scissor));
                         self.glyphs
-                            .extend(segment.glyph_batch.instances[piece].iter().map(|glyph| {
+                            .extend(segment.glyph_batch.instances[piece].iter().map(|&glyph| {
                                 CompactGlyphInstance {
-                                    dst_rect: glyph.dst_rect,
-                                    atlas_z: [
-                                        glyph.atlas[0],
-                                        glyph.atlas[1],
-                                        glyph.atlas[2],
-                                        depth_z,
-                                    ],
-                                    color: glyph.color,
-                                    clip_id: glyph.clip_id,
+                                    glyph,
+                                    depth_z,
                                     scissor: packed,
                                 }
                             }));
                     }
                     let glyphs = self.glyphs[first..].iter();
-                    let glyphs = glyphs.map(|glyph| (glyph.clip_id, glyph.dst_rect));
+                    let glyphs = glyphs.map(|compact| {
+                        let ([x, y], [width, height]) = (compact.glyph.at, compact.glyph.size);
+                        let bounds = [x, y, f32::from(width), f32::from(height)];
+                        (compact.glyph.clip_id(), bounds)
+                    });
                     add_stretches(&mut self.draws, (Batch::Glyph, whole), slots, first, glyphs);
                 }
                 DrawRun::LinearGradient(_) => {
@@ -633,49 +672,100 @@ impl GpuReplay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::instancing::GlyphPage;
+    use crate::record::instancing::{GlyphPage, GlyphPageKind};
     use flui_platform::SubpixelOrder;
 
-    /// An axis-aligned glyph is drawn compact on every page, a silhouette
-    /// included, except a distance field with an edge bias, whose bias lane
-    /// the compact instance takes for its depth: a silhouette's as well as a
-    /// glyph's. The route keeps a biased field glyph off the identity
-    /// transform today; this holds the rule for the quad itself.
+    /// An upright opaque box in device pixels.
+    fn upright_box(bounds: [f32; 4], corner_radii: [f32; 4]) -> RectInstance {
+        RectInstance {
+            bounds,
+            color: [0.5, 0.5, 0.5, 1.0],
+            corner_radii,
+            transform: [1.0, 0.0, 0.0, 1.0],
+            transform_translate: [0.0; 2],
+            clip_id: 0,
+            shape_flags: 0,
+            stroke_width: 0.0,
+        }
+    }
+
+    /// Every pixel of a solid part lies half a pixel or more inside the box's sides and arcs, so
+    /// its coverage is whole, wherever the box stands on the grid; and the part is not needlessly
+    /// small: at a corner of one radius it leaves out under a pixel past the square in the arc.
+    ///
+    /// Red-check: halve `CORNER`, and a pixel past an arc is in the part.
     #[test]
-    fn a_compact_glyph_is_axis_aligned_and_keeps_no_edge_bias() {
-        let rect = [0.0, 0.0, 8.0, 8.0];
-        let white = [1.0; 4];
-        let mask =
-            GlyphInstance::with_rgba(rect, [0, 0], GlyphPage::new(GlyphPageKind::Mask), white);
-        let color =
-            GlyphInstance::with_rgba(rect, [0, 0], GlyphPage::new(GlyphPageKind::Color), white);
-        let field = GlyphInstance::with_msdf(rect, [0, 0], 0.0, white);
-        let biased = GlyphInstance::with_msdf(rect, [0, 0], 0.25, white);
-        // (row, instance, drawn compact)
-        let rows = [
-            ("a mask", mask, true),
-            ("a mask's silhouette", mask.silhouette(), true),
-            ("a colour image's silhouette", color.silhouette(), true),
-            ("a field without bias", field, true),
-            (
-                "a field's silhouette without bias",
-                field.silhouette(),
-                true,
-            ),
-            ("a field with bias", biased, false),
-            ("a biased field's silhouette", biased.silhouette(), false),
-            (
-                "a mapped mask",
-                mask.with_affine([1.0, 0.0, 0.0, 1.0], [2.0, 0.0]),
-                false,
-            ),
+    fn a_solid_part_holds_whole_pixels_alone() {
+        let radii = [
+            [0.0; 4],
+            [16.0; 4],
+            [40.0; 4],
+            [3.0, 24.0, 0.0, 11.5],
+            [30.0, 0.0, 7.0, 0.0],
         ];
-        let failed: Vec<&str> = rows
-            .iter()
-            .filter(|(_, glyph, want)| is_compact_glyph(glyph) != *want)
-            .map(|(row, ..)| *row)
-            .collect();
-        assert!(failed.is_empty(), "{failed:?}");
+        for corners in radii {
+            for offset in [0.0, 0.3, 0.5, 0.9] {
+                let (x, y, width, height) = (10.0 + offset, 20.0 + offset, 80.4, 80.0);
+                let bounds = [x, y, width, height].map(|side| side as f32);
+                let inst = upright_box(bounds, corners);
+                let part = solid_part(&inst).expect("an opaque box of 80 by 80 hides something");
+                let [left, top, across, down] = part.map(f64::from);
+                assert!(
+                    part.iter().all(|side| side.fract() == 0.0),
+                    "{corners:?} at {offset}: whole pixels, {part:?}"
+                );
+                let longest = f64::from(corners.iter().copied().fold(0.0, f32::max));
+                assert!(
+                    across.min(down) >= 80.0 - 2.0 * (longest * 0.293 + 1.0),
+                    "{corners:?} at {offset}: {part:?}"
+                );
+                let ends = |start: f64, length: f64| [start + 0.5, start + length - 0.5];
+                for (column, pixel_x) in ends(left, across).into_iter().enumerate() {
+                    for (row, pixel_y) in ends(top, down).into_iter().enumerate() {
+                        // Past the sides, then past the arc about the corner nearest the pixel.
+                        let to_side = [
+                            pixel_x - x,
+                            pixel_y - y,
+                            x + width - pixel_x,
+                            y + height - pixel_y,
+                        ];
+                        let radius = f64::from(corners[[[0, 3], [1, 2]][column][row]]);
+                        let within = [to_side[column * 2], to_side[row * 2 + 1]];
+                        let past = within.map(|within| (radius - within).max(0.0));
+                        let to_arc = if past[0] > 0.0 && past[1] > 0.0 {
+                            radius - past[0].hypot(past[1])
+                        } else {
+                            f64::MAX
+                        };
+                        let inside = to_side.into_iter().fold(to_arc, f64::min);
+                        assert!(
+                            inside >= 0.5 - 1e-4,
+                            "{corners:?} at {offset}: ({pixel_x}, {pixel_y}) is {inside} inside"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A box that lets anything through, or may be cut, hides nothing.
+    #[test]
+    fn a_box_that_shows_what_is_under_it_has_no_solid_part() {
+        let opaque = upright_box([0.0, 0.0, 80.0, 80.0], [8.0; 4]);
+        assert!(solid_part(&opaque).is_some());
+        let mut translucent = opaque;
+        translucent.color[3] = 0.99;
+        let mut band = opaque;
+        band.stroke_width = 2.0;
+        let mut cut = opaque;
+        cut.clip_id = 1;
+        for (name, inst) in [
+            ("translucent", translucent),
+            ("a band", band),
+            ("under a clip", cut),
+        ] {
+            assert_eq!(solid_part(&inst), None, "{name}");
+        }
     }
 
     /// A page survives its lane, and a silhouette's silhouette is itself:

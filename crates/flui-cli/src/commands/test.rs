@@ -5,6 +5,7 @@ mod app_sources;
 mod built_of;
 mod counts;
 mod coverage;
+mod goldens;
 mod harness_args;
 mod harness_report;
 mod host_runner;
@@ -34,6 +35,7 @@ use crate::runner::CargoCommand;
 use crate::ui;
 use console::style;
 use coverage::Coverage;
+use goldens::Goldens;
 use harness_args::HarnessArgs;
 use harness_report::Totals;
 use instrumentation::Instrumentation;
@@ -44,6 +46,7 @@ use serde::Serialize;
 use serde_json::json;
 use up_to_date::UpToDate;
 
+pub(crate) use goldens::GoldenPolicy;
 pub(crate) use programs::{COLLECT_VARIABLE, collect};
 pub(crate) use training::{Lesson, train};
 
@@ -82,6 +85,8 @@ pub(crate) struct TestOptions {
     pub(crate) shard: Option<Shard>,
     /// Write the capture of every step that returns, not only of a failed one.
     pub(crate) capture: bool,
+    /// What is asked of the frames the tests hold against their pictures.
+    pub(crate) goldens: GoldenPolicy,
     /// Arguments of the test harness after `--`.
     pub(crate) harness_args: Vec<String>,
     /// Go on after the run: each save runs the tests it reaches.
@@ -275,8 +280,18 @@ impl Request<'_> {
         if up_to_date.is_none() {
             let _ = ui::info(format!("Captures: {}", style(root.display()).cyan()));
         }
+        let goldens = match Goldens::try_in(project.target_directory(), options.goldens) {
+            Ok(goldens) => goldens,
+            Err(end) => {
+                return Told {
+                    end: Err(end),
+                    passed: 0,
+                    failed_before: Vec::new(),
+                };
+            }
+        };
         let cargo = || {
-            let mut cargo = cargo_test(options).stopped_by(stop);
+            let mut cargo = goldens.held(cargo_test(options).stopped_by(stop));
             if !is_set {
                 cargo = cargo.env(CAPTURE_ROOT, OsString::from(&root));
             }
@@ -297,6 +312,8 @@ impl Request<'_> {
             run = run.counting(instrumentation);
         }
         let mut end = run.execute(self.scope, &cargo);
+        let told_goldens = goldens.report(project.directory(), end.is_ok());
+        end = end.and(told_goldens);
         if let Some(file) = &options.junit
             && let Err(error) = run.junit().write(file, run.took(), end.as_ref().err())
         {
@@ -340,12 +357,16 @@ fn cargo_test(options: &TestOptions) -> CargoCommand {
 
 /// Has the harness say what it is asked for, its list or its help, as `cargo test` does.
 fn ask(options: &TestOptions, args: HarnessArgs, project: &Project, scope: Scope) -> CliResult<()> {
-    let is_of_a_run = options.failed || options.shard.is_some() || options.watch;
+    let is_of_a_run = options.failed
+        || options.shard.is_some()
+        || options.watch
+        || options.goldens != GoldenPolicy::Verified;
     let has_a_report = options.junit.is_some() || options.coverage.is_some();
     if ui::is_json() || is_of_a_run || has_a_report {
         return Err(CliError::Usage(
             "the harness answers `--list` and `--help` as text and of every test: they go without \
-             `--json`, `--failed`, `--shard`, `--watch`, `--junit` and `--coverage`"
+             `--json`, `--failed`, `--shard`, `--watch`, `--goldens`, `--bless`, `--junit` and \
+             `--coverage`"
                 .to_owned(),
         ));
     }

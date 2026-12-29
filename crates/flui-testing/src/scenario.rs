@@ -70,6 +70,8 @@ pub use flui_foundation::geometry::DevicePixelRatio;
 pub use flui_platform::testing::MemoryStorage;
 /// A command by its label, with arguments where it takes some: what [`Tester::command`] is asked for.
 pub use flui_protocol::arguments::{ArgumentValue, ArgumentValues, CommandCall};
+/// A rule of the screen's audit: what [`Tester::audit`] runs and [`Tester::expect_finding`] names.
+pub use flui_protocol::audit::AuditRule;
 /// The connection a scenario for every target is written over (`fn name<C: Connection>`), and the
 /// clock one that moves time asks for as well.
 pub use flui_protocol::client::{Advanced, Connection, FRAME, VirtualClock};

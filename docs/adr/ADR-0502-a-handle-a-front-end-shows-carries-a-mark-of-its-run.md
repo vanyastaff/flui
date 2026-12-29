@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-23)
 - **Date:** 2026-12-23
+- **Revised:** 2026-12-28 (§1: a dialog is a handle, [ADR-0558](ADR-0558-a-windows-dialog-is-a-question-its-development-client-may-answer-in-the-systems-place.md))
 - **Revised:** 2026-12-24 (`Arguments::for_run`: `ErrorObject` is one pointer wide itself, so nothing returns it in a `Box`)
 - **Supersedes:** [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
   §5 only for the count of an app's runs and what is made of it: `RunTag` in the hello, in the launch
@@ -91,6 +92,9 @@ which a model has no ear for.
 The nodes of `inspect.*` (`v3.2`, `r12`, a layer's `l7:4.2`) are handles too, `InspectHandle`, and take
 the mark: a node read before a restart names some other node after it. §2 holds for them as for a
 window's elements.
+
+A dialog of a window is a handle, `d3` (`DialogId`), and takes the mark: an answer to a question of a run that
+ended would otherwise reach the first question of the next.
 
 ### §2. A call is made in the run its handles are of
 

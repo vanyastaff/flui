@@ -1,15 +1,15 @@
-//! What a rounded clip layer clips to: one shape, or a box whose corners move.
+//! What a rounded clip layer clips to: one shape, or one whose sides and corners move.
 
 use std::fmt::Debug;
 
 use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Rect};
 
-use crate::track::{CornerTrack, TrackTime};
+use crate::track::{ClipTrack, TrackTime};
 
 /// A shape a [`LayerClip`] clips to: [`RRect`] or [`RSuperellipse`].
 pub trait RoundedShape: Copy + Debug + PartialEq + sealed::Sealed + 'static {
-    /// `rect` with four corners of `radius`.
-    fn rounded(rect: Rect, radius: f64) -> Self;
+    /// The shape in the box of `shape`, with its radii.
+    fn like(shape: RRect) -> Self;
 
     /// The box around the shape.
     fn outer(&self) -> Rect;
@@ -29,8 +29,8 @@ mod sealed {
 }
 
 impl RoundedShape for RRect {
-    fn rounded(rect: Rect, radius: f64) -> Self {
-        Self::from_rect_circular(rect, radius)
+    fn like(shape: RRect) -> Self {
+        shape
     }
 
     fn outer(&self) -> Rect {
@@ -47,8 +47,14 @@ impl RoundedShape for RRect {
 }
 
 impl RoundedShape for RSuperellipse {
-    fn rounded(rect: Rect, radius: f64) -> Self {
-        Self::from_rect_circular(rect, radius)
+    fn like(shape: RRect) -> Self {
+        Self::from_rect_and_corners(
+            shape.rect,
+            shape.top_left,
+            shape.top_right,
+            shape.bottom_right,
+            shape.bottom_left,
+        )
     }
 
     fn outer(&self) -> Rect {
@@ -66,7 +72,7 @@ impl RoundedShape for RSuperellipse {
 
 /// The shape of a [`ClipRRectLayer`](crate::ClipRRectLayer) or a
 /// [`ClipSuperellipseLayer`](crate::ClipSuperellipseLayer): one that stands still, or a
-/// [`CornerTrack`] the raster side samples at each tick (ADR-0439 §2).
+/// [`ClipTrack`] the raster side samples at each tick (ADR-0439 §2).
 ///
 /// ```
 /// use flui_foundation::geometry::{RRect, Rect};
@@ -77,13 +83,13 @@ impl RoundedShape for RSuperellipse {
 /// assert_eq!(clip.at_rest(), card);
 /// assert!(clip.track().is_none());
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LayerClip<S>(Kind<S>);
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Kind<S> {
     Still(S),
-    Corners(CornerTrack),
+    Moving(ClipTrack),
 }
 
 impl<S: RoundedShape> LayerClip<S> {
@@ -98,7 +104,7 @@ impl<S: RoundedShape> LayerClip<S> {
     pub fn at(&self, at: TrackTime) -> S {
         match &self.0 {
             Kind::Still(shape) => *shape,
-            Kind::Corners(track) => S::rounded(track.rect(), track.radius_at(at)),
+            Kind::Moving(track) => S::like(track.shape_at(at)),
         }
     }
 
@@ -114,16 +120,16 @@ impl<S: RoundedShape> LayerClip<S> {
     pub fn bounds(&self) -> Rect {
         match &self.0 {
             Kind::Still(shape) => shape.outer(),
-            Kind::Corners(track) => track.rect(),
+            Kind::Moving(track) => track.bounds(),
         }
     }
 
     /// The track the shape follows, `None` for one that does not move.
     #[must_use]
-    pub const fn track(&self) -> Option<&CornerTrack> {
+    pub const fn track(&self) -> Option<&ClipTrack> {
         match &self.0 {
             Kind::Still(_) => None,
-            Kind::Corners(track) => Some(track),
+            Kind::Moving(track) => Some(track),
         }
     }
 
@@ -132,7 +138,7 @@ impl<S: RoundedShape> LayerClip<S> {
     pub fn translate_offset(&self, origin: Offset) -> Self {
         Self(match &self.0 {
             Kind::Still(shape) => Kind::Still(shape.moved(origin)),
-            Kind::Corners(track) => Kind::Corners(track.translate_offset(origin)),
+            Kind::Moving(track) => Kind::Moving(track.translate_offset(origin)),
         })
     }
 
@@ -155,8 +161,8 @@ impl From<RSuperellipse> for LayerClip<RSuperellipse> {
     }
 }
 
-impl<S: RoundedShape> From<CornerTrack> for LayerClip<S> {
-    fn from(track: CornerTrack) -> Self {
-        Self(Kind::Corners(track))
+impl<S: RoundedShape> From<ClipTrack> for LayerClip<S> {
+    fn from(track: ClipTrack) -> Self {
+        Self(Kind::Moving(track))
     }
 }

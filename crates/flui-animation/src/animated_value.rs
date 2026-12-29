@@ -552,25 +552,6 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
         }
     }
 
-    /// See [`take_turn`](crate::__runtime::take_turn).
-    #[track_caller]
-    pub(crate) fn take_turn(
-        &mut self,
-        turn: Turn<T::Vector>,
-        target: T,
-        motion: MotionSpec,
-    ) -> Result<AnimationRunFuture, AnimationError> {
-        let admitted = self.replace_motion(
-            Terminal::new(Rc::new(target)),
-            Terminal::new(motion),
-            Change::Continue(turn),
-        );
-        self.driven
-            .get()
-            .controller()
-            .reported("AnimatedValue::take_turn", admitted)
-    }
-
     /// Plans the run to `target`. `origin` is the exact value of a [`Change::Continue`],
     /// where its vector does not make it again.
     fn prepare(

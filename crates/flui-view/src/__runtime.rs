@@ -65,7 +65,7 @@ pub use crate::flush_registry::{
 };
 pub use crate::lifecycle::{CloseDelivery, LifecycleCloseWindow, LifecycleSource};
 pub use crate::navigation::url_owner::{
-    BackParticipant, BackRootRegistration, UrlOwnerRegistration, UrlOwnerSlot,
+    BackParticipant, BackRootRegistration, PredictiveBackEvent, UrlOwnerRegistration, UrlOwnerSlot,
 };
 pub use crate::owner::{
     BuildOwner, BuildPremise, BuildProfile, BuildTotals, CapabilitySource, DuplicateGlobalKey,
@@ -793,6 +793,9 @@ pub trait BindingRuntime: sealed::Sealed {
     /// Pump a widget frame and stamp `finalize_phase` at the exact boundary
     /// between the build drain and inactive-element finalization.
     ///
+    /// The caller goes on to [`WidgetsBinding::settle_layout_with_builders`],
+    /// which unmounts the elements the layout did not claim.
+    ///
     /// Only a [`FramePhaseMarker`] write occurs while the binding's inner
     /// write guard and debug building-flag guard remain active; no external
     /// executable callback crosses that lock boundary. Ordinary users call
@@ -832,9 +835,11 @@ impl BindingRuntime for WidgetsBinding {
         marker: &FramePhaseMarker<T>,
         finalize_phase: T,
     ) {
-        self.draw_frame_impl(crate::binding::BuildPass::FrameEntry, || {
-            marker.set_at_frame_boundary(finalize_phase);
-        });
+        self.draw_frame_impl(
+            crate::binding::BuildPass::FrameEntry,
+            crate::binding::Layout::Follows,
+            || marker.set_at_frame_boundary(finalize_phase),
+        );
     }
 
     fn lifecycle_source(&self) -> &LifecycleSource {

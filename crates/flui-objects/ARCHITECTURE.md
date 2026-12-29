@@ -161,12 +161,36 @@ Every region of a paragraph is in that list, with children or without, so the fi
 gains moves no node before it to another identity. The highlight of a selection is painted once more
 over a selected child, which would cover the one behind the glyphs.
 
+One answer (`RenderParagraph::reading`) says whether the paragraph is read as nothing, as a label or by
+regions, and its configuration, its regions and its runs go by it. One that routes a link is read by
+regions also where it says nothing (`harness_paragraph_reads_a_routed_link_that_says_nothing`).
+
 A selectable paragraph whose words every span silences publishes no runs, and its children are read
 (`harness_paragraph_reads_the_children_of_a_silenced_text`). The box clips the children where it
 clips the text, so `set_overflow` asks for semantics again when there are any
 (`harness_paragraph_reads_its_children_by_the_box_that_clips_them`).
 
 **Tests:** `harness/inline_children.rs`, and in `flui-widgets` `inline_content.rs`.
+
+### A field shows a child at each of its placeholders and scrolls it with the text
+
+`RenderEditable` is given its text with the byte offset of each placeholder's U+FFFC in it
+(`set_text`), and the n-th child stands at the n-th (ADR-0452 §5). It measures, places and records its
+children by the functions a paragraph does (`text/inline_children.rs`, `InlineParts`), each aligned to
+the baseline of the words, and no wider than its lines or, on the one line that does not break, than
+the field. A caret, a selection and a deletion count a child as the one character it stands for.
+
+A child's offset is its place in the laid-out text. The position of the field is moved between two
+layouts by what shares it, the scrollable of a field of many lines or the focus on a child, which
+repaints and lays nothing out, so paint, the hit test and `apply_paint_transform` take the scroll off
+when they read the place. The field answers its own box as the clip of each child, so one scrolled out
+of it is neither hit nor read, and paint leaves it out. The highlight of a selected child is painted
+over it, as in a paragraph.
+
+Offsets that name no placeholder's character place no child, and the layout then fails by the count.
+
+**Tests:** `harness/editable_inline_children.rs`, the shared row of `harness/shown.rs`, and in
+`flui-widgets` `field_chips.rs`.
 
 ### A paragraph's links are parts of its hit and nodes of their own
 
@@ -268,6 +292,18 @@ destroyed under the same `FirstPanic` containment (ADR-0281 §3).
 `harness_viewport_reports_what_its_offset_raises` and
 `harness_viewport_replacement_finishes_subscription_migration_after_failure`
 cover the three viewport types, competing failures, stale callbacks and recovery.
+
+### A viewport lays out at a whole device pixel of its offset
+
+Every viewport reads its offset through `ScrollRange::layout_pixels`
+(`src/sliver/viewport/core.rs`, ADR-0425 §6): content moves by whole device
+pixels, so a row keeps its device height and the engine replays its recording,
+while the offset, its metrics and the physics stay exact. An end of the range is
+laid out as it is, so the last row meets the viewport's end. A row's place on
+screen and the exact offset differ by up to half a device pixel, which a reveal
+does not count in yet ([gaps](../../docs/gaps.md)).
+`harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset` covers the
+three viewport types at four ratios.
 
 ### A viewport is a repaint boundary
 
@@ -578,11 +614,12 @@ change of the flag republishes semantics only when the visit changes
 (`harness_static_opacity_changes_report_their_exact_impact`).
 Nonzero opacity retains accessibility even
 when raster alpha rounds toward zero. Box opacity retains its independent
-pointer hit-testing contract. `RenderSliverOffstage` excludes the whole
-hidden subtree while retaining child layout. The assembled-tree and stale
+pointer hit-testing contract. `RenderOffstage`, in either tree, excludes the whole
+hidden subtree and its input regions while retaining child layout. The assembled-tree and stale
 action contracts are pinned by
 `harness_static_opacity_visibility_controls_semantics_and_actions` and
-`harness_sliver_offstage_removes_hidden_semantics_and_stale_actions`.
+`harness_sliver_offstage_removes_hidden_semantics_and_stale_actions`, the regions by
+`harness_offstage_reports_no_input_region`.
 
 `RenderVisibility` lays its child out even when hidden. Its child participates
 in semantics only when visible or explicitly retained with `maintain_semantics`.
@@ -794,7 +831,7 @@ drops the drawn copy once the track rests at the reported time on the sample its
 rests away from it stays drawn, or dropping it would move the child) and keeps the stated one, so
 the widget stating the same track again changes nothing.
 flui-widgets' `motion_tracks` contract pins the hit and the settle through `AnimatedSlide`.
-`RenderAnimatedOpacity::set_track` does the same for an alpha: the node owns an `OpacityLayer` that
+`RenderAnimatedOpacity::with_track` does the same for an alpha: the node owns an `OpacityLayer` that
 carries the `MotionTrack` until it settles, over a sample of nothing too, while semantics read the
 sample (`harness_animated_opacity_states_its_fade`).
 `RenderAnimatedBlur` does it for the standard deviation of a blur. Its layer stays at a deviation of
@@ -802,10 +839,10 @@ zero, which the engine draws with no group and a tick's damage does not widen fo
 of the motion, so the enclosing boundary is painted once as a motion starts and once as it rests, where the
 step of that reach differs, and never between
 (`harness_animated_blur_states_its_sample_and_its_track`).
-`RenderAnimatedBackdropBlur` shares its `BlurMotion` and records a backdrop scope in its paint, so it is stated and settled by a
+`RenderAnimatedBackdropBlur` reads its strength alike and records a backdrop scope in its paint, so it is stated and settled by a
 paint of the boundary, and at zero reads no backdrop (`harness_animated_backdrop_blur_states_its_sample_and_its_track`).
-`RenderAnimatedClip` does it for the radius of the corners it cuts its child to, by arcs or by a superellipse; both blurs and it
-keep the sample, the track and its settling in one `ScalarMotion` (`harness_animated_clip_states_its_sample_and_its_track`).
+`RenderAnimatedClip` does it for the sides and the corners it cuts its child to (`InsetClip`), by arcs or by a superellipse; both blurs
+and it keep the value, the track and its settling in a `Tracked` field (`harness_animated_clip_states_its_sample_and_its_track`).
 
 The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value
 `Cell` records, without atomic buffers or reader/writer spin loops. A ticket
@@ -832,14 +869,13 @@ distinguishing a stale retained transform from successful rasterization.
 factor, a stack rectangle) or a decoration would otherwise rebuild its child
 subtree each tick, as a rebuild-per-tick builder does.
 
-**Choice:** `RenderAnimatedAlign`, `RenderAnimatedInset` and
-`RenderAnimatedDecoratedBox` each own their proxy and a cached sample
-(`src/animation_sample.rs`): the listener reads the animation, publishes a
-changed, admitted value and marks layout (align, inset) or paint (decoration)
-on that node only. Frame walks read the cache; a non-finite layout sample is
-refused and the last one stays; the listener holds the proxy weakly.
-`RenderAnimatedAlign` delegates to a `RenderAlign` carrying the resolved
-configuration rather than duplicating its sizing rules. `RenderAnimatedInset`
+**Choice:** `RenderAnimatedDecoratedBox` holds its decoration in a `Tracked` field (ADR-0521 §6), whose
+change marks paint. `RenderAnimatedAlign` and `RenderAnimatedInset`, whose value changes layout, each
+own their proxy and a cached sample (`src/animation_sample.rs`): the listener reads the animation,
+publishes a changed, admitted value and marks layout on that node only. Frame walks read the cache; a
+non-finite sample is refused and the last one stays; the listener holds the proxy weakly.
+`RenderAnimatedAlign` sizes itself by the function `RenderAlign` does (`extent_around`).
+`RenderAnimatedInset`
 admits negative insets, which `RenderPadding` rejects, because a positioned
 stack child may sit partly outside its stack. Filling its stack slot exactly,
 it hides that overflow from the stack's clip, so it clips the child to its own
@@ -859,7 +895,7 @@ answer, written when layout commits"
 `alignment × free space`, and offsets add along the paint, semantics and
 hit-test walks.
 
-**Choice:** `AligningShiftedBox::dry_child_offset` (shared by every aligning
+**Choice:** `aligned_offset` in `src/layout/shifted_box.rs` (shared by every aligning
 box, live and dry) limits each offset component to `f64::MAX / 2^20` in the
 negative direction and, in the forward direction, to `(f64::MAX − child
 extent) / 2^20` capped at the same bound, and the dry baseline saturates at
@@ -1273,7 +1309,7 @@ pin these rules, and the tree sliver is one of the shown family's lazy slivers
 ### Lazy slivers lay out a pinned child outside the band
 
 `RenderSliverList`, `RenderSliverVariedExtentList`, `RenderTreeSliver`, `RenderSliverFixedExtentList`,
-`RenderSliverGrid` and `RenderSliverCarousel` share `PinnedChildren<K>`
+`RenderSliverGrid`, `RenderSliverCarousel` and `RenderSliverWheel` share `PinnedChildren<K>`
 (`sliver/pinned.rs`). The host hands each the indices of its pinned residents outside the
 region it committed (`set_pinned`), ascending; after the band, the sliver lays every such
 attached child out under the band's child constraints, at the place the band would give
@@ -1282,7 +1318,7 @@ holds; the varied-extent list at its answer, asked once for a row the index
 holds none for and kept beside it, since a pin moves no offset; the tree sliver
 where the reveals put its row, at its answer as the list takes it, with the same
 `PinnedAnswers`),
-`index × item_extent`, the tile layout's cell, or
+`index × item_extent`, the tile layout's cell, the wheel's flat list, or
 the carousel item's rest place on the large keyline. `PinnedChildren::lay_out`
 announces the slots it lays out on the sliver's pass and keeps none.
 
@@ -1314,7 +1350,7 @@ committed layout, so a child is hit where it is painted in every axis and growth
 direction. The pinned child's extent feeds none of the geometry, the anchor
 correction or the measured extents, so the sliver reports the same result pinned
 or not (ADR-0265). `harness_lazy_slivers_keep_a_pinned_child_out_of_band` pins
-all six slivers under both clips; in `tests/harness/shown.rs` the six
+every lazy sliver under both clips; in `tests/harness/shown.rs` the
 `harness_<sliver>_publishes_its_pinned_child_without_painting_it` rows, the
 shared row `harness_<sliver>_hits_and_publishes_a_child_only_where_it_paints`,
 `harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails`,
@@ -1394,6 +1430,28 @@ where the header now hides (`FloatingHeaderState::retarget_hiding_snap`). Both a
 `harness_floating_header_snaps_open_when_released_past_half`. Its layout extent is what is left of it
 past the real scroll offset (`FloatingHeaderSnapMode::Overlay`) or its paint extent (`Scroll`).
 
+### A wheel sliver places its items round a cylinder at layout
+
+`RenderSliverWheel` (`src/sliver/wheel/`, ADR-0544 §2) lays every item of its window out at one
+extent and places it under the scale and offset `WheelGeometry::pose` answers, through
+`SliverLayoutContext::place_child_under`. Paint, hits, semantics and input regions read that one
+placement and the wheel computes nothing in them. Flutter's wheel is a viewport that projects its
+items while it paints.
+
+- **It fills its viewport and stands alone in it.** Its scroll extent is one viewport more than the
+  rest of its last item, so the first and the last item can stand at the centre without padding.
+- **Its window is the items in sight.** It follows from the geometry and the offset and not from the
+  cache extent or the item count, and no item comes or goes inside the viewport:
+  `harness_wheel_window_is_every_item_in_sight`,
+  `harness_wheel_lays_out_its_window_whatever_the_item_count`.
+- **An item turned out of sight is not built.** A pinned one is laid out on its flat place, so that its
+  rectangle is finite, and announced: `harness_wheel_keeps_a_pinned_item_out_of_sight`.
+- **The centre is painted last and hit first.** Consecutive items of one opacity are one group, so a
+  faded wheel opens at most three.
+- **A magnifier is a scale of the distance** and not a second drawing of the band, so an item has one
+  place, one region and one semantics node:
+  `harness_wheel_item_across_the_band_edge_reports_its_regions_once`.
+
 ### A sliver clip is one answer, written when layout commits
 
 `RenderSliverClip<S>` (`RenderSliverClipRect`, `RenderSliverClipRRect`) passes layout through
@@ -1463,12 +1521,13 @@ rows of `harness/sliver_decorated.rs` and the pass-through rows pin it.
 it touches and the field paints the ones it shows
 ([ADR-0492](../../docs/adr/ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)), and clips text, selection,
 composition and caret to the allocated viewport. A field of one line
-(`FieldLines::ONE`) displaces its text sideways by an offset of its own; a field
-of many wraps at its width and displaces it down its lines by the
-`ScrollPosition` it is lent, which `perform_layout` corrects (ADR-0485 §2, the
+(`FieldLines::ONE`) displaces its text sideways and a field of many, which wraps at
+its width, down its lines. Both do so by the `ScrollPosition` they are lent
+(`text/editable/text_scroll.rs`), which `perform_layout` corrects (ADR-0485 §2, the
 rows of `harness/editable_lines.rs`). Painting subtracts the displacement;
 pointer lookup adds it back. Caret movement reveals the active caret without
-changing the allocated size.
+changing the allocated size; a position written elsewhere stays, though the caret
+leaves the view, until the caret or the text changes.
 An absent caret-height override resolves to the shaped height of one line.
 Paint and collapsed-range/IME rectangles use that same resolved height;
 dry layout and intrinsics derive it from their own text measurement. Explicit
@@ -1750,7 +1809,7 @@ Flutter's `RenderProxyBox` is a base class that sizes itself to its child and fo
 query. FLUI has no such object to instantiate. A proxy is a type written as its configuration
 over `Children = Through` (`RenderOpacity`, `RenderClip`, ADR-0521), whose queries `Mounted`
 passes through, or one that implements `RenderBox` with `type Arity = Single`
-(`RenderAnimatedOpacity`, `RenderPhysicalModel` and others of `src/proxy/`, whose
+(`RenderAnimatedTransform`, `RenderPhysicalModel` and others of `src/proxy/`, whose
 leaves and sliver anchor are not proxies) and passes them through
 `flui_rendering::context::proxy_queries`. Nothing of Flutter's
 behaviour is left out. What every box of the catalogue holds is a contract over its row of

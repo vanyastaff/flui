@@ -14,9 +14,11 @@ use flui_foundation::{
     FrameEpoch, IdMint, MonotonicClock as _, PopupId, RenderId, SurfaceGeneration,
 };
 use flui_layer::{
-    BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, MotionTrack, PopupLayer, SceneOp,
-    SceneOwner, SurfaceKey, TrackCadence, TrackTime, TransformLayer, TransformTrack,
+    BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, DamageRegion, MotionTrack, PopupLayer,
+    SceneOp, SceneOwner, SurfaceKey, TextureRegistry, TrackCadence, TrackTime, TransformLayer,
+    TransformTrack,
 };
+use flui_painting::paint::{FilterQuality, Image, TextureId};
 use flui_platform::DisplayColor;
 use flui_platform::popup::{PopupSurface, PopupSurfaceChange};
 use flui_runtime::sink::SubmitVerdict;
@@ -39,6 +41,8 @@ struct Menu {
     epoch: FrameEpoch,
     /// What the page records.
     page: Option<Arc<Chunk>>,
+    /// The texture the page draws, of those of the window.
+    texture: Option<TextureId>,
     /// Whether a track slides the page.
     slides: bool,
     wants: SurfaceWants,
@@ -67,6 +71,7 @@ impl Menu {
             popup: IdMint::new().next().expect("a fresh mint issues"),
             epoch: FrameEpoch::ZERO,
             page: None,
+            texture: None,
             slides: false,
             wants: SurfaceWants::default(),
             now: Instant::now(),
@@ -77,10 +82,34 @@ impl Menu {
     fn recorded(&mut self, of: usize, width: f64) -> Arc<Chunk> {
         let mut canvas = flui_painting::Canvas::new();
         let paint = flui_painting::paint::Paint::fill(flui_painting::styling::Color::RED);
-        canvas.draw_rect(Rect::from_xywh(0.0, 0.0, width, 10.0), &paint);
+        let area = Rect::from_xywh(0.0, 0.0, width, 10.0);
+        if let Some(texture) = self.texture.filter(|_| of == 3) {
+            canvas.draw_texture(texture, area, None, FilterQuality::None, 1.0);
+        } else {
+            canvas.draw_rect(area, &paint);
+        }
         let version = self.owner.writer().next_content_version();
         let version = version.expect("a version");
         Arc::new(Chunk::new(RenderId::new(of), 0, version, canvas.finish()))
+    }
+
+    /// Over an inline executor, with a page that draws a texture of the window's.
+    fn with_texture() -> (Self, flui_layer::TextureRegistration) {
+        let slots = ScriptedSlots::new();
+        let factory = RasterFactory::Scripted(slots.clone());
+        let shared = SharedRasterHost::new(factory, RasterPlacement::Inline);
+        let registry = TextureRegistry::new(Arc::new(|| {}));
+        let texture = registry.register().expect("a texture id");
+        let attach = |host: &mut super::RasterHost| {
+            let config = crate::app::AppConfig::default();
+            let target = Arc::new(FakeWindow::new(1));
+            host.attach_target(target, None, address(), &config, Some(registry), None)
+        };
+        let attached = shared.try_with(attach).expect("the host is idle");
+        attached.expect("the scripted backend attaches any window");
+        let mut menu = Self::over(shared, slots);
+        menu.texture = Some(texture.id());
+        (menu, texture)
     }
 
     /// Record the page anew, for the window's next frame.
@@ -125,10 +154,7 @@ impl Menu {
                 content: Arc::new(content.finish()),
             });
         }
-        let surface = SurfaceKey {
-            size: SIZE,
-            generation: SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new(SIZE, SurfaceGeneration::ZERO);
         self.owner.apply(surface).expect("the scene applies");
         self.epoch = self.epoch.next();
         let (epoch, mut publication, now) = (self.epoch, self.owner.publication(), self.now);
@@ -185,6 +211,16 @@ impl Menu {
             }
         });
         detached.collect()
+    }
+
+    /// Take the panic of a page, which the window reports.
+    fn take_panic(&self) {
+        let held = self.shared.try_with(|host| {
+            let placed = host.placed.as_mut().expect("placed");
+            let window = placed.slots.get_mut(&address()).expect("attached");
+            std::mem::take(&mut window.panic).into_payload()
+        });
+        discard_payload(held.flatten().expect("the window reports it"));
     }
 
     /// When the page is drawn again, from now on.
@@ -294,16 +330,66 @@ fn a_page_that_panics_waits_for_its_next_change() {
     assert_eq!(menu.retry(), None);
     menu.wake(Duration::from_secs(5));
     assert_eq!(menu.drawn(), [false, true]);
-    let held = menu.shared.try_with(|host| {
-        let placed = host.placed.as_mut().expect("placed");
-        let window = placed.slots.get_mut(&address()).expect("attached");
-        std::mem::take(&mut window.panic).into_payload()
-    });
-    discard_payload(held.flatten().expect("the window reports it"));
+    menu.take_panic();
 
     menu.change_page();
     menu.frame();
     assert_eq!(menu.drawn(), [false, true, false, true]);
+}
+
+/// A new image of a texture on a page draws the page again, whole, after the window's frame that
+/// brings it, though the scene changed nothing of the page, and so does the end of the texture. The
+/// slot of the popup draws the textures of its window's.
+///
+/// Red-check: leave `renew_popups` out of `submit`, or `new_image` out of the damage a page is sent
+/// with.
+#[test]
+fn a_new_image_on_a_page_draws_it_again() {
+    let (mut menu, texture) = Menu::with_texture();
+    let image = || Image::from_rgba8(1, 1, vec![255, 0, 0, 255]);
+    texture.submit_frame(image());
+    menu.frame();
+    menu.change(Menu::surface(60));
+    let (popup, config) = menu.slots.attach_configs()[1];
+    assert_eq!(config.textures_of, Some(menu.window));
+    menu.frame();
+    assert_eq!(
+        menu.drawn(),
+        [false, true, false],
+        "nothing new on the page"
+    );
+
+    texture.submit_frame(image());
+    menu.frame();
+    assert_eq!(menu.drawn()[3..], [false, true]);
+    let last = menu.slots.renders().pop();
+    let whole = matches!(last, Some((slot, DamageRegion::Full(_))) if slot == popup);
+    assert!(whole, "{last:?}");
+    menu.frame();
+    assert_eq!(menu.drawn()[5..], [false], "drawn once");
+
+    drop(texture);
+    menu.frame();
+    assert_eq!(menu.drawn()[6..], [false, true]);
+}
+
+/// A page that panicked waits for its next change, and another image on it is one.
+///
+/// Red-check: leave `panicked` as it is in `PopupSlot::take_new_image`.
+#[test]
+fn a_page_that_panicked_is_drawn_with_its_next_image() {
+    let (mut menu, texture) = Menu::with_texture();
+    let image = || Image::from_rgba8(1, 1, vec![255, 0, 0, 255]);
+    texture.submit_frame(image());
+    menu.frame();
+    menu.slots.script_render(ScriptedAnswer::Panic);
+    menu.change(Menu::surface(60));
+    menu.take_panic();
+    menu.frame();
+    assert_eq!(menu.drawn()[2..], [false], "the page waits");
+    texture.submit_frame(image());
+    menu.frame();
+    assert_eq!(menu.drawn()[3..], [false, true]);
 }
 
 /// A popup lets go of its surface when it is released, and with its window, before it: a frame

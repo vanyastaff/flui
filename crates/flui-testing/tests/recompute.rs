@@ -44,6 +44,21 @@ fn a_tree_with_no_stale_result_holds_its_recomputation() {
     assert_eq!(t.recompute().held, HELD, "a recomputed frame holds again");
 }
 
+/// A box of a fixed size keeps its layout while the window around it grows, and is no stale
+/// result for that.
+///
+/// Fails if a node that keeps its layout keeps the constraints it was laid out under too: the
+/// reassemble lays it out under the new ones.
+#[test]
+fn a_box_that_kept_its_layout_through_a_resize_holds_its_recomputation() {
+    let mut t = Tester::mount(Column::new((
+        SizedBox::new(40.0, 20.0).child(ColoredBox::new(Color::rgb(10, 20, 30))),
+        Text::new("Hello"),
+    )));
+    t.resize(1000, 700, std::num::NonZeroU32::MIN);
+    assert_eq!(t.recompute().held, HELD);
+}
+
 /// Work the test queued before the verb is settled before the frame is captured: the settled
 /// frame is the one the queued work presents, not the one before it.
 ///

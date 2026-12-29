@@ -22,6 +22,14 @@ name: Weekly
 #   cli-live-build — `flui create --local` + `flui build desktop` of the
 #                 generated project (FLUI_CLI_LIVE_BUILD=1), the only run of
 #                 the CLI test that compiles a scaffolded app end to end.
+#   red-checks: each break of the code that a test's comment names, applied in
+#                turn: the test must fail (docs/testing.md, "A break a test
+#                names"). One rebuild of a crate per break.
+#   arena-proofs — Kani over the proofs of flui-foundation's frame arena,
+#                 every size and order inside their bounds. The arena changes
+#                 rarely, so a week is soon enough.
+#   random-trees: 20,000 random widget trees no run has seen, edited for ten frames
+#                each (docs/testing.md, "Random widget trees").
 # Runs Monday ~05:17 UTC (off the :00/:30 herd marks). Not a merge gate: a red run keeps the
 # "Weekly run is red" issue open until a green one. Benchmark numbers are not collected
 # here: shared runners are too noisy for a trend, and A/B comparisons happen
@@ -77,15 +85,15 @@ jobs:
           sudo docker image prune --all --force || true
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-nextest@0.9
 
       # Plain `cargo update`: every locked package moves to its newest
-      # SemVer-compatible version that `.cargo/config.toml`'s 7-day
+      # SemVer-compatible version that `.cargo/config.toml`'s 3-day
       # `global-min-publish-age` lets through. `--workspace` would refresh
       # only the members' own entries and leave every dependency where
       # Cargo.lock has it, so the job would test the locked versions.
@@ -136,7 +144,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust nightly
-        uses: dtolnay/rust-toolchain@4fd1da8b0805d2d2e936788875a7d65dbd677dc2 # nightly
+        uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         with:
           components: clippy
 
@@ -177,7 +185,7 @@ jobs:
           sudo docker image prune --all --force || true
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
 
@@ -201,10 +209,10 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-nextest@0.9
 
@@ -216,10 +224,75 @@ jobs:
           FLUI_CLI_LIVE_BUILD: "1"
         run: cargo nextest run -p flui-cli --locked -E 'test(live_desktop_build_produces_an_artifact_on_disk)'
 
+  red-checks:
+    name: the breaks that tests name
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    env:
+      # Each break rebuilds one crate: incremental compilation is most of its speed.
+      CARGO_INCREMENTAL: 1
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9
+
+      - name: cargo run -p red-checks
+        run: cargo run -p red-checks --locked
+
+  arena-proofs:
+    name: proofs of the frame arena (Kani)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+
+      # Kani brings the compiler it is built against; the pin moves both.
+      - name: Install Kani
+        run: |
+          cargo install --locked --version 0.69.0 kani-verifier
+          cargo kani setup
+
+      - name: cargo kani (flui-foundation)
+        run: cargo kani -p flui-foundation --output-format terse
+
+  random-trees:
+    name: random widget trees
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+
+      # cargo test, not nextest, whose limit on one test is minutes.
+      - name: Trees of this run
+        run: |
+          first=$((GITHUB_RUN_NUMBER * 20000))
+          export FLUI_RANDOM_TREES="$first..$((first + 20000))"
+          echo "$FLUI_RANDOM_TREES"
+          cargo test --locked -p flui-widgets --all-features --test widgets_it a_tree_under_edits
+
   report:
     name: report
     # The canary stays out: it fails on what a coming stable release changes.
-    needs: [latest-deps, release-lints, cli-live-build]
+    needs: [latest-deps, release-lints, cli-live-build, red-checks, arena-proofs, random-trees]
     # A run someone cancelled says nothing; a job that hit its timeout is `cancelled` in a run that
     # is not, and is a failure.
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
@@ -243,6 +316,8 @@ jobs:
           outcome: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 'failure' || 'success' }}
           body: >-
             The weekly run failed on main: the workspace against the newest compatible
-            dependencies, clippy in the release profile, or the build of a created project.
+            dependencies, clippy in the release profile, the build of a created project, a test
+            that does not notice the break its comment names, the proofs of the frame arena, or a
+            random widget tree that differs from a fresh mount of it.
             The run names the job, and a cancelled one ran out of its time:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

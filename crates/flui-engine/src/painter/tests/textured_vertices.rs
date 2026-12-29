@@ -288,9 +288,10 @@ fn an_image_over_a_mesh_is_not_cut_by_the_box_of_its_bounds() {
         path.line_to(Point::from(corner));
     }
     path.close();
-    let filled = render(&mut painter(), |canvas| canvas.draw_path(&path, &paint));
+    let aliased = paint.with_anti_alias(false);
+    let filled = render(&mut painter(), |canvas| canvas.draw_path(&path, &aliased));
     let ends = [9, 10].map(|y| alpha(&filled, 25, y));
-    assert_eq!(ends, [0, 255], "a filled path");
+    assert_eq!(ends, [0, 255], "a path in triangles");
 }
 
 /// A mesh without texture coordinates samples the image at each vertex's position: under
@@ -458,7 +459,7 @@ fn a_panicking_subscriber_at_the_refusal_leaves_the_next_frame_working() {
 /// A 3D card whose `KTX2` image has no level that fits the texture side is
 /// reported once the frame is finished, not dropped without a word.
 ///
-/// Red-check: return `None` without `note_unsampled` in `load_material_image` and the
+/// Red-check: return `None` without `note_unsampled` in `load_whole` and the
 /// count stays `0`.
 #[test]
 fn a_material_image_without_a_level_that_fits_is_reported() {

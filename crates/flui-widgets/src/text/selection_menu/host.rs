@@ -21,7 +21,7 @@ use super::{
 use crate::interaction::actions::{
     Action, ActionChain, ActionOutcome, ErasedAction, ShowContextMenuIntent,
 };
-use crate::interaction::{GestureCommand, MenuCause, MenuItem, MenuPresenter, MenuRequest};
+use crate::interaction::{GestureCommand, Menu, MenuCause, MenuItem, MenuPresenter, MenuRequest};
 use crate::localization::Directionality;
 use crate::semantics::Semantics;
 
@@ -252,7 +252,7 @@ impl MenuHost {
         if items.is_empty() {
             return false;
         }
-        presenter.present(ctx, MenuRequest::new(items, cause, position));
+        presenter.present(ctx, MenuRequest::new(Menu::flat(items), cause, position));
         true
     }
 

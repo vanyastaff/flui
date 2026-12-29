@@ -51,6 +51,7 @@ use flui_foundation::{
     IdMint, MonotonicClock, SurfaceGeneration,
     geometry::DeviceSize,
     panic::{FirstPanic, discard_payload},
+    sync::crossing,
 };
 use flui_layer::{FullReason, ResyncReason, SceneSnapshot, TrackTime};
 
@@ -188,6 +189,8 @@ struct ExecutorSlot {
     /// Whether the slot presents to a window's surface, which only its owner
     /// can replace.
     window: bool,
+    /// The slot whose external textures it draws, where not its own ([`SlotConfig::textures_of`]).
+    textures_of: Option<SlotId>,
     /// The frame the slot draws again at each tick while its tracks move (ADR-0439 §3).
     tracked: Option<tracks::TrackedScene>,
     /// What the window shows of a moving scene; `None` for one at rest or with no track, and
@@ -296,6 +299,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         shared: Arc<SharedState>,
         lifecycle: Receiver<Lifecycle>,
     ) -> Self {
+        let fault_rebuilds = verdict::FaultRebuilds::of(backend.device_request_refusal());
         Self {
             backend,
             shared,
@@ -304,7 +308,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             read_at: std::cell::Cell::new(read_at),
             clock,
             rebuilds: DeviceRebuilds::default(),
-            fault_rebuilds: verdict::FaultRebuilds::default(),
+            fault_rebuilds,
             device_answered,
             request_ids: IdMint::new(),
             idle: idle::Idle::Released,
@@ -448,10 +452,10 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 .ask_backend(&mut first, || self.backend.reclaim(level));
         }
         while self.shared.work_goes_on()
-            && let Some(message) = self
-                .lifecycle
-                .as_ref()
-                .and_then(|queue| queue.try_recv().ok())
+            && let Some(message) = self.lifecycle.as_ref().and_then(|queue| {
+                crossing();
+                queue.try_recv().ok()
+            })
         {
             outcome.commands += 1;
             outcome.settled += match message {
@@ -653,6 +657,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // Every send that saw the executor running has queued its command by
         // now, and every later one answers `Gone`: draining the queue answers
         // every command a send accepted.
+        crossing();
         let queue = self.lifecycle.take();
         for message in queue.iter().flat_map(Receiver::try_iter) {
             let inbox = match message {
@@ -682,6 +687,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             };
             settled += close(&inbox, &mut first);
         }
+        crossing();
         drop(queue);
         // A dead executor still takes its slots down here, the one backend
         // call it makes after the call it died during: the surfaces go with
@@ -742,6 +748,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 full_redraw: Some(FullReason::FirstFrame),
                 warned_size: None,
                 window,
+                textures_of: config.textures_of,
                 tracked: None,
                 tracks_seen: None,
                 rest_told: None,
@@ -851,13 +858,11 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let mut now = self.now(first);
         // An executor that died while it read the device or the clock asks for no device.
         if self.shared.work_goes_on() && self.rebuilds.is_due(now) {
-            if !self.backend.can_request_devices() {
+            if let Some(cause) = self.backend.device_request_refusal() {
                 // No request can be answered here: give up at once instead of
                 // walking the backoff (the web, ADR-0305 §8).
                 self.rebuilds.give_up();
-                failure = Some(Error::DeviceRequestRefused {
-                    cause: DeviceRequestRefusal::NotOnThisBackend,
-                });
+                failure = Some(Error::DeviceRequestRefused { cause });
                 failed = Some(FailedRebuild::GivenUp);
             } else if let Ok(raw) = self.request_ids.next() {
                 let ticket = DeviceRequestId::new(raw);
@@ -1181,15 +1186,18 @@ impl<B: RasterBackend> RasterExecutor<B> {
         };
         held.owe_full(RESET);
         let mut caught = FirstPanic::new();
-        let released = caught.contain(|| backend.release(slot)).is_some();
+        caught.contain(|| backend.release(slot));
         // Counted once the backend let go of the surface, or panicked at it: an owner
         // that waits gives the window's surface back now.
-        let mut state = held.inbox.lock();
-        state.pending_releases = state.pending_releases.saturating_sub(1);
-        drop(state);
-        if !released {
-            hold_panic(&held.inbox, caught, first);
-        }
+        let failure = caught.into_caught().map(SlotFailure::Panicked);
+        let extra = {
+            let mut state = held.inbox.lock();
+            state.pending_releases = state.pending_releases.saturating_sub(1);
+            let extra = failure.and_then(|failure| state.hold_failure(failure));
+            drop(state);
+            extra
+        };
+        retire(None, extra, first);
     }
 
     fn restore(
@@ -1229,12 +1237,15 @@ impl<B: RasterBackend> RasterExecutor<B> {
             // surface.
             Some(Err(error)) => (
                 over_limit(&error).map_or(SurfaceEvent::RestoreRefused, SurfaceEvent::OverLimit),
-                Some(error),
+                Some(SlotFailure::Refused(error)),
             ),
             // The newest restore was not refused: it panicked, which the
             // owner hears as the slot's held panic, and the slot still wants
             // a surface.
-            None => (SurfaceEvent::RestorePanicked, None),
+            None => (
+                SurfaceEvent::RestorePanicked,
+                caught.into_caught().map(SlotFailure::Panicked),
+            ),
         };
         let (settled, extra) = {
             let mut state = held.inbox.lock();
@@ -1245,19 +1256,14 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 state.surface = state.surface.on(event);
             }
             let settled = state.generation == generation && state.surface.size.is_settled();
-            let extra = match failure {
-                Some(error) => state.hold_failure(SlotFailure::Refused(error)),
-                None => None,
-            };
+            // Under the hold that says the surface is gone, so an owner that
+            // reads one has the other.
+            let extra = failure.and_then(|failure| state.hold_failure(failure));
             drop(state);
             (settled, extra)
         };
         if settled {
             held.applied = generation;
-        }
-        if event == SurfaceEvent::RestorePanicked {
-            hold_panic(&held.inbox, caught, first);
-            return;
         }
         let refused = matches!(
             event,

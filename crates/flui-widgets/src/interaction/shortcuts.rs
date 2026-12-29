@@ -69,11 +69,11 @@ pub type ShortcutCallback = Rc<dyn Fn(&mut EventContext<'_>)>;
 /// usable with AltGraph. A source-composing key never matches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SingleActivator {
-    trigger: Key,
-    control: bool,
-    shift: Option<bool>,
-    alt: bool,
-    meta: bool,
+    pub(super) trigger: Key,
+    pub(super) control: bool,
+    pub(super) shift: Option<bool>,
+    pub(super) alt: bool,
+    pub(super) meta: bool,
     include_repeats: bool,
     on_release: bool,
 }
@@ -216,9 +216,11 @@ impl SingleActivator {
 
     /// Whether a command chord typed on a layout without Latin letters is the
     /// chord's Latin letter or digit by its physical key: Ctrl+С on a Russian
-    /// layout is Ctrl+C. Only a Control or Meta activator qualifies, and only
+    /// layout is Ctrl+C. Only a Control, Meta or Alt activator qualifies, and only
     /// when the layout produced a non-ASCII character, so a layout that has
     /// the letter (AZERTY, Dvorak) keeps matching by what the key produced.
+    /// Alt by itself asks for a letter of another script, since Option on
+    /// Apple's systems types marks and accented letters on a Latin layout too.
     ///
     /// [`overlaps`](Self::overlaps) cannot see this branch: which character a
     /// layout puts on a physical key is not known from the activators alone,
@@ -231,7 +233,12 @@ impl SingleActivator {
         let Key::Character(trigger) = &self.trigger else {
             return false;
         };
-        (self.control || self.meta)
+        let of_another_script = || {
+            let mut typed = produced.as_str().chars();
+            typed.all(|typed| typed.is_alphabetic() && typed > LAST_LATIN)
+        };
+        let command = self.control || self.meta;
+        (command || (self.alt && of_another_script()))
             && !produced.as_str().is_ascii()
             && latin_of_code(event.code).is_some_and(|latin| {
                 let shifted = event.modifiers.contains(Modifiers::SHIFT);
@@ -260,9 +267,13 @@ impl SingleActivator {
     }
 }
 
+/// The end of the block Latin Extended-B, past the accented letters a keyboard
+/// types.
+const LAST_LATIN: char = '\u{24F}';
+
 /// The letter, digit or punctuation mark a US layout puts on the physical key
 /// `code`.
-fn latin_of_code(code: Code) -> Option<&'static str> {
+pub(crate) fn latin_of_code(code: Code) -> Option<&'static str> {
     let name = code.as_str();
     if let Some(tail) = name
         .strip_prefix("Key")
@@ -830,6 +841,42 @@ pub(crate) fn reserved_key(
     }
 }
 
+/// Whether `activator` moves the focus, activates, dismisses or types on
+/// `platform`: a key no command may have, a menu bar's either.
+pub(crate) fn works_the_interface(platform: TargetPlatform, activator: &SingleActivator) -> bool {
+    match reserved_key(platform, activator) {
+        None | Some(ReservedKey::Back | ReservedKey::Close) => false,
+        Some(ReservedKey::Traversal | ReservedKey::Escape) => true,
+        Some(ReservedKey::TextEditing) => {
+            matches!(activator.trigger, Key::Character(_)) && !activator.control && !activator.meta
+        }
+    }
+}
+
+/// Offer `event`, a chord that edits text on `platform`, to what answers it at
+/// `node`, as [`DefaultFocusTraversal`] would: for a menu bar, which hears the
+/// chord before those bindings do. `None` where nothing there is bound to it:
+/// an action that cannot run now keeps the chord, so that undo in a field with
+/// nothing left to undo does not go on to undo something else.
+pub(crate) fn offer_text_chord(
+    ctx: &mut EventContext<'_>,
+    node: &FocusNode,
+    platform: TargetPlatform,
+    event: &KeyEvent,
+) -> Option<KeyEventResult> {
+    let chain = chain_at(node)?;
+    let platform = platform_at(node).unwrap_or(platform);
+    let (_, intent) = text_bindings(platform)
+        .into_iter()
+        .find(|(activator, _)| activator.matches(event))?;
+    let intent: &dyn Any = &*intent;
+    let _bound = chain.get(intent.type_id())?;
+    Some(match resolve(&chain, intent) {
+        Some(action) => action.invoke_for_key(ctx, intent),
+        None => KeyEventResult::Ignored,
+    })
+}
+
 fn same_modifiers(a: &SingleActivator, b: &SingleActivator) -> bool {
     a.control == b.control
         && a.alt == b.alt
@@ -883,16 +930,22 @@ impl ConventionBindings {
 /// context menu.
 fn convention_bindings(platform: TargetPlatform) -> Vec<Binding> {
     let once = |activator: SingleActivator| activator.allow_repeats(false);
-    let mut bindings: Vec<Binding> = vec![(
-        command_activator(platform, "a"),
-        Rc::new(SelectAllTextIntent),
-    )];
+    let mut bindings = text_bindings(platform);
     for activator in back_activators(platform) {
         bindings.push((once(activator), Rc::new(BackIntent)));
     }
     for activator in ShowContextMenuIntent::default_keys(platform) {
         bindings.push((activator, Rc::new(ShowContextMenuIntent)));
     }
+    bindings
+}
+
+/// The chords that edit text on `platform`.
+fn text_bindings(platform: TargetPlatform) -> Vec<Binding> {
+    let mut bindings: Vec<Binding> = vec![(
+        command_activator(platform, "a"),
+        Rc::new(SelectAllTextIntent),
+    )];
     for (activator, binding) in clipboard_activators(platform) {
         let intent: Rc<dyn Intent> = match binding {
             ClipboardBinding::Copy => Rc::new(CopySelectionTextIntent::Copy),

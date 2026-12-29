@@ -1,4 +1,4 @@
-// Compact 60-byte axis-aligned glyph shader for painter's-order early-Z
+// The letters of `glyph_instanced.wgsl` for painter's-order early-Z
 // pass 2: no affine matrix multiply, hardware early-Z depth test
 // (`LessEqual`); its clip slot and scissor ride in the instance (ADR-0427 §3).
 // Its glyphs are read off the atlas as `glyph_instanced.wgsl` reads them
@@ -9,11 +9,12 @@ struct VertexInput {
 }
 
 struct InstanceInput {
-    @location(2) dst_rect: vec4<f32>, // [x, y, w, h] in device pixels
-    @location(3) atlas_z: vec4<f32>,  // [u, v, page, z]
-    @location(4) color: vec4<f32>,    // straight-alpha [r, g, b, a]
-    @location(5) clip_id: u32,        // index into @group(2) clip_table (0 = unclipped)
-    @location(6) scissor: vec2<u32>,  // `pack_texel_scissor`
+    @location(2) at: vec2<f32>,             // left top, in device pixels
+    @location(3) size_and_texel: vec4<u32>, // [width, height, u, v]
+    @location(4) color: vec2<u32>,          // `letterColor`
+    @location(5) page_and_clip: u32,        // `letterPage`, `letterClip`
+    @location(6) depth_z: f32,
+    @location(7) scissor: vec2<u32>,        // `pack_texel_scissor`
 }
 
 struct VertexOutput {
@@ -37,23 +38,24 @@ var<uniform> viewport: Viewport;
 @vertex
 fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     var out: VertexOutput;
-    let size = instance.dst_rect.zw;
+    let size = vec2<f32>(instance.size_and_texel.xy);
     let world_pos = clampToTexelScissor(
-        instance.dst_rect.xy + vertex.position * size,
+        instance.at + vertex.position * size,
         instance.scissor,
         viewport.root_origin,
     );
     let clip_x = ((world_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
     let clip_y = 1.0 - ((world_pos.y - viewport.root_origin.y) / viewport.size.y) * 2.0;
-    out.position = vec4<f32>(clip_x, clip_y, instance.atlas_z.w, 1.0);
+    out.position = vec4<f32>(clip_x, clip_y, instance.depth_z, 1.0);
 
-    let page = u32(instance.atlas_z.z);
-    out.uv = (instance.atlas_z.xy + world_pos - instance.dst_rect.xy) / glyphPageSize(page);
+    let page = letterPage(instance.page_and_clip);
+    let clip_id = letterClip(instance.page_and_clip);
+    out.uv = (vec2<f32>(instance.size_and_texel.zw) + world_pos - instance.at) / glyphPageSize(page);
     out.world_pos = world_pos;
-    out.clip_place = placeInClip(instance.clip_id, world_pos);
-    out.clip_id = instance.clip_id;
+    out.clip_place = placeInClip(clip_id, world_pos);
+    out.clip_id = clip_id;
     out.page = page;
-    out.color = instance.color;
+    out.color = letterColor(instance.color, instance.page_and_clip);
     return out;
 }
 

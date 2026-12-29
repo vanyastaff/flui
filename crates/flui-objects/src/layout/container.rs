@@ -49,6 +49,7 @@ use std::sync::Arc;
 
 use flui_foundation::Single;
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Matrix4, Offset, Point, Rect, Size};
+use flui_layer::{ColorTrack, TrackTime};
 use flui_painting::Alignment;
 use flui_painting::styling::BoxDecoration;
 use flui_painting::styling::Color;
@@ -61,12 +62,12 @@ use flui_rendering::{
         BoxDryBaselineContext, BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext,
         BoxLayoutContext, PaintContext,
     },
+    layout::Room,
     parent_data::BoxParentData,
     traits::{Motion, PaintEffects, RenderBox, TextBaseline},
 };
 
 use crate::decoration_paint::paint_decoration;
-use crate::layout::align::positioned_box_size;
 use crate::layout::transform::{
     matrix_collapses, offset_of_unlayered, paint_transform, transform_owns_layer,
 };
@@ -98,6 +99,8 @@ pub struct RenderContainer {
     padding: Option<EdgeInsets>,
     margin: EdgeInsets,
     color: Option<Color>,
+    /// The track that draws the colour's way to `color`, and whether it has been drawn to its end.
+    color_track: Option<(ColorTrack, bool)>,
     /// Shared with the `flui_widgets::Container` view that set it through
     /// [`set_shared_decoration`](Self::set_shared_decoration): the element keeps that view, so
     /// the decoration is held once, not once in the view and again here.
@@ -128,7 +131,7 @@ pub struct RenderContainer {
     /// (0 = alphabetic, 1 = ideographic).
     child_baselines: [Option<f64>; 2],
     /// The inset of the content from the decorated area that the last layout used: `padding`
-    /// plus the decoration border's resolved widths ([`Self::padding_at`]).
+    /// plus what of the decoration border lies inside the box ([`Self::padding_at`]).
     layout_padding: EdgeInsets,
 }
 
@@ -149,8 +152,8 @@ impl RenderContainer {
     }
 
     /// The inset of the content from the decorated area: `padding`, zero when unset, plus the
-    /// decoration border's widths resolved at the ratio `ratio` answers (ADR-0425 §5), so the
-    /// child meets the inner edge of the band `paint` draws. `ratio` is asked only when the
+    /// part of the decoration border inside the box at the ratio `ratio` answers (ADR-0425 §5), so
+    /// the child meets the inner edge of the band `paint` draws. `ratio` is asked only when the
     /// decoration has a border, so a container without one is not laid out again when the
     /// ratio changes. Layout geometry does not depend on whether `padding` was ever set; only
     /// [`hit_test`](RenderBox::hit_test) does.
@@ -254,6 +257,33 @@ impl RenderContainer {
         }
         self.color = color;
         RenderUpdateImpact::PAINT
+    }
+
+    /// States the whole motion of the background colour, drawn in place of [`color`](Self::color)
+    /// until it settles, and only where that is set: the caller sets the colour the track rests at
+    /// (ADR-0439 §2). The raster side then draws the motion with no frame from this tree and no
+    /// paint of the container. The same track stated again after it settled is not drawn again.
+    pub fn set_color_track(&mut self, track: Option<ColorTrack>) -> RenderUpdateImpact {
+        if self.color_track.as_ref().map(|(track, _)| track) == track.as_ref() {
+            return RenderUpdateImpact::NONE;
+        }
+        let drawn = self.drawn_color_track().is_some();
+        self.color_track = track.map(|track| (track, false));
+        if drawn || self.drawn_color_track().is_some() {
+            RenderUpdateImpact::PAINT
+        } else {
+            RenderUpdateImpact::NONE
+        }
+    }
+
+    /// The track the background is drawn by: `None` without one or without a colour, and once the
+    /// raster side drew it settled.
+    #[must_use]
+    pub fn drawn_color_track(&self) -> Option<&ColorTrack> {
+        match &self.color_track {
+            Some((track, false)) if self.color.is_some() => Some(track),
+            _ => None,
+        }
     }
 
     /// Sets the decoration painted behind the child.
@@ -567,8 +597,7 @@ impl RenderBox for RenderContainer {
             // content constraints directly and the box is exactly its size.
             let (align_offset, content_size) = if let Some(alignment) = self.alignment {
                 let child_size = ctx.layout_child(0, content_constraints.loosen())?;
-                let content_size =
-                    positioned_box_size(&content_constraints, child_size, None, None);
+                let content_size = Room::from(content_constraints).fill(child_size);
                 (
                     alignment.along_size(content_size - child_size),
                     content_size,
@@ -701,7 +730,7 @@ impl RenderBox for RenderContainer {
             match self.alignment {
                 Some(_) => {
                     let child_size = ctx.child_dry_layout(0, content_constraints.loosen())?;
-                    positioned_box_size(&content_constraints, child_size, None, None)
+                    Room::from(content_constraints).fill(child_size)
                 }
                 None => ctx.child_dry_layout(0, content_constraints)?,
             }
@@ -731,8 +760,7 @@ impl RenderBox for RenderContainer {
             Some(alignment) => {
                 let loose = content_constraints.loosen();
                 let child_size = ctx.child_dry_layout(0, loose)?;
-                let content_size =
-                    positioned_box_size(&content_constraints, child_size, None, None);
+                let content_size = Room::from(content_constraints).fill(child_size);
                 let dy = alignment.along_size(content_size - child_size).dy;
                 (loose, dy)
             }
@@ -770,10 +798,27 @@ impl RenderBox for RenderContainer {
             paint_decoration(ctx, decoration, rect, DecorationPaintOptions::default());
         }
         if let Some(color) = self.color {
-            ctx.draw_within(rect, |canvas| canvas.draw_rect(rect, &Paint::fill(color)));
+            let fill = |ctx: &mut PaintContext<'_, Single>, color| {
+                ctx.draw_within(rect, |canvas| canvas.draw_rect(rect, &Paint::fill(color)));
+            };
+            match self.drawn_color_track() {
+                Some(track) => ctx.with_tint(track.clone(), |ctx| fill(ctx, Color::WHITE)),
+                None => fill(ctx, color),
+            }
         }
         if self.has_child {
             ctx.paint_child_at(self.child_offset + shift);
+        }
+    }
+
+    /// The colour is drawn as set again.
+    fn track_settled(&mut self, at: TrackTime) -> RenderUpdateImpact {
+        match &mut self.color_track {
+            Some((track, settled @ false)) if track.settles_at() <= at => {
+                *settled = true;
+                RenderUpdateImpact::PAINT
+            }
+            _ => RenderUpdateImpact::NONE,
         }
     }
 

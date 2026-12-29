@@ -370,7 +370,7 @@ pub enum RasterSendError { Full(RasterCommand), StaleSlot(RasterCommand), Gone(R
 
 ```rust
 // flui-runtime
-pub enum SubmitVerdict { Presented, NoPresent, NotShown, Retry, SurfaceStale, DeviceLost, Failed, Refused, Queued, QueuedReplacing(FrameEpoch) }
+pub enum SubmitVerdict { Presented, NoPresent, NotShown, Retry, SurfaceStale, DeviceLost, Failed, Refused, Skipped, Queued, QueuedReplacing(FrameEpoch) }
 pub struct FrameSettlement { pub address: PresentationAddress, pub epoch: FrameEpoch, pub verdict: SubmitVerdict }
 pub enum Settled { Applied, Stale }
 pub trait FrameSink { fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict; }
@@ -397,12 +397,20 @@ impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> 
   keeps pending stay within the placement's depth and one. Then the executor calls the host's
   wake, with no lock held and contained (`RasterExecutor::step`); the owner drains the record on
   its own thread and calls `settle_frame` after its own borrows are released (ADR-0287 §1).
+- Pointer input and an OS drag's hover that arrive while a presentation's newest tree is not on the
+  screen are held until the tree that was the newest when the first of them came is committed, or a
+  later one: a raster thread that is always one frame behind never shows the newest tree while a
+  presentation animates, and its input arrives one frame late, not when the animation ends. What
+  was held behind the first replays with it, in order, and all of it is hit-tested against the
+  newest layout, which is ahead of the screen by the frames in flight.
 - A settlement whose address or epoch no pending record holds is `Stale`, traced and ignored:
   `FrameEpoch` counts within one runtime's life, and the address carries the runtime's
   generational id.
 - Every pending frame settles on every exit: `NotShown` while the slot has no surface or is
   hidden (§5), `DeviceLost` while the device is lost (§8), `Retry` after a contained panic (§7),
-  `Failed` for each frame still pending when the executor stops or dies (§9). A detached slot's
+  `Failed` for each frame still pending when the executor stops or dies (§9). `Skipped` comes from a
+  host that drops a frame undrawn by its own choice, never from the executor: it takes its own
+  record alone and counts toward no backoff. A detached slot's
   pending records leave with its presentation.
 
 §5. **Pacing, restated per slot.** ADR-0045 decision 3 and the rule of decision 5 stand, per slot:

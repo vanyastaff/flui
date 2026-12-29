@@ -4,13 +4,15 @@
 
 use std::rc::Rc;
 
-use flui_animation::{MotionSpec, ProxyAnimation};
+use flui_animation::{Animation, MotionSpec};
 use flui_foundation::CreationSite;
 use flui_layer::MotionTrack;
-use flui_objects::{RenderAnimatedOpacity, ValueTrack};
+use flui_objects::RenderAnimatedOpacity;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
-use flui_view::{Child, IntoView, RenderObjectContext, RenderView, ViewState, impl_render_view};
+use flui_view::{
+    Child, ConfiguredView, IntoView, RenderObjectContext, ViewState, impl_render_view,
+};
 
 use crate::animated::implicitly_animated::MotionBuilder;
 use crate::animated::tracked_motion::TrackedMotion;
@@ -71,7 +73,7 @@ impl std::fmt::Debug for AnimatedOpacity {
 #[derive(Debug)]
 pub struct AnimatedOpacityState {
     motion: TrackedMotion<f64>,
-    proxy: ProxyAnimation<f64>,
+    source: Rc<dyn Animation<f64>>,
     child: Child,
 }
 
@@ -81,10 +83,10 @@ impl StatefulView for AnimatedOpacity {
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         // A non-finite opacity paints as transparent.
         let motion = TrackedMotion::new("AnimatedOpacity", self.opacity, 0.0, &self.motion, ctx);
-        let proxy = ProxyAnimation::new(Rc::new(motion.stream()));
+        let source = Rc::new(motion.stream());
         AnimatedOpacityState {
             motion,
-            proxy,
+            source,
             child: self.child.clone(),
         }
     }
@@ -101,7 +103,7 @@ impl ViewState<AnimatedOpacity> for AnimatedOpacityState {
 
     fn build(&self, _view: &AnimatedOpacity, _ctx: &dyn BuildContext) -> impl IntoView {
         AnimatedOpacityRenderView {
-            proxy: self.proxy.clone(),
+            source: Rc::clone(&self.source),
             track: self.motion.track(),
             child: self.child.clone(),
         }
@@ -120,8 +122,8 @@ impl ViewState<AnimatedOpacity> for AnimatedOpacityState {
 /// Injects the persistent value stream into a persistent render object.
 #[derive(Clone)]
 struct AnimatedOpacityRenderView {
-    proxy: ProxyAnimation<f64>,
-    track: Option<ValueTrack>,
+    source: Rc<dyn Animation<f64>>,
+    track: Option<MotionTrack>,
     child: Child,
 }
 
@@ -132,34 +134,18 @@ impl std::fmt::Debug for AnimatedOpacityRenderView {
     }
 }
 
-impl AnimatedOpacityRenderView {
-    fn fade(&self) -> Option<MotionTrack> {
-        match self.track? {
-            ValueTrack::Scalar(track) => Some(track),
-            ValueTrack::Pair(..) => None,
-        }
-    }
-}
-
-impl RenderView for AnimatedOpacityRenderView {
+impl ConfiguredView for AnimatedOpacityRenderView {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderAnimatedOpacity;
+    type Render = RenderAnimatedOpacity;
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        // `always_include_semantics` is false. `AnimatedOpacity`
-        // does not expose a builder for it yet — no call site needs it — so
-        // this is not a widget-configurable knob today.
-        let mut fade = RenderAnimatedOpacity::new(self.proxy.clone(), false);
-        let _ = fade.set_track(self.fade());
-        fade
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         _ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_track(self.fade())
+        _shown: Option<&RenderAnimatedOpacity>,
+    ) -> RenderAnimatedOpacity {
+        // `AnimatedOpacity` has no setting for the semantics of a child at zero opacity: they are
+        // left out.
+        RenderAnimatedOpacity::new(Rc::clone(&self.source)).with_track(self.track)
     }
 
     flui_view::single_child_view_children!();

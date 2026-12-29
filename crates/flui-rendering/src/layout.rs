@@ -5,9 +5,11 @@
 //! children it has and which optional behaviour it adds ([`Hooks`]). The tree holds it in a
 //! [`Mounted`], which is the render object; a view hands it over as a `flui_view::ConfiguredView`.
 //!
-//! The one kind of children so far is [`Through`]: the child is laid out in the node's own
-//! constraints at its origin, in a box tree and in a sliver tree alike, so such a type writes no
-//! layout. A type of any other kind implements [`RenderBox`](crate::traits::RenderBox) or
+//! A type whose child is laid out in its own constraints at its origin has the children [`Through`],
+//! in a box tree and in a sliver tree alike, and writes no layout. A box that gives its one child
+//! another room, or stands it elsewhere, has the children [`One`] and writes one body,
+//! [`BoxLayout::layout`], which lays it out and answers every question about its size. A type of any
+//! other kind implements [`RenderBox`](crate::traits::RenderBox) or
 //! [`RenderSliver`](crate::traits::RenderSliver).
 //!
 //! ```
@@ -34,20 +36,32 @@
 //! ```
 
 mod anchor;
+mod box_layout;
 mod children;
 mod config;
 mod hit;
 mod hooks;
 mod mounted;
-mod through;
+mod node;
+mod room;
+
+mod tracked;
 mod watched;
 
 pub use anchor::SubtreeAnchor;
-pub use children::{Children, Through};
+pub(crate) use box_layout::line_seen_from_above;
+pub use box_layout::{BoxLayout, Kid, KidsOf, Laid};
+pub use children::{Children, InBox, One, Through};
+#[doc(hidden)]
+pub use config::OptionalPart;
 pub use config::RenderConfig;
 pub use hit::{Hit, Targets};
 pub use hooks::{Boundary, Hooks, Line, Shown};
 pub use mounted::{Mounted, Render};
+pub use room::{End, Limit, Room};
 #[doc(hidden)]
-pub use watched::Watches;
+pub use tracked::{Judged, at_each_change};
+pub use tracked::{Reading, Sampled, Track, Tracked};
+#[doc(hidden)]
+pub use watched::{HoldsWatched, Marking, Watches};
 pub use watched::{Source, Watched};

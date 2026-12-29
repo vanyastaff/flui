@@ -38,7 +38,7 @@ Implemented:
   check their target before they act, a `Gesture` plays a pointer, a wheel, a
   trackpad or keys, a `HeldPointer` keeps a contact down between two steps,
   `semantics_action` asks a node for an action by name and `audit` runs the
-  accessibility rules.
+  rules of `audit.screen` (`expect_finding` names one the last frame breaks on purpose).
 - **The widget harness** (`widgets`) — `lay_out`/`LaidOut` for geometry,
   layers and semantics, `harness::mount`/`Harness` for element-tree probes
   and the IME session (`mount_with_ime`), `SignalProbe` for event-callback

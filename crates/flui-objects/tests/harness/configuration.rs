@@ -25,7 +25,9 @@ use flui_painting::paint::{
     BlendMode, Clip, ColorFilter, FilterLength, FilterQuality, ImageFilter, Shader, TextureId,
 };
 use flui_painting::styling::{BoxDecoration, Color};
-use flui_painting::typography::{PlaceholderAlignment, PlaceholderSpan, TextSpan, TextStyle};
+use flui_painting::typography::{
+    PlaceholderAlignment, PlaceholderSpan, TextPosition, TextSpan, TextStyle,
+};
 use flui_painting::{Alignment, BoxFit, ImagePlacement, PaintRecord, PaintValue};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
@@ -92,6 +94,13 @@ fn held<T: Clone + 'static>(value: T) -> ProxyAnimation<T> {
     super::held(value)
 }
 
+fn inset_clip() -> InsetClip {
+    InsetClip {
+        insets: EdgeInsets::new(1.0, 2.0, 3.0, 4.0),
+        ..InsetClip::ZERO
+    }
+}
+
 fn size_motion() -> SizeMotionHandle {
     SizeMotion::new(
         MotionSpec::Curve {
@@ -121,7 +130,7 @@ pub(super) type BuildTree = fn() -> TreeNode;
 /// Each type of `RENDER_OBJECT_TYPES`, with the tree that holds it.
 pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderAlign", || {
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(leaf())
+        box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(leaf())
     }),
     ("RenderSizedBox", || {
         box_node(RenderSizedBox::new(Some(50.0), Some(40.0)))
@@ -169,7 +178,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         )
     }),
     ("RenderPadding", || {
-        box_node(RenderPadding::new(EdgeInsets::all(4.0))).child(leaf())
+        box_node(Mounted::new(RenderPadding::new(EdgeInsets::all(4.0)))).child(leaf())
     }),
     ("RenderCustomSingleChildLayoutBox", || {
         box_node(RenderCustomSingleChildLayoutBox::new(
@@ -195,12 +204,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
                 .with_multi_child_layout_parent_data(super::multi_child_layout_parent_data("body")),
         )
     }),
-    ("RenderCenter", || {
-        box_node(RenderCenter::new()).child(leaf())
-    }),
     ("RenderAspectRatio", || {
-        box_node(RenderAspectRatio::new(AspectRatioFactor::new_unchecked(
-            2.0,
+        box_node(Mounted::new(RenderAspectRatio::new(
+            AspectRatioFactor::new_unchecked(2.0),
         )))
         .child(leaf())
     }),
@@ -208,9 +214,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(RenderBaseline::new(TextBaseline::Alphabetic, 10.0)).child(leaf())
     }),
     ("RenderConstrainedBox", || {
-        box_node(RenderConstrainedBox::new(BoxConstraints::loose(Size::new(
-            30.0, 30.0,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::loose(Size::new(30.0, 30.0)),
+        )))
         .child(leaf())
     }),
     ("RenderContainer", || {
@@ -228,10 +234,13 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderLimitedBox", || {
-        box_node(RenderLimitedBox::width(60.0)).child(leaf())
+        box_node(Mounted::new(RenderLimitedBox::width(60.0))).child(leaf())
     }),
     ("RenderOffstage", || {
-        box_node(RenderOffstage::hidden()).child(leaf())
+        let hidden = || Mounted::new(RenderOffstage::hidden());
+        in_viewport(sliver_node(hidden()).child(
+            sliver_node(RenderSliverToBoxAdapter::new()).child(box_node(hidden()).child(leaf())),
+        ))
     }),
     // One type serves both trees, so its row holds one node in each.
     ("RenderOpacity", || {
@@ -244,22 +253,29 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderVisibility::new(true))).child(leaf())
     }),
     ("RenderAnimatedOpacity", || {
-        box_node(RenderAnimatedOpacity::new(held(0.5), false)).child(leaf())
+        box_node(super::fading(held(0.5), false)).child(leaf())
     }),
     ("RenderAnimatedBackdropBlur", || {
-        box_node(RenderAnimatedBackdropBlur::new(held(2.0))).child(leaf())
+        box_node(Mounted::new(RenderAnimatedBackdropBlur::new(Rc::new(
+            held(2.0),
+        ))))
+        .child(leaf())
     }),
     ("RenderAnimatedBlur", || {
-        box_node(RenderAnimatedBlur::new(held(2.0))).child(leaf())
+        box_node(Mounted::new(RenderAnimatedBlur::new(Rc::new(held(2.0))))).child(leaf())
     }),
     ("RenderAnimatedClipRRect", || {
-        box_node(RenderAnimatedClipRRect::new(held(8.0), Clip::AntiAlias)).child(leaf())
+        box_node(Mounted::new(RenderAnimatedClipRRect::new(
+            Rc::new(held(inset_clip())),
+            Clip::AntiAlias,
+        )))
+        .child(leaf())
     }),
     ("RenderAnimatedClipRSuperellipse", || {
-        box_node(RenderAnimatedClipRSuperellipse::new(
-            held(8.0),
+        box_node(Mounted::new(RenderAnimatedClipRSuperellipse::new(
+            Rc::new(held(inset_clip())),
             Clip::AntiAlias,
-        ))
+        )))
         .child(leaf())
     }),
     ("RenderAnimatedTransform", || {
@@ -281,9 +297,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderAnimatedDecoratedBox", || {
-        box_node(RenderAnimatedDecoratedBox::new(held(
-            BoxDecoration::with_color(Color::RED),
-        )))
+        box_node(Mounted::new(RenderAnimatedDecoratedBox::new(Rc::new(
+            held(BoxDecoration::with_color(Color::RED)),
+        ))))
     }),
     ("RenderPaintAnchor", || {
         box_node(Mounted::new(RenderPaintAnchor)).child(leaf())
@@ -302,10 +318,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         ))
     }),
     ("RenderShimmerMask", || {
-        box_node(RenderShimmerMask::new(held(Some(ShimmerSweep {
-            band: ShimmerBand::new(Color::rgb(250, 250, 250)),
-            progress: 0.5,
-        }))))
+        box_node(Mounted::new(RenderShimmerMask::new(Rc::new(held(Some(
+            ShimmerSweep {
+                band: ShimmerBand::new(Color::rgb(250, 250, 250)),
+                progress: 0.5,
+            },
+        ))))))
         .child(leaf())
     }),
     ("RenderTransform", || {
@@ -320,8 +338,10 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderFractionallySizedBox", || {
-        box_node(RenderFractionallySizedBox::new().with_width_factor(FractionFactor::HALF))
-            .child(leaf())
+        box_node(Mounted::new(
+            RenderFractionallySizedBox::new().with_width_factor(FractionFactor::HALF),
+        ))
+        .child(leaf())
     }),
     ("RenderFractionalTranslation", || {
         box_node(RenderFractionalTranslation::translated(
@@ -598,9 +618,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderListener::new(HitTestBehavior::Opaque))).child(leaf())
     }),
     ("RenderInteractive", || {
-        box_node(RenderInteractive::new(RenderListener::new(
+        box_node(Mounted::new(RenderInteractive::new(RenderListener::new(
             HitTestBehavior::Opaque,
-        )))
+        ))))
         .child(leaf())
     }),
     ("RenderMouseRegion", || {
@@ -612,6 +632,13 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             CarouselConfig::new(layout, 0.0),
             12,
             CarouselItemFrames::new(),
+        )))
+    }),
+    ("RenderSliverWheel", || {
+        let extent = WheelItemExtent::try_new(50.0).expect("an extent in range");
+        with_items(sliver_node(RenderSliverWheel::new(
+            WheelConfig::new(extent),
+            12,
         )))
     }),
     ("RenderSliverFixedExtentList", || {
@@ -685,14 +712,6 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             TreeIndentation::STANDARD,
         )))
     }),
-    ("RenderSliverOffstage", || {
-        in_viewport(sliver_node(RenderSliverOffstage::hidden()).child(adapter()))
-    }),
-    ("RenderSliverAnimatedOpacity", || {
-        in_viewport(
-            sliver_node(RenderSliverAnimatedOpacity::new(held(0.5), false)).child(adapter()),
-        )
-    }),
     ("RenderViewport", || {
         box_node(RenderViewport::with_offset(
             AxisDirection::TopToBottom,
@@ -723,10 +742,10 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
     }),
     ("RenderIntrinsicWidth", || {
-        box_node(RenderIntrinsicWidth::unconstrained()).child(leaf())
+        box_node(Mounted::new(RenderIntrinsicWidth::unconstrained())).child(leaf())
     }),
     ("RenderIntrinsicHeight", || {
-        box_node(RenderIntrinsicHeight::new()).child(leaf())
+        box_node(Mounted::new(RenderIntrinsicHeight::new())).child(leaf())
     }),
     ("RenderConstrainedOverflowBox", || {
         box_node(RenderConstrainedOverflowBox::centered()).child(leaf())
@@ -867,6 +886,7 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderSliverClipRRect", "clip", "0,0 400x40"),
     ("RenderDecoratedSliver", "decoration_rect", "0,0 400x40"),
     ("RenderSliverCarousel", "shown", "5"),
+    ("RenderSliverWheel", "shown", "5"),
     ("RenderSliverFixedExtentList", "shown", "11"),
     ("RenderSliverGrid", "shown", "6"),
     ("RenderSliverList", "shown", "12"),
@@ -1010,48 +1030,53 @@ fn a_sliver_layout_builder_describes_what_it_is_built_from() {
     }
 }
 
-/// A column of a paragraph and an editable field, each publishing both selection handles on
-/// links of its own.
-fn handled() -> TreeNode {
+/// A column of a paragraph and an editable field, each publishing two carets on links of its own.
+fn led() -> TreeNode {
+    let ends = || {
+        [0, 4].map(|at| {
+            let caret = AnchoredText::Caret(TextPosition::downstream(at));
+            TextLeader::new(LayerLink::new(), caret)
+        })
+    };
     let mut paragraph = RenderParagraph::new(TextSpan::new("selected"), TextDirection::Ltr);
-    let _ = paragraph.set_selection_handles(Some(LayerLink::new()), Some(LayerLink::new()));
+    let _ = paragraph.set_leaders(&ends());
     let mut editable = RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr);
-    let _ = editable.set_selection_handles(Some(LayerLink::new()), Some(LayerLink::new()));
+    let _ = editable.set_leaders(&ends());
     box_node(RenderFlex::column())
         .child(box_node(paragraph))
         .child(box_node(editable))
 }
 
-/// A selection handle names its link by the order the record met it in, as a leader's link
+/// A place in a text names its link by the order the record met it in, as a leader's link
 /// does: the process minted the link, so two mounts print one record.
 ///
-/// Fails if a handle prints the id the process minted, or prints nothing for a link it holds.
+/// Fails if a text prints the id the process minted, or prints nothing for a link it holds.
 #[test]
-fn a_selection_handle_names_its_link_by_where_it_was_met() {
+fn a_text_names_the_links_of_its_leaders_by_where_they_were_met() {
     let [first, _] = constraints();
-    let records = [handled(), handled()].map(|tree| {
+    let records = [led(), led()].map(|tree| {
         let run = RenderTester::mount(tree)
             .with_constraints(first)
             .run_mount();
         seam::configuration(run.owner())
     });
     assert_eq!(records[0], records[1]);
-    let handles = |kind: &str| {
+    let leaders = |kind: &str| {
         line_of(&records[0], kind).map(|line| {
             line.split("  ")
-                .filter(|field| field.contains("_handle="))
+                .filter(|field| field.starts_with("leaders="))
                 .collect::<Vec<&str>>()
         })
     };
     assert_eq!(
-        handles("RenderParagraph"),
-        Some(vec!["start_handle=LayerLink#1", "end_handle=LayerLink#2"]),
+        leaders("RenderParagraph"),
+        Some(vec!["leaders=[LayerLink#1, LayerLink#2]"]),
         "{}",
         records[0]
     );
     assert_eq!(
-        handles("RenderEditable"),
-        Some(vec!["start_handle=LayerLink#3", "end_handle=LayerLink#4"]),
+        leaders("RenderEditable"),
+        Some(vec!["leaders=[LayerLink#3, LayerLink#4]"]),
         "{}",
         records[0]
     );
@@ -1240,12 +1265,12 @@ fn an_annotation_describes_what_it_annotates() {
         Annotated::new(
             "RenderInteractive",
             || {
-                let mut interactive =
-                    RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
-                let _ = interactive.set_semantics(Some(
-                    RenderSemanticsAnnotations::from_configuration(super::labelled("Tap")),
-                ));
-                box_node(interactive).child(leaf())
+                let interactive =
+                    RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque))
+                        .with_semantics(Some(RenderSemanticsAnnotations::from_configuration(
+                            super::labelled("Tap"),
+                        )));
+                box_node(Mounted::new(interactive)).child(leaf())
             },
             "label=\"Tap\"",
         ),

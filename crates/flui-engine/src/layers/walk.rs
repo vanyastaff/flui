@@ -317,6 +317,7 @@ fn close_until<V: SceneVisitor>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flui_foundation::testing::goals::Goals;
     use flui_layer::{Effect, LayerTree};
 
     /// The order both production walkers must produce, recorded as a string so
@@ -452,10 +453,8 @@ mod tests {
         }
     }
 
-    const SURFACE: flui_layer::SurfaceKey = flui_layer::SurfaceKey {
-        size: (400, 400),
-        generation: flui_foundation::SurfaceGeneration::ZERO,
-    };
+    const SURFACE: flui_layer::SurfaceKey =
+        flui_layer::SurfaceKey::new((400, 400), flui_foundation::SurfaceGeneration::ZERO);
 
     /// A chunk of `owner` that fills a 10×10 square at `at`, in an opaque
     /// color no other square of the test binary has: a test that tells chunks
@@ -712,7 +711,8 @@ mod tests {
     /// landings come from the flattened tree's uncut walk, not from the version's geometry.
     #[test]
     fn a_culled_walk_enters_every_chunk_its_damage_meets() {
-        let mut skipped = 0_usize;
+        let goals = Goals::new();
+        let skipped = goals.must("a walk skipped a chunk");
         for case in 0..2_000_u64 {
             let mut rng =
                 Rng(0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9));
@@ -739,13 +739,9 @@ mod tests {
                         "case {case}: a chunk landing at {landed:?} skipped under {damage:?}"
                     );
                 }
-                skipped += usize::from(!entered);
+                skipped.reach_if(!entered);
             }
         }
-        assert!(
-            skipped > 0,
-            "no walk skipped a chunk, so the cull was never tested"
-        );
     }
 
     /// A blur over a slot draws past the chunk under it: a damage beside the
@@ -844,10 +840,10 @@ mod tests {
                 content: std::sync::Arc::new(content.finish()),
             });
             owner
-                .apply(flui_layer::SurfaceKey {
-                    size: (2_000, 100),
-                    generation: flui_foundation::SurfaceGeneration::ZERO,
-                })
+                .apply(flui_layer::SurfaceKey::new(
+                    (2_000, 100),
+                    flui_foundation::SurfaceGeneration::ZERO,
+                ))
                 .expect("a row applies");
             let version = owner.current();
             let (mut whole, mut partial) = (Trace::default(), Trace::default());
@@ -918,10 +914,10 @@ mod tests {
                 content: std::sync::Arc::new(content.finish()),
             });
             owner
-                .apply(flui_layer::SurfaceKey {
-                    size: (2_000, 100),
-                    generation: flui_foundation::SurfaceGeneration::ZERO,
-                })
+                .apply(flui_layer::SurfaceKey::new(
+                    (2_000, 100),
+                    flui_foundation::SurfaceGeneration::ZERO,
+                ))
                 .expect("a row applies");
             let mut entered = Entered::default();
             walk_scene(owner.current(), Some(damage), &mut entered);
@@ -973,10 +969,10 @@ mod tests {
                 content: std::sync::Arc::new(content.finish()),
             });
             owner
-                .apply(flui_layer::SurfaceKey {
-                    size: (1_200, 1_200),
-                    generation: flui_foundation::SurfaceGeneration::ZERO,
-                })
+                .apply(flui_layer::SurfaceKey::new(
+                    (1_200, 1_200),
+                    flui_foundation::SurfaceGeneration::ZERO,
+                ))
                 .expect("a grid applies");
             let mut entered = Entered::default();
             // Over the square in the second row and column, clear of its

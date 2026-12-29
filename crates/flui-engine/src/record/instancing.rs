@@ -1,6 +1,6 @@
 //! Per-instance GPU data for the instanced pipelines: `RectInstance`,
 //! `EllipticalRectInstance`, `ArcInstance`,
-//! `TextureInstance` and `GlyphInstance`, and
+//! `TextureInstance` and `PlacedGlyphInstance`, and
 //! `InstanceBatch<T>`, the growable run of one kind that a segment holds.
 //!
 //! Each primitive kind draws N instances of one mesh, a quad or a box in two parts
@@ -10,6 +10,7 @@
 //! bytes, and each exposes the `wgpu::VertexBufferLayout` its pipeline is
 //! built with.
 
+use super::glyph_quad::GlyphQuad;
 use crate::record::{
     state_stack::{Fitted, NotSnapped},
     texel_read::TexelRead,
@@ -81,6 +82,10 @@ const _: () = assert!(std::mem::size_of::<RectInstance>() == 84);
 /// [`EllipticalRectInstance::inner_insets`] cuts from it.
 pub(crate) const ELLIPTICAL_FLAG_RING: u32 = 4;
 
+/// Bit 4 of [`EllipticalRectInstance::shape_flags`]: each side of the band has a colour of its own.
+/// Bit 3 is the vertex stage's (`BOX_FLAG_MIDDLE`, `include/box_parts.wgsl`).
+pub(crate) const ELLIPTICAL_FLAG_SIDES: u32 = 16;
+
 const _: () = assert!(std::mem::size_of::<EllipticalRectInstance>() == 148);
 // Location 8 reads `clip_id` and `shape_flags` as one `Uint32x2`.
 const _: () = assert!(
@@ -92,9 +97,7 @@ const _: () = assert!(std::mem::size_of::<ArcInstance>() == 80);
 
 const _: () = assert!(std::mem::size_of::<CompactRoundedRectInstance>() == 68);
 
-const _: () = assert!(std::mem::size_of::<GlyphInstance>() == 80);
-
-const _: () = assert!(std::mem::size_of::<CompactGlyphInstance>() == 60);
+const _: () = assert!(std::mem::size_of::<PlacedGlyphInstance>() == 80);
 
 /// The widest circular corner a box takes in the instanced SDFs that carry one
 /// radius a corner: half its shorter side. The side of a box moved by a part of
@@ -389,19 +392,21 @@ pub(crate) struct EllipticalRectInstance {
     /// Index into the segment's `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
 
-    /// [`RECT_FLAG_ALIASED`], [`ELLIPTICAL_FLAG_RING`] or zero.
+    /// [`RECT_FLAG_ALIASED`], [`ELLIPTICAL_FLAG_RING`], [`ELLIPTICAL_FLAG_SIDES`] or zero.
     pub shape_flags: u32,
 
     /// With [`ELLIPTICAL_FLAG_RING`], the hole: the box nested in `bounds` whose sides lie
-    /// `[left, top, right, bottom]` inside it, in the units of `bounds`.
+    /// `[left, top, right, bottom]` inside it, in the units of `bounds`. With
+    /// [`ELLIPTICAL_FLAG_SIDES`], the widths of the sides, hole or none.
     pub inner_insets: [f32; 4],
 
-    /// The horizontal semi-axis of each corner of the hole, in the order and units of
-    /// `radii_x`.
-    pub inner_radii_x: [f32; 4],
-
-    /// The vertical semi-axis of each corner of the hole.
-    pub inner_radii_y: [f32; 4],
+    /// The bits of the horizontal and of the vertical semi-axis of each corner of the hole, in the
+    /// order and units of `radii_x`.
+    ///
+    /// With [`ELLIPTICAL_FLAG_SIDES`], the colours of the left and the top side, then of the right
+    /// and the bottom one, each four half floats: the corners of that hole are the outer ones less
+    /// the widths beside them, which the shader takes itself.
+    pub hole: [[u32; 4]; 2],
 
     /// The width of a stroke centred on the contour, in the units of `bounds`: it covers
     /// every point within half the width of the contour, which lies half the width inside
@@ -413,6 +418,15 @@ pub(crate) struct EllipticalRectInstance {
 /// `radius_scale` and each cut to `side`, the extent of the box along that axis.
 fn scaled_radii(radii: [f64; 4], radius_scale: f64, side: f32) -> [f32; 4] {
     radii.map(|radius| ((radius * radius_scale) as f32).min(side))
+}
+
+/// `color` as four half floats, two to a word as `unpack2x16float` reads them. The channels of a
+/// colour, a wide gamut's included, lie within the largest half float (ADR-0470).
+fn half_floats(color: Color) -> [u32; 2] {
+    let [r, g, b, a] = color
+        .to_rgba_f32_array()
+        .map(|channel| u32::from(half::f16::from_f32(channel).to_bits()));
+    [r | g << 16, b | a << 16]
 }
 
 impl EllipticalRectInstance {
@@ -438,8 +452,7 @@ impl EllipticalRectInstance {
             clip_id: placed.clip_id,
             shape_flags: placed.shape_flags & RECT_FLAG_ALIASED,
             inner_insets: [0.0; 4],
-            inner_radii_x: [0.0; 4],
-            inner_radii_y: [0.0; 4],
+            hole: [[0; 4]; 2],
             stroke_width: 0.0,
         }
     }
@@ -468,9 +481,34 @@ impl EllipticalRectInstance {
     ) -> Self {
         let [_, _, width, height] = self.bounds;
         self.inner_insets = insets.map(|inset| inset as f32);
-        self.inner_radii_x = scaled_radii(x, radius_scale, width);
-        self.inner_radii_y = scaled_radii(y, radius_scale, height);
+        self.hole = [
+            scaled_radii(x, radius_scale, width).map(f32::to_bits),
+            scaled_radii(y, radius_scale, height).map(f32::to_bits),
+        ];
         self.shape_flags |= ELLIPTICAL_FLAG_RING;
+        self
+    }
+
+    /// Draws the band of a border whose sides are `widths` wide (`[left, top, right, bottom]`, in
+    /// the units of `bounds`), each in its colour. The band is `bounds` less the hole the widths
+    /// leave, or all of it where `has_hole` says they leave none.
+    #[must_use]
+    pub(crate) fn with_sides(
+        mut self,
+        widths: [f64; 4],
+        colors: [Color; 4],
+        has_hole: bool,
+    ) -> Self {
+        self.inner_insets = widths.map(|width| width as f32);
+        let [left, top, right, bottom] = colors.map(half_floats);
+        self.hole = [
+            [left[0], left[1], top[0], top[1]],
+            [right[0], right[1], bottom[0], bottom[1]],
+        ];
+        self.shape_flags |= ELLIPTICAL_FLAG_SIDES;
+        if has_hole {
+            self.shape_flags |= ELLIPTICAL_FLAG_RING;
+        }
         self
     }
 
@@ -497,8 +535,8 @@ impl EllipticalRectInstance {
             // `a_device_of_two_fragment_uniforms_draws_under_a_clip_mask` requests.
             8 => Uint32x2,
             9 => Float32x4,
-            10 => Float32x4,
-            11 => Float32x4,
+            10 => Uint32x4,
+            11 => Uint32x4,
             12 => Float32,
         ];
 
@@ -720,6 +758,11 @@ impl TextureInstance {
         self
     }
 
+    /// Whether a side of the quad leaves parts of pixels uncovered.
+    pub(crate) const fn has_smooth_sides(&self) -> bool {
+        TexelRead::has_smooth_sides(self.clip_and_read[1])
+    }
+
     pub(crate) fn corners(&self) -> [[f32; 2]; 4] {
         let [ox, oy, xx, xy] = self.origin_and_x;
         let [yx, yy] = self.axis_y;
@@ -753,7 +796,7 @@ impl TextureInstance {
 }
 
 /// What a glyph quad samples and how its coverage is drawn: lane 2 of
-/// [`GlyphInstance::atlas`], which the glyph shaders read as an integer
+/// [`PlacedGlyphInstance::atlas`], which the glyph shaders read as an integer
 /// (`include/glyph_page.wgsl`), a bit field of the [`GlyphPageKind`], the [`GlyphPageInk`] and
 /// the stripes the glyph is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -859,7 +902,7 @@ impl GlyphPage {
     const BGR_BIT: u8 = 32;
 
     /// The bits the shaders read.
-    const fn bits(self) -> u8 {
+    pub(crate) const fn bits(self) -> u8 {
         let kind = match self.kind {
             GlyphPageKind::Mask => 0,
             GlyphPageKind::Color => 1,
@@ -880,7 +923,7 @@ impl GlyphPage {
         kind | ink | stripes
     }
 
-    /// The page as lane 2 of [`GlyphInstance::atlas`].
+    /// The page as lane 2 of [`PlacedGlyphInstance::atlas`].
     #[must_use]
     pub(crate) fn lane(self) -> f32 {
         f32::from(self.bits())
@@ -892,10 +935,20 @@ impl GlyphPage {
         lane >= Self::GRADIENT_BIT as f32
     }
 
+    /// Whether the coverage is drawn in a gradient.
+    pub(crate) const fn is_gradient(self) -> bool {
+        matches!(self.ink, GlyphPageInk::Gradient)
+    }
+
     /// The page `lane` holds; `None` for a value [`Self::lane`] never writes.
     #[must_use]
     pub(crate) fn from_lane(lane: f32) -> Option<Self> {
-        let bits = lane as u8;
+        let page = Self::from_bits(lane as u8)?;
+        (page.lane() == lane).then_some(page)
+    }
+
+    /// The page of [`Self::bits`]; `None` for bits it never writes.
+    pub(crate) fn from_bits(bits: u8) -> Option<Self> {
         let kind = match bits & (Self::STRIPES_BIT | 3) {
             0 => GlyphPageKind::Mask,
             1 => GlyphPageKind::Color,
@@ -917,7 +970,7 @@ impl GlyphPage {
             Self::BGR_BIT => page.in_stripes(Some(SubpixelOrder::Bgr))?,
             _ => return None,
         };
-        (page.lane() == lane).then_some(page)
+        (page.bits() == bits).then_some(page)
     }
 }
 
@@ -936,7 +989,7 @@ impl GlyphPage {
 /// part divided by the raster scale.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub(crate) struct GlyphInstance {
+pub(crate) struct PlacedGlyphInstance {
     /// Quad rectangle `[x, y, width, height]` in the space `transform` maps
     /// from.
     pub dst_rect: [f32; 4],
@@ -958,7 +1011,7 @@ pub(crate) struct GlyphInstance {
     pub clip_id: u32,
 }
 
-impl GlyphInstance {
+impl PlacedGlyphInstance {
     /// A glyph quad covering `dst_rect` in device pixels, sampled from a
     /// mask or colour `page` at texel `(u, v)`.
     #[must_use]
@@ -1009,26 +1062,6 @@ impl GlyphInstance {
             origin: [0.0; 3],
             clip_id: 0,
         }
-    }
-
-    /// The page this quad samples; `None` for a lane no constructor wrote.
-    #[must_use]
-    pub(crate) fn page(&self) -> Option<GlyphPage> {
-        GlyphPage::from_lane(self.atlas[2])
-    }
-
-    /// Samples `page` from now on, one that lies where the quad's did.
-    pub(crate) fn set_page(&mut self, page: GlyphPage) {
-        self.atlas[2] = page.lane();
-    }
-
-    /// The quad drawn as a silhouette ([`GlyphPage::silhouette`]).
-    #[must_use]
-    pub(crate) fn silhouette(mut self) -> Self {
-        if let Some(page) = self.page() {
-            self.atlas[2] = page.silhouette().lane();
-        }
-        self
     }
 
     /// The quad drawn in the gradient whose header stands at `header` of the segment's stops
@@ -1301,37 +1334,6 @@ impl CompactRoundedRectInstance {
             6 => Float32,
             7 => Uint32,
             8 => Uint32x2,
-        ];
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: ATTRIBUTES,
-        }
-    }
-}
-
-/// Compact 60-byte axis-aligned glyph for early-Z pass 2, with its clip
-/// slot and packed scissor (ADR-0427 §3).
-#[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct CompactGlyphInstance {
-    pub(crate) dst_rect: [f32; 4],
-    pub(crate) atlas_z: [f32; 4],
-    pub(crate) color: [f32; 4],
-    /// Index into the segment's `@group(2)` `clip_table` (`0` = unclipped).
-    pub(crate) clip_id: u32,
-    /// [`pack_texel_scissor`] of the glyph's scissor.
-    pub(crate) scissor: [u32; 2],
-}
-
-impl CompactGlyphInstance {
-    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
-        const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
-            2 => Float32x4,
-            3 => Float32x4,
-            4 => Float32x4,
-            5 => Uint32,
-            6 => Uint32x2,
         ];
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,

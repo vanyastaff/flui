@@ -140,19 +140,35 @@ fn gradients() -> [Shader; 3] {
     ]
 }
 
-/// A word in a gradient of its own.
-fn draw_gradient_text(canvas: &mut Canvas) {
+/// A turned word that a rounded clip cuts, a turned one and one in a gradient, a box over each that
+/// keeps their runs apart.
+fn draw_placed_texts(canvas: &mut Canvas) {
+    let style = TextStyle::new().with_font_size(14.0);
+    let word = |canvas: &mut Canvas, style: TextStyle| {
+        let mut painter = TextPainter::new()
+            .with_text(TextSpan::styled("fill", style))
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(&mut TextContext::new(&FontCollection::new()), 0.0, 100.0)
+            .expect("the fixture's text lays out");
+        painter.paint(canvas, Offset::new(8.0, 40.0));
+    };
+    let clip = RRect::from_rect_circular(Rect::from_xywh(4.0, 36.0, 24.0, 20.0), 10.0);
+    for is_clipped in [true, false] {
+        canvas.save();
+        if is_clipped {
+            canvas.clip_rrect_with(clip, ClipOp::Intersect, Clip::AntiAlias);
+        }
+        canvas.rotate(0.1);
+        word(canvas, style.clone());
+        canvas.restore();
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 30.0, 60.0, 40.0),
+            &Paint::fill(Color::WHITE),
+        );
+    }
     let gradient = LinearGradient::horizontal([Color::RED, Color::BLUE]);
-    let style = TextStyle::new()
-        .with_font_size(14.0)
-        .with_gradient(gradient);
-    let mut painter = TextPainter::new()
-        .with_text(TextSpan::styled("fill", style))
-        .with_text_direction(TextDirection::Ltr);
-    painter
-        .layout(&mut TextContext::new(&FontCollection::new()), 0.0, 100.0)
-        .expect("the fixture's text lays out");
-    painter.paint(canvas, Offset::new(8.0, 40.0));
+    word(canvas, style.with_gradient(gradient));
 }
 
 /// A mesh of an application, which is drawn from triangles whatever its paint.
@@ -187,7 +203,7 @@ fn end_the_pass(canvas: &mut Canvas) {
 /// A scene that draws through every cache a pipeline set fills on first
 /// use: under each fixed-function blend mode a mesh, an anti-aliased path,
 /// the three gradients, an image of each route plain and through a colour filter,
-/// and an image shader over a quad and over a mesh; the three kinds of clip
+/// and an image shader over a quad, over a path's tiles and over a mesh; the three kinds of clip
 /// mask; the two-plane surface [`lend_nv12_stream`] lends the slot; a text in a gradient at
 /// each sample count and beside a stroke with depth; and `program`.
 pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
@@ -221,7 +237,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         FilterQuality::Low,
         1.0,
     );
-    draw_gradient_text(&mut canvas);
+    draw_placed_texts(&mut canvas);
     let shaded = Paint::fill(Color::WHITE).with_shader(gradients()[0].clone());
     canvas.draw_path(&path, &shaded);
     draw_triangle(&mut canvas, &shaded);
@@ -272,7 +288,10 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
             RRect::from_rect_circular(Rect::from_xywh(0.0, 0.0, 12.0, 12.0), 3.0),
             &fill.clone().with_shader(shader()),
         );
-        canvas.draw_path(&path, &fill.clone().with_shader(shader()));
+        // The tiles of the path, then its triangles.
+        let shaded = fill.clone().with_shader(shader());
+        canvas.draw_path(&path, &shaded);
+        canvas.draw_path(&path, &shaded.with_shared_edges(true));
         canvas.draw_vertices(
             VertexMesh::new(
                 VertexMode::Triangles,
@@ -373,7 +392,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         FilterQuality::Low,
         1.0,
     );
-    draw_gradient_text(&mut canvas);
+    draw_placed_texts(&mut canvas);
     canvas.draw_path(&path, &shaded);
     end_the_pass(&mut canvas);
     // Each kind again inside a four-sample `StrokeDepth::Present` pass
@@ -396,6 +415,13 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
             .with_shared_edges(true)
             .with_blend_mode(BlendMode::Plus),
     );
+    // `Plus` is isolated on every device: a shape on pixels at one sample, a filled path in a
+    // gradient at four.
+    let plus = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(BlendMode::Plus);
+    canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), &plus);
+    for gradient in gradients() {
+        canvas.draw_path(&path, &plus.clone().with_shader(gradient));
+    }
     let dst_stroke = Paint::stroke(Color::RED, 4.0)
         .with_shared_edges(true)
         .with_blend_mode(BlendMode::Dst);
@@ -415,9 +441,9 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         canvas.draw_path(&path, &translucent_stroke);
         canvas.draw_path(&path, &edge);
         canvas.draw_path(&path, &fill);
-        // Without anti-aliasing a fill draws from triangles under every mode (ADR-0512 §4).
+        // A fill that shares its edges draws from triangles under every mode (ADR-0512 §5).
         canvas.draw_path(&path, &translucent_stroke);
-        canvas.draw_path(&path, &fill.clone().with_anti_alias(false));
+        canvas.draw_path(&path, &fill.clone().with_shared_edges(true));
         canvas.draw_path(&path, &stroke);
         for gradient in gradients() {
             canvas.draw_path(&path, &translucent_stroke);
@@ -435,10 +461,10 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         ));
         canvas.draw_path(&path, &stroke.clone().with_shader(img_shader));
     }
-    canvas.draw_path(
-        &path,
-        &Paint::stroke(Color::WHITE, 4.0).with_shader(Shader::fragment(program.shader())),
-    );
+    let programmed =
+        Paint::stroke(Color::WHITE, 4.0).with_shader(Shader::fragment(program.shader()));
+    canvas.draw_path(&path, &programmed);
+    canvas.draw_path(&path, &programmed.with_shared_edges(true));
     canvas.draw_path(&path, &translucent_stroke);
     canvas.draw_texture(
         NV12_STREAM,
@@ -447,7 +473,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         FilterQuality::Low,
         1.0,
     );
-    draw_gradient_text(&mut canvas);
+    draw_placed_texts(&mut canvas);
     canvas.draw_path(&path, &shaded);
     builder.add_picture(canvas.finish());
     builder.build()
@@ -948,7 +974,7 @@ fn every_stage_is_written_as_hlsl_and_refused_bytecode_is_left_to_wgpu() {
     warm_every_pipeline(&mut context);
     assert_eq!(
         context.programs.built(FORMAT).len(),
-        6,
+        7,
         "a use or a geometry each"
     );
 
@@ -1017,8 +1043,8 @@ fn a_warm_up_that_built_every_order_leaves_no_parsed_shader() {
     let programs = context.programs.shaders();
     assert_eq!(
         programs.len(),
-        2,
-        "a program over a shape and over a vertex mesh"
+        3,
+        "a program over a shape, over tiles and over a vertex mesh"
     );
     let parsed = shaders.iter().chain(&programs);
     assert_eq!(parsed.filter(|shader| shader.is_parsed()).count(), 0);
@@ -1085,9 +1111,13 @@ fn a_warm_up_and_its_frames_build_each_pipeline_once() {
     let table = context.domain.pipeline_table();
     assert_eq!(context.builds().pipelines, table.pipelines());
     let mut compiled = table.watch.take_compiled();
-    // A program nobody registered is compiled by each set that draws it.
-    let program = crate::shaders::FRAGMENT_PROGRAM_PREFIX.wgsl();
-    compiled.retain(|text| !text.starts_with(&*program));
+    // A program nobody registered is compiled by each set that draws it, once a module.
+    let modules = [
+        crate::shaders::FRAGMENT_PROGRAM_PREFIX,
+        crate::shaders::FRAGMENT_PROGRAM_TILES_PREFIX,
+    ]
+    .map(crate::shaders::ShaderText::wgsl);
+    compiled.retain(|text| !modules.iter().any(|module| text.starts_with(&**module)));
     let texts: rustc_hash::FxHashSet<_> = compiled.iter().collect();
     assert_eq!(compiled.len(), texts.len(), "a shader compiled twice");
 }
@@ -1357,7 +1387,7 @@ fn a_registered_program_has_a_pipeline_a_format() {
         .expect("the program compiles");
     context.finish_warmup();
     for (slot, format) in [(rgba, FORMAT), (bgra, SECOND)] {
-        assert_eq!(context.programs.built(format).len(), 2, "{format:?}");
+        assert_eq!(context.programs.built(format).len(), 3, "{format:?}");
         let builds =
             |context: &mut GpuContext, program| builds_of(context, slot, &program_scene(program));
         assert_eq!(builds(&mut context, &registered), 0);
@@ -1440,7 +1470,7 @@ fn an_unregistered_programs_pipeline_leaves_the_table() {
 /// Red-check: leave out `ProgramTable::offer` in
 /// `FragmentProgramPipelines::follow_registrations` and nothing is there
 /// before the queue is served; keep the earlier keys in
-/// `ProgramTable::replace` and four are left.
+/// `ProgramTable::replace` and six are left.
 #[test]
 fn a_registration_takes_over_what_was_built_and_lets_go_of_what_it_no_longer_draws() {
     let (mut context, slot, _mint) = context_and_slot();
@@ -1459,8 +1489,8 @@ fn a_registration_takes_over_what_was_built_and_lets_go_of_what_it_no_longer_dra
     while context.step_warmup(web_time::Duration::ZERO) {}
     assert_eq!(
         context.programs.built(FORMAT).len(),
-        4,
-        "two modes under two geometries"
+        6,
+        "two modes under three geometries"
     );
     context
         .register_fragment_program(ProgramDraws::new(program.clone()))

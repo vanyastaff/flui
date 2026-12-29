@@ -21,21 +21,27 @@ use std::str::FromStr;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use flui_foundation::geometry::Offset;
 use flui_foundation::{Listenable, ValueListenable, ValueNotifier};
-use flui_interaction::events::{PointerKind, make_down_event, make_up_event};
-use flui_platform::PlatformInput;
-use flui_testing::host::{HeadlessHost, HeadlessWindow, HeadlessWindowId};
+
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    BlockerDecision, Branches, Guard, Listener, MaybePopped, NavigationBlocker, Nested, Outlet,
-    PageError, PageHandle, PopOutcome, PopScope, PopupRoute, Recheck, Restore, RouteResult,
-    RouterError, SizedBox, TickerMode,
+    BlockerDecision, Branches, Guard, Listener, MaybePopped, NavigationBlocker, NavigationCause,
+    Nested, Outlet, PageError, PageHandle, PopOutcome, PopScope, PopupRoute, Recheck, Restore,
+    RouteResult, RouterError, SizedBox, TickerMode,
 };
 
+#[path = "branches/focus.rs"]
+mod focus;
 #[path = "branches/kept.rs"]
 mod kept;
+#[path = "branches/restored.rs"]
+mod restored;
+#[path = "branches/run_starts.rs"]
+mod run_starts;
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -149,6 +155,7 @@ fn at(location: &str) -> AppRoute {
 struct Seen {
     app: RefCell<Option<RouterHandle<AppRoute>>>,
     tabs: RefCell<Option<RouterHandle<TabRoute>>>,
+    library: RefCell<Option<RouterHandle<LibraryRoute>>>,
     /// The handle of the run each page is in, by the prefix of its branch.
     runs: RefCell<BTreeMap<String, RouterHandle<PageRoute>>>,
     /// Each page built, by its branch and its own location.
@@ -156,6 +163,8 @@ struct Seen {
     /// The navigator the tabs' shell is on.
     outer: RefCell<Option<NavigatorHandle>>,
     tabs_page: RefCell<Option<PageHandle>>,
+    /// The page of `/about`, or of `/library/detail`: it stands between two runs.
+    between: RefCell<Option<PageHandle>>,
     /// The location the tabs' shell was last built from.
     shell: RefCell<Option<String>>,
     /// The locations the guard refuses.
@@ -190,8 +199,11 @@ struct Seen {
     shells: RefCell<BTreeMap<String, u32>>,
     /// Whether `Branches` shows the branches, and not an `Outlet`.
     keeps: Cell<bool>,
+    /// Those it was asked about as the application opened, and why.
+    opened: RefCell<Vec<(String, NavigationCause)>>,
     /// The locations the guard was asked about.
     asked: RefCell<Vec<String>>,
+    causes: RefCell<Vec<(String, NavigationCause)>>,
 }
 
 impl Seen {
@@ -282,7 +294,7 @@ fn pages(seen: &Rc<Seen>, branch: impl Into<String>) -> BoxedView {
             name,
             seen: Rc::clone(&seen),
         })
-        .on_blocked(move |_| blocked.set(blocked.get() + 1))
+        .on_blocked(move |_, _| blocked.set(blocked.get() + 1))
         .when_fn(move |_| {
             if blocks.get() {
                 BlockerDecision::Block
@@ -353,12 +365,16 @@ fn tabs(seen: &Rc<Seen>) -> BoxedView {
             }
             TabRoute::Library(_) => {
                 let seen = Rc::clone(seen);
-                Outlet::new(
-                    move |route: &LibraryRoute, _: &dyn BuildContext| match route {
-                        LibraryRoute::Detail => SizedBox::new(10.0, 10.0).boxed(),
+                Outlet::new(move |route: &LibraryRoute, ctx: &dyn BuildContext| {
+                    *seen.library.borrow_mut() = Router::<LibraryRoute>::of(ctx).ok();
+                    match route {
+                        LibraryRoute::Detail => {
+                            *seen.between.borrow_mut() = PageHandle::of(ctx);
+                            SizedBox::new(10.0, 10.0).boxed()
+                        }
                         LibraryRoute::Shelves(_) => sections(&seen, ""),
-                    },
-                )
+                    }
+                })
                 .boxed()
             }
         }
@@ -366,21 +382,34 @@ fn tabs(seen: &Rc<Seen>) -> BoxedView {
 }
 
 struct App {
-    host: HeadlessHost,
-    window: HeadlessWindowId,
+    t: Tester,
     seen: Rc<Seen>,
 }
 
 impl App {
     /// The application on `stack`, over the feed's front page as its floor.
     fn open(stack: &[&str]) -> Self {
-        let seen = Rc::new(Seen::default());
+        Self::restoring(Restore::new(stack.iter().map(|it| at(it)).collect()))
+    }
+
+    /// [`open`](Self::open) with what `restore` holds.
+    fn restoring(restore: Restore<AppRoute>) -> Self {
+        Self::opening(restore, Seen::default())
+    }
+
+    /// [`restoring`](Self::restoring), with a guard that answers as `seen` says
+    /// from the start.
+    fn opening(restore: Restore<AppRoute>, seen: Seen) -> Self {
+        let seen = Rc::new(seen);
         seen.keeps.set(KEEPS.get());
         let (built, asked) = (Rc::clone(&seen), Rc::clone(&seen));
         let router = Router::new(at("/"), move |route: &AppRoute, ctx: &dyn BuildContext| {
             *built.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
             match route {
-                AppRoute::About => SizedBox::new(10.0, 10.0).boxed(),
+                AppRoute::About => {
+                    *built.between.borrow_mut() = PageHandle::of(ctx);
+                    SizedBox::new(10.0, 10.0).boxed()
+                }
                 AppRoute::Settings(_) => pages(&built, "settings"),
                 AppRoute::Tabs(_) => {
                     *built.outer.borrow_mut() = NavigatorHandle::maybe_of(ctx);
@@ -392,10 +421,12 @@ impl App {
                 }
             }
         })
-        .restore(Restore::new(stack.iter().map(|it| at(it)).collect()))
+        .restore(restore)
         .guard(move |navigation| {
             let to = navigation.to().to_path().to_string();
             asked.asked.borrow_mut().push(to.clone());
+            let cause = navigation.cause();
+            asked.causes.borrow_mut().push((to.clone(), cause));
             assert!(
                 !to.ends_with("/item/13") || !asked.fails.get(),
                 "the guard fails"
@@ -408,18 +439,18 @@ impl App {
                 Guard::Refuse
             }
         });
-        let host = HeadlessHost::new(HeadlessWindow::new(200, 200));
-        host.attach(&router).expect("a fresh window");
-        let window = host.primary_window();
-        let mut app = Self { host, window, seen };
+        let window = TestWindow::new(WindowSpec::new(200, 200));
+        let t = Tester::mount_in(router, window);
+        let mut app = Self { t, seen };
         app.settle();
         app.seen.asked.take();
+        app.seen.opened.replace(app.seen.causes.take());
         app
     }
 
     fn settle(&mut self) {
         for _ in 0..10 {
-            let _ = self.host.pump(FRAME);
+            self.t.pump_for(FRAME);
         }
     }
 
@@ -477,7 +508,7 @@ impl App {
     }
 
     fn back(&mut self) -> bool {
-        let handled = self.host.simulate_system_back(self.window);
+        let handled = self.t.platform().system_back();
         self.settle();
         handled
     }
@@ -851,7 +882,7 @@ fn a_branch_that_returns_at_once_shows_its_top_page() {
     for frames in 0..4 {
         app.router().go("/search").expect("a switch");
         for _ in 0..frames {
-            let _ = app.host.pump(FRAME);
+            app.t.pump_for(FRAME);
         }
         app.router().go("/").expect("a switch back");
         app.settle();

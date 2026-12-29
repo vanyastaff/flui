@@ -116,7 +116,7 @@ call it too.
 ## Not implemented
 
 - Highlight modes, `includeSemantics`, legacy `onKey`.
-- `ModalRoute` defaulting to `ParentScope`.
+- The edge of a route as a parameter: a `PageRoute` has `ParentScope`, a `PopupRoute` `ClosedLoop`.
 - Flutter's `deactivate`-parks-on-root. Focus surviving a `GlobalKey` move is not claimed until
   a test pins it.
 

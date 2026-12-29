@@ -9,8 +9,9 @@
   count), and §1 only for the upper half of a sealed key, which is a seal and a `Count`, not a
   `Generation`
 - **Supersedes:** [ADR-0252](ADR-0252-layout-walk-leases-nodes-on-demand.md) item 1 of its
-  decision only, its `GenSlots` ledger and the generation the ledger holds, with the two lines of
-  "Slots and lease" that repeat them (the ledger is a `SealedGenSlots` that holds a slot's count)
+  decision only, its `GenSlots` ledger and the generation the ledger and the header hold, with
+  the lines of "Slots and lease" that repeat them (the ledger is a `SealedGenSlots` that holds a
+  slot's count, and the header holds the occupant's count)
 - **Supersedes:** [ADR-0320](ADR-0320-packed-keys-reserve-their-top-bit-and-synthetic-semantics-ids-set-it.md)
   §1 only for a sealed key (63 bits are a seal, a 25-bit `Count` and a 26-bit slot), the
   context's sentence that a render-backed `AccessibilityNodeId` is the packed `RenderId` (it is
@@ -33,7 +34,7 @@
   packed key reserves its top bit; §1's layout and §2's clause on `RenderId::from_u64` are
   restated here for a sealed key),
   [ADR-0252](ADR-0252-layout-walk-leases-nodes-on-demand.md) (item 1 of its decision says the
-  slab's ledger holds a slot's generation, which §2 here restates),
+  slab's ledger and its headers hold a slot's generation, which §2 here restates),
   [ADR-0204](ADR-0204-synthetic-semantics-nodes.md) (its context calls a render-backed
   accessibility id a packed `RenderId`, which §4 here restates),
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (process-global state; §3 here asks for one
@@ -49,7 +50,8 @@
   is an image of its own, which §3 here meets),
   [ADR-0396](ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md)
   (§3's bound on instructions is the bar of the resolve)
-- **Sources:** the workspace on main `7215efd39` (2026-12-27); `hawkw/sharded-slab@ed6e8230`
+- **Sources:** the workspace on main `7215efd39` (2026-12-27), and its slab at `023964082`;
+  `hawkw/sharded-slab@ed6e8230`
   (0.1.7), `salsa-rs/salsa@f7cb8dcb` (0.29.0), `zed-industries/gpui@ae352876`,
   `bevyengine/bevy@a0577b5c` (0.20.1), `linebender/xilem@ca9a62e3`, `orlp/slotmap@2d56154b`
   (1.1.1), `criterion-rs/criterion.rs@7f0d7455` (0.8.2), `uazu/qcell@a37533f6` (0.5.5),
@@ -63,6 +65,8 @@ A `RenderId` is `(generation << 32) | slot` in a `NonZeroU64`
 of one process hold equal ids for different nodes. A resolve is one load and one compare of the
 generation, `occupied && generations.generation(id.index()) == Some(id.generation())`
 (`crates/flui-rendering/src/storage/node_slab.rs:92-94`), and it accepts the other owner's id.
+Since `023964082` the slots stand in pages and the compare reads the slot's header,
+`occupant == Some(id.generation())` (`storage/node_slab.rs:86-89`), which accepts it the same way.
 
 | Fact | Evidence at `7215efd39` |
 |---|---|
@@ -303,6 +307,9 @@ impl<T: SealedDomain> SealedGenSlots<T> {
     pub fn mint_fresh(&mut self) -> Result<GenId<T>, SlotsExhausted>;  // a new slot at the
                                                                 // leased floor + 1; writes
     pub fn carries(&self, id: GenId<T>) -> bool;                // the compare of a resolve
+    pub fn count_of(&self, id: GenId<T>) -> Option<Count>;      // the id's count under this
+                                                                // ledger's seal; None for
+                                                                // another seal; reads no slot
     pub fn id_at(&self, slot: u32) -> Option<GenId<T>>;         // reads the slot's count
     pub fn peek(&self, slot: u32) -> Option<SealedRelease>;     // None at the last count
     pub fn commit(&mut self, release: SealedRelease);           // the step of a slot; writes;
@@ -334,14 +341,16 @@ impl PipelineOwner {
 }
 ```
 
-- `NodeSlab` holds a `SealedGenSlots<Render>` where it holds a `GenSlots`, and `names_occupant`
-  is `occupied && ledger.carries(id)`. `carries` compares the count stored for `id.index()`
-  with the id's word, XORed with the ledger's seal in its place and shifted down by
-  `SEALED_SLOT_BITS`: the XOR clears the ledger's own seal and leaves a bit above the count
-  for any other, a fixture's seal 0 among them, so the value equals no stored count. Against
-  today's resolve that is one XOR with a word of the ledger's header, beside the `Vec` the
-  resolve reads, and a mask where there is a truncation. The other 47 entries gain no check,
-  and the ledger stays 4 bytes per slot.
+- `NodeSlab` holds a `SealedGenSlots<Render>` where it holds a `GenSlots`, a slot's header holds
+  its occupant's `Count` where it holds a `Generation`, and a resolve is
+  `slot.occupant == ledger.count_of(id)`. `count_of` XORs the id's word with the ledger's seal
+  in its place and shifts it down by `SEALED_SLOT_BITS`: the XOR clears the ledger's own seal and
+  leaves a bit above the count for any other, a fixture's seal 0 among them, so the value is no
+  `Count` and equals no header. `carries` is the same compare against the count the ledger
+  stores, for an arena that keeps no header of its own. Against today's resolve that is one XOR
+  with the seal word the ledger keeps beside its counts, which every resolve of one walk reads
+  from one cache line, and a mask where there is a truncation. The other 47 entries gain no
+  check, and the header and the ledger stay 4 bytes per slot each.
 - **One bookkeeping, two ledgers.** `GenSlots` and `SealedGenSlots` hold the same private
   per-slot counter, with its first value, its last, its peek and its commit; `GenSlots` is that
   counter from 1 to `Generation::LAST`, and the sealed ledger adds the lease and the seal. The
@@ -760,7 +769,7 @@ alive cannot be reused under it; a 12-bit number can. Both `WrongOwner` refusals
 | The floor a seal returns with | the highest count written for a slot: by a fresh mint, by the commit of a release with no insert after it, by a seed; the floor it was taken at when nothing was written | `a_seal_returns_with_the_highest_count_written_for_a_slot` |
 | A sealed step | commits only into the ledger and the slot count that peeked it, once; a step of another ledger panics before it writes, in every build | `a_step_peeked_in_one_sealed_ledger_does_not_commit_into_another`; `tests/ui/a_sealed_release_commits_once.rs`, `tests/ui/a_plain_release_does_not_commit_into_a_sealed_ledger.rs` |
 | Bytes per id, per child list, per node, per inbox entry | 8, 24, 0 added, 16 | the `const` assertions: `size_of::<RenderId>() == 8`, new beside `id.rs:875-879`; `links.rs:16-17`; `local_invalidation.rs:41`; and `render_node_slot_stays_within_its_budget` |
-| Work per resolve | one XOR and one read of the ledger's header more: every counter of the scenarios equal, `instructions` inside the 3% ADR-0396 §3 allows, no baseline file in the diff | `perf_the_first_frame_of_1000_rows`, the three `perf_scaling_*` scenarios of `crates/flui-rendering/tests/perf.rs`, under `perf.yml` |
+| Work per resolve | one XOR with the ledger's seal word more: every counter of the scenarios equal, `instructions` inside the 3% ADR-0396 §3 allows, no baseline file in the diff | `perf_the_first_frame_of_1000_rows`, the three `perf_scaling_*` scenarios of `crates/flui-rendering/tests/perf.rs`, under `perf.yml` |
 | A lease and its return | no allocation | `a_seal_lease_asks_nothing_of_the_heap` |
 | Live owners on one table | 4 095, the next refused `AllLeased` | `the_lease_after_the_last_seal_is_refused_as_all_leased` |
 | Ids a slot carries in any lease | at least 4 194 304: a seal returned at floor `SPENT_FLOOR − 1` is leased again and mints at `SPENT_FLOOR`, and one returned at `SPENT_FLOOR` is not | `a_seal_returned_at_its_spent_floor_is_never_leased_again` |

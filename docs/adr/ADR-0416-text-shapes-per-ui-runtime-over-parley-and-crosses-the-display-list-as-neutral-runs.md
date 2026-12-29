@@ -133,7 +133,7 @@ at the policy (family rule, fallback order, neutral runs) and not at line breaki
 
 `flui-painting` shapes on Parley through `TextContext::shape(ParagraphSpec)`: one ranged builder
 per paragraph, the defaults first, then each span's style over its byte range
-(`parley_text/shape.rs`). The text of a `TextPainter` is one paragraph here, the line breaks in it
+(`parley_text/shape/shaper.rs`). The text of a `TextPainter` is one paragraph here, the line breaks in it
 included, and a long text that is edited is cut into blocks with a layout each (ADR-0492). The resulting
 `ParagraphLayout` answers size, baselines and intrinsics, turns into the `ShapedParagraph` paint
 records (§4), and answers every caret, selection, word-boundary and hit query

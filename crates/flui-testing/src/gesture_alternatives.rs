@@ -8,7 +8,7 @@
 //! - the gesture itself, from the [`PointerScript`] the check is given, for
 //!   the first command, and again with keyboard focus in the row, so the
 //!   focus ring and the revealed control leave its contacts alone;
-//! - assistive technology's custom action, found by the command's label, and
+//! - assistive technology's custom action, found by the name it has there, and
 //!   again under reduced motion, both the user's setting and an animator
 //!   duration scale of 0, where it must reach the same end state within two
 //!   frames, without animation;
@@ -22,6 +22,7 @@
 //!   menu keys, assistive technology's `ShowContextMenu` and the control focus
 //!   reveals (clicked by assistive technology, and pressed with a mouse, a
 //!   finger and a virtual pointer at its centre, where nothing may cover it),
+//!   the submenus on the way to the command opened from their lines,
 //!   and its item chosen by assistive technology and pressed with a mouse and
 //!   a virtual pointer; a
 //!   [`Companion`](Alternative::Companion) through the node the registered
@@ -60,7 +61,7 @@ use flui_widgets::{
     SingleActivator,
 };
 
-use crate::a11y::{A11yNode, A11yTree, Action, ActionData, ActionRequest, Role, TreeId};
+use crate::a11y::{A11yNode, A11yTree, Action, ActionData, ActionRequest, NodeId, Role, TreeId};
 use crate::replay::{MouseScript, PointerScript, TouchScript, VirtualScript};
 use crate::widgets::{LaidOut, lay_out};
 
@@ -196,10 +197,10 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
     fn all(&mut self) {
         let probe = self.mount();
         let initial = (probe.model)();
-        let commands: Vec<(GestureCommand, Vec<SingleActivator>)> = probe
+        let commands: Vec<(String, GestureCommand, Vec<SingleActivator>)> = probe
             .alternatives
-            .commands()
-            .map(|command| (command.clone(), command.keys(PLATFORM).collect()))
+            .named_commands()
+            .map(|(name, command)| (name, command.clone(), command.keys(PLATFORM).collect()))
             .collect();
         let pointer = match probe.alternatives.alternative() {
             Alternative::VisibleControl(_) => PointerPath::Controls,
@@ -208,8 +209,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
         };
         drop(probe);
 
-        for (index, (command, keys)) in commands.iter().enumerate() {
-            let label = command.label();
+        for (index, (label, command, keys)) in commands.iter().enumerate() {
             let reference = if index == 0 {
                 let mut mounted = self.mount();
                 mounted.laid.replay(&self.check.gesture);
@@ -267,10 +267,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
             }
         }
 
-        self.escape_changes_nothing(
-            commands.first().map(|(command, _)| command.label()),
-            &initial,
-        );
+        self.escape_changes_nothing(commands.first().map(|(label, ..)| label.as_str()), &initial);
     }
 
     fn mount(&self) -> Mounted<M> {
@@ -613,7 +610,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
             let path = format!("its menu, opened by {name}, item chosen by assistive technology");
             if let Some(outcome) = self.path(label, &path, |run, mounted| {
                 run.open_menu(mounted, label, opener)?;
-                let target = menu_item(mounted, label)?;
+                let target = open_submenus(mounted, label)?;
                 mounted
                     .laid
                     .invoke_semantics_action(request(Action::Click, target, None))
@@ -628,11 +625,10 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
                 format!("its menu, opened by a secondary press, item pressed with {device:?}");
             if let Some(outcome) = self.path(label, &path, |run, mounted| {
                 run.open_menu(mounted, label, &Opener::SecondaryClick(device))?;
+                let target = open_submenus(mounted, label)?;
                 let center = {
                     let tree = tree(mounted)?;
-                    let node = tree
-                        .nodes()
-                        .find(|node| is_menu_item(node.role()) && node.label() == Some(label))?;
+                    let node = tree.nodes().find(|node| node.id() == target)?;
                     center_of(tree.window_bounds(&node)?)
                 };
                 mounted.laid.replay(&device.tap(center));
@@ -870,7 +866,7 @@ fn node_bounds<M>(
 /// The minimum target a control and its companions are held to: the default
 /// gesture settings' extent, the neutral platform's touch preset. Every path
 /// presses with a finger as well as a mouse and a virtual pointer, so the check
-/// holds each target to what a finger needs. `audit.accessibility` judges another
+/// holds each target to what a finger needs. `audit.screen` judges another
 /// minimum, its window's for the platform's primary pointer (a mouse on a
 /// desktop platform, whose presets ask less than a finger's); both compare
 /// through [`MinimumTarget::admits`].
@@ -905,7 +901,7 @@ fn press<M>(mounted: &Mounted<M>, activator: &SingleActivator) {
 }
 
 fn is_menu_item(role: Role) -> bool {
-    matches!(role, Role::MenuItem | Role::Button)
+    matches!(role, Role::MenuItem | Role::MenuItemCheckBox | Role::Button)
 }
 
 fn buttons<M>(mounted: &Mounted<M>) -> Vec<String> {
@@ -917,15 +913,42 @@ fn buttons<M>(mounted: &Mounted<M>) -> Vec<String> {
     })
 }
 
-fn menu_item<M>(mounted: &Mounted<M>, label: &str) -> Option<crate::a11y::NodeId> {
-    let tree = tree(mounted)?;
-    tree.nodes()
-        .find(|node| {
-            is_menu_item(node.role())
-                && node.label() == Some(label)
-                && node.supports_action(Action::Click)
-        })
-        .map(|node| node.id())
+/// Open the submenus on the way to the command named `name` from the open menu,
+/// as assistive technology does, and answer its line: "Export, CSV" is "CSV" in
+/// the submenu "Export". Each part of the name is looked for in the menu the
+/// one before it opened, since the menus over it may have a line of that name.
+fn open_submenus<M>(mounted: &mut Mounted<M>, name: &str) -> Option<NodeId> {
+    let mut label = name;
+    let mut behind: Vec<NodeId> = Vec::new();
+    loop {
+        let submenu = {
+            let tree = tree(mounted)?;
+            let lines = || {
+                let lines = tree.nodes().filter(|node| is_menu_item(node.role()));
+                lines.filter(|node| !behind.contains(&node.id()))
+            };
+            let named = |node: &A11yNode<'_>| {
+                node.label() == Some(label) && node.supports_action(Action::Click)
+            };
+            if let Some(line) = lines().find(named) {
+                return Some(line.id());
+            }
+            let (submenu, rest) = lines().find_map(|node| {
+                let is_closed = node.raw().is_expanded() == Some(false);
+                let rest = label.strip_prefix(node.label()?)?.strip_prefix(", ")?;
+                is_closed.then(|| (node.id(), rest))
+            })?;
+            label = rest;
+            let passed: Vec<NodeId> = lines().map(|node| node.id()).collect();
+            behind.extend(passed);
+            submenu
+        };
+        (mounted.laid)
+            .invoke_semantics_action(request(Action::Click, submenu, None))
+            .ok()?;
+        mounted.laid.pump_for(Duration::from_millis(16));
+        mounted.laid.pump();
+    }
 }
 
 fn center_of(rect: crate::a11y::A11yRect) -> Offset<f64> {

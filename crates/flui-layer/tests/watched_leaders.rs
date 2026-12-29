@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::testing::goals::Goals;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_layer::{
     BoundaryContent, ClipRectLayer, Effect, Entry, FollowerLayer, LayerLink, LeaderLayer,
@@ -14,10 +15,7 @@ use flui_layer::{
 };
 use flui_painting::paint::Clip;
 
-const SURFACE: SurfaceKey = SurfaceKey {
-    size: (800, 600),
-    generation: flui_foundation::SurfaceGeneration::ZERO,
-};
+const SURFACE: SurfaceKey = SurfaceKey::new((800, 600), flui_foundation::SurfaceGeneration::ZERO);
 
 const LEADER: Size<f64> = Size::new(10.0, 10.0);
 
@@ -228,7 +226,7 @@ type Reading = (
 
 fn reading(version: &SceneVersion, link: LayerLink) -> Reading {
     (
-        version.leader_size(link),
+        version.leader(link).map(flui_layer::LeaderLayer::size),
         version.leader_origin(link),
         version.leader_placement(link),
     )
@@ -515,7 +513,9 @@ impl Rng {
 /// watches, each watched leader whose reading changed is named, each once, and no other link.
 pub(crate) fn no_patch_moves_a_leader_it_does_not_name() {
     let links: Vec<LayerLink> = (0..6).map(|_| LayerLink::new()).collect();
-    let (mut changed, mut spared) = (0_u32, 0_u32);
+    let goals = Goals::new();
+    let changed = goals.must_times(1_000, "a patch moved a watched leader");
+    let spared = goals.must_times(1_000, "a patch left a shown leader where it was");
     for case in 0..120_u64 {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9));
         let mut scene = Watched::scene(vec![Vec::new()]);
@@ -545,15 +545,11 @@ pub(crate) fn no_patch_moves_a_leader_it_does_not_name() {
                     reading(&scene.read, link),
                     "case {case} step {step}: link {id} is not among {named:?}"
                 );
-                spared += u32::from(reading(&scene.read, link).2.is_some());
+                spared.reach_if(reading(&scene.read, link).2.is_some());
             }
-            changed += u32::from(!named.is_empty());
+            changed.reach_if(!named.is_empty());
         }
     }
-    assert!(
-        changed > 1_000 && spared > 1_000,
-        "{changed} named, {spared} spared"
-    );
 }
 
 /// One change of the scene, each boundary but the root slotted by one other.

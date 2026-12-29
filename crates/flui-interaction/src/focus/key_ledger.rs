@@ -222,6 +222,11 @@ impl KeyLedger {
         }
     }
 
+    /// Whether a key other than `id` is held.
+    pub(super) fn holds_another(&self, id: &KeyId) -> bool {
+        self.pressed.keys().any(|held| held != id)
+    }
+
     /// Forget every held key: the window lost activation, or its focus owner
     /// closed, and the releases will not arrive here. Returns the presses the
     /// focus walk took, whose paths are owed a cancellation.

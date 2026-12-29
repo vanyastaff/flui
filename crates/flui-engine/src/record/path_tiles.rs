@@ -9,7 +9,7 @@
 //! is nothing. A tile a contour passes carries the pieces of the contours in
 //! its *reach*, the tile grown by [`REACH`] on every side, and the winding of
 //! its reach's top left corner. The fragment stage adds up, for a pixel, the
-//! area each piece leaves to its right (`segment_area` in the shader): the share of the
+//! area each piece leaves to its right (`pathPieceArea` in the shader): the share of the
 //! pixel's box the fill covers, at one sample. The box lies along the path's
 //! axes: it is the pixel but under a turn or a lean (ADR-0512 §2).
 //!
@@ -97,6 +97,10 @@ const BOTTOM: u32 = 1 << 29;
 /// Set in [`TileVertex::pieces`] where the path fills by the even-odd rule.
 const EVEN_ODD: u32 = 1 << 30;
 
+/// Set in [`TileVertex::pieces`] where the paint asks for no anti-aliasing: a pixel is whole or
+/// empty, as the point at its centre is inside the path or not.
+const HARD: u32 = 1 << 31;
+
 /// A corner of a tile or of a filled stretch of whole cells.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -104,8 +108,8 @@ pub(crate) struct TileVertex {
     /// In tile space.
     pub(crate) position: [f32; 2],
     /// Where the tile's pieces start in its low 28 bits, which corner of the
-    /// tile this is in [`RIGHT`] and [`BOTTOM`], the fill rule in
-    /// [`EVEN_ODD`].
+    /// tile this is in [`RIGHT`] and [`BOTTOM`], the fill rule and the edge in
+    /// [`EVEN_ODD`] and [`HARD`].
     pieces: u32,
     /// The number of pieces in the low half, the winding of the reach's top
     /// left corner in the high half. No pieces: the fill covers the triangle.
@@ -161,8 +165,8 @@ impl TileVertex {
         self.count_and_winding.cast_signed() >> 16
     }
 
-    /// The vertex from the top left corner of its tile's reach, as the
-    /// vertex stage of `path_tiles.wgsl` works it out.
+    /// The vertex from the top left corner of its tile's reach, as
+    /// `pathCornerInReach` of `include/path_coverage.wgsl` works it out.
     #[cfg(test)]
     pub(crate) fn in_reach(self) -> [f32; 2] {
         let side = |bit: u32| {
@@ -232,6 +236,13 @@ impl PathTiles {
         self.indices.clear();
         self.segments.clear();
         self.bounds = [0.0; 4];
+    }
+
+    /// Has every pixel whole or empty.
+    pub(crate) fn harden(&mut self) {
+        for vertex in &mut self.vertices {
+            vertex.pieces |= HARD;
+        }
     }
 
     /// Whether the fill covers nothing.
@@ -671,7 +682,7 @@ impl TileBinner {
 ///
 /// `at` is the pixel's centre and `half` half its box, both as the segment
 /// is: in tile units, from the top left corner of the tile's reach.
-/// `segmentArea` of `path_tiles.wgsl` is this function, operation for
+/// `pathPieceArea` of `include/path_coverage.wgsl` is this function, operation for
 /// operation.
 #[cfg(test)]
 #[expect(
@@ -868,20 +879,21 @@ mod tests {
             }
             .expect("an unsigned number")
         };
-        assert_eq!(float("TILE"), TILE);
-        assert_eq!(float("REACH"), REACH);
-        assert_eq!(float("MAX_HALF_BOX"), f64::from(MAX_HALF_BOX));
-        assert_eq!(float("UPRIGHT") as f32, UPRIGHT);
-        assert_eq!(bits("FIRST_BITS"), FIRST_BITS);
-        assert_eq!(1 << bits("RIGHT_SHIFT"), RIGHT);
-        assert_eq!(1 << bits("BOTTOM_SHIFT"), BOTTOM);
-        assert_eq!(bits("EVEN_ODD"), EVEN_ODD);
+        assert_eq!(float("PATH_TILE"), TILE);
+        assert_eq!(float("PATH_REACH"), REACH);
+        assert_eq!(float("PATH_MAX_HALF_BOX"), f64::from(MAX_HALF_BOX));
+        assert_eq!(float("PATH_UPRIGHT") as f32, UPRIGHT);
+        assert_eq!(bits("PATH_FIRST_BITS"), FIRST_BITS);
+        assert_eq!(1 << bits("PATH_RIGHT_SHIFT"), RIGHT);
+        assert_eq!(1 << bits("PATH_BOTTOM_SHIFT"), BOTTOM);
+        assert_eq!(bits("PATH_EVEN_ODD"), EVEN_ODD);
+        assert_eq!(bits("PATH_HARD"), HARD);
         assert_eq!(
-            1 << bits("SHEET_WIDTH_SHIFT"),
+            1 << bits("PATH_SHEET_WIDTH_SHIFT"),
             crate::record::gpu_pages::SHEET_WIDTH
         );
         assert_eq!(
-            bits("SHEET_WIDTH_MASK"),
+            bits("PATH_SHEET_WIDTH_MASK"),
             crate::record::gpu_pages::SHEET_WIDTH - 1
         );
     }

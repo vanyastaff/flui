@@ -466,9 +466,9 @@ fn textured(ids: [u64; 3]) -> TreeNode {
     );
     ids.into_iter().fold(column, |column, id| {
         column.child(
-            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                8.0, 8.0,
-            ))))
+            box_node(Mounted::new(RenderConstrainedBox::new(
+                BoxConstraints::tight(Size::new(8.0, 8.0)),
+            )))
             .child(box_node(RenderTexture::new(
                 TextureId::new(id),
                 FilterQuality::None,
@@ -820,12 +820,12 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
             }),
         ),
         Box::new(MultiChildLayoutParentData::zero().with_id("title".to_owned())),
-        Box::new(SliverCrossAxisParentData {
-            allocation: SliverCrossAxisAllocation::Content,
-        }),
-        Box::new(SliverCrossAxisParentData {
-            allocation: SliverCrossAxisAllocation::Flex(NonZeroU32::new(3).expect("3 is not zero")),
-        }),
+        Box::new(SliverCrossAxisParentData::new(
+            SliverCrossAxisAllocation::Content,
+        )),
+        Box::new(SliverCrossAxisParentData::new(
+            SliverCrossAxisAllocation::Flex(NonZeroU32::new(3).expect("3 is not zero")),
+        )),
         Box::new(TableCellParentData::new(
             0,
             0,

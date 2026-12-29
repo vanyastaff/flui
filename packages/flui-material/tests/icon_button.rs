@@ -159,6 +159,7 @@ pub fn a_toggle_cross_fades_to_its_selected_icon() {
     use std::time::Duration;
 
     use flui_objects::RenderAnimatedOpacity;
+    use flui_rendering::layout::Mounted;
     use flui_sdk::widgets::IconData;
 
     let button = |selected| {
@@ -172,7 +173,7 @@ pub fn a_toggle_cross_fades_to_its_selected_icon() {
     };
     let opacities = |t: &mut Tester| -> Vec<f64> {
         t.frame()
-            .read_all::<RenderAnimatedOpacity, f64>(RenderAnimatedOpacity::opacity)
+            .read_all::<Mounted<RenderAnimatedOpacity>, f64>(|fade| fade.configuration().opacity())
             .into_iter()
             .map(|(_, opacity)| opacity)
             .collect()

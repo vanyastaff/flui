@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
+use flui_foundation::testing::goals::Goals;
 use flui_platform::transfer::data::{Mime, TransferError, TransferFormat, TransferPayload};
 
 use super::{Kind, representations, source_bytes_make_their_measured_length, too_large};
@@ -125,17 +127,53 @@ fn a_payload_past_its_limit_is_too_large() {
     );
 }
 
+/// What a drag source may send: a byte-order mark or none, then any bytes or
+/// text in the encoding the mark names, as often as not with a NUL at the end.
 #[cfg(not(target_arch = "wasm32"))]
-proptest::proptest! {
-    /// What a drag source sends becomes a payload of exactly the length
-    /// `decoded_len` measured, in every kind
-    /// ([`source_bytes_make_their_measured_length`]); either byte-order mark
-    /// leads a third of the inputs, so HTML's UTF-16 is reached.
-    #[test]
-    fn the_measured_length_is_the_payload_length(
-        prefix in proptest::sample::select(vec![&[][..], &[0xFF, 0xFE][..], &[0xFE, 0xFF][..]]),
-        body in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..256),
-    ) {
-        source_bytes_make_their_measured_length(&[prefix, &body[..]].concat());
-    }
+fn source_bytes() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
+    use proptest::prelude::*;
+    let mark = proptest::sample::select(vec![&[][..], &[0xFF, 0xFE][..], &[0xFE, 0xFF][..]]);
+    let body = prop_oneof![
+        proptest::collection::vec(any::<u8>(), 0..256).prop_map(Err),
+        ".{0,64}".prop_map(Ok),
+    ];
+    (mark, body, any::<bool>()).prop_map(|(mark, body, ends_with_nul)| {
+        let body = body.map(|text| if ends_with_nul { text + "\0" } else { text });
+        let body = match (body, mark) {
+            (Err(bytes), _) => bytes,
+            (Ok(text), []) => text.into_bytes(),
+            (Ok(text), [0xFF, ..]) => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            (Ok(text), _) => text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+        };
+        [mark, &body[..]].concat()
+    })
+}
+
+/// What a drag source sends becomes a payload of exactly the length
+/// `decoded_len` measured, in every kind
+/// ([`source_bytes_make_their_measured_length`]).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_measured_length_is_the_payload_length() {
+    let goals = Goals::new();
+    let marked = goals.must("HTML in whole UTF-16 was read");
+    let replaced = goals.must("HTML in broken UTF-16 was read");
+    let ended = goals.must("a NUL at the end of UTF-16 was dropped");
+    let unmarked = goals.must("HTML without a byte-order mark was read");
+    proptest::proptest!(|(bytes in source_bytes())| {
+        source_bytes_make_their_measured_length(&bytes);
+        let Some(is_little) = [([0xFF, 0xFE], true), ([0xFE, 0xFF], false)]
+            .into_iter()
+            .find_map(|(mark, is_little)| bytes.starts_with(&mark).then_some(is_little))
+        else {
+            unmarked.reach();
+            return Ok(());
+        };
+        let unit = if is_little { u16::from_le_bytes } else { u16::from_be_bytes };
+        let units: Vec<u16> = bytes[2..].as_chunks().0.iter().map(|pair| unit(*pair)).collect();
+        let text = String::from_utf16(&units);
+        marked.reach_if(text.is_ok());
+        replaced.reach_if(text.is_err());
+        ended.reach_if(units.last() == Some(&0));
+    });
 }

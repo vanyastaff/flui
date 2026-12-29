@@ -260,7 +260,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   its live `TestError`s and the guards of its running verbs share, holds the
   first failure, the soft failures, whether a call with no answer may have
   run and how many returned errors are alive. `finish` and `Drop` run
-  `Connection::finish` with `EndChecks::default()` (settle, audit `Unnamed`,
+  `Connection::finish` with `EndChecks::default()` (settle, audit `EndChecks::RULES`,
   unmount the root, release the lease, run turns, the `DropLedger`, the list
   of causes left behind, the nodes left in the window's element, render and
   semantics trees and the nodes its pipeline left in its retained scene, the
@@ -512,7 +512,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   window answers from the actions the element's semantics published
   (`a_semantics_action_reaches_the_handler_an_element_published`) and which fails as
   `TestError::Declined` where the element did not do it, and
-  `Tester::audit` and `Settled::audit` are `audit.accessibility` with the rules the
+  `Tester::audit` and `Settled::audit` are `audit.screen` with the rules the
   test names: the kit judges nothing itself, and a verdict other than a pass
   (a finding, or a rule that did not run) is `TestError::AuditFailed` with
   the report

@@ -939,7 +939,7 @@ The gate 1 prototype exists on `spike/parley_atlas` (not merged). Everything bel
   `crates/flui-painting/src/text_layout/fallback_chain.rs`,
   `fontique_fallbacks_follow_the_chain_in_order`,
   `the_sans_serif_family_ends_every_script_fallback` and
-  `the_emoji_generic_starts_with_the_colour_faces`; in `crates/flui-painting/src/parley_text/shape.rs`,
+  `the_emoji_generic_starts_with_the_colour_faces`; in `crates/flui-painting/src/parley_text/shape/tests.rs`,
   `a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection`; the row
   `a_style_resolves_by_the_family_rule` of `family_resolution` (`collection/tests.rs`);
   `a_missing_path_is_skipped_and_the_feed_completes` (`collection/tests.rs`); in

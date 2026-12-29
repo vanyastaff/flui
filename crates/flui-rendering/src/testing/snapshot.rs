@@ -14,7 +14,7 @@ use flui_foundation::{LayerId, RenderId};
 use flui_layer::LayerTree;
 use flui_painting::paint::PaintStyle;
 use flui_painting::paint::{BlendMode, ClipOp, Paint, Shader};
-use flui_painting::{BoxShadowSide, DisplayList, DrawCommand, DrawOp, GlyphFill};
+use flui_painting::{BoxShadowSide, DisplayList, DrawCommand, DrawOp, EdgePlacement, GlyphFill};
 use flui_painting::{paint::Clip, styling::Color};
 
 /// The stable single-line text of one [`DrawCommand`].
@@ -360,6 +360,26 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             ),
         },
 
+        DrawOp::Border { band } => {
+            let band = cmd.payload(*band);
+            let widths = band.widths;
+            DrawCommandSummary {
+                line: format!(
+                    "DrawBorder outer={} widths={},{},{},{} colors={}{}",
+                    fmt_rrect(&band.outer),
+                    f(widths.left),
+                    f(widths.top),
+                    f(widths.right),
+                    f(widths.bottom),
+                    band.colors.map(hex_color).join(","),
+                    match band.edges {
+                        EdgePlacement::DeviceGrid => "",
+                        EdgePlacement::AsRecorded => " off-grid",
+                    },
+                ),
+            }
+        }
+
         DrawOp::Points {
             mode,
             points,
@@ -495,7 +515,7 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
                 "DrawBoxShadow side={} rrect={} offset=({},{}) sigma={} color={}",
                 match side {
                     BoxShadowSide::Outer => "outer".to_owned(),
-                    BoxShadowSide::Inset { spread } => format!("inset spread={}", f(*spread)),
+                    BoxShadowSide::Inset { spread, .. } => format!("inset spread={}", f(*spread)),
                 },
                 fmt_rrect(cmd.payload(*silhouette)),
                 f(offset.dx),

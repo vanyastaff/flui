@@ -9,6 +9,7 @@ use std::rc::Rc;
 use flui_foundation::geometry::Size;
 use flui_objects::RenderParagraph;
 use flui_painting::typography::{TextAlign, TextOverflow, TextSpan, TextStyle};
+use flui_protocol::audit::AuditRule;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::matcher::exists;
 use flui_testing::scenario::{Tester, find};
@@ -86,6 +87,14 @@ fn a_text_shows_the_part_its_overflow_names() {
             _ => assert_eq!(text, NAME, "{overflow:?} leaves nothing out"),
         }
         t.expect(&find::text(NAME), exists());
+        let broken = match overflow {
+            TextOverflow::Visible => Some(AuditRule::ContentOverflow),
+            TextOverflow::Clip => Some(AuditRule::TextCut),
+            _ => None,
+        };
+        if let Some(rule) = broken {
+            t.expect_finding(rule, "the text is wider than its box");
+        }
         t.finish();
     }
 }

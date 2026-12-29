@@ -3,19 +3,20 @@
 
 use std::sync::Arc;
 
-use flui_foundation::RenderId;
-use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Rect};
+use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Rect, Size};
 use flui_foundation::inspect::{
     DiffOptions, Level, Plain, SnapshotNode, SnapshotQuery, Variant, diff, render, snapshot,
 };
+use flui_foundation::{RenderId, TextDirection};
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk,
     ClipPathLayer, ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect,
-    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OffsetLayer,
-    OpacityLayer, PictureLayer, SceneOp, SceneOwner, SurfaceKey,
+    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerLink, LeaderLayer, LeaderPart,
+    LeaderParts, OffsetLayer, OpacityLayer, PictureLayer, SceneOp, SceneOwner, SurfaceKey,
 };
 use flui_painting::paint::{BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Path};
 use flui_painting::styling::Color;
+use flui_painting::typography::TextBox;
 use flui_painting::{Canvas, paint::Paint};
 
 /// Builds a clip layer of one kind around `rect`.
@@ -391,10 +392,7 @@ fn one(layer: Layer) -> SnapshotNode {
     entry.clone()
 }
 
-const SURFACE: SurfaceKey = SurfaceKey {
-    size: (800, 600),
-    generation: flui_foundation::SurfaceGeneration::ZERO,
-};
+const SURFACE: SurfaceKey = SurfaceKey::new((800, 600), flui_foundation::SurfaceGeneration::ZERO);
 
 /// The test walkers read every layer of their kind in pre-order: each opacity's alpha, nested
 /// and sibling, and how many pictures the tree holds.
@@ -429,4 +427,59 @@ fn an_opacity_layers_inspection_prints_its_isolation() {
         let root = one(OpacityLayer::group(composite, Offset::ZERO).into());
         assert_eq!(root.get::<bool>("isolated"), Ok(isolated));
     }
+}
+
+/// A leader reports what a follower of it is placed by, so two leaders over
+/// one rectangle whose ranges end apart, or run apart, read apart.
+#[test]
+fn a_leader_reports_its_size_and_the_ends_of_its_range() {
+    let link = LayerLink::new();
+    let leader = |end: f64, direction| {
+        let at = |x| TextBox::new(Rect::from_xywh(x, 0.0, 0.0, 10.0), direction);
+        one(LeaderLayer::new(link, Size::new(200.0, 10.0))
+            .with_parts(Arc::new(LeaderParts::new(at(0.0), at(end), Box::new([]))))
+            .into())
+    };
+    let ltr = TextDirection::Ltr;
+    let shown = leader(50.0, ltr);
+    assert_eq!(shown.get::<Size>("size"), Ok(Size::new(200.0, 10.0)));
+    assert_eq!(
+        shown.get::<Rect>("start"),
+        Ok(Rect::from_xywh(0.0, 0.0, 0.0, 10.0))
+    );
+    assert_eq!(
+        shown.get::<Rect>("end"),
+        Ok(Rect::from_xywh(50.0, 0.0, 0.0, 10.0))
+    );
+    let direction = |name| {
+        Ok(Variant {
+            ty: "TextDirection",
+            name,
+        })
+    };
+    assert_eq!(shown.get("end_direction"), direction("Ltr"));
+    let mirrored = leader(50.0, TextDirection::Rtl);
+    assert_eq!(mirrored.get("end_direction"), direction("Rtl"));
+    assert_eq!(mirrored.get("start_direction"), direction("Rtl"));
+}
+
+/// A follower reports the end it aligns within, and says nothing of the whole
+/// leader, the default.
+#[test]
+fn a_follower_reports_the_part_of_its_leader() {
+    let follower = |part| {
+        one(FollowerLayer::new(LayerLink::new())
+            .with_leader_part(part)
+            .into())
+    };
+    assert_eq!(
+        follower(LeaderPart::End).get("leader_part"),
+        Ok(Variant {
+            ty: "LeaderPart",
+            name: "End",
+        })
+    );
+    let whole = follower(LeaderPart::Whole);
+    let part = whole.field("leader_part").expect("reported");
+    assert!(part.is_default(), "{part:?}");
 }

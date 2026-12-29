@@ -27,6 +27,7 @@ use crate::common::{LaidOut, lay_out, tight};
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderConstrainedBox, RenderSliverList};
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find};
 use flui_view::{BoxedView, ViewExt};
@@ -303,7 +304,7 @@ fn pathological_extents_defer(nesting: usize) {
     // hinted), so the total extent is deliberately not asserted here.
     let mut frame = t.frame();
     let resident_items = frame
-        .render_all::<RenderConstrainedBox>()
+        .render_all::<Mounted<RenderConstrainedBox>>()
         .iter()
         .filter(|item| {
             item.size

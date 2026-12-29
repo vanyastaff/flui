@@ -1,18 +1,18 @@
-//! [`AnimatedClip`]: cuts its child to its box, and moves to another roundness of the corners.
+//! [`AnimatedClip`]: cuts its child to a shape in its box, and moves to another one.
 
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-use flui_animation::{MotionSpec, ProxyAnimation};
+use flui_animation::{Animation, MotionSpec};
 use flui_foundation::CreationSite;
-use flui_foundation::geometry::{RRect, RSuperellipse};
-use flui_layer::MotionTrack;
-use flui_objects::{AnimatedClipShape, RenderAnimatedClip, ValueTrack};
+use flui_foundation::geometry::{Corners, EdgeInsets, RRect, RSuperellipse};
+use flui_layer::ClipMotion;
+use flui_objects::{AnimatedClipShape, InsetClip, RenderAnimatedClip};
 use flui_painting::paint::Clip;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::element::ElementKind;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
-use flui_view::{Child, IntoView, RenderObjectContext, RenderView, View, ViewState};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, View, ViewState};
 
 use crate::animated::implicitly_animated::MotionBuilder;
 use crate::animated::tracked_motion::TrackedMotion;
@@ -24,31 +24,40 @@ pub type AnimatedClipRRect = AnimatedClip<RRect>;
 /// [`ClipRSuperellipse`](crate::ClipRSuperellipse)'s do.
 pub type AnimatedClipRSuperellipse = AnimatedClip<RSuperellipse>;
 
-/// Cuts its child to the child's box with four corners alike, and moves to a new radius through a
-/// transition: a thumbnail that opens into a page, an avatar that turns from a circle to a card.
+/// Cuts its child to the child's box or to a part of it, round at the corners, and moves to a new
+/// shape through a transition: a row that opens into a page, an avatar that turns from a circle to
+/// a card.
 ///
-/// The radius is in this widget's units; one past half of the shorter side is drawn as that half. A
-/// new radius starts from the one shown now, at its speed. An ambient `VsyncScope` drives the
+/// The radii and the [`inset`](Self::inset) are in this widget's units. Radii that do not fit the
+/// sides between them shrink by one factor, and an inset below zero is none. A new shape starts
+/// from the one shown now, every side and corner at its speed. An ambient `VsyncScope` drives the
 /// motion; an unbound presentation settles at its target synchronously.
 ///
 /// Under a [`spring`](MotionBuilder::spring), a cubic curve (the default) or a linear one the
 /// motion is stated once as a motion track that the raster side draws with no frame from this
-/// tree, as [`AnimatedSlide`](crate::AnimatedSlide) says; a refresh then damages the four
-/// corners, not what the clip holds.
+/// tree, as [`AnimatedSlide`](crate::AnimatedSlide) says; a refresh then damages strips along the
+/// sides that moved and the corners that did, not what the clip holds.
 ///
-/// The layout is the child's. What the corners cut off is not hit; while a track runs, hits meet
-/// the shape the clip moves to. It is named by its corners, [`AnimatedClipRRect`] or
+/// The layout is the child's, whatever the inset hides: [`AnimatedSize`](crate::AnimatedSize)
+/// makes room as it moves. What is cut off is not hit, nor told to assistive technology where all
+/// of it is; while a track runs, both meet the shape the clip moves to. It is named by its corners, [`AnimatedClipRRect`] or
 /// [`AnimatedClipRSuperellipse`].
 ///
 /// ```
 /// use flui_widgets::{AnimatedClipRRect, Text};
 ///
-/// let open = true;
-/// let card = AnimatedClipRRect::new(if open { 0.0 } else { 24.0 }).child(Text::new("Lisbon"));
+/// use flui_foundation::geometry::EdgeInsets;
+///
+/// // Closed, the first 72 of 400 are shown.
+/// let open = false;
+/// let hidden = if open { 0.0 } else { 328.0 };
+/// let card = AnimatedClipRRect::new(if open { 0.0 } else { 24.0 })
+///     .inset(EdgeInsets::new(0.0, 0.0, hidden, 0.0))
+///     .child(Text::new("Lisbon"));
 /// ```
 #[derive(StatefulView)]
 pub struct AnimatedClip<S: AnimatedClipShape> {
-    radius: f64,
+    shown: InsetClip,
     clip_behavior: Clip,
     motion: MotionSpec,
     child: Child,
@@ -68,18 +77,37 @@ impl<S: AnimatedClipShape> Clone for AnimatedClip<S> {
 }
 
 impl<S: AnimatedClipShape> AnimatedClip<S> {
-    /// Move toward corners of `radius` with a 200 ms ease-in-out transition. A negative one leaves
-    /// the corners square, and one that is not finite is not taken.
+    /// Move toward the whole box with four corners of `radius`, with a 200 ms ease-in-out transition.
+    /// A negative one leaves the corners square. A shape with a number that is not finite is not
+    /// taken, and the one shown stays.
     #[track_caller]
     pub fn new(radius: f64) -> Self {
         Self {
-            radius,
+            shown: InsetClip {
+                insets: EdgeInsets::ZERO,
+                radii: Corners::all(radius),
+            },
             clip_behavior: Clip::AntiAlias,
             motion: MotionSpec::default(),
             child: Child::empty(),
             shape: PhantomData,
             site: CreationSite::here(),
         }
+    }
+
+    /// Sets the radius of each corner by itself.
+    #[must_use]
+    pub fn radii(mut self, radii: Corners) -> Self {
+        self.shown.radii = radii;
+        self
+    }
+
+    /// Sets how far each side stands inside the box; none by default. Where two opposite sides meet
+    /// nothing is shown.
+    #[must_use]
+    pub fn inset(mut self, insets: EdgeInsets) -> Self {
+        self.shown.insets = insets;
+        self
     }
 
     /// Sets how the edge of the shape is drawn: [`Clip::AntiAlias`] by default. [`Clip::None`]
@@ -107,7 +135,7 @@ impl<S: AnimatedClipShape> MotionBuilder for AnimatedClip<S> {
 impl<S: AnimatedClipShape> std::fmt::Debug for AnimatedClip<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AnimatedClip")
-            .field("radius", &self.radius)
+            .field("shown", &self.shown)
             .field("clip_behavior", &self.clip_behavior)
             .field("motion", &self.motion)
             .finish_non_exhaustive()
@@ -117,8 +145,8 @@ impl<S: AnimatedClipShape> std::fmt::Debug for AnimatedClip<S> {
 /// Owns the run and the stable stream observed by the render object.
 #[derive(Debug)]
 pub struct AnimatedClipState {
-    motion: TrackedMotion<f64>,
-    proxy: ProxyAnimation<f64>,
+    motion: TrackedMotion<InsetClip>,
+    source: Rc<dyn Animation<InsetClip>>,
     child: Child,
 }
 
@@ -126,11 +154,17 @@ impl<S: AnimatedClipShape> StatefulView for AnimatedClip<S> {
     type State = AnimatedClipState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let motion = TrackedMotion::new("AnimatedClip", self.radius, 0.0, &self.motion, ctx);
-        let proxy = ProxyAnimation::new(Rc::new(motion.stream()));
+        let motion = TrackedMotion::new(
+            "AnimatedClip",
+            self.shown,
+            InsetClip::ZERO,
+            &self.motion,
+            ctx,
+        );
+        let source = Rc::new(motion.stream());
         AnimatedClipState {
             motion,
-            proxy,
+            source,
             child: self.child.clone(),
         }
     }
@@ -147,7 +181,7 @@ impl<S: AnimatedClipShape> ViewState<AnimatedClip<S>> for AnimatedClipState {
 
     fn build(&self, view: &AnimatedClip<S>, _ctx: &dyn BuildContext) -> impl IntoView {
         AnimatedClipRenderView::<S> {
-            proxy: self.proxy.clone(),
+            source: Rc::clone(&self.source),
             track: self.motion.track(),
             clip_behavior: view.clip_behavior,
             child: self.child.clone(),
@@ -157,7 +191,7 @@ impl<S: AnimatedClipShape> ViewState<AnimatedClip<S>> for AnimatedClipState {
 
     fn did_update_view(&mut self, _old_view: &AnimatedClip<S>, new_view: &AnimatedClip<S>) {
         self.child = new_view.child.clone();
-        self.motion.retarget(new_view.radius, &new_view.motion);
+        self.motion.retarget(new_view.shown, &new_view.motion);
     }
 
     fn dispose(&mut self) {
@@ -167,8 +201,8 @@ impl<S: AnimatedClipShape> ViewState<AnimatedClip<S>> for AnimatedClipState {
 
 /// The persistent render object over the state's value stream.
 struct AnimatedClipRenderView<S> {
-    proxy: ProxyAnimation<f64>,
-    track: Option<ValueTrack>,
+    source: Rc<dyn Animation<InsetClip>>,
+    track: Option<ClipMotion>,
     clip_behavior: Clip,
     child: Child,
     shape: PhantomData<S>,
@@ -177,7 +211,8 @@ struct AnimatedClipRenderView<S> {
 impl<S> Clone for AnimatedClipRenderView<S> {
     fn clone(&self) -> Self {
         Self {
-            proxy: self.proxy.clone(),
+            source: Rc::clone(&self.source),
+            track: self.track.clone(),
             child: self.child.clone(),
             ..*self
         }
@@ -191,15 +226,6 @@ impl<S> std::fmt::Debug for AnimatedClipRenderView<S> {
     }
 }
 
-impl<S> AnimatedClipRenderView<S> {
-    fn radius(&self) -> Option<MotionTrack> {
-        match self.track? {
-            ValueTrack::Scalar(track) => Some(track),
-            ValueTrack::Pair(..) => None,
-        }
-    }
-}
-
 impl<S: AnimatedClipShape> View for AnimatedClipRenderView<S> {
     flui_view::__adopt_element!(flui_view::element::RenderElement<Self>);
 
@@ -208,22 +234,17 @@ impl<S: AnimatedClipShape> View for AnimatedClipRenderView<S> {
     }
 }
 
-impl<S: AnimatedClipShape> RenderView for AnimatedClipRenderView<S> {
+impl<S: AnimatedClipShape> ConfiguredView for AnimatedClipRenderView<S> {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderAnimatedClip<S>;
+    type Render = RenderAnimatedClip<S>;
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut clip = RenderAnimatedClip::new(self.proxy.clone(), self.clip_behavior);
-        let _ = clip.set_track(self.radius());
-        clip
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         _ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_track(self.radius()) | render_object.set_clip_behavior(self.clip_behavior)
+        _shown: Option<&RenderAnimatedClip<S>>,
+    ) -> RenderAnimatedClip<S> {
+        RenderAnimatedClip::new(Rc::clone(&self.source), self.clip_behavior)
+            .with_track(self.track.clone())
     }
 
     flui_view::single_child_view_children!();

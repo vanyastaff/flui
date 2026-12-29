@@ -14,14 +14,17 @@ use crate::frame::left_out_panic::LeftOutPanic;
 use crate::frame::outcome::RedrawOwed;
 use crate::frame::protocol::RasterCounters;
 use crate::gpu_context::offscreen::OffscreenSlot;
+use crate::gpu_context::standing::StandingSlot;
 use crate::painter::poisoned::PoisonedEntries;
 use crate::replay::scene3d::SceneImageCache;
 use crate::resources::external_textures::KeptTextures;
+use crate::resources::memory::MemoryLedger;
 use crate::surface::slot::{SlotFormats, WindowSlot};
 
 /// What one slot renders into.
 pub(crate) enum ContextSlot {
     Offscreen(Box<OffscreenSlot>),
+    Standing(Box<StandingSlot>),
     Window(Box<WindowSlot>),
 }
 
@@ -29,6 +32,7 @@ impl ContextSlot {
     pub(crate) fn is_shown(&self) -> bool {
         match self {
             Self::Offscreen(slot) => slot.shown,
+            Self::Standing(slot) => slot.shown,
             Self::Window(slot) => slot.is_shown(),
         }
     }
@@ -36,6 +40,7 @@ impl ContextSlot {
     pub(crate) fn set_shown(&mut self, shown: bool) {
         match self {
             Self::Offscreen(slot) => slot.shown = shown,
+            Self::Standing(slot) => slot.shown = shown,
             Self::Window(slot) => slot.set_shown(shown),
         }
     }
@@ -45,6 +50,7 @@ impl ContextSlot {
     pub(crate) fn counters(&self) -> Option<RasterCounters> {
         match self {
             Self::Offscreen(slot) => slot.counters(),
+            Self::Standing(slot) => slot.counters(),
             Self::Window(slot) => slot.counters(),
         }
     }
@@ -53,6 +59,7 @@ impl ContextSlot {
     pub(crate) fn owes_redraw(&self) -> Option<RedrawOwed> {
         match self {
             Self::Offscreen(slot) => slot.owes_redraw(),
+            Self::Standing(slot) => slot.owes_redraw(),
             Self::Window(slot) => slot.owes_redraw(),
         }
     }
@@ -66,14 +73,45 @@ impl ContextSlot {
     ) {
         match self {
             Self::Offscreen(slot) => slot.mark_owed_pixel_rects(rects, surface),
+            Self::Standing(slot) => slot.mark_owed_pixel_rects(rects, surface),
             Self::Window(slot) => slot.mark_owed_pixel_rects(rects, surface),
         }
     }
 
-    /// The window the slot shows, if it is one.
-    pub(crate) fn window_mut(&mut self) -> Option<&mut WindowSlot> {
+    /// The size and bytes per pixel the slot asks of the memory budget;
+    /// `None` for a slot that is hidden, has nothing to draw into, or is
+    /// offscreen.
+    pub(crate) fn budget_share(&self) -> Option<(u32, u32, u32)> {
         match self {
             Self::Offscreen(_) => None,
+            Self::Standing(slot) => slot.budget_share(),
+            Self::Window(slot) => slot.budget_share(),
+        }
+    }
+
+    /// Hands the charges of the retained images that went to `ledger`.
+    pub(crate) fn settle_memory(&mut self, ledger: &mut MemoryLedger) {
+        match self {
+            Self::Offscreen(_) => {}
+            Self::Standing(slot) => slot.settle_memory(ledger),
+            Self::Window(slot) => slot.settle_memory(ledger),
+        }
+    }
+
+    /// Drops the retained image and hands its charge to `ledger`: a slot being detached.
+    pub(crate) fn release_images(&mut self, ledger: &mut MemoryLedger) {
+        match self {
+            Self::Offscreen(_) => {}
+            Self::Standing(slot) => slot.release_images(ledger),
+            Self::Window(slot) => slot.release_images(ledger),
+        }
+    }
+
+    /// The window the slot shows, if it is one.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn window_mut(&mut self) -> Option<&mut WindowSlot> {
+        match self {
+            Self::Offscreen(_) | Self::Standing(_) => None,
             Self::Window(slot) => Some(slot),
         }
     }
@@ -88,6 +126,8 @@ pub(crate) struct SlotRecord {
     /// [`KeptTextures`] owes its device a registry, which each frame would
     /// then make and lend.
     pub(crate) textures: Option<KeptTextures>,
+    /// The slot whose textures this one draws in place of its own ([`SlotTable::texture_owner`]).
+    pub(crate) textures_of: Option<SlotId>,
     /// The slot's timestamp ring (ADR-0459 §1), made by its first timed
     /// frame; `None` while the device offers no timestamp queries.
     pub(crate) timestamps: Option<Box<GpuTimestamps>>,
@@ -116,6 +156,7 @@ impl SlotRecord {
         Self {
             target,
             textures: None,
+            textures_of: None,
             timestamps: None,
             unread_counters: None,
             scene_images: SceneImageCache::default(),
@@ -131,7 +172,7 @@ impl SlotRecord {
     /// entries and its textures' allocations. The images and the slot's frame
     /// waker stay for the next device, and the target is made again by the
     /// rebuild.
-    pub(crate) fn leave_device(&mut self, slot: SlotId) {
+    pub(crate) fn leave_device(&mut self) {
         self.timestamps = None;
         self.unread_counters = None;
         self.scene_images = SceneImageCache::default();
@@ -139,11 +180,13 @@ impl SlotRecord {
         let waker = self.scope_answers.waker();
         self.scope_answers.close();
         self.scope_answers = ScopeAnswers::with_waker(waker);
-        if let Some(window) = self.target.window_mut() {
-            window.forget_memory();
+        match &mut self.target {
+            ContextSlot::Offscreen(_) => {}
+            ContextSlot::Standing(slot) => slot.leave_device(),
+            ContextSlot::Window(window) => window.forget_memory(),
         }
         if let Some(kept) = self.textures.as_mut() {
-            kept.leave_device(Some(slot));
+            kept.leave_device();
         }
     }
 }
@@ -181,6 +224,21 @@ impl SlotTable {
             Some((held, record)) if *held == id => Some(record),
             _ => None,
         }
+    }
+
+    /// The slot that keeps the textures `id` draws: the one it was attached to draw for, or `id`
+    /// itself, as where that one is gone.
+    pub(crate) fn texture_owner(&self, id: SlotId) -> SlotId {
+        self.get(id)
+            .and_then(|record| record.textures_of)
+            .filter(|owner| self.get(*owner).is_some())
+            .unwrap_or(id)
+    }
+
+    /// The textures a draw of `id` reads, once their slot was given any.
+    pub(crate) fn textures_mut(&mut self, id: SlotId) -> Option<&mut KeptTextures> {
+        let owner = self.texture_owner(id);
+        self.get_mut(owner)?.textures.as_mut()
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (SlotId, &SlotRecord)> {

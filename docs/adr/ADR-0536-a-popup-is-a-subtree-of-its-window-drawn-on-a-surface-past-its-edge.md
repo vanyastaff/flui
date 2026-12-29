@@ -174,7 +174,8 @@ hands placement to the system.
    (the host takes the shadow's
    inset off). So the hit test walks from the boundary (`PipelineOwner::hit_test_from`), a point past the
    window's edge is hit, the ancestors do not govern it, and hover, capture and latch are the popup
-   surface's own, as §5 keys them. The keyboard moving to a
+   surface's own, as §5 keys them. A drag is the window's: its host reports it at a point of the window's content,
+   and the newest page shown over that point hides what is under it (`PipelineOwner::hit_test_with_popups`). The keyboard moving to a
    grabbing popup on Wayland, or to a grabbed X11 popup, is not the window losing focus: keys go to the
    window's focus tree, where the page's focus is. Semantics: `RenderPopup` is a semantics boundary whose
    nodes no ancestor's bounds cull, in the window's tree, with bounds past the window where the page is;
@@ -254,8 +255,8 @@ hands placement to the system.
     a child window at `NSPopUpMenuWindowLevel`; X11, an override-redirect window of type
     `_NET_WM_WINDOW_TYPE_POPUP_MENU`, `WM_TRANSIENT_FOR`, and a pointer and keyboard grab at the press's
     time, with room for a shadow, which its input region leaves out, only while a compositing manager
-    runs; headless, a surface at the rectangle the frame placed, which a scenario reads. A nested menu (a
-    submenu) is not in FLUI yet; its popup's parent is a later record.
+    runs; headless, a surface at the rectangle the frame placed, which a scenario reads. The popup of a
+    submenu names the popup of its menu as its parent (ADR-0557 §14).
 
 ### Consequences
 
@@ -315,23 +316,26 @@ hands placement to the system.
   `a_popup_shown_again_names_no_press` and
   `a_window_that_changed_under_its_popup_takes_it_away`, a row for each change of item 9 and for a
   position measured on another display, which dismisses nothing.
-- `flui-runtime`: `a_queued_page_takes_input_once_its_frame_settles` and
+- `flui-runtime`: `a_queued_page_takes_input_once_its_frame_settles`,
+  `an_os_drag_over_a_popup_finds_the_target_on_its_page`, `a_drag_begun_on_a_popup_drops_where_the_pointer_is` and
   `a_press_outside_the_field_commits_the_composition_before_its_handlers`.
 - `flui-app`: `a_press_in_a_window_dismisses_the_popups_of_the_others`,
   `a_press_elsewhere_closes_a_popup_before_the_input_that_follows`,
   `a_press_on_a_popup_chooses_the_item_under_it`,
   `a_menu_is_drawn_on_the_surface_of_its_popup`, `a_page_is_drawn_for_its_own_changes_and_for_its_surface`,
   `a_page_that_was_not_shown_is_drawn_again_at_its_deadline`,
-  `a_page_is_drawn_again_on_a_new_device`, `a_popup_follows_its_window`,
+  `a_page_is_drawn_again_on_a_new_device`, `a_new_image_on_a_page_draws_it_again`,
+  `a_page_that_panicked_is_drawn_with_its_next_image`, `a_popup_follows_its_window`,
   `a_released_surface_is_let_go_of_before_the_windows` and `a_release_waits_for_the_raster_thread`.
 - `flui-testing`: `a_released_popup_surface_takes_no_input`, `a_press_on_a_popup_replays_to_its_page`,
   `a_press_elsewhere_survives_a_popup_that_fails_to_hear`.
 - `flui-layer`: `a_version_finds_the_page_of_a_popup`, `damage_under_a_popup_counts_toward_its_surface`,
   `a_popup_shown_by_another_node_has_another_page`, `a_page_follows_what_moves_it_from_the_window`,
   `a_popup_on_the_page_of_another_is_no_part_of_it`, `a_follower_on_a_page_is_found_past_one_that_arrives`,
-  `a_page_changes_as_a_recording_leaves_its_effect`.
+  `a_page_changes_as_a_recording_leaves_its_effect`, `a_texture_draws_the_page_it_is_on`.
 - `flui-engine`: `a_popup_layer_is_left_out_of_the_window`, `the_surface_of_a_popup_shows_its_page_alone`,
-  `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
+  `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`,
+  `a_slot_draws_the_textures_of_another`.
 - `flui-native`: `a_popup_reports_its_input_while_it_is_shown`,
   `a_popup_has_a_surface_for_as_long_as_it_is_shown`, `a_wayland_menu_grabs_with_the_serial_of_its_press`, `a_wayland_menu_a_key_opened_grabs_with_its_serial`, `popup_done_reaches_the_route`,
   `the_keys_of_a_menu_that_grabs_are_its_windows`, `one_menu_of_the_application_grabs`, `an_input_method_writes_on_a_popup`,
@@ -339,6 +343,7 @@ hands placement to the system.
   `a_popup_that_went_has_no_place`, `a_hidden_window_keeps_no_popup_asked_for_meanwhile`,
   `a_reactive_configure_moves_the_page`,
   `a_window_closes_its_popups_before_itself`, `a_press_on_the_surface_of_a_popup_is_its_input`,
+  `a_drag_over_a_popup_is_its_windows`,
   `a_popup_is_drawn_at_the_scale_of_its_window`, `a_press_on_a_popup_outlives_it`,
   `a_popup_that_panics_keeps_the_request_to_close` and `an_old_shell_keeps_popups_in_the_window` over the
   scripted compositor; `the_wayland_popup_conforms` under a headless Weston, sway, mutter and KWin (the
@@ -351,9 +356,10 @@ hands placement to the system.
   `the_focus_that_leaves_under_an_x11_menu_ends_the_keys`,
   `a_press_on_the_title_bar_takes_an_x11_menu_away`,
   `the_press_that_closed_an_x11_menu_opens_the_next`, `the_hover_follows_a_press_across_an_x11_menu`,
-  `a_drag_begun_under_an_x11_menu_drops` and
+  `a_drag_begun_under_an_x11_menu_drops`, `an_os_drag_over_an_x11_popup_is_its_windows` and
   `a_press_on_the_shadow_of_an_x11_popup_falls_through` under Xvfb and openbox.
-- `win32_popups` on Windows and the `popups::` cases of `appkit_window` on macOS (nightly), type-checked
+- `win32_popups` and the row `a_drag_over_a_popup_is_its_windows` of
+  `ole_drag_and_drop_on_real_windows` on Windows and the `popups::` cases of `appkit_window` on macOS (nightly), type-checked
   elsewhere.
 - Owed on devices: Win32 and AppKit popups past the edge, across two monitors of different scales, the
   outside press, Narrator and VoiceOver exploring a menu by point.
@@ -405,4 +411,4 @@ hands placement to the system.
   <https://learn.microsoft.com/windows/win32/winmsg/extended-window-styles>.
 
 Revisit if a phone or the web gains a surface a canvas application can put a page on outside its window,
-if Wayland gains a way to report where the screen is, or when nested menus arrive.
+or if Wayland gains a way to report where the screen is.

@@ -232,6 +232,8 @@ objc2-app-kit = { workspace = true, features = [
     # The menu bar of standard menus (ADR-0535).
     "NSMenu",
     "NSMenuItem",
+    # The mark of an entry (`NSControlStateValueOn`).
+    "NSCell",
     "NSCursor",
     # A cursor of the application's image: its pixels in a bitmap
     # representation of an image.

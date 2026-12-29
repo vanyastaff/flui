@@ -54,9 +54,9 @@ pub(crate) struct ResourceEpoch(pub(super) NonZeroU64);
 /// pixels by construction, changes no bit of the key. Under `Off` they are
 /// the linear part and the fraction of the drawing translation. The whole
 /// pixels are the chunk's [`PixelOrigin`], which a replay shifts its IR by.
-/// A non-dyadic fraction of an `Off` translation can round to other bits
-/// once the translation crosses a power of two, and that move records
-/// again, as one by a fraction of a pixel does.
+/// The transform is read settled ([`Ctm::settled`]), so a move by whole pixels
+/// keeps every bit whatever its scale, and one by a fraction of a pixel
+/// records again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct RasterKey {
     pub(super) grid: GridKind,
@@ -73,6 +73,7 @@ impl RasterKey {
     /// `None` for a transform that is not a finite 2D affine one, or
     /// translates past the f32 lattice.
     pub(crate) fn from_ctm(ctm: &Ctm) -> Option<(Self, PixelOrigin)> {
+        let ctm = ctm.settled();
         let m = ctm.draw().to_cols_array();
         let planar = [m[2], m[3], m[6], m[7], m[8], m[9], m[11], m[14]]
             .iter()
@@ -115,8 +116,9 @@ impl RasterKey {
 /// of the target, which a fill of the whole target (`DrawOp::Color`,
 /// `DrawOp::Paint`) records, and whether its glyphs hold a coverage for each
 /// stripe of a pixel (ADR-0528 §2). The scissor, the SDF clip and the clip chain it is
-/// entered under are not in it: a chunk is recorded in its own pixel frame,
-/// culled by none of them, and the splice applies the entry's (ADR-0306 §2).
+/// entered under are not in it: a chunk is recorded in its own pixel frame, and
+/// the splice applies the entry's (ADR-0306 §2). What a recording left out for its
+/// window it knows itself ([`ChunkRecording::shows`](super::ChunkRecording::shows)).
 /// Nor is an opacity: a translucent layer is a group of its own, and the
 /// group's composite applies it. Flutter's raster cache likewise keys an entry
 /// on its matrix and picture and the parent clip layer applies when the entry

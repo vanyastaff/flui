@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use flui_foundation::geometry::{AxisDirection, EdgeInsets, Size};
 use flui_objects::{RenderColoredBox, RenderPadding, RenderSliverToBoxAdapter, RenderViewport};
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::{BoxProtocol, SliverProtocol};
 use flui_rendering::testing::SceneHost;
 use flui_rendering::{
@@ -61,7 +62,7 @@ fn a_subtree_built_under_a_parent_queues_the_parent_alone() {
     let padding = owner
         .insert_child_render_object::<BoxProtocol>(
             adapter,
-            Box::new(RenderPadding::new(EdgeInsets::all(4.0))),
+            Box::new(Mounted::new(RenderPadding::new(EdgeInsets::all(4.0)))),
         )
         .expect("a box under the sliver");
     let filled = owner
@@ -102,7 +103,9 @@ fn an_insertion_whose_wake_panics_leaves_no_node() {
     ];
     for (insertion, under_parent) in insertions.into_iter().zip([true, false]) {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let root = owner.set_root_render_object(Box::new(RenderPadding::new(EdgeInsets::all(4.0))));
+        let root = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::new(
+            EdgeInsets::all(4.0),
+        ))));
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
         let mut scene = SceneHost::new();
         scene.run_frame(&mut owner).expect("the childless root");
@@ -142,7 +145,9 @@ fn count_wakes(owner: &mut PipelineOwner) -> Arc<AtomicUsize> {
 #[test]
 fn an_insertion_under_a_parent_that_is_gone_inserts_nothing() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let root = owner.set_root_render_object(Box::new(RenderPadding::new(EdgeInsets::all(4.0))));
+    let root = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::new(
+        EdgeInsets::all(4.0),
+    ))));
     let gone = owner
         .insert_child_render_object::<BoxProtocol>(
             root,
@@ -171,7 +176,9 @@ fn an_insertion_under_a_parent_that_is_gone_inserts_nothing() {
 fn an_insertion_wakes_the_host_for_any_new_mark_of_its_parent() {
     let new_owner = || {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let root = owner.set_root_render_object(Box::new(RenderPadding::new(EdgeInsets::all(4.0))));
+        let root = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::new(
+            EdgeInsets::all(4.0),
+        ))));
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
         owner.set_semantics_enabled(true);
         SceneHost::new()
@@ -245,7 +252,9 @@ impl Drop for ReadsPipelineOnDrop {
 fn a_refused_insertion_through_the_cell_drops_its_object_outside_the_borrow() {
     for under_parent in [true, false] {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let root = owner.set_root_render_object(Box::new(RenderPadding::new(EdgeInsets::all(4.0))));
+        let root = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::new(
+            EdgeInsets::all(4.0),
+        ))));
         let pipeline = PipelineCell::new(owner);
         let nodes_seen = std::rc::Rc::default();
         let object = Box::new(ReadsPipelineOnDrop {
@@ -275,7 +284,9 @@ fn a_refused_insertion_through_the_cell_drops_its_object_outside_the_borrow() {
 #[test]
 fn a_child_never_laid_out_is_laid_out_once_it_becomes_the_root() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let first = owner.set_root_render_object(Box::new(RenderPadding::new(EdgeInsets::all(4.0))));
+    let first = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::new(
+        EdgeInsets::all(4.0),
+    ))));
     owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
     let child = owner
         .insert_child_render_object::<BoxProtocol>(

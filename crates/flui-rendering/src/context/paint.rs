@@ -50,7 +50,7 @@ use std::ops::Range;
 
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
-use flui_layer::{FollowerLayer, LayerFilter, LayerLink};
+use flui_layer::{ColorTrack, FollowerLayer, LayerFilter, LeaderLayer};
 use flui_painting::paint::{BlendMode, Clip, Shader};
 use flui_painting::{Canvas, DamageExtent, DisplayList, MeasuringCanvas, RecordingCanvas};
 
@@ -181,6 +181,8 @@ pub enum FragmentScope {
         /// The mask rect in node-local coordinates.
         bounds: Rect<f64>,
     },
+    /// Gives everything drawn inside the colour of a track, in place of its own (ADR-0439 §2).
+    Tint(ColorTrack),
     /// Backdrop filter (`RenderBackdropFilter`) — samples and filters
     /// whatever was already painted behind this scope before the scope's
     /// own content (the child) is painted on top.
@@ -205,27 +207,17 @@ pub enum FragmentScope {
         /// The annotated rect in node-local coordinates.
         bounds: Rect<f64>,
     },
-    /// Leader-layer link tag (`RenderLeaderLayer`) — publishes this
-    /// node's paint-time size under `link` so followers can later
-    /// resolve their anchor pose against it. Pushed UNCONDITIONALLY,
-    /// regardless of child presence (a childless leader is still a
-    /// coordinate anchor). Carries no clip/mask
-    /// geometry, just link identity + size.
-    Leader {
-        /// The link this node publishes itself under.
-        link: LayerLink,
-        /// This node's laid-out size (node-local — the composer shifts
-        /// the paired offset by the accumulated origin the same way it
-        /// does for every other scope's `bounds`).
-        size: Size<f64>,
-    },
+    /// A leader (`RenderLeaderLayer`, and each place a text publishes): what its followers and
+    /// watches resolve against. Pushed whether or not anything is painted inside, since it is an
+    /// anchor and not an effect. Its offset is node-local.
+    Leader(LeaderLayer),
     /// Follower-layer link tag (`RenderFollowerLayer`) — positions
     /// everything painted inside relative to whichever `Leader`
     /// currently publishes under the layer's link. Also pushed
     /// UNCONDITIONALLY; the layer's transform is resolved against its leader
     /// at composite time (`SceneVersion::follower_transform`), not
     /// here. The layer's `size` is this node's laid-out size (node-local),
-    /// published the same way [`Leader::size`](FragmentScope::Leader) is.
+    /// published as a [`Leader`](FragmentScope::Leader)'s is.
     Follower(FollowerLayer),
     /// Mesh surface (`RenderScene3dView`): everything inside is drawn on a mesh of the
     /// node's scene instead of at its place in the boundary (ADR-0438).
@@ -297,6 +289,10 @@ impl PaintFragment {
 /// nodes recorded, so a painter that depends on this offset is correct on
 /// the frames it repaints; one that animates repaints every frame anyway.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a box stands at an offset and has a size"
+)]
 pub struct PaintAnchor {
     /// The painting node's origin in the anchor's coordinates; zero for the
     /// anchor itself.
@@ -565,6 +561,13 @@ impl FragmentRecorder {
         self.seal();
         self.ops.push(FragmentOp::Push(scope));
         self.open_scopes += 1;
+    }
+
+    /// [`PaintContext::with_tint`], for a painter that is lent the recorder alone.
+    pub(crate) fn with_tint(&mut self, track: ColorTrack, f: impl FnOnce(&mut Self)) {
+        self.push_scope(FragmentScope::Tint(track));
+        f(self);
+        self.pop_scope();
     }
 
     fn push_transform_scope(&mut self, transform: PaintTransform) {
@@ -889,6 +892,15 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
+    /// Gives everything recorded inside `f` the colour `track` has at each time, and leaves it its
+    /// own coverage: a fill drawn in opaque white shows the colour, stated once and drawn by the
+    /// raster side at each tick (ADR-0439 §2).
+    pub fn with_tint(&mut self, track: ColorTrack, f: impl FnOnce(&mut Self)) {
+        self.rec.push_scope(FragmentScope::Tint(track));
+        f(self);
+        self.rec.pop_scope();
+    }
+
     /// Samples and filters the backdrop behind everything recorded inside
     /// `f`, then paints `f`'s content on top (`RenderBackdropFilter`).
     ///
@@ -920,16 +932,14 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
-    /// Wraps everything painted inside `f` in a `LeaderLayer` tagged with
-    /// `link`, publishing this node's own paint-time `size` to the layer
-    /// (`RenderLeaderLayer`).
+    /// Wraps everything painted inside `f` in `leader`, whose offset is from this node's origin
+    /// (`RenderLeaderLayer`, and the places a text publishes).
     ///
     /// Pushed UNCONDITIONALLY, unlike [`Self::with_shader_mask`]/
-    /// [`Self::with_backdrop_filter`] — a leader never gates on child
-    /// presence: a childless leader still needs its own compositor layer, since it is
-    /// a coordinate anchor, not a visual effect.
-    pub fn with_leader(&mut self, link: LayerLink, size: Size<f64>, f: impl FnOnce(&mut Self)) {
-        self.rec.push_scope(FragmentScope::Leader { link, size });
+    /// [`Self::with_backdrop_filter`]: a leader is a coordinate anchor, not a visual effect, so one
+    /// with nothing inside still needs its own compositor layer.
+    pub fn with_leader(&mut self, leader: LeaderLayer, f: impl FnOnce(&mut Self)) {
+        self.rec.push_scope(FragmentScope::Leader(leader));
         f(self);
         self.rec.pop_scope();
     }

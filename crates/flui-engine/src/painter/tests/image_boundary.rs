@@ -283,15 +283,14 @@ pub(super) fn filtered_image_independent_clip_coverage() {
     assert!(partial > 0, "the oracle must exercise fractional coverage");
 }
 
-/// Clips `p` to a rounded square inside a wider one. Two rounded shapes take a
-/// coverage mask whatever the draw's mode, so the coverage one mode is read
-/// by is, to the sample, the coverage another blends by; the slot of a lone
-/// one gives the area, and an isolated mode still counts samples.
+/// Clips `p` to a rounded square beside a path, which takes a coverage mask whatever the draw's
+/// mode, so the coverage one mode is read by is, to the sample, the coverage another blends by; the
+/// slot of the square alone gives the area, and an isolated mode still counts samples.
 fn clip_by_a_mask(p: &mut FramePainter) {
     use flui_foundation::geometry::RRect;
     use flui_painting::paint::Clip;
     let square = RRect::from_rect_circular(Rect::from_xywh(6.25, 6.25, 12.0, 12.0), 3.0);
-    p.clip_rrect(square.inflate(4.0), Clip::AntiAlias);
+    p.clip_path(&crate::tests::support::path_around());
     p.clip_rrect(square, Clip::AntiAlias);
 }
 

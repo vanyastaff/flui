@@ -4,11 +4,13 @@
 //! learns about the children it builds and measures ([`ChildLayout`], [`BoxChildSize`]).
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Offset, Size};
+use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Offset, Size};
 
+use super::box_protocol::ChildStanding;
 use crate::{
     constraints::{BoxConstraints, Constraints, SliverConstraints, SliverGeometry},
     parent_data::ParentData,
+    pipeline::TextSource,
     protocol::{
         box_protocol::BoxChildIntrinsicCallback,
         erased_layout::{
@@ -30,6 +32,10 @@ use crate::{
 /// constraints. Used by scrollable widgets: ListView, GridView,
 /// CustomScrollView, etc.
 #[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the name of a protocol, with no state"
+)]
 pub struct SliverProtocol;
 
 impl sealed::Sealed for SliverProtocol {
@@ -241,6 +247,17 @@ pub trait ErasedSliverLayoutContext: ErasedLayoutContext<SliverProtocol> {
         dimension: IntrinsicDimension,
         extent: f64,
     ) -> crate::error::RenderResult<f64>;
+
+    /// The presentation's device pixel ratio; the read records the node, so a change of ratio
+    /// lays it out again.
+    fn device_pixel_ratio(&self) -> DevicePixelRatio;
+
+    /// Positions child `index` as [`position_child`](ErasedLayoutContext::position_child) does,
+    /// under `transform` about its own origin.
+    fn place_child_under(&mut self, index: usize, offset: Offset, transform: Matrix4);
+
+    /// Leaves child `index` unplaced by this pass, whatever the pass did with it before.
+    fn unplace_child(&mut self, index: usize);
 }
 
 impl ErasedSliverLayoutContext for LeafLayoutContext<'_, SliverProtocol> {
@@ -264,6 +281,28 @@ impl ErasedSliverLayoutContext for LeafLayoutContext<'_, SliverProtocol> {
     ) -> crate::error::RenderResult<f64> {
         Ok(0.0)
     }
+
+    fn device_pixel_ratio(&self) -> DevicePixelRatio {
+        crate::pipeline::read_ratio(self.text)
+    }
+
+    fn place_child_under(&mut self, _index: usize, _offset: Offset, _transform: Matrix4) {}
+
+    fn unplace_child(&mut self, _index: usize) {}
+}
+
+/// What a sliver's layout has decided so far about the transform one child is placed under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StagedTransform {
+    /// The pass has not positioned the child: it keeps the transform it is placed under, as it
+    /// keeps its offset.
+    Kept,
+    /// The child is placed under no transform.
+    Cleared,
+    /// The child is placed under the transform the walk staged at this index.
+    Staged(usize),
+    /// The placement asked for was refused: the child is not placed by this pass.
+    Unplaced,
 }
 
 /// Per-child layout state with parent-data-erased storage for the sliver
@@ -276,9 +315,11 @@ pub(crate) struct ErasedSliverChildState {
     pub(crate) geometry: Option<SliverGeometry>,
     /// Position offset set by parent.
     pub(crate) offset: Offset,
-    /// Whether the parent laid this child out during this pass — see the box
-    /// protocol's `ErasedChildState::laid_out_this_pass`, which this mirrors.
-    pub(crate) laid_out_this_pass: bool,
+    /// The transform set by parent beside the offset.
+    pub(crate) transform: StagedTransform,
+    /// Whether the parent shows this child: see the box
+    /// protocol's `ErasedChildState::standing`, which this mirrors.
+    pub(crate) standing: ChildStanding,
     /// Parent data, created on demand by the typed bridge.
     pub(crate) parent_data: Option<Box<dyn ParentData>>,
     /// The constraints of the last committed layout, set when `layout_child`
@@ -294,7 +335,8 @@ impl ErasedSliverChildState {
             id,
             geometry: None,
             offset: Offset::ZERO,
-            laid_out_this_pass: false,
+            transform: StagedTransform::Kept,
+            standing: ChildStanding::Unmentioned,
             parent_data: None,
             served_constraints: None,
         }
@@ -315,6 +357,10 @@ pub(crate) type DriverSliverChildLayoutCallback<'a> =
 pub(crate) struct DriverSliverLayoutContext<'ctx> {
     pub(crate) constraints: SliverConstraints,
     pub(crate) children: &'ctx mut [ErasedSliverChildState],
+    /// The matrices of the children this pass staged a transform for, at the index each one's
+    /// [`StagedTransform::Staged`] names.
+    pub(crate) transforms: &'ctx mut Vec<Matrix4>,
+    pub(crate) text: TextSource<'ctx>,
     pub(crate) degradation: DegradationProbe<'ctx>,
     pub(crate) provisional: ProvisionalProbe<'ctx>,
     pub(crate) lazy_host: LazyHostRecord<'ctx>,
@@ -359,7 +405,7 @@ impl ErasedLayoutContext<SliverProtocol> for DriverSliverLayoutContext<'_> {
         };
         let (geometry, served_constraints) = (self.layout_child)(child_id, constraints)?;
         if let Some(slot) = self.children.get_mut(index) {
-            slot.laid_out_this_pass = true;
+            slot.standing = ChildStanding::Shown;
             slot.geometry = Some(geometry);
             slot.served_constraints = served_constraints;
         }
@@ -372,8 +418,9 @@ impl ErasedLayoutContext<SliverProtocol> for DriverSliverLayoutContext<'_> {
 
     fn position_child(&mut self, index: usize, offset: Offset) {
         if let Some(slot) = self.children.get_mut(index) {
-            slot.laid_out_this_pass = true;
+            slot.standing = ChildStanding::Shown;
             slot.offset = offset;
+            slot.transform = StagedTransform::Cleared;
         }
     }
 
@@ -437,7 +484,7 @@ impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
         // marks the slot too: the child's last committed geometry is what paint shows.
         let size = (self.layout_box_child)(child_id, constraints)?;
         if let Some(slot) = self.children.get_mut(index) {
-            slot.laid_out_this_pass = true;
+            slot.standing = ChildStanding::Shown;
         }
         Ok(size)
     }
@@ -453,10 +500,36 @@ impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
         };
         (self.box_child_intrinsic)(child_id, dimension, extent)
     }
+
+    fn device_pixel_ratio(&self) -> DevicePixelRatio {
+        crate::pipeline::read_ratio(self.text)
+    }
+
+    fn place_child_under(&mut self, index: usize, offset: Offset, transform: Matrix4) {
+        let Some(slot) = self.children.get_mut(index) else {
+            return;
+        };
+        slot.standing = ChildStanding::Shown;
+        slot.offset = offset;
+        // A child placed again in one pass writes over the matrix it staged first.
+        if let StagedTransform::Staged(at) = slot.transform {
+            self.transforms[at] = transform;
+        } else {
+            slot.transform = StagedTransform::Staged(self.transforms.len());
+            self.transforms.push(transform);
+        }
+    }
+
+    fn unplace_child(&mut self, index: usize) {
+        if let Some(slot) = self.children.get_mut(index) {
+            slot.transform = StagedTransform::Unplaced;
+        }
+    }
 }
 
 /// Main axis position for sliver hit testing.
 #[derive(Debug, Clone, Copy, Default)]
+#[expect(clippy::exhaustive_structs, reason = "a point has two coordinates")]
 pub struct MainAxisPosition {
     /// Position along the main (scroll) axis.
     pub main_axis: f64,

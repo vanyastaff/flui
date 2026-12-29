@@ -13,8 +13,9 @@ use flui_foundation::{
     half_float,
 };
 use flui_painting::paint::{
-    BlendMode, Clip, FilterQuality, GainMap, GainMapChannels, GainMapMetadata, GainMapPixels,
-    Image, ImagePixels, ImageRange, ImageRepeat, ImageShader, Paint, Shader, TileMode,
+    BlendMode, Clip, FilterQuality, FragmentProgram, GainMap, GainMapChannels, GainMapMetadata,
+    GainMapPixels, Image, ImagePixels, ImageRange, ImageRepeat, ImageShader, ImageSlot, Paint,
+    Shader, TileMode,
 };
 use flui_painting::styling::{Color, linear_to_srgb, srgb_to_linear};
 use flui_painting::testing::{GainMapForm, gain_mapped_jpeg};
@@ -258,7 +259,7 @@ fn hdr_columns(columns: &[[f32; 3]], height: u32, walked: bool) -> Image {
 /// texels are, so an SDR window scales it with its hue and a window with headroom shows it;
 /// beside a dark texel its overshoot stops at the brightest texel and at black.
 ///
-/// Red-check: answer `clamp_premultiplied(sum)` or an unclamped `sum` from either `read_cubic`, or from
+/// Red-check: clamp to `unit_span()` or answer an unclamped `sum` from either `read_cubic`, or from
 /// `bicubicImage` of `image_shader.wgsl`.
 #[test]
 fn the_cubic_keeps_a_highlight() {
@@ -328,10 +329,90 @@ fn the_cubic_keeps_a_highlight() {
     }
 }
 
+/// The cubic of a transform filter and of a fragment program's image keeps a colour past SDR
+/// white and one outside sRGB as they are, and its overshoot beside a dark texel stops at the
+/// furthest colour it weighed or at the ends of `0..=1`, as the cubic of an image draw does.
+///
+/// Red-check: clamp to `unit_span()` in `effects/resample.wgsl` or in `bicubicSampleTexture` of
+/// `include/tiled_image.wgsl`.
+#[test]
+fn the_cubic_of_a_filter_and_of_a_program_keeps_an_extended_colour() {
+    let Some(mut target) = Target::new() else {
+        return;
+    };
+    let texels = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
+    let half = crate::record::command_ir::ImageFilterPass::Resample {
+        map: glam::DAffine2::from_scale(glam::DVec2::splat(0.5)),
+        filter: crate::record::resample::ResampleFilter::Cubic(
+            flui_painting::paint::CubicResampler::MITCHELL,
+        ),
+    };
+    let program = FragmentProgram::try_new(
+        "shows_its_image",
+        "fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
+            return flui_image(0u, uv);
+        }",
+        0,
+    )
+    .expect("the program is valid");
+
+    let dark = [0.0; 3];
+    let bright = [1.5, 1.0, -0.25];
+    let columns = [dark, dark, dark, dark, bright, bright, bright, bright];
+    let image = Image::try_from_pixels(
+        8,
+        8,
+        (0..8)
+            .flat_map(|_| columns)
+            .flat_map(|[red, green, blue]| [red, green, blue, 1.0])
+            .flat_map(|value| half_float::encode(value).to_le_bytes())
+            .collect::<Vec<u8>>(),
+        ImagePixels::Rgba16Float,
+    )
+    .expect("finite half floats");
+    let filtered = target.frame(4.0, |painter| {
+        painter.save_layer_with_image_filter(crate::record::command_ir::ImageFilterSpec::Chain(
+            vec![half].into(),
+        ));
+        painter.draw_image(&image, texels, BlendMode::SrcOver);
+        painter.restore_layer();
+    });
+    let shader = program
+        .shader()
+        .try_image(
+            ImageSlot::SLOT_0,
+            ImageShader::from_image(image, TileMode::Clamp, TileMode::Clamp)
+                .with_filter_quality(FilterQuality::High),
+        )
+        .expect("slot 0");
+    let programmed = target.frame(4.0, |painter| {
+        let paint = Paint::fill(Color::WHITE).with_shader(Shader::fragment(shader));
+        painter.draw_rect(whole(), &paint);
+    });
+
+    for (route, drawn) in [("a filter", filtered), ("a program", programmed)] {
+        let row = &drawn[(8 * SIZE) as usize..][..SIZE as usize];
+        let last = row[13];
+        for (channel, expected) in bright.into_iter().enumerate() {
+            assert!(
+                (last[channel] - expected).abs() < 2e-3,
+                "{route}: {last:?} against {bright:?}"
+            );
+            let (least, most) = (expected.min(0.0), expected.max(1.0));
+            for (x, texel) in row.iter().enumerate() {
+                assert!(
+                    (least - 2e-3..=most + 2e-3).contains(&texel[channel]),
+                    "{route}, column {x}: {texel:?} past {bright:?}"
+                );
+            }
+        }
+    }
+}
+
 /// The cubic's alpha stays within `0..=1` on a float target, which clamps no output: white
 /// that fades out over grey is nowhere brighter than white or darker than the grey.
 ///
-/// Red-check: leave `sum.a` unclamped in `clamp_to_span` of `include/cubic_fetch.wgsl`.
+/// Red-check: leave `sum.a` unclamped in `clamp_to_span` of `cubic.wgsl`.
 #[test]
 fn the_cubic_clamps_its_alpha_on_a_float_target() {
     let Some(mut target) = Target::new() else {
@@ -863,7 +944,7 @@ fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
         SpatialPlacement,
         scene3d::{
             Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, Mesh3d,
-            MeshInstance3d, PbrMaterial, Projection3d, Scene3d,
+            MeshInstance3d, PbrMaterial, Scene3d,
         },
     };
 
@@ -1007,16 +1088,8 @@ fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
     // 2. 3D PBR mesh material (`Scene3d`): dielectric quad facing +Z under an
     //    angled directional light so diffuse radiance is strictly proportional
     //    to `base_linear` once the black-albedo specular lobe is subtracted.
-    let camera = Camera3d {
-        eye: [0.0, 0.0, 2.0],
-        target: [0.0, 0.0, 0.0],
-        up: [0.0, 1.0, 0.0],
-        projection: Projection3d::Orthographic {
-            half_height: 0.5,
-            z_near: 0.1,
-            z_far: 10.0,
-        },
-    };
+    let camera =
+        Camera3d::orthographic([0.0, 0.0, 2.0], [0.0, 0.0, 0.0], 0.5).with_clip_planes(0.1, 10.0);
     let build_mesh_scene = |material: PbrMaterial| {
         Scene3d::new(camera)
             .with_msaa_samples(1)

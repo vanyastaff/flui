@@ -1,0 +1,393 @@
+//! Submenus (ADR-0557 §14): how the keyboard and the pointer open and close
+//! them. The popups they stand on are in `popup_surfaces`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use flui_foundation::TextDirection;
+use flui_painting::Alignment;
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::locator::{Locator, StateFilter};
+use flui_protocol::wire::Role;
+use flui_testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec};
+use flui_view::prelude::*;
+use flui_widgets::{
+    Actions, Align, CallbackAction, Directionality, GestureCommand, Intent, MenuAnchor, MenuBar,
+    MenuEntry, RawButton, SingleActivator, SizedBox, Text, WidgetsApp,
+};
+
+#[derive(Clone, Copy, Debug)]
+struct Run(&'static str);
+impl Intent for Run {}
+
+const MOMENT: Duration = Duration::from_millis(16);
+/// Longer than the pointer rests before a submenu opens, or before one it goes
+/// to closes.
+const REST: Duration = Duration::from_millis(350);
+
+struct Menu {
+    t: Tester,
+    ran: Rc<RefCell<Vec<&'static str>>>,
+    mouse: HeldPointer,
+}
+
+fn command(label: &'static str) -> GestureCommand {
+    GestureCommand::new(label, Run(label))
+}
+
+/// Open, Share (Mail, Link, More (Print)), Export (PDF), Close.
+fn entries() -> [MenuEntry; 4] {
+    let link = command("Link").command_key(SingleActivator::character("l"));
+    [
+        command("Open").into(),
+        MenuEntry::submenu(
+            "Share",
+            [
+                command("Mail").into(),
+                link.into(),
+                MenuEntry::submenu("More", [command("Print").into()]),
+            ],
+        ),
+        MenuEntry::submenu("Export", [command("PDF").into()]),
+        command("Close").into(),
+    ]
+}
+
+fn open(direction: TextDirection) -> Menu {
+    let anchor = entries().into_iter().fold(
+        MenuAnchor::new(|menu, _ctx| {
+            SizedBox::new(100.0, 40.0)
+                .child(RawButton::new(Text::new("Menu")).on_pressed(move |ctx| menu.toggle(ctx)))
+        }),
+        MenuAnchor::item,
+    );
+    let mut menu = mount(Align::new(Alignment::TOP_CENTER).child(anchor), direction);
+    menu.press(&["Tab", "Enter"]);
+    menu
+}
+
+fn mount(content: impl IntoView, direction: TextDirection) -> Menu {
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&ran);
+    let app = Actions::new(WidgetsApp::new(Directionality::new(direction, content))).action(
+        CallbackAction::new(move |_ctx, run: &Run| {
+            log.borrow_mut().push(run.0);
+        }),
+    );
+    let window = TestWindow::new(WindowSpec::new(800, 600));
+    let mut menu = Menu {
+        t: Tester::mount_in(app, window),
+        ran,
+        mouse: HeldPointer::mouse(),
+    };
+    menu.settle();
+    menu
+}
+
+fn item(label: &str) -> Locator {
+    Locator::role(Role::MenuItem).name(label)
+}
+
+impl Menu {
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.t.pump_for(MOMENT);
+        }
+    }
+
+    fn press(&mut self, keys: &[&str]) {
+        self.t.press_keys(keys);
+        self.settle();
+    }
+
+    fn rest(&mut self) {
+        self.t.pump_for(REST);
+        self.settle();
+    }
+
+    /// The lines on the screen, in the order they are written in.
+    fn lines(&mut self) -> Vec<&'static str> {
+        [
+            "Open", "Share", "Mail", "Link", "More", "Print", "Export", "PDF", "Close",
+        ]
+        .into_iter()
+        .filter(|label| self.finds(item(label)))
+        .collect()
+    }
+
+    fn finds(&mut self, at: Locator) -> bool {
+        !self.t.find_all(&Find::from_locator(at).all()).is_empty()
+    }
+
+    fn is_on(&mut self, label: &str) -> bool {
+        let mut focused = StateFilter::default();
+        focused.focused = Some(true);
+        self.finds(item(label).state(focused))
+    }
+
+    fn center(&mut self, label: &str) -> LogicalPoint {
+        let at = self.t.rect(&Find::from_locator(item(label)));
+        LogicalPoint::new(at.x + at.width / 2.0, at.y + at.height / 2.0)
+    }
+
+    fn point_at(&mut self, label: &str) {
+        let at = self.center(label);
+        self.move_to(at);
+    }
+
+    fn move_to(&mut self, at: LogicalPoint) {
+        self.mouse.move_to(&mut self.t, at);
+        self.t.pump_for(MOMENT);
+    }
+
+    fn ran(&self) -> Vec<&'static str> {
+        std::mem::take(&mut *self.ran.borrow_mut())
+    }
+}
+
+const ROOT: [&str; 4] = ["Open", "Share", "Export", "Close"];
+const SHARE: [&str; 7] = ["Open", "Share", "Mail", "Link", "More", "Export", "Close"];
+
+/// The arrow of the reading direction opens a submenu and enters it, the other
+/// one leaves it, and so does Escape, one menu at a time.
+#[test]
+fn the_arrows_go_into_a_submenu_and_out_of_it() {
+    for (direction, into, out) in [
+        (TextDirection::Ltr, "ArrowRight", "ArrowLeft"),
+        (TextDirection::Rtl, "ArrowLeft", "ArrowRight"),
+    ] {
+        for back in [out, "Escape"] {
+            let mut menu = open(direction);
+            assert_eq!(menu.lines(), ROOT);
+            menu.press(&[into]);
+            assert_eq!(menu.lines(), ROOT, "Open has no submenu");
+            menu.press(&["ArrowDown", into]);
+            assert_eq!(menu.lines(), SHARE);
+            assert!(menu.is_on("Mail"));
+            let (share, mail) = (menu.center("Share"), menu.center("Mail"));
+            assert_eq!(mail.x > share.x, direction == TextDirection::Ltr);
+            assert!((mail.y - share.y).abs() < 1.0, "beside its line");
+            menu.press(&["ArrowUp", into]);
+            assert!(menu.is_on("Print"), "from the last line round");
+            menu.press(&[back]);
+            assert_eq!(menu.lines(), SHARE);
+            assert!(menu.is_on("More"));
+            menu.press(&[back]);
+            assert_eq!(menu.lines(), ROOT);
+            assert!(menu.is_on("Share"));
+            menu.press(&["Escape"]);
+            assert_eq!(menu.lines(), [""; 0]);
+            assert_eq!(menu.ran(), [""; 0]);
+            menu.t.finish();
+        }
+    }
+}
+
+/// Choosing an entry of a submenu closes every menu and performs it, and its
+/// key performs it from the menu around it.
+#[test]
+fn an_entry_of_a_submenu_closes_the_whole_menu() {
+    let mut menu = open(TextDirection::Ltr);
+    menu.press(&["S", "Enter", "Enter"]);
+    assert_eq!(menu.lines(), [""; 0]);
+    assert_eq!(menu.ran(), ["Mail"]);
+    menu.press(&["Enter", "Control+l"]);
+    assert_eq!(menu.lines(), [""; 0]);
+    assert_eq!(menu.ran(), ["Link"]);
+    menu.t.finish();
+}
+
+/// A submenu says that it is one and whether it is open, and a tap opens it.
+#[test]
+fn a_tap_opens_a_submenu_that_says_so() {
+    let mut menu = open(TextDirection::Ltr);
+    let expanded = |is| {
+        let mut state = StateFilter::default();
+        state.expanded = Some(is);
+        item("Share").state(state)
+    };
+    assert!(menu.finds(expanded(false)));
+    menu.t.tap(&Find::from_locator(item("Share")));
+    menu.settle();
+    assert_eq!(menu.lines(), SHARE);
+    assert!(menu.finds(expanded(true)));
+    assert!(menu.is_on("Share"), "the keyboard goes on from its line");
+    menu.t.tap(&Find::from_locator(item("Link")));
+    menu.settle();
+    assert_eq!(menu.ran(), ["Link"]);
+    menu.t.finish();
+}
+
+/// The pointer opens a submenu as it rests on its line, not on its way over
+/// it, and another line closes it.
+#[test]
+fn the_pointer_opens_a_submenu_as_it_rests() {
+    let mut menu = open(TextDirection::Ltr);
+    for label in ["Open", "Share", "Export", "Close"] {
+        menu.point_at(label);
+    }
+    menu.rest();
+    assert_eq!(menu.lines(), ROOT, "on its way to Close");
+    menu.point_at("Share");
+    menu.move_to(LogicalPoint::new(5.0, 595.0));
+    menu.rest();
+    assert_eq!(menu.lines(), ROOT, "it left the menu");
+    menu.point_at("Share");
+    assert_eq!(menu.lines(), ROOT, "not at once");
+    menu.rest();
+    assert_eq!(menu.lines(), SHARE);
+    menu.point_at("Open");
+    menu.settle();
+    assert_eq!(menu.lines(), ROOT, "at once");
+    menu.t.finish();
+}
+
+/// On its way to an open submenu the pointer crosses other lines, and the
+/// submenu stays; it closes when the pointer turns or stops there.
+#[test]
+fn the_pointer_goes_to_a_submenu_across_other_lines() {
+    let mut menu = open(TextDirection::Ltr);
+    menu.point_at("Share");
+    menu.rest();
+    let (from, to) = (menu.center("Share"), menu.center("More"));
+    let way = |part: f64| {
+        LogicalPoint::new(
+            from.x + (to.x - from.x) * part,
+            from.y + (to.y - from.y) * part,
+        )
+    };
+    for step in 1..=10 {
+        menu.move_to(way(f64::from(step) / 10.0));
+        assert_eq!(menu.lines(), SHARE, "step {step}");
+    }
+    menu.rest();
+    assert!(menu.lines().contains(&"Print"), "More opens in its turn");
+
+    // Back, and across Export again, where the pointer turns down.
+    menu.point_at("Share");
+    menu.settle();
+    let near = menu.center("Export");
+    menu.move_to(LogicalPoint::new(near.x, near.y));
+    menu.settle();
+    menu.rest();
+    let mut on_export = ROOT.to_vec();
+    on_export.insert(3, "PDF");
+    assert_eq!(menu.lines(), on_export);
+    menu.t.finish();
+
+    // It stops on Export on its way, which Share outlives by a moment.
+    let mut menu = open(TextDirection::Ltr);
+    // Two rows down and one menu aside: on Export, and short of the edge.
+    let part = 0.4;
+    let on_its_way = |menu: &mut Menu| {
+        menu.point_at("Share");
+        menu.rest();
+        for step in [0.1, 0.2, 0.3, part] {
+            menu.move_to(way(step));
+        }
+        menu.settle();
+        assert_eq!(menu.lines(), SHARE, "it may go on");
+    };
+    on_its_way(&mut menu);
+    menu.rest();
+    menu.rest();
+    assert_eq!(menu.lines(), on_export, "it stopped");
+
+    // It turns down inside Export, and Share does not wait.
+    on_its_way(&mut menu);
+    let turned = way(part);
+    for down in [3.0, 6.0] {
+        menu.move_to(LogicalPoint::new(turned.x, turned.y + down));
+    }
+    menu.settle();
+    assert_eq!(menu.lines(), ROOT, "it turned");
+    menu.t.finish();
+}
+
+/// The menu of a bar has submenus: the arrows go into one, and from a line
+/// without one on to the next title.
+#[test]
+fn the_arrows_of_a_bar_go_through_submenus() {
+    let bar = MenuBar::new(SizedBox::new(10.0, 10.0))
+        .file(entries())
+        .edit([command("Undo").into()]);
+    let mut menu = mount(bar, TextDirection::Ltr);
+    menu.press(&["F10", "ArrowDown", "ArrowDown", "ArrowRight"]);
+    assert_eq!(menu.lines(), SHARE);
+    assert!(menu.is_on("Mail"));
+    menu.press(&["ArrowRight"]);
+    assert_eq!(menu.lines(), [""; 0]);
+    assert!(menu.is_on("Undo"));
+    menu.press(&["ArrowLeft"]);
+    assert_eq!(menu.lines(), ROOT);
+    menu.press(&["Escape", "Escape", "Control+l"]);
+    assert_eq!(menu.ran(), ["Link"], "with no menu open");
+    menu.t.finish();
+}
+
+/// A mouse left lying where a menu opens does not work it: the keyboard has
+/// the focus until the mouse moves.
+#[test]
+fn a_still_mouse_opens_nothing() {
+    for under in ["Share", "More"] {
+        let mut menu = open(TextDirection::Ltr);
+        menu.press(&["ArrowDown", "ArrowRight"]);
+        let at = menu.center(under);
+        menu.press(&["Escape", "Escape"]);
+        menu.move_to(at);
+        menu.press(&["Enter", "ArrowDown"]);
+        menu.rest();
+        assert_eq!(menu.lines(), ROOT, "over {under}");
+        menu.press(&["ArrowRight"]);
+        menu.rest();
+        assert_eq!(menu.lines(), SHARE, "over {under}");
+        assert!(menu.is_on("Mail"), "over {under}");
+        menu.t.finish();
+    }
+}
+
+/// A pointer that comes back from a submenu to another line is not on its way
+/// there, on either side.
+#[test]
+fn the_pointer_comes_back_from_a_submenu() {
+    for direction in [TextDirection::Ltr, TextDirection::Rtl] {
+        let mut menu = open(direction);
+        menu.point_at("Share");
+        menu.rest();
+        let (share, mail, close) = (
+            menu.center("Share"),
+            menu.center("Mail"),
+            menu.center("Close"),
+        );
+        let near = |part: f64| LogicalPoint::new(share.x + (mail.x - share.x) * part, mail.y);
+        menu.move_to(near(0.8));
+        menu.move_to(near(1.0));
+        menu.move_to(near(0.8));
+        assert_eq!(menu.lines(), SHARE);
+        menu.move_to(close);
+        menu.settle();
+        assert_eq!(menu.lines(), ROOT, "{direction:?}: at once");
+        menu.t.finish();
+    }
+}
+
+/// A submenu with nothing in it is not shown, and neither is the line beside
+/// it that would part it from nothing.
+#[test]
+fn a_submenu_of_nothing_is_not_shown() {
+    let anchor = MenuAnchor::new(|menu, _ctx| {
+        SizedBox::new(100.0, 40.0)
+            .child(RawButton::new(Text::new("Menu")).on_pressed(move |ctx| menu.toggle(ctx)))
+    })
+    .item(MenuEntry::submenu("Share", [MenuEntry::separator()]))
+    .item(MenuEntry::separator())
+    .item(command("Open"));
+    let mut menu = mount(
+        Align::new(Alignment::TOP_CENTER).child(anchor),
+        TextDirection::Ltr,
+    );
+    menu.press(&["Tab", "Enter"]);
+    assert_eq!(menu.lines(), ["Open"]);
+    menu.t.finish();
+}

@@ -18,19 +18,24 @@ mod gesture_alternatives;
 mod gesture_detector;
 pub(crate) mod hidden_scope;
 mod hit_slop;
+mod key_label;
 mod listener;
+mod menu_entry;
 mod metadata;
 mod mouse_region;
 #[doc(hidden)]
 pub mod node;
 mod offstage;
 mod operation;
+pub(crate) mod page_actions;
 mod pan_claim_region;
 mod press;
 mod raw_button;
 pub(crate) mod raw_gesture_detector;
 pub(crate) mod recognizer_attachment;
 mod shortcuts;
+#[doc(hidden)]
+pub mod slot_focus;
 mod system_gesture_exclusion;
 mod tap_region;
 mod transformation_controller;
@@ -67,9 +72,12 @@ pub use gesture_detector::{
 };
 pub use hit_slop::{ContentShape, HitSlop};
 pub use listener::Listener;
+pub use menu_entry::MenuEntry;
+pub(crate) use menu_entry::{LineShows, Menu, MenuLine, UnboundKeys, begins_with, menu_items};
 pub use metadata::Metadata;
 pub use mouse_region::MouseRegion;
 pub use offstage::Offstage;
+pub(crate) use operation::Asker;
 pub use pan_claim_region::PanClaimRegion;
 pub use press::{BoundPress, Press};
 pub use raw_button::RawButton;
@@ -81,6 +89,7 @@ pub use shortcuts::{
     CallbackShortcuts, DefaultFocusTraversal, DefaultFocusTraversalState, ShortcutCallback,
     Shortcuts, ShortcutsState, SingleActivator,
 };
+pub(crate) use shortcuts::{latin_of_code, offer_text_chord};
 pub use system_gesture_exclusion::SystemGestureExclusion;
 pub use tap_region::{TapRegion, TapRegionScope, TapRegionState};
 pub use transformation_controller::TransformationController;

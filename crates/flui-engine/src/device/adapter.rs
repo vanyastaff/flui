@@ -13,8 +13,8 @@
 //! downlevel-friendly limits.
 
 use crate::{
-    device::{domain::MAX_PREPARED_OBJECTS, report::LimitReduction},
-    error::{Error, Result},
+    device::domain::MAX_PREPARED_OBJECTS,
+    error::{Error, LimitReduction, Result},
 };
 
 /// What the GPU adapter reports, which the device request is negotiated from.

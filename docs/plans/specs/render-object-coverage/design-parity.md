@@ -1221,62 +1221,31 @@ cylinder transform that it saves into parent data for hit testing. FLUI's lazy c
 only for slivers: `request_child_build` and `emit_retain_band` are on the sliver layout
 context, and the element is `SliverMultiBoxAdaptor`.
 
-- **Shape: a sliver.** `RenderSliverWheel` *(proposed, `sliver/wheel/`)* joins
+- **Decided** by [ADR-0544](../../../adr/ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md);
+  what follows says where its parts go.
+- **Shape: a sliver** (§2). `RenderSliverWheel` *(proposed, `sliver/wheel/`)* joins
   `LazyMultiBoxRender` and sits alone in an ordinary viewport built by `ListWheelScrollView`.
-  It depends on the sliver transform seam ([design.md](design.md)) and edits no frozen crate
-  itself.
-  - *Extents.* Like the carousel, whose scroll extent is its strip plus the viewport: the wheel
-    reports `(count - 1) * item_extent + viewport_extent` and places item `i` so that its
-    centre is at the viewport's centre when the scroll offset is `i * item_extent`. The scroll
-    range is then exactly `0 ..= (count - 1) * item_extent` with no anchor. The viewport's
-    centre is `viewport_main_axis_extent / 2`; the sliver's own origin in the viewport is
-    `viewport_main_axis_extent - remaining_paint_extent` in the forward group.
-  - *Geometry.* `WheelGeometry` *(proposed)* owns the arithmetic: the item at an offset, the
-    offset of an item, and for an item its angle on the cylinder and its transform. Its
-    parameters are validated newtypes (`try_new`): diameter ratio, perspective (above 0, at
-    most 0.01, Flutter's bounds), squeeze, off-axis fraction, magnification, off-centre
-    opacity. An unbounded cross axis or a transform that is not finite is a layout error
-    (#31650).
-  - *Layout.* Children in the window are requested, laid out at the item extent and the full
-    cross-axis extent, and for each the object computes its transform, its opacity and its
-    clip and commits them as `SliverParts`. Items beyond a quarter turn are laid out and not
-    shown. The transform therefore exists after the first layout, before any paint (#126491).
-  - *Paint, hit test, semantics* read the shown answer; the semantics rectangle goes through
-    the sliver's paint-transform hook.
-  - *Magnifier.* The magnification is a continuous function of an item's distance from the
-    centre across the band's edge, not a step (#131544). An item that crosses the edge is
-    shown in two parts, each under its clip; the seam's third change makes it one set of
-    regions.
-  - *Along either axis* (#25074†): the geometry is written in main-axis and cross-axis terms.
-- **The selected item** is `WheelGeometry`'s answer for the scroll offset. Before the first
+  `WheelGeometry` *(proposed)* owns the arithmetic (the window at an offset, the offset of a slot, the
+  pose of an item), its parameters validated newtypes (`try_new`). The layout places each item under
+  its pose with `place_child_under`, so the transform exists before any paint (#126491) and the
+  pipeline takes hits, semantics and regions through it. The magnifier is a continuous scale of the
+  distance from the centre: neighbours share an edge, and each item is drawn once (#131544).
+- **The selected item** is the item of the slot nearest to the scroll offset. Before the first
   layout it is the controller's initial item, so a child that reads it in its first build gets
   a defined value (PR #194859); a negative initial item and a looping wheel are in R15's test.
-- **A change of count or delegate** marks the sliver for layout through the lazy element's
-  `update`, as for every lazy sliver (#58144); R15's row pins it.
-- **Looping.** The item count is a `usize`, so the wheel cannot use negative indices as
-  Flutter does. Recommended: two wheel slivers around the viewport's `center`, with the
-  viewport's `anchor` at 0.5. The forward one shows items `0, 1, 2, …` modulo the count and
-  the reverse one `-1, -2, …`; `RenderViewport` already has `center`, `anchor` and a reverse
-  growth group whose scroll extent counts down. `WheelGeometry` owns the half-item shift
-  between the two halves' offsets ([design.md](design.md), "Unverified").
-  - *Alternative: one sliver with a very large count and an origin in its middle,* re-centred
-    while the wheel is idle. No second sliver; the scroll offset loses precision far from the
-    origin and the re-centre is an extra rule. The fallback if the reverse group's arithmetic
-    does not work out.
-- **Scrolling.** A released drag or fling settles through a `SnapPolicy` *(proposed:
-  `WheelSnap`)* beside `PageSnap`. A mouse wheel's notch is a step, not a release:
-  `WheelSnap` implements `SnapPolicy::step` ([design.md](design.md), "One settle rule for a
-  scrollable, and a notch that moves one item"), and the scrollable's one `WheelMotion`
-  holds where the wheel is heading, so two quick notches move two items and one notch moves
-  one whatever the host's line height (#125291†). What counts as a notch on each host is
-  that section's table; a touchpad's pixel stream, and every browser packet, scrolls freely
-  and settles at its end. The controller is the fixed-extent form of `ScrollController`. Bringing a tapped item to the centre (#24089†) is
-  the catalog's use of the tap that R15's test shows reaching the item.
+- **A change of count, extent or delegate** replaces the run and the offset together and keeps the
+  item (§3); the lazy element's `update` marks the sliver for layout, as for every lazy sliver (#58144).
+- **Looping** (§3). The same sliver over 2^31 slots, a slot naming an item modulo the count, begun beside
+  slot 2^30. Two slivers around the viewport's `center` do not close: an item within the wheel's window
+  can belong to the half the viewport hands no paint extent.
+- **Scrolling** (§4). A released drag or fling settles through a `SnapPolicy` *(proposed:
+  `WheelSnap`)* beside `PageSnap`, a long fling by coasting. A mouse wheel's notch is a step, not a
+  release: `WheelSnap` implements `SnapPolicy::step`, so two quick notches move two items and one
+  notch moves one whatever the host's line height (#125291†). The controller is the fixed-extent form
+  of `ScrollController`. Bringing a tapped item to the centre (#24089†) is the catalog's use of the tap
+  that R15's test shows reaching the item.
 - **Alternative: a box viewport as in Flutter.** It needs lazy children on the box layout
-  context and a second lazy element: a second form of the request strategy, in a frozen crate.
-  With W16's typed key a wheel keyed by a signed index becomes possible there, and looping
-  becomes simple; the ADR weighs this against the sliver with the costs of
-  [design.md](design.md), "Decisions for the owner", 2.
+  context, a second lazy element and a signed key. ADR-0544 weighs it against the sliver. Rejected.
 - **Alternative: an eager wheel** (all children built). Fine for a 12-item picker, wrong for a
   date wheel of thousands. Rejected as the only form.
 

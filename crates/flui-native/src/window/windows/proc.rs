@@ -880,7 +880,9 @@ impl WindowMessages for WindowProc {
             | WindowStep::SettingChanged
             | WindowStep::Closed
             | WindowStep::PointerLocked(_)
-            | WindowStep::PlacementChanged => {}
+            | WindowStep::PlacementChanged
+            | WindowStep::PopupOpened(_)
+            | WindowStep::PopupHidden(_) => {}
         }
     }
 
@@ -1720,8 +1722,9 @@ impl WindowProc {
                 }
 
                 // Unconsumed system keys reach `DefWindowProcW`, which turns
-                // an Alt tap, F10 or Alt+letter into `SC_KEYMENU`. FLUI
-                // windows have no menu bar, so the default would only park
+                // an Alt tap, F10 or Alt+letter into `SC_KEYMENU`. A FLUI
+                // window has no menu bar of the system's (a `MenuBar` works
+                // from the keys, ADR-0557 §13), so the default would only park
                 // the window in modal menu mode and swallow the next
                 // keystroke. Alt+Space (`lparam` is the space character)
                 // still opens the window's system menu; every other

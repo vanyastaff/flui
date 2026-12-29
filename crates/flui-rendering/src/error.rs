@@ -69,6 +69,17 @@ pub enum SemanticsError {
     },
 }
 
+/// The offset or the transform a sliver asked to place a child under is not finite. The child is
+/// not placed by the layout pass that asked
+/// ([`place_child_under`](crate::SliverLayoutContext::place_child_under)).
+#[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
+#[error("child {index} was given a placement that is not finite")]
+#[non_exhaustive]
+pub struct NonFinitePlacement {
+    /// The child, by its place among the sliver's children.
+    pub index: usize,
+}
+
 /// Errors that can occur during rendering operations.
 ///
 /// Errors are terminal values that travel through `?`, so the type is not
@@ -246,6 +257,18 @@ impl RenderError {
                 | Self::TextLayout(_)
                 | Self::TextPreparationPending(_)
                 | Self::ViewportOffsetChanged
+        )
+    }
+
+    /// The object said it has no size under these constraints. A tree that is broken (a missing node, a
+    /// cycle, a wrong protocol), a caught panic and text that is not ready are no such answer.
+    pub(crate) fn is_dry_layout_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::InvalidConstraints { .. }
+                | Self::InvalidGeometry { .. }
+                | Self::UnboundedConstraint { .. }
+                | Self::ContractViolation { .. }
         )
     }
 

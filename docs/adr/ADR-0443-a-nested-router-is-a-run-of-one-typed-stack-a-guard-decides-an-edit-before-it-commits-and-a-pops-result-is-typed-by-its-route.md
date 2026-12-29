@@ -8,6 +8,11 @@
   sketched in its "More information";
   [ADR-0262](ADR-0262-persisted-documents-over-a-byte-storage-capability.md) §6's constructor
   `Router::from_stack` only ("Decision" states each clause)
+- **Superseded-by:** [ADR-0548](ADR-0548-routable-supports-redirects-catch-all-roots-in-place-queries-and-navigation-blockers.md)
+  for §2 where local themes on a shell did not reach popups opened from inside its `Outlet`
+  (`CapturedThemes` replays local overrides across the navigator boundary), and §5 where only
+  `Router::guard` refused forward edits and only `PopScope` refused pops (`NavigationBlocker<R>`
+  guards forward edits and pops from any active page)
 - **Related:** [ADR-0330](ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md) (the
   typed Router this extends; the clauses it replaces are named under "Decision"),
   [ADR-0262](ADR-0262-persisted-documents-over-a-byte-storage-capability.md) §6 (the stack an
@@ -70,10 +75,10 @@ left to a record of its own: "Scope" below gives the reason and what this record
 | A refusal with no stack to keep | a cold link, a restored stack or a `recheck` whose bottom entry the guard refuses, the page at `/` under another entry of a link or a restore apart, opens the floor (§5), which is `Router::new`'s value; 0 pages of a refused entry are built | `a_refused_cold_link_opens_the_floor`, `a_refused_restored_bottom_opens_the_floor` (restores `[Admin, Users]` over the floor `Home` and asserts `[Home]`), `recheck_of_a_refused_bottom_opens_the_floor` |
 | A refused or looping floor | the floor opens at most once per mount or `recheck`: a guard that admits no entry of the floor's stack from its bottom, `/` apart, or whose chain from it loops (`Home` redirected to `Home`: one guard call) or ends refused, leaves the Router with no entry: `stack()` is empty, `location()` is `None`, `can_pop` is `false` on its blank page, one report names the floor and the chain, `recheck` answers `Recheck::Vacant`, and the next admitted push, replace or `go` replaces the blank page as the stack's bottom; a floor that is a nest variant raises no "run without an `Outlet`" report | `a_refused_floor_leaves_no_entry_and_is_reported`, `a_floor_whose_guard_loops_leaves_the_router_vacant`, `recheck_of_a_looping_floor_answers_vacant`, `an_admitted_push_replaces_the_blank_page`, `a_refused_nest_floor_reports_no_missing_outlet` |
 | `recheck` after a sign-out | 0 entries the guard refuses or redirects stay on the stack, whether the redirect's target is admitted, refused or loops | `recheck_cuts_the_stack_below_the_first_refused_entry`, `recheck_drops_a_redirected_entry_whose_target_is_refused`, `recheck_drops_a_redirected_entry_whose_target_loops` |
-| Back order | one Back removes exactly one entry, the innermost first, in every row: two levels, a branch, a popup open, a vetoing scope on the shell, a local Router in the top page, a local Router in the shell's chrome, two sibling local Routers with no focus, a hidden one; the Back key, a system Back and a `NavigationOp::Pop` give the same row | `back_pops_the_innermost_entry_first` (a table, `crates/flui-widgets/tests/nested_router.rs`) |
+| Back order | one Back takes one thing, the innermost first (a popup, else an entry), and nothing where a scope refuses, in every row: two levels, a branch, a popup open, a vetoing scope on the shell, a local Router in the top page, a local Router in the shell's chrome, two sibling local Routers with no focus, a hidden one; the Back key, a system Back and a `NavigationOp::Pop` give the same row | `back_pops_the_innermost_entry_first` (a table, `crates/flui-widgets/tests/back_order.rs`) |
 | Back and the back button agree | on every page of a run, `PageHandle::can_pop` is `true` exactly when a Back would pop an entry, and the page's `pop` pops the entry a Back pops | `the_runs_bottom_page_can_pop_when_back_would_pop_the_shell` |
 | A nested handle edits its run | `push`, `replace` and `pop` on a `RouterHandle<C>` move entries of its own run only; while another entry is above the run or the run is parked, 0 entries move and the edit answers `RouterError::NotCurrent` | `a_nested_handle_edits_its_own_run`, `a_nested_handle_under_another_entry_is_not_current`, `a_parked_runs_handle_is_not_current` |
-| Browser Back on the web | a browser Back reaches the same descent as the Back key: the innermost entry of a run first, a local Router's page before its page | `web_browser_back_pops_the_innermost_entry_of_a_run`, `web_browser_back_pops_a_local_routers_page_first` (`crates/flui-native/tests/wasm32/history_back.rs`) |
+| Browser Back on the web | a browser Back reaches the same descent as the Back key: the innermost entry of a run first, a local Router's page before its page | `the_browser_s_back_is_asked_of_the_window_that_handles_it` (`crates/flui-native/tests/web_browser/page.rs`), `multi_entry_push_back_forward_and_veto_rollback` (`crates/flui-native/src/window/web_history.rs`); what the descent pops, `back_pops_the_innermost_entry_first` |
 | Parked runs | a branched run, active or parked, keeps at most one parked run per other branch (`N − 1` for a child type of `N` branches) and none once its shell leaves; a parked branch keeps the runs parked inside it and brings them back with it; a restore holds the same bound at every level and refuses, with a typed error and before any page is built, a parked run that names no branched run, the active branch, a branch already parked, mixed variants or no entry, whether the restored stack or another parked run holds it | `a_prefix_that_navigates_leaves_each_branch_once`, `parked_runs_leave_with_their_shell`, `a_parked_branch_keeps_the_runs_parked_inside_it`, `a_restored_parked_run_is_refused_by_kind` (a table of the five refusals, at the top level and inside a parked run) |
 | Typed results | a value of the wrong type is refused before any edit: 0 pages pushed or popped; a scope that panics during a refusal loses neither the value nor the panic; a `maybe_pop_with` re-entered from its own refusal answers `Busy` with its value, and one whose scope pops the page answers `PoppedByScope` with the value undelivered | `push_for_result_of_another_type_is_refused_before_the_push`, `pop_with_a_value_of_another_type_keeps_the_page`, `a_panicking_scope_in_a_refused_maybe_pop_with_hands_back_the_value_and_the_panic`, `maybe_pop_with_from_its_own_refusal_is_busy`, `a_scope_that_pops_during_a_refusal_answers_popped_by_scope` |
 | The API an application writes | a nested level is one `#[nest]` attribute, one `Nested<C>` field and one `Outlet::new(pages)`, which takes no route value: its child type is its page function's parameter; no string location outside the attributes, no navigator key; an `Outlet` mounted under a run of another child type is reported | trybuild `routable_ui/fail/outlet_of_a_type_that_is_not_routable.rs`; `an_outlet_of_another_child_type_shows_nothing` (`crates/flui-widgets/tests/outlet.rs`); `examples/navigation.rs` |
@@ -171,7 +176,8 @@ bullet and §5 stand. Of ADR-0262 §6 it supersedes the
 constructor `Router::from_stack` and `RouterError::EmptyStack`: a restore opens over the Router's
 floor (`Router::new(floor, page).restore(Restore::new(stack))`, §5), so a restored stack is never
 the value a refusal falls back to, and an empty one changes nothing instead of failing.
-`RouterHandle::stack`, the application's codec and its fallback stand; the stack carried is the
+`RouterHandle::stack`, the application's codec and its fallback stand, and `RouterHandle::save` (§4)
+reads what is saved; the stack carried is the
 flat one, nested entries included.
 
 ### §1. `#[nest]` composes a child route type into the parent's path
@@ -409,7 +415,9 @@ impl<C: Routable> Outlet<C> {
   above the top entry, else the top entry's page at the innermost level, then each shell outward
   to the root's own page. A local Router registers with the `PageScope` it is built under, not with
   the slot, so the chain's pages list every local Router built in them, one in a shell's chrome
-  (outside its `Outlet`) included. Of those, the **candidates** are the shown ones: a Router below
+  (outside its `Outlet`) included. The `Outlet` is listed beside them, so a run's page that holds the
+  focus goes before a Router in the chrome, and a Router in the chrome that holds it goes before the
+  run. Of those, the **candidates** are the shown ones: a Router below
   a hidden scope (a `Visibility` that hides while it keeps its size, an `Offstage`, a
   parked `Branches` slot) is never entered. The descent tries the candidates in one order:
   1. the candidate whose subtree holds the primary focus;
@@ -448,13 +456,14 @@ impl<C: Routable> Outlet<C> {
   entry is left for the old one.
 - **A browser Back is a Back.** The browser holds one entry per page of a Router (ADR-0546). A Back
   over one entry is a system Back: the descent pops (or a scope refuses), and a refusal puts the
-  browser's position back. A window without a Router keeps the sentinel (ADR-0255 decision 19). A
-  browser Back over a page therefore pops a local Router's page and a run's innermost entry as the Back
-  key does, and every scope consulted hears `Refused` once on a veto, on every host. A jump of several
-  entries is a `go`. At the stack's first entry there is none to go back over ([gaps](../gaps.md#system-back-has-not-run-on-a-device-or-in-a-browser)).
+  browser's position back. A window without a Router keeps the sentinel (ADR-0255 decision 19), and
+  so does a Router's one entry while something on it takes Back: a dialog, a `PopScope`, a local
+  Router (ADR-0546 §2). A browser Back over a page therefore pops a local Router's page and a run's
+  innermost entry as the Back key does, and every scope consulted hears `Refused` once on a veto, on
+  every host. A jump of several entries is a `go`.
 - **What a pop consults.** A pop consults the `PopScope`s of every page that would leave (the inner
   page and, at the run's last entry, the shell); one veto refuses it, and every scope consulted
-  hears `Refused`. An Outlet's navigator is never a Back root and registers nowhere.
+  hears `Refused`. An `Outlet`'s navigator is never a Back root: it registers with the shell's page.
 
 ### §4. Branches keep the runs of the tabs not shown
 
@@ -533,26 +542,46 @@ enum TabRoute {
   its last entry is the Router's own: it asks the pages in the slot and the scopes in the slot's
   shell, takes the entry off the stack
   and completes its result (`a_pop_goes_back_to_the_shell_below_in_the_branch`).
-- **Restoration carries the parked runs as untrusted input.**
+- **Restoration carries the run starts and the parked runs as untrusted input.**
 
 ```rust
-pub struct Restore<R> { /* stack: Vec<R>, parked: Vec<ParkedRun<R>> */ }
+pub struct Restore<R> { /* stack: Vec<R>, run_starts: Vec<RunStart>, parked: Vec<ParkedRun<R>> */ }
 impl<R: Routable> Restore<R> {
     pub fn new(stack: Vec<R>) -> Self;
+    /// Open `stack[start.at()]`, and what is above it, in a run of its own.
+    pub fn start_run(&mut self, start: RunStart) -> Result<(), RunStartError>;
     /// Attach a parked run to the branched run of depth `run.depth()` whose bottom entry is
     /// `stack[run.at()]`.
     pub fn park(&mut self, run: ParkedRun<R>) -> Result<(), ParkedRunError>;
+    pub fn stack(&self) -> &[R];
+    pub fn run_starts(&self) -> &[RunStart];
+    pub fn parked(&self) -> &[ParkedRun<R>];
 }
-pub struct ParkedRun<R> { /* at: usize, depth: usize, entries: Vec<R>, parked: Vec<ParkedRun<R>> */ }
+pub struct RunStart { /* at: usize, depth: usize */ }
+impl RunStart {
+    pub const fn new(at: usize, depth: usize) -> Self;
+    pub const fn at(&self) -> usize;
+    pub const fn depth(&self) -> usize;
+}
+pub struct ParkedRun<R> { /* at, depth, entries: Vec<R>, run_starts, parked: Vec<ParkedRun<R>> */ }
 impl<R: Routable> ParkedRun<R> {
     pub fn new(at: usize, depth: usize, entries: Vec<R>) -> Self;
+    /// `Restore::start_run` for `self.entries()`, at a depth below this run's.
+    pub fn start_run(&mut self, start: RunStart) -> Result<(), RunStartError>;
     /// Attach a run parked inside this one: its branched run's bottom entry is
     /// `self.entries()[run.at()]`, at a depth below this run's.
     pub fn park(&mut self, run: ParkedRun<R>) -> Result<(), ParkedRunError>;
     pub fn at(&self) -> usize;
     pub fn depth(&self) -> usize;
     pub fn entries(&self) -> &[R];
+    pub fn run_starts(&self) -> &[RunStart];
     pub fn parked(&self) -> &[ParkedRun<R>];
+}
+#[non_exhaustive]
+pub enum RunStartError {
+    NotOneRun { at: usize, depth: usize }, // `at` and the entry below it are in no run of `depth`
+    Started { at: usize },                 // a second start for one entry
+    AfterPark,                             // a run is parked already
 }
 #[non_exhaustive]
 pub enum ParkedRunError {
@@ -563,8 +592,24 @@ pub enum ParkedRunError {
     BranchParked { branch: usize },  // a second run for one branch of one branched run
 }
 impl<R: Routable> Router<R> { pub fn restore(self, restore: Restore<R>) -> Self; }
-impl<R: Routable> RouterHandle<R> { pub fn parked(&self) -> Vec<ParkedRun<R>>; }
+impl<R: Routable> RouterHandle<R> { pub fn save(&self) -> Restore<R>; }
 ```
+
+  `RouterHandle::save` reads the stack, its run starts and what is parked in one moment, before
+  any code of a route runs, and `Router::restore` takes the answer as it is, so an application
+  that reopens in its own process has nothing to put together. One that writes it down reads the
+  three parts of it.
+
+  A **run start** names an entry that is in a run of its own although its variants and prefixes
+  continue those of the entry below. `PageHandle::dismiss` of a page from between two runs leaves
+  two so, each with its shell and its tabs. The routes read as one run then, which shows one
+  branch and would hide the entries of the other, so the stack alone does not say it. `at` is the
+  entry's place and `depth` that of the outermost run it starts; the runs inside start with it.
+  `save` lists a start only where the routes do not show one, so a stack saved without starts
+  opens as its routes read. Whether a start fits is judged by the entry and the one below it, so
+  starts go in in any order; what is parked is placed by the runs they make, so a start after a
+  `park` is refused as `AfterPark`. Where another entry above hides the one a start names, the first
+  entry shown above it takes the start over if it is in the run that starts, and it is dropped if not.
 
   A parked run names its branched run by its **parent**, the sequence that holds that run's bottom
   entry, and two numbers: `at`, the index of that entry in the parent, and `depth`, the branched
@@ -578,11 +623,17 @@ impl<R: Routable> RouterHandle<R> { pub fn parked(&self) -> Vec<ParkedRun<R>>; }
   refusal costs one typed error, the rest of the restore stands, and a parked run that
   `Restore::park` refuses takes the runs parked inside it with it. The branch rules make
   `BRANCHES − 1` parked runs per branched run, at each level, the most a restore can attach, the
-  bound a running Router holds. A restored parked run is guarded when it comes back, as any parked
-  run is, and dropped with its branched run, the runs parked inside it included, if the mount's
-  guard pass cuts the stack below that run's bottom entry. `RouterHandle::parked` answers the same
-  tree, with each top-level `at` taken from the current flat stack and each nested `at` from its
-  parent's entries, so a stored restore point round-trips.
+  bound a running Router holds. The rules are read on the entries the Router opens: an entry
+  that one above it hides, of another branch of one branched run, is not opened and starts no
+  run. The guard is asked about the entries of each restored parked run as the Router opens,
+  after those of the stack and with the cause `Restore`, an outer run before those inside it,
+  since `Branches` builds their pages in the first frame. A run is cut below the first entry it
+  does not admit, a redirect counting as a refusal, as in `recheck`, and one with none left is
+  dropped. A restored parked run is dropped with its branched run, the runs parked inside it
+  included, if the mount's guard pass admits no entry of that run or redirects the stack.
+  `Restore::parked` of what `save` read answers the same tree, with each top-level `at` taken from
+  the flat stack and each nested `at` from its parent's entries, so a stored restore point
+  round-trips.
 
 ### §5. A guard decides an edit before it commits
 
@@ -652,7 +703,8 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
   cause `Link`; a restored stack or the one `Router::from_location` derives, `Restore`; the floor's
   back stack, `Floor`), bottom to top: a refused entry above the bottom cuts the stack below it, so
   its page and the ones above are never built; a refused bottom entry, or a chain that loops, opens
-  the floor's back stack instead, guarded with `Floor` and cut the same way. An empty restored
+  the floor's back stack instead, guarded with `Floor` and cut the same way. The parked runs a
+  restore brings are asked about after the stack, each cut the same way (§4). An empty restored
   stack restores nothing, so the Router opens as it would without it (ADR-0262 §6). go_router reaches the same state and answers it in
   three releases: 16.3.0 restored `_lastMatchList`, losing the stack (`parser.dart:160-178` at
   `9ec29b6`); 17.0.1 restores the delegate's current configuration (`parser.dart:163-188` at
@@ -927,21 +979,27 @@ pub enum PopOutcome { Popped, Refused }
   scope on the shell, a local Router in the top page, a local Router in the shell's chrome, two
   sibling local Routers with no focus, a hidden one; each row driven by the Back key, by
   `UiRuntime::handle_system_back` on `Headless` and by `NavigationOp::Pop`),
+  `back_asks_a_local_router_in_the_shells_chrome`,
+  `handles_back_while_a_sibling_local_router_can_pop` and
+  `a_router_moved_out_of_a_page_takes_no_back_until_it_returns`
+  (`crates/flui-widgets/tests/back_order.rs`);
   `back_enters_the_focused_local_router_of_two`,
   `back_without_focus_enters_the_last_activated_local_router`,
   `back_before_any_activation_enters_the_last_mounted_local_router`,
   `back_never_enters_a_local_router_kept_offstage`,
   `back_never_enters_a_local_router_visibility_hides`,
   `back_never_enters_a_local_router_in_an_unselected_tab`,
-  `selecting_a_tab_activates_its_local_router`, `back_asks_a_local_router_in_the_shells_chrome`,
-  `handles_back_while_a_sibling_local_router_can_pop`,
+  `selecting_a_tab_activates_its_local_router`,
   `a_home_app_takes_back_through_its_root_navigator`,
   `a_home_navigator_moved_by_the_app_builder_stays_the_back_root`,
-  `a_second_back_root_waits_until_the_first_leaves` (`crates/flui-widgets/tests/back_root.rs`); in
-  `crates/flui-native/tests/wasm32/history_back.rs`, on Node and in the `web_browser` lane:
-  `web_browser_back_pops_the_innermost_entry_of_a_run`,
-  `web_browser_back_pops_a_local_routers_page_first`,
-  `web_a_vetoed_browser_back_lets_each_scope_hear_refused_once`. The deletion of
+  `a_second_back_root_waits_until_the_first_leaves` (`crates/flui-widgets/tests/back_root.rs`).
+  That a browser Back is asked of the window, and that a refusal moves the browser forward again,
+  is held in `flui-native`, which reaches no widget:
+  `the_browser_s_back_is_asked_of_the_window_that_handles_it` in Chrome,
+  `multi_entry_push_back_forward_and_veto_rollback` and
+  `multi_entry_reconciles_single_to_multi_and_multi_to_single_and_root_sentinel` on every host. A
+  Router in a live browser is owed
+  ([gaps](../gaps.md#system-back-has-not-run-on-a-device-or-in-a-browser)). The deletion of
   `register_back` is held by the compiler.
 - §4, `crates/flui-widgets/tests/branches.rs`:
   `a_branch_switch_parks_the_leaving_run_and_restores_it`,
@@ -961,7 +1019,13 @@ pub enum PopOutcome { Popped, Refused }
   `Restore::park`: `parked_runs_restore`, `parked_runs_inside_a_parked_run_restore` and
   `a_restored_parked_run_is_refused_by_kind` (rows: no branched run at `at`, no entry, mixed
   variants, the active branch, a branch parked twice; each attached by `Restore::park` and by
-  `ParkedRun::park`).
+  `ParkedRun::park`), `a_parked_run_fits_the_runs_the_router_opens_on` and
+  `a_restored_parked_run_is_cut_before_a_page_of_it_is_built`. Run starts:
+  `two_runs_side_by_side_restore_as_two`, `two_runs_side_by_side_in_a_parked_run_restore_as_two`,
+  `a_stack_saved_without_run_starts_opens_as_one_run`, `a_run_start_is_refused_by_kind`,
+  `a_run_start_leaves_the_runs_outside_it_whole`, `a_run_start_in_a_branch_not_opened_is_dropped`,
+  `the_lower_run_ends_where_the_upper_starts` and
+  `a_run_starts_with_the_first_entry_the_router_opens`.
 - §5, `crates/flui-widgets/tests/router_guard.rs` and its module `recheck`: `a_guard_redirect_keeps_the_edits_kind`,
   `a_refused_push_leaves_the_stack_and_answers_refused`, `a_deep_link_is_guarded_entry_by_entry`,
   `a_go_redirect_guards_each_entry_its_target_adds`,
@@ -1213,8 +1277,8 @@ The order of building, one pull request each, each with its tests and the record
    `crates/flui-widgets/ARCHITECTURE.md` ("A Router page's result is typed, owner-local and always
    delivered", which states the `TypeMismatch` after the pop).
 5. Branches: `#[nest(…, branches)]`, parked runs, `Branches` with its slots under `RunScope` and
-   the hidden scope, `ParkedRun` with the runs parked inside it, `Restore::park`, `ParkedRun::park`
-   and `ParkedRunError`.
+   the hidden scope, `ParkedRun` with the runs parked inside it, `Restore::park`, `ParkedRun::park`,
+   `ParkedRunError`, `Restore::start_run` and `RouterHandle::save`.
 
 Revisit the choice of R1 over R3 if a refused `push_for_result` reaches an application's users
 rather than its tests, and §3's activation order if an application with two local Routers side by

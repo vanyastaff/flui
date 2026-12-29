@@ -12,7 +12,7 @@ use flui_testing::widgets::harness::{Harness, mount};
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::{
     BuildContext, BuildContextExt, ChildViews, IntoView, LifecycleContext, Provided, ProvidedValue,
-    RebuildHandle, RebuildReason, RenderObjectContext, RenderView, RenderViewState,
+    RebuildHandle, RebuildReason, RenderObjectContext, RenderUpdate, RenderView, RenderViewState,
     StatefulRenderView, StatelessView, View, ViewExt,
 };
 
@@ -58,6 +58,8 @@ enum Fail {
     InitState,
     Create,
     Update,
+    /// The update, before the render object is handed to it.
+    Lend,
     Dispose,
 }
 
@@ -154,6 +156,15 @@ impl RenderViewState<Fade> for FadeState {
         render_object.update(&mut RenderOpacity::new(
             view.opacity * self.wires.factor.get(),
         ))
+    }
+
+    fn lend_update(
+        &self,
+        view: &Fade,
+        apply: &mut dyn FnMut(&mut RenderUpdate<'_, Mounted<RenderOpacity>>),
+    ) {
+        assert!(self.fail != Fail::Lend, "lend failure");
+        apply(&mut |ctx, render_object| self.update_render_object(view, ctx, render_object));
     }
 
     fn provide(&self, view: &Fade, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
@@ -558,6 +569,17 @@ fn an_update_panic_replaces_the_element_and_the_next_frame_runs() {
 
     harness.swap_root(Fade::new(0.3, &wires));
     assert_eq!(wires.take_log(), ["init", "create", "provide", "child"]);
+    assert_eq!(opacities(&harness), [0.3]);
+}
+
+/// An update that fails before the render object is handed to it is the failure of the element too.
+#[test]
+fn a_panic_before_the_update_replaces_the_element_and_the_next_frame_runs() {
+    let wires = Wires::new();
+    let mut harness = mount(Fade::new(0.5, &wires));
+    harness.swap_root(Fade::new(0.8, &wires).failing(Fail::Lend));
+    assert_eq!(opacities(&harness), [] as [f64; 0]);
+    harness.swap_root(Fade::new(0.3, &wires));
     assert_eq!(opacities(&harness), [0.3]);
 }
 

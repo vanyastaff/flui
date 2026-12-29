@@ -506,6 +506,51 @@ mod tests {
                 json!({ "condition": { "all": ["settled", { "frames": 2 }] } }),
             ),
             (
+                &["dialog", "set-answerer", "--answerer", "client"],
+                "dialog.set_answerer",
+                json!({ "answerer": "client" }),
+            ),
+            (
+                &["dialog", "answer", "--dialog", "d1@7f2m", "--button", "yes"],
+                "dialog.answer",
+                json!({ "dialog": "d1@7f2m", "answer": { "button": "yes" } }),
+            ),
+            (
+                &["dialog", "answer", "--dialog", "d1@7f2m", "--cancelled"],
+                "dialog.answer",
+                json!({ "dialog": "d1@7f2m", "answer": "cancelled" }),
+            ),
+            (
+                &[
+                    "dialog",
+                    "answer",
+                    "--dialog",
+                    "d2@7f2m",
+                    "--save-as",
+                    "a.txt",
+                ],
+                "dialog.answer",
+                json!({ "dialog": "d2@7f2m", "answer": { "save_as": { "name": "a.txt" } } }),
+            ),
+            (
+                &[
+                    "dialog",
+                    "answer-path",
+                    "--dialog",
+                    "d1@7f2m",
+                    "--paths",
+                    "/a",
+                ],
+                "dialog.answer_path",
+                json!({ "dialog": "d1@7f2m", "paths": ["/a"] }),
+            ),
+            (&["window", "dialog"], "window.dialog", json!({})),
+            (
+                &["wait", "until", "--dialog", "true"],
+                "wait.until",
+                json!({ "condition": { "dialog": true } }),
+            ),
+            (
                 &["element", "actionability", "--element", "w2/e7"],
                 "element.actionability",
                 json!({ "element": "w2/e7" }),
@@ -539,14 +584,8 @@ mod tests {
                 json!({ "damage": true, "recorded": false, "layer_bounds": false }),
             ),
             (
-                &[
-                    "audit",
-                    "accessibility",
-                    "--rules",
-                    "unnamed",
-                    "target_size",
-                ],
-                "audit.accessibility",
+                &["audit", "screen", "--rules", "unnamed", "target_size"],
+                "audit.screen",
                 json!({ "rules": ["unnamed", "target_size"] }),
             ),
             (
@@ -594,6 +633,38 @@ mod tests {
             let call = read(line).unwrap_or_else(|error| panic!("{line:?}: {error}"));
             assert_eq!((call.row.name, &call.params), (*method, params), "{line:?}");
         }
+    }
+
+    /// A file an answer gives is written by its path, sent by its name and what it holds, and
+    /// refused past what an answer may hold.
+    #[test]
+    fn a_file_of_an_answer_is_given_by_its_path() {
+        let folder = tempfile::tempdir().expect("a temporary directory");
+        let path = |name: &str, contents: &[u8]| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, contents).expect("the file is written");
+            path.into_os_string()
+                .into_string()
+                .expect("a path in UTF-8")
+        };
+        let (first, second) = (path("a.txt", b"hello"), path("b.txt", b""));
+        let call = read(&[
+            "dialog", "answer", "--dialog", "d1@7f2m", "--files", &first, &second,
+        ])
+        .expect("two files");
+        assert_eq!(
+            call.params,
+            json!({ "dialog": "d1@7f2m", "answer": { "files": [
+                { "name": "a.txt", "contents": "aGVsbG8=" },
+                { "name": "b.txt", "contents": "" },
+            ] } })
+        );
+        let long = path(
+            "long",
+            &vec![0; flui_protocol::dialog::MAX_ANSWER_BYTES + 1],
+        );
+        let refused = read(&["dialog", "answer", "--dialog", "d1@7f2m", "--files", &long]);
+        assert!(refused.unwrap_err().to_string().contains("answer-path"));
     }
 
     /// A line that does not say one thing is refused before anything is sent, and the refusal

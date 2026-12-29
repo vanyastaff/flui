@@ -18,7 +18,6 @@ use std::time::Duration;
 
 use flui_interaction::focus::FocusNode;
 use flui_protocol::geometry::LogicalPoint;
-use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{HeldPointer, Tester};
 use flui_widgets::__test_access::NavigatorHandle;
@@ -204,40 +203,30 @@ fn a_popup_of_a_popup_on_the_outlets_navigator_goes_above_the_shell() {
 }
 
 /// A way back while a popup is up: whether it was handled.
-type Back = fn(&Seen, &mut HeadlessHost) -> bool;
+type Back = fn(&Seen, &mut Tester) -> bool;
 
 #[test]
 fn each_way_back_takes_the_popup_and_leaves_the_stack() {
     let ways: [(&str, Back); 3] = [
-        ("a system Back", |_, host| {
-            let window = host.primary_window();
-            host.simulate_system_back(window)
-        }),
+        ("a system Back", |_, t| t.platform().system_back()),
         ("the Router pops", |seen, _| seen.router().pop() == Ok(true)),
         ("the run pops", |seen, _| seen.run().pop() == Ok(true)),
     ];
     for (name, back) in ways {
         let seen = Seen::new();
         let stack = vec![AppRoute::Home, index(), privacy()];
-        let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600));
-        host.attach(&app(stack.clone(), &seen))
-            .expect("a fresh window");
-        let settle = |host: &mut HeadlessHost| {
-            for _ in 0..10 {
-                let _ = host.pump(FRAME);
-            }
-        };
-        settle(&mut host);
+        let mut t = Tester::mount(app(stack.clone(), &seen));
+        settle(&mut t);
         let page = seen.privacy();
         let result = page.push_popup(dialog()).expect("a popup");
-        settle(&mut host);
+        settle(&mut t);
         assert!(!page.is_current(), "{name}: the popup covers the page");
         assert!(!page.maybe_pop(), "{name}");
         assert_eq!(page.pop(), Ok(false), "{name}: the page stays under it");
         assert_eq!(seen.routes(), (3, 2), "{name}");
 
-        assert!(back(&seen, &mut host), "{name}");
-        settle(&mut host);
+        assert!(back(&seen, &mut t), "{name}");
+        settle(&mut t);
         assert_eq!(seen.routes(), (2, 2), "{name}: the popup went");
         assert_eq!(result.try_take(), Some(None), "{name}");
         assert_eq!(seen.router().stack(), stack, "{name}");

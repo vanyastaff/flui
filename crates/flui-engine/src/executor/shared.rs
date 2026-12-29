@@ -2,10 +2,7 @@
 //! and the [`RasterExecutor`](super::RasterExecutor): lifecycle queue, coalesced trim,
 //! executor/device health, and the raster thread's doorbell.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
-};
+use std::sync::Arc;
 
 use crossbeam_channel::{Sender, TrySendError};
 use flui_foundation::panic::FirstPanic;
@@ -13,8 +10,15 @@ use flui_foundation::{
     SurfaceGeneration,
     geometry::DeviceRect,
     memory::MemoryPressureLevel,
-    sync::{CrossThreadCondvar, CrossThreadMutex, CrossThreadMutexGuard},
+    sync::{
+        CrossThreadCondvar, CrossThreadMutex, CrossThreadMutexGuard,
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
+        crossing, spin,
+    },
 };
+
+#[cfg(windows)]
+use flui_foundation::sync::is_explored;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::inbox::THREADED_DEPTH;
@@ -175,10 +179,6 @@ pub(crate) struct SharedState {
         )
     )]
     death_reported: AtomicBool,
-    /// Runs inside a lifecycle send, between its health read and its
-    /// queueing, so a test can land another thread's change in that window.
-    #[cfg(test)]
-    pub(crate) during_send: CrossThreadMutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 const RUNNING: u8 = 0;
@@ -239,8 +239,6 @@ impl SharedState {
             failure: CrossThreadMutex::new(None),
             death: std::sync::OnceLock::new(),
             death_reported: AtomicBool::new(false),
-            #[cfg(test)]
-            during_send: CrossThreadMutex::new(None),
         }
     }
 
@@ -331,6 +329,25 @@ impl SharedState {
         false
     }
 
+    /// The raster thread ends: an owner waiting for its stop looks again. Answers
+    /// as [`note_step`](Self::note_step).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use = "a panic it held is owed a wake of the owner"]
+    pub(crate) fn note_end(&self) -> bool {
+        if let Some(doorbell) = &self.doorbell {
+            doorbell.ended.store(true, Ordering::Release);
+        }
+        self.note_step()
+    }
+
+    /// Whether the raster thread ended.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn has_ended(&self) -> bool {
+        self.doorbell
+            .as_ref()
+            .is_some_and(|doorbell| doorbell.ended.load(Ordering::Acquire))
+    }
+
     /// The pulse of the raster thread, if there is one.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pulse(&self) -> Option<&Arc<crate::pulse::Pulse>> {
@@ -371,12 +388,6 @@ impl SharedState {
         if *steps == seen {
             let _end = doorbell.stepped.wait_for(&mut steps, timeout);
         }
-    }
-
-    /// The platform's wait the owner waits for the thread through, if any.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn owner_wait(&self) -> Option<&dyn flui_platform::OwnerWait> {
-        self.doorbell.as_ref()?.owner_wait.as_deref()
     }
 
     /// Keep `failure` for the owner unless an earlier one waits there; the
@@ -461,7 +472,7 @@ impl SharedState {
             self.health
                 .compare_exchange(RUNNING, SHUT_DOWN, Ordering::SeqCst, Ordering::SeqCst);
         while self.sending.load(Ordering::SeqCst) != 0 {
-            std::hint::spin_loop();
+            spin();
         }
         self.ring();
     }
@@ -470,11 +481,8 @@ impl SharedState {
     /// `Full` while the queue is full, `Gone` once the executor stopped.
     pub(crate) fn send_lifecycle(&self, message: Lifecycle) -> Result<(), RasterSendError> {
         self.sending.fetch_add(1, Ordering::SeqCst);
-        #[cfg(test)]
-        if let Some(during) = &*self.during_send.lock() {
-            during();
-        }
         let sent = if self.health.load(Ordering::SeqCst) == RUNNING {
+            crossing();
             self.lifecycle.try_send(message)
         } else {
             Err(TrySendError::Disconnected(message))
@@ -538,8 +546,10 @@ impl SharedState {
 #[derive(Default)]
 pub(crate) struct Doorbell {
     rung: CrossThreadMutex<bool>,
+    /// `std`'s, so that it is no step of an explored run: a seed gives the same
+    /// order on every system.
     #[cfg(windows)]
-    signalled: AtomicBool,
+    signalled: std::sync::atomic::AtomicBool,
     bell: CrossThreadCondvar,
     #[cfg_attr(
         target_arch = "wasm32",
@@ -557,6 +567,9 @@ pub(crate) struct Doorbell {
         )
     )]
     stepped: CrossThreadCondvar,
+    /// The thread ran its last line, or unwound past it.
+    #[cfg(not(target_arch = "wasm32"))]
+    ended: AtomicBool,
     /// What the thread gets done inside a turn.
     #[cfg(not(target_arch = "wasm32"))]
     pulse: Arc<crate::pulse::Pulse>,
@@ -587,8 +600,9 @@ impl Doorbell {
         let mut rung = self.rung.lock();
         if !*rung {
             match timeout {
+                // In an explored run no time passes, so there is no tail to finish.
                 #[cfg(windows)]
-                Some(timeout) => {
+                Some(timeout) if !is_explored() => {
                     // `CrossThreadCondvar::wait_for` on Windows blocks in `WaitOnAddress`,
                     // whose timeout is quantized to the ~15.6 ms system clock
                     // tick and overshoots a 120 Hz (8.33 ms) track cadence.
@@ -624,7 +638,6 @@ impl Doorbell {
                         self.bell.wait(&mut rung);
                     }
                 }
-                #[cfg(not(windows))]
                 Some(timeout) => {
                     let _end = self.bell.wait_for(&mut rung, timeout);
                 }
@@ -638,59 +651,55 @@ impl Doorbell {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
+    use std::sync::Arc;
 
     use crossbeam_channel::bounded;
+    use flui_foundation::{
+        sync::{crossing, thread},
+        testing::schedules::Schedules,
+    };
 
     use super::{Lifecycle, SharedState};
-    use crate::executor::{LIFECYCLE_CAPACITY, SlotMint};
+    use crate::executor::{LIFECYCLE_CAPACITY, RasterSendError, SlotMint};
 
+    /// In whatever order a send and the stop meet, a command the send accepted
+    /// is in the queue once the stop returns, and one it did not is handed back.
+    ///
+    /// Red-check: with no wait for `sending` in `shutdown`, or with the health
+    /// read before `sending` counts the send, an accepted command comes after
+    /// the drain.
     #[test]
     fn a_send_racing_the_stop_is_drained_or_handed_back() {
-        let slot = SlotMint::default().mint().expect("an index is left");
-        let (queue, drain) = bounded(LIFECYCLE_CAPACITY);
-        let shared = Arc::new(SharedState::new(queue));
-        shared.sending.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(shared.health.load(Ordering::SeqCst), super::RUNNING);
-        let stopped = Arc::new(AtomicBool::new(false));
-        let stop = {
-            let shared = Arc::clone(&shared);
-            let stopped = Arc::clone(&stopped);
-            std::thread::spawn(move || {
-                shared.shutdown();
-                stopped.store(true, Ordering::SeqCst);
+        let explored = Schedules::new(500).run(|| {
+            let slot = SlotMint::default().mint().expect("an index is left");
+            let (queue, drain) = bounded(LIFECYCLE_CAPACITY);
+            let shared = Arc::new(SharedState::new(queue));
+            let stops = Arc::clone(&shared);
+            let stop = thread::start("stop", move || {
+                stops.shutdown();
+                let drained = drain.try_iter().count();
+                // The queue is still open here, as it is after an executor's drain.
+                crossing();
+                drained
             })
-        };
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(
-            !stopped.load(Ordering::SeqCst),
-            "the stop waits for the send under way"
-        );
-        assert!(
-            shared
-                .lifecycle
-                .try_send(Lifecycle::Release { slot })
-                .is_ok()
-        );
-        shared.sending.fetch_sub(1, Ordering::SeqCst);
-        stop.join().expect("the stop does not panic");
-        assert_eq!(
-            drain.try_iter().count(),
-            1,
-            "the accepted command is in the queue the stop drains"
-        );
-        assert!(
-            matches!(
+            .expect("a thread starts");
+            let sent = shared.send_lifecycle(Lifecycle::Release { slot });
+            let drained = stop.join().expect("the stop does not panic");
+            match sent {
+                Ok(()) => assert_eq!(drained, 1, "an accepted command is not in the queue"),
+                Err(refused) => {
+                    assert!(matches!(refused, RasterSendError::Gone(_)), "{refused:?}");
+                    assert_eq!(drained, 0, "a refused command is in the queue");
+                }
+            }
+            assert!(matches!(
                 shared.send_lifecycle(Lifecycle::Release { slot }),
-                Err(crate::executor::RasterSendError::Gone(_))
-            ),
-            "a send after the stop gets its command back"
-        );
+                Err(RasterSendError::Gone(_))
+            ));
+        });
+        assert!(explored.orders > 5, "{explored:?}");
     }
 }
 

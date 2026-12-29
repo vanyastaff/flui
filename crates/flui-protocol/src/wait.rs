@@ -61,20 +61,22 @@ pub enum Condition {
         /// What it must show.
         expect: Expectation,
     },
-    /// Nothing in [`UnsettledReason`] holds the app: no cause a runtime lists.
+    /// Nothing holds the app: no [`UnsettledReason`].
     Settled,
     /// This many frames have presented since the wait began.
     Frames(u32),
     /// An event the filter selects was emitted.
     Event(EventFilter),
-    /// The platform has delivered the window at least this many inputs of the kind, by the count
-    /// its journal keeps ([`Journal::counts`](crate::input::Journal::counts)), which leaves out
-    /// what an agent injected: a count read before the input is sent misses none that arrives
-    /// before the wait does.
+    /// The platform has delivered the window at least this many inputs of the kind, by its journal's
+    /// count ([`Journal::counts`](crate::input::Journal::counts)), without what an agent injected.
+    // A count read before the input is sent misses none that arrives before the wait does.
     Input(InputCount),
-    /// The platform has typed at least this much text into the window, in UTF-16 code units, by the
-    /// count its journal keeps ([`Journal::typed`](crate::input::Journal::typed)).
+    /// The platform has typed at least this much text into the window, in UTF-16 code units, by its
+    /// journal's count ([`Journal::typed`](crate::input::Journal::typed)).
     Typed(u64),
+    /// Whether a dialog of the window is open.
+    // Read as the wait arrives, so one that opened before is not missed.
+    Dialog(bool),
     /// Every condition holds at once.
     All(Vec<Condition>),
     /// At least one condition holds.
