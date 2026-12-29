@@ -88,7 +88,7 @@ the chain of a draw with a slot, which tells a pass to ask its draws for theirs.
 
 ### §3 The early-Z pass draws the runs as they lie
 
-`EarlyZState::lay_out` (`replay/flush/early_z.rs`) gives each run, and each rectangle of a run, the
+`EarlyZState::lay_out` (`replay/flush/early_z/layout.rs`) gives each run, and each rectangle of a run, the
 next depth, and draws the opaque rectangles front to back first and the rest in the order of their
 runs. An opaque rectangle is cut by its scissor on the CPU: both lie on whole pixels, so it hides
 what is under it inside a viewport as it does outside. A gradient and a shadow draw once a
