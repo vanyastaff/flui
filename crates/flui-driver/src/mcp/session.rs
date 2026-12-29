@@ -10,15 +10,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use flui_protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
-use flui_protocol::method::ServedBy;
+use flui_protocol::method::{Authority, Method as _, ServedBy, SessionClose};
 use flui_protocol::report::Report;
-use flui_protocol::session::{ClientRole, Empty, Epoch, Holds, Qualified, RunMark, WindowHolds};
+use flui_protocol::session::{
+    ClientRole, Closed, Empty, Epoch, Holds, Qualified, RunMark, WindowHolds,
+};
 use serde_json::Value;
 
 use super::calls::Call;
 use super::traces::Traces;
 use super::{App, Grant, Host};
 use crate::rows::{Arguments, Row, qualify_refusal};
+use crate::trace::TraceSummary;
 use crate::{Driver, Error, Interrupt};
 
 /// How long a call waits for an app that has not bound its endpoint yet (still building, or
@@ -43,25 +46,28 @@ pub(super) type Outcome = Result<Answer, ErrorObject>;
 #[derive(Debug, Default)]
 pub(super) struct News {
     pub(super) lost: Option<Lost>,
-    /// What became of the trace of the connection.
-    pub(super) trace: Option<Traced>,
+    /// The directory of the trace a new connection has.
+    pub(super) kept_in: Option<PathBuf>,
+    /// Why a trace ended before the calls it was of.
+    pub(super) trace_failed: Option<String>,
+    /// The model let the app go: a connection that broke before took nothing it still counts on.
+    pub(super) let_go: bool,
 }
 
 impl News {
     /// Adds what happened `later`, a loss never made smaller.
     pub(super) fn add(&mut self, later: Self) {
+        if later.let_go {
+            self.lost.take_if(|lost| *lost == Lost::Connection);
+        }
         self.lost = self.lost.max(later.lost);
-        self.trace = later.trace.or_else(|| self.trace.take());
+        if later.trace_failed.is_some() {
+            // The directory told of before is of that trace.
+            self.kept_in = None;
+        }
+        self.kept_in = later.kept_in.or_else(|| self.kept_in.take());
+        self.trace_failed = later.trace_failed.or_else(|| self.trace_failed.take());
     }
-}
-
-/// What a model hears of the trace of its calls.
-#[derive(Debug)]
-pub(super) enum Traced {
-    /// A new connection has one, in this directory.
-    In(PathBuf),
-    /// It could no longer be written, for this reason: no call after it is in it.
-    Ended(String),
 }
 
 /// What went between two calls, the greater loss last.
@@ -187,6 +193,8 @@ pub(super) struct Session<H> {
     app: Option<Epoch>,
     /// What happened to the connections, while no result has said so.
     news: News,
+    /// What each connection may reach beside the app.
+    authorities: Vec<Authority>,
     /// How long a connection that had no call and holds nothing is kept, where it has no trace.
     idle_timeout: Option<Duration>,
     /// Raised once nobody waits for what it does: the client, for the call it makes, and the server,
@@ -211,6 +219,7 @@ impl<H: Host> Session<H> {
             },
             app: None,
             news: News::default(),
+            authorities: grant.authorities.clone(),
             idle_timeout: grant.idle_timeout,
             interrupt: left,
             traces: Traces::of(grant),
@@ -246,7 +255,9 @@ impl<H: Host> Session<H> {
                 .news
                 .lost
                 .take_if(|_| matches!(connection, Ok(Some(_)))),
-            trace: None,
+            kept_in: None,
+            trace_failed: None,
+            let_go: false,
         };
         (connection, news)
     }
@@ -280,6 +291,9 @@ impl<H: Host> Session<H> {
                 });
             return (answer, News::default());
         }
+        if row.name == SessionClose::NAME {
+            return self.let_the_app_go();
+        }
         if row.name == "session.holds" {
             return (self.holds(), News::default());
         }
@@ -305,7 +319,9 @@ impl<H: Host> Session<H> {
         // hear either way: a call that ended the app is the last in it.
         let news = News {
             lost: self.news.lost.take_if(|_| is_open),
-            trace: self.news.trace.take(),
+            kept_in: self.news.kept_in.take(),
+            trace_failed: self.news.trace_failed.take(),
+            let_go: false,
         };
         (answer, news)
     }
@@ -319,6 +335,30 @@ impl<H: Host> Session<H> {
         } else {
             ClientRole::Driver
         }
+    }
+
+    /// Closes the two connections, as `session.close` asks. The app releases what the calls left in it
+    /// and runs on, and the next call connects anew. A wait under way has a connection of its own, and
+    /// goes on.
+    fn let_the_app_go(&mut self) -> (Outcome, News) {
+        for role in ROLES {
+            self.close(role);
+        }
+        self.news.lost.take_if(|lost| *lost == Lost::Connection);
+        let answer = serde_json::to_value(Closed::default())
+            .map(|value| Answer {
+                value,
+                image: None,
+                run: None,
+            })
+            .map_err(|error| ErrorObject::new(ErrorCode::Platform, error.to_string()));
+        let news = News {
+            lost: None,
+            kept_in: self.news.kept_in.take(),
+            trace_failed: self.news.trace_failed.take(),
+            let_go: true,
+        };
+        (answer, news)
     }
 
     /// What the two connections hold, as one lease: a model asks what its calls left, whichever
@@ -388,11 +428,17 @@ impl<H: Host> Session<H> {
             && connection.has_lost_its_trace()
         {
             let kept = connection.finish_trace(&mut Report::new());
-            if let Err(why) = &kept {
-                self.news.trace = Some(Traced::Ended(why.to_string()));
-            }
-            self.host.kept(kept);
+            self.tell_of(kept);
         }
+    }
+
+    /// Tells the host what came of a trace, and the model of one that failed.
+    fn tell_of(&mut self, kept: crate::Result<TraceSummary>) {
+        if let Err(why) = &kept {
+            self.news.trace_failed = Some(why.to_string());
+            self.news.kept_in = None;
+        }
+        self.host.kept(kept);
     }
 
     /// Closes each connection that has had no call for `timeout` and holds nothing, so the seat
@@ -455,13 +501,17 @@ impl<H: Host> Session<H> {
         }
     }
 
-    /// Closes the connection of `role`, which ends the trace of it.
+    /// Closes the connection of `role`, which ends the trace of it: a write of it that fails then is the
+    /// model's to hear as any is.
     fn close(&mut self, role: ClientRole) {
         let connection = self.seats.of(role).connection.take();
         if let Some(mut connection) = connection
             && connection.is_tracing()
         {
-            self.host.kept(connection.finish_trace(&mut Report::new()));
+            let kept = connection.interruptible(&self.interrupt, |connection| {
+                connection.finish_trace(&mut Report::new())
+            });
+            self.tell_of(kept);
         }
     }
 
@@ -525,6 +575,7 @@ impl<H: Host> Session<H> {
     fn connect(&self, app: &App, role: ClientRole) -> Result<(Driver, Option<PathBuf>), NotOpen> {
         let mut connection = Driver::connect(&app.endpoint, &app.token, role, TRY, &self.interrupt)
             .map_err(NotOpen::App)?;
+        connection.restrict_to(&self.authorities);
         connection.hold_out_for_a_window(CONNECT_WAIT);
         let trace = match &self.traces {
             Some(traces) => Some(
@@ -541,7 +592,7 @@ impl<H: Host> Session<H> {
     fn dial(&mut self, role: ClientRole, method: &str) -> Result<(), ErrorObject> {
         let (connection, trace) = self.reach(role, method, CONNECT_WAIT)?;
         self.seats.of(role).connection = Some(connection);
-        self.news.trace = trace.map(Traced::In);
+        self.news.kept_in = trace;
         Ok(())
     }
 
@@ -687,6 +738,25 @@ fn is_empty(held: &Holds) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What no result has said yet is said with what came after it: a trace that failed is not hidden
+    /// by the next one, and hides the directory it was in itself.
+    #[test]
+    fn a_trace_that_failed_is_told_beside_the_next_one() {
+        let kept_in = |dir: &str| News {
+            kept_in: Some(dir.into()),
+            ..News::default()
+        };
+        let mut news = kept_in("mcp-1");
+        news.add(News {
+            trace_failed: Some("the disk is full".to_owned()),
+            ..News::default()
+        });
+        assert_eq!(news.kept_in, None);
+        news.add(kept_in("mcp-2"));
+        assert_eq!(news.kept_in, Some("mcp-2".into()));
+        assert_eq!(news.trace_failed.as_deref(), Some("the disk is full"));
+    }
 
     /// A relay that hands out the hello of a run that is gone lets no trace start for as long as the
     /// call waits, ten seconds: a test through the server would wait them too.
