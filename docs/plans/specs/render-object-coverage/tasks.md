@@ -505,7 +505,7 @@ joining the field's group in RC15). Whoever lands second rebases.
 ### RC39. Item effects
 
 - **What:** W25. `ItemEffect`, `ItemProgress`, `ItemAppearance`, `sliver/item_effect.rs`; the
-  effect as the last step of `band_parts.rs`, not applied to a stuck header; the optional
+  effect on the placed items, not applied to a stuck header; the optional
   effect on the four lazy slivers and `.item_effect(..)` on their widgets.
 - **Owns:** `crates/flui-objects/src/sliver/item_effect.rs` (new), `band_parts.rs` (after
   RC38), `sliver_list.rs`, `sliver_varied_extent_list.rs`, `sliver_fixed_extent_list.rs`,
@@ -775,3 +775,11 @@ and what a paragraph and a field share of their children in
 
 The gallery's EditableText page has the story. Owed on devices: the rows "A field with widgets in its
 text" and "Widgets among the words of a text or a field" of `docs/platform-parity.md`.
+
+### RC39
+
+Built: ADR-0544 §5. `ItemEffect`, `ItemProgress`, `ItemAppearance` and the crate's `ItemEffects`, which
+shows each placed item, are in `crates/flui-objects/src/sliver/item_effect.rs`; the two lists with a sticky
+row call it in the band step of `band_parts.rs`, the fixed-extent list and the grid after their placement
+track. Tests: `crates/flui-objects/tests/harness/item_effect.rs` and
+`crates/flui-widgets/tests/item_effect.rs`. Left: §5.8, a reveal of an item under an effect.

@@ -20492,6 +20492,10 @@ fn family_item_effect() {
                 item_effect::harness_item_effect_leaves_the_scroll_extent_unchanged,
             ),
             (
+                "item_effect_past_the_edge_of_short_content_is_clipped",
+                item_effect::harness_item_effect_past_the_edge_of_short_content_is_clipped,
+            ),
+            (
                 "item_effect_reads_the_place_of_an_item_in_the_viewport",
                 item_effect::harness_item_effect_reads_the_place_of_an_item_in_the_viewport,
             ),

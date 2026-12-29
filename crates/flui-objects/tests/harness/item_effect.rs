@@ -16,7 +16,7 @@ use flui_foundation::geometry::{Axis, Matrix4, Point, Rect, Size};
 use flui_objects::{
     ItemAppearance, ItemEffect, ItemExtentDelegate, ItemExtentDimensions, ItemProgress, Placement,
     RenderColoredBox, RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList,
-    RenderSliverVariedExtentList, RenderViewport, StickyRows,
+    RenderSliverMainAxisGroup, RenderSliverVariedExtentList, RenderViewport, StickyRows,
 };
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
@@ -473,7 +473,7 @@ pub(super) fn harness_item_effect_is_hit_through_its_transform() {
     }
 }
 
-/// The geometry of the sliver, and where its items are laid out, are the ones it has without an
+/// The geometry of the sliver, the scroll extent among it, is the one it has without an
 /// effect.
 pub(super) fn harness_item_effect_leaves_the_scroll_extent_unchanged() {
     let effect = by(|_| scaled(0.25).with_opacity(0.0));
@@ -645,4 +645,36 @@ pub(super) fn harness_item_effect_shows_a_sliding_item_where_the_slide_has_it() 
         ITEM / 2.0,
         "scaled as it slides"
     );
+}
+
+/// An effect that draws an item past the edge of the viewport is clipped there, however short the
+/// content, also inside a group of slivers; content that fits is not clipped without one.
+pub(super) fn harness_item_effect_past_the_edge_of_short_content_is_clipped() {
+    let effect =
+        by(|_| ItemAppearance::default().with_transform(Matrix4::translation(0.0, -30.0, 0.0)));
+    let axis = AxisDirection::TopToBottom;
+    for kind in KINDS {
+        for grouped in [false, true] {
+            for held in [None, Some(&effect)] {
+                let sliver = with_items(kind, axis, kind.node(held));
+                let content = if grouped {
+                    sliver_node(RenderSliverMainAxisGroup::new()).child(sliver)
+                } else {
+                    sliver
+                };
+                let run = RenderTester::mount(viewport(axis, 0.0, [content]).label("viewport"))
+                    .with_size(Size::new(CROSS, 4.0 * MAIN))
+                    .run_frame();
+                let port = run
+                    .owner()
+                    .render_object::<RenderViewport<ScrollPosition>>(run.id("viewport"))
+                    .expect("a viewport");
+                assert_eq!(
+                    port.has_visual_overflow(),
+                    held.is_some(),
+                    "{kind:?}, grouped: {grouped}"
+                );
+            }
+        }
+    }
 }

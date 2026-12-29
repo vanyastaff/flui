@@ -28,7 +28,13 @@ use crate::shown::PartsBuilder;
 /// from how far through the viewport the item is.
 ///
 /// It changes what is seen and pressed and nothing of the layout: the scroll extent and the
-/// neighbours stay. A stuck header and an item kept built outside the window are not asked.
+/// neighbours stay. A stuck header and an item kept built outside the window are not asked. The
+/// viewport clips what an effect draws past its edge.
+///
+/// A press reaches an item where it is seen inside the strip its sliver takes in the viewport: what an
+/// effect moves over a neighbouring sliver is drawn there and not pressed. Moving the focus to an item,
+/// or a screen reader asking for it, scrolls by the part that is hidden as it is seen now, so an item
+/// an effect grows on the way in may stop short of the edge.
 ///
 /// ```
 /// use std::any::Any;
@@ -77,7 +83,8 @@ pub trait ItemEffect: Any + Debug {
 /// one it ends at, so an item comes in with `leading` at 1 and has left with `trailing` at 0.
 ///
 /// It is read from the layout, before any effect: one that shrinks an item does not feed itself. An
-/// item in the cache area lies outside 0 to 1.
+/// item in the cache area lies outside 0 to 1. In a viewport that wraps its content, 1 is the most the
+/// viewport may take and not the edge it came to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ItemProgress {
@@ -92,6 +99,20 @@ impl ItemProgress {
     #[must_use]
     pub const fn new(leading: f64, trailing: f64) -> Self {
         Self { leading, trailing }
+    }
+
+    /// How far the item's centre is past the viewport's, in lengths of the viewport: 0 in the
+    /// middle, -0.5 on the edge the axis starts at and 0.5 on the one it ends at.
+    ///
+    /// ```
+    /// use flui_objects::ItemProgress;
+    ///
+    /// assert_eq!(ItemProgress::new(0.25, 0.75).centre(), 0.0);
+    /// assert_eq!(ItemProgress::new(-0.25, 0.25).centre(), -0.5);
+    /// ```
+    #[must_use]
+    pub const fn centre(self) -> f64 {
+        f64::midpoint(self.leading, self.trailing) - 0.5
     }
 
     /// The progress of an item `extent` long that begins at `main` in the content of a sliver laid
@@ -184,6 +205,13 @@ impl ItemEffects {
         } else {
             RenderUpdateImpact::LAYOUT
         }
+    }
+
+    /// `geometry` as a sliver with these effects reports it: one with an effect may show an item
+    /// past its viewport's edge however short its content is, so the viewport clips it.
+    pub(super) fn over(&self, geometry: SliverGeometry) -> SliverGeometry {
+        let may_overflow = geometry.has_visual_overflow || self.0.is_some();
+        geometry.with_visual_overflow(may_overflow)
     }
 
     /// Shows `item`, which the layout has positioned.

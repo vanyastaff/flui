@@ -42,7 +42,7 @@ they were built on:
 
 | Fact | Evidence |
 |---|---|
-| A sliver's layout can place a child under a transform, and of the lazy slivers the wheel alone does. `RenderSliver` has no hook for the step: the erased default composes the sliver's own paint effects and the child's offset | `LayoutContext::place_child_under`, `crates/flui-rendering/src/context/layout.rs`; `RenderObject::apply_paint_transform`, `traits/render_object.rs` |
+| A sliver's layout can place a child under a transform, and the wheel and an item effect do. `RenderSliver` has no hook for the step: the erased default composes the sliver's own paint effects and the child's offset | `LayoutContext::place_child_under`, `crates/flui-rendering/src/context/layout.rs`; `RenderObject::apply_paint_transform`, `traits/render_object.rs` |
 | A sliver's hit walk maps a press through the transform the child was placed under. The render object hands it none | `hit_test_sliver_subtree_impl`, `crates/flui-rendering/src/pipeline/owner/hit_test.rs` |
 | The step from a child to its parent is composed in one place for coordinate queries, input regions, presented nodes and semantics; the hit walk and paint read the same entry | `RenderTree::child_step`, `crates/flui-rendering/src/storage/tree.rs` |
 | Paint admits a child painted twice. The input-region walk, the presented-node walk and `painted_before` count it once, at its last paint, since the order kept for them holds a slot once | `keep_last_paints`, `crates/flui-rendering/src/pipeline/owner/paint/child_order.rs` |
@@ -597,6 +597,12 @@ pub trait ItemEffect: Any + Debug {
    A flat approximation by edges, as the wheel's, is the effect's to write.
 6. **User code** runs inside `perform_layout`, before the sliver commits: a panic there is the
    sliver's layout panic, and the record of what it shows stays empty.
+7. **What an effect draws past its sliver.** A sliver with an effect reports visual overflow, as the wheel does,
+   so the viewport clips it however short the content. A press is taken inside the strip the sliver has in
+   the viewport: an item moved over the sliver next to it is seen there and not hit.
+8. **A reveal is not solved.** Focus and an assistive reveal scroll by the hidden part of the rectangle as it is
+   drawn, and the item is drawn otherwise once it has moved, so one that grows on its way in stops short of
+   the edge. §3 answers this for a wheel, whose items have an offset each is centred at.
 
 The wheel is not built from an effect: its magnifier moves neighbours, its window is wider than the
 viewport and its paint order is not the list's.

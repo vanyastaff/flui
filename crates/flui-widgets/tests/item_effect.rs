@@ -1,6 +1,7 @@
 //! `.item_effect(..)` of the lists and grids: every one of them shows its rows through the effect,
 //! and scrolling builds nothing for it (ADR-0544 §5).
 
+use std::any::Any;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -157,4 +158,77 @@ fn scrolling_a_list_with_an_item_effect_rebuilds_nothing() {
         let rows = SliverVariedExtentList::builder(COUNT, Even, rows(built));
         in_view(controller, rows.item_effect(Recede).boxed())
     });
+}
+
+/// Shows every row at one scale.
+#[derive(Debug)]
+struct Scaled(f64);
+
+impl ItemEffect for Scaled {
+    fn appearance(&self, _progress: ItemProgress) -> ItemAppearance {
+        ItemAppearance::default().with_transform(Matrix4::scaling(self.0, self.0, 1.0))
+    }
+
+    fn should_relayout(&self, old: &dyn ItemEffect) -> bool {
+        (old as &dyn Any)
+            .downcast_ref::<Self>()
+            .is_none_or(|old| old.0 != self.0)
+    }
+}
+
+/// A mounted list that is given another effect shows its rows through it, and as they are laid out
+/// once it is given none.
+#[test]
+fn a_list_shows_its_rows_through_the_effect_it_is_given() {
+    let list = |scale: Option<f64>| {
+        let list = ListView::new(ITEM, (0..COUNT).map(|_| row()).collect::<Vec<_>>());
+        match scale {
+            Some(scale) => list.item_effect(Scaled(scale)).boxed(),
+            None => list.boxed(),
+        }
+    };
+    let varied = |scale: Option<f64>| {
+        let list = ListView::varied_extent(COUNT, Even, rows(&Built::default()));
+        match scale {
+            Some(scale) => list.item_effect(Scaled(scale)).boxed(),
+            None => list.boxed(),
+        }
+    };
+    let measured = |scale: Option<f64>| {
+        let list = ListView::builder(COUNT, ITEM, rows(&Built::default()));
+        match scale {
+            Some(scale) => list.item_effect(Scaled(scale)).boxed(),
+            None => list.boxed(),
+        }
+    };
+    let grid = |scale: Option<f64>| {
+        let delegate =
+            SliverGridDelegateWithFixedCrossAxisCount::new(1).with_main_axis_extent(ITEM);
+        let grid = GridView::builder(delegate, COUNT, rows(&Built::default()));
+        match scale {
+            Some(scale) => grid.item_effect(Scaled(scale)).boxed(),
+            None => grid.boxed(),
+        }
+    };
+    let views: [(&str, &dyn Fn(Option<f64>) -> BoxedView); 4] = [
+        ("ListView::new", &list),
+        ("ListView::varied_extent", &varied),
+        ("ListView::builder", &measured),
+        ("GridView::builder", &grid),
+    ];
+    for (case, view) in views {
+        let root = |scale| Constrain::tight(Size::new(VIEW, VIEW)).child(view(scale));
+        let mut t = Tester::mount(root(None));
+        for (scale, height) in [
+            (Some(0.5), 20.0),
+            (Some(0.25), 10.0),
+            (None, 40.0),
+            (Some(0.5), 20.0),
+        ] {
+            t.replace_root(root(scale));
+            t.pump();
+            assert_eq!(heights(&mut t)[0], height, "{case} at {scale:?}");
+        }
+        t.finish();
+    }
 }

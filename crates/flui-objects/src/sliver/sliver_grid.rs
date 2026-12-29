@@ -722,7 +722,9 @@ impl RenderSliver for RenderSliverGrid {
         let constraints = *ctx.constraints();
         let pass = self.shown.begin(&constraints);
         let laid_out = self.lay_out(ctx, pass);
-        self.shown.commit(laid_out)
+        self.shown
+            .commit(laid_out)
+            .map(|geometry| self.effects.over(geometry))
     }
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
