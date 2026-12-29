@@ -205,6 +205,8 @@ mod icon;
 mod image_paint;
 #[path = "harness/inline_children.rs"]
 mod inline_children;
+#[path = "harness/item_effect.rs"]
+mod item_effect;
 #[path = "harness/layout_geometry.rs"]
 mod layout_geometry;
 #[path = "harness/lazy_demand.rs"]
@@ -2223,14 +2225,141 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
         y,
     )
     .expect("an invertible transform");
+    // The raycast answers `uv` in single precision: seven digits of the 120 pixels.
     assert!(
-        (local.dx - expected.x).abs() < 1e-6 && (local.dy - expected.y).abs() < 1e-6,
+        (local.dx - expected.x).abs() < 1e-4 && (local.dy - expected.y).abs() < 1e-4,
         "the child receives the pointer at its surface point: {local:?} vs {expected:?}"
     );
     assert!(
         run.hit(4.0, 4.0).is_empty(),
         "the empty corner enters neither the view nor its child"
     );
+
+    {
+        // Of three children, one shares its quad with a later one and one is on a quad turned away: the
+        // third alone is there for assistive technology, and stands where the pointer enters it.
+        let quad = |turn: f64| {
+            flui_painting::scene3d::MeshInstance3d::new(
+                flui_painting::scene3d::Mesh3d::quad(2.0, 1.0),
+                flui_painting::scene3d::PbrMaterial::default(),
+                Matrix4::rotation_y(turn),
+            )
+        };
+        let scene = cube_scene()
+            .with_instance(quad(std::f64::consts::PI))
+            .with_instance(quad(0.5));
+        let run = RenderTester::mount(
+            box_node(RenderScene3dView::new(scene.clone()).surfaces(&[
+                SurfaceBinding::new(2, Size::new(7.0, 7.0)),
+                SurfaceBinding::new(1, surface),
+                SurfaceBinding::new(2, surface),
+            ]))
+            .child(box_node(RenderColoredBox::red(1.0, 1.0)))
+            .child(box_node(RenderColoredBox::red(1.0, 1.0)))
+            .child(box_node(RenderColoredBox::red(1.0, 1.0)).label("shown")),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        let size = Size::new(200.0, 200.0);
+        let visited =
+            flui_rendering::testing::RenderReads::read_all(&run, |view: &RenderScene3dView| {
+                [0, 1, 2]
+                    .map(|child| view.visits_child_for_semantics(child, Size::new(200.0, 200.0)))
+            });
+        assert!(
+            matches!(visited[..], [(_, [false, false, true])]),
+            "{visited:?}"
+        );
+        let placed = run
+            .owner()
+            .transform_to(run.id("shown"), run.root())
+            .expect("the view places its child");
+        let at = scene
+            .with_layer_surface(2, LayerSurface::new(MeshSurfaceId::mint(), surface))
+            .raycast(
+                Point::new(135.0, 90.0),
+                Rect::from_origin_size(Point::ZERO, size),
+            )
+            .and_then(|hit| hit.surface_2d_point)
+            .expect("the turned quad is under the point");
+        let (x, y) = placed.transform_point(at.x, at.y);
+        assert!(
+            (x - 135.0).abs() < 1e-3 && (y - 90.0).abs() < 1e-3,
+            "{at:?} of the child is drawn at (135, 90) and not at ({x}, {y})"
+        );
+    }
+
+    // The view draws a child within its own box alone, a view of no area shows none, and semantics
+    // hears of each new place.
+    {
+        let bindings = [SurfaceBinding::new(0, surface)];
+        let mut view = RenderScene3dView::new(cube_scene()).surfaces(&bindings);
+        let size = Size::new(200.0, 100.0);
+        assert_eq!(
+            view.describe_approximate_paint_clip(0, size),
+            Some(Rect::from_origin_size(Point::ZERO, size))
+        );
+        assert!(!view.visits_child_for_semantics(0, Size::new(200.0, 0.0)));
+        assert!(!view.visits_child_for_semantics(0, Size::new(0.0, 200.0)));
+        let moved = RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS;
+        let closer = |z| {
+            cube_scene().with_camera(flui_painting::scene3d::Camera3d::perspective(
+                [0.0, 0.0, z],
+                [0.0; 3],
+                0.8,
+            ))
+        };
+        assert_eq!(view.set_scene(closer(5.0)), moved);
+        assert_eq!(view.set_surfaces(&[SurfaceBinding::new(1, surface)]), moved);
+        let mut plain = RenderScene3dView::new(cube_scene());
+        assert_eq!(plain.set_scene(closer(5.0)), RenderUpdateImpact::PAINT);
+    }
+
+    // A hit enters the child at its point where no plane holds it: on a mesh whose texture
+    // coordinates are one point, and past the edge of the surface, where the mesh shows the edge: a
+    // tenth of a pixel past it is two units of a large child.
+    for (uv, surface, press, expected) in [
+        ((|_| 0.5) as fn(f32) -> f32, surface, 70.0, (60.0, 30.0)),
+        (|uv| 2.0 * uv - 1.0, surface, 70.0, (0.0, 0.0)),
+        (
+            |uv| 2.0 * uv - 1.0,
+            Size::new(1200.0, 600.0),
+            99.9,
+            (0.0, 0.0),
+        ),
+    ] {
+        use flui_painting::scene3d::{Mesh3d, MeshInstance3d, PbrMaterial};
+        let quad = Mesh3d::quad(2.0, 2.0);
+        let mut vertices = quad.vertices().to_vec();
+        for vertex in &mut vertices {
+            vertex.uv = vertex.uv.map(uv);
+        }
+        let mesh = Mesh3d::try_new(vertices, quad.indices().to_vec()).expect("a valid mesh");
+        let scene = flui_painting::scene3d::Scene3d::new(*cube_scene().camera()).with_instance(
+            MeshInstance3d::new(mesh, PbrMaterial::default(), Matrix4::IDENTITY),
+        );
+        let run = RenderTester::mount(
+            box_node(RenderScene3dView::new(scene).surfaces(&[SurfaceBinding::new(0, surface)]))
+                .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        let path = run.hit_with_transforms(press, press);
+        let (_, transform) = path
+            .iter()
+            .find(|(id, _)| *id == run.id("child"))
+            .expect("the child is on the hit path");
+        let local = flui_rendering::testing::inspect::localize_hit_point(
+            transform.expect("a recorded transform"),
+            press,
+            press,
+        )
+        .expect("an invertible transform");
+        assert!(
+            (local.dx - expected.0).abs() < 1e-4 && (local.dy - expected.1).abs() < 1e-4,
+            "the child receives the pointer at {local:?} and not at {expected:?}"
+        );
+    }
 
     // The painted instance names the surface while a child is laid out on it, and keeps its own
     // texture under a binding with no child, which no walk would record.
@@ -2382,12 +2511,12 @@ fn harness_scene3d_view_enters_the_child_of_the_nearest_mesh() {
             SurfaceBinding::new(1, sizes[0]),
             SurfaceBinding::new(0, sizes[0])
         ]),
-        flui_rendering::RenderUpdateImpact::PAINT,
+        flui_rendering::RenderUpdateImpact::PAINT | flui_rendering::RenderUpdateImpact::SEMANTICS,
         "children that change places keep their layout"
     );
     assert_eq!(
         view.set_surfaces(&[SurfaceBinding::new(1, sizes[0])]),
-        flui_rendering::RenderUpdateImpact::LAYOUT
+        flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
     );
     assert_eq!(
         view.set_surfaces(&[SurfaceBinding::new(1, sizes[0])]),
@@ -17619,6 +17748,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     grid,
     icon,
     image_paint,
+    item_effect,
     inline_children,
     layout_geometry,
     lazy_demand,
@@ -20537,6 +20667,58 @@ fn family_layout_geometry() {
     );
 }
 
+#[test]
+fn family_item_effect() {
+    run_family(
+        "item_effect",
+        &[
+            (
+                "a_sliver_without_an_effect_shows_its_items_as_laid_out",
+                item_effect::harness_a_sliver_without_an_effect_shows_its_items_as_laid_out,
+            ),
+            (
+                "item_effect_fades_an_item_and_keeps_it_for_a_hit_and_a_reader",
+                item_effect::harness_item_effect_fades_an_item_and_keeps_it_for_a_hit_and_a_reader,
+            ),
+            (
+                "item_effect_is_hit_through_its_transform",
+                item_effect::harness_item_effect_is_hit_through_its_transform,
+            ),
+            (
+                "item_effect_leaves_a_stuck_header_in_place_over_its_rows",
+                item_effect::harness_item_effect_leaves_a_stuck_header_in_place_over_its_rows,
+            ),
+            (
+                "item_effect_leaves_the_scroll_extent_unchanged",
+                item_effect::harness_item_effect_leaves_the_scroll_extent_unchanged,
+            ),
+            (
+                "item_effect_past_the_edge_of_short_content_is_clipped",
+                item_effect::harness_item_effect_past_the_edge_of_short_content_is_clipped,
+            ),
+            (
+                "item_effect_reads_the_place_of_an_item_in_the_viewport",
+                item_effect::harness_item_effect_reads_the_place_of_an_item_in_the_viewport,
+            ),
+            (
+                "item_effect_scales_an_item_at_the_viewport_edge",
+                item_effect::harness_item_effect_scales_an_item_at_the_viewport_edge,
+            ),
+            (
+                "item_effect_shows_a_sliding_item_where_the_slide_has_it",
+                item_effect::harness_item_effect_shows_a_sliding_item_where_the_slide_has_it,
+            ),
+            (
+                "item_effect_that_shows_the_same_lays_nothing_out",
+                item_effect::harness_item_effect_that_shows_the_same_lays_nothing_out,
+            ),
+            (
+                "item_effect_with_a_non_finite_transform_hides_the_item",
+                item_effect::harness_item_effect_with_a_non_finite_transform_hides_the_item,
+            ),
+        ],
+    );
+}
 #[test]
 fn family_image_paint() {
     run_family(
