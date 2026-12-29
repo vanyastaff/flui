@@ -1805,13 +1805,14 @@ impl RevealMove {
     }
 }
 
-/// Where an item of a list wheel is.
+/// Where an item of a list wheel is. The wheel is alone in its viewport, as its sliver asks.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PlaceOnWheel {
     /// The scroll offset at which the item is at the centre.
     centred_at: f64,
-    /// Whether the wheel draws the item at the offset it is at.
-    is_drawn: bool,
+    /// Whether the item stands inside the viewport from edge to edge at the live offset. A rectangle
+    /// a request brings may be older than the last move.
+    shows_whole: bool,
 }
 
 /// Where a render object is in the viewport of a scroll view.
@@ -1983,11 +1984,9 @@ pub(super) fn place_in_viewport(
                 });
                 PlaceOnWheel {
                     centred_at: index as f64 * config.item_extent.get(),
-                    is_drawn: geometry
-                        .and_then(|geometry| {
-                            geometry.pose(index, position.extents_snapshot().pixels)
-                        })
-                        .is_some(),
+                    shows_whole: geometry.is_some_and(|geometry| {
+                        geometry.shows_whole(index, position.extents_snapshot().pixels)
+                    }),
                 }
             });
         } else if let Some(list) = owner.render_object::<RenderSliverList>(parent) {
@@ -2019,18 +2018,12 @@ fn place_of_target(
 }
 
 impl PlaceOnWheel {
-    /// Where to turn the wheel to reveal what spans `start..end` of a viewport that spans
-    /// `viewport_start..viewport_end`: nowhere where all of it shows, else the item to the centre.
+    /// Where to turn the wheel to show the item: nowhere where it shows whole, else to its centre.
     ///
     /// The hidden part of a rectangle is no measure of the way: near the edge of the cylinder an
     /// item turns further than it moves on the screen.
-    fn reveal(
-        self,
-        (start, end): (f64, f64),
-        (viewport_start, viewport_end): (f64, f64),
-    ) -> Option<f64> {
-        let shows = self.is_drawn && start >= viewport_start && end <= viewport_end;
-        (!shows).then_some(self.centred_at)
+    fn hidden(self) -> Option<f64> {
+        (!self.shows_whole).then_some(self.centred_at)
     }
 }
 
@@ -2139,8 +2132,7 @@ impl RevealTarget for ScrollReveal {
                 Axis::Horizontal => (rect.left(), rect.right(), viewport.left(), viewport.right()),
             };
             if let Some(item) = place.and_then(|place| place.on_wheel) {
-                let hidden = item.reveal((start, end), (viewport_start, viewport_end));
-                if let Some(offset) = hidden {
+                if let Some(offset) = item.hidden() {
                     let _ =
                         (motion.move_to)(SemanticTarget::Offset(offset), ScrollCause::Programmatic);
                     // The item is in the middle of it now.
@@ -2407,10 +2399,11 @@ fn scroll_semantics(
         let place = target_render_object
             .and_then(|id| place_of_target(pipeline.as_ref(), &reveal_controller, id));
         if let Some(item) = place.and_then(|place| place.on_wheel) {
-            return match item.reveal((start, end), (viewport_start, viewport_end)) {
-                Some(offset) => reveal(SemanticTarget::Offset(offset), ScrollCause::Programmatic),
-                None => ActionOutcome::Performed,
-            };
+            // One that shows stops a wheel in motion, as it does a list, and rests on an item.
+            let to = item
+                .hidden()
+                .map_or(SemanticTarget::Reveal(0.0), SemanticTarget::Offset);
+            return reveal(to, ScrollCause::Programmatic);
         }
         let Some(sampled_pixels) = scroll_position else {
             return ActionOutcome::NotPerformed;
@@ -2474,7 +2467,7 @@ fn scroll_semantics(
                 Some(items) => {
                     let from = numbered.pixels();
                     let item = items.item_at(from).and_then(|now| {
-                        let last = now.count - 1;
+                        let last = now.count() - 1;
                         #[expect(
                             clippy::cast_possible_truncation,
                             clippy::cast_sign_loss,

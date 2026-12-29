@@ -3340,7 +3340,7 @@ in sight keep a state each, and announces it as its item in a set of `count`. Ho
 `ScrollViewConfig::items`, which a looping wheel answers with the ends of its turn. The same items name
 the wheel's position for a platform (`RenderSemanticsAnnotations::with_scroll_items`). A reveal, by focus
 or by assistive technology, turns the wheel until the item that holds the target is in its middle, and
-moves nothing where the target shows whole (`PlaceOnWheel` in `scrollable.rs`).
+moves nothing where that item shows whole at the live offset (`PlaceOnWheel` in `scrollable.rs`).
 
 Rows: `a_wheel_keeps_its_item_when_its_extent_changes` (at rest, in a notch, a turn, a fling and a
 drag), `a_motion_goes_on_where_the_change_leaves_its_item_its_place`,

@@ -165,15 +165,14 @@ impl CustomActions {
 
 /// Where a scroll view whose offset counts items stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct ScrolledItem {
     /// The item it stands on.
-    pub item: usize,
+    item: usize,
     /// How many items it has, at least one.
-    pub count: usize,
+    count: usize,
     /// Whether the first item follows the last one, so that the offset is no position in the
     /// content.
-    pub loops: bool,
+    loops: bool,
 }
 
 impl ScrolledItem {
@@ -181,6 +180,12 @@ impl ScrolledItem {
     #[must_use]
     pub fn try_new(item: usize, count: usize, loops: bool) -> Option<Self> {
         (item < count).then_some(Self { item, count, loops })
+    }
+
+    /// How many items there are, at least one.
+    #[must_use]
+    pub fn count(self) -> usize {
+        self.count
     }
 
     /// The items as a range with a step of one.
@@ -392,13 +397,14 @@ impl RenderSemanticsAnnotations {
             let min = position.min_scroll_extent();
             let max = position.max_scroll_extent();
             let pixels = position.pixels();
-            let item = self
+            let counted = self
                 .scroll_items
                 .as_ref()
-                .and_then(|items| items.0.item_at(pixels));
+                .map(|items| items.0.item_at(pixels));
+            let item = counted.flatten();
             semantics.set_scroll_axis_direction(*direction);
-            let range = match item {
-                Some(item) => item.range(),
+            let range = match counted {
+                Some(item) => item.and_then(ScrolledItem::range),
                 None => NumericRange::try_new(
                     pixels.clamp(min, max),
                     min,
@@ -407,6 +413,10 @@ impl RenderSemanticsAnnotations {
                 )
                 .ok(),
             };
+            if counted == Some(None) {
+                // No item to name, and none to go to.
+                semantics.remove_action(SemanticsAction::SetNumericValue);
+            }
             if semantics.has_action(SemanticsAction::SetNumericValue)
                 && let Some(range) = range
             {

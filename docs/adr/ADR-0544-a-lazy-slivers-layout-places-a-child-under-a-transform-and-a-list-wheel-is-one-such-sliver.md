@@ -46,8 +46,6 @@ other lazy slivers are still open:
 | A sliver's hit walk maps a press through the transform the child was placed under. The render object hands it none | `hit_test_sliver_subtree_impl`, `crates/flui-rendering/src/pipeline/owner/hit_test.rs` |
 | The step from a child to its parent is composed in one place for coordinate queries, input regions, presented nodes and semantics; the hit walk and paint read the same entry | `RenderTree::child_step`, `crates/flui-rendering/src/storage/tree.rs` |
 | Paint admits a child painted twice. The input-region walk, the presented-node walk and `painted_before` count it once, at its last paint, since the order kept for them holds a slot once | `keep_last_paints`, `crates/flui-rendering/src/pipeline/owner/paint/child_order.rs` |
-| `SnapPolicy` answers where a release rests and not where a wheel's notch goes; a notch is a distance in pixels, unrelated to an item's extent | `crates/flui-widgets/src/scroll/nested/snap.rs`, `scroll/scrollable.rs:2233` |
-| Home, End, a reveal and the published range read the scroll extents and pixel distances, which on a looping wheel name the ends of a run and not items | `scroll/scrollable.rs:2008-2009`, `:1904-1946`, `:2131-2182` |
 
 Flutter's `RenderListWheelViewport` is the reference for behaviour, and its shape carries defects
 that are its own:
@@ -438,9 +436,11 @@ part of the target's rectangle. On a wheel that asks for too little: at `V` 216,
 `p` 0.003, item 4 projects to 103.0..120.7 px from the centre, the reveal asks for the 12.7 px past the
 edge, and `move_to` refuses a move from which the policy comes back (`scroll_owner.rs:2264-2278`). The
 walk that finds what covers a target (`place_in_viewport`, `scrollable.rs:1740`) therefore also answers
-the offset at which a wheel centres the item that holds it, `slot · e`. When the item has no pose or
-its rectangle is not wholly inside the viewport, both reveals move to that offset; otherwise they move
-nothing. They read no sampled scroll position, and the scope above is asked to reveal the wheel's own
+the offset at which a wheel centres the item that holds it, `slot · e`, and whether that item shows
+whole: its pose at the live offset lies inside the viewport from edge to edge. When it does not, both
+reveals move to that offset; when it does, focus moves nothing and an assistive reveal stops a wheel in
+motion on an item, as it stops a list. Neither reads the rectangle or the scroll position the request
+was measured at, which a move since the last frame has made old. The scope above is asked to reveal the wheel's own
 rectangle, which the item is then in the middle of.
 
 **What a platform is told.** A wheel's position is an item. The adjustable node beside its viewport

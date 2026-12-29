@@ -1112,3 +1112,27 @@ fn a_wheel_publishes_its_item_and_a_looping_one_no_pixel_position() {
         assert_eq!(last.supports_action(Action::Increment), looping);
     }
 }
+
+#[test]
+fn an_assistive_reveal_judges_an_item_where_the_wheel_is_now() {
+    let controller = ListWheelController::with_initial_item(10);
+    let mut laid = named_target(&controller, 8, false);
+    let tree = laid.a11y_tree().expect("semantics are on");
+    let node = tree.find_by_label(TARGET).expect("it is announced").id();
+    // The item showed whole in what was published last, and does no longer.
+    controller.jump_to_item(14).expect("no build is running");
+    ask(&mut laid, node, Action::ScrollIntoView, None);
+    assert_eq!(controller.selected_item(), Some(8));
+}
+
+#[test]
+fn an_empty_wheel_has_no_numeric_position() {
+    let laid = lay_out(
+        ListWheelScrollView::builder(0, ITEM, named),
+        tight(VIEW, VIEW),
+    );
+    let tree = laid.a11y_tree().expect("semantics are on");
+    let slider = tree.find(Role::Slider).expect("the position");
+    assert_eq!(slider.raw().numeric_value(), None);
+    assert!(!slider.supports_action(Action::SetValue));
+}
