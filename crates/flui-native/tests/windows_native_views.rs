@@ -26,10 +26,13 @@ use flui_platform::native_view::{
     NativeViewEvents, NativeViewMessage, NativeViewMount, NativeViewPlacement, NativeViewSource,
     NativeViewsOfFrame,
 };
-use flui_platform::popup::{PlacementSide, PopupCommand, PopupPage, PopupPlacement, PopupShow};
+use flui_platform::popup::{
+    PlacementSide, PopupCommand, PopupPage, PopupPlacement, PopupShow, PopupSurfaceChange,
+};
 use flui_platform::{PlatformInput, WindowCommand, WindowExtent, WindowOptions};
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::HandlerCall;
+use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::{IDCompositionDevice, IDCompositionVisual};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -39,12 +42,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetFocus, ReleaseCapture, SetCapture, SetFocus,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, GetCursorPos, GetWindowRect, HTCLIENT, MSG,
-    PM_REMOVE, POINTER_MESSAGE_FLAG_INCONTACT, PeekMessageW, SWP_NOACTIVATE, SWP_NOSIZE,
+    CreateWindowExW, DM_POINTERHITTEST, DestroyWindow, DispatchMessageW, GetClassNameW,
+    GetCursorPos, GetWindowRect, HTCLIENT, HWND_TOPMOST, MSG, PM_REMOVE,
+    POINTER_MESSAGE_FLAG_INCONTACT, PeekMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SendMessageW, SetWindowPos, TranslateMessage, WA_ACTIVE, WA_INACTIVE,
     WINDOW_EX_STYLE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, WM_SETCURSOR,
-    WS_CHILD, WS_VISIBLE,
+    WS_CHILD, WS_VISIBLE, WindowFromPoint,
 };
 use windows::core::w;
 
@@ -614,6 +618,12 @@ fn a_wheel_and_a_contact_over_a_visual_are_the_views() {
     unsafe { SendMessageW(shown.hwnd(), WM_MOUSEWHEEL, Some(turn), Some(at)) };
     assert_eq!(told.heard(), [WM_MOUSEWHEEL]);
     assert_eq!(shown.page_heard(), ["turn"]);
+
+    // Of a contact it offers the system says no place, and nothing is where an unknown one is.
+    shown.presses(view, Rect::from_ltrb(-9000.0, -9000.0, 9000.0, 9000.0));
+    // SAFETY: a message with plain arguments to the live window, on its thread.
+    unsafe { SendMessageW(shown.hwnd(), DM_POINTERHITTEST, Some(contact), None) };
+    assert_eq!(told.heard(), [0; 0]);
 }
 
 /// Red-check: take `popup_under` out of `InputWindow::view_takes`, and the view turns under a
@@ -631,15 +641,50 @@ fn a_wheel_over_a_menu_above_a_visual_is_the_menus() {
     let command = WindowCommand::Popup(PopupCommand::Show(Box::new(show)));
     (shown.window.admit_and_apply(command)).expect("the menu opens");
     pump();
-    let _ = (told.heard(), shown.window.handler.take_calls());
+    let calls = shown.window.handler.take_calls().into_iter();
+    let menu = calls.filter_map(menu_on_the_screen).next_back();
+    let menu = menu.expect("the menu is on the screen");
+    let _ = told.heard();
 
+    // The system says which window is under the wheel, and another program's may lie over this one.
+    let in_place = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE;
+    for window in [shown.hwnd(), menu] {
+        // SAFETY: a plain call for a live window of this thread.
+        let is_above = unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, in_place) };
+        is_above.expect("the window comes above every other");
+    }
     let (turn, at) = (WPARAM(120 << 16), shown.on_the_screen((40.0, 70.0)));
+    let place = POINT {
+        x: i32::from(at.0 as i16),
+        y: i32::from((at.0 >> 16) as i16),
+    };
+    let (mut area, mut class) = (RECT::default(), [0; 64]);
+    // SAFETY: plain queries, which write into stack locals; the point is passed by value.
+    let (under, class) = unsafe {
+        GetWindowRect(menu, &raw mut area).expect("the menu has a place");
+        let under = WindowFromPoint(place);
+        let length = GetClassNameW(under, &mut class);
+        (under, String::from_utf16_lossy(&class[..length as usize]))
+    };
+    assert_eq!(under, menu, "{class} is at {place:?}, the menu in {area:?}");
+
     // SAFETY: a message with plain arguments to the live window, on its thread.
     unsafe { SendMessageW(shown.hwnd(), WM_MOUSEWHEEL, Some(turn), Some(at)) };
     assert_eq!(told.heard(), [0; 0]);
     let is_a_turn = |call: &HandlerCall| matches!(call, HandlerCall::PopupInput(on, PlatformInput::Pointer(PointerEvent::Scroll(_))) if *on == popup);
     let turns = shown.window.handler.take_calls();
     assert_eq!(turns.iter().filter(|call| is_a_turn(call)).count(), 1);
+}
+
+/// The window of the menu that `call` puts on the screen.
+fn menu_on_the_screen(call: HandlerCall) -> Option<HWND> {
+    let HandlerCall::PopupSurfaceChanged(_, PopupSurfaceChange::Shown(surface)) = call else {
+        return None;
+    };
+    match surface.target.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
+        _ => None,
+    }
 }
 
 fn a_visual_sets_the_cursor() {

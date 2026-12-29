@@ -53,7 +53,7 @@ fn hold_start(scenario: &str, rows: u32) {
         .report()
         .expect("the host has a window at both ends of the measured steps")
         .clone();
-    let mut work = report.counters().to_vec();
+    let mut work = report.counters();
     work.push(("live_bytes", live_bytes));
     let _held = baselines().hold_measured(scenario, &work, &window.cost());
     let mounted = report.build.elements_mounted as u64;
@@ -144,7 +144,7 @@ fn hold_reclaim(scenario: &str, rows: u32) {
         .report()
         .expect("the host has a window at both ends of the measured steps")
         .clone();
-    let mut work = report.counters().to_vec();
+    let mut work = report.counters();
     work.push(("freed_bytes", freed_bytes));
     let _held = baselines().hold_measured(scenario, &work, &window.cost());
     // The text caches grew with the rows' labels:

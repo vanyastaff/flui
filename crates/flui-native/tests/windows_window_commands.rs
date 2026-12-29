@@ -2691,11 +2691,11 @@ fn win32_readback(hwnd: HWND) -> Readback {
 }
 
 /// The contract's material the desktop window manager draws behind `hwnd`:
-/// `DWMSBT_NONE` is `Opaque` and `DWMSBT_MAINWINDOW` (Mica) is `System`;
+/// `DWMSBT_AUTO` is `Opaque` and `DWMSBT_MAINWINDOW` (Mica) is `System`;
 /// another backdrop, or a build without the attribute, has no name here.
 fn system_backdrop(hwnd: HWND) -> Option<flui_platform::WindowMaterial> {
     use windows::Win32::Graphics::Dwm::{
-        DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
+        DWM_SYSTEMBACKDROP_TYPE, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
     };
     let mut backdrop = DWM_SYSTEMBACKDROP_TYPE::default();
     // SAFETY: a query of the live window; the out-parameter is a stack local
@@ -2709,7 +2709,7 @@ fn system_backdrop(hwnd: HWND) -> Option<flui_platform::WindowMaterial> {
         )
     };
     match (read.is_ok(), backdrop) {
-        (true, DWMSBT_NONE) => Some(flui_platform::WindowMaterial::Opaque),
+        (true, DWMSBT_AUTO) => Some(flui_platform::WindowMaterial::Opaque),
         (true, DWMSBT_MAINWINDOW) => Some(flui_platform::WindowMaterial::System),
         _ => None,
     }

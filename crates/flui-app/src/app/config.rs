@@ -90,6 +90,8 @@ pub struct AppConfig {
 
     /// Whether every window is kept out of captures; see [`Self::excluded_from_capture`].
     pub(crate) excluded_from_capture: bool,
+    /// What every window opens on; see [`Self::window_material`].
+    pub(crate) window_material: flui_platform::WindowMaterial,
 
     /// Initial content size, in logical pixels.
     pub(crate) size: flui_platform::WindowExtent,
@@ -251,6 +253,7 @@ impl Default for AppConfig {
             title: "FLUI App".to_string(),
             icon: None,
             excluded_from_capture: false,
+            window_material: flui_platform::WindowMaterial::Opaque,
             size: window_extent(800, 600),
             min_size: None,
             max_size: None,
@@ -421,6 +424,18 @@ impl AppConfig {
         self
     }
 
+    /// Open every window of the application on `material`, which the window system draws behind it
+    /// and which shows where the content is transparent, where the window system has one
+    /// (`WindowCapabilities::material`): Mica on Windows 11, the window's background material on
+    /// macOS. Elsewhere, and unless asked, a window is opaque in [`Self::background`].
+    ///
+    /// One window takes another through its `WindowHandle`.
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub const fn window_material(mut self, material: flui_platform::WindowMaterial) -> Self {
+        self.window_material = material;
+        self
+    }
+
     /// Set the process-level identity used by native diagnostics sinks and the
     /// storage host.
     ///
@@ -527,6 +542,7 @@ impl AppConfig {
             .title(self.title.clone())
             .icon(self.icon.clone())
             .excluded_from_capture(self.excluded_from_capture)
+            .material(self.window_material)
             .size(self.size)
             .position(position)
             .resizable(self.resizable)
