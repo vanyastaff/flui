@@ -150,7 +150,7 @@ const RED: Color = Color::rgb(200, 10, 10);
 const BLUE: Color = Color::rgb(10, 10, 200);
 
 /// A box of 20 by 10 in `first` over one in `second`.
-fn boxes(first: Color, second: Color) -> Column {
+fn boxes(first: Color, second: Color) -> Column<(SizedBox, SizedBox)> {
     let of = |color| SizedBox::new(20.0, 10.0).child(ColoredBox::new(color));
     Column::new((of(first), of(second)))
 }

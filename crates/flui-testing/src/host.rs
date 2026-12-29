@@ -1239,7 +1239,31 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::time::Duration;
 
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use flui_layer::testing::{Present, RasterImage, RasterizeError, WindowFrame};
+    use flui_painting::paint::TextureId;
+
+    use super::window_renderer::OpenRenderer;
     use super::{HeadlessHost, HeadlessWindow};
+
+    /// A renderer that draws nothing and lists the textures each frame gave it an image of.
+    struct TexturesGiven(Rc<RefCell<Vec<Vec<TextureId>>>>);
+
+    impl Present for TexturesGiven {
+        fn present(
+            &mut self,
+            frame: WindowFrame<'_>,
+        ) -> Result<flui_foundation::RasterCounters, RasterizeError> {
+            self.0.borrow_mut().push(frame.textures.changed().collect());
+            Ok(flui_foundation::RasterCounters::default())
+        }
+
+        fn kept(&self) -> Result<RasterImage, RasterizeError> {
+            Err("it draws nothing".into())
+        }
+    }
 
     /// A dropped-frame report the UI runtime made between pumps (from input
     /// delivery, say) is raised by the next pump, before it frames or moves
@@ -1278,10 +1302,16 @@ mod tests {
     /// frames, from the registry its new lineage names.
     ///
     /// Fails against a sink that looks its registry up only by the lineages
-    /// read before the pump: the frame publishes without its texture frame.
+    /// read before the pump: the frame publishes without its texture frame. Fails too if the
+    /// window's renderer, which drew the frame before its texture came, is not handed it.
     #[test]
     fn a_frame_in_a_lineage_a_reload_renewed_takes_its_texture_frames() {
         let mut host = HeadlessHost::new(HeadlessWindow::new(100, 100));
+        let given = Rc::new(RefCell::new(Vec::new()));
+        let opened = Rc::clone(&given);
+        host.draw_with(OpenRenderer::new(move |_| {
+            Ok(Box::new(TexturesGiven(Rc::clone(&opened))))
+        }));
         let registry = host
             .ui_runtime()
             .texture_registry(host.ui_runtime().presentation_id())
@@ -1322,6 +1352,11 @@ mod tests {
             taken,
             [(texture.id(), 7)],
             "the frame rides the renewed lineage"
+        );
+        assert_eq!(
+            given.borrow().last(),
+            Some(&vec![texture.id()]),
+            "the window's renderer is given it too"
         );
     }
 
