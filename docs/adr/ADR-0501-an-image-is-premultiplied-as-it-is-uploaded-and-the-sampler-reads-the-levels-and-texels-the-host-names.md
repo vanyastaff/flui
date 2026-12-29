@@ -13,6 +13,9 @@
   before it is interpolated;
   [ADR-0477](ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md)
   §2 only for a range applied to each texel before it is filtered, in an image draw and an image shader
+- **Superseded-by:** [ADR-0564](ADR-0564-a-fragment-programs-image-is-tiled-by-the-sampler-and-read-at-the-footprint-it-names.md)
+  §6 only for its last point (a program's image weighed texel by texel) and §1 only for a program's image
+  read as given at every quality
 - **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (the pipelines a process builds at its start)
 - **Revised:** 2026-12-23 (§6, and with it §1, §3, §4, Consequences and Confirmation: the image shader reads
   its image through the sampler too, where it weighed its texels one by one)
@@ -110,8 +113,8 @@ pixel and every picture is still the one the walk draws.
   image shader tiles (`TextureKey::standalone`), so a cut-out in a scene takes nothing from its transparent
   texels. One that stays straight, of half floats or of blocks, is interpolated there as it is: the 3D
   shaders have no walk.
-- A shader that takes the image's texels as they are given (a fragment program, a material's normal and
-  metallic-roughness maps) asks for `TextureKey::as_given`, which is never premultiplied. The key
+- A reader of other data than a colour (a slot of a fragment program at `FilterQuality::None`, a material's
+  normal and metallic-roughness maps) asks for `TextureKey::as_given`, which is never premultiplied. The key
   says which of the two an entry is, so an image used both ways has two entries, but for a `KTX2` image that
   is opaque or whose blocks the device samples, which has one.
 - `CachedTexture::route` answers `TexelRoute::Sampled` for opaque and premultiplied texels and
@@ -209,10 +212,11 @@ pixel and every picture is still the one the walk draws.
   and each pipeline is a start's time.
 - The range applies to the mean of the points, as in §4, with the gain map tiled by the same sampler and
   weighed over the points by the share of each inside a decal, as the colour is.
-- A fragment program's `flui_image` still weighs its texels one by one: its slots are atlas rectangles,
-  and the sampler cannot wrap a rectangle. An image without a range, read at level zero, is one picture
-  both ways (`flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode`); a slot has no chain
-  and applies no range ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)).
+- A fragment program reads its images by the same functions (`include/tiled_read.wgsl`,
+  [ADR-0564](ADR-0564-a-fragment-programs-image-is-tiled-by-the-sampler-and-read-at-the-footprint-it-names.md)),
+  so a paint and a slot are one picture
+  (`flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode`); a slot applies no range
+  ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)).
 
 ### §7. Small images share a page that has levels
 
@@ -263,10 +267,10 @@ pixel and every picture is still the one the walk draws.
 - **Bad:** an image whose side is no multiple of 16 takes up to 15 more columns and rows with a chain, 3 %
   of 1000 texels a side, and one drawn by an image draw and by an image shader at `Medium` or `High` then
   holds two textures.
-- **Bad:** an image drawn both by an image draw and by a fragment program holds two textures, even where
-  every texel of a decoded one is opaque: the key is made before the bytes are read. So does a small one
-  drawn by an image draw, from the atlas, and by an image shader or in a 3D scene, which read a texture of
-  its own.
+- **Bad:** an image that a program reads at `FilterQuality::None` and any other reader takes as a colour
+  holds two textures, even where every texel of a decoded one is opaque: the key is made before the bytes
+  are read. So does a small one drawn by an image draw, from the atlas, and by an image shader, a program or
+  in a 3D scene, which read a texture of its own.
 - **Bad:** a small image drawn both at `Low` and at `Medium` is on a page of each kind, and the first small
   image at `Medium` takes a page of 5.6 MB.
 - **Bad:** a translucent image of half floats is walked.

@@ -1,13 +1,15 @@
 # ADR-0564: A fragment program's image is tiled by the sampler and read at the footprint it names
 
-- **Status:** Proposed (2026-12-29)
+- **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
 - **Supersedes:** [ADR-0467](ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md)
-  §1 only for where a slot's texels lie (an atlas rectangle) and how they are tiled (in the shader, at level
-  zero); [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
+  §1 only for where a slot's texels lie (an atlas rectangle), how they are tiled (in the shader) and which
+  level is read (zero);
+  [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
   §6 only for its last point (`flui_image` weighs its texels one by one) and §1 only for a program's image
-  read as given at every quality; [ADR-0457](ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)
-  §3 only for the same (a program and the entry for texels as given)
+  read as given at every quality;
+  [ADR-0457](ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)
+  §3 only for a program reading its image as given
 - **Related:** [ADR-0457](ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)
   (what each `FilterQuality` promises),
   [ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md)
@@ -30,9 +32,9 @@ An application's program computes `uv` as it likes, and may call `flui_image` un
 does such a read take, and who tiles it?
 
 Flutter hands a program's image to the hardware sampler of its `FilterQuality`
-(`engine/src/flutter/lib/ui/painting.dart:6496`, `FragmentShader.setImageSampler`,
-`engine/src/flutter/impeller/entity/contents/runtime_effect_contents.cc:306`), and GLSL's `texture()` takes the level from the derivatives of
-the coordinate at the call.
+(`engine/src/flutter/lib/ui/painting.dart:6496`, `FragmentShader.setImageSampler`;
+`engine/src/flutter/impeller/entity/contents/runtime_effect_contents.cc:306`), and GLSL's `texture()` takes
+the level from the derivatives of the coordinate at the call.
 
 Targets, each held by a test in Confirmation unless it says otherwise:
 
@@ -77,8 +79,7 @@ other can be made right, and the sampler's work leaves the shader.
   quality weighs a colour by its alpha, as it always has, which is no use to such data.
 - It is bound with the sampler `samplers::Tiling::of` gives its `ImageShader`: `Clamp`, `Repeat` and `Mirror`
   are address modes. A decal is clamped and the share of the read past its edge taken away.
-- `FragmentProgramSlot` holds the image's size and flags in place of its atlas rectangle, and keeps its 64
-  bytes.
+- `FragmentProgramSlot` loses its atlas rectangle, 48 bytes for 64: the texture answers its own size.
 
 ### §2. One read for a paint and a slot
 
@@ -91,6 +92,8 @@ the image's flags. `image_shader.wgsl` and the host of a program call it; `inclu
 ```wgsl
 fn flui_image(slot: u32, uv: vec2<f32>) -> vec4<f32>;
 fn flui_image_grad(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32>;
+fn flui_uv_dx() -> vec2<f32>;
+fn flui_uv_dy() -> vec2<f32>;
 ```
 
 - Both answer straight colour, as `flui_image` did: the read is premultiplied and divided once, at its end.
@@ -129,12 +132,13 @@ a slot, thirteen of the sixteen a stage may bind, and `image_rendition` in every
 - `flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode`, magnified and minified, from
   a translucent image of bytes and one of half floats.
 - `a_program_names_the_steps_of_its_own_coordinate`: `flui_image_grad` over `uv * n` beside the image shader
-  that tiles `n` times, over a slot with a transform and one without, in a box, a path, a mesh, a mask and a
-  filter, up to the edge of a turned box; and with steps of zero and not finite, which read level zero.
-- `a_slot_at_none_answers_the_texels_as_given`: the bytes of texels whose alpha is 0 and 8.
+  that tiles `n` times, `n` in the program alone and half of it in the slot's transform, in a box, a turned
+  box, a path, a mesh, a mask and a filter.
+- `steps_of_zero_and_not_finite_read_level_zero`.
+- `a_slot_at_none_answers_the_texels_as_given`: the bytes of texels whose alpha is 0, 8 and 128.
 - `a_read_under_a_branch_is_the_read_outside_it`.
 - `a_program_and_an_image_shader_share_a_texture`, by the texture cache's entries, from `Low` up.
-- `a_program_filter_averages_its_slot`: a program as a filter, whose chain is built in its frame.
+- `the_first_frame_of_a_program_filter_reads_the_levels_of_its_slot`: the chain is built in that frame.
 - The WGSL of every assembly is validated by naga, and the uniformity rule is read for (`AGENTS.md`).
 
 ## Pros and cons of the options

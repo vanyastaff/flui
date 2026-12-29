@@ -9,7 +9,9 @@
   coordinates as an image is, and a vertex blend mode is a formula with factors (§2)
 - **Superseded-by:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
   for the taps an image draw and an image shader load one by one (option 2, §1), the colour filter on
-  each (option 2, §1) and the anisotropic image sampler with its target (option 5, §1)
+  each (option 2, §1) and the anisotropic image sampler with its target (option 5, §1);
+  [ADR-0564](ADR-0564-a-fragment-programs-image-is-tiled-by-the-sampler-and-read-at-the-footprint-it-names.md)
+  §3 only for a fragment program reading its image as given
 - **Related:** [ADR-0422](ADR-0422-an-image-decodes-at-the-size-its-layout-can-show.md) (mip chains for
   `FilterQuality::Medium` and `High`),
   [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (closed
@@ -183,7 +185,8 @@ Targets, each held by a test in Confirmation:
   texels it covers, weighed by the part covered and by alpha, as `mipmap_downsample.wgsl` makes
   a level of the one before. It goes out by bands and takes no second image in memory. The levels
   after it are made on the GPU. One entry serves every reader of premultiplied texels at every
-  `FilterQuality`; a program and a material's data maps read them as given, and an image of a byte a channel
+  `FilterQuality`; a program's slot at `FilterQuality::None` and a material's data maps read them as given,
+  and an image of a byte a channel
   has a second entry for those (ADR-0501 §1).
 - A gain map past the side is averaged the same way, each channel by itself, and admitted at what
   it is held in (`HeldMap`, ADR-0477).
@@ -236,7 +239,7 @@ Targets, each held by a test in Confirmation:
     `high_quality_reads_the_cubic_over_a_ktx2_image` (`painter/tests/image_sampling.rs`):
     readbacks under a rotation and a scale that differs per axis against the Mitchell kernel
     computed in `f64`.
-  - `image_shader_flags_are_the_shaders` (`pipelines/fragment_program.rs`).
+  - `the_bits_of_an_image_read_are_the_shaders` (`pipelines/fragment_program.rs`).
   - `textured_vertex_mesh_above_65536_vertices_samples_image`,
     `vertex_modes_draw_as_their_triangle_lists`,
     `vertex_blend_mode_combines_colours_with_the_shader` (every `VertexBlendMode`),

@@ -17,7 +17,7 @@ use crate::headless::HeadlessRenderer;
 /// The sides of the frame and of the square filled in it. No centre of its pixels lies on the side
 /// between two texels of [`fine`] or [`coarse`], where adapters differ in the texel they read.
 const FRAME: u32 = 72;
-const SIDE: f32 = 48.0;
+const SIDE: f64 = 48.0;
 
 /// The texels of a picture of `side` a side with a detail of one texel and an alpha of its own.
 fn texels(side: u32) -> Vec<u8> {
@@ -70,7 +70,7 @@ fn frame(renderer: &HeadlessRenderer, shape: Shape, shader: Shader) -> Vec<u8> {
     let square = Rect::from_xywh(0.0, 0.0, SIDE, SIDE);
     let mut black = Canvas::new();
     black.draw_rect(
-        Rect::from_xywh(0.0, 0.0, FRAME as f32, FRAME as f32),
+        Rect::from_xywh(0.0, 0.0, f64::from(FRAME), f64::from(FRAME)),
         &Paint::fill(Color::BLACK),
     );
     let mut canvas = Canvas::new();
@@ -173,7 +173,7 @@ fn flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode()
     };
     let reads = program("return flui_image(0u, uv - vec2<f32>(0.25));", 0);
     for (name, side, image) in pictures() {
-        let scale = SIDE / side as f32;
+        let scale = SIDE / f64::from(side);
         let placed = [
             [scale, 0.0, SIDE * 0.25],
             [0.0, scale, SIDE * 0.25],
@@ -226,7 +226,7 @@ fn a_program_names_the_steps_of_its_own_coordinate() {
             .with_filter_quality(FilterQuality::High)
     };
     // Minified between two levels, and magnified, where the cubic reads.
-    for times in [2.6_f32, 0.2] {
+    for times in [2.6, 0.2] {
         let scale = SIDE / (62.0 * times);
         let paint = || {
             let placed = [[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, 1.0]];
@@ -257,7 +257,7 @@ fn a_program_names_the_steps_of_its_own_coordinate() {
             ] {
                 let steps = named
                     .shader()
-                    .try_vec4(0, [times / by_slot, 0.0, 0.0, 0.0])
+                    .try_vec4(0, [(times / by_slot) as f32, 0.0, 0.0, 0.0])
                     .expect("the row is there")
                     .try_image(ImageSlot::SLOT_0, slot)
                     .expect("the first slot is there");
@@ -371,4 +371,24 @@ fn a_read_under_a_branch_is_the_read_outside_it() {
          return last;",
     );
     assert_close("under a branch", &inside, &outside, 1);
+}
+
+/// The levels a filter's slot asks for are made in the frame that first asks, before its pass.
+///
+/// Red-check: leave `encode_pending_mipmaps` out of `apply_program_filter`.
+#[test]
+fn the_first_frame_of_a_program_filter_reads_the_levels_of_its_slot() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let image = ImageShader::from_image(
+        Image::from_rgba8(248, 248, texels(248)),
+        TileMode::Clamp,
+        TileMode::Clamp,
+    )
+    .with_filter_quality(FilterQuality::Medium);
+    let reads = program("return flui_image(0u, uv);", 0);
+    let filtered = frame(&renderer, Shape::Filter, with_image(&reads, image.clone()));
+    let filled = frame(&renderer, Shape::Box, with_image(&reads, image));
+    assert_close("a filter's first frame", &filtered, &filled, 2);
 }

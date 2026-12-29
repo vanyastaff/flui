@@ -743,7 +743,7 @@ fn a_program_and_an_image_shader_share_a_texture() {
                 |canvas| canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 10.0, 10.0), &paint),
             );
             let reads_levels = quality != FilterQuality::Low;
-            let cache = painter.resources.texture_cache();
+            let cache = painter.texture_cache_mut();
             let key = TextureKey::standalone(&image, reads_levels);
             let held = cache.get(&key).expect("the image has a texture of its own");
             let as_given = TextureKey::as_given(&image, reads_levels);
