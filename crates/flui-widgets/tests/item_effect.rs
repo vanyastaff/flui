@@ -176,6 +176,9 @@ impl ItemEffect for Scaled {
     }
 }
 
+/// A view whose rows are shown at a scale, or with no effect.
+type AtScale = dyn Fn(Option<f64>) -> BoxedView;
+
 /// A mounted list that is given another effect shows its rows through it, and as they are laid out
 /// once it is given none.
 #[test]
@@ -210,7 +213,7 @@ fn a_list_shows_its_rows_through_the_effect_it_is_given() {
             None => grid.boxed(),
         }
     };
-    let views: [(&str, &dyn Fn(Option<f64>) -> BoxedView); 4] = [
+    let views: [(&str, &AtScale); 4] = [
         ("ListView::new", &list),
         ("ListView::varied_extent", &varied),
         ("ListView::builder", &measured),
