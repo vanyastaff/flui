@@ -12,7 +12,7 @@ use smallvec::SmallVec;
 use super::blocker::BlockerCause;
 use super::guard::{Admitted, NavigationCause, Redirects, Stopped, leaves_out_root};
 use super::handle::RouterError;
-use super::parked::of_one_branch;
+use super::parked::{in_one_run, of_one_branch};
 use super::placement::{PopTarget, StartedRuns};
 use super::routable::Routable;
 use super::router::{Editing, RouterEntry, RouterRetiredValues, RouterShared, stack_of};
@@ -658,17 +658,21 @@ impl<R: Routable> RouterShared<R> {
         }
         // Entries whose page identity (`__same_page`) matches their target
         // counterpart (differing only in `#[query]` fields) are updated in
-        // place without remounting or running a transition.
+        // place without remounting or running a transition. One whose prefix
+        // prints otherwise, though `==` takes the two for equal, is of another
+        // run, so it is no such entry.
         let mut next = self.entries();
         let mut kept = kept.min(next.0.len());
         let mut matched = matched;
         let mut in_place: Vec<(EntryKey, Rc<R>)> = Vec::new();
         while kept < next.0.len() && matched < target.0.len() {
             let key = next.0[kept].key;
-            let same = next.0[kept].route.__same_page(&target.0[matched]);
-            // `__same_page` ran user code (`PartialEq` on path fields): verify
-            // our `next` snapshot still matches `self.stack` key-for-key
-            // whether `__same_page` returned `true` or `false`.
+            let (held, to) = (&next.0[kept], &target.0[matched]);
+            let same =
+                held.route.__same_page(to) && in_one_run(&**to, &*held.route, held.runs.len());
+            // That ran user code (`PartialEq` on path fields, `Display` of a
+            // prefix): verify our `next` snapshot still matches `self.stack`
+            // key-for-key, whatever the answer.
             let unchanged_stack = {
                 let live = self.stack.borrow();
                 live.len() == next.0.len()
