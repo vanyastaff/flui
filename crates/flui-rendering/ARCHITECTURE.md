@@ -20,7 +20,7 @@ residency; offsets expose no unused implicit-scrolling policy flag
 | Box protocol | [`src/protocol/box_protocol.rs`](src/protocol/box_protocol.rs), [`src/parent_data/box_parent_data.rs`](src/parent_data/box_parent_data.rs) | `BoxConstraints`, `BoxParentData`, `Size`-based geometry. |
 | Sliver protocol | [`src/protocol/sliver_protocol.rs`](src/protocol/sliver_protocol.rs), [`src/parent_data/sliver_parent_data.rs`](src/parent_data/sliver_parent_data.rs) | Sliver protocol for scrollable layout. |
 | Child storage | [`src/storage/links.rs`](src/storage/links.rs) | Single-child + variable-children storage; the parent stores `Vec<RenderId>`. |
-| Render objects written as a configuration | [`src/layout.rs`](src/layout.rs), [`src/layout/`](src/layout/) | `Render`, the derived `RenderConfig`, `Hooks` and `Mounted`, the node the tree holds. One kind of children is built, `Through` ([ADR-0521](../../docs/adr/ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)). |
+| Render objects written as a configuration | [`src/layout.rs`](src/layout.rs), [`src/layout/`](src/layout/) | `Render`, the derived `RenderConfig`, `Hooks` and `Mounted`, the node the tree holds. Two kinds of children are built, `Through` and `One`, whose layout is one `BoxLayout` body ([ADR-0521](../../docs/adr/ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)). |
 | Concrete render objects | [`flui-objects`](../flui-objects/src/) crate | `Padding`, `Center`, `ColoredBox`, `Flex`, `Opacity`, `SizedBox`, `Transform`, …; this crate keeps only the protocol/pipeline machinery. |
 | Compositing layers | `flui-layer` crate | A sibling crate per the layered DAG ([`docs/architecture.md`](../../docs/architecture.md)). |
 
@@ -149,6 +149,29 @@ fields that differ and leaves what they replaced in its argument; the element of
 `flui_view::ConfiguredView` drops that after the object is back in the tree and the impact applied,
 since a `Drop` is user code. `tests/configured_objects.rs` holds the update and the node of both
 trees, `a_replaced_configuration_drops_after_the_update_is_applied` in `flui-view` the order.
+
+### A box of one child writes its layout once
+
+A box that gives its child another room than its own, or another place, has `Children =
+One<BoxProtocol>` and one body, `BoxLayout::layout(&self, Room, Option<Kid>)` (ADR-0521 §1, §2). The
+walk runs it to lay the box out, and with another `Walk` behind the child to answer an intrinsic size,
+a dry layout and a dry baseline. A question is a `Room` whose upper limit along an axis is
+`Limit::Content`, which `Room::limit` answers apart from no limit at all, so a body cannot take a
+question for an infinite width.
+
+- **A child is a token.** `Kid::layout` takes it and gives a `Laid`, which alone has a size;
+  `Laid::place` takes that. The walk hides every child before the body runs and shows it when it is
+  placed, so one dropped at either step is not painted, hit, described or read for a baseline
+  (`a_child_that_is_not_placed_is_hidden`). The generation of the layout that hid it is stamped on the
+  child too, since a child no layout has placed is otherwise taken for a shown one.
+- **A question leaves nothing.** The body has `&self` and no context, so a run has nothing to undo
+  (`a_question_answers_what_the_layout_does_and_leaves_nothing`).
+- **A box's own limits stay with it.** `Room::within` records them on an axis that asks, `clamp` obeys
+  them, and `Kid::layout` drops them before the child sees its room.
+- **Between the two forms** an old parent asks a configuration through the old queries. A
+  configuration asks an old child its intrinsic size along the axis asked and its dry layout across
+  that; it does not ask at all across a room that leaves no choice, which a child without a dry layout
+  could not answer.
 
 ### Single-child baseline forwarding uses committed layout edges
 
@@ -1460,7 +1483,7 @@ which every reader of the path would have had to sum and every new kind of hit s
 
 **Rule:** state only the owner thread touches is not shared through `Arc<Mutex<_>>` trees (`AGENTS.md`, "Current forms"); a tree is an arena addressed by generational ids ([ADR-0252](../../docs/adr/ADR-0252-layout-walk-leases-nodes-on-demand.md); ID offset and generation rules in [`docs/architecture.md`](../../docs/architecture.md)).
 
-**Choice:** `RenderTree` stores its nodes in a `NodeSlab` (`storage/node_slab.rs`), a `Vec` of slots with a free list. Each slot carries an occupancy bit, an in-flight bit and the parent link, its only copy, outside the `UnsafeCell` that holds the node, and the slot generations live in the `GenSlots` ledger beside the slots (ADR-0313); a layout walk takes one `TreeLease` and acquires nodes on demand. The slab mints every `RenderId`: emptying a slot commits the ledger's step, and a slot at its last generation retires instead of issuing one again, so a stale id misses instead of naming a later occupant: an id resolves only while its slot is occupied and the ledger carries its generation. Removal takes the nodes out before any destructor runs, so a destructor that panics finds the tree and the owner already committed. The slab is reached from one strong root (`PipelineOwner::root_id`) and every other node is reached by walking child IDs in `NodeLinks`.
+**Choice:** `RenderTree` stores its nodes in a `NodeSlab` (`storage/node_slab.rs`), a `PagedVec` of slots with a free list: it grows by a page of 256 slots, so the tree holds less than a page of empty room and copies no node to grow, where a doubled `Vec` holds up to as much room again. Each slot carries the generation of its occupant, an in-flight bit and the parent link, its only copy, outside the `UnsafeCell` that holds the node, and the `GenSlots` ledger beside the slots mints the generations (ADR-0313); a layout walk takes one `TreeLease` and acquires nodes on demand. The slab mints every `RenderId`: emptying a slot commits the ledger's step, and a slot at its last generation retires instead of issuing one again, so a stale id misses instead of naming a later occupant: an id resolves only while its slot holds an occupant of its generation. Removal takes the nodes out before any destructor runs, so a destructor that panics finds the tree and the owner already committed. The slab is reached from one strong root (`PipelineOwner::root_id`) and every other node is reached by walking child IDs in `NodeLinks`.
 
 **Alternatives:** a graph of references with direct child pointers on every render object would need `Arc<RwLock<RenderObject>>` or `Rc<RefCell<RenderObject>>` for parent/child cycles. `typed-arena::Arena` cannot delete individual entries, which the element reconciler needs.
 
@@ -1604,6 +1627,28 @@ No other phase-misuse variant exists. The passes leave no site that could constr
 
 **Accepted trade-off:** the variant name reads per-node ("paint performed before layout") but its semantics is frame-level, as the variant's Display string ("paint phase began with layout work still pending") and doc state.
 
+### A box says whether it holds its content, and the audit measures
+
+**Rule.** `RenderBox::content_fit` answers one of four things of a laid-out box: its children are
+meant to stand inside it (`HoldsChildren`: a flex, a wrap, a grid, a table, an
+overflow bar), a text of its own has no room with
+nothing to say so (`Text`: a paragraph, and whether the rest is left out, clipped or painted past), its layout is not redone yet (`AwaitsLayout`), or
+nothing (`Unjudged`, the default). `PipelineOwner::audit_content_fit` compares the children's
+committed rects with the box's size over the nodes the last paint drew
+(`PipelineOwner::presented_nodes`, tracks at rest), and leaves out a group at no opacity and a box
+of which neither it nor a child has a visible part; a text squeezed to no size is judged only
+where it is painted past it in a parent that shows, since
+a box of no size is how a screen closes a panel. A child within 0.05 logical px of an edge is
+inside.
+
+**Why.** Layout and paint keep nothing for it: no field, no branch in `perform_layout`, no stripe
+drawn over the screen. A box that stored how far its children passed it would write that on every
+layout of every application for a question only a development client asks. The default is silence
+because most boxes let a child stand past them on purpose (a `Stack`, an `OverflowBox`, an `UnconstrainedBox`, a
+viewport), and a finding that is wrong once is a finding nobody reads.
+
+**Test.** `a_screen_is_judged_by_the_room_its_content_has` (`crates/flui-testing/tests/screen_audit.rs`).
+
 ### Text contrast is read from a finished frame's scene, and an unknown background is not a pass
 
 **Rule.** `audit` reads a frame the pipeline already produced and changes nothing.
@@ -1649,7 +1694,6 @@ the glyphs. The walk keeps its own stack.
 
 The structural shape of individual components in this crate is designed for Rust and informed by several Rust-side references:
 
-- `slab::Slab` storage pattern with `+1/-1` ID offset — internal precedent in [`src/storage/tree.rs`](src/storage/tree.rs); the offset rationale lives in [`docs/architecture.md`](../../docs/architecture.md).
 - Dirty and boundary flags in a `RenderFlagsCell` (`Cell<RenderFlags>`) and the offset in an `OffsetCell` (`Cell<Offset>`, two `f64` components; the tree is `!Send + !Sync`); geometry and constraints in the protocol's `LayoutRecord`, mutated via `&mut RenderState`: inline for a box, behind one allocation made on first write for a sliver, so a render-slab slot is sized by the box entry, pinned by `render_node_slot_stays_within_its_budget`), documented in the module documentation of [`src/storage/state.rs`](src/storage/state.rs).
 - Reference codebases (GPUI, Iced, Makepad, Vello, Skia) are cited where the structural pattern fits Rust idioms better than the alternative.
 
@@ -1676,15 +1720,12 @@ multi-child containers); the container downcasts to the type it declared itself.
 
 **Rule.** `BoxDryLayoutContext` and `BoxDryBaselineContext` expose the same `child_intrinsic` /
 `child_{min,max}_intrinsic_{width,height}` accessors as the layout context. Each context
-dispatches one `#[non_exhaustive]` request enum per context (`DryLayoutChildRequest`:
-`DryLayout`, `Intrinsic`, `Baseline`; `DryBaselineChildRequest`), because a context on the
+dispatches one `DryLayoutChildRequest` (`DryLayout`, `Intrinsic`, `Baseline`, and `Content`, the size
+in a `Room` that asks), because a context on the
 borrowed slot map can hold only one `&mut`-capturing child callback. The dry driver answers
 `Intrinsic` with the same take-out `intrinsic_query` it already uses (the queried child is a
 different node from the one taken out), sharing the per-node intrinsic cache with the layout
-path. `RenderIntrinsicWidth`/`RenderIntrinsicHeight` build child constraints in one helper
-parameterized by an intrinsic closure and call it from all three passes:
-IntrinsicWidth forces width to the intrinsic whenever
-width is not tight, queries with the raw cross-axis maximum, and steps before clamping.
+path.
 `BoxIntrinsicsContext` answers the other way round as well: `child_dry_layout` and `child_dry_baseline`
 measure a child dry inside an intrinsic computation, for a height that depends on how a line breaks
 around the child, as a paragraph's with widgets among its words does (ADR-0452 §5;

@@ -228,7 +228,6 @@ fn every_read_names_its_bound_or_is_fixed_size() {
         ("app.config", FixedSize),
         ("app.process", FixedSize),
         ("app.trail", Parameter("max_entries")),
-        ("audit.accessibility", Unbounded),
         ("audit.screen", Unbounded),
         ("element.actionability", FixedSize),
         ("element.locate", Parameter("max_matches")),

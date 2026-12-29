@@ -42,6 +42,7 @@ members = [
     "crates/flui-app",    # Per-window UiRuntimes and the run loop
     "crates/flui-driver", # Drives a running app: locate, act, wait, report (ADR-0238)
     "crates/flui-cli",    # `flui` CLI: create, run, build, doctor, devices
+    "crates/flui-embed",  # An interface in an application's own loop (ADR-0554)
 
     # pkg: official packages, built on flui-sdk alone (ADR-0088)
     "packages/flui-material",   # Material Design theming and the M3 widget catalog
@@ -191,7 +192,7 @@ tokio-util = { version = "0.7", default-features = false }
 # wasm32 `spawn_local` on the browser's microtask queue: the web runner's frame
 # loop and the execution services' sequential IO lane.
 wasm-bindgen-futures = "0.4"
-wasm-bindgen-test = "=0.3.77"
+wasm-bindgen-test = "=0.3.81"
 js-sys = "0.3"
 keyboard-types = "0.8"
 
@@ -314,7 +315,7 @@ which = "8"    # locate toolchain executables (build/cli)
 # PERSISTENCE — the per-user data directories `flui-native`'s `storage`
 # feature writes documents under (roaming and machine-local roots, which follow
 # a redirected AppData or OneDrive folder).
-dirs = "6"
+dirs = "7"
 
 # The semantics and agent-protocol vocabulary (ADR-0095).
 flui-protocol = { path = "crates/flui-protocol", version = "=0.1.0-dev" }
@@ -508,7 +509,7 @@ wesl = { version = "0.6", default-features = false }
 # regex: required by wgsl_bindgen's OverrideTextureFilterability / OverrideSamplerType
 # constructors in build.rs; not compiled into the crate binary.
 regex = "1"
-walkdir = "2.5"
+walkdir = "3.1"
 clap = { version = "4.5", features = ["derive"] }
 
 # SOURCE ANALYSIS - flui-macros' derives, and the syn parses of the generator tests
@@ -537,7 +538,7 @@ zip = { version = "9.0.4", default-features = false }
 # trust store decides. It decodes nothing: flui-native does, on every host that
 # has no system decoder. Its resolver trait may change with a minor version,
 # not with a patch.
-ureq = { version = "~3.5", default-features = false, features = [
+ureq = { version = "~3.6", default-features = false, features = [
     "rustls-no-provider",
     "platform-verifier",
 ] }

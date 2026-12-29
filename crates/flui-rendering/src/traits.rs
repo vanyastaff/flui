@@ -6,12 +6,14 @@
 //! - `RenderBox` - 2D box layout with Arity-based child management
 //! - `RenderSliver` - Scrollable content layout
 
+mod content_fit;
 mod paint_effects;
 mod paint_filter;
 mod render_box;
 mod render_object;
 mod render_sliver;
 
+pub use content_fit::{ContentFit, UnfitPart, UnfitText};
 pub use flui_layer::Motion;
 pub use paint_effects::{
     PaintClip, PaintEffects, PaintOpacity, PaintTransform, read_path_clip, resolve_path_clip,

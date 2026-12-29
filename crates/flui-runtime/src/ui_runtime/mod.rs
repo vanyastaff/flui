@@ -149,6 +149,7 @@ mod sampling;
 mod settlement;
 mod tracks;
 mod unsettled;
+pub use unsettled::TurnDue;
 
 pub use crate::runtime_services::RuntimeHostServices;
 pub(crate) use agent::AgentError;

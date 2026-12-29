@@ -58,13 +58,8 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> CardVertexOut {
 
 fn evalCardPremul(uv: vec2<f32>) -> vec4<f32> {
     let sampled = textureSample(card_tex, card_sampler, uv);
-    let raw = image_sample(sampled, uv, card_sampler, card_u.headroom.x);
-    let opacity = card_u.card_params.z;
-    if (card_u.card_params.w > 0.5) {
-        return raw * opacity;
-    }
-    let a = raw.a * opacity;
-    return vec4<f32>(raw.rgb * a, a);
+    let premul = select(vec4<f32>(sampled.rgb * sampled.a, sampled.a), sampled, card_u.card_params.w > 0.5);
+    return image_sample(premul, uv, card_sampler, card_u.headroom.x) * card_u.card_params.z;
 }
 
 @fragment

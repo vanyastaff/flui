@@ -127,7 +127,7 @@ jobs:
       # `cargo +nightly`, the job's one cargo command; the pinned release is
       # not installed, since nothing here runs on it.
       - name: Install Rust nightly (sanitizer coverage)
-        uses: dtolnay/rust-toolchain@4fd1da8b0805d2d2e936788875a7d65dbd677dc2 # nightly
+        uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
 
       # No build cache: a sanitizer build of a target is several GB that
       # nothing else reuses. The corpus is a few MB and travels as an artifact

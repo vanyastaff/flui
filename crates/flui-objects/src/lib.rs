@@ -69,7 +69,7 @@ pub use layout::{
 pub use layout::{
     AspectRatioFactor, BuildDuringLayoutCell, FractionFactor, HeaderShrink, HeaderShrinkCell,
     LayoutConstraintsCell, RenderAlign, RenderAnimatedAlign, RenderAnimatedInset,
-    RenderAnimatedSize, RenderAspectRatio, RenderBaseline, RenderCenter, RenderConstrainedBox,
+    RenderAnimatedSize, RenderAspectRatio, RenderBaseline, RenderConstrainedBox,
     RenderConstrainedOverflowBox, RenderConstraintsTransformBox, RenderContainer,
     RenderCustomMultiChildLayoutBox, RenderCustomSingleChildLayoutBox, RenderFirstThatFits,
     RenderFittedBox, RenderFlex, RenderFlow, RenderFractionalTranslation,
@@ -163,3 +163,8 @@ pub use sliver::{
     RenderPinnedHeaderSliver, RenderSliverFloatingHeader, RenderSliverResizingHeader,
 };
 pub use sliver::{Placement, PlacementSlot};
+pub use sliver::{
+    RenderSliverWheel, WheelConfig, WheelDiameterRatio, WheelGeometry, WheelItemExtent,
+    WheelMagnification, WheelOffAxisFraction, WheelOpacity, WheelParameterError, WheelPerspective,
+    WheelPose, WheelShape, WheelSqueeze,
+};

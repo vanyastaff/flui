@@ -874,8 +874,8 @@ change marks paint. `RenderAnimatedAlign` and `RenderAnimatedInset`, whose value
 own their proxy and a cached sample (`src/animation_sample.rs`): the listener reads the animation,
 publishes a changed, admitted value and marks layout on that node only. Frame walks read the cache; a
 non-finite sample is refused and the last one stays; the listener holds the proxy weakly.
-`RenderAnimatedAlign` delegates to a `RenderAlign` carrying the resolved
-configuration rather than duplicating its sizing rules. `RenderAnimatedInset`
+`RenderAnimatedAlign` sizes itself by the function `RenderAlign` does (`extent_around`).
+`RenderAnimatedInset`
 admits negative insets, which `RenderPadding` rejects, because a positioned
 stack child may sit partly outside its stack. Filling its stack slot exactly,
 it hides that overflow from the stack's clip, so it clips the child to its own
@@ -895,7 +895,7 @@ answer, written when layout commits"
 `alignment × free space`, and offsets add along the paint, semantics and
 hit-test walks.
 
-**Choice:** `AligningShiftedBox::dry_child_offset` (shared by every aligning
+**Choice:** `aligned_offset` in `src/layout/shifted_box.rs` (shared by every aligning
 box, live and dry) limits each offset component to `f64::MAX / 2^20` in the
 negative direction and, in the forward direction, to `(f64::MAX − child
 extent) / 2^20` capped at the same bound, and the dry baseline saturates at
@@ -1309,7 +1309,7 @@ pin these rules, and the tree sliver is one of the shown family's lazy slivers
 ### Lazy slivers lay out a pinned child outside the band
 
 `RenderSliverList`, `RenderSliverVariedExtentList`, `RenderTreeSliver`, `RenderSliverFixedExtentList`,
-`RenderSliverGrid` and `RenderSliverCarousel` share `PinnedChildren<K>`
+`RenderSliverGrid`, `RenderSliverCarousel` and `RenderSliverWheel` share `PinnedChildren<K>`
 (`sliver/pinned.rs`). The host hands each the indices of its pinned residents outside the
 region it committed (`set_pinned`), ascending; after the band, the sliver lays every such
 attached child out under the band's child constraints, at the place the band would give
@@ -1318,7 +1318,7 @@ holds; the varied-extent list at its answer, asked once for a row the index
 holds none for and kept beside it, since a pin moves no offset; the tree sliver
 where the reveals put its row, at its answer as the list takes it, with the same
 `PinnedAnswers`),
-`index × item_extent`, the tile layout's cell, or
+`index × item_extent`, the tile layout's cell, the wheel's flat list, or
 the carousel item's rest place on the large keyline. `PinnedChildren::lay_out`
 announces the slots it lays out on the sliver's pass and keeps none.
 
@@ -1350,7 +1350,7 @@ committed layout, so a child is hit where it is painted in every axis and growth
 direction. The pinned child's extent feeds none of the geometry, the anchor
 correction or the measured extents, so the sliver reports the same result pinned
 or not (ADR-0265). `harness_lazy_slivers_keep_a_pinned_child_out_of_band` pins
-all six slivers under both clips; in `tests/harness/shown.rs` the six
+every lazy sliver under both clips; in `tests/harness/shown.rs` the
 `harness_<sliver>_publishes_its_pinned_child_without_painting_it` rows, the
 shared row `harness_<sliver>_hits_and_publishes_a_child_only_where_it_paints`,
 `harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails`,
@@ -1429,6 +1429,28 @@ they are in. A child whose extent changes while the header snaps hidden moves th
 where the header now hides (`FloatingHeaderState::retarget_hiding_snap`). Both are rows of
 `harness_floating_header_snaps_open_when_released_past_half`. Its layout extent is what is left of it
 past the real scroll offset (`FloatingHeaderSnapMode::Overlay`) or its paint extent (`Scroll`).
+
+### A wheel sliver places its items round a cylinder at layout
+
+`RenderSliverWheel` (`src/sliver/wheel/`, ADR-0544 §2) lays every item of its window out at one
+extent and places it under the scale and offset `WheelGeometry::pose` answers, through
+`SliverLayoutContext::place_child_under`. Paint, hits, semantics and input regions read that one
+placement and the wheel computes nothing in them. Flutter's wheel is a viewport that projects its
+items while it paints.
+
+- **It fills its viewport and stands alone in it.** Its scroll extent is one viewport more than the
+  rest of its last item, so the first and the last item can stand at the centre without padding.
+- **Its window is the items in sight.** It follows from the geometry and the offset and not from the
+  cache extent or the item count, and no item comes or goes inside the viewport:
+  `harness_wheel_window_is_every_item_in_sight`,
+  `harness_wheel_lays_out_its_window_whatever_the_item_count`.
+- **An item turned out of sight is not built.** A pinned one is laid out on its flat place, so that its
+  rectangle is finite, and announced: `harness_wheel_keeps_a_pinned_item_out_of_sight`.
+- **The centre is painted last and hit first.** Consecutive items of one opacity are one group, so a
+  faded wheel opens at most three.
+- **A magnifier is a scale of the distance** and not a second drawing of the band, so an item has one
+  place, one region and one semantics node:
+  `harness_wheel_item_across_the_band_edge_reports_its_regions_once`.
 
 ### A sliver clip is one answer, written when layout commits
 

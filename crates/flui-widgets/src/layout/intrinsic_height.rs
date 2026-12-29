@@ -3,7 +3,7 @@
 use flui_foundation::CreationSite;
 use flui_objects::RenderIntrinsicHeight;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Sizes its child to the child's maximum intrinsic height.
 ///
@@ -43,24 +43,16 @@ impl Default for IntrinsicHeight {
     }
 }
 
-impl RenderView for IntrinsicHeight {
+impl ConfiguredView for IntrinsicHeight {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderIntrinsicHeight;
+    type Render = RenderIntrinsicHeight;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderIntrinsicHeight>,
+    ) -> RenderIntrinsicHeight {
         RenderIntrinsicHeight::new()
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        _render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        // No configuration fields to synchronize.
-        flui_rendering::RenderUpdateImpact::NONE
     }
 
     flui_view::single_child_view_children!();

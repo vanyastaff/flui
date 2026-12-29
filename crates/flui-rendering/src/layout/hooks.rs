@@ -7,7 +7,7 @@ use flui_foundation::{PopupId, Single};
 use flui_interaction::events::PointerKind;
 use flui_semantics::SemanticsConfiguration;
 
-use super::{Hit, SubtreeAnchor, Targets};
+use super::{Hit, Room, SubtreeAnchor, Targets};
 use crate::context::PaintContext;
 use crate::input_regions::InputRegionSink;
 use crate::traits::{PaintClip, PaintEffects};
@@ -100,6 +100,7 @@ pub struct Hooks<T> {
     pub(super) boundary: Option<Boundary>,
     pub(super) popup: Option<fn(&T) -> PopupId>,
     pub(super) line: Line,
+    pub(super) same_room: Option<fn(&T, Room, Room) -> bool>,
     pub(super) fills_without_child: bool,
     pub(super) hit: Option<fn(&T) -> Hit>,
     pub(super) hit_shape: Option<fn(&Shown<'_, T>, Offset) -> bool>,
@@ -127,6 +128,7 @@ impl<T> Hooks<T> {
         boundary: None,
         popup: None,
         line: Line::Child,
+        same_room: None,
         fills_without_child: false,
         hit: None,
         hit_shape: None,
@@ -275,6 +277,16 @@ impl<T> Hooks<T> {
     #[must_use]
     pub const fn line(mut self, line: Line) -> Self {
         self.line = line;
+        self
+    }
+
+    /// Whether a layout in one room is the layout in another: the box that was laid out in the
+    /// first and fits the second is then not laid out again. For a box that holds its child to
+    /// limits of its own and so cannot tell a window resized around it. Without the hook, no two
+    /// rooms are the same.
+    #[must_use]
+    pub const fn same_room(mut self, hook: fn(&T, Room, Room) -> bool) -> Self {
+        self.same_room = Some(hook);
         self
     }
 
@@ -458,6 +470,7 @@ impl<T> fmt::Debug for Hooks<T> {
             .field("boundary", &self.boundary)
             .field("popup", &self.popup.is_some())
             .field("line", &self.line)
+            .field("same_room", &self.same_room.is_some())
             .field("fills_without_child", &self.fills_without_child)
             .field("hit", &self.hit.is_some())
             .field("hit_shape", &self.hit_shape.is_some())

@@ -506,3 +506,47 @@ fn a_clamped_blur_after_a_move_carries_on_the_edge_of_the_layer() {
         assert_eq!(row, [0; 24], "{sampling:?} moved by {by}");
     }
 }
+
+/// A layer moved by half a pixel and read without a filter draws as many columns and rows as it
+/// has, within the target and where the target cuts it: the pixel whose centre lies on its far
+/// edge shows what stands past it.
+#[test]
+fn an_unfiltered_move_by_half_a_pixel_draws_each_column_of_the_layer_once() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    for (left, size) in [(4.0, 8.0), (0.0, 8.0), (0.0, 24.0), (16.0, 8.0)] {
+        for by in [0.5, -0.5] {
+            let mut builder = SceneBuilder::new();
+            builder.push_image_filter(ImageFilter::Transform {
+                transform: ImageTransform::try_new(1.0, 0.0, 0.0, 1.0, by, by)
+                    .expect("a move by half a pixel"),
+                sampling: ImageSampling::Nearest,
+            });
+            let mut canvas = Canvas::new();
+            canvas.draw_rect(
+                Rect::from_xywh(left, left, size, size),
+                &Paint::fill(Color::BLACK),
+            );
+            builder.add_picture(canvas.finish());
+            builder.pop();
+            let pixels = renderer
+                .render_scene(&builder.build(), (24, 24))
+                .expect("the moved layer renders");
+            let at = (left + size / 2.0) as u32;
+            let shift = u32::from(by < 0.0);
+            let drawn = (left as u32).saturating_sub(shift)..(left + size) as u32 - shift;
+            for x in 0..24 {
+                let ink = if drawn.contains(&x) { 0 } else { 255 };
+                assert_eq!(
+                    [
+                        pixel_at(&pixels, 24, x, at)[0],
+                        pixel_at(&pixels, 24, at, x)[0]
+                    ],
+                    [ink; 2],
+                    "{size} wide at {left}, moved by {by}: column and row {x}"
+                );
+            }
+        }
+    }
+}

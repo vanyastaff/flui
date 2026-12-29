@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (2026-12-18)
 - **Date:** 2026-12-16
-- **Revised:** 2026-12-25, an image past the texture side is held as the levels of its chain that
+- **Revised:** 2026-12-29, one clamp for every cubic keeps an extended colour (§1);
+  2026-12-25, an image past the texture side is held as the levels of its chain that
   fit, for every reader, and tiles only where an image draw shows more than they hold (§3); a
   gradient, a colour and a fragment program are read at a mesh's texture
   coordinates as an image is, and a vertex blend mode is a formula with factors (§2)
@@ -76,7 +77,7 @@ Targets, each held by a test in Confirmation:
 3. **Reuse the effect resampler vs the image draw's own fragment:** the engine's resample pass
    (`effects/resample.wgsl`) already weighs Mitchell taps, but it reads a whole offscreen texture
    in a pass of its own. The image draw keeps its pass; the weights are one WESL module
-   (`cubic.wgsl`, `mitchell_weights` and `clamp_premultiplied`) both import. Chosen.
+   (`cubic.wgsl`, `mitchell_weights` and `clamp_to_span`) both import. Chosen.
 4. **When the cubic reads:** a footprint stretched along one axis and compressed along the other
    (an oblique image) has texels to average along one axis; the cubic reads level zero only and
    would alias there. The cubic reads where the largest singular value of the pixel-to-texel map
@@ -124,8 +125,9 @@ Targets, each held by a test in Confirmation:
   bilinear read. Its sixteen taps go
   through `load_filtered_premultiplied_texel`, which clamps each to the draw's source sub-rectangle
   (mapped into its atlas page or tile) and runs the image's colour filter on it; the sum is clamped
-  alpha first, then rgb to `0..=alpha` (`clamp_premultiplied`). The image shader's taps follow its
-  tile modes, a decal tap outside the image reads transparent.
+  alpha first, then rgb to the colours it weighed, `0..=1` among them (`clamp_to_span`), so an
+  overshoot stops at the brightest texel and an extended colour stays as it is. The image shader's
+  taps follow its tile modes, a decal tap outside the image reads transparent.
 - The derivatives of both shaders are taken before the first branch on a per-instance or
   per-fragment value (the `// wgsl-uniformity` comments of `texture_image.wgsl` and `image_shader.wgsl`).
 - A decoded image's draw and the image shader bind `samplers::TRILINEAR_IMAGE`, whose
@@ -181,7 +183,7 @@ Targets, each held by a test in Confirmation:
   texels it covers, weighed by the part covered and by alpha, as `mipmap_downsample.wgsl` makes
   a level of the one before. It goes out by bands and takes no second image in memory. The levels
   after it are made on the GPU. One entry serves every reader of premultiplied texels at every
-  `FilterQuality`; a program and a 3D material read them as given, and an image of a byte a channel
+  `FilterQuality`; a program and a material's data maps read them as given, and an image of a byte a channel
   has a second entry for those (ADR-0501 §1).
 - A gain map past the side is averaged the same way, each channel by itself, and admitted at what
   it is held in (`HeldMap`, ADR-0477).

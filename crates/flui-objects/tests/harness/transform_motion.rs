@@ -512,8 +512,10 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
         // The aligner is five buttons wide, so the button stays inside its ancestors' boxes
         // along the whole flight: a position outside a box never reaches its children.
         box_node(RenderTransform::new(Matrix4::IDENTITY)).child(
-            box_node(RenderAlign::new(Alignment::TOP_LEFT).with_width_factor(5.0))
-                .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height)).label("button")),
+            box_node(Mounted::new(
+                RenderAlign::new(Alignment::TOP_LEFT).with_width_factor(5.0),
+            ))
+            .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height)).label("button")),
         ),
     );
     assert!(layer_motions(&run).is_empty(), "the identity owns no layer");

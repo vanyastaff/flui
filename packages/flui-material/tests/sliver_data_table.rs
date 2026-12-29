@@ -9,9 +9,10 @@ use flui_material::{
     DataCell, DataColumn, DataRow, DataTable, DataTableThemeData, RowSelection, SliverDataTable,
     Theme, ThemeData,
 };
-use flui_objects::{RenderCenter, RenderParagraph};
+use flui_objects::{RenderAlign, RenderParagraph};
 use flui_painting::BoxShape;
 use flui_protocol::wire::{Checked, Role};
+use flui_rendering::layout::Mounted;
 use flui_sdk::foundation::{TextDirection, ValueKey};
 use flui_sdk::geometry::{Offset, Radius, Rect, Size};
 use flui_sdk::painting::styling::{
@@ -131,7 +132,7 @@ pub fn a_lazy_table_stands_where_a_data_table_does() {
     let places = |t: &mut Tester| {
         let mut centred: Vec<Rect> = t
             .frame()
-            .render_all::<RenderCenter>()
+            .render_all::<Mounted<RenderAlign>>()
             .iter()
             .map(|center| center.rect().expect("the checkbox is laid out"))
             .collect();
