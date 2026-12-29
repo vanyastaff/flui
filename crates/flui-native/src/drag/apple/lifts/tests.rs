@@ -53,13 +53,13 @@ fn signal(lifts: &RefCell<Lifts<u8>>, session: u8, signal: Signal) -> Option<Log
         }
         Signal::Return => {
             let gone = lifts.borrow_mut().returned(&session);
-            for lift in gone {
+            if let Some(lift) = gone {
                 lift.drag.abandon();
             }
         }
         Signal::End(action) => {
             let gone = lifts.borrow_mut().ended(&session);
-            for lift in gone {
+            if let Some(lift) = gone {
                 lift.drag.session_ended(action);
             }
         }

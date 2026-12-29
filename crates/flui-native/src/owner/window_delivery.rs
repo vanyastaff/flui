@@ -1281,7 +1281,6 @@ impl WindowDelivery {
     /// The request of the drag that leaves with `press`, which the platform lifts
     /// (ADR-0577 §1): none while a method of the handler runs, which this is asked
     /// from inside of then.
-    #[cfg(any(target_os = "ios", test, feature = "testing"))]
     pub(crate) fn lift(
         &self,
         press: flui_foundation::PressId,
