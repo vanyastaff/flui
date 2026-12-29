@@ -422,6 +422,7 @@ support = [
     "ToolbarPlacement",
     "ToolbarPlacementWatch",
     "ToolbarSide",
+    "ToolbarUnfoldState",
     "TransformSlot",
     "TransformationController",
     "Transition",

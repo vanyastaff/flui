@@ -382,7 +382,7 @@ pub use text::{
     SelectionPopup, SelectionStyle, SubmitCallback, Text, TextAnchor, TextAnchorGeometry,
     TextAnchorObserver, TextAnchorObserverState, TextEditingController, TextFollower, ToolbarItems,
     ToolbarItemsController, ToolbarItemsState, ToolbarPageStep, ToolbarPages, ToolbarPagesState,
-    ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide,
+    ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide, ToolbarUnfold, ToolbarUnfoldState,
 };
 pub use transitions::{
     AlignTransition, AnimatedBuilder, AnimatedBuilderState, DecoratedBoxTransition, FadeTransition,

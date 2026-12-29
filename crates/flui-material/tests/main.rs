@@ -853,6 +853,14 @@ fn text_input_contracts() {
             selection_toolbar::a_press_on_a_toolbar_button_is_shown,
         ),
         (
+            "selection_toolbar::the open toolbar grows away from the text in a box that stands still",
+            selection_toolbar::the_open_toolbar_grows_away_from_the_text_in_a_box_that_stands_still,
+        ),
+        (
+            "selection_toolbar::the open toolbar does not grow under reduced motion",
+            selection_toolbar::the_open_toolbar_does_not_grow_under_reduced_motion,
+        ),
+        (
             "text_field::tapping the decorated area focuses the field and reaches the decorator",
             text_field::tapping_the_decorated_area_focuses_the_field_and_reaches_the_decorator,
         ),
