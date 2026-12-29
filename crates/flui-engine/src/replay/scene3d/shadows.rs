@@ -338,8 +338,8 @@ impl ShadowPlan {
     }
 
     /// What the shader reads of each light: the directional ones, then the others.
-    pub(super) fn lights(&self) -> [GpuLightShadow; MAX_SHADOW_LIGHTS] {
-        self.lights
+    pub(super) fn lights(&self) -> &[GpuLightShadow; MAX_SHADOW_LIGHTS] {
+        &self.lights
     }
 }
 

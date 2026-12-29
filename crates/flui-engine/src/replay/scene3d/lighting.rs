@@ -13,7 +13,7 @@ pub(super) const MAX_DIRECTIONAL_LIGHTS: usize = 4;
 /// `shadows`. `headroom` is the window's over SDR white.
 pub(super) fn scene_uniforms(
     scene: &Scene3d,
-    shadows: [GpuLightShadow; MAX_SHADOW_LIGHTS],
+    shadows: &[GpuLightShadow; MAX_SHADOW_LIGHTS],
     aspect: f64,
     format: wgpu::TextureFormat,
     headroom: f32,
@@ -66,7 +66,7 @@ pub(super) fn scene_uniforms(
         light_dirs,
         light_colors,
         punctual,
-        shadows,
+        shadows: *shadows,
         headroom: [headroom, environment.intensity, 0.0, 0.0],
     }
 }
