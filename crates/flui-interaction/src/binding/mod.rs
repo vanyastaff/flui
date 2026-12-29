@@ -131,6 +131,7 @@ mod tap_contact;
 mod touchpad_swipes;
 
 use crate::containment::keep_first;
+use flui_foundation::ShortSort as _;
 use std::{
     cell::{Cell, RefCell},
     num::NonZeroU64,
@@ -2679,7 +2680,7 @@ impl GestureBinding {
             })
             .map(|request| request.contact)
             .collect();
-        losses.sort_unstable_by_key(|contact| contact.pointer.id);
+        losses.sort_short_by_key(|contact| contact.pointer.id);
         let mut first = FirstPanic::new();
         for contact in losses {
             if self.close.withholds_delivery() || (self.close.is_closed() && first.is_held()) {

@@ -6,6 +6,7 @@ use super::{
     TraversalDirection, TraversalEdgeBehavior,
 };
 use crate::ids::FocusNodeId;
+use flui_foundation::ShortSort as _;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Rect;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -166,7 +167,8 @@ impl GroupOrderSnapshot {
                 for (rank, &node_id) in order.iter().enumerate() {
                     ranks.entry(node_id).or_insert(rank);
                 }
-                members.sort_by_key(|node| ranks.get(&node.id()).copied().unwrap_or(usize::MAX));
+                members
+                    .sort_short_by_key(|node| ranks.get(&node.id()).copied().unwrap_or(usize::MAX));
             } else {
                 if let Some(&group_idx) = self.group_by_id.get(&id) {
                     let group = &self.groups[group_idx];
@@ -242,7 +244,7 @@ fn group_order(
         for (rank, &node_id) in order.iter().enumerate() {
             ranks.entry(node_id).or_insert(rank);
         }
-        nodes.sort_by_key(|node| ranks.get(&node.id()).copied().unwrap_or(usize::MAX));
+        nodes.sort_short_by_key(|node| ranks.get(&node.id()).copied().unwrap_or(usize::MAX));
     } else {
         failure.run(|| config.policy.order(&mut nodes, config.direction));
         snapshot.order(&mut nodes, cache, failure);

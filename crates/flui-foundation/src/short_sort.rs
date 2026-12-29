@@ -14,9 +14,8 @@ const INSERTED: usize = 16;
 ///
 /// They take the place of both `sort_by_key` and `sort_unstable_by_key`: they are stable and
 /// allocate nothing. A list of up to 16 entries, or one nearly in order, takes about as long as with
-/// `std`, within a tenth of a microsecond; a
-/// thousand entries in no order take five times as long, so a list that is long and unordered on a
-/// frame stays with `std`.
+/// `std`, within a tenth of a microsecond; a thousand entries in no order take five times as long, so
+/// a list that may be long and in no order stays with `std`.
 ///
 /// A comparison that panics leaves the list with all of its entries, in some order, as `std` does.
 pub trait ShortSort<T> {

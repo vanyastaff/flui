@@ -37,6 +37,7 @@
 //! [`RenderObject::hit_slop_area`]: crate::traits::RenderObject::hit_slop_area
 
 use flui_foundation::RenderId;
+use flui_foundation::ShortSort as _;
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::events::PointerKind;
@@ -246,7 +247,7 @@ impl PipelineOwner {
         let query = walk.query;
         let mut candidates = std::mem::take(&mut walk.candidates);
         // Stable: equal distances keep visit order, topmost first.
-        candidates.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        candidates.sort_short_by(|a, b| a.distance.total_cmp(&b.distance));
         // One scratch path for every re-walk; a rejected one is discarded
         // through the walk, never dropped outright.
         let mut expanded = result.sibling();

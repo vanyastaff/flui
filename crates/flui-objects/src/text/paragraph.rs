@@ -29,6 +29,7 @@ mod links;
 
 pub use links::{ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute};
 
+use flui_foundation::ShortSort as _;
 use std::cell::OnceCell;
 
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
@@ -446,7 +447,7 @@ impl RenderParagraph {
                 .flat_map(|(byte, _)| [byte, byte + PlaceholderSpan::TEXT.len()]),
         );
         if cuts.len() > edges {
-            cuts.sort_unstable();
+            cuts.sort_short();
         }
         self.semantics_text_content(&self.plain_text(), &cuts)
     }

@@ -1,4 +1,5 @@
 //! Presentation observations and UI runtime scheduler aggregation.
+use flui_foundation::ShortSort as _;
 use flui_foundation::panic::catch;
 
 use flui_foundation::PresentationId;
@@ -831,7 +832,7 @@ impl UiRuntime {
                     cancel.push(presentation.id());
                 }
             }
-            cancel.sort_unstable();
+            cancel.sort_short();
             cancel.dedup();
             for id in cancel.drain(..) {
                 // A closing presentation's gestures are cancelled by its

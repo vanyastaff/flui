@@ -2,6 +2,7 @@
 //! its text (ADR-0503 §3, ADR-0452 §3). Parley's lines are as high as all they hold; one an
 //! ellipsis cuts is as high as what is shown of it.
 
+use flui_foundation::ShortSort as _;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -200,7 +201,7 @@ fn in_text(layout: &Layout<Unpainted>) -> Option<Vec<(usize, LineBox)>> {
     let mut boxes: Vec<(usize, LineBox)> = placed_boxes(layout)
         .filter_map(|(index, reach)| Some((*offsets.get(index)?, reach)))
         .collect();
-    boxes.sort_unstable_by_key(|&(at, _)| at);
+    boxes.sort_short_by_key(|&(at, _)| at);
     Some(boxes)
 }
 

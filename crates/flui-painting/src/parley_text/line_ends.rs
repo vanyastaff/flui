@@ -29,6 +29,7 @@
 //!
 //! Parley's breaker is asked there.
 
+use flui_foundation::ShortSort as _;
 use parley::layout::{
     Alignment, AlignmentOptions, BreakReason, Cluster, Line, PositionedLayoutItem,
 };
@@ -95,7 +96,7 @@ pub(super) fn in_text_order<'l>(
     line: &Line<'l, Unpainted>,
 ) -> impl Iterator<Item = Cluster<'l, Unpainted>> + use<'l> {
     let mut runs: SmallVec<[_; 4]> = line.runs().collect();
-    runs.sort_by_key(|run| run.text_range().start);
+    runs.sort_short_by_key(|run| run.text_range().start);
     runs.into_iter().flat_map(|run| run.clusters())
 }
 
