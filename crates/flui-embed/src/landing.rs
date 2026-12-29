@@ -61,8 +61,8 @@ impl Landings {
                 Course::PanZoom,
                 match gesture.phase {
                     PanZoomPhase::Start => Step::Begins,
-                    PanZoomPhase::Update(_) => Step::GoesOn,
                     PanZoomPhase::End | PanZoomPhase::Cancelled => Step::Ends,
+                    _ => Step::GoesOn,
                 },
             ),
             // It says where the pointer went, and both sides end a hover on it.
