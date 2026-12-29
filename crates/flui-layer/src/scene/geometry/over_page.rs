@@ -1,6 +1,6 @@
 //! Where what is drawn over the popups lies on the page of one (ADR-0536 §5).
 
-use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 
 use super::Geometry;
 use super::chain::landed;
@@ -34,22 +34,39 @@ impl Geometry<'_> {
         let Reach::Rect(shown) = mapped(&to_window, page) else {
             return Some(to_page);
         };
-        // The page is drawn at the scale of the window alone, so where the chain holds more, its
-        // size on its surface is not the one it has here.
-        if !is_window_scale(&above) {
+        // The surface draws the page at the scale of the window alone. A chain with one step that
+        // scales holds that scale or, in a window of scale 1, that of an ancestor of the page:
+        // the larger of the two sizes bounds the page either way. Any other chain bounds nothing.
+        if !scales_once(&above) {
             return Some(to_page);
         }
-        let page = Reach::rect(shown.translate_offset(Offset::new(-left, -top)));
+        let size = Size::new(
+            shown.width().max(page.width()),
+            shown.height().max(page.height()),
+        );
+        let page = Reach::rect(Rect::from_origin_size(Point::ZERO, size));
         let scope = self.scope(over.node, Some(over.entry), None, ToSurface::STORED);
         (clipped(landed(&to_page, scope, 1.0), page) != Reach::Nothing).then_some(to_page)
     }
 }
 
-/// Whether one step of `links` at most does more than move, as the scale of the window does.
-fn is_window_scale(links: &Links<'_>) -> bool {
-    let more_than_moves = links.steps().iter().filter(|link| match links.map(link) {
-        Some(Map::Matrix(matrix)) => matrix.as_translation().is_none(),
-        Some(Map::Translate(_)) | None => false,
-    });
-    more_than_moves.count() <= 1
+/// Whether `links` do no more than move, but for one step at most that scales by a positive factor.
+fn scales_once(links: &Links<'_>) -> bool {
+    let mut scales = 0;
+    links.steps().iter().all(|link| match links.map(link) {
+        Some(Map::Matrix(matrix)) if matrix.as_translation().is_some() => true,
+        Some(Map::Matrix(matrix)) => {
+            scales += 1;
+            scales == 1 && only_scales(&matrix)
+        }
+        Some(Map::Translate(_)) | None => true,
+    })
+}
+
+/// Whether `matrix` keeps the axes and their directions.
+fn only_scales(matrix: &Matrix4) -> bool {
+    let (x, y, _) = matrix.translation_component();
+    let (sx, sy) = (matrix.m[0], matrix.m[5]);
+    let scaled = Matrix4::translation(x, y, 0.0) * Matrix4::scaling(sx, sy, matrix.m[10]);
+    sx > 0.0 && sy > 0.0 && *matrix == scaled
 }

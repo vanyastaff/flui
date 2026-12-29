@@ -452,7 +452,7 @@ that drew beside the chunks that draw, and options no row honoured: the readout 
 ## Producers
 
 One variant has no production producer today: `Picture`.
-The other sixteen are written into the retained scene as effect entries of a boundary's content
+The other seventeen are written into the retained scene as effect entries of a boundary's content
 (`ContentBuilder::push_effect`), by `flui-rendering`'s paint composer
 (`crates/flui-rendering/src/pipeline/owner/paint/composer.rs`, `push_layer`) and, for the performance
 overlay, by `flui-runtime`:

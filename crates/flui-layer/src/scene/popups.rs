@@ -67,8 +67,9 @@ impl Popups {
     }
 
     /// The layers drawn over the page of `popup` too, with the map from the space each holds to
-    /// the device pixels of the page. One on the page of a popup, or inside another, is drawn
-    /// with what holds it.
+    /// the device pixels of the page, in the order the window paints them. One on the page of a popup,
+    /// or inside another, is drawn
+    /// with what holds it, and one that holds the popup itself is under its page.
     pub(crate) fn over<'v>(
         &'v self,
         popup: PopupId,
@@ -90,7 +91,14 @@ impl Popups {
         };
         page.into_iter().flat_map(move |(page_at, page)| {
             let over = self.over.iter().copied();
-            over.filter(move |over| geometry.is_attached(over.node) && !held(*over))
+            let mut over: SmallVec<[Address; 2]> = over
+                .filter(|over| geometry.is_attached(over.node) && !held(*over))
+                .filter(|over| !geometry.is_inside(page_at, *over))
+                .collect();
+            if over.len() > 1 {
+                over.sort_by_cached_key(|over| painted_at(geometry, *over));
+            }
+            over.into_iter()
                 .filter_map(move |over| Some((over, geometry.over_page(over, page_at, page)?)))
         })
     }
@@ -189,6 +197,11 @@ fn note_what_is_over(
         return;
     }
     let (old, new) = (Geometry::new(base), Geometry::new(next));
+    let record = |node| base.record(node).zip(next.record(node));
+    let changed_content = (changes.touched.iter().copied())
+        .filter(|&node| record(node).is_none_or(|(a, b)| !Arc::ptr_eq(a.content(), b.content())));
+    let moved_nodes = (changes.placed.iter().copied())
+        .filter(|&node| record(node).is_none_or(|(a, b)| a.placement() != b.placement()));
     let holds_the_same = |over: Address| {
         let same = base.record(over.node).is_some_and(|before| {
             let (before, after) = (before.content(), new.record(over.node).content());
@@ -197,14 +210,16 @@ fn note_what_is_over(
                     && over.entry.get() < before.entries().len()
                     && same_run((before, Some(over.entry)), (after, Some(over.entry))))
         });
+        // A page inside it is drawn on a surface of its own.
         let inside = |node: NodeKey| {
             let slot = next.slot_of(node);
             slot.is_some_and(|slot| new.is_attached(node) && new.is_inside(slot, over))
+                && Above::new(new).node(node).is_none()
         };
         let moved =
             |(_, at): &(Address, Address)| new.is_attached(at.node) && new.is_inside(*at, over);
-        same && !changes.touched.iter().copied().any(inside)
-            && !changes.placed.iter().copied().any(inside)
+        same && !changed_content.clone().any(inside)
+            && !moved_nodes.clone().any(inside)
             && !changes.followers.iter().any(moved)
     };
     for (popup, changed) in pages {
@@ -262,6 +277,15 @@ pub(crate) fn page_draws(
         .filter_map(|texture| version.textures.get(texture.get()))
         .flatten()
         .any(|user| geometry.is_attached(user.node) && shown.holds(*user))
+}
+
+/// Where the entry at `at` is painted among all the root reaches: the entries that lead to it, from
+/// the root down, which compare as they are painted.
+fn painted_at(geometry: Geometry<'_>, at: Address) -> SmallVec<[usize; 8]> {
+    let slots = std::iter::successors(Some(at), |at| geometry.version.slot_of(at.node));
+    let mut path: SmallVec<_> = slots.map(|at| at.entry.get()).collect();
+    path.reverse();
+    path
 }
 
 /// What the surface of a popup shows: its page, and what is drawn over the popups on it.

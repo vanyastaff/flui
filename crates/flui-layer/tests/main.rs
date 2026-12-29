@@ -588,6 +588,14 @@ fn scene_patch_damage() {
                 popup_changes::what_is_over_the_popups_is_on_the_pages_it_meets,
             ),
             (
+                "what_is_over_a_popup_is_in_the_order_of_the_window",
+                popup_changes::what_is_over_a_popup_is_in_the_order_of_the_window,
+            ),
+            (
+                "a_page_under_a_scale_is_whole_for_what_is_over_it",
+                popup_changes::a_page_under_a_scale_is_whole_for_what_is_over_it,
+            ),
+            (
                 "what_moves_over_a_popup_moves_its_page",
                 popup_changes::what_moves_over_a_popup_moves_its_page,
             ),

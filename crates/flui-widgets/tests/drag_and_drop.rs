@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_foundation::geometry::Offset;
 use flui_foundation::{IdMint, PopupId, TextDirection};
 use flui_interaction::drag::{
     AllowedActions, DragItem, DragOutcome, DragPoint, DragTrigger, SpringLoading,
@@ -535,23 +536,28 @@ pub(crate) fn the_feedback_shows_over_a_popup() {
         Directionality::new(TextDirection::Ltr, window),
         tight(400.0, 400.0),
     );
-    let over = |laid: &LaidOut| -> Vec<(f64, f64)> {
+    // Where the page shows the window's point `at`, for each layer over it.
+    let over = |laid: &LaidOut, at: Offset| -> Vec<(f64, f64)> {
         let version = laid.sink().version().expect("a painted scene");
         let over = version.over_popup(popup);
-        over.map(|(_, to_page)| to_page.transform_point(0.0, 0.0))
+        over.map(|(_, to_page)| to_page.transform_point(at.dx, at.dy))
             .collect()
     };
     lift_alice_to(&laid, inside(LOCKED));
     laid.pump();
-    assert_eq!(over(&laid), [], "below the page");
+    assert_eq!(over(&laid, Offset::ZERO), [], "below the page");
     laid.dispatch_pointer_move(inside(DONE).0, inside(DONE).1);
     laid.pump();
     let feedback = laid.find_text("feedback").expect("it shows");
     let at = laid.absolute_offset(feedback);
-    assert_eq!(over(&laid).len(), 1, "it is over the page: {at:?}");
+    assert_eq!(
+        over(&laid, at),
+        [(at.dx, at.dy - DONE.0)],
+        "from the corner of the page"
+    );
     laid.dispatch_pointer_up(inside(DONE).0, inside(DONE).1);
     settle(&mut laid);
-    assert_eq!(over(&laid), [], "the drag ended");
+    assert_eq!(over(&laid, Offset::ZERO), [], "the drag ended");
 }
 
 /// A drag within the window: the feedback follows the pointer in the overlay,

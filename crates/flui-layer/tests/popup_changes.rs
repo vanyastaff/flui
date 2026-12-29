@@ -594,7 +594,7 @@ pub(crate) fn what_is_over_the_popups_is_on_the_pages_it_meets() {
     };
     // Whether the page of each changed, and where the layer is on it.
     type Row<'a> = (&'a str, Edit<'a>, [bool; 2], [Option<(f64, f64)>; 2]);
-    let rows: [Row<'_>; 8] = [
+    let rows: [Row<'_>; 9] = [
         (
             "onto the menu",
             &to(195.0, 95.0),
@@ -623,6 +623,12 @@ pub(crate) fn what_is_over_the_popups_is_on_the_pages_it_meets() {
             "what it holds moved",
             &inner_moves,
             [true, false],
+            [Some((100.0, -10.0)), None],
+        ),
+        (
+            "what it holds put where it is",
+            &inner_moves,
+            [false; 2],
             [Some((100.0, -10.0)), None],
         ),
         (
@@ -717,4 +723,94 @@ pub(crate) fn what_moves_over_a_popup_moves_its_page() {
     };
     assert_eq!(shown(false), [[1, 1, 1], [1, 1, 1]], "over both");
     assert_eq!(shown(true), [[0, 0, 0], [0, 1, 1]], "on one");
+}
+
+/// Two layers over one page are on it in the order the window paints them, whichever was published
+/// last, and the page is drawn again where they change places. One inside another is drawn with it,
+/// and one that holds the popup itself lies under its page.
+///
+/// Red-check: answer them in the order they are indexed; leave out either rule for what is held.
+pub(crate) fn what_is_over_a_popup_is_in_the_order_of_the_window() {
+    let (menu, _) = two_popups();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let nodes = [writer.mint_node(), writer.mint_node()];
+    let holds = |writer: &mut SceneWriter<'_>, at, layers: usize| {
+        let mut content = BoundaryContent::builder();
+        for _ in 0..layers {
+            content.push_effect(OverPopupsLayer, RenderId::new(2), 0);
+        }
+        content.chunk(recorded(writer));
+        for _ in 0..layers {
+            content.pop_effect();
+        }
+        writer.push(publish(at, content.finish()));
+    };
+    for node in nodes {
+        holds(&mut writer, node, 1);
+    }
+    let window = |nodes: [SceneNodeId; 2], holds_popup: bool| {
+        let mut content = BoundaryContent::builder();
+        if holds_popup {
+            content.push_effect(OverPopupsLayer, RenderId::new(3), 0);
+        }
+        under(&mut content, popup_layer(menu, 10.0), |_| {});
+        if holds_popup {
+            content.pop_effect();
+        }
+        for node in nodes {
+            content.slot(node);
+        }
+        publish(root, content.finish())
+    };
+    writer.push(window(nodes, false));
+    owner.apply(SURFACE).expect("the window applies");
+    let mut apply = |edit: &dyn Fn(&mut SceneWriter<'_>)| {
+        edit(&mut owner.writer());
+        owner.apply(SURFACE).expect("the patch applies");
+        let version = owner.current();
+        let over: Vec<_> = version.over_popup(menu).map(|(at, _)| at.node).collect();
+        (version.popup_changed(menu) == Some(version.id()), over)
+    };
+    let [first, second] = nodes;
+    assert_eq!(apply(&|_| ()).1, [first, second]);
+    let again = apply(&|writer| holds(writer, first, 2));
+    assert_eq!(again, (true, vec![first, second]), "one inside another");
+    let swapped = apply(&|writer| writer.push(window([second, first], false)));
+    assert_eq!(swapped, (true, vec![second, first]));
+    let held = apply(&|writer| writer.push(window([second, first], true)));
+    assert_eq!(held.1, [second, first], "it holds the popup");
+}
+
+/// The page of a popup under a scale is drawn at the window's, so what goes over it is there as far
+/// as the page is drawn, not as far as it would be in the window.
+///
+/// Red-check: bound the page by the place it has in the window.
+pub(crate) fn a_page_under_a_scale_is_whole_for_what_is_over_it() {
+    let (menu, _) = two_popups();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let over = writer.mint_node();
+    let mut content = BoundaryContent::builder();
+    let ink = recorded(&mut writer);
+    under(&mut content, OverPopupsLayer, |content| {
+        content.chunk(ink);
+    });
+    writer.push(publish(over, content.finish()));
+    let mut content = BoundaryContent::builder();
+    let half = TransformLayer::at_rest(Matrix4::scaling(0.5, 0.5, 1.0));
+    under(&mut content, half, |content| {
+        under(content, popup_layer(menu, 100.0), |_| {});
+    });
+    content.slot(over);
+    writer.push(publish(root, content.finish()));
+    owner.apply(SURFACE).expect("the window applies");
+    for (x, meets) in [(70.0, true), (110.0, false)] {
+        owner.writer().push(place(over, x, 0.0));
+        owner.apply(SURFACE).expect("the window applies");
+        let on_page = owner.current().over_popup(menu).next().is_some();
+        assert_eq!(on_page, meets, "{x}");
+    }
 }

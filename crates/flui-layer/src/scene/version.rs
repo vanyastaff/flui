@@ -478,7 +478,7 @@ impl SceneVersion {
     }
 
     /// The layers whose subtrees the surface of `popup` shows over its page, cut to it, in the
-    /// order they were indexed: each with the map from the space it holds to the device pixels of
+    /// order the window paints them: each with the map from the space it holds to the device pixels of
     /// the page, from the corner of the page ([`OverPopupsLayer`](crate::OverPopupsLayer)). One
     /// that meets no part of the page is left out.
     pub fn over_popup(&self, popup: PopupId) -> impl Iterator<Item = (EntryAddress, Matrix4)> + '_ {

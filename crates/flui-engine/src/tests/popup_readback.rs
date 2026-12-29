@@ -344,3 +344,37 @@ fn what_is_over_a_popup_is_drawn_on_its_page() {
     let pixels = draw(Scene::from_version(version));
     holds(&pixels, Rect::from_xywh(9.0, 3.0, 5.0, 6.0), BLUE, GREEN);
 }
+
+/// On a surface of two pixels to one, whose page stands in from its corner, what is over the popup
+/// keeps to the page.
+///
+/// Red-check: leave the scale out of the corner in `PopupView::page_to_surface`.
+#[test]
+fn what_is_over_a_popup_keeps_to_a_page_in_from_the_corner() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut window = Window::new();
+    window.over = Some(Rect::from_xywh(0.0, 0.0, 9.0, 8.0));
+    let scale = DevicePixelRatio::try_new(2.0).expect("a ratio");
+    let view = PopupView::new(window.popup, scale).corner(Point::new(1.0, 3.0));
+    let (version, damage) = window.publish(Color::RED);
+    let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    capture.apply_damage(damage);
+    capture
+        .render_scene(&Scene::of_popup(version, view))
+        .expect("the frame renders");
+    let pixels = capture.read_rgba().expect("the pixels read back");
+    // The scene is in device pixels: the page is at (7, 6) of it, and at (2, 6) of the surface.
+    let page = Rect::from_xywh(2.0, 6.0, 12.0, 10.0);
+    let over = Rect::from_xywh(2.0, 6.0, 2.0, 2.0);
+    for (at, pixel) in (0_u32..).zip(pixels.chunks(4)) {
+        let (x, y) = (f64::from(at % SIDE) + 0.5, f64::from(at / SIDE) + 0.5);
+        let expected = match Point::new(x, y) {
+            at if over.contains(at) => BLUE,
+            at if page.contains(at) => RED,
+            _ => NOTHING,
+        };
+        assert_eq!(pixel, expected, "at {x} {y}");
+    }
+}
