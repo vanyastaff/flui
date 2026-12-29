@@ -2548,7 +2548,7 @@ Every move counted in targets, a notch, an arrow key or an assistive step, start
 (`ScrollOwner::step_base`): the target of a notch's run while that run is live, else what is shown.
 What is carried of a detent is dropped by a reversal, another device or latch, and a base that
 moved. At the end of the range the packet is left to the enclosing scrollable. The policy is asked
-before a target or a sequence changes, so one that panics or answers an offset that is not finite
+before the target of a notch or the sequence changes, so one that panics or answers an offset that is not finite
 moves nothing.
 
 This is an authored local default. There is no wired `SystemPreferences` or
@@ -2775,7 +2775,9 @@ the sequence end together. Row: `an_idle_wheel_sequence_ends_at_its_latch_deadli
 The sequence holds a second deadline for a leaf whose snap policy counts in targets
 (`SnapPolicy::step`, ADR-0544 §4). A stream without phases does not say where it ends, so the leaf
 settles from rest 150 ms after its last packet, as a run of the sequence through the owner that
-serves the leaf then. A phased stream, and one whose latch ends first, settles when the latch does.
+serves the leaf then. A phased stream, and one whose latch ends first, settles when the latch does. A
+notch whose run a participant cut short settles where that run ends, and a press in the quiet before the
+settle holds the wheel as it holds the settle (`ScrollOwner::awaits_settle`).
 Any other leaf stays where the last packet left it. Rows:
 `a_quiet_stream_settles_a_wheel_before_its_latch_ends`,
 `a_packet_after_a_quiet_settle_scrolls_from_what_is_shown`,

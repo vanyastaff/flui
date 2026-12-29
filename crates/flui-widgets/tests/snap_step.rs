@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{SharedCurve, Vsync, curves};
-use flui_foundation::geometry::{Axis, Point};
+use flui_foundation::geometry::{Axis, Point, Vec2};
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::Modifiers;
 use flui_platform::input::pointer::{
@@ -27,12 +27,13 @@ use flui_testing::scenario::{FRAME, HeldPointer, Tester};
 use flui_view::ViewExt;
 use flui_view::environment::VsyncScope;
 use flui_widgets::{
-    Column, Focus, PageSnap, ScrollController, ScrollMetrics, ScrollView, SharedSnapPolicy,
+    Column, Focus, NestedScroll, NestedScrollConnection, OverscrollBehavior, PageSnap,
+    ScrollController, ScrollMetrics, ScrollStep, ScrollView, SharedSnapPolicy,
     SingleChildScrollView, SizedBox, SnapPolicy, SnapTravel, ViewportFraction,
 };
 
 use crate::common::LaidOut;
-use crate::nested_scroll::{mounted, show};
+use crate::nested_scroll::{framed, mounted, show};
 
 /// The length of the viewport along the scroll axis.
 const VIEW: f64 = 300.0;
@@ -270,10 +271,13 @@ fn a_high_resolution_wheel_steps_once_per_whole_detent() {
     assert_eq!(scroll.pixels(), 96.0, "240 more are two");
 
     turn(&laid, 0.75);
-    turn(&laid, -0.75);
-    turn(&laid, 0.75);
+    turn(&laid, -0.5);
+    turn(&laid, 0.5);
     run(&mut laid, ms(200));
     assert_eq!(scroll.pixels(), 96.0, "a reversal drops what was carried");
+    turn(&laid, 0.25);
+    run(&mut laid, ms(100));
+    assert_eq!(scroll.pixels(), 96.0, "0.75 since the last reversal");
     turn(&laid, 0.25);
     run(&mut laid, ms(200));
     assert_eq!(scroll.pixels(), 128.0);
@@ -342,7 +346,7 @@ fn a_scrollable_whose_policy_has_no_step_scrolls_a_notch_as_before() {
     t.pump_for(Duration::from_millis(150));
     assert_eq!(scroll.pixels(), 100.0, "two notches are 100 pixels");
     t.perform(&stream(30.0));
-    t.pump_for(Duration::from_millis(1400));
+    t.pump_for(Duration::from_secs(2));
     assert_eq!(
         scroll.pixels(),
         130.0,
@@ -393,10 +397,12 @@ impl SnapPolicy for StepBy {
     }
 
     fn step(&self, _metrics: &ScrollMetrics, from: f64, steps: i32) -> Option<f64> {
-        if steps == 0 {
-            return Some(from);
-        }
-        Some((self.0)())
+        let answer = (self.0)();
+        Some(if steps == 0 && answer.is_finite() {
+            from
+        } else {
+            answer
+        })
     }
 }
 
@@ -410,6 +416,7 @@ fn a_step_that_panics_or_is_not_finite_leaves_the_wheel_where_it_stands() {
         let mut t = show(VIEW, VIEW, view(&scroll, 32.0, policy));
         t.perform(&notch(50.0));
         t.perform(&arrow("ArrowDown"));
+        t.perform(&stream(70.0));
         t.pump_for(Duration::from_millis(400));
         assert_eq!(scroll.pixels(), 0.0, "{broken} is nowhere");
         answer.set(32.0);
@@ -847,4 +854,196 @@ fn a_travel_that_panics_settles_by_the_spring() {
     assert_eq!(*asked.borrow(), 1);
     assert!(scroll.pixels() > 0.0);
     assert_eq!(scroll.pixels() % 32.0, 0.0, "at {}", scroll.pixels());
+}
+
+/// Takes the first pixels of the steps it is offered, as a collapsing header does.
+struct Takes(Cell<f64>);
+
+impl NestedScrollConnection for Takes {
+    fn pre_scroll(&self, step: &ScrollStep) -> Vec2 {
+        let taken = step.available.y.clamp(0.0, self.0.get());
+        self.0.set(self.0.get() - taken);
+        Vec2::new(0.0, taken)
+    }
+}
+
+#[test]
+fn a_notch_a_participant_cuts_short_settles_on_an_item() {
+    let scroll = ScrollController::new();
+    let mut t = show(
+        VIEW,
+        VIEW,
+        NestedScroll::new(Rc::new(Takes(Cell::new(20.0))), items(&scroll, 32.0)),
+    );
+    t.perform(&notch(50.0));
+    let mut furthest = 0.0_f64;
+    for _ in 0..90 {
+        t.pump();
+        furthest = furthest.max(scroll.pixels());
+    }
+    assert!(
+        furthest > 0.0 && furthest <= 12.5,
+        "premise: the header took 20 pixels of 32, at {furthest}"
+    );
+    assert_eq!(scroll.pixels(), 0.0, "the nearest item to 12");
+    t.pump_for(Duration::from_secs(2));
+    assert_eq!(scroll.pixels(), 0.0);
+    t.finish();
+}
+
+#[test]
+fn a_listener_that_panics_on_a_packet_leaves_the_settle_owed() {
+    let scroll = ScrollController::new();
+    let mut laid = laid(items(&scroll, 32.0));
+    let armed = Rc::new(Cell::new(true));
+    let fails = Rc::clone(&armed);
+    let listener = scroll.listenable().listen(Rc::new(move || {
+        assert!(!fails.replace(false), "the listener fails");
+    }));
+    let pixels = |laid: &LaidOut| {
+        packet(
+            laid,
+            ScrollUnit::Pixels,
+            ScrollPrecision::Unknown,
+            (0.0, 70.0),
+            Modifiers::NONE,
+        );
+    };
+    let _ = catch_unwind(AssertUnwindSafe(|| pixels(&laid)));
+    assert!(!armed.get(), "premise: it failed");
+    assert_eq!(scroll.pixels(), 70.0, "premise: after the packet moved it");
+    run(&mut laid, Duration::from_secs(1));
+    assert_eq!(scroll.pixels(), 64.0, "and the wheel settles");
+    drop(listener);
+}
+
+#[test]
+fn a_press_in_the_quiet_holds_the_wheel_until_it_lifts() {
+    let scroll = ScrollController::new();
+    let mut t = show(VIEW, VIEW, items(&scroll, 32.0));
+    t.perform(&stream(12.0));
+    t.pump_for(FRAME * 3);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 150.0));
+    t.pump_for(Duration::from_secs(2));
+    assert_eq!(scroll.pixels(), 12.0, "a still finger holds it");
+    finger.release(&mut t);
+    t.pump_for(Duration::from_secs(1));
+    assert_eq!(scroll.pixels(), 0.0, "and its lift settles it");
+    t.finish();
+}
+
+#[test]
+fn a_rebuild_before_a_quiet_settle_keeps_it() {
+    let scroll = ScrollController::new();
+    let content = |overscroll| {
+        framed(
+            VIEW,
+            VIEW,
+            items(&scroll, 32.0).overscroll_behavior(overscroll),
+        )
+    };
+    let mut t = Tester::mount(content(OverscrollBehavior::Auto));
+    t.perform(&stream(12.0));
+    // Another overscroll behaviour is another owner of the same position.
+    t.replace_root(content(OverscrollBehavior::Contain));
+    assert_eq!(scroll.pixels(), 12.0);
+    t.pump_for(Duration::from_secs(1));
+    assert_eq!(
+        scroll.pixels(),
+        0.0,
+        "the owner that serves it now settles it"
+    );
+    t.finish();
+}
+
+#[test]
+fn a_reversed_wheel_steps_the_way_the_packet_points() {
+    let scroll = ScrollController::new();
+    let mut t = show(VIEW, VIEW, items(&scroll, 32.0).reverse(true));
+    t.perform(&notch(-50.0));
+    t.pump_for(Duration::from_millis(150));
+    assert_eq!(scroll.pixels(), 32.0, "up is further along it");
+    t.perform(&arrow("ArrowUp"));
+    t.pump();
+    assert_eq!(scroll.pixels(), 64.0);
+    t.perform(&notch(50.0));
+    t.pump_for(Duration::from_millis(150));
+    assert_eq!(scroll.pixels(), 32.0);
+    t.finish();
+}
+
+#[test]
+fn an_arrow_on_the_way_of_a_notch_leaves_a_plain_list_as_it_was() {
+    let scroll = ScrollController::new();
+    let content = SingleChildScrollView::new()
+        .controller(scroll.clone())
+        .child(Focus::new(SizedBox::new(VIEW, 2000.0)).autofocus(true));
+    let mut t = show(VIEW, VIEW, content);
+    t.perform(&notch(50.0));
+    t.perform(&arrow("ArrowUp"));
+    t.pump_for(Duration::from_millis(400));
+    assert_eq!(
+        scroll.pixels(),
+        50.0,
+        "the list is at its start, and the notch goes on"
+    );
+    t.finish();
+}
+
+#[test]
+fn what_is_left_of_a_detent_counts_from_the_item_it_stepped_to() {
+    let ms = Duration::from_millis;
+    let scroll = ScrollController::new();
+    let mut laid = laid(items(&scroll, 32.0));
+    turn(&laid, 1.25);
+    run(&mut laid, ms(200));
+    assert_eq!(scroll.pixels(), 32.0);
+    turn(&laid, 0.75);
+    run(&mut laid, ms(200));
+    assert_eq!(
+        scroll.pixels(),
+        64.0,
+        "a quarter was left of the first turn"
+    );
+
+    let last = 32.0 * f64::from(ITEMS - 1);
+    scroll.jump_to(last).expect("it is laid out");
+    run(&mut laid, ms(20));
+    turn(&laid, -0.75);
+    turn(&laid, 1.0);
+    turn(&laid, -0.25);
+    run(&mut laid, ms(200));
+    assert_eq!(
+        scroll.pixels(),
+        last,
+        "a turn past the last item drops what was carried back from it"
+    );
+    turn(&laid, -0.75);
+    run(&mut laid, ms(200));
+    assert_eq!(scroll.pixels(), last - 32.0);
+}
+
+#[test]
+fn a_policy_that_asks_for_the_spring_gets_it() {
+    let scroll = ScrollController::new();
+    let policy: SharedSnapPolicy = Rc::new(Items {
+        extent: 32.0,
+        travel: SnapTravel::Spring,
+    });
+    let mut t = show(VIEW, VIEW, view(&scroll, 32.0, policy));
+    fling(&mut t, 3000.0);
+    let mut last = scroll.pixels();
+    let mut fastest = 0.0_f64;
+    for _ in 0..180 {
+        t.pump();
+        fastest = fastest.max((scroll.pixels() - last) / FRAME.as_secs_f64());
+        last = scroll.pixels();
+    }
+    assert!(
+        fastest > 4000.0,
+        "a spring over 47 items outruns the finger, at {fastest}"
+    );
+    assert_eq!(scroll.pixels() % 32.0, 0.0);
+    t.finish();
 }

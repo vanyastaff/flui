@@ -521,15 +521,33 @@ impl ScrollSequence {
     }
 
     /// Settle the leaf from rest as a run of this sequence, once, if a
-    /// packet left it to: the owner that serves it now settles it.
-    fn settle_leaf(self: &Rc<Self>, failure: &mut FirstPanic) {
-        if !self.owes_leaf_settle.replace(false) {
+    /// packet left it to: the owner that serves it now settles it. While a
+    /// notch's run of this sequence still moves the leaf the settle stays
+    /// owed: the run settles it where it ends
+    /// ([`settle_leaf`](Self::settle_leaf) again), since a participant may
+    /// have left it short of its target.
+    pub(crate) fn settle_leaf(self: &Rc<Self>, failure: &mut FirstPanic) {
+        let leaf = self.leaf.borrow().upgrade();
+        if !self.owes_leaf_settle.get() || leaf.as_ref().is_some_and(|leaf| leaf.runs(self)) {
             return;
         }
-        let leaf = self.leaf.borrow().upgrade();
+        self.owes_leaf_settle.set(false);
         if let Some(leaf) = leaf {
             leaf.settle_wheel(self, failure);
         }
+    }
+
+    /// Whether the leaf still settles once the packets fall quiet or the
+    /// latch ends.
+    pub(crate) fn owes_leaf_settle(&self) -> bool {
+        self.owes_leaf_settle.get()
+    }
+
+    /// The packets no longer say when they fall quiet: the settle waits for
+    /// the latch's end.
+    pub(crate) fn settle_leaf_with_latch(&self) {
+        let quiet = self.quiet.borrow_mut().take();
+        drop(quiet);
     }
 
     /// Arm the deadline of `slot` for `due` on `arena`'s owner clock.

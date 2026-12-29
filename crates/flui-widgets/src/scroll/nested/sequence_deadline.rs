@@ -156,6 +156,8 @@ pub(super) fn follow_latch(
     sequence.owe_leaf_settle(rest != WheelRest::WhereItIs);
     if rest == WheelRest::WhenQuiet {
         sequence.settle_leaf_at(arena, arena.now() + QUIET_SETTLE);
+    } else {
+        sequence.settle_leaf_with_latch();
     }
     match end {
         ScrollLatchEnd::IdleAt(due) => sequence.lapse_at(arena, due),

@@ -29,7 +29,7 @@
 //!
 //! # Runs
 //!
-//! A release starts a `ScrollPhysics` ballistic simulation (or a spring to a
+//! A release starts a `ScrollPhysics` ballistic simulation (or a run to a
 //! [`SnapPolicy`] target) on the scrollable's one
 //! `AnimationController`, registered with the ambient [`VsyncScope`] so the
 //! binding ticks it each frame. Each tick is a step of the sequence that
@@ -70,6 +70,7 @@ use std::time::Duration;
 use flui_animation::{Animation, AnimationController, AnimationStatus, DrivenController, Vsync};
 use flui_foundation::Listenable;
 use flui_foundation::geometry::{Axis, DevicePixelRatio, Point, Rect, Vec2};
+use flui_foundation::panic::FirstPanic;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::pipeline::{PipelineOwner, WeakPipelineCell};
@@ -1015,14 +1016,13 @@ impl ViewState<Scrollable> for ScrollableState {
                     .boxed()
             });
         // A press joins as a hold only while motion it catches moves the
-        // scrollable: a wheel's easing goes on under a click, which
+        // scrollable, or is about to settle it: a wheel's easing goes on under a click, which
         // reaches the content.
         let listener = match &self.hold {
             Some((_, hold)) => {
                 let (moving, catching) = (fling_controller, Rc::clone(&applied.owner));
                 listener.recognizer_when(hold, move |dispatch| {
-                    moving.is_animating()
-                        && catching.catchable()
+                    (moving.is_animating() && catching.catchable() || catching.awaits_settle())
                         && match dispatch.local {
                             PointerEvent::Down(down) => {
                                 devices == PointerKindSet::all()
@@ -1341,8 +1341,10 @@ impl ScrollableState {
         let carried = Rc::clone(&self.carried_detents);
         let owner_wheel = Rc::clone(&applied.owner);
         move |data: &ScrollEvent| {
-            let mut rest = WheelRest::WhereItIs;
-            let handled = (|| {
+            // None once a snap policy failed to say: the sequence keeps what it owes.
+            let mut rest = Some(WheelRest::WhereItIs);
+            let mut failure = FirstPanic::new();
+            let handled = failure.contain(|| {
                 // A wheel does not drag to an anchor: it scrolls what
                 // encloses the anchored drag.
                 if anchored {
@@ -1383,14 +1385,15 @@ impl ScrollableState {
                 let heading = live.map(|motion| owner_wheel.heading().unwrap_or(motion.target));
                 // The target the wheel stands on or goes to, where the snap
                 // policy counts in them.
+                rest = None;
                 let item = owner_wheel.step_from(heading.unwrap_or(pixels), 0);
-                if item != ItemStep::Distance {
-                    rest = if data.phase.is_none() {
-                        WheelRest::WhenQuiet
-                    } else {
-                        WheelRest::AtLatchEnd
-                    };
-                }
+                rest = Some(match item {
+                    ItemStep::To(_) if data.phase.is_none() => WheelRest::WhenQuiet,
+                    ItemStep::To(_) => WheelRest::AtLatchEnd,
+                    ItemStep::Distance => WheelRest::WhereItIs,
+                    // The policy cannot say where the wheel stands.
+                    ItemStep::Refused => return EventPropagation::Continue,
+                });
                 let pointer = data.position.get();
                 let pointer = Point::new(pointer.x, pointer.y);
                 let device = ScrollDevice::Pointer {
@@ -1547,11 +1550,14 @@ impl ScrollableState {
                 wheel_motion.borrow_mut().take();
                 owner_wheel.end_wheel_pulse();
                 EventPropagation::Stop
-            })();
+            });
             // Moved or not, the packet tells the sequence this leaf
             // leads for its latch where the latch ends.
-            owner_wheel.wheel_latch(rest);
-            handled
+            if let Some(rest) = rest {
+                failure.contain(|| owner_wheel.wheel_latch(rest));
+            }
+            failure.resume();
+            handled.unwrap_or(EventPropagation::Stop)
         }
     }
 

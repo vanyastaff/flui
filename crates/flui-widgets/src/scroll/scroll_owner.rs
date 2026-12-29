@@ -38,6 +38,7 @@ use flui_rendering::view::{OffsetWriteCause, ScrollOffsetWriter, ScrollPosition}
 use flui_scheduler::PostFrameHandle;
 use flui_semantics::ActionOutcome;
 
+use super::item_step::ItemStep;
 use super::nested::presentation_device_pixel_ratio;
 use super::nested::{
     Acceptance, ChainNode, Handoff, OverscrollBehavior, Participant, PlaneSource, ScrollCause,
@@ -1797,6 +1798,9 @@ impl ScrollOwner {
                     failure.resume();
                     return;
                 }
+                // A participant took of the notch's steps: the leaf stands short of
+                // its target.
+                sequence.settle_leaf(&mut failure);
             }
             let reason = if rested {
                 sequence.end_reason()
@@ -1946,6 +1950,14 @@ impl ScrollOwner {
         });
     }
 
+    /// Whether a run of `sequence` moves this leaf now.
+    pub(crate) fn runs(&self, sequence: &Rc<ScrollSequence>) -> bool {
+        self.driving
+            .borrow()
+            .as_ref()
+            .is_some_and(|driving| driving.run.is_some() && Rc::ptr_eq(&driving.sequence, sequence))
+    }
+
     /// The packets of `sequence` fell quiet, or its latch ended, and left the
     /// leaf between two targets of its snap policy: it settles from rest, as
     /// a run of the sequence. Nothing where something else moves the leaf by
@@ -1956,12 +1968,24 @@ impl ScrollOwner {
         failure: &mut FirstPanic,
     ) {
         let leads = self.driving.borrow().as_ref().is_some_and(|driving| {
-            driving.position == 0
-                && driving.run.is_none()
-                && Rc::ptr_eq(&driving.sequence, sequence)
+            driving.position == 0 && Rc::ptr_eq(&driving.sequence, sequence)
         });
-        if self.alive.get() && leads && self.rests() {
+        if self.alive.get() && leads && !self.runs_motion() && self.contact().is_none() {
             let _ = self.start_run(sequence, 0, 0.0, self.device_pixel_ratio(), failure);
+        }
+    }
+
+    /// Whether a wheel left this leaf between two targets and it is about to
+    /// settle: to the user the scroll still goes on, so a press catches it
+    /// as it catches the settle.
+    pub(crate) fn awaits_settle(&self) -> bool {
+        let owes =
+            self.driving.borrow().as_ref().is_some_and(|driving| {
+                driving.run.is_none() && driving.sequence.owes_leaf_settle()
+            });
+        owes && {
+            let pixels = self.controller.pixels();
+            (self.rests_at(pixels, self.device_pixel_ratio()) - pixels).abs() >= AT_TARGET
         }
     }
 
@@ -2423,9 +2447,12 @@ impl ScrollOwner {
         let position = self.controller.position();
         let target = target.clamp(position.min_scroll_extent(), position.max_scroll_extent());
         let old = self.controller.pixels();
-        // On the way of a notch the key still counts: it takes the leaf back
-        // to where it stands.
-        if target == old && self.notch_heading().is_none_or(|heading| heading == old) {
+        // Under a policy that steps, a key on the way of a notch still counts:
+        // it takes the leaf back to where it stands.
+        if target == old
+            && (self.step_from(old, 0) == ItemStep::Distance
+                || self.notch_heading().is_none_or(|heading| heading == old))
+        {
             return MoveOutcome::Unmoved;
         }
         let mut failure = FirstPanic::new();
