@@ -32,10 +32,10 @@ use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{Column, GestureDetector, SizedBox, Text};
+use flui_sdk::widgets::{Column, GestureDetector, SizedBox, Text, WidgetsApp};
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::{Pointer, tap_at};
-use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec, find, matcher};
 
 #[derive(Clone, StatelessView)]
 struct DrawerFlingProfile {
@@ -1526,4 +1526,59 @@ pub fn drawer_slides_without_rebuilding_per_frame() {
             "closing value ticks do not rebuild"
         );
     }
+}
+
+/// An open drawer has the focus as a dialog does: Tab goes round its controls and past none of the
+/// page it covers, Escape closes it, and the focus is back on the button that opened it.
+pub fn an_open_drawer_has_the_focus_until_it_closes() {
+    const ITEMS: [&str; 2] = ["Inbox", "Sent"];
+    let slot: Rc<RefCell<Option<DrawerHandle>>> = Rc::new(RefCell::new(None));
+    let panel = || {
+        let item = |label| TextButton::new(Text::new(label)).on_pressed(|_ctx| {});
+        Drawer::new().child(Column::new(ITEMS.map(|label| item(label).boxed()).to_vec()))
+    };
+    let probe = HandleProbe {
+        slot: Rc::clone(&slot),
+    };
+    let page = Scaffold::new().drawer(panel()).body(probe);
+    let mut t = mount(WidgetsApp::new(light(page)), 400, 800);
+    let handle = slot.borrow().clone().expect("the page built");
+    let has_focus = |t: &mut Tester, label| t.expect(&find::button(label), matcher::focused());
+
+    t.press_keys(&["Tab"]);
+    has_focus(&mut t, MENU);
+    t.press_keys(&["Enter"]);
+    t.settle();
+    assert!(handle.is_drawer_open(), "Enter pressed the button");
+    for label in [ITEMS[0], ITEMS[1], ITEMS[0]] {
+        has_focus(&mut t, label);
+        t.press_keys(&["Tab"]);
+    }
+
+    t.press_keys(&["Escape"]);
+    assert!(!handle.is_drawer_open(), "Escape closed it");
+    has_focus(&mut t, MENU);
+    // The panel is still sliding out.
+    t.press_keys(&["Tab"]);
+    has_focus(&mut t, END_MENU);
+    t.settle();
+    has_focus(&mut t, END_MENU);
+
+    // One that closes before a frame mounted its panel takes nothing.
+    t.replace_root(WidgetsApp::new(light(
+        Scaffold::new()
+            .drawer(panel())
+            .body(TextButton::new(Text::new("Blink")).on_pressed({
+                let handle = handle.clone();
+                move |_ctx| {
+                    handle.open_drawer();
+                    handle.close_drawer();
+                }
+            })),
+    )));
+    t.settle();
+    t.press_keys(&["Tab", "Enter"]);
+    t.settle();
+    has_focus(&mut t, "Blink");
+    t.finish();
 }

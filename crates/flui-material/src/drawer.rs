@@ -47,6 +47,7 @@ use flui_sdk::widgets::{
     LayoutBuilder, SizedBox, SlideTransition, Stack,
 };
 
+use crate::drawer_focus::DrawerFocus;
 use crate::horizontal_side::HorizontalSide;
 use crate::material::Material;
 use crate::shape::MaterialShape;
@@ -170,6 +171,11 @@ fn end_rounded_shape(side: HorizontalSide) -> MaterialShape {
 /// An empty or unusable extent ignores movement and settles by position without
 /// dividing velocity by that extent.
 ///
+/// ## The keyboard
+///
+/// An open drawer has the focus: Tab goes round its controls and not to the page it covers, and
+/// Escape closes it where a tap on the scrim does. As it closes, the focus goes back to what had it.
+///
 /// ## Start and end are reading edges
 ///
 /// `DrawerController::build` resolves its [`DrawerAlignment`] against the
@@ -187,8 +193,8 @@ fn end_rounded_shape(side: HorizontalSide) -> MaterialShape {
 /// `theme_data.rs`'s scope note), the `AppBar` auto-hamburger, the
 /// semantics of an open drawer (the panel is not wrapped in a
 /// [`flui_sdk::widgets::BlockSemantics`], so the page under it stays
-/// published, and the scrim has no label), `FocusScope` (no focus trap inside an open drawer
-/// yet), and local-history back-dismissal (`LocalHistoryEntry` — this
+/// published, and the scrim has no label),
+/// and local-history back-dismissal (`LocalHistoryEntry` — this
 /// support has no `ModalRoute`-integrated history-entry mechanism to hang
 /// it on). `RepaintBoundary` is also skipped — a paint-layer optimization
 /// hint with no observable behavior difference for this crate's tests.
@@ -625,6 +631,8 @@ impl std::fmt::Debug for DrawerController {
 /// while [`DrawerControllerState`] itself stays the single `&self` the
 /// [`GlobalKey`] bridge and `ViewState` lifecycle both operate on.
 struct DrawerControllerCore {
+    /// Keeps the focus in the open panel.
+    focus: DrawerFocus,
     controller: AnimationController,
     /// The open state `on_open_changed` was last called with, recorded by
     /// every report. It starts `false` regardless of the controller's initial
@@ -666,6 +674,7 @@ impl DrawerControllerCore {
     /// Records `opened` as reported, then calls `on_open_changed` with it.
     fn notify_open_changed(&self, opened: bool) {
         self.reported_open.set(opened);
+        self.focus.follow(opened);
         let callback = self.on_open_changed.borrow().clone();
         if let Some(callback) = callback {
             callback(opened);
@@ -800,6 +809,7 @@ impl StatefulView for DrawerController {
                 panel_width: Cell::new(self.panel_width),
                 on_open_changed: RefCell::new(None),
                 rebuild: ctx.rebuild_handle(),
+                focus: DrawerFocus::new(ctx),
             }),
             controller,
         }
@@ -809,6 +819,9 @@ impl StatefulView for DrawerController {
 impl ViewState<DrawerController> for DrawerControllerState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.did_change_dependencies(ctx);
+        if self.core.controller.value() > 0.0 {
+            self.core.focus.follow(true);
+        }
 
         // Status changes rebuild the panel's admission as a run starts or
         // settles. Closed admission depends on position and run ownership;
@@ -837,6 +850,7 @@ impl ViewState<DrawerController> for DrawerControllerState {
             return;
         }
         if new_view.is_open != old_view.is_open {
+            self.core.focus.follow(new_view.is_open);
             let _ = self
                 .core
                 .controller
@@ -955,13 +969,18 @@ fn open_panel(
         FadeTransition::new(Rc::clone(&animation))
             .child(SizedBox::expand().child(ColoredBox::new(view.scrim_color.unwrap_or(BLACK54)))),
     );
+    let dismiss = view.barrier_dismissible.then(|| {
+        let close_core = Rc::clone(core);
+        move || close_core.close()
+    });
     let position = Tween::new(
         TranslationFraction::new(-side.inward(), 0.0),
         TranslationFraction::ZERO,
     )
     .animate(animation);
-    let panel = Align::new(side.center_alignment())
-        .child(SlideTransition::new(Rc::new(position)).child(view.child.clone()));
+    let panel = Align::new(side.center_alignment()).child(
+        SlideTransition::new(Rc::new(position)).child(core.focus.host(view.child.clone(), dismiss)),
+    );
 
     DrawerSideScope {
         side,

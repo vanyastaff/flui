@@ -11,13 +11,15 @@ use flui_foundation::geometry::{Axis, Size};
 use flui_foundation::{TextDirection, ValueKey, ViewKey as _};
 use flui_interaction::focus::FocusNode;
 use flui_objects::{WheelItemExtent, WheelShape};
+use flui_painting::DrawOp;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::ActionSequence;
-use flui_protocol::wire::ActionName;
+use flui_protocol::locator::Locator;
+use flui_protocol::wire::{self, ActionName};
 use flui_testing::a11y::{Action, ActionData, ActionRequest, NodeId, Role, TreeId};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Keys, Wheel};
-use flui_testing::scenario::{FRAME, HeldPointer, Tester, find};
+use flui_testing::scenario::{FRAME, Find, HeldPointer, Tester, find, matcher};
 use flui_view::prelude::*;
 use flui_view::{BuildContext, IntoView};
 use flui_widgets::{
@@ -1172,4 +1174,46 @@ fn an_empty_wheel_has_no_numeric_position() {
     let slider = tree.find(Role::Slider).expect("the position");
     assert_eq!(slider.raw().numeric_value(), None);
     assert!(!slider.supports_action(Action::SetValue));
+}
+
+#[test]
+fn tab_stops_at_each_wheel_and_the_arrows_turn_the_one_it_stops_at() {
+    let hours = ListWheelController::with_initial_item(7);
+    let minutes = ListWheelController::with_initial_item(30);
+    let half = |controller: &ListWheelController, label| {
+        let wheel = wheel(controller, 60, ITEM).semantic_label(label);
+        SizedBox::new(VIEW, VIEW / 2.0).child(wheel)
+    };
+    let mut t = mount(Column::new((
+        half(&hours, "Hours"),
+        half(&minutes, "Minutes"),
+    )));
+    t.pump();
+    let bands = |t: &mut Tester| {
+        let list = t.frame().draw_list();
+        list.iter()
+            .filter(|op| matches!(op.op, DrawOp::DRRect { .. }))
+            .count()
+    };
+    assert_eq!(bands(&mut t), 0, "nothing has the focus");
+    let named = |label| Find::from_locator(Locator::role(wire::Role::Slider).name(label));
+
+    t.press_keys(&["Tab"]);
+    t.expect(&named("Hours"), matcher::focused());
+    assert_eq!(bands(&mut t), 2, "the two bands of a ring");
+    t.press_keys(&["ArrowDown"]);
+    t.pump_for(LONG);
+    rests_on(&mut t, &hours, 8);
+
+    t.press_keys(&["Tab"]);
+    t.expect(&named("Minutes"), matcher::focused());
+    t.press_keys(&["End"]);
+    t.pump_for(LONG);
+    let selected = [&hours, &minutes].map(ListWheelController::selected_item);
+    assert_eq!(selected, [Some(8), Some(59)]);
+
+    // Assistive technology focuses a wheel by the node that has its value.
+    t.semantics_action(&named("Hours"), ActionName::Focus);
+    t.pump();
+    t.expect(&named("Hours"), matcher::focused());
 }

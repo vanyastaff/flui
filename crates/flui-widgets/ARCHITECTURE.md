@@ -2907,7 +2907,9 @@ farther than the step and never farther out
 a residual on from within half a device pixel, however long the list
 (`a_run_short_of_the_edge_of_a_long_list_hands_nothing_on`).
 
-Keyboard: a `Scrollable` wraps its output in a `Focus` that is not a Tab stop
+Keyboard: a `Scrollable` wraps its output in a `Focus` that is not a Tab stop, except a list wheel,
+whose position node publishes the focus and has the ring
+(`tab_stops_at_each_wheel_and_the_arrows_turn_the_one_it_stops_at`)
 (`skip_traversal`, no semantics node) and is focused by `autofocus` or by a drag. Its key
 handler maps arrows along the axis (line step; orientation and RTL through the resolved axis
 direction), PageUp/PageDown and Space/Shift+Space (0.8 viewport, vertical axis), Home and End
