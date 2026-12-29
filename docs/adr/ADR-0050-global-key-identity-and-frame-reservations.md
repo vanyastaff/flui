@@ -3,6 +3,7 @@
 - **Status:** Accepted (2026-08-24)
 - **Date:** 2026-08-24
 - **Revised:** 2026-12-24: §2 and §3 say that a child that left the tree keeps its record, which the verification passes over, where the text had a withdrawal of the reservation; §2b says that a robbery is passed over there too when its victim declared the key, in whichever order, and that a lazy host consents to one when it goes through its items
+- **Revised:** 2026-12-29: §3 says where the boundary is in a frame whose layout builds children.
 - **Supersedes in part:** ADR-0043 §2 (hash-keyed `GlobalKey` authorities become key-identity-keyed)
 - **Related:** [ADR-0043](ADR-0043-presentation-bundled-trees-and-realm-globalkey-scope.md) (the two `GlobalKey` authorities — this ADR corrects its "key hash → …" wording to "key → …" and adds the per-frame ledgers alongside them); [ADR-0027](ADR-0027-owner-affine-ui-realms.md) (owner-affine UI runtimes)
 - **Issue:** #531 — verify GlobalKey reservations by identity at frame finalization
@@ -72,6 +73,8 @@ The two ledgers do not double-report: the verification passes over a robbery who
 A key claimed twice is a duplicate. A parent that declares the same child again makes the same claim, not a second: two lazy lists that hold one key take the element from each other in each pass of the frame's layout, and end in one report. A duplicate includes one parent claiming it for two different children, which Flutter skips here (`framework.dart:3248`) and leaves to `_debugVerifyIllFatedPopulation`, its registry-watching third mechanism. FLUI has no third mechanism to leave it to, and the shape is reachable: the eager same-parent check in `retake_active_global_key` is debug-only, so in release the second attachment mounts a genuine second element under one key. Skipping it here would make "reports in every profile" false exactly where it matters.
 
 Repair runs **before** the report is recorded: any parent still listing the contested child that is not its real parent has that edge dropped. A dangling child edge makes teardown cascade secondary failures on top of the real one, which is the same reason Flutter calls `forgetChild` there. Today the production graft already unlinks before it relinks, so the repair is usually a no-op — it is there so a report never leaves the tree worse than it found it.
+
+A frame with a layout builder or a lazy host, whose children are built during its layout, has this boundary after the layout: an element the build let go waits for the child that may claim it.
 
 Reservations are cleared by the same pass. A key legally moving from parent A in one frame to parent B in the next therefore sees a single claimant per frame and is never reported.
 

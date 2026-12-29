@@ -1523,6 +1523,23 @@ the cases of the test at crates/flui-view/tests/persist.rs:545:17 passed without
 - A missed goal is a generator to steer, or a state that cannot be: then the goal goes, and the
   assertion that waited for it too.
 
+### Random widget trees
+
+`crates/flui-widgets/tests/random_trees.rs` edits a random tree of nineteen kinds of widgets for ten
+frames and mounts the same tree afresh beside it after each. The two windows must be the same at
+every seam of a frame, from the views built to the commands drawn, and an item keeps its state while
+it stands at its place or goes elsewhere by a `GlobalKey`. A failure prints the seed, the edits and the
+tree, and is run again by its seed:
+
+```bash
+FLUI_RANDOM_TREES=260..261 cargo nextest run -p flui-widgets --all-features -E 'test(a_tree_under_edits)'
+```
+
+A pull request runs sixty trees, in about two seconds; `weekly.yml` runs 20,000 that no run has seen. What
+one of them finds is kept as a test of the crate that owns the line, without widgets where it can be, and
+not as a seed: the model grows, and the seed becomes another tree. A new widget, or a new way a widget
+builds its children, is a `Kind` of the model.
+
 ### Accessibility
 
 `laid.enable_semantics()` then `laid.a11y_tree()` (`HeadlessHost::enable_semantics` then

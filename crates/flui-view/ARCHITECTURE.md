@@ -553,10 +553,12 @@ listener or another thread queued after the frame's drain, a frame early. It
 continues the frame's report and re-entry budget (`build_scope_impl`, not
 `build_scope`): an element capped earlier in the frame (Decision 2) is capped
 again, and what the build's own disposals schedule waits for the next frame.
-Two cases still wait a frame: a finalization a layout builder or a lazy
-sliver's child service runs during layout (they call `finalize_tree`), and a
-target under a layout builder's scope, which the build moves to the scope's
-queue. The build runs inside the runtime's `Finalize` segment phase, so a panic
+A window with a layout builder or a lazy host finalizes after its layout
+instead, since a child they build there may claim an element that the frame's
+build let go: `settle_layout_with_builders` runs its passes, finalizes once,
+builds what the disposals scheduled and lays that out, once too. The build
+runs inside the runtime's `Finalize` segment phase where no layout may claim
+anything, so a panic
 it raises is reported in that phase. Flutter unmounts the inactive elements
 under `lockState` and asserts on a `markNeedsBuild` there
 (`flutter/flutter@3.50.3`, `packages/flutter/lib/src/widgets/framework.dart:3362`
