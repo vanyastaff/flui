@@ -126,16 +126,12 @@ const LEADING_WIDTH: f64 = DEFAULT_TOOLBAR_HEIGHT;
 ///   of the body under the bar.
 /// - `flexibleSpace` — stacked behind the toolbar+bottom; no consumer or
 ///   support for it here yet.
-/// - **Named limitation: no shadow suppression at a nonzero elevation.**
-///   The M3 app bar casts no shadow even when an explicit `elevation`
-///   override raises it above `0`: its shadow and surface-tint colors are
-///   transparent, and the surface communicates elevation through a tonal
-///   color shift instead (M3's elevation overlay), not a drop shadow.
-///   [`crate::Material`] has no `shadow_color` setter yet (see [`Material`]'s
-///   docs' `surfaceTintColor` section for the matching gap), so this
-///   this crate cannot suppress it — an `AppBar::new().elevation(4.0)` here
-///   casts a real shadow the M3 spec would not. Revisit once `Material` grows
-///   `shadow_color`.
+///
+/// ## Shadow
+///
+/// The M3 bar casts no shadow at any elevation: its default
+/// [`shadow_color`](Self::shadow_color) is transparent. An
+/// `AppBar::new().elevation(4.0)` shows one once it names a color.
 ///
 /// ## Implied leading: a `BackButton`, no `DrawerButton`
 ///

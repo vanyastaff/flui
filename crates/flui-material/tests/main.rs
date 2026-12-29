@@ -1269,6 +1269,14 @@ fn surface_contracts() {
             material::a_material_without_a_color_paints_the_theme_surface,
         ),
         (
+            "material::an elevated surface casts its shadow in the color it is given",
+            material::an_elevated_surface_casts_its_shadow_in_the_color_it_is_given,
+        ),
+        (
+            "material::a shadow follows the theme",
+            material::a_shadow_follows_the_theme,
+        ),
+        (
             "card::card theme slot reaches the mounted materials color and elevation",
             card::card_theme_slot_reaches_the_mounted_materials_color_and_elevation,
         ),

@@ -33,7 +33,7 @@ use crate::theme::Theme;
 /// `default_style` holds the M3 outlined-button defaults, narrowed to the
 /// slots [`ButtonStyle`] carries — see [`ButtonStyle`]'s docs. Populated:
 /// `text_style`, `background_color` (constant transparent), `foreground_color`,
-/// `overlay_color`, `elevation` (constant `0.0`), `padding`, `minimum_size`,
+/// `overlay_color`, `elevation` (constant `0.0`), `shadow_color`, `padding`, `minimum_size`,
 /// `maximum_size`, `side`, `shape`. The M3 defaults set no `fixed_size`, so
 /// that field is left unset here.
 ///

@@ -43,19 +43,12 @@ const DEFAULT_MARGIN: f64 = 4.0;
 /// |---|---|
 /// | `color` | `ColorScheme.surfaceContainerLow` |
 /// | `shadowColor` | `ColorScheme.shadow` |
-/// | `surfaceTintColor` | transparent |
 /// | `elevation` | `1.0` |
 /// | `shape` | rounded rectangle, radius `12.0` |
 /// | `clipBehavior` | `Clip::None` |
 /// | `margin` | `EdgeInsets::all(4.0)` |
 ///
-/// `M3 ColorScheme.shadow` is opaque black in both the light and dark
-/// baselines (`color_scheme.rs`'s `shadow: Color::from_argb(0xFF00_0000)`),
-/// which is exactly [`Material`]'s own built-in shadow color (it has no
-/// `shadow_color` setter — see that module's docs) — so no plumbing gap
-/// exists there. A transparent surface tint is the same named
-/// deferral [`Material`] already carries (no theme-driven surface-tint
-/// overlay support yet); nothing new to defer here.
+/// A card has no surface tint: see [`Material`]'s "No surface tint".
 ///
 /// The M3 card also wraps the child in two `Semantics` nodes (semantic
 /// container / explicit child nodes) and threads a border-on-foreground flag
@@ -72,8 +65,6 @@ const DEFAULT_MARGIN: f64 = 4.0;
 ///   `ColorScheme.surface` + an `OutlinedBorder` side in
 ///   `ColorScheme.outlineVariant` for outlined) but nothing is wired.
 /// - **`borderOnForeground`**, **`semanticContainer`** — see above.
-/// - **`shadowColor`/`surfaceTintColor` overrides** — not exposed as builder
-///   methods, because [`Material`] has nowhere to put them yet.
 #[derive(Clone, StatelessView)]
 pub struct Card {
     color: Option<Color>,

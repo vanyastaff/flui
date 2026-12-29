@@ -8,11 +8,18 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use flui_material::{Material, MaterialShape, Theme, ThemeData};
+use flui_material::{
+    AppBar, AppBarThemeData, ButtonStyle, Card, CardThemeData, Dialog, DialogThemeData, Drawer,
+    ElevatedButton, ElevatedButtonThemeData, Material, MaterialShape, NavigationBar,
+    NavigationBarThemeData, NavigationDestination, Theme, ThemeData,
+};
 use flui_objects::RenderPhysicalModel;
 use flui_protocol::geometry::LogicalPoint;
+use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
-use flui_sdk::widgets::{ColoredBox, GestureDetector, SizedBox};
+use flui_sdk::view::BoxedView;
+use flui_sdk::view::prelude::*;
+use flui_sdk::widgets::{ColoredBox, GestureDetector, SizedBox, Text, WidgetStateProperty};
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
@@ -99,5 +106,181 @@ pub fn a_material_without_a_color_paints_the_theme_surface() {
         painted_color(&mut t),
         ThemeData::light().color_scheme.surface
     );
+    t.finish();
+}
+
+/// The colors of the shadows the last frame draws, in paint order.
+fn shadow_colors(t: &mut Tester) -> Vec<Color> {
+    let commands = t.frame().draw_list();
+    let shadow = |op: &DrawOp| match op {
+        DrawOp::Shadow { color, .. } => Some(*color),
+        _ => None,
+    };
+    commands
+        .iter()
+        .filter_map(|command| shadow(&command.op))
+        .collect()
+}
+
+/// The widget's shadow color wins over its component theme's, and that over the M3 default: the
+/// theme's `color_scheme.shadow`, or no shadow at all for a bar, a dialog and a drawer.
+///
+/// Fails against a surface whose shadow is black whatever it is given.
+pub fn an_elevated_surface_casts_its_shadow_in_the_color_it_is_given() {
+    let (scheme, themed, own) = (Color::RED, Color::GREEN, Color::BLUE);
+    let plain = {
+        let mut theme = ThemeData::light();
+        theme.color_scheme.shadow = scheme;
+        theme
+    };
+    let component = {
+        let mut theme = plain.clone();
+        theme.app_bar_theme = Some(AppBarThemeData {
+            shadow_color: Some(themed),
+            ..AppBarThemeData::default()
+        });
+        theme.card_theme = Some(CardThemeData {
+            shadow_color: Some(themed),
+            ..CardThemeData::default()
+        });
+        theme.dialog_theme = Some(DialogThemeData {
+            shadow_color: Some(themed),
+            ..DialogThemeData::default()
+        });
+        theme.navigation_bar_theme = Some(NavigationBarThemeData {
+            shadow_color: Some(themed),
+            ..NavigationBarThemeData::default()
+        });
+        theme.elevated_button_theme = Some(ElevatedButtonThemeData {
+            style: Some(ButtonStyle {
+                shadow_color: Some(WidgetStateProperty::all(Some(themed))),
+                ..ButtonStyle::default()
+            }),
+        });
+        theme
+    };
+
+    type Build = fn(Option<Color>) -> BoxedView;
+    /// `$view` with the shadow color, where there is one.
+    macro_rules! shadowed {
+        ($view:expr) => {
+            |own| {
+                let view = $view;
+                match own {
+                    Some(color) => view.shadow_color(color).boxed(),
+                    None => view.boxed(),
+                }
+            }
+        };
+    }
+    let destinations = || {
+        ["Mail", "Chat"]
+            .map(|label| NavigationDestination::new(SizedBox::new(24.0, 24.0), label))
+            .to_vec()
+    };
+    // The surface, the shadow it casts by default, and the one of its component theme.
+    let cases: [(
+        &str,
+        Box<dyn Fn(Option<Color>) -> BoxedView>,
+        Option<Color>,
+        Option<Color>,
+    ); 7] = [
+        (
+            "a surface",
+            Box::new(shadowed!(Material::new().elevation(4.0)) as Build),
+            Some(scheme),
+            Some(scheme),
+        ),
+        (
+            "a card",
+            Box::new(shadowed!(Card::new()) as Build),
+            Some(scheme),
+            Some(themed),
+        ),
+        (
+            "an app bar",
+            Box::new(shadowed!(AppBar::new().elevation(4.0)) as Build),
+            None,
+            Some(themed),
+        ),
+        (
+            "a dialog",
+            Box::new(shadowed!(Dialog::new().child(SizedBox::new(40.0, 40.0))) as Build),
+            None,
+            Some(themed),
+        ),
+        (
+            "a drawer",
+            Box::new(shadowed!(Drawer::new()) as Build),
+            None,
+            None,
+        ),
+        (
+            "a navigation bar",
+            Box::new(move |own| shadowed!(NavigationBar::new(destinations()))(own)),
+            None,
+            Some(themed),
+        ),
+        (
+            "an elevated button",
+            Box::new(|own: Option<Color>| {
+                let button = ElevatedButton::new(Text::new("Send")).on_pressed(|_ctx| {});
+                match own {
+                    Some(color) => button
+                        .style(ButtonStyle {
+                            shadow_color: Some(WidgetStateProperty::all(Some(color))),
+                            ..ButtonStyle::default()
+                        })
+                        .boxed(),
+                    None => button.boxed(),
+                }
+            }),
+            Some(scheme),
+            Some(themed),
+        ),
+    ];
+    for (name, build, by_default, by_theme) in cases {
+        let show = |theme: &ThemeData, own| {
+            let mut t = Tester::mount_in(
+                Theme::new(theme.clone(), build(own)),
+                TestWindow::new(WindowSpec::new(600, 400)),
+            );
+            let colors = shadow_colors(&mut t);
+            t.finish();
+            colors
+        };
+        let expected = |color: Option<Color>| Vec::from_iter(color);
+        assert_eq!(
+            show(&plain, None),
+            expected(by_default),
+            "{name}, by default"
+        );
+        assert_eq!(
+            show(&component, None),
+            expected(by_theme),
+            "{name}, by its theme"
+        );
+        assert_eq!(show(&component, Some(own)), [own], "{name}, by its own");
+        assert_eq!(
+            show(&component, Some(Color::TRANSPARENT)),
+            [],
+            "{name}, without one"
+        );
+    }
+}
+
+/// A shadow in the theme's color follows a change of the theme.
+pub fn a_shadow_follows_the_theme() {
+    let theme = |shadow| {
+        let mut theme = ThemeData::light();
+        theme.color_scheme.shadow = shadow;
+        theme
+    };
+    let surface = || Material::new().color(Color::WHITE).elevation(2.0);
+    let window = TestWindow::new(WindowSpec::new(40, 40));
+    let mut t = Tester::mount_in(Theme::new(theme(Color::RED), surface()), window);
+    assert_eq!(shadow_colors(&mut t), [Color::RED]);
+    t.replace_root(Theme::new(theme(Color::BLUE), surface()));
+    assert_eq!(shadow_colors(&mut t), [Color::BLUE]);
     t.finish();
 }

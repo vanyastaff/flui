@@ -34,7 +34,7 @@ use crate::theme::Theme;
 /// `default_style` holds the M3 elevated-button defaults, narrowed to the
 /// slots [`ButtonStyle`] carries — see [`ButtonStyle`]'s docs for the full
 /// omitted-slot list. Populated fields: `text_style`, `background_color`, `foreground_color`,
-/// `overlay_color`, `elevation`, `padding`, `minimum_size`, `maximum_size`,
+/// `overlay_color`, `elevation`, `shadow_color`, `padding`, `minimum_size`, `maximum_size`,
 /// `shape`. Deferred alongside every other button:
 /// `icon_color`/`icon_size`, `mouse_cursor`,
 /// `visual_density`/`tap_target_size`, `animation_duration`/`enable_feedback`/

@@ -55,16 +55,13 @@ const INSET_PADDING_VERTICAL: f64 = 24.0;
 /// | `alignment` | `Alignment.center` | `_DialogDefaultsM3` constructor |
 /// | `backgroundColor` | `ColorScheme.surfaceContainerHigh` | `_DialogDefaultsM3.backgroundColor` |
 /// | `shadowColor` | `Colors.transparent` | `_DialogDefaultsM3.shadowColor` |
-/// | `surfaceTintColor` | `Colors.transparent` | `_DialogDefaultsM3.surfaceTintColor` |
 /// | `elevation` | `6.0` | `_DialogDefaultsM3` constructor |
 /// | `shape` | `RoundedRectangleBorder(borderRadius: 28.0)` | `_DialogDefaultsM3` constructor |
 /// | `clipBehavior` | `Clip.none` | `_DialogDefaultsM3` constructor |
 /// | `insetPadding` | `EdgeInsets.symmetric(horizontal: 40.0, vertical: 24.0)` | `_defaultInsetPadding` |
 /// | `constraints` | `BoxConstraints(minWidth: 280.0)` | `Dialog.build` |
 ///
-/// `shadowColor`/`surfaceTintColor` are the same named [`Material`] gap
-/// [`Card`](crate::Card) already documents — no setter exists on [`Material`] to
-/// carry them. Not a new deferral.
+/// A dialog has no surface tint: see [`Material`]'s "No surface tint".
 ///
 /// `Dialog.build` also wraps its content in
 /// `MediaQuery.viewInsetsOf(context) + insetPadding` (so the dialog rides up

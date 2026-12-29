@@ -68,6 +68,7 @@ pub(crate) const ICON_BUTTON_ICON_SIZE: f64 = 24.0;
 ///   identical, and the rest of this button family already makes the same
 ///   substitution.
 /// - `elevation` — always `0.0`.
+/// - `shadow_color` — `ColorScheme.shadow`, seen once a style raises the button.
 /// - `padding` — `EdgeInsets::all(8.0)`.
 /// - `minimum_size` — `Size(40.0, 40.0)`.
 /// - `maximum_size` — `Size::INFINITY`.

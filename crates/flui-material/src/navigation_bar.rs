@@ -259,10 +259,6 @@ impl std::fmt::Debug for NavigationDestination {
 ///   `IconThemeData::symbol_effect`, which a deselected icon does not.
 /// - **`NavigationDestinationLabelBehavior`** (`alwaysHide`/`onlyShowSelected`)
 ///   — see the "Label behavior" section above.
-/// - **`shadow_color`/`surface_tint_color`** (widget, theme, and default
-///   tiers) — [`crate::material::Material`] has no such parameters yet, the
-///   same gap every other `Material`-backed M3 component in this crate
-///   already has.
 /// - **`indicator_shape`/`label_padding` overrides** — fixed at the M3
 ///   defaults (`StadiumBorder`, `EdgeInsets.only(top: 4)`).
 /// - **Destination `tooltip`** (long-press `Tooltip`) — no long-press
