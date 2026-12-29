@@ -791,6 +791,11 @@ fn refusals_at_start() {
 /// as well: it reaches the page's receivers, and leaves the window beside the popup.
 ///
 /// Red-check: have `locate` ask for no popup, and the first move escalates.
+/// ```diff
+/// src/drag/owner.rs
+/// -            Ok(true) => return here,
+/// +            Ok(true) => {}
+/// ```
 #[test]
 fn a_drag_over_a_popup_past_the_edge_has_not_left_its_window() {
     in_lane(|f| {
@@ -3175,6 +3180,18 @@ impl PlatformDragSource for HoardingDragSource {
 /// reading the first identity would take for another session) is refused at
 /// the window's edge and stays in it. Red-check: drop the press from the
 /// request, or offer the serialized representations unchecked.
+/// ```diff
+/// src/drag/owner.rs
+///  OsDragRequest::new(
+///  terms,
+/// -        press,
+/// +        press.filter(|_| false),
+/// ```
+/// ```diff
+/// src/drag/owner.rs
+/// -        if seen.insert(descriptor.format.essence().to_owned()) {
+/// +        if seen.insert(descriptor.format.essence().to_owned()) || true {
+/// ```
 fn an_os_session_names_its_press_and_offers_only_what_it_can() {
     in_lane(|f| {
         let press = IdMint::<PressId>::new().next().expect("fresh mint");
@@ -4385,6 +4402,11 @@ fn resting_os_drop_delivers_to_hovered_receiver_and_recheck_updates_feedback() {
 /// in the window for: it ends.
 ///
 /// Red-check: bring it back to its window, and its source never hears the end.
+/// ```diff
+/// src/drag/owner.rs
+/// -            let unheld = entry.released.then_some(slot);
+/// +            let unheld = entry.released.then_some(slot).filter(|_| false);
+/// ```
 #[test]
 fn a_refusal_of_a_released_session_ends_it() {
     in_lane(|f| {
@@ -4400,7 +4422,18 @@ fn a_refusal_of_a_released_session_ends_it() {
 /// A receiver that moves the drag from its own leave does not have the next one moved before it is
 /// entered, or entered twice.
 ///
-/// Red-check: let the newer move treat the receiver as entered, and its first call is a move.
+/// Red-check: go on with the move that the newer one overtook, and the receiver is entered twice.
+/// ```diff
+/// src/drag/tracker.rs
+///  for step in &hits_plan {
+///  let call = {
+///  let mut state = self.state.borrow_mut();
+/// -                if state.ended || state.moves != this_move {
+/// +                if state.ended {
+/// @@
+/// -                    .find(|entered| entered.is(&step.key, &step.receiver))
+/// +                    .find(|_| false)
+/// ```
 #[test]
 fn a_reentrant_move_from_a_leave_does_not_move_before_the_enter() {
     in_lane(|f| {
@@ -4427,8 +4460,16 @@ fn a_reentrant_move_from_a_leave_does_not_move_before_the_enter() {
 
 /// A receiver the drag left while a move was being delivered hears nothing more of that move.
 ///
-/// Red-check: deliver the rest of a move a callback overtook, and the receiver is moved after its
+/// Red-check: deliver the rest of a move a callback overtook, and the receiver is entered after its
 /// leave.
+/// ```diff
+/// src/drag/tracker.rs
+///  for step in &hits_plan {
+///  let call = {
+///  let mut state = self.state.borrow_mut();
+/// -                if state.ended || state.moves != this_move {
+/// +                if state.ended {
+/// ```
 #[test]
 fn a_receiver_that_left_reentrantly_is_not_moved() {
     for inner_first in [true, false] {
@@ -4450,7 +4491,7 @@ fn a_receiver_that_left_reentrantly_is_not_moved() {
             let log = logged(&f.log);
             let left = log.iter().position(|l| l == "A:left").expect("left");
             assert!(
-                !log[left..].iter().any(|l| l == "A:move"),
+                !log[left + 1..].iter().any(|l| l.starts_with("A:")),
                 "inner_first {inner_first}: {log:?}"
             );
         });
@@ -4461,6 +4502,29 @@ fn a_receiver_that_left_reentrantly_is_not_moved() {
 /// drag: the receiver has the item, and its source hears so.
 ///
 /// Red-check: cancel a session whatever its drop is doing, and its source hears `Cancelled`.
+/// ```diff
+/// src/drag/owner.rs
+/// -                entry.phase = DragPhase::Dropping;
+///  accepted
+/// @@
+///  DragPhase::Dropping | DragPhase::Concluded { .. }
+/// -            ) || entry.tracker.is_dropping()
+/// +            )
+/// @@
+/// -    if running.stage_system || running.tracker.is_dropping() {
+/// +    if running.stage_system {
+/// ```
+/// ```diff
+/// src/drag/owner.rs
+/// -                entry.phase = DragPhase::Dropping;
+///  accepted
+/// @@
+/// -                    && !entry.tracker.is_dropping()
+///  && matches!(
+/// @@
+/// -    if running.stage_system || running.tracker.is_dropping() {
+/// +    if running.stage_system {
+/// ```
 #[test]
 fn a_cancel_inside_the_drop_does_not_take_the_item_back() {
     for escape in [false, true] {
@@ -4490,6 +4554,15 @@ fn a_cancel_inside_the_drop_does_not_take_the_item_back() {
 /// Escape cancels a drag the host has not handed to the OS yet.
 ///
 /// Red-check: cancel only the drags that run in their window, and the OS is still asked to start it.
+/// ```diff
+/// src/drag/owner.rs
+///  && !entry.tracker.is_dropping()
+///  && matches!(
+///  entry.phase,
+///  DragPhase::Armed
+///  | DragPhase::InWindow { .. }
+/// -                            | DragPhase::EscalationPending
+/// ```
 #[test]
 fn escape_cancels_a_drag_waiting_for_the_os() {
     in_lane(|f| {
@@ -4522,6 +4595,12 @@ fn entered(f: &Fixture, over: PresentationId, offer: &DataTransferOffer, x: f64)
 /// leaves, the OS keeps its answer, and the move is made once the tree answers.
 ///
 /// Red-check: take no answer for an empty path, and the receiver is left and the OS refused.
+/// ```diff
+/// src/drag/owner.rs
+///  Some(path) => receivers_on_path(&path, position).ok(),
+/// -            None => None,
+/// +            None => Some(Vec::new()),
+/// ```
 #[test]
 fn a_move_over_a_busy_tree_waits_for_an_answer() {
     in_lane(|f| {
@@ -4553,6 +4632,11 @@ fn a_move_over_a_busy_tree_waits_for_an_answer() {
 /// A resting drag is not rechecked against a tree that cannot answer.
 ///
 /// Red-check: take no answer for an empty path, and the receiver is left.
+/// ```diff
+/// src/drag/owner.rs
+/// -            let Some(Some(path)) = failure.invoke(|| hit(pos, pointer)) else {
+/// +            let Some(path) = failure.invoke(|| hit(pos, pointer).unwrap_or_default()) else {
+/// ```
 #[test]
 fn a_recheck_over_a_busy_tree_keeps_the_receivers() {
     in_lane(|f| {
@@ -4582,6 +4666,11 @@ fn two_windows(f: &Fixture) -> (PresentationId, DataTransferOffer) {
 /// What the receivers of a window the drag has left behind say is not the offer's answer.
 ///
 /// Red-check: let any hover answer the OS, and the background window withdraws the answer.
+/// ```diff
+/// src/drag/sessions.rs
+/// -        self.over == Some(presentation) && !self.record.requests.has_dropped()
+/// +        (self.over == Some(presentation) || true) && !self.record.requests.has_dropped()
+/// ```
 #[test]
 fn a_recheck_of_a_background_window_leaves_the_answer_standing() {
     in_lane(|f| {
@@ -4605,6 +4694,20 @@ fn a_recheck_of_a_background_window_leaves_the_answer_standing() {
 ///
 /// Red-check: ask only whose window the drag is over, in `OfferState::answers` or in
 /// `accepting_gone`, and the OS hears one more answer while the drop is awaited.
+/// ```diff
+/// src/drag/sessions.rs
+/// -        self.over == Some(presentation) && !self.record.requests.has_dropped()
+/// +        self.over == Some(presentation)
+/// ```
+/// ```diff
+/// src/drag/owner.rs
+///  offer.answering == Some(presentation)
+/// -                            && !offer.record.requests.has_dropped()
+///  });
+/// @@
+/// -                            .is_some_and(|incoming| !incoming.dropped)
+/// +                            .is_some()
+/// ```
 #[test]
 fn no_feedback_follows_a_drop() {
     for unmounted in [false, true] {

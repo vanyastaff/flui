@@ -1,5 +1,6 @@
 //! The worktree in which the code is broken, so that the checkout never is.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -12,6 +13,9 @@ use crate::verdict::Verdict;
 #[derive(Debug)]
 pub struct Tree {
     root: PathBuf,
+    /// Held while the tree is in use: a second run waits, where it would judge by the first one's
+    /// broken code.
+    _lock: File,
 }
 
 impl Tree {
@@ -20,15 +24,19 @@ impl Tree {
     ///
     /// # Errors
     ///
-    /// Git makes no worktree there.
+    /// Git makes no worktree there, or its lock file cannot be taken.
     pub fn of_checkout(root: &Path) -> Result<Self> {
+        let target = root.join("target");
+        std::fs::create_dir_all(&target)?;
+        let lock = File::create(target.join("red-checks.lock"))?;
+        lock.lock().context("the lock of the worktree")?;
         // A commit of the changes that no branch holds; nothing when there are none.
         // It has an author, for a machine that names none.
         let author = ["-c", "user.name=red-checks", "-c", "user.email=red-checks"];
         let changed = git(root, &[&author[..], &["stash", "create"]].concat())?;
         let commit = if changed.is_empty() { "HEAD" } else { &changed };
         let commit = git(root, &["rev-parse", commit])?;
-        let tree = root.join("target").join("red-checks");
+        let tree = target.join("red-checks");
         if tree.join(".git").exists() {
             git(
                 &tree,
@@ -45,7 +53,10 @@ impl Tree {
                 &["worktree", "add", "--quiet", "--detach", tree, &commit],
             )?;
         }
-        Ok(Self { root: tree })
+        Ok(Self {
+            root: tree,
+            _lock: lock,
+        })
     }
 
     /// Runs `tests` of `package` on the code as it is, and answers which binaries hold them.
