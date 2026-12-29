@@ -54,8 +54,8 @@ fn shares(pixels: &[u8], y: u32) -> Vec<f32> {
 /// Red-check: the ramp not about the cutoff
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    return select(there, clamp((alpha - cutoff) / ramp + 0.5, 0.0, 1.0), ramp > 1e-4);
-/// +    return select(there, clamp((alpha - cutoff) / ramp, 0.0, 1.0), ramp > 1e-4);
+/// -    return select(there, clamp((alpha - cutoff) / ramp + 0.5, 0.0, 1.0), ramp > 1e-4 * whole);
+/// +    return select(there, clamp((alpha - cutoff) / ramp, 0.0, 1.0), ramp > 1e-4 * whole);
 /// ```
 ///
 /// Red-check: the alpha of the depth is not turned into samples
@@ -108,7 +108,7 @@ fn a_cut_out_ends_where_its_alpha_meets_the_cutoff() {
 /// Red-check: a flat alpha takes the middle of the ramp
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    return select(there, clamp((alpha - cutoff) / ramp + 0.5, 0.0, 1.0), ramp > 1e-4);
+/// -    return select(there, clamp((alpha - cutoff) / ramp + 0.5, 0.0, 1.0), ramp > 1e-4 * whole);
 /// +    return clamp((alpha - cutoff) / max(ramp, 1e-4) + 0.5, 0.0, 1.0);
 /// ```
 #[test]
