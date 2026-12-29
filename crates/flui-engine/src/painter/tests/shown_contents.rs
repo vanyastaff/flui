@@ -3,7 +3,7 @@
 use super::{
     clip_frames::{Rendered, Stage},
     frame_graph::lowered_onto,
-    held_draws::farthest,
+    held_draws::{SIZE, farthest},
     *,
 };
 use crate::{
@@ -420,4 +420,41 @@ fn a_shadow_out_of_sight_builds_nothing() {
     };
     assert_eq!(builds_with(&mut stage, 2000.0), 0);
     assert!(builds_with(&mut stage, 20.0) > 0, "one that shows needs it");
+}
+
+/// A blurred path under every mode, on a device with one blend source and with two, looks as one
+/// composited by a pass of its own: what a blur leaves is coverage, which not every mode takes as the
+/// alpha of a colour.
+///
+/// Red-check: leave `coverage_must_not_fold` out of `PathShadowOp::placed_quads`.
+#[test]
+fn a_blurred_path_looks_alike_under_every_mode() {
+    for two in [false, true] {
+        let Some(mut stage) = Stage::with_two_blend_sources(two, SIZE) else {
+            continue;
+        };
+        for &mode in flui_painting::testing::EVERY_BLEND_MODE {
+            let mut frame = |apart: bool| {
+                let drawn = stage.frame(|painter| {
+                    painter
+                        .replay_resources
+                        .frame_graph_mut()
+                        .keeps_composites_apart = apart;
+                    let ground = Rect::from_xywh(0.0, 0.0, 44.0, 60.0);
+                    painter.draw_rect(ground, &Paint::fill(Color::rgb(90, 160, 220)));
+                    let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a finite sigma");
+                    let paint = Paint::fill(Color::rgba(200, 90, 40, 210))
+                        .with_mask_filter(blur)
+                        .with_blend_mode(mode);
+                    painter.draw_path(&bubble(Rect::from_xywh(20.0, 14.0, 44.0, 30.0)), &paint);
+                });
+                drawn.expect("the frame renders").pixels
+            };
+            let worst = farthest(&frame(true), &frame(false));
+            assert!(
+                worst.0 <= 1,
+                "{mode:?}, two sources {two}: {worst:?} levels off, x, y"
+            );
+        }
+    }
 }

@@ -50,7 +50,7 @@ fn saturation(amount: f32) -> LayerFilter {
 /// Every kind of filter, alone and after another, under no clip, a rounded one and a turned one, shows
 /// what its own pass shows, and takes a pass less where the quad applies the whole chain.
 ///
-/// Red-check: apply the filter after the tint of the quad, drop `coloring` where two layers join, or
+/// Red-check: leave `coloring` out of the quad `PendingOpacityLayer::placed_quads` answers, or
 /// take a matrix and leave the blend before it out.
 #[test]
 fn a_quad_filters_a_layer_as_a_pass_of_its_own_does() {
@@ -123,6 +123,8 @@ fn a_quad_filters_a_layer_as_a_pass_of_its_own_does() {
 }
 
 /// A page of layers of other filters is one target and one pass over the page.
+///
+/// Red-check: drop `coloring` where two layers join (`layer_share::join`).
 #[test]
 fn a_page_of_filtered_layers_takes_two_passes() {
     let mut stage = Stage::new(SIZE);
