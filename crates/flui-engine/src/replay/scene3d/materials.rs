@@ -148,7 +148,7 @@ pub(super) fn mesh_instance(
     surface_samples_linear: bool,
 ) -> MeshInstance {
     let mut normal_cols = normal_matrix_cols(&inst.transform);
-    normal_cols[0][3] = inst.material.occlusion_strength;
+    normal_cols[0][3] = inst.material.occlusion_strength.clamp(0.0, 1.0);
     let [reading, cutoff] = alpha_reading(inst.material.alpha_mode);
     normal_cols[1][3] = reading;
     normal_cols[2][3] = cutoff;
