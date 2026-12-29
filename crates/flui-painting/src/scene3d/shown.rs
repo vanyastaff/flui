@@ -189,6 +189,16 @@ mod tests {
     /// not one of density zero.
     ///
     /// Red-check: drop the check of the view, or of the depth, in `ShownPart::of`.
+    /// ```diff
+    /// src/scene3d/shown.rs
+    /// -        if !half_view.is_finite() || half_view.min_element() <= 0.0 {
+    /// +        if false {
+    /// ```
+    /// ```diff
+    /// src/scene3d/shown.rs
+    /// -            if depth[0] <= 0.0 {
+    /// +            if false {
+    /// ```
     #[test]
     fn nothing_is_shown_by_a_view_without_pixels_or_a_matrix_without_depth() {
         let surface = Rect::from_ltrb(-0.5, -0.5, 0.5, 0.5);

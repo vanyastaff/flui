@@ -201,6 +201,16 @@ mod tests {
     /// elsewhere; and a pan-zoom stays on the popup it began on as its focal point leaves the page.
     ///
     /// Red-check: leave as the pointer that moved; keep no course for a pan-zoom.
+    /// ```diff
+    /// src/ui_runtime/agent_surfaces.rs
+    /// -                let leave = PointerEvent::Leave(PointerSignal::new(left_by, time));
+    /// +                let leave = PointerEvent::Leave(PointerSignal::new(source, time));
+    /// ```
+    /// ```diff
+    /// src/ui_runtime/agent_surfaces.rs
+    /// -            if opens {
+    /// +            if opens && course != Course::PanZoom {
+    /// ```
     #[test]
     fn what_was_on_a_surface_leaves_it_or_stays() {
         let popup = IdMint::<PopupId>::new().next().expect("an id");

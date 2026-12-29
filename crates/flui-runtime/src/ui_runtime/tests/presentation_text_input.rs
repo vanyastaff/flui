@@ -110,11 +110,50 @@ fn drive_one_frame_with(
 /// for the whole drive to return (ADR-0027 §3), then runs once, with the
 /// scheduler back in `Idle`.
 ///
-/// Red-check: drop the `TextCommitsClosed::close` guard from
-/// `UiRuntime::drive_frame`, the drive `UiRuntime::pump` runs its frame in — the
-/// grant runs inside `build` and the outcome is `Granted`; run the anchor
-/// inside the frame — the grant's phase is not `Idle`; have the pump call the
-/// scheduler's drive itself — the outcome is `Granted` again.
+/// Red-check: drop the `TextCommitsClosed::close` guard from `UiRuntime::drive_frame`, the drive
+/// `UiRuntime::pump` runs its frame in, and the grant runs inside `build`.
+/// ```diff
+/// src/ui_runtime/frame.rs
+/// -                    *commit_slot = Some(TextCommitsClosed::close(self));
+/// +                    *commit_slot = None::<TextCommitsClosed<'_>>;
+/// ```
+/// Red-check: run the anchor inside the frame, and the grant's phase is not `Idle`.
+/// ```diff
+/// src/ui_runtime/frame.rs
+/// -        let mut commits_closed = None;
+/// -        let commit_slot = &mut commits_closed;
+/// +        let commits_closed = std::cell::RefCell::new(None::<TextCommitsClosed<'_>>);
+/// +        let commit_slot = &commits_closed;
+/// @@
+/// -                    *commit_slot = Some(TextCommitsClosed::close(self));
+/// -                },
+/// -                pipeline,
+/// +                    *commit_slot.borrow_mut() = Some(TextCommitsClosed::close(self));
+/// +                },
+/// +                {
+/// +                    let mut pipeline = pipeline;
+/// +                    move || {
+/// +                        let drawn = pipeline();
+/// +                        drop(commit_slot.borrow_mut().take());
+/// +                        self.run_commit_anchor();
+/// +                        drawn
+/// +                    }
+/// +                },
+/// ```
+/// Red-check: have the pump call the scheduler's drive itself, and the outcome is `Granted`
+/// again.
+/// ```diff
+/// src/ui_runtime/pump.rs
+/// -                let presented = ui_runtime.drive_frame(
+/// +                let presented = flui_scheduler::__runtime::DriveFrame::drive_frame(
+/// +                    &ui_runtime.owner_frame,
+/// @@
+/// -                    || ui_runtime.render_frame(sink),
+/// -                );
+/// +                    || ui_runtime.render_frame(sink),
+/// +                )
+/// +                .expect("a live frame owner");
+/// ```
 pub(crate) fn a_text_store_lock_requested_during_a_frame_is_granted_after_the_drive_returns() {
     let (_ui_runtime, requester) = drive_one_frame_with(|_| Rc::new(|| {}));
 
@@ -168,8 +207,14 @@ impl flui_platform::text::store::TextStoreHost for FocusLog {
 /// though the headless window also offers a push capability: the
 /// presentation's owner tells the host which store is focused (ADR-0135).
 ///
-/// Red-check: build the owner from the window's push capability alone — the
-/// host hears nothing.
+/// Red-check: build the owner from the window's push capability alone, and the host hears
+/// nothing.
+/// ```diff
+/// src/presentation.rs
+/// -            (Some(host), _) => TextInputBackend::Pull(written.counting(host)),
+/// +            (Some(_), Some(platform)) => TextInputBackend::Push(platform),
+/// +            (Some(_), None) => TextInputBackend::Unsupported,
+/// ```
 pub(crate) fn a_window_with_a_text_store_host_takes_input_through_it() {
     let log = Rc::new(FocusLog::default());
     let host: Rc<dyn flui_platform::text::store::TextStoreHost> = log.clone();
@@ -243,21 +288,44 @@ fn unwound_frame_with_a_queued_grant() -> (
 /// runtime's next owner turn — an inbox drain, a background pump, or a pump
 /// before its frame — with the scheduler in `Idle` (ADR-0142 item 5).
 ///
-/// Red-check: drop `pay_owed_anchor` from `UiRuntime::drain_owner_inbox` —
-/// the drain and background rows find the grant still queued; from
-/// `UiRuntime::pump` — the pump row sees it run only after the frame.
+/// Red-check: drop `pay_owed_anchor` from `UiRuntime::drain_owner_inbox`, and the drain and
+/// background rows find the grant still queued.
+/// ```diff
+/// src/ui_runtime/pump.rs
+/// -        first.contain(|| self.pay_owed_anchor());
+/// ```
+/// Red-check: drop it from `UiRuntime::pump`, and the pump row sees the grant run only after the
+/// frame.
+/// ```diff
+/// src/ui_runtime/pump.rs
+/// -            self.enter(UiRuntime::pay_owed_anchor);
+/// ```
 pub(crate) fn a_grant_deferred_by_a_panicking_frame_runs_without_another_frame() {
     /// An owner turn that runs no frame of its own, or a pump.
-    type Turn = fn(&mut UiRuntime);
+    type Turn = fn(&mut UiRuntime, &Rc<std::cell::RefCell<Vec<SchedulerPhase>>>);
     let turns: [(&str, Turn); 3] = [
-        ("an inbox drain", |ui_runtime| {
+        ("an inbox drain", |ui_runtime, _| {
             let _ = ui_runtime.drain_owner_inbox();
         }),
-        ("a background pump", UiRuntime::pump_background),
-        ("a pump, before its frame", |ui_runtime| {
+        ("a background pump", |ui_runtime, _| {
+            ui_runtime.pump_background();
+        }),
+        ("a pump, before its frame", |ui_runtime, phases| {
+            let ran_before = Rc::new(std::cell::Cell::new(None));
+            let (seen, ran) = (Rc::clone(&ran_before), Rc::clone(phases));
+            ui_runtime
+                .scheduler()
+                .add_post_frame_callback(Box::new(move |_| {
+                    seen.set(Some(!ran.borrow().is_empty()));
+                }));
             let _ = ui_runtime.pump(
                 &mut flui_foundation::ManualClock::new(),
                 &mut ScriptedSink::always_presents(),
+            );
+            assert_eq!(
+                ran_before.get(),
+                Some(true),
+                "the grant ran before the frame"
             );
         }),
     ];
@@ -266,7 +334,7 @@ pub(crate) fn a_grant_deferred_by_a_panicking_frame_runs_without_another_frame()
         .filter(|(_, turn)| {
             catch_unwind(AssertUnwindSafe(|| {
                 let (mut ui_runtime, store, phases) = unwound_frame_with_a_queued_grant();
-                turn(&mut ui_runtime);
+                turn(&mut ui_runtime, &phases);
                 assert_eq!(
                     *phases.borrow(),
                     [SchedulerPhase::Idle],
@@ -289,9 +357,19 @@ pub(crate) fn a_grant_deferred_by_a_panicking_frame_runs_without_another_frame()
 /// While the anchor is owed, each turn asks for a wake; an anchor that
 /// fails keeps the debt, and the turn after it pays it (ADR-0142 item 5).
 ///
-/// Red-check: clear the debt whatever the anchor did in
-/// `UiRuntime::run_commit_anchor` — the failed drain leaves no debt; skip
-/// `wake_for_owed_anchor` — no wake is asked for.
+/// Red-check: clear the debt whatever the anchor did in `UiRuntime::run_commit_anchor`, and the
+/// failed drain leaves no debt.
+/// ```diff
+/// src/ui_runtime/frame.rs
+/// -        self.anchor_owed.set(!paid);
+/// +        self.anchor_owed.set(false);
+/// ```
+/// Red-check: skip `wake_for_owed_anchor`, and no wake is asked for.
+/// ```diff
+/// src/ui_runtime/pump.rs
+/// -        if !self.owes_anchor() {
+/// +        if true {
+/// ```
 pub(crate) fn a_failed_anchor_stays_owed_and_asks_for_a_wake() {
     let (ui_runtime, store, phases) = unwound_frame_with_a_queued_grant();
     assert!(
@@ -352,8 +430,17 @@ impl Drop for TextCommitsHeld<'_> {
 /// presentation's gate; the UI runtime's next owner turn reports it, once
 /// (ADR-0142 items 2 and 5).
 ///
-/// Red-check: drop the gate check from `UiRuntime::pay_owed_anchor` — the
-/// drain returns normally and the failure stays parked.
+/// Red-check: drop the gate check from `UiRuntime::pay_owed_anchor`, and the drain returns
+/// normally while the failure stays parked.
+/// ```diff
+/// src/ui_runtime/frame.rs
+/// -        let owed = self.anchor_owed.get()
+/// -            || self
+/// -                .presentations
+/// -                .iter()
+/// -                .any(|presentation| presentation.text_input().holds_failure());
+/// +        let owed = self.anchor_owed.get();
+/// ```
 pub(crate) fn a_failure_parked_by_a_platform_grant_reaches_the_next_owner_turn() {
     let (_fake, text_input) = headless_text_input();
     let ui_runtime = UiRuntime::for_test_with_text_input(Some(text_input));
@@ -393,9 +480,13 @@ type SeenAtPress = Rc<std::cell::RefCell<Vec<(String, bool)>>>;
 /// commits the composition before the press's handlers run, so a "Save"
 /// handler reads the text the user sees (ADR-0142 item 4, R6).
 ///
-/// Red-check: drop the `begins_contact` commit from
-/// `UiRuntime::apply_platform_input` — the handler sees the composition
-/// still open.
+/// Red-check: drop the `begins_contact` commit from `UiRuntime::apply_platform_input`, and the
+/// handler sees the composition still open.
+/// ```diff
+/// src/ui_runtime/input.rs
+/// -        if !begins_contact(&input) {
+/// +        if true {
+/// ```
 pub(crate) fn a_press_outside_the_field_commits_the_composition_before_its_handlers() {
     let (_fake, text_input) = headless_text_input();
     let ui_runtime = UiRuntime::for_test_with_text_input(Some(text_input));

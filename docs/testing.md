@@ -723,6 +723,9 @@ with `-` stand exactly once in it, whatever their indentation; a line around the
 places apart. A line `@@` starts another place of the same file, broken together with the first: two
 guards that give one answer fall only together. A comment may hold several diffs, each tried alone.
 The function under the comment is a test, or a case that a test of the package runs from its table.
+A `Red-check:` in words alone is refused, but in the packages `IN_WORDS` of
+`tools/red-checks/tests/every_break.rs` lists: their comments are older than the diffs, and a package
+leaves the list with its last one. A break no single file holds is told without the word.
 
 ```bash
 cargo run -p red-checks                      # each break; fails when a test does not notice its own

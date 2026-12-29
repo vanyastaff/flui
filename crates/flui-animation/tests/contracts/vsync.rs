@@ -90,6 +90,32 @@ fn a_listener_may_unregister_from_inside_tick_all() {
 ///
 /// Red-check: leave the word out of `tick_all_with_recovery`, `set_muted` or `attach_child`, tell of
 /// the clock in `set_real_time`, or stop the round at the first failure.
+/// ```diff
+/// src/vsync.rs
+/// -        self.tell_pace_due(retirement);
+/// ```
+/// ```diff
+/// src/vsync.rs
+/// -        self.tell_pace(&mut retirement.scope());
+/// ```
+/// ```diff
+/// src/vsync.rs
+/// -        let told = !retirement.has_failure();
+/// +        let told = false;
+/// ```
+/// ```diff
+/// src/vsync.rs
+///          if changed {
+///              self.collect_pace(&mut told);
+/// +            told.iter().for_each(|pace| pace.notify_listeners());
+/// ```
+/// ```diff
+/// src/vsync.rs
+/// -            retirement.run(|| pace.notify_listeners());
+/// +            if !retirement.has_failure() {
+/// +                retirement.run(|| pace.notify_listeners());
+/// +            }
+/// ```
 fn a_change_of_pace_is_told_below() {
     let driver = VsyncDriver::new();
     let middle = Vsync::new();

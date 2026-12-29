@@ -810,6 +810,11 @@ fn a_reader_stops_past_a_scroll_views_edge_and_an_agent_reads_every_row() {
 /// buttons on it.
 ///
 /// Red-check: cut what a page holds to the window.
+/// ```diff
+/// src/agent/actionability.rs
+/// -        if is_popup_page(owner, &above) {
+/// +        if false {
+/// ```
 #[test]
 fn a_popup_page_past_the_window_shows_what_lies_on_it() {
     let mut f = window();

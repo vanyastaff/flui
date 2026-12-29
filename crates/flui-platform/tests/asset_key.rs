@@ -7,7 +7,11 @@ use flui_platform::assets::{AssetKey, AssetKeyError, MAX_ASSET_KEY_LEN};
 /// platform, is refused before a reader sees it; the keys a project
 /// declares pass as written.
 ///
-/// Red-check: drop one arm of `AssetKey::try_new`'s allow-list.
+/// Red-check: drop the dot-segment arm of `AssetKey::try_new`'s allow-list.
+/// ```diff
+/// src/assets/key.rs
+/// -                "." | ".." => return Err(AssetKeyError::DotSegment),
+/// ```
 #[test]
 fn asset_key_refuses_every_key_outside_its_bundle() {
     let refused: [(&str, AssetKeyError); 27] = [

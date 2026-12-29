@@ -2840,9 +2840,26 @@ pub(crate) fn interning_many_paints_deduplicates_across_signed_zero_and_shaders(
 /// The vertex blend mode and the vertex mode each reach a vertex draw's fingerprint:
 /// two draws of one mesh that differ in either draw differently.
 ///
-/// Red-check: drop `self.tag(blend_mode)` from the `DrawOp::Vertices` arm of
-/// `fingerprint.rs`, or `self.tag(&mesh.mode)` from its payload arm, and the
-/// fingerprints match.
+/// Red-check: drop `self.tag(blend_mode)` from the `DrawOp::Vertices` arm of `fingerprint.rs` and
+/// the fingerprints match.
+/// ```diff
+/// src/display_list/fingerprint.rs
+/// -                mesh: _,
+/// -                blend_mode,
+/// -                paint,
+/// -            } => {
+/// -                self.tag(blend_mode);
+/// +                mesh: _,
+/// +                blend_mode: _,
+/// +                paint,
+/// +            } => {
+/// ```
+///
+/// Red-check: drop `self.tag(&mesh.mode)` from the mesh's payload arm and the fingerprints match.
+/// ```diff
+/// src/display_list/fingerprint.rs
+/// -                self.tag(&mesh.mode);
+/// ```
 #[test]
 fn two_vertex_draws_that_differ_in_the_blend_mode_have_distinct_fingerprints() {
     use flui_painting::VertexMesh;
@@ -2889,8 +2906,11 @@ fn two_vertex_draws_that_differ_in_the_blend_mode_have_distinct_fingerprints() {
 /// fingerprint: the two are drawn by different routes, so a recording kept
 /// for one is not the other's. The builder and the paint set the same field.
 ///
-/// Red-check: drop `self.bool(*shares_edges)` from `fingerprint.rs` and the
-/// fingerprints match.
+/// Red-check: drop `self.bool(*shares_edges)` from `fingerprint.rs` and the fingerprints match.
+/// ```diff
+/// src/display_list/fingerprint.rs
+/// -        self.bool(*shares_edges);
+/// ```
 #[test]
 fn two_fills_that_differ_in_sharing_their_edges_have_distinct_fingerprints() {
     use flui_painting::paint::PaintBuilder;
@@ -2981,9 +3001,56 @@ fn mask_filter_and_miter_limit_affect_fingerprint_and_finiteness() {
 /// blurs, add nothing there. A draw refused for its transform counts under
 /// the transform only, and `append` sums the count.
 ///
-/// Red-check: move any variant of `DrawOp::drops_mask_filter`'s first two
-/// arms to its `false` arm, or drop its call from `record_parts`, and that
-/// row's count is zero.
+/// Red-check: move any variant of `DrawOp::drops_mask_filter`'s first two arms to its `false` arm
+/// and that row's count is zero.
+/// ```diff
+/// src/display_list/finite.rs
+///          let blurs = |paint: &Paint| paint.mask_filter.is_some();
+///          match self {
+/// +            DrawOp::Image { .. } => false,
+/// ```
+/// ```diff
+/// src/display_list/finite.rs
+///          let blurs = |paint: &Paint| paint.mask_filter.is_some();
+///          match self {
+/// +            DrawOp::ImageRegion { .. } => false,
+/// ```
+/// ```diff
+/// src/display_list/finite.rs
+///          let blurs = |paint: &Paint| paint.mask_filter.is_some();
+///          match self {
+/// +            DrawOp::ImageRepeat { .. } => false,
+/// ```
+/// ```diff
+/// src/display_list/finite.rs
+///          let blurs = |paint: &Paint| paint.mask_filter.is_some();
+///          match self {
+/// +            DrawOp::ImageNineSlice { .. } => false,
+/// ```
+/// ```diff
+/// src/display_list/finite.rs
+///          let blurs = |paint: &Paint| paint.mask_filter.is_some();
+///          match self {
+/// +            DrawOp::ImageFiltered { .. } => false,
+/// ```
+/// ```diff
+/// src/display_list/finite.rs
+///          let blurs = |paint: &Paint| paint.mask_filter.is_some();
+///          match self {
+/// +            DrawOp::Atlas { .. } => false,
+/// ```
+/// ```diff
+/// src/display_list/finite.rs
+/// -            DrawOp::Vertices { paint, .. } => blurs(paint),
+/// +            DrawOp::Vertices { .. } => false,
+/// ```
+///
+/// Red-check: drop the call of `drops_mask_filter` from `record_parts` and no row is counted.
+/// ```diff
+/// src/display_list.rs
+/// -            if op.drops_mask_filter() {
+/// +            if false {
+/// ```
 #[test]
 fn a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept() {
     use flui_painting::VertexMesh;
