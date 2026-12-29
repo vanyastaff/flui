@@ -1019,7 +1019,9 @@ fn the_semantics_record_says_what_a_node_announces() {
 /// ```
 #[test]
 fn a_3d_command_says_what_its_scene_holds() {
-    use flui_painting::paint::{FragmentProgram, FragmentShader};
+    use flui_painting::paint::{
+        FragmentProgram, FragmentShader, Image, ImageShader, ImageSlot, TileMode,
+    };
     use flui_painting::scene3d::{
         AlphaMode, Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d,
         EnvironmentMap, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d, SurfaceContent,
@@ -1161,6 +1163,33 @@ fn a_3d_command_says_what_its_scene_holds() {
         let other = cards(600.0, dress);
         assert_eq!(parted(&kept, &other), 1, "the {what}: {other:#?}");
     }
+
+    let sampling = |shade: u8, tiled: TileMode| {
+        let image = Image::from_rgba8(32, 32, vec![shade; 32 * 32 * 4]);
+        let shader = program("0.5")
+            .try_image(
+                ImageSlot::SLOT_0,
+                ImageShader::from_image(image, tiled, tiled),
+            )
+            .expect("a slot");
+        cards(600.0, &|card| card.custom_shader = Some(shader.clone()))
+    };
+    let kept = sampling(9, TileMode::Clamp);
+    assert_eq!(
+        parted(&kept, &sampling(8, TileMode::Clamp)),
+        1,
+        "a sampled image"
+    );
+    assert_eq!(
+        parted(&kept, &sampling(9, TileMode::Repeat)),
+        1,
+        "its tiling"
+    );
+    let longest = kept.iter().map(String::len).max();
+    assert!(
+        longest < Some(1_000),
+        "an image is named, not printed: {longest:?}"
+    );
 }
 
 /// How many lines of two records of one length differ.

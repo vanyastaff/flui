@@ -15,7 +15,7 @@ use flui_foundation::RenderId;
 use flui_foundation::inspect::{Link, Shared, SnapshotNode, SnapshotQuery, snapshot};
 use flui_foundation::testing::seam::{Kept, Names, Record};
 use flui_layer::{BoundaryContent, Entry, SceneNodeId};
-use flui_painting::paint::{Image, ImageContent};
+use flui_painting::paint::{FragmentShader, Image, ImageContent};
 use flui_painting::scene3d::SurfaceContent;
 use flui_painting::{DrawCommand, DrawOp, SpatialPlacement};
 use rustc_hash::{FxHashMap, FxHasher};
@@ -194,6 +194,36 @@ fn write_surface(record: &mut Record<'_>, depth: usize, content: &SurfaceContent
     }
 }
 
+/// Prints the program that draws a card: its source and uniforms, and a line for each image it
+/// samples.
+fn write_card_shader(record: &mut Record<'_>, depth: usize, shader: &FragmentShader) {
+    record.line(
+        depth,
+        format_args!(
+            "drawn by {:?} uniforms: {:?}",
+            shader.program(),
+            shader.uniform_bytes()
+        ),
+    );
+    for (slot, sampled) in shader.images().iter().enumerate() {
+        let Some(sampled) = sampled else { continue };
+        record.line(
+            depth + 1,
+            format_args!(
+                "slot {slot}: {} tiled: {:?} {:?} transform: {:?} filter: {:?}",
+                sampled
+                    .image
+                    .as_ref()
+                    .map_or_else(|| "no image".to_owned(), |image| Pixels(image).to_string()),
+                sampled.tile_mode_x,
+                sampled.tile_mode_y,
+                sampled.transform,
+                sampled.filter_quality,
+            ),
+        );
+    }
+}
+
 /// Prints what a 3D scene or a group of cards holds, a line a part: its camera, its lights, and
 /// where each mesh or card stands, with what it shows under it.
 fn write_spatial(record: &mut Record<'_>, depth: usize, spatial: &SpatialPlacement) {
@@ -272,7 +302,7 @@ fn write_spatial(record: &mut Record<'_>, depth: usize, spatial: &SpatialPlaceme
                     ),
                 );
                 if let Some(shader) = &card.custom_shader {
-                    record.line(depth + 1, format_args!("{shader:?}"));
+                    write_card_shader(record, depth + 1, shader);
                 }
                 write_surface(record, depth + 1, &card.content);
             }
