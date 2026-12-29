@@ -398,6 +398,32 @@ impl UiRuntime {
         self.handle_input_from(presentation_id, surface, input, InputOrigin::Platform)
     }
 
+    /// Whether something in `presentation_id`'s window takes a pointer where `event` is, as the
+    /// window was laid out last: `false` over what lets the pointer through to whatever the host
+    /// shows under the window, before the first frame, and for an event with no place. It
+    /// delivers nothing, and reads each motion track where the event's own hit test will.
+    #[must_use]
+    pub fn takes_pointer_event(
+        &self,
+        presentation_id: PresentationId,
+        event: &PointerEvent,
+    ) -> bool {
+        use flui_interaction::events::PointerEventExt as _;
+        let (Some(presentation), Some(position)) =
+            (self.presentations.get(presentation_id), event.position())
+        else {
+            return false;
+        };
+        let kind = event
+            .pointer_kind()
+            .unwrap_or(flui_interaction::events::PointerKind::Unknown);
+        let query = presentation.pointer_hit_query(kind, event.time());
+        presentation
+            .renderer()
+            .takes_pointer_at(position, query)
+            .unwrap_or(false)
+    }
+
     /// [`handle_input_on`](Self::handle_input_on) for input from `origin`.
     pub(super) fn handle_input_from(
         &self,

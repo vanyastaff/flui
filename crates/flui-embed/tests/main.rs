@@ -2,6 +2,7 @@
 
 mod at_rest;
 mod frames;
+mod landing;
 mod loop_time;
 mod painter;
 mod support;
