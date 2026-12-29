@@ -8,10 +8,6 @@ use flui_platform::transfer::drag::{OsDragEnd, OsDragEndHook, OsDragTerms};
 
 use crate::clipboard::apple::item_type_of;
 
-/// The type every drag of FLUI carries and every view takes, so that a view hears a drag that offers
-/// nothing but media types of an application's own.
-pub(super) const MARK: &str = "dev.flui.drag-session";
-
 /// One item of the drag's pasteboard.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Item {

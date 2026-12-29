@@ -25,8 +25,11 @@ use objc2_foundation::{NSPoint, NSString};
 use super::cases::run_until;
 use super::popups::{Shown, mouse};
 
+/// What the source heard of the end of its drag.
+type Ends = Rc<RefCell<Vec<OsDragEnd>>>;
+
 /// A drag of a text and of two files, how often its source was asked, and how it ended.
-fn request() -> (OsDragRequest, Rc<Cell<usize>>, Rc<RefCell<Vec<OsDragEnd>>>) {
+fn request() -> (OsDragRequest, Rc<Cell<usize>>, Ends) {
     let key = DragSessionKey::new(
         ProcessNonce::mint(),
         UiRuntimeId::new_gen(1, Generation::FIRST),

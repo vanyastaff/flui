@@ -28,7 +28,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSData, NSObject, NSPoint, NSRect, NSSize, NSString};
 
-use super::super::session::{Ending, MARK, Told, items};
+use super::super::session::{Ending, Told, items};
+use super::MARK;
 use crate::owner::apple::macos::bitmap;
 use crate::owner::apple::macos::content_view::FluiContentView;
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, contain_owner_callback, os_entry};

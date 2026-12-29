@@ -21,7 +21,6 @@ use objc2_app_kit::{NSDragOperation, NSDraggingInfo, NSPasteboard, NSPasteboardT
 use objc2_foundation::NSArray;
 
 use super::drops::{At, Drops, Event, offered};
-use super::session::MARK;
 use crate::clipboard::apple::{DroppedBoard, named_utis};
 use crate::drag::reads::{self, After, ReadSource, Reads};
 use crate::owner::apple::macos::content_view::{
@@ -32,6 +31,10 @@ use crate::owner::window_delivery::WindowDelivery;
 mod source;
 
 use source::{DragSession, OwnDrag, WindowDragSource};
+
+/// The type every drag of FLUI carries and every view takes, so that a view hears a drag that offers
+/// nothing but media types of an application's own.
+const MARK: &str = "dev.flui.drag-session";
 
 /// What a drop is read from.
 enum Dropped {
