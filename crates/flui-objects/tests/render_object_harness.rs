@@ -88,7 +88,7 @@
 //! | `RenderToolbarItems` | `harness_toolbar_items_*` | yes | yes | yes | yes | split, semantics |
 //! | `RenderToolbarPages` | `harness_toolbar_pages_*` | yes | yes | yes | yes | report, semantics |
 //! | `RenderFlow` | `harness_flow_*` | yes | yes | yes | yes | order, paint transform |
-//! | `RenderSpace3d` | `harness_space_3d_*` | yes | yes | yes | yes | order, hidden backs, paint transform, semantics |
+//! | `RenderSpace3d` | `harness_space_3d_*` | yes | yes | yes | yes | order, hidden backs, paint transform, baseline |
 //! | `RenderTable` | `harness_table_*` | yes | yes | yes | yes | column widths |
 //! | `RenderAbsorbPointer` | `harness_absorb_pointer_*` | yes | yes | — | yes | — |
 //! | `RenderContentShape` | `harness_content_shape_*` | yes | yes | — | yes | — |

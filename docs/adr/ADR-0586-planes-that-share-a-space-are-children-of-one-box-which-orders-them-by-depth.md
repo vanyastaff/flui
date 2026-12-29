@@ -9,7 +9,7 @@
 - **Sources:** CSS Transforms Module Level 2, §3 "Transform rendering" and `transform-style`,
   `backface-visibility`, <https://www.w3.org/TR/css-transforms-2/>; M. E. Newell, R. G. Newell and
   T. L. Sancha, "A solution to the hidden surface problem", ACM 1972 (the test of one polygon
-  against the plane of another)
+  against the plane of another, which §2 does not take)
 
 ## Context and problem statement
 
@@ -62,44 +62,53 @@ plane; one seen from its edge is not drawn.
 
 ### §2 The order
 
-For two planes whose boxes on the screen meet, one is in front of the other where all its corners lie
-on the camera's side of the other's plane, or all of the other's on the far side of its own. Two in one
-plane, within a thousandth of a logical pixel, stand in the order of the list. The boxes are drawn from the farthest by a
-topological order of these relations, which takes the earliest of the list where several can be next.
-Where no plane divides two, they cross; and relations of three or more may go round in a circle. There
-the plane whose middle is farther from the camera is drawn first. The hit walk goes through
-the same order backwards.
+Of two planes whose boxes share a part of the screen, the one that is nearer there is drawn later. After
+the division by `w` a plane is still a plane, so the difference of two depths is an even slope over what
+they share, and its signs at the corners of that part say all: one sign, and that plane covers the
+other wherever both are seen; both signs, and the planes cross. A box is cut in front of the camera
+first. One that is behind it, or is seen from its edge, is not drawn, hit or spoken, and orders nothing.
+
+Two in one plane, within a thousandth of a logical pixel, stand in the order of the list. Of two that
+cross, the one that is nearer over the most of the shared corners, by the sum of the differences, is
+drawn later. The boxes are drawn in a topological order of these relations, which takes the earliest of
+the list where several can be next. Where three or more go round in a circle, as woven bars do, the
+farthest of that circle is drawn first. The hit walk goes through the same order backwards.
 
 Sorting by the distance of the middles alone is what most cube and carousel widgets do, and it is wrong
-where a wide plane passes behind a narrow one: its middle may be nearer.
+where a wide plane passes behind a narrow one: its middle may be nearer. The painter's test of one
+polygon against the plane of the other (Newell) is exact where such a plane divides the two, and has no
+answer for two that lie edge to edge, each through the plane of the other and past its box.
 
-The order costs a test for each pair whose boxes meet. A space is made for tens of planes, and
-hundreds of cards are a list.
+What a widget draws past its box, a shadow or an open overflow, is not asked about. The order costs a
+test for each pair. A space is made for tens of planes, and hundreds of cards are a list.
 
 ### §3 What a turn repaints
 
 A pose, the camera and the space's pose are paint: a change writes the transform layers of the planes
-and their order. `Space3d` puts each plane's child behind a repaint boundary, so a turn paints one
-node, whatever stands on the planes.
+and their order. `Space3d` puts each plane's child behind a repaint boundary, so a turn paints
+the space, and no node that stands on the planes. The size and the text baseline of the space are those of its
+children before any pose.
 
 ### Consequences
 
 - Good, because a hit, a coordinate, a semantics rect and the damage follow with no change to any of
   their readers.
-- Good, because the order is exact for planes that do not cross.
-- Bad, because planes that cross are drawn whole, the nearer middle last. Cutting them takes a
+- Good, because the order is exact for boxes that neither cross nor go round in a circle.
+- Bad, because those are drawn whole. Cutting them takes a
   composite of one plane's picture in parts, before and after another's (`docs/gaps.md`).
 - Bad, because a plane is a picture under a projective resample, as every tilted card is (ADR-0437).
 - Neutral, because the order of the tree, and with it of focus and of what a screen reader reads,
-  stays that of the list.
+  stays that of the list. A side turned away stays mounted, and the application keeps the keyboard off it
+  with `ExcludeFocus`, as on a hidden face of a mesh (ADR-0438 §4).
 
 ### Confirmation
 
 - `flui-objects`' harness, `space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest`,
   `space_3d_draws_a_wide_plane_behind_a_narrow_one_first`,
   `space_3d_neither_draws_nor_hits_a_hidden_back`; `layout::space_3d::order`'s
-  `no_face_of_a_cube_is_drawn_over_one_that_hides_it`.
-- `flui-widgets` `space_3d::a_turn_of_a_space_paints_one_node`.
+  `the_nearer_of_any_two_is_drawn_last`, `no_face_of_a_cube_is_drawn_over_one_that_hides_it` and
+  `a_circle_is_broken_by_one_of_its_own`.
+- `flui-widgets` `space_3d::a_turn_of_a_space_paints_nothing_on_its_planes`.
 
 ## Pros and cons of the options
 

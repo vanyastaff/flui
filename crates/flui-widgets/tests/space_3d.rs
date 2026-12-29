@@ -1,5 +1,5 @@
 //! `Space3d` (ADR-0586): the planes are live widgets, a pointer reaches the nearest where it is drawn,
-//! a hidden side is out of reach, and a turn paints one node.
+//! a hidden side is out of reach, and a turn paints nothing on the planes.
 
 use std::cell::Cell;
 use std::f64::consts::PI;
@@ -7,12 +7,14 @@ use std::rc::Rc;
 
 use flui_foundation::ValueKey;
 use flui_foundation::geometry::{Matrix4, Size};
+use flui_objects::RenderConstrainedBox;
 use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{Tester, find};
 use flui_view::prelude::*;
-use flui_widgets::{Center, Plane3d, RawButton, SizedBox, Space3d, Text};
+use flui_widgets::{Center, Plane3d, RawButton, RepaintBoundary, SizedBox, Space3d, Text};
 
 type Presses = Rc<Cell<u32>>;
 
@@ -65,13 +67,36 @@ fn a_card_with_two_sides_is_pressed_on_the_one_that_shows() {
     t.finish();
 }
 
+/// The planes are made once, as an application that turns them on each tick keeps them.
 #[test]
-fn a_turn_of_a_space_paints_one_node() {
+fn a_turn_of_a_space_paints_nothing_on_its_planes() {
     let presses: [Presses; 2] = Default::default();
-    let mut t = Tester::mount(card(&presses, 0.2));
-    t.replace_root(card(&presses, 0.3));
+    let planes = [("Front", 0.0), ("Back", PI)]
+        .map(|(name, turn)| Plane3d::new(side(name, &presses[0])).pose(Matrix4::rotation_y(turn)));
+    let turned = |angle: f64| {
+        let space = Space3d::new(planes.clone()).pose(Matrix4::rotation_y(angle));
+        Constrain::tight(Size::new(640.0, 480.0)).child(RepaintBoundary::new().child(space))
+    };
+    let mut t = Tester::mount(turned(0.2));
+    t.replace_root(turned(0.3));
     let made = t.frame().report().pipeline;
-    assert_eq!((made.nodes_painted, made.nodes_laid_out), (1, 0));
+    // The boundary around the space, and the space.
+    assert_eq!((made.nodes_painted, made.nodes_laid_out), (2, 0));
+    t.finish();
+}
+
+/// A plane that has gone past the camera is not spoken of, and one still before it is.
+#[test]
+fn a_plane_behind_the_camera_is_not_spoken() {
+    let presses: [Presses; 2] = Default::default();
+    let planes = [("Near", 900.0), ("Far", -100.0)].map(|(name, z)| {
+        Plane3d::new(side(name, &presses[0])).pose(Matrix4::translation(0.0, 0.0, z))
+    });
+    let space = Space3d::new(planes).perspective(800.0);
+    let mut t =
+        Tester::mount(Constrain::tight(Size::new(640.0, 480.0)).child(Center::new().child(space)));
+    assert_eq!(buttons(&mut t, "Near"), 0);
+    assert_eq!(buttons(&mut t, "Far"), 1);
     t.finish();
 }
 
@@ -84,7 +109,7 @@ struct Named {
 
 impl StatelessView for Named {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        SizedBox::new(200.0, 120.0)
+        SizedBox::new(200.0, self.key.value().len() as f64 * 40.0)
     }
 }
 
@@ -92,12 +117,25 @@ impl StatelessView for Named {
 #[test]
 fn a_plane_is_followed_by_the_key_of_its_child() {
     let space = |names: [&'static str; 2]| {
-        let planes =
-            names.map(|name| Plane3d::new(Named { key: ValueKey::new(name) }));
+        let planes = names.map(|name| {
+            Plane3d::new(Named {
+                key: ValueKey::new(name),
+            })
+        });
         Constrain::tight(Size::new(640.0, 480.0)).child(Center::new().child(Space3d::new(planes)))
     };
-    let mut t = Tester::mount(space(["a", "b"]));
-    t.replace_root(space(["b", "a"]));
-    assert_eq!(t.frame().report().build.elements_built, 0);
+    let boxes = |t: &mut Tester| {
+        let all = t.frame().render_all::<Mounted<RenderConstrainedBox>>();
+        // The first is the room around them.
+        all.into_iter()
+            .skip(1)
+            .map(|one| (one.size, one.render))
+            .collect::<Vec<_>>()
+    };
+    let mut t = Tester::mount(space(["a", "bb"]));
+    let mut before = boxes(&mut t);
+    t.replace_root(space(["bb", "a"]));
+    before.reverse();
+    assert_eq!(boxes(&mut t), before);
     t.finish();
 }

@@ -1,123 +1,69 @@
 //! Which of the planes of one space is drawn before which (ADR-0586 §2).
 
 use flui_foundation::geometry::{Matrix4, Size};
+use smallvec::{SmallVec, smallvec};
 
-type Point3 = [f64; 3];
+/// Where a corner is seen, and how near it is.
+type Seen = [f64; 3];
 
-/// Two planes nearer to each other than this, in logical pixels, are one.
+/// The corners of a flat, convex shape. A quad cut in front of the eye has five at the most, and what
+/// two of those share ten.
+type Shape = SmallVec<[Seen; 10]>;
+
+/// Two planes nearer to each other than this are one, in logical pixels at the plane of the screen.
 const ONE_PLANE: f64 = 1e-3;
 
-fn minus(a: Point3, b: Point3) -> Point3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
+/// Planes that share less of the screen than this, in square pixels, do not cover each other. Faces
+/// with a common edge share as much as rounding leaves.
+const SHARED: f64 = 1e-6;
 
-fn dot(a: Point3, b: Point3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
+/// The least `w` of a point in front of the eye.
+const IN_FRONT: f64 = 1e-6;
 
-fn cross(a: Point3, b: Point3) -> Point3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-/// Where the planes are looked at from.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Eye {
-    /// From a point this far in front of the origin.
-    At(f64),
-    /// From without end far in front.
-    Far,
-}
-
-impl Eye {
-    /// Towards the eye from `point`, of no particular length.
-    fn from(self, point: Point3) -> Point3 {
-        match self {
-            Self::At(distance) => minus([0.0, 0.0, distance], point),
-            Self::Far => [0.0, 0.0, 1.0],
-        }
-    }
-
-    /// How far `point` is.
-    fn distance(self, point: Point3) -> f64 {
-        match self {
-            Self::At(_) => {
-                let way = self.from(point);
-                dot(way, way)
-            }
-            Self::Far => -point[2],
-        }
-    }
-
-    /// Where `point` shows on the plane through the origin; nowhere for one that is not in front.
-    fn shows(self, point: Point3) -> Option<[f64; 2]> {
-        let [x, y, z] = point;
-        let nearer = match self {
-            Self::At(distance) => 1.0 - z / distance,
-            Self::Far => 1.0,
-        };
-        (nearer > 1e-6).then(|| [x / nearer, y / nearer])
-    }
-}
-
-/// `of` at length one; none for one of no length or of no number.
-fn unit(of: Point3) -> Option<Point3> {
-    // Divided by its largest part first, so that a square neither overflows nor vanishes.
-    let largest = of.iter().fold(0.0_f64, |most, part| most.max(part.abs()));
-    if largest == 0.0 || !of.iter().all(|part| part.is_finite()) {
-        return None;
-    }
-    let even = of.map(|part| part / largest);
-    let length = dot(even, even).sqrt();
-    Some(even.map(|part| part / length))
-}
-
-/// One plane as it stands in the space.
+/// One plane as it is seen: after the division by `w`, `x` and `y` are on the screen and `z` grows
+/// towards the eye. The division takes planes to planes, so the three stay in one, and how much one
+/// plane is nearer than another is an even slope over the screen.
 #[derive(Clone, Debug)]
-pub(super) struct Quad {
-    corners: [Point3; 4],
-    /// Of length one and towards the eye.
-    facing: Point3,
+pub(super) struct Plane {
+    /// What of its box is in front of the eye, the way round that has a positive area.
+    shape: Shape,
     shows_front: bool,
-    /// Its corners as the eye sees them; none where one is not in front of it.
-    shown: Option<[[f64; 2]; 4]>,
-    distance: f64,
 }
 
-impl Quad {
-    /// A box of `size` about the origin of its plane, stood by `pose`; none for one that shows
-    /// nothing: seen from its edge, squeezed to a line, or of no finite place.
-    pub(super) fn new(pose: &Matrix4, size: Size, eye: Eye) -> Option<Self> {
+impl Plane {
+    /// A box of `size` about the origin of its plane, under `seen`, the camera and all poses; none for
+    /// one that shows nothing: behind the eye, seen from its edge, squeezed to a line, or of no finite
+    /// place.
+    pub(super) fn new(seen: &Matrix4, size: Size) -> Option<Self> {
+        let side = side(seen)?;
         let (right, bottom) = (size.width / 2.0, size.height / 2.0);
-        let at = |x: f64, y: f64| pose.transform_point3([x, y, 0.0]);
-        let corners = [
-            at(-right, -bottom),
-            at(right, -bottom),
-            at(right, bottom),
-            at(-right, bottom),
-        ];
-        if !corners.as_flattened().iter().all(|part| part.is_finite()) {
-            return None;
+        let mut corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .map(|(x, y)| (x * right, y * bottom))
+            .map(|(x, y)| [0, 1, 2, 3].map(|n| seen.m[n] * x + seen.m[4 + n] * y + seen.m[12 + n]));
+        if side < 0.0 {
+            corners.reverse();
         }
-        let middle = at(0.0, 0.0);
-        // Read off one unit of the plane, so that a box of no size has a side too.
-        let along = unit(minus(at(1.0, 0.0), middle))?;
-        let down = unit(minus(at(0.0, 1.0), middle))?;
-        let normal = unit(cross(along, down))?;
-        let side = dot(normal, unit(eye.from(middle))?);
-        if side == 0.0 {
-            return None;
+        let mut shape = Shape::new();
+        for (n, to) in corners.iter().enumerate() {
+            let from = &corners[(n + 3) % 4];
+            let (before, after) = (from[3] - IN_FRONT, to[3] - IN_FRONT);
+            if (before > 0.0) != (after > 0.0) {
+                let part = before / (before - after);
+                let cut = [0, 1, 2].map(|n| (from[n] + (to[n] - from[n]) * part) / IN_FRONT);
+                shape.push(cut);
+            }
+            if after > 0.0 {
+                shape.push([0, 1, 2].map(|n| to[n] / to[3]));
+            }
         }
-        let [a, b, c, d] = corners.map(|corner| eye.shows(corner));
-        Some(Self {
-            corners,
-            facing: normal.map(|part| part * side.signum()),
+        let is_finite = shape
+            .as_slice()
+            .as_flattened()
+            .iter()
+            .all(|part| part.is_finite());
+        (is_finite && !shape.is_empty()).then_some(Self {
+            shape,
             shows_front: side > 0.0,
-            shown: a.zip(b).zip(c.zip(d)).map(|((a, b), (c, d))| [a, b, c, d]),
-            distance: eye.distance(middle),
         })
     }
 
@@ -126,253 +72,391 @@ impl Quad {
         self.shows_front
     }
 
-    /// Whether the two show anywhere in one place. Yes, where one reaches past the eye.
-    fn meets(&self, other: &Self) -> bool {
-        let (Some(own), Some(other)) = (&self.shown, &other.shown) else {
-            return true;
-        };
-        let is_apart_along = |of: &[[f64; 2]; 4]| {
-            (0..4).any(|n| {
-                let ([x, y], [next_x, next_y]) = (of[n], of[(n + 1) % 4]);
-                let (across, down) = (y - next_y, next_x - x);
-                let extent = |quad: &[[f64; 2]; 4]| {
-                    quad.iter()
-                        .map(|[x, y]| x * across + y * down)
-                        .fold((f64::INFINITY, f64::NEG_INFINITY), |(least, most), at| {
-                            (least.min(at), most.max(at))
-                        })
-                };
-                let (own, other) = (extent(own), extent(other));
-                // Two that share an edge do not cover each other.
-                let slack = 1e-9 * (own.1 - own.0).max(other.1 - other.0);
-                (across != 0.0 || down != 0.0)
-                    && (own.1 <= other.0 + slack || other.1 <= own.0 + slack)
-            })
-        };
-        !is_apart_along(own) && !is_apart_along(other)
+    /// How near the middle of what shows is.
+    fn nearness(&self) -> f64 {
+        let count = self.shape.len().max(1);
+        #[expect(clippy::cast_precision_loss, reason = "at most ten corners")]
+        let count = count as f64;
+        self.shape.iter().map(|corner| corner[2] / count).sum()
     }
 
-    /// How far the corners of `other` are on the eye's side of this plane: the least and the most.
-    fn sides(&self, other: &Self) -> (f64, f64) {
-        let offsets = other
-            .corners
-            .map(|corner| dot(self.facing, minus(corner, self.corners[0])));
-        offsets.into_iter().fold(
-            (f64::INFINITY, f64::NEG_INFINITY),
-            |(least, most), offset| (least.min(offset), most.max(offset)),
-        )
+    /// How near this plane is where it is seen at `x`, `y`.
+    fn nearness_at(&self, [x, y, _]: Seen) -> f64 {
+        let first = self.shape[0];
+        // Of the corners, the three that span the most: a cut one may lie beside its neighbour.
+        let spans = (1..self.shape.len() - 1).map(|n| {
+            let [a, b] = [self.shape[n], self.shape[n + 1]].map(|to| minus(to, first));
+            (a, b, a[0] * b[1] - a[1] * b[0])
+        });
+        let Some((a, b, area)) = spans.max_by(|a, b| a.2.total_cmp(&b.2)) else {
+            return first[2];
+        };
+        let (x, y) = (x - first[0], y - first[1]);
+        let along = (x * b[1] - y * b[0]) / area;
+        let down = (a[0] * y - a[1] * x) / area;
+        first[2] + a[2] * along + b[2] * down
     }
 
-    /// Whether this one, before `later` in the list, is drawn before it; `None` where either order
-    /// shows the same.
+    /// What of the screen both show in.
+    fn shared_with(&self, other: &Self) -> Shape {
+        let mut shared = self.shape.clone();
+        for (n, to) in other.shape.iter().enumerate() {
+            let from = other.shape[(n + other.shape.len() - 1) % other.shape.len()];
+            let edge = minus(*to, from);
+            let inside = |point: Seen| {
+                let way = minus(point, from);
+                edge[0] * way[1] - edge[1] * way[0]
+            };
+            let whole = std::mem::take(&mut shared);
+            for (n, &to) in whole.iter().enumerate() {
+                let from = whole[(n + whole.len() - 1) % whole.len()];
+                let (before, after) = (inside(from), inside(to));
+                if (before > 0.0) != (after > 0.0) {
+                    let part = before / (before - after);
+                    shared.push([0, 1, 2].map(|n| from[n] + (to[n] - from[n]) * part));
+                }
+                if after > 0.0 {
+                    shared.push(to);
+                }
+            }
+        }
+        shared
+    }
+
+    /// Whether this one, before `later` in the list, is drawn before it; `None` where neither covers
+    /// the other.
     fn is_drawn_before(&self, later: &Self) -> Option<bool> {
-        if !self.meets(later) {
+        let shared = self.shared_with(later);
+        if area(&shared) <= SHARED {
             return None;
         }
-        let (of_later, of_own) = (self.sides(later), later.sides(self));
-        let is_near = |(least, _): (f64, f64)| least >= -ONE_PLANE;
-        let is_far = |(_, most): (f64, f64)| most <= ONE_PLANE;
-        if is_near(of_later) && is_far(of_later) {
-            return Some(true);
-        }
-        let later_is_in_front = is_near(of_later) || is_far(of_own);
-        let own_is_in_front = is_near(of_own) || is_far(of_later);
-        match (later_is_in_front, own_is_in_front) {
-            (true, false) => Some(true),
-            (false, true) => Some(false),
-            // Each is in front of the plane of the other: a ray meets one of them alone.
-            (true, true) => None,
-            (false, false) => Some(self.distance >= later.distance),
-        }
+        // An even slope is the most and the least at corners.
+        let nearer = shared
+            .iter()
+            .map(|&corner| later.nearness_at(corner) - self.nearness_at(corner));
+        let (least, most, sum) = nearer.fold(
+            (f64::INFINITY, f64::NEG_INFINITY, 0.0),
+            |(least, most, sum), by| (least.min(by), most.max(by), sum + by),
+        );
+        Some(if least >= -ONE_PLANE {
+            true
+        } else if most <= ONE_PLANE {
+            false
+        } else {
+            // They cross.
+            sum >= 0.0
+        })
     }
 }
 
-/// The places in `quads` from the one drawn first.
-pub(super) fn from_the_farthest(quads: &[Quad]) -> Vec<usize> {
-    let count = quads.len();
-    // The later of each pair, by the earlier.
-    let mut before = vec![Vec::new(); count];
-    let mut waits_for = vec![0_usize; count];
-    for (own, quad) in quads.iter().enumerate() {
-        for (later, other) in quads.iter().enumerate().skip(own + 1) {
-            let (first, second) = match quad.is_drawn_before(other) {
-                Some(true) => (own, later),
-                Some(false) => (later, own),
-                None => continue,
-            };
-            before[first].push(second);
-            waits_for[second] += 1;
+fn minus(a: Seen, b: Seen) -> Seen {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn area(shape: &[Seen]) -> f64 {
+    let Some(&first) = shape.first() else {
+        return 0.0;
+    };
+    let spans = shape.windows(2).map(|pair| {
+        let [a, b] = [pair[0], pair[1]].map(|to| minus(to, first));
+        (a[0] * b[1] - a[1] * b[0]) / 2.0
+    });
+    spans.sum()
+}
+
+/// More than nothing where the front of a plane under `seen` shows, less where its back does, and none
+/// where it is seen from its edge. It is the sign of the area an even square of it takes on the screen,
+/// which is one all over what is in front of the eye.
+fn side(seen: &Matrix4) -> Option<f64> {
+    // Each column at length one, so that no scale overflows the product.
+    let column = |n: usize| {
+        let whole = [seen.m[n], seen.m[n + 1], seen.m[n + 3]];
+        let largest = whole
+            .iter()
+            .fold(0.0_f64, |most, part| most.max(part.abs()));
+        (largest > 0.0).then(|| whole.map(|part| part / largest))
+    };
+    let (a, b, c) = (column(0)?, column(4)?, column(12)?);
+    let side = a[0] * (b[1] * c[2] - b[2] * c[1]) - b[0] * (a[1] * c[2] - a[2] * c[1])
+        + c[0] * (a[1] * b[2] - a[2] * b[1]);
+    (side.abs() > 1e-12).then_some(side)
+}
+
+/// The places in `planes` from the one drawn first.
+pub(super) fn from_the_farthest(planes: &[Plane]) -> Vec<usize> {
+    let count = planes.len();
+    // By plane, those it covers, which are drawn before it.
+    let mut covers: Vec<SmallVec<[usize; 8]>> = vec![smallvec![]; count];
+    for (own, plane) in planes.iter().enumerate() {
+        for (later, other) in planes.iter().enumerate().skip(own + 1) {
+            match plane.is_drawn_before(other) {
+                Some(true) => covers[later].push(own),
+                Some(false) => covers[own].push(later),
+                None => {}
+            }
         }
     }
-    let mut left: Vec<usize> = (0..count).collect();
+    let mut is_drawn = vec![false; count];
     let mut order = Vec::with_capacity(count);
-    while !left.is_empty() {
-        let free = left.iter().position(|&index| waits_for[index] == 0);
-        // Those left go round in a circle: the farthest of them breaks it.
+    while order.len() < count {
+        let mut left = (0..count).filter(|&index| !is_drawn[index]);
+        let free = left.find(|&index| covers[index].iter().all(|&under| is_drawn[under]));
         let next = free.unwrap_or_else(|| {
-            let far = |&(_, index): &(usize, &usize)| quads[*index].distance;
-            let farthest = left.iter().enumerate().max_by(|a, b| {
-                let by_place = b.0.cmp(&a.0);
-                far(a).total_cmp(&far(b)).then(by_place)
-            });
-            farthest.map_or(0, |(place, _)| place)
+            let circle = lowest_circle(&covers, &is_drawn);
+            let farther = |a: &usize, b: &usize| {
+                let by_place = a.cmp(b);
+                planes[*a]
+                    .nearness()
+                    .total_cmp(&planes[*b].nearness())
+                    .then(by_place)
+            };
+            circle.into_iter().min_by(farther).unwrap_or(0)
         });
-        let index = left.remove(next);
-        for &second in &before[index] {
-            waits_for[second] = waits_for[second].saturating_sub(1);
-        }
-        order.push(index);
+        is_drawn[next] = true;
+        order.push(next);
     }
     order
 }
 
+/// Planes of which each covers the next round a circle, and which cover no others that are left. Asked
+/// where every plane left covers another.
+fn lowest_circle(covers: &[SmallVec<[usize; 8]>], is_drawn: &[bool]) -> Vec<usize> {
+    let all_under = |index: usize| {
+        let mut under = Vec::new();
+        let mut open = vec![index];
+        while let Some(index) = open.pop() {
+            for &next in &covers[index] {
+                if !is_drawn[next] && !under.contains(&next) {
+                    under.push(next);
+                    open.push(next);
+                }
+            }
+        }
+        under
+    };
+    // Those with the fewest under them have themselves alone there.
+    let left = (0..covers.len()).filter(|&index| !is_drawn[index]);
+    left.map(all_under).min_by_key(Vec::len).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
+    use std::f64::consts::{FRAC_PI_2, TAU};
+
     use super::*;
 
-    const EYE: Eye = Eye::At(600.0);
-
-    fn order(planes: &[(Matrix4, f64)]) -> Vec<usize> {
-        let quads: Vec<_> = planes
-            .iter()
-            .map(|(pose, width)| Quad::new(pose, Size::new(*width, 100.0), EYE).expect("finite"))
-            .collect();
-        from_the_farthest(&quads)
+    /// Under a camera 600 px away.
+    fn plane(pose: Matrix4, width: f64, height: f64) -> Option<Plane> {
+        Plane::new(
+            &(Matrix4::camera_at(600.0) * pose),
+            Size::new(width, height),
+        )
     }
 
-    fn away(z: f64) -> Matrix4 {
-        Matrix4::translation(0.0, 0.0, z)
+    fn order(planes: &[(Matrix4, f64, f64)]) -> Vec<usize> {
+        let planes: Vec<_> = planes
+            .iter()
+            .map(|&(pose, width, height)| plane(pose, width, height).expect("it shows"))
+            .collect();
+        from_the_farthest(&planes)
+    }
+
+    fn at(x: f64, y: f64, z: f64) -> Matrix4 {
+        Matrix4::translation(x, y, z)
+    }
+
+    /// How near a plane under `pose` is where it is seen at a point, if it is seen there.
+    fn seen_at((pose, width, height): &(Matrix4, f64, f64), x: f64, y: f64) -> Option<f64> {
+        let seen = Matrix4::camera_at(600.0) * *pose;
+        let (u, v) = seen.flattened().try_inverse()?.unproject_to_plane(x, y)?;
+        let [_, _, z] = seen.transform_point3([u, v, 0.0]);
+        (u.abs() < width / 2.0 && v.abs() < height / 2.0).then_some(z)
+    }
+
+    /// Whether an edge of the box of `own` goes through the box of `other`.
+    fn goes_through(own: &(Matrix4, f64, f64), other: &(Matrix4, f64, f64)) -> bool {
+        let to_other = other.0.try_inverse().expect("a turn and a move") * own.0;
+        let corners = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
+            .map(|(x, y)| to_other.transform_point3([x * own.1, y * own.2, 0.0]));
+        (0..4).any(|n| {
+            let (from, to) = (corners[n], corners[(n + 1) % 4]);
+            let part = from[2] / (from[2] - to[2]);
+            let [x, y] = [0, 1].map(|n| from[n] + (to[n] - from[n]) * part);
+            from[2] * to[2] < 0.0 && x.abs() < other.1 / 2.0 && y.abs() < other.2 / 2.0
+        })
     }
 
     #[test]
     fn planes_are_drawn_from_the_farthest() {
-        assert_eq!(order(&[(away(10.0), 100.0), (away(-10.0), 100.0)]), [1, 0]);
-        assert_eq!(order(&[(away(-10.0), 100.0), (away(10.0), 100.0)]), [0, 1]);
+        let square = |z: f64| (at(0.0, 0.0, z), 100.0, 100.0);
+        assert_eq!(order(&[square(10.0), square(-10.0)]), [1, 0]);
+        assert_eq!(order(&[square(-10.0), square(10.0)]), [0, 1]);
         assert_eq!(
-            order(&[(away(0.0), 100.0), (away(0.0), 50.0)]),
+            order(&[square(0.0), (at(9.0, 0.0, 0.0), 50.0, 50.0)]),
             [0, 1],
             "as listed"
         );
         assert_eq!(order(&[]), [0_usize; 0]);
     }
 
-    /// The middle of the wide plane, which leans, is nearer than the narrow one before it at its far
-    /// end.
+    /// Each reaches through the plane of the other, past the edge of the box, and they do not touch:
+    /// neither the middles nor the planes tell which one covers the other.
     #[test]
-    fn a_wide_plane_behind_a_narrow_one_is_drawn_first() {
-        let wide = Matrix4::rotation_y(0.6);
-        // At the end that leans away, a little in front of the wide one.
-        let narrow = wide * Matrix4::translation(150.0, 0.0, 5.0);
-        let distances = [&wide, &narrow].map(|pose| EYE.distance(pose.transform_point3([0.0; 3])));
-        assert!(
-            distances[0] < distances[1],
-            "by the middles it is the other way round"
+    fn planes_no_plane_divides_are_ordered_where_they_share_the_screen() {
+        let wide = (Matrix4::rotation_y(0.5), 300.0, 40.0);
+        let tall = (
+            at(100.0, 0.0, -25.0) * Matrix4::rotation_x(0.5),
+            40.0,
+            300.0,
         );
-        assert_eq!(order(&[(narrow, 40.0), (wide, 400.0)]), [1, 0]);
-        assert_eq!(order(&[(wide, 400.0), (narrow, 40.0)]), [0, 1]);
+        assert_eq!(order(&[wide, tall]), [0, 1]);
+        assert_eq!(order(&[tall, wide]), [1, 0]);
     }
 
-    /// Of a cube from any side, wherever a face shows, none of those it hides is drawn over it, and
-    /// that does not hang on the list.
+    /// Of any two that do not cross, the one drawn last is the nearer wherever both are seen.
+    #[test]
+    fn the_nearer_of_any_two_is_drawn_last() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |range: f64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            #[expect(clippy::cast_precision_loss, reason = "any number will do")]
+            let part = (state >> 12) as f64 / (1_u64 << 52) as f64;
+            (part * 2.0 - 1.0) * range
+        };
+        let mut compared = 0;
+        for _ in 0..3000 {
+            let planes = [(); 2].map(|()| {
+                let turn = Matrix4::rotation_x(next(3.0)) * Matrix4::rotation_y(next(3.0));
+                let pose = at(next(150.0), next(150.0), next(300.0)) * turn;
+                (pose, 170.0 + next(130.0), 170.0 + next(130.0))
+            });
+            let quads = planes.map(|(pose, width, height)| plane(pose, width, height));
+            let [Some(own), Some(later)] = quads else {
+                continue;
+            };
+            let points = (0..625).map(|n| (f64::from(n % 25), f64::from(n / 25)));
+            let nearer: Vec<_> = points
+                .filter_map(|(x, y)| {
+                    let (x, y) = (x * 24.0 - 288.0, y * 24.0 - 288.0);
+                    Some(seen_at(&planes[1], x, y)? - seen_at(&planes[0], x, y)?)
+                })
+                .collect();
+            let is_later_nearer = own.is_drawn_before(&later);
+            if nearer.is_empty() {
+                continue;
+            }
+            if goes_through(&planes[0], &planes[1]) || goes_through(&planes[1], &planes[0]) {
+                continue;
+            }
+            let over = nearer.iter().any(|by| *by > 0.01);
+            let under = nearer.iter().any(|by| *by < -0.01);
+            assert!(!(over && under), "they do not cross: {planes:?}");
+            if over || under {
+                assert_eq!(is_later_nearer, Some(over), "{planes:?}");
+                compared += 1;
+            }
+        }
+        assert!(compared > 500, "{compared}");
+    }
+
+    /// Of a cube from any side, no face is drawn over one that hides it, and that does not hang on the
+    /// list.
     #[test]
     fn no_face_of_a_cube_is_drawn_over_one_that_hides_it() {
-        let half = std::f64::consts::FRAC_PI_2;
         let faces: Vec<_> = (0..4)
-            .map(|n| Matrix4::rotation_y(f64::from(n) * half))
-            .chain([half, -half].map(Matrix4::rotation_x))
-            .map(|turn| turn * away(50.0))
+            .map(|n| Matrix4::rotation_y(f64::from(n) * FRAC_PI_2))
+            .chain([FRAC_PI_2, -FRAC_PI_2].map(Matrix4::rotation_x))
+            .map(|turn| turn * at(0.0, 0.0, 50.0))
             .collect();
-        let mut over = 0;
-        for step in 0..60 {
+        for step in 1..60 {
             let step = f64::from(step);
             let cube = Matrix4::rotation_x(step * 0.31) * Matrix4::rotation_y(step * 0.47);
             for shift in 0..6 {
                 let planes: Vec<_> = (0..6)
-                    .map(|n| (cube * faces[(n + shift) % 6], 100.0))
+                    .map(|n| (cube * faces[(n + shift) % 6], 100.0, 100.0))
                     .collect();
-                let seen = |index: usize| (Matrix4::camera_at(600.0) * planes[index].0).flattened();
-                let is_front = |index: usize| {
-                    let quad = Quad::new(&planes[index].0, Size::new(100.0, 100.0), EYE);
-                    quad.is_some_and(|quad| quad.shows_front())
-                };
                 let order = order(&planes);
-                for (place, &front) in order.iter().enumerate() {
-                    let samples = [-45.0, 0.0, 45.0].map(|x| [-45.0, 0.0, 45.0].map(|y| (x, y)));
-                    for (x, y) in samples.into_iter().flatten().filter(|_| is_front(front)) {
-                        let shown = seen(front).project_plane_point(x, y).expect("ahead");
-                        let covers = |index: usize| {
-                            let back = seen(index).try_inverse().expect("it shows");
-                            back.unproject_to_plane(shown.0, shown.1)
-                                .is_some_and(|(x, y)| x.abs() < 50.0 && y.abs() < 50.0)
-                        };
-                        let hides = |index: &&usize| covers(**index) && **index != front;
-                        assert_eq!(order[place..].iter().find(hides), None, "{step}, {shift}");
-                        over += order[..place].iter().filter(hides).count();
-                    }
+                assert_eq!(order.len(), 6);
+                let points = (0..100).map(|n| (f64::from(n % 10), f64::from(n / 10)));
+                for (x, y) in points.map(|(x, y)| (x * 17.0 - 77.0, y * 17.0 - 77.0)) {
+                    let seen = order.iter().filter_map(|&n| seen_at(&planes[n], x, y));
+                    let seen: Vec<_> = seen.collect();
+                    let is_in_order = seen.is_sorted_by(|a, b| *a <= *b + 1e-6);
+                    assert!(is_in_order, "{step}, {shift}: {seen:?}");
                 }
             }
         }
-        assert!(over > 1000, "the faces lie over each other: {over}");
     }
 
-    /// Three that lie each over the next, as a paper ring is woven, have no order; all are drawn.
+    /// Three bars, each with one end over the next and one under the last.
+    fn woven() -> Vec<(Matrix4, f64, f64)> {
+        let bar = at(0.0, 60.0, 0.0) * Matrix4::rotation_y(0.2);
+        let turned = |n: u8| Matrix4::rotation_z(f64::from(n) * TAU / 3.0) * bar;
+        (0..3).map(|n| (turned(n), 400.0, 40.0)).collect()
+    }
+
+    /// A circle has no order: the farthest of it is drawn first. What covers all of it is drawn after
+    /// it, however far its own middle is.
     #[test]
-    fn planes_in_a_circle_are_all_drawn() {
-        let third = std::f64::consts::TAU / 3.0;
-        let woven: Vec<_> = (0..3)
-            .map(|n| {
-                let turned = Matrix4::rotation_z(f64::from(n) * third);
-                let pose = turned * Matrix4::translation(0.0, 60.0, 0.0) * Matrix4::rotation_y(0.2);
-                (pose, 400.0)
-            })
-            .collect();
-        let mut drawn = order(&woven);
-        drawn.sort_unstable();
-        assert_eq!(drawn, [0, 1, 2]);
+    fn a_circle_is_broken_by_one_of_its_own() {
+        let bars = woven();
+        let quads = [0, 1, 2].map(|n: usize| {
+            let (pose, width, height) = bars[n];
+            plane(pose, width, height).expect("it shows")
+        });
+        let next = [0, 1, 2].map(|n: usize| quads[n].is_drawn_before(&quads[(n + 1) % 3]));
+        assert!(
+            next == [Some(true); 3] || next == [Some(false); 3],
+            "{next:?}"
+        );
+
+        let mut planes = bars;
+        planes[1].0 = at(0.0, 0.0, -1.0) * planes[1].0;
+        assert_eq!(order(&planes)[0], 1);
+
+        let panel = at(-250.0, 0.0, 110.0) * Matrix4::rotation_y(0.1) * at(2000.0, 0.0, 0.0);
+        planes.insert(0, (panel, 4000.0, 500.0));
+        let order = order(&planes);
+        assert_eq!((order[0], order[3]), (2, 0), "{order:?}");
     }
 
     #[test]
     fn a_plane_that_shows_nothing_is_none() {
-        let quad = |pose: Matrix4| Quad::new(&pose, Size::new(1.0, 1.0), EYE);
-        assert!(quad(away(f64::NAN)).is_none());
-        assert!(quad(Matrix4::scaling(1.0, 0.0, 1.0)).is_none());
-        // Its plane goes through the eye.
-        assert!(quad(away(600.0)).is_none());
+        let shows = |pose: Matrix4| plane(pose, 1.0, 1.0).is_some();
+        assert!(!shows(at(0.0, 0.0, f64::NAN)));
+        assert!(!shows(Matrix4::scaling(1.0, 0.0, 1.0)));
+        assert!(!shows(Matrix4::rotation_y(FRAC_PI_2)), "from its edge");
+        assert!(!shows(at(0.0, 0.0, 700.0)), "behind the eye");
+        // Neither a scale past the square root of the largest number hides it, nor one of the depth.
+        assert!(shows(Matrix4::scaling(1e200, 1e200, 1.0)));
+        assert!(shows(Matrix4::scaling(2.0, 2.0, 0.0)));
         // A box with no size has a front: what it holds may be drawn past it.
-        let empty = Quad::new(&Matrix4::IDENTITY, Size::ZERO, EYE).expect("a place");
-        assert!(empty.shows_front());
-        // Neither does a scale past the square root of the largest number hide it.
-        assert!(quad(Matrix4::scaling(1e200, 1e200, 1.0)).is_some());
+        assert!(plane(Matrix4::IDENTITY, 0.0, 0.0).is_some_and(|plane| plane.shows_front()));
     }
 
     /// By where the eye is, and not by the way the plane is turned alone.
     #[test]
     fn the_side_that_shows_is_the_one_towards_the_eye() {
-        let half = std::f64::consts::FRAC_PI_2;
-        let front = |pose: Matrix4| {
-            let quad = Quad::new(&pose, Size::new(10.0, 10.0), EYE).expect("it shows");
-            quad.shows_front()
-        };
-        assert!(front(Matrix4::rotation_y(half - 0.1)));
-        assert!(!front(Matrix4::rotation_y(half + 0.1)));
+        let front = |pose: Matrix4| plane(pose, 10.0, 10.0).expect("it shows").shows_front();
+        assert!(front(Matrix4::rotation_y(FRAC_PI_2 - 0.1)));
+        assert!(!front(Matrix4::rotation_y(FRAC_PI_2 + 0.1)));
         // Turned away a little, and seen from the side where its front still shows.
-        let beside = |x: f64| Matrix4::translation(x, 0.0, 0.0) * Matrix4::rotation_y(half + 0.1);
+        let beside = |x: f64| at(x, 0.0, 0.0) * Matrix4::rotation_y(FRAC_PI_2 + 0.1);
         assert!(front(beside(-200.0)));
         assert!(!front(beside(200.0)));
+        assert!(!front(Matrix4::scaling(-1.0, 1.0, 1.0)), "a mirror");
     }
 
-    /// One that reaches past the eye is ordered by the planes all the same.
+    /// A floor that goes on past the eye is under what stands on it.
     #[test]
-    fn a_plane_past_the_eye_is_ordered() {
-        let floor = Matrix4::translation(0.0, 200.0, 0.0)
-            * Matrix4::rotation_x(std::f64::consts::FRAC_PI_2);
-        let quad = |pose: Matrix4, width: f64, height: f64| {
-            Quad::new(&pose, Size::new(width, height), EYE).expect("it shows")
-        };
-        let floor = quad(floor, 100.0, 4000.0);
-        assert!(floor.shown.is_none());
-        let above = quad(away(-60.0), 100.0, 100.0);
-        assert_eq!(from_the_farthest(&[above.clone(), floor.clone()]), [1, 0]);
-        assert_eq!(from_the_farthest(&[floor, above]), [0, 1]);
+    fn a_plane_past_the_eye_is_ordered_by_what_is_before_it() {
+        let floor = at(0.0, 200.0, 0.0) * Matrix4::rotation_x(FRAC_PI_2);
+        let floor = (floor, 400.0, 4000.0);
+        // It leans over the floor far behind, and its foot does not reach it.
+        let sign = (at(0.0, 150.0, -500.0), 100.0, 90.0);
+        assert_eq!(order(&[sign, floor]), [1, 0]);
+        assert_eq!(order(&[floor, sign]), [0, 1]);
     }
 }

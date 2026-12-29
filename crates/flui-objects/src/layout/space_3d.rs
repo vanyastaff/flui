@@ -10,14 +10,14 @@ use flui_rendering::{
     RenderResult, RenderUpdateImpact,
     constraints::BoxConstraints,
     context::{
-        BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext, BoxLayoutContext,
-        PaintContext,
+        BoxDryBaselineContext, BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext,
+        BoxLayoutContext, PaintContext,
     },
     parent_data::BoxParentData,
-    traits::{Motion, PaintTransform, RenderBox},
+    traits::{Motion, PaintTransform, RenderBox, TextBaseline},
 };
 
-use order::{Eye, Quad, from_the_farthest};
+use order::{Plane, from_the_farthest};
 
 /// What the back of a plane in a [`RenderSpace3d`] shows once it is turned towards the viewer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,9 +55,10 @@ impl Placement3d {
 /// viewer. Each child is laid out in the loosened constraints of the box, which takes the size of the
 /// largest. A pose does not change the layout.
 ///
-/// The nearest plane is hit first. What a plane is nearer than is read off the planes themselves, so a
-/// wide one behind a narrow one is drawn before it, whichever has the nearer middle. Two that cross are
-/// drawn whole, the one with the nearer middle last.
+/// The nearest plane is hit first. Which of two is nearer is asked where their boxes share the screen,
+/// so a wide one behind a narrow one is drawn before it, whichever has the nearer middle. Two that cross
+/// are drawn whole, the one that is nearer over the most of that last. What a child draws past its box
+/// is not asked about. The line of its text is that of the highest child, before any pose.
 #[derive(Debug)]
 pub struct RenderSpace3d {
     placements: Vec<Placement3d>,
@@ -67,6 +68,8 @@ pub struct RenderSpace3d {
     size: Size,
     /// By child, as the last layout left them.
     children: Vec<Size>,
+    /// The alphabetic line and the ideographic one.
+    lines: [Option<f64>; 2],
     /// The children that show, from the farthest. Emptied by what it is worked out from.
     drawn: OnceCell<Vec<usize>>,
 }
@@ -82,6 +85,7 @@ impl RenderSpace3d {
             motion: Motion::AtRest,
             size: Size::ZERO,
             children: Vec::new(),
+            lines: [None; 2],
             drawn: OnceCell::new(),
         }
     }
@@ -133,40 +137,40 @@ impl RenderSpace3d {
         self.placements.get(child).copied().unwrap_or(unplaced)
     }
 
-    /// From the box, as it would lie flat, to where `child` is seen.
-    fn matrix(&self, child: usize) -> Matrix4 {
-        let (x, y) = (self.size.width / 2.0, self.size.height / 2.0);
+    /// From the plane of `child`, its middle at the origin, to the screen about the middle of the box.
+    fn seen(&self, child: usize) -> Matrix4 {
         let camera = self
             .perspective
             .map_or(Matrix4::IDENTITY, Matrix4::camera_at);
-        let seen = camera * self.pose * self.placement(child).pose;
-        Matrix4::translation(x, y, 0.0) * seen * Matrix4::translation(-x, -y, 0.0)
+        camera * self.pose * self.placement(child).pose
+    }
+
+    /// From the box, as it would lie flat, to where `child` is seen.
+    fn matrix(&self, child: usize) -> Matrix4 {
+        let (x, y) = (self.size.width / 2.0, self.size.height / 2.0);
+        Matrix4::translation(x, y, 0.0) * self.seen(child) * Matrix4::translation(-x, -y, 0.0)
     }
 
     /// Where `child` lies in the box before its pose.
     fn offset(&self, child: usize) -> Offset {
         let own = self.children.get(child).copied().unwrap_or(Size::ZERO);
-        Offset::new(
-            (self.size.width - own.width) / 2.0,
-            (self.size.height - own.height) / 2.0,
-        )
+        middle(self.size, own)
     }
 
     fn drawn(&self) -> &[usize] {
         self.drawn.get_or_init(|| {
-            let eye = self.perspective.map_or(Eye::Far, Eye::At);
-            let (children, quads): (Vec<_>, Vec<_>) = self
+            let (children, planes): (Vec<_>, Vec<_>) = self
                 .children
                 .iter()
                 .enumerate()
                 .filter_map(|(child, size)| {
-                    let Placement3d { pose, back } = self.placement(child);
-                    let quad = Quad::new(&(self.pose * pose), *size, eye)?;
-                    let shows = quad.shows_front() || back == BackFace::Mirrored;
-                    shows.then_some((child, quad))
+                    let plane = Plane::new(&self.seen(child), *size)?;
+                    let is_mirrored = self.placement(child).back == BackFace::Mirrored;
+                    let shows = plane.shows_front() || is_mirrored;
+                    shows.then_some((child, plane))
                 })
                 .unzip();
-            let order = from_the_farthest(&quads);
+            let order = from_the_farthest(&planes);
             order.into_iter().map(|index| children[index]).collect()
         })
     }
@@ -192,6 +196,25 @@ impl RenderSpace3d {
         child: impl Fn(&mut BoxIntrinsicsContext<'_>, usize) -> RenderResult<f64>,
     ) -> RenderResult<f64> {
         (0..ctx.child_count()).try_fold(0.0, |most, index| Ok(f64::max(most, child(ctx, index)?)))
+    }
+}
+
+const LINES: [TextBaseline; 2] = [TextBaseline::Alphabetic, TextBaseline::Ideographic];
+
+/// Where a box of size `own` lies in the middle of one of size `whole`.
+fn middle(whole: Size, own: Size) -> Offset {
+    Offset::new(
+        (whole.width - own.width) / 2.0,
+        (whole.height - own.height) / 2.0,
+    )
+}
+
+/// The higher of `line` and the line `own` of a child at `offset`.
+fn higher(line: Option<f64>, own: Option<f64>, offset: Offset) -> Option<f64> {
+    let own = own.map(|own| own + offset.dy).filter(|own| own.is_finite());
+    match (line, own) {
+        (Some(line), Some(own)) => Some(line.min(own)),
+        (line, own) => line.or(own),
     }
 }
 
@@ -229,8 +252,14 @@ impl RenderBox for RenderSpace3d {
             children.push(size);
             Ok(size)
         })?;
+        self.lines = [None; 2];
         for index in 0..self.children.len() {
-            ctx.position_child(index, self.offset(index));
+            let offset = self.offset(index);
+            ctx.position_child(index, offset);
+            for (line, kind) in self.lines.iter_mut().zip(LINES) {
+                let own = ctx.child_distance_to_actual_baseline(index, kind)?;
+                *line = higher(*line, own, offset);
+            }
         }
         Ok(self.size)
     }
@@ -243,6 +272,34 @@ impl RenderBox for RenderSpace3d {
         Self::largest(constraints, ctx.child_count(), |index, constraints| {
             ctx.child_dry_layout(index, constraints)
         })
+    }
+
+    fn compute_distance_to_actual_baseline(
+        &self,
+        baseline: TextBaseline,
+    ) -> RenderResult<Option<f64>> {
+        let mut lines = LINES.into_iter().zip(self.lines);
+        Ok(lines.find_map(|(kind, line)| line.filter(|_| kind == baseline)))
+    }
+
+    fn compute_dry_baseline(
+        &self,
+        constraints: BoxConstraints,
+        baseline: TextBaseline,
+        ctx: &mut BoxDryBaselineContext<'_>,
+    ) -> RenderResult<Option<f64>> {
+        let mut children = Vec::with_capacity(ctx.child_count());
+        let size = Self::largest(constraints, ctx.child_count(), |index, constraints| {
+            let size = ctx.child_dry_layout(index, constraints)?;
+            children.push(size);
+            Ok(size)
+        })?;
+        let mut line = None;
+        for (index, own) in children.into_iter().enumerate() {
+            let below = ctx.child_dry_baseline(index, constraints.loosen(), baseline)?;
+            line = higher(line, below, middle(size, own));
+        }
+        Ok(line)
     }
 
     fn compute_min_intrinsic_width(

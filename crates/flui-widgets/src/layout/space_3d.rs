@@ -16,7 +16,7 @@ use crate::RepaintBoundary;
 #[derive(Clone, Debug)]
 pub struct Plane3d {
     placement: Placement3d,
-    child: RepaintBoundary,
+    child: BoxedView,
 }
 
 impl Plane3d {
@@ -25,7 +25,10 @@ impl Plane3d {
     pub fn new(child: impl IntoView) -> Self {
         Self {
             placement: Placement3d::new(Matrix4::IDENTITY, BackFace::Mirrored),
-            child: RepaintBoundary::new().salting_child_key().child(child),
+            child: RepaintBoundary::new()
+                .salting_child_key()
+                .child(child)
+                .boxed(),
         }
     }
 
@@ -40,6 +43,9 @@ impl Plane3d {
     }
 
     /// Shows, hits and speaks the child from its front alone: one side of a card that flips.
+    ///
+    /// The child stays mounted, and Tab still reaches what is on it: an
+    /// [`ExcludeFocus`](crate::ExcludeFocus) around the side turned away keeps the keyboard out.
     #[must_use]
     pub const fn hidden_from_behind(mut self) -> Self {
         self.placement.back = BackFace::Hidden;
@@ -51,12 +57,13 @@ impl Plane3d {
 /// a card with two sides.
 ///
 /// The nearer plane covers the farther, and is the one a pointer hits, wherever they stand in the list.
-/// The order is read off the planes, not off their middles, so a wide plane that passes behind a narrow
-/// one is behind it. Two that cross are drawn whole, the one with the nearer middle last.
+/// Which is nearer is asked where two boxes share the screen, and not at their middles, so a wide plane
+/// that passes behind a narrow one is behind it. Two that cross are drawn whole, and a shadow that falls
+/// outside its box is not asked about.
 ///
-/// The space is as large as its largest plane, and a pose does not change that. Turning it paints this
-/// one node again and nothing that stands on the planes. Focus and a screen reader go through the
-/// planes in the order of the list.
+/// The space is as large as its largest plane, and a pose does not change that. A turn paints the
+/// space again and nothing that stands on its planes. Planes made once and cloned at each step are not
+/// built again either. Focus and a screen reader go through the planes in the order of the list.
 ///
 /// One widget that is turned by itself is a [`Transform3d`](crate::Transform3d). A `Transform3d` inside
 /// a plane is drawn onto the plane, as anything else is.
@@ -94,7 +101,7 @@ impl Space3d {
     pub fn new(planes: impl IntoIterator<Item = Plane3d>) -> Self {
         let (placements, children) = planes
             .into_iter()
-            .map(|plane| (plane.placement, plane.child.boxed()))
+            .map(|plane| (plane.placement, plane.child))
             .unzip();
         Self {
             placements,
