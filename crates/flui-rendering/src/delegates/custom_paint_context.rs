@@ -6,7 +6,7 @@
 //! painter has no other place to shape text from.
 
 use flui_foundation::Arity;
-use flui_foundation::geometry::{Matrix4, Rect, Size};
+use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Rect, Size};
 use flui_layer::{ColorTrack, TrackTime};
 use flui_painting::Canvas;
 use flui_painting::paint::{Clip, ClipOp};
@@ -30,6 +30,7 @@ pub struct CustomPaintContext<'a> {
     /// ([`Self::without_text`]).
     text: Option<TextSource<'a>>,
     size: Size,
+    device_pixel_ratio: DevicePixelRatio,
     own_save: OwnSave,
     /// Tracks that rest by then have been drawn to their end.
     settled: Option<TrackTime>,
@@ -84,11 +85,13 @@ impl<'a> CustomPaintContext<'a> {
         settled: Option<TrackTime>,
     ) {
         let size = paint.size();
+        let device_pixel_ratio = paint.device_pixel_ratio();
         let (recorder, text) = paint.recorder_and_text();
         let mut ctx = CustomPaintContext {
             surface: Surface::Node(recorder),
             text: Some(text),
             size,
+            device_pixel_ratio,
             own_save: OwnSave::Due,
             settled,
         };
@@ -114,11 +117,16 @@ impl<'a> CustomPaintContext<'a> {
     /// A context over `canvas` alone, with no UI runtime behind it: a test or
     /// tool that records a painter into a canvas of its own. [`Self::text`]
     /// refuses with [`RenderError::TextContextUnavailable`].
-    pub fn without_text(canvas: &'a mut Canvas, size: Size) -> Self {
+    pub fn without_text(
+        canvas: &'a mut Canvas,
+        size: Size,
+        device_pixel_ratio: DevicePixelRatio,
+    ) -> Self {
         Self {
             surface: Surface::Canvas(canvas),
             text: None,
             size,
+            device_pixel_ratio,
             own_save: OwnSave::None,
             settled: None,
         }
@@ -180,11 +188,13 @@ impl<'a> CustomPaintContext<'a> {
         draw: impl FnOnce(&mut CustomPaintContext<'_>),
     ) {
         let (text, size, settled) = (self.text, self.size, self.settled);
+        let device_pixel_ratio = self.device_pixel_ratio;
         let draw = |canvas: &mut Canvas| {
             draw(&mut CustomPaintContext {
                 surface: Surface::Canvas(canvas),
                 text,
                 size,
+                device_pixel_ratio,
                 own_save: OwnSave::None,
                 settled,
             });
@@ -302,6 +312,14 @@ impl<'a> CustomPaintContext<'a> {
     #[must_use]
     pub fn size(&self) -> Size {
         self.size
+    }
+
+    /// How many device pixels one logical pixel is, where the painting is shown: what
+    /// [`BoxDecoration::paint`](flui_painting::styling::BoxDecoration::paint) resolves the widths of a
+    /// border at.
+    #[must_use]
+    pub fn device_pixel_ratio(&self) -> DevicePixelRatio {
+        self.device_pixel_ratio
     }
 
     /// The UI runtime's text context, lent for as long as the returned

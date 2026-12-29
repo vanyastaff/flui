@@ -10,8 +10,8 @@
 //! # Painting: track pill + thumb circle, both real `Canvas` shapes
 //!
 //! `SwitchPainter` draws the 52×32dp track as a stadium-shaped fill +
-//! optional 2dp outline ([`Canvas::draw_rrect`](flui_sdk::painting::Canvas::draw_rrect)/[`Canvas::draw_drrect`](flui_sdk::painting::Canvas::draw_drrect),
-//! the same shape math `CheckboxPainter`'s box border already established)
+//! optional 2dp outline (`shape::paint_outlined`,
+//! which paints `CheckboxPainter`'s box too)
 //! and the thumb as a filled circle ([`Canvas::draw_circle`](flui_sdk::painting::Canvas::draw_circle)) at the
 //! animated position.
 //!
@@ -31,7 +31,7 @@ use flui_sdk::foundation::{CreationSite, TextDirection};
 use flui_sdk::foundation::{Listenable, ListenerCallback, ListenerObserver, Subscription};
 use flui_sdk::geometry::{Point, RRect, Rect, Size};
 use flui_sdk::painting::paint::Paint;
-use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::styling::{BorderSide, BorderStyle, Color};
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::semantics::{SemanticsRole, Toggled};
 use flui_sdk::view::environment::VsyncScope;
@@ -46,7 +46,7 @@ use crate::color_scheme::ColorScheme;
 use crate::ink_well::{FocusIndicator, InkWell};
 use crate::painted_control::{ControlSource, PaintedControl, PaintedStyle};
 use crate::ripple::StateLayerAlpha;
-use crate::shape::MaterialShape;
+use crate::shape::{MaterialShape, paint_outlined};
 use crate::state_color::resolve_state_color;
 use crate::theme::Theme;
 use crate::theme_data::ThemeData;
@@ -622,7 +622,6 @@ struct SwitchPainter {
 impl CustomPainter for SwitchPainter {
     fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
         let size = ctx.size();
-        let canvas = ctx.canvas();
         let SwitchEnds { off, on } = self.paint.colors.record();
         // A spring may overshoot; the thumb stays on its track.
         let t = self.paint.position.value().clamp(0.0, 1.0);
@@ -643,12 +642,9 @@ impl CustomPainter for SwitchPainter {
         );
         let track_rrect = RRect::from_rect_circular(track_rect, SWITCH_TRACK_HEIGHT / 2.0);
 
-        canvas.draw_rrect(track_rrect, &Paint::fill(track_color));
-
-        if TRACK_OUTLINE_WIDTH > 0.0 {
-            let inner_rrect = track_rrect.inflate(-TRACK_OUTLINE_WIDTH);
-            canvas.draw_drrect(track_rrect, inner_rrect, &Paint::fill(track_outline_color));
-        }
+        let outline = BorderSide::new(track_outline_color, TRACK_OUTLINE_WIDTH, BorderStyle::Solid);
+        paint_outlined(ctx, track_rrect, Some(track_color), outline);
+        let canvas = ctx.canvas();
 
         // `trackInnerStart = trackHeight / 2.0`,
         // `trackInnerEnd = trackWidth - trackInnerStart` — the thumb's

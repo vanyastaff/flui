@@ -37,6 +37,9 @@ mod child_form;
 #[path = "chip.rs"]
 mod chip;
 
+#[path = "control_rings.rs"]
+mod control_rings;
+
 #[path = "data_table.rs"]
 mod data_table;
 
@@ -437,6 +440,14 @@ fn action_component_contracts() {
         (
             "chip::a chip names its delete button from the localizations",
             chip::a_chip_names_its_delete_button_from_the_localizations,
+        ),
+        (
+            "control_rings::a control's ring is whole device pixels wide",
+            control_rings::a_controls_ring_is_whole_device_pixels_wide,
+        ),
+        (
+            "control_rings::a control's ring stands where its side is aligned",
+            control_rings::a_controls_ring_stands_where_its_side_is_aligned,
         ),
         (
             "list_tile::a selectable tile is an option whether or not selected",
