@@ -795,7 +795,13 @@ impl RenderBox for RenderContainer {
         );
 
         if let Some(decoration) = &self.decoration {
-            paint_decoration(ctx, decoration, rect, DecorationPaintOptions::default());
+            paint_decoration(
+                ctx,
+                decoration,
+                None,
+                rect,
+                DecorationPaintOptions::default(),
+            );
         }
         if let Some(color) = self.color {
             let fill = |ctx: &mut PaintContext<'_, Single>, color| {

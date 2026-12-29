@@ -676,6 +676,17 @@ live case of `harness_physical_model_unusable_elevation_casts_no_shadow` pin it,
 `a_slot_whose_listen_panicked_is_subscribed_by_the_next_follow` (`paint_subscriptions.rs`) the
 slot a panicking `listen` left empty.
 
+### A decorated box reads its fill and border at paint
+
+`RenderDecoratedBox::with_fill_and_border` takes a `PaintValue<FillAndBorder>`. A live one is a
+`Watched<LiveValue<_>>` field of the configuration, so `Mounted` subscribes it, hands the subscription
+over while the source and the field stay, and ends it at the removal; the relay is the subscription's
+one allocation. The box paints its decoration with the two parts replaced by what the source holds,
+and is hit by the decoration's shape, which neither part changes. The two are one value because they
+are one resolution of the control that writes them: two live values would be two subscriptions.
+`harness_decorated_box_live_fill_and_border_repaint_without_layout` and
+`harness_decorated_box_swapped_live_value_follows_the_new_source` hold it.
+
 ### An overflow clip is one answer, written when layout commits
 
 `RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`,

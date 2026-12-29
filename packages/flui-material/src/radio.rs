@@ -263,11 +263,12 @@ struct RadioColors {
 impl PaintedStyle for RadioColors {
     /// The colour of the ring and of the dot.
     type Painted = Color;
+    type Composed = ();
 
     const UNRESOLVED: Color = Color::TRANSPARENT;
 
-    fn resolve(&self, states: WidgetStates) -> Color {
-        resolve_radio_ring_color(
+    fn resolve(&self, states: WidgetStates) -> (Self::Painted, ()) {
+        let color = resolve_radio_ring_color(
             self.active_color,
             self.theme
                 .radio_theme
@@ -275,7 +276,8 @@ impl PaintedStyle for RadioColors {
                 .and_then(|theme| theme.fill_color.as_ref()),
             &self.theme.color_scheme,
             states,
-        )
+        );
+        (color, ())
     }
 }
 
