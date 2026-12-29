@@ -1271,3 +1271,15 @@ fn watched_leaders() {
         ],
     );
 }
+
+/// A content of many effects updated a few at a time equals it built anew with the same layers
+/// ([`scene_effect_update::updates_of_a_crowded_content_equal_it_built_anew`]).
+#[test]
+fn updates_of_a_crowded_content_equal_it_built_anew() {
+    for mut run in [
+        scene_effect_update::Run::shared(),
+        scene_effect_update::Run::unshared(),
+    ] {
+        scene_effect_update::updates_of_a_crowded_content_equal_it_built_anew(&mut run);
+    }
+}

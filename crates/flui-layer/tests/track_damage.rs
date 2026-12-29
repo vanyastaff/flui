@@ -858,12 +858,13 @@ pub(crate) fn a_slide_under_a_perspective_damages_where_it_is_shown() {
 
 /// What turns or grows about a point lands, at every time, inside the bound its boundary
 /// stores and inside the damage of a patch that repaints it, whose owner names no time: under
-/// a map that stretches the way it turns, a turn of its own inside, and a clip.
+/// a map that stretches the way it turns, a turn of its own inside, and a clip around the card or across it.
 ///
 /// Red-check: leave `stretch` at 1 in `Sweep::under`, read a turn's box by its sides, or tell a
 /// scale from its rest.
 pub(crate) fn a_bound_holds_a_turn_and_a_scale_at_every_time() {
     let about = Point::new(420.0, 320.0);
+    let cut = Rect::from_ltrb(390.0, 285.0, 430.0, 325.0);
     let tilted = Matrix4::translation(300.0, 200.0, 0.0) * Matrix4::rotation_z(0.5);
     let stretched = Matrix4::translation(100.0, 60.0, 0.0) * Matrix4::scaling(1.0, 0.3, 1.0);
     let half = Matrix4::translation(200.0, 100.0, 0.0) * Matrix4::scaling(0.5, 0.5, 1.0);
@@ -873,15 +874,18 @@ pub(crate) fn a_bound_holds_a_turn_and_a_scale_at_every_time() {
         TransformTrack::scale(linear(0.0, 1.5), about),
         TransformTrack::scale(linear(2.0, -0.5), about),
     ];
+    // None, one around the card, and one that cuts it at two sides.
+    let clips = [None, Some(CARD.expand(5.0)), Some(cut)];
     for outside in [Matrix4::IDENTITY, tilted, stretched, half * tilted] {
         for inside in [
             Matrix4::IDENTITY,
             Matrix4::translation(30.0, 0.0, 0.0) * tilted,
         ] {
-            for (track, clipped) in tracks
+            for (track, clip) in tracks
                 .iter()
-                .flat_map(|track| [(track, false), (track, true)])
+                .flat_map(|track| clips.map(|clip| (track, clip)))
             {
+                let ink = clip.map_or(CARD, |clip| CARD.intersect(&clip).expect("they meet"));
                 let mut owner = SceneOwner::new();
                 let write = |owner: &mut SceneOwner| {
                     let mut writer = owner.writer();
@@ -892,8 +896,8 @@ pub(crate) fn a_bound_holds_a_turn_and_a_scale_at_every_time() {
                     content.push_effect(still, RenderId::new(1), 0);
                     let moving = TransformLayer::tracked(inside, *track);
                     content.push_effect(Effect::from(moving), RenderId::new(2), 0);
-                    if clipped {
-                        let clip = ClipRectLayer::hard_edge(CARD.expand(5.0));
+                    if let Some(clip) = clip {
+                        let clip = ClipRectLayer::hard_edge(clip);
                         content.push_effect(Effect::from(clip), RenderId::new(3), 0);
                     }
                     content.chunk(chunk(4, version, CARD));
@@ -908,7 +912,7 @@ pub(crate) fn a_bound_holds_a_turn_and_a_scale_at_every_time() {
                 let layer = TransformLayer::tracked(inside, *track);
                 for step in 0..=100 {
                     let matrix = outside * layer.sample(after(step)).0;
-                    let drawn = matrix.transform_rect(&CARD);
+                    let drawn = matrix.transform_rect(&ink);
                     let case = format!("{track:?} at {step} ms over {inside:?} in {outside:?}");
                     assert!(
                         holds(stored, Bounds::Finite(drawn)),
