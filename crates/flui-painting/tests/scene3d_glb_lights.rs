@@ -19,7 +19,7 @@ fn load(lights: &str, nodes: &[&str]) -> Result<Scene3d, GlbError> {
         .collect();
     let children: Vec<String> = (1..=nodes.len()).map(|node| node.to_string()).collect();
     let children = children.join(",");
-    let nodes: String = nodes.iter().map(|node| format!(",{node}")).collect();
+    let nodes = [&[""], nodes].concat().join(",");
     let children = if children.is_empty() {
         String::new()
     } else {
