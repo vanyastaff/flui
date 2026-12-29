@@ -5,7 +5,7 @@
 - **Superseded-by:**
   [ADR-0569](ADR-0569-a-scene-reflects-an-environment-map-filtered-once-on-the-cpu-into-a-cube-of-one-level-for-each-roughness.md)
   for §3 only (what a light with an environment map reflects),
-  [ADR-0572](ADR-0572-every-light-of-a-3d-scene-that-casts-a-shadow-draws-it-into-its-tiles-of-one-depth-atlas.md)
+  [ADR-0573](ADR-0573-every-light-of-a-3d-scene-that-casts-a-shadow-draws-it-into-its-tiles-of-one-depth-atlas.md)
   for §2 only (the shadows of point and spot lights)
 - **Related:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   (instanced batches and the scene's region of the frame buffer, which these uniforms open),
@@ -80,7 +80,7 @@ impl Scene3d { pub fn punctual_light(self, light: impl Into<PunctualLight3d>) ->
 
 The first eight in the order they were added are drawn. A point light is a spot whose cone passes
 everything (`cone = [0, 1]`), so the shader has one loop and no branch per kind. Every member of the
-uniforms is a `vec4` or an array of them; with the shadows of ADR-0572 they are 2 048 bytes.
+uniforms is a `vec4` or an array of them; with the shadows of ADR-0573 they are 2 048 bytes.
 
 ### §2 Falloff and cone
 
@@ -88,7 +88,7 @@ A surface at distance `d` receives `I·(1 - (d²/range²)²)²₊ / max(d², 10�
 Karis's smooth window, which `KHR_lights_punctual` recommends), and a spot multiplies that by
 `t²`, `t = clamp(cos θ · scale + offset, 0, 1)` with `scale = 1/(cos inner - cos outer)` and
 `offset = -cos outer · scale`. The BRDF is the directional lights' (GGX, height-correlated Smith,
-Schlick), and a light that asks for a shadow casts one (ADR-0572).
+Schlick), and a light that asks for a shadow casts one (ADR-0573).
 
 ### §3 SH9 radiance and the DFG table
 

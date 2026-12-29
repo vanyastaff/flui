@@ -1,4 +1,4 @@
-//! The depth textures the lights of a scene draw their shadows into (ADR-0572).
+//! The depth textures the lights of a scene draw their shadows into (ADR-0573).
 
 use smallvec::SmallVec;
 

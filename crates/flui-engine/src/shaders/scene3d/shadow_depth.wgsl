@@ -1,5 +1,5 @@
 // The depths a light sees, into its tile of the shadow atlas (`Depth32Float`,
-// ADR-0572). Each draw covers a batch of instances of one mesh; the instance's
+// ADR-0573). Each draw covers a batch of instances of one mesh; the instance's
 // model matrix arrives as per-instance vertex attributes (ADR-0434).
 
 // One view of a light, `SHADOW_VIEW_SIZE` bytes at a dynamic offset.

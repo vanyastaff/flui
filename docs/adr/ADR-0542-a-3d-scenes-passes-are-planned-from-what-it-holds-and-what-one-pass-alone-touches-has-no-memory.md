@@ -5,7 +5,7 @@
 - **Supersedes:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md) §3
   only (the clause that a `Scene3d` and a `CardScene3d` schedule their passes through a
   `RenderGraph`, and the depth and resolve attachments the graph held for them)
-- **Superseded-by:** [ADR-0572](ADR-0572-every-light-of-a-3d-scene-that-casts-a-shadow-draws-it-into-its-tiles-of-one-depth-atlas.md) §2 only (what shadows are drawn into)
+- **Superseded-by:** [ADR-0573](ADR-0573-every-light-of-a-3d-scene-that-casts-a-shadow-draws-it-into-its-tiles-of-one-depth-atlas.md) §2 only (what shadows are drawn into)
 - **Related:**
   [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
   (the frame graph, which keeps the 2D stages, and its option 5, memoryless attachments),
@@ -116,7 +116,7 @@ caller chooses none. The accumulation pass and the composite can be had only fro
   that needs them draws, over the hard limit if it has to. They are not lent by the `TexturePool`, whose texture goes
   back when its handle drops: the scenes of a frame are prepared before the first of them is recorded (ADR-0432), so
   each would hold a set of its own, where the kept set serves them in turn.
-- **Shadows have an atlas,** which the scenes of a frame draw into in turn (ADR-0572).
+- **Shadows have an atlas,** which the scenes of a frame draw into in turn (ADR-0573).
 
 ### §3. A refusal
 

@@ -1,5 +1,5 @@
 //! Which lights of a scene cast a shadow, and where each draws its depths
-//! (ADR-0572).
+//! (ADR-0573).
 //!
 //! Every light that casts one draws into tiles of one depth atlas, in one
 //! pass: a directional light and a spot light into one tile, a point light into
