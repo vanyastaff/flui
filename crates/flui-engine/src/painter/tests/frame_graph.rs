@@ -20,6 +20,11 @@ use crate::{
         DrawItem, DrawSegment, ExternalSource, GammaDirection, ImageFilterPass, ImageFilterSpec,
         LayerFilter, MorphOp,
     },
+    record::{
+        ink::PixelBox,
+        layer_share::{share_all, share_targets},
+    },
+    replay::items::PartialRectRun,
 };
 
 const SIZE: u32 = 128;
@@ -75,8 +80,19 @@ pub(super) fn lowered_onto(
     draw(&mut painter);
     painter.recording().target.close();
     let mut items = std::mem::take(&mut painter.draw_order);
-    let rects = painter.partial_rects.iter_mut().map(|run| &mut run.items);
-    crate::record::layer_share::share_targets(&mut items, rects, &mut painter.segment_pool);
+    if painter.partial_rects.is_empty() {
+        share_all(
+            &mut items,
+            PixelBox::of_size(size),
+            &mut painter.segment_pool,
+        );
+    } else {
+        let rects = painter
+            .partial_rects
+            .iter_mut()
+            .map(PartialRectRun::shared_part);
+        share_targets(&mut items, rects, &mut painter.segment_pool);
+    }
     lower_onto(size, &mut painter, &mut items);
     (painter, items)
 }
@@ -559,8 +575,8 @@ fn backdrop_reads_lower_onto_one_aliased_graph() {
     let frame = painter.replay_resources.frame_graph();
     let graph = frame.graph();
     let (textures, _) = graph.textures_and_schedule();
-    let Some(DrawItem::OpacityLayer(layer)) = items.last() else {
-        panic!("the layer is recorded last");
+    let [.., DrawItem::OpacityLayer(layer), DrawItem::Segment(_)] = items.as_slice() else {
+        panic!("one segment draws the panes and the layer");
     };
     let made = |items: &[DrawItem]| {
         let reads = items.iter().filter_map(|item| match item {

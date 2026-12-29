@@ -143,11 +143,12 @@ impl GpuReplay {
     // Opacity-layer composite
     // =========================================================================
 
-    /// Render an opacity layer's content to an offscreen texture and composite
-    /// the result onto `main_target` with group opacity.
+    /// Render the content of an opacity layer, and of those that share its target, to an offscreen
+    /// texture and, where no later segment does, composite each onto `main_target` with its group
+    /// opacity.
     ///
     /// Correct group opacity: all children are rendered at full opacity into an
-    /// offscreen texture, then the entire texture is composited with the layer's
+    /// offscreen texture, then the layer's part of the texture is composited with its
     /// alpha. This avoids the incorrect per-primitive alpha that would result
     /// from blending each child independently.
     ///
@@ -217,7 +218,10 @@ impl GpuReplay {
             f64::from(vp_h),
         );
         for quad in layer.quads() {
-            let bounds = quad.bounds.intersect(&att_rect).unwrap_or(att_rect);
+            // A layer that shares the target may miss the attachment that another meets.
+            let Some(bounds) = quad.bounds.intersect(&att_rect) else {
+                continue;
+            };
             let across = |x: f64| ((x - tight_origin.x as f64) / f64::from(tight_dim.0)) as f32;
             let down = |y: f64| ((y - tight_origin.y as f64) / f64::from(tight_dim.1)) as f32;
             self.composite_group_texture(

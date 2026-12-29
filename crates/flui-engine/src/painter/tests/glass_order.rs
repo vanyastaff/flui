@@ -56,7 +56,10 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
             let mut random = Numbers::new(seed);
             stage
                 .frame(|painter| {
-                    painter.replay_resources.frame_graph_mut().keeps_panes_apart = apart;
+                    painter
+                        .replay_resources
+                        .frame_graph_mut()
+                        .keeps_composites_apart = apart;
                     let ground = Rect::from_xywh(0.0, 0.0, 160.0, 70.0);
                     painter.draw_rect(ground, &Paint::fill(Color::rgb(40, 120, 220)));
                     for _ in 0..10 {
@@ -308,7 +311,10 @@ fn a_turned_pane_is_no_softer_beside_a_mesh() {
     let mut frame = |apart: bool| {
         stage
             .frame(|painter| {
-                painter.replay_resources.frame_graph_mut().keeps_panes_apart = apart;
+                painter
+                    .replay_resources
+                    .frame_graph_mut()
+                    .keeps_composites_apart = apart;
                 // Its last pixels hold no ground, and the pane blurs some over them.
                 fill(painter, Rect::from_xywh(0.0, 0.0, 40.0, 40.0));
                 painter.save();

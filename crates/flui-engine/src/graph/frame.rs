@@ -206,9 +206,9 @@ pub(crate) struct FrameGraph {
     pass_slots: Vec<u32>,
     format: Option<wgpu::TextureFormat>,
     max_extent: u32,
-    /// Leaves each pane of glass a pass of its own where it stands, to compare with.
+    /// Leaves each pane of glass and each layer passes of its own where it stands, to compare with.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) keeps_panes_apart: bool,
+    pub(crate) keeps_composites_apart: bool,
     /// The runs of the frame's backdrop chains.
     backdrops: Vec<BackdropRun>,
     /// The runs of the group being lowered and its reads. Empty between groups.
@@ -244,14 +244,15 @@ impl FrameGraph {
         self.finish(pool)
     }
 
-    /// Whether the panes of glass are drawn in the pass of the segment they stand under.
+    /// Whether panes of glass and layers are drawn in the pass of the segment they stand under, and
+    /// layers share targets.
     #[cfg_attr(
         not(all(test, feature = "testing")),
         expect(clippy::unused_self, reason = "only a test parts the two routes")
     )]
-    pub(crate) fn joins_panes(&self) -> bool {
+    pub(crate) fn joins_composites(&self) -> bool {
         #[cfg(all(test, feature = "testing"))]
-        let keeps_apart = self.keeps_panes_apart;
+        let keeps_apart = self.keeps_composites_apart;
         #[cfg(not(all(test, feature = "testing")))]
         let keeps_apart = false;
         !keeps_apart
@@ -599,7 +600,7 @@ impl FrameGraphBuilder<'_> {
         context: LowerContext,
     ) {
         // Of any other backing the composite is laid out on its own.
-        if !self.frame.joins_panes() || context.backing != Some(context.size) {
+        if !self.frame.joins_composites() || context.backing != Some(context.size) {
             return;
         }
         let plans = &mut self.frame.plans;

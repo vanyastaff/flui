@@ -300,10 +300,22 @@ impl RecordTarget<'_> {
         }
     }
 
-    /// Adds `item`, which draws in passes of its own, to the order, after what is recorded so far.
+    /// Adds `item`, which draws in passes of its own, to the order, after what is recorded so far. One
+    /// that the segment after it may draw, as it may the ones before it, leaves them to that segment.
     pub(crate) fn push_apart(&mut self, item: DrawItem) {
-        self.close();
+        self.seal();
+        if !self.may_join_the_last(&item) {
+            self.close();
+        }
         self.order.push(item);
+    }
+
+    /// Whether one segment may draw what `item` shows and what the last item of the order does.
+    fn may_join_the_last(&self, item: &DrawItem) -> bool {
+        let Some((last, before)) = self.order.split_last() else {
+            return false;
+        };
+        may_stand_beneath(item) && !reads_what_is_drawn(item, before, last)
     }
 
     /// Seals the open segment where no draw of the order can follow in its pass: before an item that
@@ -327,12 +339,7 @@ impl RecordTarget<'_> {
     pub(crate) fn extend(&mut self, items: Vec<DrawItem>) {
         let mut items = items.into_iter().peekable();
         while let Some(item) = items.next_if(may_stand_beneath) {
-            if let [before @ .., one] = self.order.as_slice()
-                && reads_what_is_drawn(&item, before, one)
-            {
-                self.close();
-            }
-            self.order.push(item);
+            self.push_apart(item);
         }
         if (items.peek()).is_some_and(|item| !matches!(item, DrawItem::Segment(_))) {
             self.close();

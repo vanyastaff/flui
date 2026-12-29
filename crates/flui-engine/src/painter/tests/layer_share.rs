@@ -10,7 +10,7 @@ use crate::{
     record::{clip_table::MAX_SEGMENT_CLIPS, command_ir::DrawItem},
     tests::support::Numbers,
 };
-use flui_foundation::geometry::RRect;
+use flui_foundation::geometry::{RRect, Vec2};
 use flui_painting::{
     paint::{BlendMode, Clip, Paint},
     styling::Color,
@@ -46,7 +46,10 @@ fn layers_in_one_target_look_as_in_their_own() {
             let mut random = Numbers::new(seed);
             stage
                 .frame(|painter| {
-                    painter.replay_resources.frame_graph_mut().keeps_panes_apart = apart;
+                    painter
+                        .replay_resources
+                        .frame_graph_mut()
+                        .keeps_composites_apart = apart;
                     let ground = Rect::from_xywh(0.0, 0.0, 110.0, 70.0);
                     painter.draw_rect(ground, &Paint::fill(Color::rgb(40, 120, 220)));
                     for _ in 0..12 {
@@ -91,7 +94,8 @@ fn layers_in_one_target_look_as_in_their_own() {
         };
         let (own, shared) = (frame(true), frame(false));
         let worst = farthest(&own.pixels, &shared.pixels);
-        assert!(worst.0 <= 1, "seed {seed}: {worst:?} levels off, x, y");
+        // A gradient is dithered by its place in the target, so two on each other may be two levels off.
+        assert!(worst.0 <= 2, "seed {seed}: {worst:?} levels off, x, y");
         assert!(
             shared.work.render_passes <= own.work.render_passes,
             "seed {seed}"
@@ -175,21 +179,32 @@ fn a_layer_over_another_has_its_own_target() {
     assert_eq!(on_a_draw, in_turn[..3]);
 }
 
+/// Records rect `pass` of a partial frame, which encloses `area`.
+fn rect_of_a_partial_frame(
+    painter: &mut FramePainter,
+    pass: u32,
+    area: Rect<f64>,
+    draw: impl FnOnce(&mut FramePainter),
+) {
+    painter.begin_region_pass(pass);
+    let rect = flui_layer::DamageRect::try_enclosing(area, WINDOW);
+    let rect = rect.expect("finite").expect("on the window");
+    let clear = crate::device::clear::ClearColor::of(flui_layer::SceneBackground::default(), false);
+    painter.begin_partial_rect(rect, clear);
+    draw(painter);
+    painter.end_region_pass();
+}
+
 /// The layers of one rect of a partial frame join in it, and none goes to another rect.
 #[test]
 fn layers_stay_in_their_rect_of_a_partial_frame() {
     let items = items_of(|painter| {
         for (pass, from) in [(1, 0), (2, 3)] {
-            painter.begin_region_pass(pass);
             let area = card(from).union(&card(from + 1));
-            let rect = flui_layer::DamageRect::try_enclosing(area, WINDOW);
-            let rect = rect.expect("finite").expect("on the window");
-            let clear =
-                crate::device::clear::ClearColor::of(flui_layer::SceneBackground::default(), false);
-            painter.begin_partial_rect(rect, clear);
-            fading(painter, card(from), 0.5);
-            fading(painter, card(from + 1), 0.5);
-            painter.end_region_pass();
+            rect_of_a_partial_frame(painter, pass, area, |painter| {
+                fading(painter, card(from), 0.5);
+                fading(painter, card(from + 1), 0.5);
+            });
         }
     });
     let rect = ["target of 2", "segment over 2"];
@@ -222,4 +237,88 @@ fn layers_keep_their_targets_where_the_table_of_clips_is_full() {
     let half = (MAX_SEGMENT_CLIPS - 1) / 2;
     assert_eq!(with(half)[0], "target of 2");
     assert_eq!(with(half + 1)[..2], ["target of 1", "target of 1"]);
+}
+
+/// Layers that all lie on each other are composited by one segment after the last of them.
+#[test]
+fn a_pile_of_layers_ends_in_one_segment() {
+    let items = items_of(|painter| {
+        for at in 0..4 {
+            fading(painter, card(0).inflate(-8.0 * f64::from(at), 0.0), 0.5);
+        }
+    });
+    let mut pile = vec!["target of 1"; 4];
+    pile.push("segment over 4");
+    assert_eq!(items, pile);
+}
+
+/// The layer a rect of a partial frame ends in is composited in that rect, not by the segment the next
+/// rect begins with.
+#[test]
+fn a_layer_that_ends_a_rect_is_drawn_in_it() {
+    let items = items_of(|painter| {
+        rect_of_a_partial_frame(painter, 1, card(0), |painter| fading(painter, card(0), 0.5));
+        rect_of_a_partial_frame(painter, 2, card(3), |painter| label(painter, card(3)));
+    });
+    assert_eq!(items, ["target of 1", "segment over 0"]);
+}
+
+/// Cards that the edge of the window cuts join, and one whose draws go past its bounds inside the
+/// window keeps its target while its neighbours join past it.
+#[test]
+fn a_layer_that_cannot_share_leaves_its_neighbours_to() {
+    let cut = Vec2::new(0.0, f64::from(WINDOW.1) - 40.0);
+    let at_the_edge = items_of(|painter| {
+        for at in 0..6 {
+            fading(painter, card(at).translate(cut), 0.5);
+        }
+    });
+    assert_eq!(at_the_edge, ["target of 6", "segment over 6"]);
+    let one_is_wider = items_of(|painter| {
+        for at in 0..3 {
+            let paint = Paint::fill(Color::BLACK).with_opacity(0.5);
+            let bounds = card(at).inflate(if at == 1 { -4.0 } else { 0.0 }, 0.0);
+            painter.save_layer(Some(bounds), &paint);
+            label(painter, card(at));
+            label(painter, card(at).inflate(-9.0, -9.0));
+            painter.restore_layer();
+        }
+    });
+    assert_eq!(
+        one_is_wider,
+        ["target of 2", "target of 1", "segment over 3"]
+    );
+}
+
+/// Each target costs one pass and the attachment one more, with the ground under the layers in a pass
+/// before it. Layers inside a group share a target like those outside.
+#[test]
+fn a_page_of_layers_costs_two_passes_and_its_ground_a_third() {
+    let mut stage = Stage::new(WINDOW);
+    let mut drawn = |apart: bool, draw: &dyn Fn(&mut FramePainter)| {
+        let frame = stage.frame(|painter| {
+            let graph = painter.replay_resources.frame_graph_mut();
+            graph.keeps_composites_apart = apart;
+            draw(painter);
+        });
+        frame.expect("the frame renders")
+    };
+    let page = |painter: &mut FramePainter| (0..24).for_each(|at| fading(painter, card(at), 0.5));
+    let ground = Paint::fill(Color::rgb(240, 230, 220));
+    assert_eq!(drawn(false, &page).work.render_passes, 2);
+    let on_ground = |painter: &mut FramePainter| {
+        painter.draw_rect(Rect::from_xywh(0.0, 0.0, 640.0, 480.0), &ground);
+        page(painter);
+    };
+    assert_eq!(drawn(false, &on_ground).work.render_passes, 3);
+    let in_a_group = |painter: &mut FramePainter| {
+        let paint = Paint::fill(Color::BLACK).with_opacity(0.5);
+        painter.save_layer(Some(card(0).union(&card(5))), &paint);
+        (0..6).for_each(|at| fading(painter, card(at), 0.7));
+        painter.restore_layer();
+    };
+    let (own, shared) = (drawn(true, &in_a_group), drawn(false, &in_a_group));
+    assert!(farthest(&own.pixels, &shared.pixels).0 <= 1);
+    // The six cards, the group, the clear of the attachment and the group on it.
+    assert_eq!(shared.work.render_passes, 4);
 }

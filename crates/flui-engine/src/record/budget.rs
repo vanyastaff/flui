@@ -395,7 +395,7 @@ impl<T> BudgetVec<T> {
         }
     }
 
-    /// Unbudgeted push, for the scratch of replay and for the panes a lowering adds, whose operations
+    /// Unbudgeted push, for the scratch of replay and for the quads a lowering adds, whose operations
     /// recording charged.
     pub(crate) fn push_unbounded(&mut self, value: T) {
         self.values.push(value);

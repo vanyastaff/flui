@@ -103,7 +103,11 @@ impl SealedSegment {
         };
         let mut taken = 0;
         for shown in beneath {
-            let before = segment.external_images.len();
+            let before = (
+                segment.external_images.len(),
+                segment.clip_table.len(),
+                run.clone(),
+            );
             let is_taken = match shown {
                 Beneath::Pane(op, shown) => segment.push_quad(
                     Quad {
@@ -119,8 +123,12 @@ impl SealedSegment {
                     &mut run,
                 ),
                 Beneath::Layer { layer, stage, held } => layer.quads().all(|part| {
-                    let Some(output) = part.shown_of(held) else {
+                    // Replay is to report a clip whose bounds are refused.
+                    let Ok(output) = part.shown_of(held) else {
                         return false;
+                    };
+                    let Some(output) = output else {
+                        return true;
                     };
                     let quad = Quad {
                         texture: ExternalSource::Layer(stage),
@@ -135,7 +143,9 @@ impl SealedSegment {
                 }),
             };
             if !is_taken {
-                segment.external_images.truncate_unbounded(before);
+                segment.external_images.truncate_unbounded(before.0);
+                segment.clip_table.truncate(before.1);
+                run = before.2;
                 break;
             }
             taken += 1;
@@ -153,16 +163,18 @@ impl SealedSegment {
 }
 
 impl LayerQuad<'_> {
-    /// The pixels the part writes of a target that holds the root pixels `held`; `None` where there
-    /// are none, or where replay is to report a clip whose bounds are refused.
-    fn shown_of(&self, held: Rect<f64>) -> Option<Rect<f64>> {
+    /// The pixels the part writes of a target that holds the root pixels `held`, `None` where there
+    /// are none.
+    fn shown_of(&self, held: Rect<f64>) -> crate::error::Result<Option<Rect<f64>>> {
         let cut = match self.clip {
-            Some(clip) => clip.chain.root_pixels().ok()?,
+            Some(clip) => clip.chain.root_pixels()?,
             None => None,
         };
         let shown = (std::iter::once(held).chain(cut))
-            .try_fold(self.bounds, |shown, cut| shown.intersect(&cut))?;
-        Some(pixels_centred_in(shown)).filter(|shown| !shown.is_empty())
+            .try_fold(self.bounds, |shown, cut| shown.intersect(&cut));
+        Ok(shown
+            .map(pixels_centred_in)
+            .filter(|shown| !shown.is_empty()))
     }
 }
 

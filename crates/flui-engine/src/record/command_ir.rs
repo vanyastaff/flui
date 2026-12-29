@@ -664,6 +664,11 @@ impl SealedSegment {
         self.0
     }
 
+    /// [`DrawSegment::is_apart_from`].
+    pub(crate) fn is_apart_from(&mut self, pixels: PixelBox) -> bool {
+        self.0.is_apart_from(pixels)
+    }
+
     /// [`DrawSegment::append`], once nothing is recorded into either any more.
     pub(crate) fn append(&mut self, other: &Self) -> bool {
         self.0.append(&other.0)
@@ -1833,8 +1838,8 @@ pub(crate) struct PendingOpacityLayer {
     pub(crate) composite_clip: Option<GroupClip>,
     /// Whether it is the last item of a rect of a partial frame, whose pass the next rect's is not.
     pub(crate) ends_a_rect: bool,
-    /// The target it draws in with others, once the frame is recorded.
-    pub(crate) shared: Option<Box<SharedTarget>>,
+    /// The target it draws in, once the frame is recorded, of a layer that may draw with others.
+    pub(crate) shared: Option<SharedTarget>,
     /// The frame graph stages the lowering declared for the layer
     /// (ADR-0429); `None` until the frame that replays it lowers it.
     pub(crate) stage: Option<StageId>,

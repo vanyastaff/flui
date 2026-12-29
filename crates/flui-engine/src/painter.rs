@@ -23,7 +23,7 @@ use crate::{
     record::frame_text::{FramePart, StripedText},
     record::gpu_pages::PageUploads,
     record::ink::PixelBox,
-    record::layer_share::share_targets,
+    record::layer_share::{share_all, share_targets},
     record::state_stack::GpuStateStack,
     replay::GpuReplay,
     replay::items::PartialRectRun,
@@ -940,9 +940,13 @@ impl FramePainter {
                 StripedText::settle(order, items, parts);
             }
         }
-        if self.replay_resources.frame_graph().joins_panes() {
-            let rects = partial_rects.iter_mut().map(|run| &mut run.items);
-            share_targets(items, rects, &mut self.segment_pool);
+        if self.replay_resources.frame_graph().joins_composites() {
+            if partial_rects.is_empty() {
+                share_all(items, PixelBox::of_size(self.size), &mut self.segment_pool);
+            } else {
+                let rects = partial_rects.iter_mut().map(PartialRectRun::shared_part);
+                share_targets(items, rects, &mut self.segment_pool);
+            }
         }
         self.segment_pool.join_runs(items);
 

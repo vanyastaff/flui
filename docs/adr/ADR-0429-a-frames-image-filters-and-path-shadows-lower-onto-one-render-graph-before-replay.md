@@ -154,8 +154,8 @@ empty segment behind two such items that no draw follows. Replay then draws the 
 in its turn and leaves the attachment alone. The layer keeps its texture until the segment draws, so
 the textures one segment waits for hold at most the pixels of the attachment, or one layer's. A layer
 keeps a composite pass of its own where a mask cuts it, it is mixed by another mode than `SrcOver`,
-the segment's table of clips has no room for its shape, no segment follows it, or it ends a rect of a
-partial frame.
+the segment's table of clips has no room for its shape, no segment follows it, it ends a rect of a
+partial frame, or its attachment is backed by a texture of another size.
 
 **Layers that share no pixel share a target.** `record::layer_share` runs once the frame is recorded:
 the content of a layer is added to that of an earlier one (`DrawSegment::append`), whose target then
@@ -163,8 +163,10 @@ holds the regions of both, and each keeps its opacity and its clip in a quad of 
 It joins the latest of the 32 items before it that is a layer near enough: the target over both holds
 no more pixels than the two and 131 072 more, the price of a pass. Nothing between the two may draw
 where the later one does or read the target. A layer is left alone that holds items besides one
-segment, has a filter, is mixed by another mode, or draws past its bounds, where a target of its own
-cuts what a shared one would show in a neighbour.
+segment, has a filter, is cut by a mask, is mixed by another mode, or draws past its bounds inside the
+attachment or the rect, where a target of its own cuts what a shared one would show in a neighbour.
+At most half the clips of a segment's table may cut the layers of one target. The pattern that dithers
+a gradient starts at the corner of its target, so it lies differently in a shared one.
 
 A page of 24 cards that fade in is three passes with the one of the ground under them, in place of 49.
 

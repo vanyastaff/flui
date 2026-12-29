@@ -17,6 +17,7 @@ use crate::{
         command_ir::{DrawItem, DrawSegment},
         frame_text::FramePart,
         ink::PixelBox,
+        layer_share::Part,
     },
     replay::scene3d::ScenesAhead,
     replay::{GpuReplay, ReplayContext},
@@ -32,6 +33,15 @@ pub(crate) struct PartialRectRun {
 }
 
 impl PartialRectRun {
+    /// The rect as a part of its frame whose layers share targets among themselves.
+    pub(crate) fn shared_part(&mut self) -> Part<'_> {
+        let pixels = self.part().pixels;
+        Part {
+            items: &mut self.items,
+            pixels,
+        }
+    }
+
     /// The rect as a part of its frame whose text is settled by itself: it is cleared and
     /// drawn anew.
     pub(crate) fn part(&self) -> FramePart {
