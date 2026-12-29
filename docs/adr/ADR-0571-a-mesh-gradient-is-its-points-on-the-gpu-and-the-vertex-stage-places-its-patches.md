@@ -60,6 +60,12 @@ between. Alpha goes by a curve of its own, and two slopes add up inside a patch,
 keeps the colour in the range of all the points and `0.0..=1.0`: it is never brighter than its alpha
 allows. A Catmull-Rom spline, which Compose uses, overshoots into colours nobody chose.
 
+The vertex stage turns the colour into linear light, still multiplied by its alpha, and the fragment stage
+encodes it. The light is smooth whatever the space, so what lies between two vertices is right within the
+tolerance of §4. An encoded colour is not to be mixed so: on the way from blue to yellow a channel leaves
+sRGB and comes back, the encoding bends without bound there, and at 24 steps it is off by up to 16 steps of
+eight bits, the light by one.
+
 **§3 The points on the GPU.** Six texels a point stand among the gradient stops of the segment
 (ADR-0525): place, four handles, two lengths, colour and two slopes. A draw is an instance a patch
 of one triangle strip with no vertex buffer; `gradient_patches.wgsl` reads the four corners and
@@ -67,8 +73,8 @@ evaluates the patch at the place the vertex number names. The weights are exactl
 ends, so two patches place the vertices of the side they share bit for bit alike.
 
 **§4 The steps.** The engine counts the steps a patch side takes from the second derivatives of its
-patch across, down and along the diagonal the cells are cut by: a colour within half a step of eight
-bits, an outer side of the grid that bends within an eighth of a device pixel, and a place inside, which
+patch across, down and along the diagonal the cells are cut by: the light of a colour within 1/512, half a
+step of eight bits at a middle grey, an outer side of the grid that bends within an eighth of a device pixel, and a place inside, which
 only the colour shows, within half a pixel. No cell is under two pixels, and a side takes at most 64. One
 count serves the draw, so patches agree along the side they share; a draw takes 2^20 vertices at most,
 so a mesh of thousands of patches takes fewer steps along each.
