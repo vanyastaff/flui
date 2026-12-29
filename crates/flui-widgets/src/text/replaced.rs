@@ -1,26 +1,27 @@
-//! What one lock of a field's text store wrote, by place.
+//! What was written over a value, by place: by one lock of a field's text store, and since the undo
+//! history last heard.
 
 use std::ops::Range;
 
-use crate::text::edit_history::Replacement;
-use crate::text::editing_text::EditingSnapshot;
+use super::edit_history::Replacement;
+use super::editing_text::EditingSnapshot;
 
-/// One stretch of the value a lock opened with, and what stands in its place.
+/// One stretch of the value before the writes, and what stands in its place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Stretch {
-    /// Its bytes in the value the lock opened with.
+    /// Its bytes in the value before the writes.
     original: Range<usize>,
     /// The bytes of the working copy that replace them.
     written: Range<usize>,
 }
 
-/// The stretches a session replaced, in the order of the text and no two touching.
+/// The stretches the writes replaced, in the order of the text and no two touching.
 ///
 /// Writes that touch are one stretch, so what an input method deletes and writes again under one
 /// lock is one replace of the value when the lock is released, and a placeholder whose character
 /// comes back stays. Which placeholders a single write covered says nothing: a Wayland `done` and
 /// two `SetText` calls each write one edit in several.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Replaced(Vec<Stretch>);
 
 impl Replaced {
@@ -72,6 +73,11 @@ impl Replaced {
             whole.inserted += stretch.written.len();
         }
         whole
+    }
+
+    /// Begins again, over the value as it is now.
+    pub(super) fn forget(&mut self) {
+        self.0.clear();
     }
 
     /// `original`, the value the lock opened with, once each stretch replaced its place in it by

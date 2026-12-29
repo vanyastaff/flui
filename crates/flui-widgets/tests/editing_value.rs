@@ -967,6 +967,54 @@ fn a_platforms_replacement_is_a_step_of_its_own() {
             &["well", "wel", ""],
         ),
         (
+            "a correction that ends a composition beside it",
+            "",
+            |field| {
+                put(field, 0..0, "w");
+                put(field, 1..1, "e");
+                field.edit(|session| {
+                    session.replace(units(2..2), "x").expect("in range");
+                    let composed = Some(composing(2..3));
+                    session.set_composition(composed).expect("in range");
+                });
+                field.edit(|session| {
+                    session.replace(units(2..3), "").expect("in range");
+                    session.replace(units(0..2), "").expect("in range");
+                    session.replace(units(0..0), "wel").expect("in range");
+                    session.set_composition(None).expect("no composition");
+                });
+            },
+            &["wel", "we", ""],
+        ),
+        (
+            "a syllable written while the next is composed, which is erased",
+            "",
+            |field| {
+                put(field, 0..0, "a");
+                field.edit(|session| {
+                    session
+                        .replace(units(1..1), "\u{AC00}\u{3134}")
+                        .expect("in range");
+                    let composed = Some(composing(2..3));
+                    session.set_composition(composed).expect("in range");
+                });
+                field.edit(|session| {
+                    session.replace(units(2..3), "").expect("in range");
+                    session.set_composition(None).expect("no composition");
+                });
+            },
+            &["a\u{AC00}", ""],
+        ),
+        (
+            "a letter with a line break the field does not take",
+            "",
+            |field| {
+                put(field, 0..0, "w");
+                put(field, 1..1, "e\n");
+            },
+            &["we", ""],
+        ),
+        (
             "set by assistive technology",
             "",
             |field| {

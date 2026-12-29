@@ -22,8 +22,8 @@ const MOST_STEPS: usize = 1000;
 /// step that took out a long text can still be undone.
 const MOST_BYTES: usize = 1 << 20;
 
-/// How long a stretch a write put in place of how long a stretch, in bytes. Most of the two may be
-/// alike: a keyboard that corrects "wel" writes "well" over all of it.
+/// How long a stretch the writes of an edit put in place of how long a stretch, in bytes. Most of
+/// the two may be alike: a keyboard that corrects "wel" writes "well" over all of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Replacement {
     pub(super) removed: usize,
@@ -83,14 +83,13 @@ impl EditHistory {
         self.selection = selection;
     }
 
-    /// The committed value is `text` now, with `after` selected. `replacement` is what the write put
-    /// in place of what, `None` for one that does not say: of a placeholder, or the end of a
-    /// composition by the application.
+    /// The committed value is `text` now, with `after` selected. `replacement` is what the writes
+    /// between the value the history knows and this one put in place of what, all together.
     pub(super) fn committed(
         &mut self,
         text: &EditingSnapshot,
         after: Selection,
-        replacement: Option<Replacement>,
+        replacement: Replacement,
         orphans: &mut Orphans,
     ) {
         let before = std::mem::replace(&mut self.selection, after);
@@ -165,7 +164,7 @@ impl Step {
         new_value: &EditingText,
         before: Selection,
         after: Selection,
-        replacement: Option<Replacement>,
+        replacement: Replacement,
     ) -> Self {
         let (old, new) = (old_value.as_str(), new_value.as_str());
         let selected = before.range().start.min(after.range().start);
@@ -186,10 +185,10 @@ impl Step {
         // A letter is typed, and a character deleted, by a write of it alone: one that put a word in
         // place of a word is a replacement, however little of the text it changed.
         let alone = replacement
-            == Some(Replacement {
+            == Replacement {
                 removed: removed.as_str().len(),
                 inserted: inserted.as_str().len(),
-            });
+            };
         let typed =
             removed.as_str().is_empty() && is_one_character(&inserted) && inserted.as_str() != "\n";
         let deleted = inserted.as_str().is_empty() && is_one_character(&removed);
@@ -285,7 +284,11 @@ mod tests {
             text.replace(at..at, "pasted", orphans);
             history.selected(Selection::collapsed(0));
             let after = Selection::collapsed(at + "pasted".len());
-            history.committed(&text, after, None, orphans);
+            let write = Replacement {
+                removed: 0,
+                inserted: "pasted".len(),
+            };
+            history.committed(&text, after, write, orphans);
         }
         assert_eq!(history.bytes, 3 * "pasted".len());
         while history.undo(orphans).is_some() {}

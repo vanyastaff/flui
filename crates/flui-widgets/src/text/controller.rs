@@ -18,11 +18,12 @@ use flui_foundation::panic::{PanicRecovery, commit_into};
 use flui_foundation::{ChangeNotifier, Listenable};
 use flui_interaction::text_input::EditGeneration;
 
-use super::edit_history::{EditHistory, Replacement};
+use super::edit_history::EditHistory;
 use super::editing_text::{
     EditingSnapshot, EditingText, InsertPlaceholderError, MARK_LEN, Orphans, Placeholder,
     PlaceholderContent, PlaceholderId,
 };
+use super::replaced::Replaced;
 
 // ============================================================================
 // ControllerInner
@@ -72,10 +73,7 @@ impl ControllerInner {
     /// replace of the value, so a placeholder of `range` whose character `with` hands back stays.
     fn write(&mut self, range: Range<usize>, with: &str) {
         let caret = range.start + with.len();
-        self.replacement = Some(Replacement {
-            removed: range.len(),
-            inserted: with.len(),
-        });
+        self.since.record(&range, with.len());
         self.text.replace(range, with, &mut self.orphans);
         self.end_edit(caret);
     }
@@ -179,8 +177,8 @@ pub(super) struct ControllerInner {
     pub(super) revision: u64,
     /// What undo and redo put back.
     history: EditHistory,
-    /// What the write under way put in place of what, for the history.
-    replacement: Option<Replacement>,
+    /// What was written since the history last heard of the value, over the value it knows.
+    pub(super) since: Replaced,
     /// What the write under way let go of, for the call that made it to drop.
     orphans: Orphans,
 }
@@ -193,15 +191,15 @@ impl ControllerInner {
         if self.composing.is_none() {
             self.history.selected(self.selection);
         }
-        self.replacement = None;
         let result = write(self);
         if self.composing.is_none() {
             self.history.committed(
                 &self.text,
                 self.selection,
-                self.replacement,
+                self.since.whole(),
                 &mut self.orphans,
             );
+            self.since.forget();
         }
         result
     }
@@ -227,8 +225,8 @@ pub(super) struct SessionWrite {
     pub(super) text: EditingSnapshot,
     pub(super) selection: Selection,
     pub(super) composing: Option<ComposingState>,
-    /// What the session put in place of what in the committed text, once nothing is composed.
-    pub(super) replacement: Option<Replacement>,
+    /// [`ControllerInner::since`] with what the session wrote.
+    pub(super) since: Replaced,
 }
 
 /// The in-progress IME composition: its byte range into
@@ -500,7 +498,7 @@ impl TextEditingController {
                 composing: None,
                 generation: EditGeneration::FIRST,
                 revision: 0,
-                replacement: None,
+                since: Replaced::default(),
                 orphans: Orphans::default(),
             })),
             notifier: Rc::new(ChangeNotifier::new()),
@@ -750,6 +748,7 @@ impl TextEditingController {
         self.app_edit(|guard| {
             let range = guard.selection.range();
             let at = range.start;
+            guard.since.record(&range, MARK_LEN);
             guard.text.replace(range, "", &mut guard.orphans);
             guard.text.insert(at, placeholder);
             guard.end_edit(at + MARK_LEN);
@@ -770,6 +769,7 @@ impl TextEditingController {
             let Some(at) = guard.text.placeholder(id).map(|held| held.offset()) else {
                 return false;
             };
+            guard.since.record(&(at..at + MARK_LEN), 0);
             guard
                 .text
                 .replace(at..at + MARK_LEN, "", &mut guard.orphans);
@@ -1308,7 +1308,7 @@ impl TextEditingController {
             text,
             selection,
             composing,
-            replacement,
+            since,
         } = write;
         let mut inner = self.inner.borrow_mut();
         inner.revision = inner.revision.wrapping_add(1);
@@ -1319,7 +1319,7 @@ impl TextEditingController {
             inner.hold(text);
             inner.selection = selection;
             inner.composing = composing;
-            inner.replacement = replacement;
+            inner.since = since;
         });
         Some(std::mem::take(&mut inner.orphans))
     }
@@ -1528,7 +1528,7 @@ mod tests {
                 caret_hidden,
                 origin: String::new(),
             }),
-            replacement: None,
+            since: Replaced::default(),
         };
         assert!(controller.write_session(generation, write).is_some());
     }
