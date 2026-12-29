@@ -93,8 +93,8 @@ impl BoxLayout for RenderAnimatedInset {
         };
         // Up to `f64::MAX`: a box publishes no infinite size.
         Ok(room.clamp(Size::new(
-            (inside.width + insets.horizontal_total()).min(f64::MAX),
-            (inside.height + insets.vertical_total()).min(f64::MAX),
+            (inside.width + insets.horizontal_total()).clamp(0.0, f64::MAX),
+            (inside.height + insets.vertical_total()).clamp(0.0, f64::MAX),
         )))
     }
 }

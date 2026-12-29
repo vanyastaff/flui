@@ -155,9 +155,12 @@ impl<V: Sampled, T: Track<V>> Tracked<V, T> {
     }
 
     /// Shows `value` until the animation gives a usable one, in place of the [`Default`].
+    /// A `value` that is not usable itself leaves the default.
     #[must_use]
     pub fn with_fallback(mut self, value: V) -> Self {
-        self.value = value;
+        if value.is_usable() {
+            self.value = value;
+        }
         self
     }
 

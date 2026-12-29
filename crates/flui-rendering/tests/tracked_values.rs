@@ -381,6 +381,11 @@ fn a_fallback_stands_until_the_first_usable_value() {
     width.turn(3.0);
     owner.drain_pending_dirty();
     assert_eq!(shown(&owner, node), 3.0);
+    assert_eq!(
+        *bar(f64::NAN).width.value(),
+        0.0,
+        "a fallback that is none leaves the default"
+    );
 }
 
 /// A tick whose wake failed keeps the read it asked for, and the next one wakes again.
