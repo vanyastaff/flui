@@ -38,14 +38,6 @@ impl FrameLink {
         self.address
     }
 
-    /// Leaves `settlement` for the next turn and asks for it: when a turn answered that none was
-    /// due, this frame had not ended.
-    fn settle(&self, settlement: FrameSettlement) {
-        self.ended.lock().push(settlement);
-        // Outside the lock: the wake is the application's code.
-        self.wake.wake();
-    }
-
     /// Whether a frame ended that no turn has heard of.
     pub(crate) fn has_ended(&self) -> bool {
         !self.ended.lock().is_empty()
@@ -120,7 +112,6 @@ impl EmbeddedFrame {
 
     /// Leaves the settlement of the frame, `verdict` and what `with` adds to it, for the next turn
     /// and wakes nobody: whoever draws the frame does, once it holds no lock.
-    #[cfg(any(feature = "wgpu-31", feature = "testing"))]
     pub(crate) fn leave(
         &mut self,
         verdict: SubmitVerdict,
@@ -151,11 +142,9 @@ impl fmt::Debug for EmbeddedFrame {
 impl Drop for EmbeddedFrame {
     fn drop(&mut self) {
         if !self.settled {
-            self.link.settle(FrameSettlement::new(
-                self.link.address,
-                self.epoch,
-                SubmitVerdict::Skipped,
-            ));
+            self.leave(SubmitVerdict::Skipped, |settlement| settlement);
+            // When the last turn answered that none was due, this frame had not ended.
+            self.link.wake.wake();
         }
     }
 }

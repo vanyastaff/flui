@@ -1,5 +1,10 @@
 //! The application's own scene.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the scene is the application's, which draws with wgpu itself and has no engine to ask"
+)]
+
 use flui_embed::wgpu;
 use flui_foundation::geometry::Size;
 

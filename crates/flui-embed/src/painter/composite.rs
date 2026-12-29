@@ -1,5 +1,10 @@
 //! The pass that lays the interface's texture over a target of the application's.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the pass is the application's: it is recorded into its encoder, its errors go to its handler, and the painter keeps the one pipeline of each format"
+)]
+
 use flui_engine::wgpu;
 
 /// The pipeline of each format the application composites onto, and the binding of the texture
