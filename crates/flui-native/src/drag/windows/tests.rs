@@ -26,8 +26,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use flui_foundation::geometry::{DevicePixelRatio, Point, Size};
-use flui_foundation::{DragSessionId, UiRuntimeId};
+use flui_foundation::geometry::{DevicePixelRatio, Point, Rect, Size};
+use flui_foundation::{DragSessionId, PopupId, UiRuntimeId};
 use flui_platform::transfer::data::{
     DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime, RepresentationDescriptor,
     RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferLimits,
@@ -75,8 +75,6 @@ use crate::owner::windows::{HostDrag, WindowsLoop};
 use crate::platform::Platform as _;
 use crate::window::windows::WindowsWindow;
 use crate::window::windows::proc::with_window_context;
-use flui_foundation::PopupId;
-use flui_foundation::geometry::{Point, Rect};
 use flui_platform::popup::{PlacementSide, PopupCommand, PopupPage, PopupPlacement, PopupShow};
 use flui_platform::{WindowExtent, WindowOptions};
 
@@ -1075,7 +1073,7 @@ fn a_drag_over_a_popup_is_its_windows() {
     assert!(pump_until(|| popups().is_empty(), Duration::from_secs(5)));
     let seen = target.seen.borrow().clone();
     assert_eq!(seen.len(), 2, "{seen:?}");
-    assert!(seen[1].starts_with("exited"), "{seen:?}");
+    assert!(seen[1] == "exited", "{seen:?}");
     // OLE's later calls on the revoked target find nothing over it.
     assert_eq!(over(&ole, at, BOTH), DROPEFFECT_NONE);
 }
