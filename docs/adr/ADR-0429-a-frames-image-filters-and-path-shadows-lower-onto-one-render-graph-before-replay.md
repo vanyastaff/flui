@@ -87,8 +87,8 @@ the op's `stage` field (`FilterOp`, `PathShadowOp`, `PendingOpacityLayer`, `Adva
 
 | Stage | Passes declared | Last pass |
 |---|---|---|
-| Filter | the input (`Render2d`, clears), one `Filter` pass per target of each `ImageFilterPass` (`pass_target_sizes`: a blur's passes and a morphology's, one for a matrix, LUT or resample) | `Composite` reading the last target, writing the context's attachment; replay draws it in the pass of the segment around it (§4) |
-| Path shadow | the `R8Unorm` mask (`Render2d`), the blur across (`Filter`, `R8Unorm`), the blur down (`Filter`, frame format) | `Composite` reading the tile, writing the context's attachment; replay draws it in the pass of the segment around it (§4) |
+| Filter | the input (`Render2d`, clears), one `Filter` pass per target of each `ImageFilterPass` (`pass_target_sizes`: a blur's passes and a morphology's, one for a matrix, LUT or resample) | `Composite` reading the last target, writing the context's attachment; replay draws it in the pass of the segment around it where that takes its quad (§4) |
+| Path shadow | the `R8Unorm` mask (`Render2d`), the blur across (`Filter`, `R8Unorm`), the blur down (`Filter`, frame format) | `Composite` reading the tile, writing the context's attachment; replay draws it in the pass of the segment around it where that takes its quad (§4) |
 | Layer (`OpacityLayer`) | the content cut to the bounds of the layers that share it (`Render2d`, clears), one `Filter` pass per `LayerFilter` (`ColorMatrix`, `Mode`, gamma) | `Composite` reading the last texture, writing the context's attachment; replay draws it in the pass of a segment beside the layer where one takes its quads (§4) |
 | Advanced shape | the foreground cut to the shape's bounds (`Render2d`, clears) | `Composite` reading it, writing the context's attachment |
 | Backdrop | on the first read of a group in the attachment, for each run of a chain that serves the group (ADR-0230): the copy of the rect it samples (`Copy` of the attachment) and one `Filter` pass per target of each step of the chain (`pass_target_sizes`, ADR-0468) | `Composite` reading the last target of the run that serves the read, writing the context's attachment; replay draws it in the pass of the segment that follows where that segment took the pane (ADR-0230) |
@@ -159,7 +159,8 @@ content that shows no pixel is prepared, so that its failure is reported, and sh
 whose program is refused is withheld at replay: its quad draws nothing.
 
 The textures of the contents one segment draws are held until it does, which are as many texels as the
-attachment has pixels at most, or those of one content; the content past that begins another segment. So
+attachment has pixels at most, or those of one content (of shadows the tiles are counted, whose sheet may
+leave as many empty, or 131 072); the content past that begins another segment. So
 does one whose shape has no room in the segment's table of clips. A content that a mask cuts, or that is
 mixed by another mode than `SrcOver`, keeps a composite pass of its own, and nothing is joined past it, nor
 past the end of a rect of a partial frame. The segment that ends a layer or a filter's input takes the

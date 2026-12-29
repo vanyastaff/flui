@@ -7,6 +7,7 @@
 use flui_foundation::ShortSort as _;
 
 use super::{
+    backdrop_share::STARTING_PIXELS,
     command_ir::{PathShadowOp, Silhouette},
     stage_geometry::ShadowTile,
     texel_map::TexelMap,
@@ -100,13 +101,9 @@ pub(crate) fn twin<'a>(
         .map(|at| latest + at)
 }
 
-/// How many texels of a sheet may lie empty where its tiles are fewer: what the three passes of another
-/// sheet cost, as `layer_share` weighs a pass.
-const EMPTY: f64 = 131_072.0;
-
 /// Gives each of `tiles` its place, in rows of falling height, and adds the sizes of the sheets they
 /// take to `sheets`: one, unless they are more than a texture of `max_extent` holds, or of shapes so
-/// unlike that more than half of it, and more than [`EMPTY`] texels, would lie empty. `order` is room to
+/// unlike that more than half of it, and more than the price of a pass, would lie empty. `order` is room to
 /// sort them in.
 pub(crate) fn lay_out(
     tiles: &mut [SheetTile],
@@ -151,7 +148,7 @@ pub(crate) fn lay_out(
             )
         });
         let empty = f64::from(grown.0) * f64::from(grown.1) - (held + texels);
-        if grown.1 > max_extent || empty > (held + texels).max(EMPTY) {
+        if grown.1 > max_extent || empty > (held + texels).max(STARTING_PIXELS) {
             sheets.push((0, 0));
             (corner, row, held) = ([0; 2], 0, 0.0);
         }

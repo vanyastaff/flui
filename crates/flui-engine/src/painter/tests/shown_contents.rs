@@ -374,3 +374,22 @@ fn shadows_past_the_table_of_clips_are_counted_with_their_sheet() {
         "{held:?}"
     );
 }
+
+/// A shadow out of sight builds no pipeline: it draws nothing with one.
+#[test]
+fn a_shadow_out_of_sight_builds_nothing() {
+    let mut stage = Stage::new(WINDOW);
+    let page = |painter: &mut FramePainter| label(painter, card(0));
+    frame(&mut stage, false, page);
+    let _ = stage.take_pipeline_builds();
+    let builds_with = |stage: &mut Stage, left: f64| {
+        frame(stage, false, |painter| {
+            page(painter);
+            let area = Rect::from_xywh(left, 0.0, 70.0, 70.0);
+            painter.draw_shadow(&bubble(area), Color::BLACK, 6.0);
+        });
+        stage.take_pipeline_builds()
+    };
+    assert_eq!(builds_with(&mut stage, 2000.0), 0);
+    assert!(builds_with(&mut stage, 20.0) > 0, "one that shows needs it");
+}

@@ -25,8 +25,9 @@ use super::{
 /// answers where the range ends then. `tail` is the segment drawn after `items`, and `pixels` those the
 /// attachment holds. The contents are numbered from `next`.
 ///
-/// The textures of the contents one segment draws are held until it does. They are as many pixels as the
-/// attachment at the most, or those of one content.
+/// The textures of the contents one segment draws are held until it does. They are as many texels as the
+/// attachment has pixels at the most, or those of one content; of shadows the tiles are counted, whose
+/// sheet may leave as many empty ([`lay_out`](super::shadow_sheet::lay_out)).
 pub(crate) fn place_contents(
     items: &mut Vec<DrawItem>,
     held: Range<usize>,
