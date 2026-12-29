@@ -487,7 +487,7 @@ pub(crate) trait HostDrag: control::OwnerMessages + DragTransport {
 /// One window's registration as an OLE drop target, which the window's
 /// class keeps until the window is destroyed.
 pub(crate) trait DropTarget {
-    /// The window is destroyed, on its thread, while its callbacks still
+    /// The window is destroyed, or the popup the target is for hidden, on its thread, while the window's callbacks still
     /// exist: a drag over it leaves it, and OLE no longer offers it one.
     fn revoke(&self);
 

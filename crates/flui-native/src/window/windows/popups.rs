@@ -282,7 +282,8 @@ impl PopupHost for OnWindow<'_> {
             input.popup_opened(self.window(), show.id, popup.hwnd, placed.page.origin);
         }
         let step = WindowStep::PopupOpened(popup.hwnd);
-        self.context.step(self.hwnd, step);
+        // Contained, as nothing would forget the popup that is made by now.
+        panic_boundary::contain_owner_callback(|| self.context.step(self.hwnd, step));
         // SAFETY: the popup was just made on this thread; no pointer is passed.
         let _was_visible = unsafe { ShowWindow(popup.hwnd, SW_SHOWNOACTIVATE) };
         Some((Rc::new(popup), true))

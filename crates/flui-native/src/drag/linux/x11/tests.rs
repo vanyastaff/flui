@@ -1084,7 +1084,7 @@ fn a_refused_drop_finishes_unaccepted_and_exits() {
 
 /// A drag over a popup of the window is told to the window, at a point of its content past its
 /// edge, and answered by the popup the source named: accepted, dropped and finished there. One
-/// over a popup that goes leaves the window, and the source is not answered any more.
+/// over a popup that goes leaves the window, and the source is refused there from then on.
 ///
 /// Red-check: answer with the window's own id, or keep the hover in `popup_closed`.
 #[test]
@@ -1164,6 +1164,11 @@ fn a_drag_over_a_popup_is_the_windows() {
         "{heard:?}"
     );
     source.position(popup, (311, 220), 13, atoms.copy);
+    let status = source.expect_message(&target, atoms.status);
+    assert_eq!(status, model::status(popup, None));
+    source.send(popup, atoms.drop, [source.window, 0, 13, 0, 0]);
+    let finished = source.expect_message(&target, atoms.finished);
+    assert_eq!(finished, model::finished(popup, None));
     source.enter(target.xid, &[atoms.utf8]);
     source.position(target.xid, (20, 30), 14, atoms.copy);
     let status = source.expect_message(&target, atoms.status);

@@ -790,7 +790,7 @@ struct Offer {
     /// The source's window; `None` once the server destroyed it, which
     /// answers no conversion and is sent no finish.
     source: Option<xproto::Window>,
-    /// The window the drag is over or was dropped on, which answers the
+    /// The X window the drag is over or was dropped on, a popup's included, which answers the
     /// source.
     window: xproto::Window,
     types: Arc<[(xproto::Atom, Kind)]>,
@@ -1669,6 +1669,19 @@ impl X11Drag {
         self.flush();
     }
 
+    /// Answer a source that names `over`, a window or a popup that closed under its drag: it asks
+    /// again only as the pointer moves, and a drop there would wait for its finish.
+    fn answer_for_gone(&self, message: &Message, over: xproto::Window) {
+        match *message {
+            Message::Position { source, .. } => self.refuse(source, over),
+            Message::Drop { source, .. } => {
+                self.send(source, self.atoms.finished, model::finished(over, None));
+                self.flush();
+            }
+            Message::Enter { .. } | Message::Leave { .. } => {}
+        }
+    }
+
     /// Whether a fetch converts into `window`.
     fn fetching(&self, window: xproto::Window) -> bool {
         self.state
@@ -1966,7 +1979,7 @@ impl LoopDrag for X11Drag {
         {
             let mut state = self.state.borrow_mut();
             state.popups.remove(&popup);
-            // The source goes on to what is under the pointer now, and enters it.
+            // The source enters what is under the pointer as it moves, and is refused until then.
             if state
                 .hover
                 .as_ref()
@@ -2021,8 +2034,10 @@ impl LoopDrag for X11Drag {
                     return false;
                 };
                 let over = message.window;
-                let Some(window) = self.state.borrow().shown_on(over) else {
-                    return false;
+                let shown = self.state.borrow().shown_on(over);
+                let Some(window) = shown else {
+                    self.answer_for_gone(&read, over);
+                    return true;
                 };
                 match read {
                     Message::Enter {

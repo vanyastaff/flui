@@ -18,7 +18,7 @@ use flui_platform::popup::{
     PopupPlacement, PopupShow, PopupSurface, PopupSurfaceChange,
 };
 use flui_platform::transfer::data::{
-    RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
+    DropFeedback, RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
 };
 use flui_platform::transfer::drag::{
     DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
@@ -1002,6 +1002,18 @@ fn an_os_drag_over_an_x11_popup_is_its_windows() {
         ),
         "{over:?}"
     );
+    let entered = over.iter().find_map(|event| match event {
+        DragDropEvent::Entered { offer, .. } => Some(offer.id()),
+        _ => None,
+    });
+    let accept = DropFeedback {
+        accept: Some(TransferActions::COPY),
+    };
+    let transfer = flui_native::testing::data_transfer(&fixture.platform);
+    transfer.update_drop_feedback(entered.expect("the drag entered"), accept);
+    // The source hears it as the pointer moves, and lets go where the popup was with no move after.
+    xtest.move_to(431, 320);
+    run_for(&fixture.platform, Duration::from_millis(40)).expect("the loop turns");
     apply(&fixture, PopupCommand::Close(popup(7)));
     let gone = drags();
     assert!(

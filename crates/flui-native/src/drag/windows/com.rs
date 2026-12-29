@@ -155,7 +155,7 @@ pub(super) struct TargetState {
     /// The window's scale, which its procedure changes: OLE reports
     /// positions in device pixels.
     scale: WindowScale,
-    /// Set once the window is destroyed and the target revoked: a call
+    /// Set once the window is destroyed, or the popup it is for hidden, and the target revoked: a call
     /// OLE still makes reaches nothing.
     revoked: Cell<bool>,
     /// The offer of the drag over the window, and what its source
@@ -474,7 +474,8 @@ impl WindowDropTarget {
             .ratio()
     }
 
-    /// The window is destroyed and OLE no longer offers it drags: a drag
+    /// The window is destroyed, or the popup the target is for hidden, and OLE no longer offers it
+    /// drags: a drag
     /// over it leaves it while its callbacks still exist, and a call OLE
     /// still makes reaches nothing. The window's thread destroys it, so the
     /// state is there to revoke.

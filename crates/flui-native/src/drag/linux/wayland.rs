@@ -122,7 +122,7 @@ fn allowed_by(source_actions: Option<DndAction>) -> TransferActions {
 /// What a drag over the windows is over.
 #[derive(Debug)]
 enum Over {
-    /// A surface of no window, or a window whose target concluded the drag
+    /// A surface of no window, a popup that went, or a window whose target concluded the drag
     /// while it hovered: the drag is refused, and its offer, if any, kept
     /// until it leaves.
     Nothing(Option<WlDataOffer>),
@@ -983,6 +983,10 @@ impl WaylandDrag for SeatDrag {
 
     fn popup_placed(&self, window: WindowId, surface: &WlSurface, corner: (f64, f64)) {
         let mut state = self.state.borrow_mut();
+        // Code of others that ran since the place was read may have closed the window.
+        if !state.windows.iter().any(|(id, _)| *id == window) {
+            return;
+        }
         let corner = Offset::new(corner.0, corner.1);
         let mut popups = state.popups.iter_mut();
         match popups.find(|popup| popup.surface == *surface) {
@@ -1053,6 +1057,7 @@ impl WaylandDrag for SeatDrag {
                     after.ended.push(offer);
                 }
             }
+            state.popups.clear();
             std::mem::take(&mut state.windows)
         };
         // A drag that entered after the last turn ends with the loop: its
