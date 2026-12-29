@@ -1501,13 +1501,13 @@ fn noop_context_with_a_scripted_wide_gamut_window(
 
     use crate::{
         SurfaceColor,
-        surface::slot::{SurfaceOffer, WindowSlot},
+        surface::{configuration::SurfaceOffer, slot::WindowSlot},
     };
 
     let under_test = noop_context_with_a_window(|surface| {
         let mut window = WindowSlot::configured_without_capabilities(surface, size, answers);
         let format = wgpu::TextureFormat::Bgra8Unorm;
-        window.offered = Some(Arc::new(SurfaceOffer {
+        window.doubles.offered = Some(Arc::new(SurfaceOffer {
             capabilities: wgpu::SurfaceCapabilities {
                 formats: vec![format],
                 format_capabilities: vec![wgpu::SurfaceFormatCapabilities {

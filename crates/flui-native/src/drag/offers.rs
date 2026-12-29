@@ -365,7 +365,7 @@ pub(crate) use crate::host::{MAX_OFFERED_TYPES, MAX_TYPE_LEN};
 /// The type names of `names`, in their order, an offer is read from: the
 /// first [`MAX_OFFERED_TYPES`], less those longer than [`MAX_TYPE_LEN`]
 /// bytes: the rule above, for the hosts that are handed their source's types
-/// as a list of names (Android, the Web).
+/// as a list of names (macOS, Android, the Web).
 #[cfg(any(
     target_os = "macos",
     target_os = "android",

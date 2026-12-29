@@ -141,8 +141,8 @@ impl LayeredWindow {
     /// configured from the start on the no-op adapter, which offers nothing.
     fn offers_every_mode(&mut self) {
         let (slot, _) = self.context.window_slot(self.slot).expect("a window slot");
-        slot.offered = Some(offer(EVERY_MODE));
-        slot.configure_script = Some(ScriptedConfigure::refusing(&[]));
+        slot.doubles.offered = Some(offer(EVERY_MODE));
+        slot.doubles.configure_script = Some(ScriptedConfigure::refusing(&[]));
     }
 
     fn rebuild(&mut self) {
@@ -654,7 +654,7 @@ fn a_window_that_shows_no_layer_and_takes_no_swap_chain_asks_for_a_surface() {
                 .context
                 .window_slot(window.slot)
                 .expect("a window slot");
-            slot.configure_script = Some(ScriptedConfigure::lost());
+            slot.doubles.configure_script = Some(ScriptedConfigure::lost());
         }
         let answered = window.present();
         assert!(

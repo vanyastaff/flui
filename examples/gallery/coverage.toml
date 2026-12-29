@@ -308,6 +308,7 @@ support = [
     "ReorderableGridState",
     "ReorderableItem",
     "ReorderableListState",
+    "RepeatingMotion",
     "Restore",
     "ResultType",
     "RevealAlignment",

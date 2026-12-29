@@ -25,7 +25,7 @@ use crate::{
     },
     painter::FramePainter,
     resources::external_textures::ExternalTextureRegistry,
-    surface::slot::SlotFormats,
+    surface::slot::{SlotFormats, WindowDraw},
 };
 
 /// What a slot's frame draws ([`GpuContext::draw_slot`]).
@@ -438,14 +438,17 @@ impl GpuContext {
             (ContextSlot::Window(window), SlotDraw::Frame { damage, frame, .. }) => {
                 let mut ring = slot_timestamps(timestamps, domain, armed, true);
                 let rendered = window.render(
-                    &slot_device(adapter, domain),
-                    (&mut *painter, &mut *blit),
-                    scene,
+                    WindowDraw {
+                        gpu: slot_device(adapter, domain),
+                        painter,
+                        offscreen: blit,
+                        scene,
+                        timestamps: ring.as_deref_mut(),
+                        error_scopes: scopes,
+                        clock,
+                    },
                     damage,
                     frame,
-                    ring.as_deref_mut(),
-                    scopes,
-                    clock,
                 );
                 if let Some(ring) = ring {
                     ring.collect();
@@ -455,12 +458,16 @@ impl GpuContext {
             (ContextSlot::Window(window), SlotDraw::Lent { font_reset }) => (
                 SlotFrame::Lent,
                 window.render_immediate(
-                    &slot_device(adapter, domain),
-                    painter,
-                    blit,
-                    scene,
+                    WindowDraw {
+                        gpu: slot_device(adapter, domain),
+                        painter,
+                        offscreen: blit,
+                        scene,
+                        timestamps: None,
+                        error_scopes: None,
+                        clock,
+                    },
                     font_reset,
-                    clock,
                 ),
             ),
             (ContextSlot::Offscreen(entry), SlotDraw::Frame { .. } | SlotDraw::Capture) => {

@@ -1,5 +1,5 @@
-//! The raster side's report that a scene came to rest, delivered to the render objects whose
-//! layers state a track in it (ADR-0439 §6).
+//! The raster side's report that tracks of a scene came to rest, delivered to the render objects
+//! whose layers state them (ADR-0439 §6).
 //!
 //! The owner's boundary records are what it published, and each layer in their content names the
 //! node that pushed it, so the nodes to tell are read off the layers that state a track, with no

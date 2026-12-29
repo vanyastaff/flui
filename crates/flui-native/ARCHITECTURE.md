@@ -1261,8 +1261,8 @@ trait depends on `flui-platform` instead.
   nothing (a broadcast receiver grants a session-end query it could not
   answer; `applicationShouldTerminate:` lets a session end go on and cancels
   any other quit); or `Abort`, where the state behind the entry may be torn
-  (FLUI's window procedure, the cloak hook, a UIKit configuration or init, the
-  macOS owner lane's guard). An answer that panics too ends the process.
+  (FLUI's window procedure, the cloak hook, a UIKit configuration or init).
+  An answer that panics too ends the process.
   Steps inside an entry are contained apart, each logged with its text
   (`contain_os_entry` for a broadcast subscriber or an owner-window hook,
   `contain_owner_callback` elsewhere): a TSF method that poisons its document
