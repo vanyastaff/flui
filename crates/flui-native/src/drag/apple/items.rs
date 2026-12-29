@@ -86,6 +86,17 @@ struct Load {
     failed: Option<TransferError>,
 }
 
+impl Load {
+    /// It will not arrive whole: what arrived of it is let go of, and what it took of `spare` given
+    /// back.
+    fn fail(&mut self, error: TransferError, spare: &mut u64) {
+        self.failed = Some(error);
+        self.parts.fill(None);
+        self.held = 0;
+        *spare += std::mem::take(&mut self.borrowed);
+    }
+}
+
 #[derive(Debug)]
 struct Loads {
     representations: Vec<Load>,
@@ -168,7 +179,7 @@ impl Arrivals {
             }
             match data {
                 None => {
-                    load.failed = Some(TransferError::SourceGone);
+                    load.fail(TransferError::SourceGone, spare);
                     None
                 }
                 Some((len, copy)) => {
@@ -176,13 +187,11 @@ impl Arrivals {
                     let borrowed = held.saturating_sub(load.asked);
                     let left = load.borrowed + *spare;
                     if borrowed > left {
-                        load.failed = Some(TransferError::TooLarge {
+                        let refused = TransferError::TooLarge {
                             actual: held,
                             limit: load.asked.saturating_add(left),
-                        });
-                        load.parts.fill(None);
-                        *spare = left;
-                        load.borrowed = 0;
+                        };
+                        load.fail(refused, spare);
                         None
                     } else {
                         *spare = left - borrowed;

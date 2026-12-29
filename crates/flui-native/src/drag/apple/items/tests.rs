@@ -123,6 +123,17 @@ fn a_part_is_copied_only_within_its_limit() {
     assert_told(arrivals.wait(2, within(default), now()), too_large(2, 1));
     assert_told(arrivals.wait(2, within(0), now()), too_large(2, 0));
 
+    // One that will not arrive whole gives back what it took, and once.
+    for last in [None, Some(1)] {
+        let arrivals = Arrivals::new([2, 1, 1]);
+        arrivals.arrive(0, 0, takes(default));
+        arrivals.arrive(0, 1, last.and_then(refuses));
+        arrivals.ask(0, within(0));
+        arrivals.arrive(1, 0, takes(default));
+        arrivals.arrive(2, 0, refuses(1));
+        assert!(arrivals.wait(1, within(default), now()).is_ok());
+    }
+
     // Asked for once it arrived, a representation gives back what it took of that limit.
     let arrivals = Arrivals::new([1, 1]);
     arrivals.arrive(0, 0, takes(default));
