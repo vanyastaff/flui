@@ -252,9 +252,8 @@ impl MotionTrack {
 
     /// The same motion with every value and velocity multiplied by `factor`, at rest within
     /// `rest_distance` of its scaled rest: a track stated in one unit (a fraction of a size)
-    /// drawn in another (logical pixels). A spring settles once it is within
-    /// `rest_distance`, and never before this one does, so whoever learns that the scaled track has
-    /// settled knows it of this one; a curve's settle time is its duration and stays.
+    /// drawn in another (logical pixels). A spring's settle time is computed again for
+    /// `rest_distance`; a curve's is its duration and stays.
     ///
     /// # Errors
     /// [`TrackError::NonFinite`] for a factor or a scaled value that is not finite, and as

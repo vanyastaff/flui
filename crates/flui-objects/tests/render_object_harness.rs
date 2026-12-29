@@ -20387,6 +20387,18 @@ fn family_clips_and_effects() {
                 transform_motion::harness_an_animated_transform_that_loses_its_layer_is_repainted,
             ),
             (
+                "a_drawn_track_rests_where_its_picture_does",
+                transform_motion::harness_a_drawn_track_rests_where_its_picture_does,
+            ),
+            (
+                "a_track_that_cannot_be_drawn_leaves_the_value",
+                transform_motion::harness_a_track_that_cannot_be_drawn_leaves_the_value,
+            ),
+            (
+                "a_turn_past_counting_shows_its_child",
+                transform_motion::harness_a_turn_past_counting_shows_its_child,
+            ),
+            (
                 "a_transform_pivots_about_its_alignment_and_its_origin",
                 transform_motion::harness_a_transform_pivots_about_its_alignment_and_its_origin,
             ),

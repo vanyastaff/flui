@@ -296,9 +296,9 @@ impl SpringTrack {
     }
 
     /// This track's motion with its values and velocity multiplied by `factor`, at rest within
-    /// `rest_distance`, and not before this one.
+    /// `rest_distance`.
     pub(super) fn try_scaled(&self, factor: f64, rest_distance: f64) -> Result<Self, TrackError> {
-        let mut scaled = Self::try_released(
+        Self::try_released(
             self.spring,
             self.start,
             TrackSample {
@@ -307,9 +307,7 @@ impl SpringTrack {
             },
             self.to * factor,
             rest_distance,
-        )?;
-        scaled.settle = scaled.settle.max(self.settle);
-        Ok(scaled)
+        )
     }
 
     /// The value and its velocity at `at`.

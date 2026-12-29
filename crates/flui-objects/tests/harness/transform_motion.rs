@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use flui_animation::{
@@ -830,4 +831,89 @@ pub(super) fn harness_a_transform_pivots_about_its_alignment_and_its_origin() {
             .expect("the button is below the transform");
         assert_eq!(place.transform_point(0.0, 0.0), corner, "{name}");
     }
+}
+
+/// A drawn track rests where its picture does, however much finer the widget stated it, and the tree
+/// takes the report of that rest for the whole motion. The way over the box is worked out once: each
+/// paint states the same track.
+///
+/// Red-check: work the track out at every question.
+/// ```diff
+/// src/proxy/animated_transform.rs
+/// -            && fit.size == size
+/// +            && fit.size == size && false
+/// ```
+/// Red-check: ask the stated track whether it rests.
+/// ```diff
+/// src/proxy/animated_transform.rs
+/// -            .is_some_and(|drawn| drawn.is_settled(at));
+/// +            .is_some_and(|drawn| drawn.is_settled(at) && drawn.settles_at() > at);
+/// ```
+pub(super) fn harness_a_drawn_track_rests_where_its_picture_does() {
+    let node = RenderAnimatedTransform::<Sliding>::new(Rc::new(ConstantAnimation::new(
+        TranslationFraction::new(1.0, 0.0),
+    )))
+    .with_track(Some((spring_to(1.0), spring_to(0.0))));
+    let mut run = button_in(node);
+    let stated = || {
+        run.read_all::<Mounted<RenderAnimatedTransform<Sliding>>, _>(|node| {
+            RenderObject::<BoxProtocol>::paint_effects(node, Size::new(200.0, 40.0)).track
+        })
+        .remove(0)
+        .1
+        .expect("a track")
+    };
+    assert!(Arc::ptr_eq(&stated(), &stated()));
+
+    let rests = drawn(&run).settles_at();
+    assert!(rests < spring_to(1.0).settles_at(), "a pixel is coarser");
+    let before = TrackTime::from_nanos(rests.as_nanos() - 1);
+    assert_eq!(run.owner_mut().settle_tracks(before), 0);
+    assert_eq!(run.owner_mut().settle_tracks(rests), 1);
+    pump(&mut run);
+    let layers = layers(&run);
+    assert_eq!(layers.len(), 1);
+    assert_eq!(layers[0].track(), None, "the value is drawn again");
+}
+
+/// A track whose way over the box is past what a float holds leaves the value to draw, and each new
+/// value is shown.
+///
+/// Red-check: take every stated track for a drawn one.
+/// ```diff
+/// src/proxy/animated_transform.rs
+/// -        (self.fit.borrow().as_ref()).is_none_or(|fit| fit.drawn.is_some())
+/// +        (self.fit.borrow().as_ref()).is_none_or(|fit| fit.drawn.is_some() || true)
+/// ```
+pub(super) fn harness_a_track_that_cannot_be_drawn_leaves_the_value() {
+    let place = Rc::new(Cell::new(0.25));
+    let source = Placed {
+        changed: ChangeNotifier::new(),
+        across: Rc::clone(&place),
+    };
+    let mut run = button_in(
+        RenderAnimatedTransform::<Sliding>::new(Rc::new(source.clone()))
+            .with_track(Some((spring_to(1e307), spring_to(0.0)))),
+    );
+    for dx in [0.5, 0.75] {
+        place.set(dx);
+        source.changed.notify_listeners();
+        run.pump();
+        let at = Rect::from_xywh(dx * 5.0 * CHILD.width, 0.0, CHILD.width, CHILD.height);
+        assert_eq!(run.draw_list().rects_of(Color::RED), [at], "at {dx}");
+    }
+}
+
+/// A turn counted past what the angle in radians can hold still shows the child.
+///
+/// Red-check: multiply the whole count of turns.
+/// ```diff
+/// src/proxy/animated_transform.rs
+/// -        about_centre(Matrix4::rotation_z(turns.rem_euclid(1.0) * TAU), size)
+/// +        about_centre(Matrix4::rotation_z(turns * TAU), size)
+/// ```
+pub(super) fn harness_a_turn_past_counting_shows_its_child() {
+    let turns = Rc::new(ConstantAnimation::new(f64::MAX));
+    let run = button_in(RenderAnimatedTransform::<Turning>::new(turns));
+    assert_eq!(run.draw_list().rects_of(Color::RED).len(), 1);
 }

@@ -1,14 +1,16 @@
 //! [`RenderAnimatedTransform`]: moves, scales or turns its child by the value of an animation.
 
+use std::cell::RefCell;
 use std::f64::consts::TAU;
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use flui_animation::Animation;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Size};
 use flui_foundation::inspect::{Fields, Inspect};
-use flui_layer::{MotionTrack, TrackError, TransformTrack};
+use flui_layer::{MotionTrack, TrackError, TrackTime, TransformTrack};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::layout::{
     Hooks, InMotion, Pose, Reading, Render, RenderConfig, Sampled, Through, Track, Tracked,
@@ -26,7 +28,7 @@ pub trait Movement: sealed::Moves + fmt::Debug + Copy + Default + PartialEq + 's
     type Value: Sampled + Copy + fmt::Debug;
 
     /// The whole motion of the value, in its units: one track, or one across and one down.
-    type Track: Track<Self::Value> + Copy + fmt::Debug;
+    type Track: Copy + PartialEq + fmt::Debug + 'static;
 }
 
 mod sealed {
@@ -273,6 +275,76 @@ impl Moves for Shifting {
     }
 }
 
+/// The track of an animated value with what it draws over the box it was last asked for: working that
+/// out looks for the time a spring settles, too long to do at each question of a paint and a hit test.
+struct Fitted<M: Movement> {
+    stated: M::Track,
+    fit: RefCell<Option<Fit<M>>>,
+}
+
+struct Fit<M> {
+    movement: M,
+    size: Size,
+    /// `None` for one that is not finite over `size`.
+    drawn: Option<Arc<TransformTrack>>,
+}
+
+impl<M: Movement> Fitted<M> {
+    const fn new(stated: M::Track) -> Self {
+        Self {
+            stated,
+            fit: RefCell::new(None),
+        }
+    }
+
+    /// The motion over a box of `size`.
+    fn over(&self, movement: M, size: Size) -> Option<Arc<TransformTrack>> {
+        let mut fit = self.fit.borrow_mut();
+        if let Some(fit) = &*fit
+            && fit.movement == movement
+            && fit.size == size
+        {
+            return fit.drawn.clone();
+        }
+        let drawn = movement.over(self.stated, size).ok().map(Arc::new);
+        *fit = Some(Fit {
+            movement,
+            size,
+            drawn: drawn.clone(),
+        });
+        drawn
+    }
+
+    /// Whether it is drawn in place of the value, as far as a box is known.
+    fn can_be_drawn(&self) -> bool {
+        (self.fit.borrow().as_ref()).is_none_or(|fit| fit.drawn.is_some())
+    }
+}
+
+/// The same motion stated again is the same, over whatever box.
+impl<M: Movement> PartialEq for Fitted<M> {
+    fn eq(&self, other: &Self) -> bool {
+        self.stated == other.stated
+    }
+}
+
+impl<M: Movement> fmt::Debug for Fitted<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.stated.fmt(f)
+    }
+}
+
+impl<M: Movement> Track<InMotion<M::Value>> for Fitted<M> {
+    /// The track in the units of the value settles later than what is drawn of it, and it is the
+    /// drawn one whose rest is reported.
+    fn has_settled_at(&self, shown: &InMotion<M::Value>, at: TrackTime) -> bool {
+        let is_settled = (self.fit.borrow().as_ref())
+            .and_then(|fit| fit.drawn.as_ref())
+            .is_some_and(|drawn| drawn.is_settled(at));
+        is_settled && M::rest(self.stated) == shown.value
+    }
+}
+
 /// A render object that shows its child moved as an animation says: the picture, the hits and the
 /// coordinates follow the value, and the layout does not.
 ///
@@ -317,7 +389,7 @@ pub struct RenderAnimatedTransform<M: Movement> {
     #[affects(by = turned_over)]
     movement: M,
     #[affects(by = change::<M>)]
-    value: Tracked<InMotion<M::Value>, M::Track>,
+    value: Tracked<InMotion<M::Value>, Fitted<M>>,
     // A hit test reads it as it asks.
     #[affects(none)]
     transform_hit_tests: bool,
@@ -333,30 +405,35 @@ fn turned_over<M: Movement>(shown: &M, next: &M) -> RenderUpdateImpact {
     }
 }
 
+/// The track of `reading` that is drawn: one that is not finite over the box leaves the value to draw.
+fn drawn<M: Movement>(reading: Reading<'_, InMotion<M::Value>, Fitted<M>>) -> Option<&Fitted<M>> {
+    reading.track.filter(|track| track.can_be_drawn())
+}
+
 /// What a change of the reading marks, told from the value alone over a box of one by one: a value
 /// has a layer in every size but those that leave none of its way, zero and one the product
 /// overflows, where the layer update finds no layer and paints.
 fn change<M: Movement>(
-    shown: Reading<'_, InMotion<M::Value>, M::Track>,
-    next: Reading<'_, InMotion<M::Value>, M::Track>,
+    shown: Reading<'_, InMotion<M::Value>, Fitted<M>>,
+    next: Reading<'_, InMotion<M::Value>, Fitted<M>>,
 ) -> RenderUpdateImpact {
     // The coordinates are those of the rest of a track.
-    let place = |reading: Reading<'_, InMotion<M::Value>, M::Track>| {
-        (reading.track).map_or(reading.value.value, |track| M::rest(*track))
+    let place = |reading: Reading<'_, InMotion<M::Value>, Fitted<M>>| {
+        drawn(reading).map_or(reading.value.value, |track| M::rest(track.stated))
     };
     let is_moved = place(shown) != place(next);
-    let stands = |reading: Reading<'_, InMotion<M::Value>, M::Track>| {
+    let stands = |reading: Reading<'_, InMotion<M::Value>, Fitted<M>>| {
         let InMotion { value, motion } = *reading.value;
         let matrix = M::default().matrix(value, Size::new(1.0, 1.0));
         Pose::from(PaintTransform::new(matrix, motion)).keeps_layer()
     };
-    if shown.track.is_none() && next.track.is_none() {
+    if drawn(shown).is_none() && drawn(next).is_none() {
         return transform_change(Some(&stands(shown)), Some(&stands(next)), is_moved);
     }
-    let has_layer = |reading: Reading<'_, InMotion<M::Value>, M::Track>| {
-        reading.track.is_some() || stands(reading).needs_layer()
+    let has_layer = |reading: Reading<'_, InMotion<M::Value>, Fitted<M>>| {
+        drawn(reading).is_some() || stands(reading).needs_layer()
     };
-    let picture = if shown.track == next.track {
+    let picture = if drawn(shown) == drawn(next) {
         // The track is drawn whatever the value is.
         RenderUpdateImpact::NONE
     } else if has_layer(shown) && has_layer(next) {
@@ -388,7 +465,7 @@ impl<M: Movement> RenderAnimatedTransform<M> {
     /// size of the child leaves the value to draw.
     #[must_use]
     pub fn with_track(mut self, track: Option<M::Track>) -> Self {
-        self.value = self.value.with_track(track);
+        self.value = self.value.with_track(track.map(Fitted::new));
         self
     }
 
@@ -409,7 +486,7 @@ impl<M: Movement> RenderAnimatedTransform<M> {
     /// settled.
     #[must_use]
     pub fn drawn_track(&self) -> Option<&M::Track> {
-        self.value.track()
+        self.value.track().map(|track| &track.stated)
     }
 
     /// Whether the child is hit where it is shown.
@@ -421,7 +498,7 @@ impl<M: Movement> RenderAnimatedTransform<M> {
     /// How the child is shown in a box of `size`.
     fn pose(&self, size: Size) -> Pose {
         let InMotion { value, motion } = *self.value.value();
-        let track = (self.drawn_track()).and_then(|track| self.movement.over(*track, size).ok());
+        let track = (self.value.track()).and_then(|track| track.over(self.movement, size));
         Pose::from(PaintTransform::new(
             self.movement.matrix(value, size),
             motion,

@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::TextDirection;
@@ -67,7 +68,7 @@ impl Render for Shows {
             let resting = PaintTransform::new(shown.node.through?, shown.node.motion);
             Some(
                 Pose::from(resting)
-                    .drawn_by(shown.node.track)
+                    .drawn_by(shown.node.track.map(Arc::new))
                     .hits_follow(!shown.node.laid_out_hits),
             )
         })
@@ -591,7 +592,7 @@ fn a_box_that_owes_a_layout_is_not_asked_for_its_matrix() {
 /// Red-check: carry the matrix beside the track.
 /// ```diff
 /// src/layout/pose.rs
-///             effects.track = Some(Arc::new(track));
+///             effects.track = Some(Arc::clone(track));
 /// -            effects
 /// +            effects.with_transform(self.transform)
 /// ```

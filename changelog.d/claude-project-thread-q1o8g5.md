@@ -211,7 +211,6 @@
   `Rc<dyn Animation<f64>>` itself, and a track of another shape than the movement's does not compile. A tick is
   read by the next frame.
 - **`flui-widgets`**: `SlideTransition`, `ScaleTransition` and `RotationTransition` have no state.
-- **`flui-layer`**: a spring scaled by `MotionTrack::try_scaled` settles no sooner than the one it is scaled from.
 - **`flui-rendering`**: `skip_paint` of a render object is given its size.
 - **`flui-rendering`**: `presented_nodes` places the box of a `RenderTransform` that is moved at rest where it
   is shown, as it does while the move is under way.

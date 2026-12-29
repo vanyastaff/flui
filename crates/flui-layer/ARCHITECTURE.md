@@ -444,8 +444,7 @@ the damage of a tick is the ink's footprint.
 index of tracked nodes a patch maintains. Tests: `motion_tracks` and
 `sampling_a_track_allocates_nothing` (`tests/track.rs`).
 
-`try_scaled` restates a track in another unit, its rest distance included, and at rest no sooner than the one it
-restates, so the report that a scene settled holds for both, as a slide stated in
+`try_scaled` restates a track in another unit, its rest distance included, as a slide stated in
 fractions of a box is drawn in the box's pixels (`a_scaled_track_draws_its_motion_in_the_new_unit`).
 The cadence a scene's tracks are sampled on travels with the frame: the presentation sets
 `ScenePublication::cadence`, `SceneOwner::publication` leaves it `None`, and a host copies it onto

@@ -11,10 +11,10 @@ use crate::traits::{PaintEffects, PaintTransform};
 /// under, the track that draws its way there, and whether hits follow what is seen.
 ///
 /// A [`PaintTransform`] alone is one, with no track and hit where it is seen.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Pose {
     transform: PaintTransform,
-    track: Option<TransformTrack>,
+    track: Option<Arc<TransformTrack>>,
     hits_follow: bool,
     keeps_layer: bool,
 }
@@ -34,9 +34,10 @@ impl Pose {
     /// The same drawn by `track`, a motion in the coordinates of the box, in place of the matrix
     /// (ADR-0439 §2): the two are never multiplied together. The raster side samples it with no
     /// frame from this tree, and a hit test reads it at the time it asks about; the coordinates,
-    /// which name no time, are those the track rests at.
+    /// which name no time, are those the track rests at. It is shared with each layer it is stated in,
+    /// so a hook that works one out keeps it: the pose of a box is asked several times a frame.
     #[must_use]
-    pub const fn drawn_by(mut self, track: Option<TransformTrack>) -> Self {
+    pub fn drawn_by(mut self, track: Option<Arc<TransformTrack>>) -> Self {
         self.track = track;
         self
     }
@@ -44,7 +45,7 @@ impl Pose {
     /// Whether the box is hit where it is seen, or where the layout placed it. The picture and
     /// the coordinates follow the matrix either way.
     #[must_use]
-    pub const fn hits_follow(mut self, follow: bool) -> Self {
+    pub fn hits_follow(mut self, follow: bool) -> Self {
         self.hits_follow = follow;
         self
     }
@@ -53,7 +54,7 @@ impl Pose {
     /// one that states no run, as a gesture that sets the value of an animation does: each move then
     /// patches the layer, where one without it is a paint. The identity has none still.
     #[must_use]
-    pub const fn keeps_layer(mut self) -> Self {
+    pub fn keeps_layer(mut self) -> Self {
         self.keeps_layer = true;
         self
     }
@@ -81,8 +82,8 @@ impl Pose {
 
     /// The layer the box is drawn in, on `effects`; none for a plain move and a collapsed matrix.
     pub(super) fn drawn_on(&self, mut effects: PaintEffects) -> PaintEffects {
-        if let Some(track) = self.track {
-            effects.track = Some(Arc::new(track));
+        if let Some(track) = &self.track {
+            effects.track = Some(Arc::clone(track));
             effects
         } else if self.needs_layer() {
             effects.with_transform(self.transform)

@@ -160,13 +160,6 @@ impl Track<f64> for Arc<MotionTrack> {
     }
 }
 
-/// Across and down.
-impl Track<Offset> for (MotionTrack, MotionTrack) {
-    fn has_settled_at(&self, value: &Offset, at: TrackTime) -> bool {
-        self.0.has_settled_at(&value.dx, at) && self.1.has_settled_at(&value.dy, at)
-    }
-}
-
 impl Track<f64> for BlurTrack {
     fn has_settled_at(&self, value: &f64, at: TrackTime) -> bool {
         self.sigma().has_settled_at(value, at)
@@ -176,13 +169,6 @@ impl Track<f64> for BlurTrack {
 impl Track<MeshGradient> for MeshTrack {
     fn has_settled_at(&self, value: &MeshGradient, at: TrackTime) -> bool {
         self.settles_at() <= at && self.settles_at() != TrackTime::REST && self.rest() == value
-    }
-}
-
-/// The value is what a track rests at: the motion read beside it says nothing of the track.
-impl<V: Sampled, T: Track<V>> Track<InMotion<V>> for T {
-    fn has_settled_at(&self, value: &InMotion<V>, at: TrackTime) -> bool {
-        T::has_settled_at(self, &value.value, at)
     }
 }
 
@@ -196,7 +182,7 @@ impl Track<Option<LensMix>> for LensTrack {
 }
 
 /// No track: the value is the animation's alone.
-impl<V: Sampled> Track<V> for Infallible {
+impl<V> Track<V> for Infallible {
     fn has_settled_at(&self, _: &V, _: TrackTime) -> bool {
         match *self {}
     }

@@ -826,7 +826,7 @@ rest.
 before the frame that shows it. A tick that stays on one side of the fork is a composited-layer update,
 and so is a change of the motion alone. What a change marks is told from the
 value over a box of one by one: where the size of the node decides otherwise, as for a slide of a node
-without a width or a product that overflows, the update finds no layer to patch and paints
+without a width or a product that overflows, the update finds no layer to patch and paints, at each such tick
 (`harness_an_animated_transform_that_loses_its_layer_is_repainted`). A reading that is not
 finite keeps the shown value and takes the new motion. A disposed source
 calls no listener (ADR-0177), so the node keeps its last reading until it is mounted again.
@@ -845,12 +845,12 @@ paints 3 here.
 units (ADR-0439 §2): fractions of the node's size for a slide, its `dx` mirrored under right-to-left,
 logical pixels for a translation, a factor or turns about the centre for the other two. The kind of
 movement (`Sliding`, `Shifting`, `Scaling`, `Turning`) names the shape of its track, so a pair for a
-scale does not compile. The node holds the stated track alone, and works its matrices out over its size
-where one is asked for, at rest once no corner is an eighth of a logical pixel from where it stops
+scale does not compile. The node works the track of its matrices out over its size once
+(`Fitted`), at rest once no corner is an eighth of a logical pixel from where it stops
 (`MotionTrack::try_scaled`). The track takes the place of the value, whose animation the
 widget holds at the track's rest: the node owns a layer stated `Moving` whatever the value is,
 so a scale that rests at nothing is drawn on its way there; a track that is not finite over the size
-leaves the value to draw. `Tracked` leaves the track out once it rests at the reported time on the
+leaves the value to draw. `Tracked` leaves the track out once what is drawn of it rests at the reported time on the
 value itself (one that rests away from it stays drawn, or dropping it would move the child), and the
 widget stating the same track again changes nothing.
 flui-widgets' `motion_tracks` contract pins the hit and the settle through `AnimatedSlide`.
