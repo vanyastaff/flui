@@ -770,7 +770,7 @@ fn prepare_gradient_patches(
     let wide = |[red, green, blue]: [f32; 3]| [red, green, blue, 0.0];
     let uniforms = GradientPatchesUniforms {
         transform: fill.transform,
-        placed: [x, y, fill.opacity, 0.0],
+        placed: [x, y, fill.opacity, patches.facing],
         grid: [
             (base_stop + patches.first_stop) * TEXELS_PER_STOP,
             u32::from(patches.columns),

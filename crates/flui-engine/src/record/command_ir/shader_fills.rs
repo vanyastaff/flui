@@ -68,6 +68,9 @@ pub(crate) struct GradientPatches {
     pub(crate) rows: u16,
     /// The steps along a side of each patch.
     pub(crate) steps: u32,
+    /// `1.0` where the sides of the grid run clockwise around it in device pixels, by rows, and
+    /// `-1.0` where they do not.
+    pub(crate) facing: f32,
     /// How its colours are encoded, as `gradientEncoding` answers.
     pub(crate) encoding: u32,
     /// The range its colours keep in straight sRGB.
@@ -99,7 +102,7 @@ impl ShaderFillPaint {
                 first_stop: by(patches.first_stop)?,
                 ..*patches
             }),
-            other => other.clone(),
+            Self::Image(_) | Self::Program { .. } | Self::Mask(_) => self.clone(),
         })
     }
 }

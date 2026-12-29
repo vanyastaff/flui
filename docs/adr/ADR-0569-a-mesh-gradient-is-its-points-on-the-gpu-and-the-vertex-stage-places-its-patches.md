@@ -55,8 +55,10 @@ way to each. Patches are drawn by rows, the later one on top where the mesh fold
 **§2 The colours.** They are encoded in the gradient's `GradientColorSpace` (Oklab by default) and
 multiplied by their alpha. Between points a colour goes by a cubic whose slope at a point is the
 harmonic mean of the changes on both sides over the lengths of the ways (Fritsch and Butland, 1984),
-and none where the values turn. No channel leaves the range of the two points it lies between along a
-row or a column. A Catmull-Rom spline, which Compose uses, overshoots into colours nobody chose.
+and none where the values turn. Along a line of points a weighted channel stays between the two it lies
+between. Alpha goes by a curve of its own, and two slopes add up inside a patch, so the fragment stage
+keeps the colour in the range of all the points and `0.0..=1.0`: it is never brighter than its alpha
+allows. A Catmull-Rom spline, which Compose uses, overshoots into colours nobody chose.
 
 **§3 The points on the GPU.** Six texels a point stand among the gradient stops of the segment
 (ADR-0525): place, four handles, two lengths, colour and two slopes. A draw is an instance a patch
@@ -67,14 +69,20 @@ ends, so two patches place the vertices of the side they share bit for bit alike
 **§4 The steps.** The engine counts the steps a patch side takes from the second differences of its
 control points: a place within an eighth of a device pixel and a colour within half a step of eight
 bits, no cell under two pixels, at most 64. One count serves the draw, so patches agree along the side
-they share.
+they share; a draw takes 2^20 vertices at most, so a mesh of thousands of patches takes fewer steps
+along each.
 
-**§5 The edge.** The vertices of the grid's outer sides are moved a pixel out along the normal, by
-both sides at a corner, and each vertex carries its distance to each outer side of its patch. The
+**§5 The edge.** The vertices of the grid's outer sides are moved a pixel out along the normal. At a
+point of the grid the two patches beside it see different normals, so the engine works out one way, half
+way between the two sides that meet there, and sends it in place of the handle the point has no use for;
+no vertex moves further than the pixel its ink is given. Each vertex carries its distance to each outer
+side of its patch, and a side that is one point counts as none. The
 fragment stage turns the four distances into the share of the pixel, as for a rounded box. There is no
 option to leave the edge hard.
 
-**§6 The widget.** `MeshGradientBox` fills its box behind its child and cuts the gradient there.
+**§6 The widget.** `MeshGradientBox` fills its box, fitted to the pixels as any box is
+([ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md) §4), behind its
+child and cuts the gradient there.
 `Lerp` for `MeshGradient` moves point by point, so `AnimatedLerp` animates it.
 
 ### Consequences
@@ -94,8 +102,11 @@ option to leave the edge hard.
 
 - `crates/flui-engine/src/tests/mesh_gradient_readback.rs` reads the pixels of an even and a bent mesh
   against a model of the patches in `f64` that inverts them by Newton's method, a translucent mesh
-  for seams, its outer sides against the same outline drawn as a path, and clip, opacity and six blend
+  for seams, its outer sides, turns and corners against the same outline drawn as a path, and clip, opacity and six blend
   modes against a box in the same colour.
+- `crates/flui-engine/src/painter/tests/mesh_gradient.rs` holds the bound of the vertices and a draw that
+  goes on in the next segment; `tests/version_readback/recordings.rs` replays one from a kept chunk
+  behind other gradients.
 - `crates/flui-painting/tests/mesh_gradient.rs` holds the handles, the bounds, the refusals and the
   way from one mesh to another.
 - The shader is translated for GLES 3.0 by the test that does so for every shader of the engine.

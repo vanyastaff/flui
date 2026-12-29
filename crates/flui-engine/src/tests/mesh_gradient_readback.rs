@@ -496,3 +496,161 @@ fn a_mesh_is_clipped_faded_and_blended_as_a_box() {
         assert_ne!(pixel(&mesh, 50, 50), untouched, "{mode:?} shows nothing");
     }
 }
+
+/// The surface under a mesh in black over the corners `points`, by rows of `columns`, whose curves are
+/// the lines between them.
+fn straight(renderer: &HeadlessRenderer, columns: usize, points: &[(f64, f64)]) -> Vec<[u8; 4]> {
+    let points = points.iter().map(|&(x, y)| MeshPoint {
+        handles: Some(MeshHandles::default()),
+        ..MeshPoint::new(Point::new(x, y), Color::rgba(0, 0, 0, 128))
+    });
+    let mesh = MeshGradient::try_new(columns, points).expect("a grid");
+    shown(renderer, |canvas| {
+        canvas.draw_mesh_gradient(&mesh, box_of(1.0), &Paint::fill(Color::WHITE));
+    })
+}
+
+/// The surface under a path in the same black through `corners`.
+fn polygon(renderer: &HeadlessRenderer, corners: &[(f64, f64)]) -> Vec<[u8; 4]> {
+    let corners: Vec<_> = corners.iter().map(|&(x, y)| Point::new(x, y)).collect();
+    shown(renderer, |canvas| {
+        canvas.draw_path(
+            &Path::polygon(&corners),
+            &Paint::fill(Color::rgba(0, 0, 0, 128)),
+        );
+    })
+}
+
+/// The outer side turns at a point of the grid, outwards and inwards, and runs into a point; the
+/// patches beside it leave no gap, draw no pixel twice, and end where a path does.
+#[test]
+fn an_outer_side_that_turns_has_no_gap() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let cases: [(&str, usize, &[(f64, f64)], &[(f64, f64)]); 4] = [
+        (
+            "outwards",
+            3,
+            &[
+                (10.0, 60.0),
+                (60.0, 20.0),
+                (110.0, 60.0),
+                (10.0, 110.0),
+                (60.0, 110.0),
+                (110.0, 110.0),
+            ],
+            &[
+                (10.0, 60.0),
+                (60.0, 20.0),
+                (110.0, 60.0),
+                (110.0, 110.0),
+                (10.0, 110.0),
+            ],
+        ),
+        (
+            "inwards",
+            3,
+            &[
+                (10.0, 20.0),
+                (60.0, 60.0),
+                (110.0, 20.0),
+                (10.0, 110.0),
+                (60.0, 110.0),
+                (110.0, 110.0),
+            ],
+            &[
+                (10.0, 20.0),
+                (60.0, 60.0),
+                (110.0, 20.0),
+                (110.0, 110.0),
+                (10.0, 110.0),
+            ],
+        ),
+        (
+            "a side that is a point",
+            2,
+            &[(60.0, 15.0), (60.0, 15.0), (15.0, 105.0), (105.0, 105.0)],
+            &[(60.0, 15.0), (105.0, 105.0), (15.0, 105.0)],
+        ),
+        (
+            "a sharp corner",
+            2,
+            &[(60.0, 10.0), (72.0, 60.0), (48.0, 60.0), (60.0, 110.0)],
+            &[(60.0, 10.0), (72.0, 60.0), (60.0, 110.0), (48.0, 60.0)],
+        ),
+    ];
+    for (name, columns, points, outline) in cases {
+        let by_mesh = straight(&renderer, columns, points);
+        let by_path = polygon(&renderer, outline);
+        let mut inked = 0;
+        for (index, (mesh, path)) in std::iter::zip(&by_mesh, &by_path).enumerate() {
+            // Half a black: a share of the pixel off by a fifth is 25 steps.
+            assert!(
+                mesh[0].abs_diff(path[0]) <= 26,
+                "{name}: pixel {}, {} is {mesh:?}, and {path:?} of a path",
+                index as u32 % SIDE,
+                index as u32 / SIDE
+            );
+            inked += u32::from(mesh[0] < 200);
+        }
+        assert!(inked > 1000, "{name}: {inked} pixels are drawn");
+    }
+}
+
+/// Between a colour and one that is half clear, alpha and colour go by curves of their own: what is
+/// shown is no brighter than its alpha allows.
+#[test]
+fn a_mesh_shows_no_more_color_than_its_alpha() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let row = [
+        Color::rgba(255, 0, 0, 255),
+        Color::rgba(255, 0, 0, 128),
+        Color::rgba(0, 0, 0, 255),
+    ];
+    for space in [GradientColorSpace::Srgb, GradientColorSpace::LinearSrgb] {
+        let mesh = MeshGradient::try_even(3, [row; 2].as_flattened().to_vec())
+            .expect("a grid of 3 by 2")
+            .in_color_space(space);
+        let over = |under: Color| {
+            shown(&renderer, |canvas| {
+                let whole = box_of(f64::from(SIDE));
+                canvas.draw_rect(whole, &Paint::fill(under));
+                canvas.draw_mesh_gradient(&mesh, whole, &Paint::fill(Color::WHITE));
+            })
+        };
+        // Green is nowhere in the mesh, so over white it is what the alpha leaves.
+        let (white, black) = (over(Color::rgb(255, 255, 255)), over(Color::rgb(0, 0, 0)));
+        let mut mixed = 0;
+        for x in 0..SIDE {
+            let alpha = 255 - pixel(&white, x, 64)[1];
+            let red = pixel(&black, x, 64)[0];
+            assert!(
+                red <= alpha.saturating_add(DITHER),
+                "{space:?}: column {x} shows {red} of red under an alpha of {alpha}"
+            );
+            mixed += u32::from((8..248).contains(&red));
+        }
+        assert!(mixed > 32, "{space:?}: {mixed} columns are mixed");
+    }
+}
+
+/// A mesh over a box between pixels ends on the pixels a rectangle ends on.
+#[test]
+fn a_mesh_lands_on_the_pixels_of_a_box() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let black = Color::rgb(0, 0, 0);
+    let mesh = MeshGradient::try_even(2, [black; 4]).expect("a grid of 2 by 2");
+    let over = Rect::from_xywh(10.4, 20.3, 50.3, 40.45);
+    let by_mesh = shown(&renderer, |canvas| {
+        canvas.draw_mesh_gradient(&mesh, over, &Paint::fill(Color::WHITE));
+    });
+    let by_box = shown(&renderer, |canvas| {
+        canvas.draw_rect(over, &Paint::fill(black))
+    });
+    assert_eq!(by_mesh, by_box);
+}

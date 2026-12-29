@@ -1,4 +1,4 @@
-//! [`MeshGradientBox`] — paints a gradient over a grid of points behind its child.
+//! [`MeshGradientBox`]: paints a gradient over a grid of points behind its child.
 
 use flui_foundation::CreationSite;
 use flui_objects::RenderMeshGradient;

@@ -61,7 +61,8 @@ impl MeshPoint {
 /// neighbours along curves, so moving a point bends the gradient around it.
 ///
 /// Four neighbours bound a patch whose sides are cubic Bézier curves, and inside a patch a colour
-/// goes from corner to corner by a cubic that no colour of its row or column overshoots. The points
+/// goes from corner to corner by a cubic that levels off where the colours of a row or a column
+/// turn, so along a line of points it stays between the two it lies between. The points
 /// are in the units of the box the gradient fills. What no patch covers shows what lies under the
 /// gradient, and where patches overlap the later one, by rows, is on top.
 ///
@@ -115,9 +116,9 @@ pub enum MeshGradientError {
         /// The points given.
         points: usize,
     },
-    /// A place or a handle is not a finite number.
-    #[error("point {index} of a mesh gradient does not stand at a finite place")]
-    NonFinite {
+    /// A place or a handle is not a number, or lies further than [`MeshGradient::FARTHEST`].
+    #[error("point {index} of a mesh gradient, or a handle of it, stands too far to be drawn")]
+    Place {
         /// Which point, by rows.
         index: usize,
     },
@@ -126,6 +127,9 @@ pub enum MeshGradientError {
 impl MeshGradient {
     /// The most columns, and the most rows, of points.
     pub const MAX_SIDE: usize = 64;
+
+    /// The furthest a place or a handle may lie from the corner of the box, in boxes.
+    pub const FARTHEST: f64 = 1e6;
 
     /// The gradient of `points`, given by rows of `columns`.
     ///
@@ -154,7 +158,7 @@ impl MeshGradient {
             });
         }
         if let Some(index) = points.iter().position(|point| !stands(point)) {
-            return Err(MeshGradientError::NonFinite { index });
+            return Err(MeshGradientError::Place { index });
         }
         #[expect(clippy::cast_possible_truncation, reason = "both are within MAX_SIDE")]
         let (columns, rows) = (columns as u16, rows as u16);
@@ -199,13 +203,13 @@ impl MeshGradient {
     ///
     /// # Panics
     ///
-    /// Where the grid has no such point, or `at` is not finite.
+    /// Where the grid has no such point, or `at` lies further than [`Self::FARTHEST`].
     #[must_use]
     pub fn with_point_at(mut self, column: usize, row: usize, at: Point<f64>) -> Self {
         let index = self.index(column, row);
         assert!(
-            at.x.is_finite() && at.y.is_finite(),
-            "a point of a mesh gradient stands at a finite place"
+            is_near(at.x, at.y),
+            "a point of a mesh gradient stands at a place that can be drawn"
         );
         let mut points = self.points.to_vec();
         points[index].at = at;
@@ -351,15 +355,19 @@ impl MeshGradient {
     }
 }
 
-/// Whether every number of the place of `point` is finite.
+/// Whether a place or a handle can be drawn: neither number is NaN or past
+/// [`MeshGradient::FARTHEST`].
+fn is_near(x: f64, y: f64) -> bool {
+    x.abs() <= MeshGradient::FARTHEST && y.abs() <= MeshGradient::FARTHEST
+}
+
+/// Whether the place of `point` and its handles can be drawn.
 fn stands(point: &MeshPoint) -> bool {
-    let finite = |offset: Offset<f64>| offset.dx.is_finite() && offset.dy.is_finite();
-    point.at.x.is_finite()
-        && point.at.y.is_finite()
+    is_near(point.at.x, point.at.y)
         && point.handles.is_none_or(|handles| {
             [handles.left, handles.top, handles.right, handles.bottom]
                 .into_iter()
-                .all(finite)
+                .all(|handle| is_near(handle.dx, handle.dy))
         })
 }
 

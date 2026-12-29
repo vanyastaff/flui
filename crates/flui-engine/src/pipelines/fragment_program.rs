@@ -92,7 +92,7 @@ const _: () =
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct GradientPatchesUniforms {
     pub(crate) transform: [f32; 4],
-    /// Where the origin of the points lands, the opacity and nothing.
+    /// Where the origin of the points lands, the opacity and which way its sides run round.
     pub(crate) placed: [f32; 4],
     /// The first texel of the points among those of the frame, the points in a row, the steps along
     /// a side of a patch, and the encoding of the colours below the points in a column, `<< 16`.

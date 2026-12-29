@@ -30,7 +30,13 @@ const COLOR_TOLERANCE: f64 = 1.0 / 512.0;
 const CELL_PIXELS: f64 = 2.0;
 
 /// The most steps along the side of a patch.
-const MAX_STEPS: f64 = 64.0;
+const MAX_STEPS: u32 = 64;
+
+/// The most vertices a draw evaluates: a mesh of many patches takes fewer steps along each.
+const MAX_VERTICES: u32 = 1 << 20;
+
+/// The shortest way, in device pixels, along which anything is told to change.
+const SHORTEST: f64 = 1e-3;
 
 impl DrawBatcher {
     /// Fills `rect` with `mesh`, whose points are in units of it, at the alpha and in the blend mode
@@ -45,6 +51,8 @@ impl DrawBatcher {
         if target.segment.recording_result().is_err() {
             return;
         }
+        // Its sides land where those of any box do (ADR-0425 §4).
+        let rect = state.fit_rect_bounds(rect);
         let place = |point: Point<f64>| {
             Point::new(
                 rect.left() + point.x * rect.width(),
@@ -56,7 +64,14 @@ impl DrawBatcher {
             place(Point::new(unit.left(), unit.top())),
             place(Point::new(unit.right(), unit.bottom())),
         );
-        let grid = Grid::of(mesh, rect, bounds);
+        let transform = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
+        let linear = glam::DMat2::from_cols(
+            transform.x_axis.truncate().truncate(),
+            transform.y_axis.truncate().truncate(),
+        );
+        let scale = f64::from(state.max_scale());
+        let mut grid = Grid::of(mesh, rect, bounds, scale);
+        let facing = grid.move_sides_out(linear);
         if !(grid.points.iter().flat_map(GridPoint::texels).flatten()).all(f32::is_finite) {
             (target.segment.budget).record_error(RecordError::Geometry(GeometryError::NonFinite {
                 context: "mesh gradient points",
@@ -89,7 +104,8 @@ impl DrawBatcher {
             first_stop,
             columns: mesh.columns() as u16,
             rows: mesh.rows() as u16,
-            steps: grid.steps(f64::from(state.max_scale())),
+            steps: grid.steps(scale),
+            facing,
             encoding: StopEncoding::of_colors(mesh.color_space(), GradientAlpha::Premultiplied)
                 .bits(),
             low,
@@ -108,6 +124,7 @@ impl DrawBatcher {
 struct GridPoint {
     /// From the top-left corner of the box of the patches.
     at: Offset<f64>,
+    /// In place of one out of the grid, how far the point is moved out, in device pixels.
     handles: MeshHandles,
     /// How far the next point of the row and of the column stand; nothing at the last.
     ways: [f64; 2],
@@ -150,8 +167,9 @@ struct Grid {
 }
 
 impl Grid {
-    /// The points of `mesh` over `rect`, from the corner of `bounds`.
-    fn of(mesh: &MeshGradient, rect: Rect<f64>, bounds: Rect<f64>) -> Self {
+    /// The points of `mesh` over `rect`, from the corner of `bounds`, at `scale` device pixels for a
+    /// unit of the draw.
+    fn of(mesh: &MeshGradient, rect: Rect<f64>, bounds: Rect<f64>, scale: f64) -> Self {
         let scaled =
             |offset: Offset<f64>| Offset::new(offset.dx * rect.width(), offset.dy * rect.height());
         let columns = mesh.columns();
@@ -181,22 +199,94 @@ impl Grid {
             points: points.collect(),
         };
         for row in 0..mesh.rows() {
-            grid.slope(0, row * columns, 1, columns);
+            grid.slope(0, [row * columns, 1, columns], SHORTEST / scale);
         }
         for column in 0..columns {
-            grid.slope(1, column, columns, mesh.rows());
+            grid.slope(1, [column, columns, mesh.rows()], SHORTEST / scale);
         }
         grid
     }
 
+    /// Sets, in place of the handles out of the grid, how far each point on its sides is moved out,
+    /// `linear` mapping a unit of the draw to device pixels: a pixel, half way between the normals of
+    /// the two sides that meet there. Answers which way the sides run round.
+    fn move_sides_out(&mut self, linear: glam::DMat2) -> f32 {
+        let device = |offset: Offset<f64>| linear * glam::dvec2(offset.dx, offset.dy);
+        let (columns, rows) = (self.columns, self.points.len() / self.columns);
+        // The points on the sides, clockwise as the grid stands, each with its handles to the one
+        // before it and to the one after.
+        let index = |column: usize, row: usize| row * columns + column;
+        let top = (0..columns - 1).map(|column| index(column, 0));
+        let right = (0..rows - 1).map(|row| index(columns - 1, row));
+        let bottom = (1..columns).rev().map(|column| index(column, rows - 1));
+        let left = (1..rows).rev().map(|row| index(0, row));
+        let around: Vec<usize> = top.chain(right).chain(bottom).chain(left).collect();
+        let towards = |point: &GridPoint, from: usize, to: usize| {
+            let handles = point.handles;
+            if to == from + 1 {
+                handles.right
+            } else if to == from + columns {
+                handles.bottom
+            } else if to + 1 == from {
+                handles.left
+            } else {
+                handles.top
+            }
+        };
+        let mut controls = Vec::with_capacity(around.len() * 3);
+        for (at, &here) in around.iter().enumerate() {
+            let next = around[(at + 1) % around.len()];
+            let (point, after) = (&self.points[here], &self.points[next]);
+            controls.push(device(point.at));
+            controls.push(device(point.at + towards(point, here, next)));
+            controls.push(device(after.at + towards(after, next, here)));
+        }
+        let count = controls.len();
+        let area: f64 = (0..count)
+            .map(|at| {
+                (controls[at] - controls[0]).perp_dot(controls[(at + 1) % count] - controls[0])
+            })
+            .sum();
+        let facing = if area < 0.0 { -1.0 } else { 1.0 };
+
+        // The side runs on towards the next control point that stands apart.
+        let run = |at: usize, step: usize| {
+            (1..count)
+                .map(|n| controls[(at + n * step) % count] - controls[at])
+                .find(|way| way.length() > SHORTEST)
+                .map_or(glam::DVec2::ZERO, glam::DVec2::normalize)
+        };
+        for (at, &here) in around.iter().enumerate() {
+            let along = run(3 * at, 1) - run(3 * at, count - 1);
+            let out = glam::dvec2(along.y, -along.x).normalize_or_zero() * facing;
+            let out = Offset::new(out.x, out.y);
+            let handles = &mut self.points[here].handles;
+            let (column, row) = (here % columns, here / columns);
+            if column == 0 {
+                handles.left = out;
+            }
+            if column == columns - 1 {
+                handles.right = out;
+            }
+            if row == 0 {
+                handles.top = out;
+            }
+            if row == rows - 1 {
+                handles.bottom = out;
+            }
+        }
+        facing as f32
+    }
+
     /// Sets the ways and the slopes along `axis` of a line of `count` points, `stride` apart from
-    /// `first` on.
-    fn slope(&mut self, axis: usize, first: usize, stride: usize, count: usize) {
+    /// `first` on. Two points no further than `shortest` apart have no way between them.
+    fn slope(&mut self, axis: usize, [first, stride, count]: [usize; 3], shortest: f64) {
         let place = |index: usize| first + index * stride;
         for index in 0..count - 1 {
             let next = self.points[place(index + 1)].at;
             let point = &mut self.points[place(index)];
-            point.ways[axis] = (next - point.at).distance();
+            let way = (next - point.at).distance();
+            point.ways[axis] = if way > shortest { way } else { 0.0 };
         }
         for channel in 0..4 {
             // The way to the next point and how the channel changes over a unit of it.
@@ -276,7 +366,10 @@ impl Grid {
                 steps = steps.max(wanted.min(cells));
             }
         }
-        steps.min(MAX_STEPS).ceil() as u32
+        // A patch of `n` steps takes `n * (2n + 4)` vertices.
+        let patches = ((self.columns - 1) * (rows - 1)) as u32;
+        let most = f64::from(MAX_VERTICES / patches / 2 + 1).sqrt() as u32 - 1;
+        (steps.ceil() as u32).min(MAX_STEPS).min(most)
     }
 }
 

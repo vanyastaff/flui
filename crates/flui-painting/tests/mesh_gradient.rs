@@ -48,10 +48,14 @@ fn a_mesh_is_a_whole_grid_at_finite_places() {
         ..MeshHandles::default()
     });
     let refused = MeshGradient::try_new(2, points.clone());
-    assert_eq!(refused, Err(MeshGradientError::NonFinite { index: 2 }));
+    assert_eq!(refused, Err(MeshGradientError::Place { index: 2 }));
     points[1].at = Point::new(f64::NAN, 0.0);
     let refused = MeshGradient::try_new(2, points);
-    assert_eq!(refused, Err(MeshGradientError::NonFinite { index: 1 }));
+    assert_eq!(refused, Err(MeshGradientError::Place { index: 1 }));
+
+    points[1].at = Point::new(1e7, 0.0);
+    let refused = MeshGradient::try_new(2, points);
+    assert_eq!(refused, Err(MeshGradientError::Place { index: 1 }));
 
     // An endless line of points is refused, not collected.
     let endless = MeshGradient::try_new(2, std::iter::repeat(point(0.0, 0.0)));

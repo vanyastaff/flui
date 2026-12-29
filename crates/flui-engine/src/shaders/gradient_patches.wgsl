@@ -14,7 +14,8 @@ var<uniform> viewport: Viewport;
 
 struct GradientPatches {
     transform: vec4<f32>,
-    // Where the origin of the points lands, and the opacity.
+    // Where the origin of the points lands, the opacity, and `1.0` or `-1.0` as the sides of the
+    // grid run around it, by rows, clockwise or not.
     placed: vec4<f32>,
     // The first texel of the points, the points in a row, the steps along the side of a patch and
     // how the colours are encoded, as `gradientEncoding` answers.
@@ -37,7 +38,8 @@ const FAR: f32 = 65536.0;
 
 struct GridPoint {
     at: vec2<f32>,
-    // The Bézier handles towards the neighbours, from the point.
+    // The Bézier handles towards the neighbours, from the point. Where the grid has no neighbour:
+    // how far the point is moved out, in device pixels.
     left: vec2<f32>,
     right: vec2<f32>,
     top: vec2<f32>,
@@ -102,16 +104,10 @@ fn patchPlace(cut: Patch, u: vec4<f32>, v: vec4<f32>) -> vec2<f32> {
     return above + below;
 }
 
-fn cross2(a: vec2<f32>, b: vec2<f32>) -> f32 {
-    return a.x * b.y - a.y * b.x;
-}
-
-// The unit normal of a side that runs along `along`, or along `chord` where that is no way at all;
-// none of a side that is a point.
-fn sideNormal(along: vec2<f32>, chord: vec2<f32>) -> vec2<f32> {
-    let run = select(chord, along, dot(along, along) > 1e-6);
-    let long = length(run);
-    return select(vec2<f32>(0.0), vec2<f32>(run.y, -run.x) / max(long, 1e-3), long > 1e-3);
+// The unit normal of a side that runs along `along`; none of a side that is a point.
+fn sideNormal(along: vec2<f32>) -> vec2<f32> {
+    let long = length(along);
+    return select(vec2<f32>(0.0), vec2<f32>(along.y, -along.x) / max(long, 1e-3), long > 1e-3);
 }
 
 struct VertexOutput {
@@ -163,56 +159,86 @@ fn vs_patches(
         row == 0u,
         (patches.grid.w >> 16u) == row + 2u,
     );
-    // Where the colour is read, which goes on past a side as far as its vertices are moved.
+    // Where the colour is read, which goes on past a side as its cell does.
     var shade = place;
     var inside = vec4<f32>(FAR);
     if (any(borders)) {
         let start = curveWeights(0.0);
         let end = curveWeights(1.0);
-        let turn = cross2(cut.corner[3] - cut.corner[0], cut.corner[2] - cut.corner[1]);
-        let facing = select(1.0, -1.0, turn < 0.0);
-        let slope_u = curveSlopes(place.x);
-        let slope_v = curveSlopes(place.y);
-        // The normals of the sides beside the vertex, inwards.
-        let left = facing
-            * sideNormal(patchPlace(cut, start, slope_v), cut.corner[2] - cut.corner[0]);
-        let right = -facing
-            * sideNormal(patchPlace(cut, end, slope_v), cut.corner[3] - cut.corner[1]);
-        let top = -facing
-            * sideNormal(patchPlace(cut, slope_u, start), cut.corner[1] - cut.corner[0]);
-        let bottom = facing
-            * sideNormal(patchPlace(cut, slope_u, end), cut.corner[3] - cut.corner[2]);
+        // The normals of the sides beside the vertex, inwards. A curve whose handle has no length
+        // stands still at its end, so the way it goes is read a little inside.
+        let slope_u = curveSlopes(clamp(place.x, 0.01, 0.99));
+        let slope_v = curveSlopes(clamp(place.y, 0.01, 0.99));
+        let facing = patches.placed.w;
+        let left = facing * sideNormal(patchPlace(cut, start, slope_v));
+        let right = -facing * sideNormal(patchPlace(cut, end, slope_v));
+        let top = -facing * sideNormal(patchPlace(cut, slope_u, start));
+        let bottom = facing * sideNormal(patchPlace(cut, slope_u, end));
 
-        let on = borders
-            & vec4<bool>(cell.x == 0u, cell.x == steps, cell.y == 0u, cell.y == steps);
-        let across = left * f32(on.x) + right * f32(on.y);
-        let down = top * f32(on.z) + bottom * f32(on.w);
-        // A corner stands a pixel off both its sides, unless they run so close to one line that
-        // it would be far away.
-        let sine = cross2(across, down);
-        if (abs(sine) > 0.25) {
-            at -= vec2<f32>(down.y - across.y, across.x - down.x) / sine;
-        } else {
-            at -= across + down;
+        let first_in = vec2<bool>(cell.x == 0u, cell.y == 0u);
+        let last_in = vec2<bool>(cell.x == steps, cell.y == steps);
+        let on = borders & vec4<bool>(first_in.x, last_in.x, first_in.y, last_in.y);
+        if (any(on)) {
+            var out = -(left * f32(on.x) + right * f32(on.y) + top * f32(on.z)
+                + bottom * f32(on.w));
+            // Both patches beside a point of the grid move it alike: by the way it holds in place of
+            // the handle out of the grid.
+            if ((first_in.x || last_in.x) && (first_in.y || last_in.y)) {
+                var held = a;
+                if (last_in.x && last_in.y) {
+                    held = d;
+                } else if (last_in.x) {
+                    held = b;
+                } else if (last_in.y) {
+                    held = c;
+                }
+                if (on.x) {
+                    out = held.left;
+                } else if (on.y) {
+                    out = held.right;
+                } else if (on.z) {
+                    out = held.top;
+                } else {
+                    out = held.bottom;
+                }
+            }
+
+            // The first cell goes a pixel further than its share of the patch.
+            let step = 1.0 / f32(steps);
+            let next_u = patchPlace(cut, curveWeights(select(step, 1.0 - step, on.y)), v);
+            let next_v = patchPlace(cut, u, curveWeights(select(step, 1.0 - step, on.w)));
+            let long = vec2<f32>(
+                abs(dot(next_u - at, select(left, right, on.y))),
+                abs(dot(next_v - at, select(top, bottom, on.w))),
+            );
+            shade += step * vec2<f32>(f32(on.y) - f32(on.x), f32(on.w) - f32(on.z))
+                / max(long, vec2<f32>(1.0));
+            at += out;
         }
-        // How much of the patch a pixel is there, at most a cell.
-        let least = f32(steps);
-        let speed_u = abs(dot(patchPlace(cut, slope_u, v), across));
-        let speed_v = abs(dot(patchPlace(cut, u, slope_v), down));
-        shade += vec2<f32>(f32(on.y) - f32(on.x), f32(on.w) - f32(on.z))
-            / max(vec2<f32>(speed_u, speed_v), vec2<f32>(least));
 
+        // How far the vertex is from each side: from the place on it at the same share of the patch.
+        // Where the patch bends far around, that way may lead along the side or out of it, and a part
+        // of its length says how deep the vertex lies.
+        let to_left = at - patchPlace(cut, start, v);
+        let to_right = at - patchPlace(cut, end, v);
+        let to_top = at - patchPlace(cut, u, start);
+        let to_bottom = at - patchPlace(cut, u, end);
         let away = vec4<f32>(
-            dot(at - patchPlace(cut, start, v), left),
-            dot(at - patchPlace(cut, end, v), right),
-            dot(at - patchPlace(cut, u, start), top),
-            dot(at - patchPlace(cut, u, end), bottom),
+            dot(to_left, left),
+            dot(to_right, right),
+            dot(to_top, top),
+            dot(to_bottom, bottom),
         );
-        inside = select(
-            vec4<f32>(FAR),
-            select(max(away, vec4<f32>(1.0)), vec4<f32>(-1.0), on),
-            borders,
+        let deep = 0.25
+            * vec4<f32>(length(to_left), length(to_right), length(to_top), length(to_bottom));
+        // A side that is one point ends nothing: the two beside it meet there.
+        let sides = borders & vec4<bool>(
+            any(left != vec2<f32>(0.0)),
+            any(right != vec2<f32>(0.0)),
+            any(top != vec2<f32>(0.0)),
+            any(bottom != vec2<f32>(0.0)),
         );
+        inside = select(vec4<f32>(FAR), select(max(away, deep), away, on), sides);
     }
 
     // A colour goes by the same curves, its handles a third of the way at the slope of its point.
@@ -239,10 +265,11 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let kept = clamp(in.inside + 0.5, vec4<f32>(0.0), vec4<f32>(1.0));
     let coverage = max(kept.x + kept.y - 1.0, 0.0) * max(kept.z + kept.w - 1.0, 0.0);
     let mixed = GradientMix(in.color, patches.low.rgb, patches.high.rgb);
-    let straight = ditherGradientColor(
-        decodeGradientColor(mixed, patches.grid.w & 7u),
-        in.clip_position.xy,
-    );
+    // A colour and its alpha go by curves of their own, which may leave more colour than the alpha
+    // is for.
+    let decoded = decodeGradientColor(mixed, patches.grid.w & 7u);
+    let bounded = clamp(decoded.rgb, patches.low.rgb, patches.high.rgb);
+    let straight = ditherGradientColor(vec4<f32>(bounded, decoded.a), in.clip_position.xy);
     let color = vec4<f32>(straight.rgb * straight.a, straight.a) * patches.placed.z;
     return ShadedFragment(color, coverage * clip_alpha);
 }
