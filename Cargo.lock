@@ -2115,7 +2115,7 @@ dependencies = [
  "raw-window-handle",
  "smallvec",
  "static_assertions",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "tracing",
  "web-time",
 ]
@@ -2210,7 +2210,7 @@ dependencies = [
  "flui-widgets",
  "png",
  "pollster",
- "thiserror 2.0.21",
+ "thiserror 2.0.24",
  "web-time",
 ]
 

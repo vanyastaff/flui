@@ -18,6 +18,8 @@ use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, Shift};
 /// chain the chunk is entered with.
 pub(crate) struct SpliceAmbient<'a> {
     pub(crate) scissor: ScissorRect,
+    /// The pixels the chunk can change here, which the glyphs outside of are left out.
+    pub(crate) shown: ScissorRect,
     pub(crate) clip: ClipSlot,
     pub(crate) chain: &'a crate::record::clip_chain::ClipChain,
     /// The whole device pixels the chunk is entered at.
@@ -47,7 +49,7 @@ struct Placing<'a> {
     /// The entry's SDF clip in the segment's clip table.
     clip_id: u32,
     offsets: Offsets,
-    /// The glyphs the entry scissor leaves, as [`kept_glyphs`] counts them;
+    /// The glyphs the pixels the chunk can change leave, as [`kept_glyphs`] counts them;
     /// `None` where it leaves all.
     kept: Option<&'a [usize]>,
 }
@@ -160,6 +162,7 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         clip: _,
         cut: _,
         origin: _,
+        window: _,
         farthest: _,
         glyph_placements: _,
         glyph_extent: _,
@@ -173,7 +176,7 @@ impl DrawSegment {
     /// position moved by the whole pixels between the origin it was recorded
     /// at and the one it is entered at, the first element of each arena
     /// merged by that arena's own rule, the ambient scissor, SDF clip and clip
-    /// chain attached, and the glyphs outside the ambient scissor left out as
+    /// chain attached, and the glyphs outside the pixels it can change left out as
     /// recording culls them. Each arena grows through the recording budget, as a
     /// recording's would; a refusal is recorded on it and fails the frame.
     /// `scratch` is room the cull reuses from splice to splice.
@@ -201,7 +204,7 @@ impl DrawSegment {
             shift,
             clip_id: self.clip_id_for(recording, ambient.clip),
             offsets,
-            kept: kept_under(recording, shift, ambient.scissor, scratch),
+            kept: kept_under(recording, shift, ambient.shown, scratch),
         };
         self.splice_instances(&at);
         self.splice_geometry(&at);
@@ -578,10 +581,10 @@ impl DrawSegment {
     }
 }
 
-/// The glyphs of `recording`, moved by `shift`, that `scissor` leaves, as
+/// The glyphs of `recording`, moved by `shift`, that `shown` leaves, as
 /// [`kept_glyphs`] counts them into `scratch`; `None` where it leaves all. A
-/// recording holds every glyph its chunk placed; the ones wholly outside the
-/// entry scissor are left out here, as recording the chunk here would have left
+/// recording holds the glyphs of its window; the ones wholly outside the
+/// pixels the chunk can change are left out here, as recording the chunk here would have left
 /// them out. A scissor that holds every glyph's extent leaves out none, and
 /// costs no pass over them.
 fn kept_under<'a>(

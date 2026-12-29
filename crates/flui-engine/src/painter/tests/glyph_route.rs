@@ -151,3 +151,98 @@ fn a_field_glyph_outside_the_scissor_records_no_instance() {
         outside.len()
     );
 }
+
+/// Under a scissor that cuts a paragraph of many lines, the glyphs recorded are the ones of the
+/// whole paragraph the scissor holds a pixel of, whatever the transform: the runs asked for reach
+/// every row the scissor shows, a letter many lines tall among them.
+///
+/// Red-check: let `InkReach::add` keep the smaller reach, or `Shown::of` map the scissor by the
+/// transform instead of its inverse.
+#[test]
+fn a_cut_paragraph_records_every_glyph_the_scissor_shows() {
+    use crate::record::batches::{field_quad_bounds, outside_scissor};
+
+    let style = TextStyle::new().with_font_size(10.0);
+    let lines = "jump\n".repeat(30);
+    let text = TextSpan::styled(lines.clone(), style)
+        .with_child(TextSpan::styled(
+            "Ag\n",
+            TextStyle::new().with_font_size(90.0),
+        ))
+        .with_child(TextSpan::new(lines));
+    let paragraph = shaped_paragraph(&FontCollection::new(), text);
+    let middle = paragraph.size().height / 2.0;
+    let around = |x: f64, y: f64| Matrix4::translation(x, y, 0.0);
+    let scaling = |x: f64, y: f64| Matrix4::scaling(x, y, 1.0);
+    let rows = [
+        ("at rest, the top", around(4.3, 0.4)),
+        ("at rest, the middle", around(4.3, 60.0 - middle)),
+        (
+            "at rest, above the tall letters",
+            around(4.3, 60.0 - middle + 90.0),
+        ),
+        (
+            "at rest, below the tall letters",
+            around(4.3, 60.0 - middle - 90.0),
+        ),
+        (
+            "at 2x",
+            around(4.0, 60.0 - 2.0 * middle) * scaling(2.0, 2.0),
+        ),
+        ("stretched", around(4.0, 60.0 - middle) * scaling(3.0, 1.0)),
+        (
+            "mirrored",
+            around(100.0, 60.0 + middle) * scaling(-1.0, -1.0),
+        ),
+        (
+            "turned a quarter",
+            around(60.0 + middle, 10.0) * Matrix4::rotation_z(std::f64::consts::FRAC_PI_2),
+        ),
+        (
+            "turned a little",
+            around(60.0 + middle * 0.3_f64.sin(), 60.0 - middle * 0.3_f64.cos())
+                * Matrix4::rotation_z(0.3),
+        ),
+    ];
+    let placed = |glyphs: &[GlyphInstance]| {
+        let place = |glyph: &GlyphInstance| (glyph.dst_rect, glyph.transform, glyph.origin);
+        glyphs.iter().map(place).collect::<Vec<_>>()
+    };
+    let scissor = crate::pixel_space::RootRect::new(20, 30, 64, 40);
+    for (row, transform) in rows {
+        let layer = TransformLayer::at_rest(transform);
+        let draw = |cut: bool| {
+            record_frame(
+                &paragraph,
+                Point::new(1.5, 0.0),
+                |painter| {
+                    // The target cuts what no clip does, so the whole is drawn under a wide one.
+                    let wide = Rect::from_xywh(-1e6, -1e6, 2e6, 2e6);
+                    let clip = if cut { scissor.bounds() } else { wide };
+                    painter.clip_rect(clip, Clip::HardEdge);
+                    painter.open_transform_layer(&layer);
+                },
+                |painter| painter.current_glyph_instances().to_vec(),
+            )
+        };
+        let whole = draw(false);
+        let shown = whole
+            .iter()
+            .filter(|glyph| {
+                let origin = [glyph.origin[0], glyph.origin[1]];
+                let (x, y, width, height) =
+                    field_quad_bounds(glyph.transform, origin, glyph.dst_rect)
+                        .expect("a finite glyph");
+                !outside_scissor(Some(scissor), x, y, width, height)
+            })
+            .copied()
+            .collect::<Vec<GlyphInstance>>();
+        assert!(
+            !shown.is_empty() && shown.len() < whole.len() / 2,
+            "{row}: precondition: the scissor shows {} of {} glyphs",
+            shown.len(),
+            whole.len()
+        );
+        assert_eq!(placed(&draw(true)), placed(&shown), "{row}");
+    }
+}
