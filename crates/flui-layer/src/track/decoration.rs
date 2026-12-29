@@ -54,15 +54,18 @@ struct Motion {
     runs: Vec<Run>,
 }
 
+/// What a motion begins with: a decoration, which may leave for another and return without end.
 #[derive(Debug, Clone, PartialEq)]
-enum First {
-    Still(BoxDecoration),
-    /// `share` of the way from one to the other.
-    Between {
-        from: BoxDecoration,
-        to: BoxDecoration,
-        share: Weight,
-    },
+struct First {
+    decoration: BoxDecoration,
+    leaves: Option<Endless>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Endless {
+    to: Box<BoxDecoration>,
+    /// How much of the way it is there.
+    share: Weight,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,11 +76,27 @@ struct Run {
 }
 
 impl First {
+    const fn still(decoration: BoxDecoration) -> Self {
+        Self {
+            decoration,
+            leaves: None,
+        }
+    }
+
+    /// The share of the way it is on at `at`; none where it stands still.
+    fn share_at(&self, at: TrackTime) -> f64 {
+        match &self.leaves {
+            Some(Endless { share, .. }) if at != TrackTime::REST => share.at(at),
+            _ => 0.0,
+        }
+    }
+
     fn at(&self, at: TrackTime) -> BoxDecoration {
-        match self {
-            Self::Still(decoration) => decoration.clone(),
-            Self::Between { from, .. } if at == TrackTime::REST => from.clone(),
-            Self::Between { from, to, share } => BoxDecoration::lerp(from, to, share.at(at)),
+        match &self.leaves {
+            Some(Endless { to, .. }) => {
+                BoxDecoration::lerp(&self.decoration, to, self.share_at(at))
+            }
+            None => self.decoration.clone(),
         }
     }
 }
@@ -90,23 +109,29 @@ impl DecorationTrack {
     /// `decoration`, at rest.
     #[must_use]
     pub fn still(decoration: BoxDecoration) -> Self {
-        Self::beginning(First::Still(decoration))
+        Self::beginning(First::still(decoration))
     }
 
     /// From `from` towards `to`, again and again: `rounds` holds the share of the way, from 0 to 1. A
     /// motion whose two ends look the same goes on without a jump, as a gradient does that turns once.
     #[must_use]
     pub fn repeating(from: BoxDecoration, to: BoxDecoration, rounds: RepeatTrack) -> Self {
-        let share = Weight::Round(rounds);
-        Self::beginning(First::Between { from, to, share })
+        Self::endless(from, to, Weight::Round(rounds))
     }
 
     /// From `from` to `to` and back, slowest at both, once in each round of `rounds`, whose value is the
     /// share of the round that passed.
     #[must_use]
     pub fn swaying(from: BoxDecoration, to: BoxDecoration, rounds: RepeatTrack) -> Self {
-        let share = Weight::Sway(rounds);
-        Self::beginning(First::Between { from, to, share })
+        Self::endless(from, to, Weight::Sway(rounds))
+    }
+
+    fn endless(from: BoxDecoration, to: BoxDecoration, share: Weight) -> Self {
+        let to = Box::new(to);
+        Self::beginning(First {
+            decoration: from,
+            leaves: Some(Endless { to, share }),
+        })
     }
 
     fn beginning(first: First) -> Self {
@@ -133,8 +158,8 @@ impl DecorationTrack {
         let (folded, kept) = under_way.split_at(under_way.len() - kept);
         let first = match first {
             None if folded.is_empty() => self.0.first.clone(),
-            Some(reached) if folded.is_empty() => First::Still(reached.clone()),
-            _ => First::Still(self.blended(first, folded, at)),
+            Some(reached) if folded.is_empty() => First::still(reached.clone()),
+            _ => First::still(self.blended(first, folded, at)),
         };
         let run = Run {
             to: decoration,
@@ -173,10 +198,8 @@ impl DecorationTrack {
     /// starts from.
     #[must_use]
     pub fn rest(&self) -> &BoxDecoration {
-        match (self.0.runs.last(), &self.0.first) {
-            (Some(run), _) => &run.to,
-            (None, First::Still(rest) | First::Between { from: rest, .. }) => rest,
-        }
+        let last = self.0.runs.last();
+        last.map_or(&self.0.first.decoration, |run| &run.to)
     }
 
     /// The first time from which it holds [`Self::rest`].
@@ -184,8 +207,13 @@ impl DecorationTrack {
     pub fn settles_at(&self) -> TrackTime {
         match (self.0.runs.last(), &self.0.first) {
             (Some(run), _) => run.fade.settles_at(),
-            (None, First::Still(_)) => TrackTime::ZERO,
-            (None, First::Between { share, .. }) => share.settles_at(),
+            (None, First { leaves: None, .. }) => TrackTime::ZERO,
+            (
+                None,
+                First {
+                    leaves: Some(way), ..
+                },
+            ) => way.share.settles_at(),
         }
     }
 
@@ -200,11 +228,9 @@ impl DecorationTrack {
     pub fn moves_between(&self, from: TrackTime, to: TrackTime) -> bool {
         let weights = |at| {
             let (reached, runs) = self.under_way(at);
-            let first = match &self.0.first {
-                First::Between { share, .. } if reached.is_none() && at != TrackTime::REST => {
-                    share.at(at)
-                }
-                _ => 0.0,
+            let first = match reached {
+                Some(_) => 0.0,
+                None => self.0.first.share_at(at),
             };
             let left = runs.iter().map(move |run| Weight::Track(run.fade).at(at));
             (runs.len(), left.chain([first]))
@@ -215,11 +241,9 @@ impl DecorationTrack {
 
     /// Every decoration it blends: at any time it shows one of them or something between them.
     pub(crate) fn ends(&self) -> impl Iterator<Item = &BoxDecoration> {
-        let (from, to) = match &self.0.first {
-            First::Still(decoration) => (decoration, None),
-            First::Between { from, to, .. } => (from, Some(to)),
-        };
+        let First { decoration, leaves } = &self.0.first;
+        let there = leaves.iter().map(|way| &*way.to);
         let sent = self.0.runs.iter().map(|run| &run.to);
-        [from].into_iter().chain(to).chain(sent)
+        [decoration].into_iter().chain(there).chain(sent)
     }
 }
