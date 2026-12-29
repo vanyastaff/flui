@@ -3,8 +3,8 @@
 use super::{PbrMaterial, SurfaceContent};
 use crate::paint::Image;
 
-/// How the alpha of a [`PbrMaterial`](super::PbrMaterial)'s base colour, its texture's times that
-/// of [`base_color`](super::PbrMaterial::base_color), is read.
+/// How the alpha of a [`PbrMaterial`]'s base colour, its texture's times that
+/// of [`base_color`](PbrMaterial::base_color), is read.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub enum AlphaMode {
