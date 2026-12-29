@@ -9,7 +9,8 @@ use flui_foundation::TextSizingIntent;
 
 use crate::styling::{Color, Gradient, Shadow};
 use crate::typography::{
-    FontFamilyName, FontFeature, FontVariation, SharedSlice, TextDecoration, TextFill, TextLanguage,
+    BaselineShift, FontFamilyName, FontFeature, FontVariation, SharedSlice, TextDecoration,
+    TextFill, TextLanguage,
 };
 
 mod packed;
@@ -255,7 +256,7 @@ impl StrutStyle {
 ///
 /// A copy allocates nothing: a style is copied wherever it is inherited or resolved, and a
 /// page holds tens of thousands of them. A merge allocates once where the properties
-/// few styles set (a background, a language, word spacing, fallback families, font features or variations,
+/// few styles set (a background, a language, a baseline shift, word spacing, fallback families, font features or variations,
 /// shadows, a decoration) come out as neither of its two styles has them.
 ///
 /// ```
@@ -327,6 +328,7 @@ impl TextStyle {
             let RareFields {
                 word_spacing,
                 language,
+                baseline_shift,
                 font_family_fallback,
                 font_features,
                 font_variations,
@@ -337,6 +339,7 @@ impl TextStyle {
             } = rare.get();
             let other = other.rare.get();
             *language == other.language
+                && *baseline_shift == other.baseline_shift
                 && *word_spacing == other.word_spacing
                 && *font_family_fallback == other.font_family_fallback
                 && *font_features == other.font_features
@@ -380,6 +383,7 @@ impl TextStyle {
         let RareFields {
             word_spacing,
             language,
+            baseline_shift,
             font_family_fallback,
             font_features,
             font_variations,
@@ -399,6 +403,15 @@ impl TextStyle {
         number(hasher, letter_spacing.get());
         number(hasher, word_spacing.get());
         language.hash(hasher);
+        hasher.write_u8(match baseline_shift {
+            None => 0,
+            Some(BaselineShift::Superscript) => 1,
+            Some(BaselineShift::Subscript) => 2,
+            Some(BaselineShift::Em(_)) => 3,
+        });
+        if let Some(BaselineShift::Em(up)) = baseline_shift {
+            number(hasher, Some(*up));
+        }
         number(hasher, height.get());
         hasher.write_usize(font_features.len());
         for feature in font_features {
@@ -540,6 +553,13 @@ impl TextStyle {
     #[must_use]
     pub fn language(&self) -> Option<TextLanguage> {
         self.rare.get().language
+    }
+
+    /// Where the span stands beside the baseline of its line.
+    #[inline]
+    #[must_use]
+    pub fn baseline_shift(&self) -> Option<BaselineShift> {
+        self.rare.get().baseline_shift
     }
 
     /// Fills the text with one colour.
@@ -735,6 +755,24 @@ impl TextStyle {
         self
     }
 
+    /// Raises the text above the baseline of its line or lowers it, as a superscript, a subscript or
+    /// by hand (ADR-0580).
+    ///
+    /// ```
+    /// use flui_painting::typography::{BaselineShift, TextSpan, TextStyle};
+    ///
+    /// let squared = TextStyle::new().with_baseline_shift(BaselineShift::Superscript);
+    /// let area = TextSpan::new("12 m").with_child(TextSpan::styled("2", squared));
+    /// # let _ = area;
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn with_baseline_shift(mut self, shift: impl Into<Option<BaselineShift>>) -> Self {
+        let shift = shift.into();
+        self.rare.change(|rare| rare.baseline_shift = shift);
+        self
+    }
+
     /// Merges this style with another, with the other taking precedence.
     #[inline]
     #[must_use]
@@ -774,6 +812,7 @@ impl fmt::Debug for TextStyle {
             background_color,
             word_spacing,
             language,
+            baseline_shift,
             font_family_fallback,
             font_features,
             font_variations,
@@ -797,6 +836,7 @@ impl fmt::Debug for TextStyle {
             .field("shadows", shadows)
             .field("decoration", decoration)
             .field("language", language)
+            .field("baseline_shift", baseline_shift)
             .finish()
     }
 }
@@ -838,6 +878,7 @@ impl<'a> SpanPaint<'a> {
             decoration,
             word_spacing: _,
             language: _,
+            baseline_shift: _,
             font_family_fallback: _,
             font_features: _,
             font_variations: _,
