@@ -750,6 +750,7 @@ pub(crate) fn what_is_over_a_popup_is_in_the_order_of_the_window() {
     for node in nodes {
         holds(&mut writer, node, 1);
     }
+    let beside = recorded(&mut writer);
     let window = |nodes: [SceneNodeId; 2], holds_popup: bool| {
         let mut content = BoundaryContent::builder();
         if holds_popup {
@@ -757,6 +758,7 @@ pub(crate) fn what_is_over_a_popup_is_in_the_order_of_the_window() {
         }
         under(&mut content, popup_layer(menu, 10.0), |_| {});
         if holds_popup {
+            content.chunk(Arc::clone(&beside));
             content.pop_effect();
         }
         for node in nodes {
