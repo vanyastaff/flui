@@ -2,7 +2,7 @@
 //! lent through faults and resizes, and is what the application samples.
 
 use flui_foundation::{
-    FrameStamp, GpuFault,
+    DebugOverlays, FrameStamp, GpuFault,
     geometry::{DeviceSize, Rect},
 };
 use flui_layer::{DamageRegion, FullReason, Region, Scene, SceneBuilder, TrackTime};
@@ -14,6 +14,7 @@ use super::{
     tests::{context_or_skip, drawn_frame, frame_after, noop_context},
 };
 use crate::{
+    device::domain::{MAX_PREPARED_OBJECTS, PreparedCost},
     error::{Error, Result},
     executor::{
         PresentOutcome, RasterBackend, SlotConfig, SlotId, SlotMint, SlotTarget, SlotVisibility,
@@ -248,6 +249,40 @@ fn a_resize_that_faults_keeps_the_old_image() {
     );
 }
 
+/// A frame of another size the budget refuses its image has the target drawn into the one it had,
+/// once it is resized back.
+///
+/// Red-check: take the image that stands in `RetainedTarget::prepare` only as another one goes.
+#[test]
+fn a_resize_refused_its_image_takes_the_old_one_back() {
+    let mut standing = Standing::checked();
+    let scene = columns(&[(0.0, 4.0, Color::RED)]);
+    standing.draw(&scene, WHOLE).0.expect("a frame");
+    let first = standing.image();
+
+    standing.resize(SIDE * 2);
+    let domain = std::sync::Arc::clone(standing.context.domain());
+    domain.poll();
+    // Everything the budget has left, an object at a time once a larger piece is refused.
+    let mut held = Vec::new();
+    let mut piece = MAX_PREPARED_OBJECTS;
+    while piece > 0 {
+        match domain.reserve(PreparedCost::objects(piece)) {
+            Ok(permit) => held.push(permit),
+            Err(_) => piece /= 2,
+        }
+    }
+    let (drawn, _) = standing.draw(&scene, WHOLE);
+    assert!(drawn.is_err(), "{drawn:?}");
+    assert_eq!(standing.image(), first);
+    drop(held);
+
+    standing.resize(SIDE);
+    let (drawn, _) = standing.draw(&scene, DamageRegion::Unchanged);
+    assert_eq!(drawn.expect("drawn whole"), PresentOutcome::Presented);
+    assert_eq!(standing.image(), first);
+}
+
 /// A fault told after its frame settled may name the image itself: the next
 /// frame is drawn into another, and the one lent stands until then.
 ///
@@ -321,7 +356,18 @@ fn a_standing_image_is_drawn_by_its_frames_alone() {
     let refused = [
         standing.context.render_slot(slot, &scene),
         standing.context.read_slot(slot).map(drop),
-        (standing.context).set_debug_overlays(slot, flui_foundation::DebugOverlays::LAYER_BOUNDS),
+        (standing.context).set_debug_overlays(slot, DebugOverlays::LAYER_BOUNDS),
+        standing.context.attach(
+            SlotId::new_gen(
+                slot.index() + 3,
+                flui_foundation::generation::Generation::FIRST,
+            ),
+            SlotTarget::Standing {
+                size: DeviceSize::new(4, 4),
+                format: FORMAT,
+            },
+            SlotConfig::default().debug_overlays(DebugOverlays::LAYER_BOUNDS),
+        ),
         standing.context.attach(
             SlotId::new_gen(
                 slot.index() + 1,
@@ -351,6 +397,10 @@ fn a_standing_image_is_drawn_by_its_frames_alone() {
             "{refused:?}"
         );
     }
+    (standing
+        .context
+        .set_debug_overlays(slot, DebugOverlays::NONE))
+    .expect("none is no overlay");
     standing
         .context
         .set_visibility(slot, SlotVisibility::Hidden);

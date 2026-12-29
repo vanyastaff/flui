@@ -290,10 +290,12 @@ impl RetainedTarget {
                 self.standing = Some(obsolete);
             } else {
                 self.retire(Some(obsolete));
-                // Of a target resized there and back.
-                self.slot = self.standing.take_if(|standing| fits(standing));
             }
             domain.poll();
+        }
+        if self.slot.is_none() {
+            // Of a target resized there and back, a frame between refused its image included.
+            self.slot = self.standing.take_if(|standing| fits(standing));
         }
         self.settle(ledger);
         if self.slot.is_none() {
