@@ -37,8 +37,8 @@
 
 A list wheel draws each item under a transform that depends on where the item stands. An item
 effect (a scale, a fade or a tilt by an item's place in the viewport) does the same for a list
-or a grid. The seam of §1 and the wheel sliver of §2 are built; the wheel's widget and the effects
-of the other lazy slivers are still open:
+or a grid. The seam of §1, the wheel sliver of §2 and the plain wheel widget of §3 are built. The
+looping wheel and the effects of the other lazy slivers are still open:
 
 | Fact | Evidence |
 |---|---|
@@ -380,8 +380,9 @@ side, where the hit gate (`0 <= main < hit_test_extent`) gives the press away; a
 reason only.
 
 **One rule for every change: the wheel keeps the item it is heading for.** The run and the offset are
-one fact, and one function replaces both. The state of `ListWheelScrollView` calls it when it is
-created and in `did_update_view`, and nothing else writes a `WheelRun`:
+one fact, replaced together: `WheelRun::standing_on` opens a wheel, new or given another controller, on an
+item, and `succeeded_by` answers a change of the view in `did_update_view`. A controller writes the run
+in one case, the item `wanted` of a wheel without items; nothing else writes a `WheelRun`. For a change of the view:
 
 1. *The item* is the one at the target of the run in flight, a notch's, a release's or a programmatic
    one's; with none, the one nearest to the offset, with the offset's distance from it in items; with
@@ -520,20 +521,20 @@ defaults, and a scrollable under it scrolls a notch as today.
    | Wayland, wheel with neither | `Pixels`, `Notched` (`:1736-1738`) | one step a packet |
    | Wayland, fingers | `Pixels`, `Precise` (`:1702-1711`) | scrolls, settles at its end |
    | X11, buttons and valuators | `Detents` (`linux/x11/decode.rs:921`, `:1342-1400`) | steps; a touchpad too, since X11 reports it in fractions of a detent |
-   | Android, mouse wheel | `Pixels` or `Lines`, `Unknown` (`android.rs:1002-1014`, `:1382-1405`); with this record `Notched` from an axis value of 1 up | one step a packet; below 1 scrolls, settles when quiet |
+   | Android, mouse wheel | `Pixels` or `Lines`, `Notched` from an axis value of 1 up, `Unknown` below (`wheel_precision` in `android.rs`) | one step a packet; below 1 scrolls, settles when quiet |
    | Android, touchpad | `Pixels`, `Precise`, phases (`:1105-1146`) | scrolls, settles at its end |
    | Web | `Pixels`, `Lines` or `Pages`, `Unknown` (`web/events.rs:1409`) | scrolls, settles when quiet |
 
    Paths are below `crates/flui-native/src/input/`.
 
-   *Android says what a click is, and the adapter drops it.* `AXIS_VSCROLL` is documented as "the relative
+   *Android says what a click is.* `AXIS_VSCROLL` is documented as "the relative
    movement of the vertical scroll wheel", "normalized to a range from -1.0 (down) to 1.0 (up)". The
    input reader puts one detent there as ±1, a high-resolution wheel's part of one as a fraction
    (`CursorScrollAccumulator.cpp`), and up to 4 times that where the wheel turns faster than 15 detents a
    second (`CursorInputMapper.cpp:287`, `InputReaderBase.h:282`). FLUI multiplies by the view's scroll
-   factor and marks the packet `Unknown`. So the adapter marks a packet whose larger axis is at least 1
-   `Notched` and keeps its unit and distance: the sign is the step. Every scrollable on Android then eases
-   such a notch over 150 ms, as on the desktops. *A browser cannot say it:* Chrome's `WheelEvent.momentum`
+   factor, marks a packet whose larger axis is at least 1 `Notched` and keeps its unit and distance: the
+   sign is the step. Every scrollable on Android then eases
+   such a notch over 150 ms, as on a Mac. A part multiplied past 1 is a step too. *A browser cannot say it:* Chrome's `WheelEvent.momentum`
    ([intent to ship](https://groups.google.com/a/chromium.org/g/blink-dev/c/GEdIlHNm7mM)) tells
    inertia and not notches.
 3. **A stream without phases settles when it is quiet.** Its sequence ends at the latch's idle

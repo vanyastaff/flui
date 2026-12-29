@@ -735,6 +735,7 @@ impl FieldHandles {
         *self.expected.borrow_mut() = None;
         let _ = self.timer.borrow().controller().stop();
         self.menu.stop_toolbar();
+        self.menu.give_up_opening();
         // A long press's magnifier counts: the field stops publishing its ends.
         let was_shown = self.shown.replace(None).is_some() | self.pressing.take().is_some();
         let entry = self.entry.borrow_mut().take();

@@ -145,6 +145,8 @@ mod editable_text_lines;
 )]
 #[path = "editable_text_platform_selection.rs"]
 mod editable_text_platform_selection;
+#[path = "editable_text_spelling.rs"]
+mod editable_text_spelling;
 #[path = "editing_value.rs"]
 mod editing_value;
 #[path = "equal_views.rs"]
@@ -211,6 +213,8 @@ mod lazy_grid;
 #[path = "lazy_list.rs"]
 mod lazy_list;
 mod lazy_window_cap;
+#[path = "list_wheel.rs"]
+mod list_wheel;
 #[path = "listenable_relays.rs"]
 mod listenable_relays;
 #[path = "listener.rs"]

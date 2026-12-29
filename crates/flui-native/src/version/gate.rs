@@ -704,6 +704,16 @@ pub(crate) mod android {
         const SINCE: u64 = 33;
     }
 
+    /// `OnBackAnimationCallback` and `BackEvent` (API 34). Below it the window hears of a Back as it
+    /// happens and of no gesture before it.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct BackAnimation;
+
+    impl Gate for BackAnimation {
+        type Version = AndroidApi;
+        const SINCE: u64 = 34;
+    }
+
     /// The touchpad gesture axes and classifications of `MotionEvent` (API 34). Without them the
     /// window reports no precise scrolling and no trackpad gestures.
     #[derive(Debug, Clone, Copy)]
@@ -912,6 +922,12 @@ mod tests {
             "BackInvoked",
             api(32),
             api(33),
+            unknown,
+        ));
+        failures.extend(row::<super::android::BackAnimation>(
+            "BackAnimation",
+            api(33),
+            api(34),
             unknown,
         ));
         failures.extend(row::<TouchpadGestures>(

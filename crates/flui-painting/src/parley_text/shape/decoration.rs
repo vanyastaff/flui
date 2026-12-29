@@ -202,13 +202,6 @@ pub(crate) struct ClusterSite {
     pub(crate) text: std::ops::Range<usize>,
 }
 
-impl ClusterSite {
-    /// Whether `range` of the text holds some of its own.
-    pub(crate) fn is_in(&self, range: &std::ops::Range<usize>) -> bool {
-        self.text.start < range.end && range.start < self.text.end
-    }
-}
-
 /// One stretch of one line a decoration is drawn along, in the paragraph's
 /// coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]

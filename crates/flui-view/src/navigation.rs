@@ -20,6 +20,8 @@ mod opened_url;
 mod path;
 pub(crate) mod url_owner;
 
+use std::rc::Rc;
+
 pub use opened_url::{FileTypeDeclaration, OpenDeclarations, OpenUrlRefused, OpenedUrl};
 pub use path::{RouteParseError, RoutePath, RoutePathRef, RouteSegment};
 
@@ -81,19 +83,15 @@ pub trait UrlOwner: 'static {
     /// [`NavigationRefused::NoUrlOwner`] when the owner has unmounted.
     fn navigate(&self, intent: NavigationIntent) -> Result<(), NavigationRefused>;
 
-    /// The owner's current route path, if it publishes one to the platform
-    /// shell (for example, `window.history` on the web).
+    /// The locations of the owner's stack, bottom to top, which the platform shell mirrors: the last
+    /// is the current one, and the whole of them is the browser's history (ADR-0546). `None` for an
+    /// owner that publishes none, which leaves the browser its single entry.
+    ///
+    /// Every frame asks, so an owner whose stack did not change answers with the `Rc` it answered
+    /// with before and prints no location again.
     #[must_use]
-    fn location(&self) -> Option<RoutePath> {
+    fn stack(&self) -> Option<Rc<[RoutePath]>> {
         None
-    }
-
-    /// The owner's active flat route stack, bottom to top, for multi-entry
-    /// browser history synchronization (ADR-0546). Defaults to empty (single-entry
-    /// sentinel mode).
-    #[must_use]
-    fn stack(&self) -> Vec<RoutePath> {
-        Vec::new()
     }
 }
 

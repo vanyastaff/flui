@@ -56,6 +56,11 @@ pub trait WidgetsLocalizations: Any + fmt::Debug {
     /// Label for "select all" edit buttons and menu items, and of the
     /// checkbox in a table's heading that selects every row.
     fn select_all_button_label(&self) -> &'static str;
+    /// Label of the menu item that teaches a misspelled word to the system's dictionary.
+    fn add_to_dictionary_button_label(&self) -> &'static str;
+    /// Label of the menu item that takes a misspelled word for right until the application
+    /// ends.
+    fn ignore_spelling_button_label(&self) -> &'static str;
     /// Label for "look up" edit buttons and menu items.
     fn look_up_button_label(&self) -> &'static str;
     /// Label for "search web" edit buttons and menu items.
@@ -162,6 +167,12 @@ impl WidgetsLocalizations for DefaultWidgetsLocalizations {
     }
     fn select_all_button_label(&self) -> &'static str {
         "Select all"
+    }
+    fn add_to_dictionary_button_label(&self) -> &'static str {
+        "Add to dictionary"
+    }
+    fn ignore_spelling_button_label(&self) -> &'static str {
+        "Ignore"
     }
     fn look_up_button_label(&self) -> &'static str {
         "Look Up"

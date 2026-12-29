@@ -35,7 +35,7 @@ use std::any::{Any, type_name};
 
 use flui_foundation::RenderId;
 
-pub use self::draw_list::{DrawList, scene_commands};
+pub use self::draw_list::{DrawList, ShownCommand, scene_commands, shown_commands};
 pub use self::geometry::{RenderGeometry, ids_of_type, of_type, subtree};
 use super::Probe;
 use crate::pipeline::PipelineOwner;

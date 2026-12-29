@@ -1,23 +1,28 @@
 //! [`FloatingActionButton`] — a circular-in-spirit, M3 rounded-square button
 //! that hovers over content to promote a primary action.
 
-use flui_sdk::foundation::{CreationSite, Listenable, Subscription};
+use std::rc::Rc;
+
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::Radius;
 use flui_sdk::geometry::Size;
 use flui_sdk::painting::styling::BorderRadius;
 use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::{PaintValue, RecordField};
 use flui_sdk::rendering::BoxConstraints;
+use flui_sdk::rendering::objects::RenderPhysicalModel;
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
     BoundPress, Center, ConstrainedBox, IconTheme, IconThemeData, Intent, Press, WidgetState,
-    WidgetStateProperty, WidgetStates, WidgetStatesController,
+    WidgetStateProperty, WidgetStates,
 };
 
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::ink_well::InkWell;
 use crate::material::Material;
+use crate::painted_control::{PaintedControl, PaintedStyle};
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
 use crate::theme_data::ThemeData;
@@ -228,7 +233,7 @@ impl StatelessView for FloatingActionButton {
 /// disabled→pressed→hovered→focused→default if-chain — see [`FloatingActionButton`]'s docs.
 /// `enabled_elevation` is the already-resolved widget/theme/default cascade
 /// for the enabled tier (see [`resolve_colors`]'s sibling resolution and
-/// [`FabState::build`]'s call site); both the `disabled`
+/// [`FabElevation`]); both the `disabled`
 /// branch and the unconditional fallback return it, matching Flutter's
 /// own `disabledElevation ?? … ?? elevation` chain (see [`ELEVATION_DEFAULT`]'s
 /// doc comment). Kept as a free function (not inlined into `build`) so the
@@ -293,22 +298,40 @@ impl FabSurface {
     }
 }
 
-/// Persistent state behind [`FabSurface`]: owns the
-/// [`WidgetStatesController`] shared with the inner [`InkWell`], seeded with
-/// `Disabled` before its listener attaches, as `ButtonStyleButtonCoreState`
-/// is (see that type's docs for why the ordering is load-bearing), so
-/// `resolve_elevation` sees the real `Disabled` bit on the first build.
+/// The FAB's elevation, read from its source at paint: the one value of its
+/// surface that follows the states.
+const SURFACE_ELEVATION: RecordField<0> = RecordField;
+
+/// What the FAB's elevation resolves from, as its last build read it.
+struct FabElevation {
+    /// The elevation of the enabled and of the disabled tier.
+    enabled: f64,
+}
+
+impl PaintedStyle for FabElevation {
+    type Painted = (f64,);
+    type Composed = ();
+
+    const UNRESOLVED: (f64,) = (0.0,);
+
+    /// The elevation the surface paints, so that two a theme gives and the surface shows alike
+    /// (`NaN`, one below zero) are one value to the source.
+    fn resolve(&self, states: WidgetStates) -> (Self::Painted, ()) {
+        let elevation = resolve_elevation(&states, self.enabled);
+        ((RenderPhysicalModel::shadow_elevation(elevation),), ())
+    }
+}
+
+/// Persistent state behind [`FabSurface`]: owns the states shared with the
+/// inner [`InkWell`] and the elevation they resolve to.
 struct FabState {
-    states: WidgetStatesController,
-    /// Rebuilds the button on every change of `states`; detaches when the
-    /// state drops.
-    _states_listener: Subscription,
+    control: PaintedControl<FabElevation>,
 }
 
 impl std::fmt::Debug for FabState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FabState")
-            .field("states", &self.states)
+            .field("states", self.control.states())
             .finish_non_exhaustive()
     }
 }
@@ -317,39 +340,15 @@ impl StatefulView for FabSurface {
     type State = FabState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let initial = if self.is_interactive() {
-            WidgetStates::NONE
-        } else {
-            WidgetStates::from(WidgetState::Disabled)
-        };
-        let states = WidgetStatesController::new(initial);
-        let rebuild = ctx.rebuild_handle();
-        let states_listener = states.listen(std::rc::Rc::new(move || {
-            rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
-        }));
         FabState {
-            states,
-            _states_listener: states_listener,
+            control: PaintedControl::mount(false, self.is_interactive(), ctx),
         }
     }
 }
 
 impl ViewState<FabSurface> for FabState {
-    /// Re-syncs `WidgetState::Disabled` when the presence of a press changes
-    /// across a swap — mirroring `ButtonStyleButtonCoreState::did_update_view`.
-    /// **Currently unobservable through any wired consumer**: the inner
-    /// `InkWell`'s tap gating derives from `view.press` directly (read
-    /// fresh every `build`), not from this shared bit, and `resolve_elevation`'s
-    /// `disabled` branch resolves the SAME value as the enabled default (see
-    /// [`FloatingActionButton`]'s "The elevation chain" section) — so nothing
-    /// currently distinguishes this resync having run from it never running.
-    /// Kept for structural parity with Flutter's own `didUpdateWidget`
-    /// and in case a future consumer of this states controller needs it.
-    fn did_update_view(&mut self, old_view: &FabSurface, new_view: &FabSurface) {
-        if new_view.is_interactive() != old_view.is_interactive() {
-            self.states
-                .update(WidgetState::Disabled, !new_view.is_interactive());
-        }
+    fn did_update_view(&mut self, _old_view: &FabSurface, new_view: &FabSurface) {
+        self.control.update(false, new_view.is_interactive());
     }
 
     fn build(&self, view: &FabSurface, ctx: &dyn BuildContext) -> impl IntoView {
@@ -359,9 +358,9 @@ impl ViewState<FabSurface> for FabState {
             foreground_color,
             elevation: enabled_elevation,
         } = resolve_colors(&theme);
-        let states = self.states.value();
-
-        let elevation = resolve_elevation(&states, enabled_elevation);
+        self.control.compose(FabElevation {
+            enabled: enabled_elevation,
+        });
         let shape = fab_shape();
 
         // The overlay ramp's base color is `_FABDefaultsM3`'s own
@@ -393,7 +392,7 @@ impl ViewState<FabSurface> for FabState {
             .child(center)
             .shape(shape)
             .overlay_color(overlay_color)
-            .states_controller(self.states.clone())
+            .states_controller(self.control.states().clone())
             // The switch this button seeds `Disabled` from, given to the
             // well whose node writes it.
             .enabled(view.is_interactive())
@@ -409,7 +408,10 @@ impl ViewState<FabSurface> for FabState {
         ConstrainedBox::new(constraints).child(
             Material::new()
                 .color(background_color)
-                .elevation(elevation)
+                .elevation(PaintValue::live(
+                    Rc::clone(self.control.source()),
+                    SURFACE_ELEVATION,
+                ))
                 .shape(shape)
                 .child(ink_well),
         )

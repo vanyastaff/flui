@@ -153,7 +153,7 @@ policy, and both directions use one text.
   end are neither built nor painted, so pinning a thousand rows costs a window of them. The body
   shows between the two.
 - What the rows cover leaves with the table, as a sticky row leaves with its list: the reveal of a
-  later sliver does not count it (`obstruction_past_its_end`).
+  later sliver does not count it (`SliverGeometry::pinned_extent`).
 
 ### §3 A declined cell is a hole
 

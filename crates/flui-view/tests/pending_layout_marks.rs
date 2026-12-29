@@ -4,10 +4,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
+use flui_animation::{Animatable, Animation, AnimationController, Tween};
 use flui_foundation::Variable;
-use flui_foundation::geometry::{Offset, Size};
+use flui_foundation::geometry::{Offset, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
+use flui_objects::RenderAnimatedInset;
+use flui_painting::paint::Clip;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::BoxLayoutContext;
@@ -17,7 +21,10 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::traits::RenderBox;
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::element::{ElementKind, LayoutBuilder};
-use flui_view::{BoxedView, RebuildReason, RenderObjectContext, RenderView, View, ViewExt};
+use flui_view::{
+    BoxedView, ConfiguredView, RebuildReason, RenderObjectContext, RenderView, View, ViewExt,
+    impl_render_view,
+};
 
 use crate::first_build::Row;
 
@@ -34,6 +41,8 @@ struct Link {
     then: Option<Rc<Link>>,
     leader: RefCell<Option<LocalRenderInvalidationHandle>>,
     follower: RefCell<Option<LocalRenderInvalidationHandle>>,
+    /// What the leader moves by the width it takes, in place of asking the follower.
+    drives: Option<AnimationController>,
     /// How often the follower was laid out.
     follower_layouts: Cell<usize>,
 }
@@ -116,6 +125,10 @@ impl RenderBox for LinkedBox {
             }
             Side::Leader => {
                 if link.width.replace(link.asked.get()) != link.asked.get() || link.endless {
+                    if let Some(drives) = &link.drives {
+                        let left_out = 1.0 - link.asked.get() / 100.0;
+                        drives.set_value(left_out).expect("nothing is built");
+                    }
                     ask(&link.follower);
                 }
                 Ok(ctx.constraints().constrain(Size::new(1.0, 1.0)))
@@ -358,4 +371,77 @@ fn a_node_asked_again_gets_no_second_pass() {
             "the last request is kept"
         );
     }
+}
+
+/// `child` in what an animation leaves of the room.
+#[derive(Clone)]
+struct Inset {
+    rect: Rc<dyn Animation<RelativeRect>>,
+    child: BoxedView,
+}
+
+impl ConfiguredView for Inset {
+    type Protocol = BoxProtocol;
+    type Render = RenderAnimatedInset;
+
+    fn configure(
+        &self,
+        _: &RenderObjectContext<'_>,
+        _: Option<&RenderAnimatedInset>,
+    ) -> RenderAnimatedInset {
+        RenderAnimatedInset::new(Rc::clone(&self.rect), Clip::None)
+    }
+
+    fn has_children(&self) -> bool {
+        true
+    }
+
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+        visitor(&self.child);
+    }
+}
+
+impl_render_view!(Inset);
+
+/// An animation a layout moves is read by another pass of the same frame, so what is built below
+/// the node that follows it is of that frame.
+#[test]
+fn an_animation_that_ticks_in_a_layout_is_shown_by_its_frame() {
+    let part = AnimationController::builder(Duration::from_millis(100)).build();
+    let rect = Tween::new(
+        RelativeRect::default(),
+        RelativeRect::from_ltrb(0.0, 0.0, 100.0, 0.0),
+    )
+    .animate(Rc::new(part.clone()));
+    let link = Rc::new(Link {
+        asked: Cell::new(10.0),
+        drives: Some(part),
+        ..Link::default()
+    });
+    let built_for = Rc::new(Cell::new(f64::NAN));
+    let page = Linked {
+        link: Rc::clone(&link),
+        side: Side::Both,
+        children: vec![
+            Inset {
+                rect: Rc::new(rect),
+                child: records_width(&built_for),
+            }
+            .boxed(),
+            Linked {
+                link: Rc::clone(&link),
+                side: Side::Leader,
+                children: Vec::new(),
+            }
+            .boxed(),
+        ],
+    };
+    let mut trees = declared(&page.boxed());
+    assert_eq!(settle(&mut trees), Vec::<String>::new());
+    assert_eq!(built_for.get(), 10.0, "the first frame");
+
+    link.asked.set(25.0);
+    ask(&link.leader);
+    assert_eq!(settle(&mut trees), Vec::<String>::new());
+    assert_eq!(built_for.get(), 25.0, "the leader alone was laid out anew");
 }

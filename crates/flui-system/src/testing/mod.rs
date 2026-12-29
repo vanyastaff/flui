@@ -40,6 +40,7 @@ use flui_platform::capability::{
     CapabilityRegistrar, Plugin, ProviderContext, Resolver, WindowRef,
 };
 use flui_platform::launch::Launcher;
+use flui_platform::testing::WordListChecker;
 pub use flui_platform::testing::{LaunchRequest, ScriptedLauncher};
 
 use crate::autostart::{Autostart, AutostartBackend, AutostartRequest, AutostartResult};
@@ -534,6 +535,7 @@ pub struct ScriptedSystem {
     secrets: ScriptedSecrets,
     notifications: ScriptedNotifications,
     status_icons: ScriptedStatusArea,
+    spelling: WordListChecker,
 }
 
 impl Default for ScriptedSystem {
@@ -573,6 +575,7 @@ impl ScriptedSystem {
             secrets: ScriptedSecrets::default(),
             notifications: ScriptedNotifications::default(),
             status_icons: ScriptedStatusArea::default(),
+            spelling: WordListChecker::default(),
         }
     }
 
@@ -654,6 +657,13 @@ impl ScriptedSystem {
         &self.notifications
     }
 
+    /// Check the user's spelling with `checker`; until then no word is misspelled.
+    #[must_use]
+    pub fn with_spelling(mut self, checker: WordListChecker) -> Self {
+        self.spelling = checker;
+        self
+    }
+
     /// The status area the plugin provides over.
     #[must_use]
     pub fn status_icons(&self) -> &ScriptedStatusArea {
@@ -677,6 +687,7 @@ impl Plugin for ScriptedSystem {
         let secrets = self.secrets.clone();
         let notifications = self.notifications.clone();
         let status_icons = self.status_icons.clone();
+        let spelling = self.spelling.clone();
         Providers {
             launcher: Provision::provided(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Launcher::new(launcher.clone(), ctx))
@@ -719,6 +730,9 @@ impl Plugin for ScriptedSystem {
             }),
             status_icons: Provision::provided(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(StatusIcons::new(status_icons.clone(), ctx))
+            }),
+            spelling: Provision::provided(move |ctx: &ProviderContext<'_>| {
+                Ok::<_, Unsupported>(crate::spelling::of_the_runtime(ctx, || spelling.clone()))
             }),
         }
         .register(registrar);

@@ -267,8 +267,8 @@ impl Closures {
 /// member of a backdrop group takes the rect over every member's ([`Closures`]). The joins
 /// and the region's merges repeat to a fixed point, at most
 /// [`MAX_CLOSURE_ROUNDS`] rounds, past which the answer is
-/// `Full(Unbounded)`. Damage that meets a [`Closure::Unbounded`] is
-/// `Full(Unbounded)`, and a closure that is not finite makes it
+/// `Full(Unbounded)`. Damage of any rect beside a [`Closure::Unbounded`] is
+/// `Full(Unbounded)`, wherever the two stand, and a closure that is not finite makes it
 /// `Full(NonFinite)`. `Unchanged` and `Full` damage come back as they are.
 #[must_use]
 pub fn close_over(damage: DamageRegion, closures: &Closures, surface: (u32, u32)) -> DamageRegion {
@@ -617,8 +617,8 @@ pub(crate) fn moved(filter: &ImageFilter, input: Rect<f64>) -> Option<Rect<f64>>
 /// reads under the map its lengths take there, or moved where a transform
 /// sends it, from the whole source pixels the input touches grown by the
 /// sampling's reach, and a pixel past that once mapped. `None` when that has
-/// no bound: under a perspective, which bounds nothing drawn under it, and for
-/// a blur whose tile mode is not `Decal`.
+/// no bound: under a map with a perspective, since what a camera shows is read flat, under the map
+/// around it, and for a blur whose tile mode is not `Decal`.
 pub(crate) fn footprint(
     filter: &ImageFilter,
     input: Rect<f64>,

@@ -8,11 +8,10 @@ use crate::device::{
     pipeline_descriptor::{PipelineDescriptor, Stage},
     pipeline_device::PipelineDevice,
     pipeline_table::{GroupLayout, PipelineLayout},
-    samples::{PassDepth, Samples, StrokeDepth},
+    samples::{DepthUse, PassDepth, Samples},
 };
 use crate::pipelines::unit_quad::{
     QuadPipelineSpec, blended_target, create_unit_quad_pipeline, opaque_depth_write,
-    translucent_depth_test,
 };
 use crate::record::{
     effects::LinearGradientInstance,
@@ -179,7 +178,13 @@ impl RunPipeline {
         )
     }
 
-    /// Finds or creates the pipeline for a pass at `samples` and `stroke_depth` over an
+    /// Whether a pass with occluders draws all of these letters from instances of its own
+    /// ([`EarlyZPipeline`]), so that no draw of one asks for this pipeline.
+    pub(crate) const fn is_compact_among_occluders(self) -> bool {
+        matches!(self, Self::GlyphUnclipped | Self::GlyphUnclippedStripes)
+    }
+
+    /// Finds or creates the pipeline for a pass at `samples` and `depth_use` over an
     /// attachment of `surface_format`.
     pub(crate) fn create(
         self,
@@ -187,7 +192,7 @@ impl RunPipeline {
         surface_format: wgpu::TextureFormat,
         layouts: &RunLayouts,
         samples: Samples,
-        stroke_depth: StrokeDepth,
+        depth_use: DepthUse,
     ) -> wgpu::RenderPipeline {
         let (layout, label, shader_source, instance_layout) = match self {
             Self::Rect => (
@@ -306,7 +311,7 @@ impl RunPipeline {
                 constants: &[],
             },
             samples,
-            PassDepth::passthrough(stroke_depth).state(),
+            PassDepth::passthrough(depth_use).state(),
         )
     }
 }
@@ -409,7 +414,9 @@ impl EarlyZPipeline {
         let depth = if self == Self::OpaqueRect {
             opaque_depth_write()
         } else {
-            translucent_depth_test()
+            PassDepth::Tested
+                .state()
+                .expect("a tested depth has a state")
         };
         create_unit_quad_pipeline(
             gpu,
@@ -449,9 +456,9 @@ impl SampleSeed {
     pub(crate) fn new(
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
-        stroke_depth: StrokeDepth,
+        depth_use: DepthUse,
     ) -> Self {
-        let depth = PassDepth::passthrough(stroke_depth);
+        let depth = PassDepth::passthrough(depth_use);
         let layout = gpu.bind_group_layout(
             "Sample Seed Layout",
             &[wgpu::BindGroupLayoutEntry {

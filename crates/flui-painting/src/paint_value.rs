@@ -223,6 +223,32 @@ impl<T> Clone for LiveValue<T> {
     }
 }
 
+impl<T> LiveValue<T> {
+    /// The value to paint now, read from the source.
+    #[must_use]
+    #[inline]
+    pub fn get(&self) -> T {
+        (self.read)(&*self.source)
+    }
+
+    /// The source to subscribe to while the value is painted.
+    #[must_use]
+    pub fn listenable(&self) -> Rc<dyn Listenable> {
+        Rc::clone(&self.source) as Rc<dyn Listenable>
+    }
+
+    /// Whether `other` reads the same field of the same source, compared by its
+    /// `Rc`.
+    ///
+    /// A field compared by its reading function may compare unequal to
+    /// itself when the compiler made two copies of the function; that costs
+    /// a repaint, and where each value is subscribed apart a subscription.
+    #[must_use]
+    pub fn reads_alike(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.source, &other.source) && std::ptr::fn_addr_eq(self.read, other.read)
+    }
+}
+
 impl<T: Copy + 'static> PaintValue<T> {
     /// The field `field` of `source`'s record, read at each paint.
     #[must_use]
@@ -247,7 +273,7 @@ impl<T> PaintValue<T> {
     pub fn listenable(&self) -> Option<Rc<dyn Listenable>> {
         match self {
             Self::Fixed(_) => None,
-            Self::Live(live) => Some(Rc::clone(&live.source) as Rc<dyn Listenable>),
+            Self::Live(live) => Some(live.listenable()),
         }
     }
 }
@@ -260,7 +286,7 @@ impl<T: Copy + PartialEq> PaintValue<T> {
     pub fn get(&self) -> T {
         match self {
             Self::Fixed(value) => *value,
-            Self::Live(live) => (live.read)(&*live.source),
+            Self::Live(live) => live.get(),
         }
     }
 
@@ -274,9 +300,7 @@ impl<T: Copy + PartialEq> PaintValue<T> {
     pub fn paints_alike(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Fixed(a), Self::Fixed(b)) => a == b,
-            (Self::Live(a), Self::Live(b)) => {
-                Rc::ptr_eq(&a.source, &b.source) && std::ptr::fn_addr_eq(a.read, b.read)
-            }
+            (Self::Live(a), Self::Live(b)) => a.reads_alike(b),
             _ => false,
         }
     }

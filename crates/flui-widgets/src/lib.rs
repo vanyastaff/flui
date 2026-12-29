@@ -312,7 +312,8 @@ pub use scroll::{
     DefaultScrollBehavior, DraggableAnchors, DraggableAnchorsBuilder, FlingHandoff, FlingStep,
     FocusableSliver, FocusableSliverParts, GridView, HeaderExtents, HeaderExtentsError,
     HeaderOrder, IntoFocusableSliver, InvalidExtents, InvalidViewportFraction,
-    InvalidWheelScrollDistance, ListView, NestedScroll, NestedScrollConnection, NestedScrollState,
+    InvalidWheelScrollDistance, ListView, ListWheelController, ListWheelScrollView,
+    ListWheelScrollViewState, NestedScroll, NestedScrollConnection, NestedScrollState,
     OverscrollBehavior, PageController, PageIndicator, PageIndicatorState, PageIndicatorStyle,
     PageIndicatorStyleError, PageSnap, PageView, PageViewState, RefreshController,
     RefreshIndicator, RefreshIndicatorPhase, RefreshIndicatorState, RefreshIndicatorStyle,
@@ -378,10 +379,9 @@ pub use text::{
     ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide,
 };
 pub use transitions::{
-    AlignTransition, AlignTransitionState, AnimatedBuilder, AnimatedBuilderState,
-    DecoratedBoxTransition, FadeTransition, PositionedTransition, PositionedTransitionState,
-    RotationTransition, RotationTransitionState, ScaleTransition, ScaleTransitionState,
-    SizeTransition, SizeTransitionState, SlideTransition, SlideTransitionState,
+    AlignTransition, AnimatedBuilder, AnimatedBuilderState, DecoratedBoxTransition, FadeTransition,
+    PositionedTransition, RotationTransition, RotationTransitionState, ScaleTransition,
+    ScaleTransitionState, SizeTransition, SlideTransition, SlideTransitionState,
     SliverFadeTransition,
 };
 pub use value_listenable_builder::{ValueListenableBuilder, ValueListenableBuilderState};
