@@ -22,7 +22,7 @@ use crate::navigator::{Navigator, NavigatorHandle, RouteAnimation, RouteTransiti
 /// entry, on a navigator of its own (ADR-0443 §2).
 ///
 /// The outermost [`Router`](super::Router) owns the only stack. Consecutive
-/// entries of one `#[nest]` variant with the same printed prefix form a
+/// entries of one `#[nest]` variant with equal prefix parameters form a
 /// **run**, which the Router's navigator shows as one page, the run's
 /// shell, built from the run's bottom entry by the Router's page function.
 /// The `Outlet` the shell places shows the run's entries: its page function

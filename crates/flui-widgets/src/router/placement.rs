@@ -168,7 +168,7 @@ impl<R: Routable> RouterShared<R> {
     /// The runs an entry for `route` placed above `below` is held by, one for
     /// each `#[nest]` variant on the way down the value: those of `held`, the
     /// run of `below` while `route` is the same variants with the same
-    /// printed prefixes, and new runs, added to `started`, from there on.
+    /// prefix parameters, and new runs, added to `started`, from there on.
     /// From the depth `starts` on they are new in any case.
     pub(super) fn runs_for(
         &self,

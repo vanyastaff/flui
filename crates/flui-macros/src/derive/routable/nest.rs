@@ -119,7 +119,7 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
         &quote!(#widgets::__derive::nested::<Self, #marker>(#replacement)),
     );
     let fallback = fallback.then(|| quote!(_ => ::core::option::Option::None,));
-    let literal = route.fields.is_empty();
+    let same_prefix = same_prefix(route, fallback.is_some());
     // The child type is spelled here, so one with a branch that is no nest is
     // reported on the field.
     let branch = route.branches.then(|| {
@@ -138,8 +138,6 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
         #[doc(hidden)]
         impl #widgets::__derive::Nest<#marker> for #name {
             type Child = #ty;
-
-            const PREFIX_IS_LITERAL: bool = #literal;
 
             fn child(&self) -> ::core::option::Option<&#ty> {
                 match self {
@@ -164,7 +162,39 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
                 }
             }
 
+            #same_prefix
+
             #branch
+        }
+    }
+}
+
+/// `fn same_prefix`: the prefix parameters compared, with nothing to compare in a
+/// prefix that has none.
+fn same_prefix(route: &Route<'_>, fallback: bool) -> TokenStream {
+    let variant = &route.variant.ident;
+    let other = local("other");
+    let side = |prefix: &str| {
+        let bind = |(place, field): (usize, &super::RouteField<'_>)| {
+            let (ident, bound) = (field.ident, local(&format!("{prefix}_{place}")));
+            quote!(#ident: #bound)
+        };
+        let bound: Vec<TokenStream> = route.fields.iter().enumerate().map(bind).collect();
+        quote!(Self::#variant { #(#bound,)* .. })
+    };
+    let (own, theirs) = (side("own"), side("theirs"));
+    let equal = (0..route.fields.len()).map(|place| {
+        let own = local(&format!("own_{place}"));
+        let theirs = local(&format!("theirs_{place}"));
+        quote!(&& #own == #theirs)
+    });
+    let fallback = fallback.then(|| quote!(_ => false,));
+    quote! {
+        fn same_prefix(&self, #other: &Self) -> bool {
+            match (self, #other) {
+                (#own, #theirs) => true #(#equal)*,
+                #fallback
+            }
         }
     }
 }

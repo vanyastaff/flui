@@ -3911,9 +3911,9 @@ blocker's cases of `tests/router_nextgen.rs`.
 **Choice:** the outermost Router owns the only stack (ADR-0443 §2). Each
 entry carries an `EntryKey` and the `RunKey`s of the runs that hold it
 (`src/router/run.rs`), minted by the Router's `IdMint`s: a run is a maximal
-sequence of consecutive entries of one `#[nest]` variant with one printed
-prefix, so two equal values are two entries and two equal runs are two runs.
-A prefix without parameters is compared by its variant alone, with nothing
+sequence of consecutive entries of one `#[nest]` variant with equal prefix
+parameters, so two equal values are two entries and two equal runs are two runs.
+The parameters are compared by their `==`, as `go` compares pages, and nothing is
 printed. An entry added next to a run of its variant and prefix takes that
 run's key; one that starts a run mints a key and a `RunRecord` (its depth,
 the `Outlet` that shows it and the `Outlet`s waiting for it), recorded when the edit commits.

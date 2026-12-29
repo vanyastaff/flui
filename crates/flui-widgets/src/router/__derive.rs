@@ -250,10 +250,6 @@ pub trait Nest<M>: Routable {
     /// The child route type.
     type Child: Routable;
 
-    /// Whether the prefix has no parameter, so every value of this variant
-    /// prints the same prefix.
-    const PREFIX_IS_LITERAL: bool;
-
     /// The child, when `self` is this variant.
     fn child(&self) -> Option<&Self::Child>;
 
@@ -264,6 +260,10 @@ pub trait Nest<M>: Routable {
     /// The prefix with its parameters filled, when `self` is this variant:
     /// what tells two runs of one variant apart.
     fn prefix(&self) -> Option<RoutePath>;
+
+    /// Whether `self` and `other` are both this variant with equal prefix
+    /// parameters, by their `==`.
+    fn same_prefix(&self, other: &Self) -> bool;
 
     /// The branch the child is of, for a `#[nest("/prefix", branches)]` variant
     /// when `self` is this one.
@@ -297,8 +297,7 @@ pub struct NestSite<R: Routable> {
     /// The branch the child is of, for a variant that keeps a stack per
     /// branch.
     branch: fn(&R) -> Option<usize>,
-    /// Whether every value of the variant prints the same prefix.
-    literal: bool,
+    same_prefix: fn(&R, &R) -> bool,
     /// Builds the level an `Outlet` of the child type reaches a run of this
     /// variant through (ADR-0443 §2).
     level: MakeLevel<R>,
@@ -324,7 +323,7 @@ impl<R: Routable> NestSite<R> {
                 <R as Nest<M>>::child(route).map(|child| child as &dyn NestedValue)
             },
             branch: <R as Nest<M>>::branch,
-            literal: <R as Nest<M>>::PREFIX_IS_LITERAL,
+            same_prefix: <R as Nest<M>>::same_prefix,
             level: super::run::nest_level::<R, M>,
             scope: super::run::scope_shell::<<R as Nest<M>>::Child>,
         }
@@ -361,11 +360,11 @@ impl<R: Routable> NestSite<R> {
         (self.prefix)(route)
     }
 
-    /// Whether `a` and `b`, both this site's variant, print one prefix:
-    /// without printing either when the prefix has no parameter.
+    /// Whether `a` and `b` are both this site's variant with equal prefix
+    /// parameters, by their `==`.
     #[must_use]
     pub fn same_prefix(&self, a: &R, b: &R) -> bool {
-        self.literal || self.prefix(a) == self.prefix(b)
+        (self.same_prefix)(a, b)
     }
 
     /// The child of `route`, when `route` is this site's variant.

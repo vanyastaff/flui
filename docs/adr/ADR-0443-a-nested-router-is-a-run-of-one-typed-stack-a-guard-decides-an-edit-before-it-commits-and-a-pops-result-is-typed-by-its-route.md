@@ -269,7 +269,7 @@ enum SettingsRoute {
 
 The outermost `Router<R>` owns the only stack: a `Vec<R>`, bottom to top, exactly as ADR-0330 §2
 states. A **run** is a maximal sequence of consecutive entries that are the same `#[nest]` variant
-with the same printed prefix; inside a run, consecutive entries whose children are the same nest
+with equal prefix parameters, compared by their `==` as `go` compares pages (a parameter that is not equal to itself, a NaN, starts a run each time); inside a run, consecutive entries whose children are the same nest
 variant of the child type form a run one level down, and so on for every level the types nest.
 `[Home, Settings(Index), Login, Settings(Index)]` holds two runs of one entry each. Each navigator
 that shows the stack is a **level**: the outer Router's navigator is level 0, and each `Outlet`'s
@@ -310,7 +310,7 @@ impl<C: Routable> Outlet<C> {
   first: `RouterEntry { key: EntryKey, route: Rc<R>, runs: RunPath }`, where `RunPath` is a
   `SmallVec<[RunKey; 3]>`, so the three levels the parse rows reach cost no heap allocation and a
   deeper type spills to the heap rather than failing. An edit that adds an entry next to a run of
-  the same variant and printed prefix at each level gives it that run's key; one that starts a run
+  the same variant and equal prefix parameters at each level gives it that run's key; one that starts a run
   mints a key. A branch switch (§4) keeps the branched run's key, since its shell stays.
 - **One map of pages.** The Router's state owns the only record of which page shows what:
   `pages: FxHashMap<RouteId, Shown>`, with `enum Shown { Entry(EntryKey), Shell(RunKey) }`, and
@@ -617,7 +617,7 @@ impl<R: Routable> RouterHandle<R> { pub fn save(&self) -> Restore<R>; }
   runs (`Tabs(Feed(Library(Albums)))` is the bottom of the `Tabs` run and of the `Library` run).
   The parent of a run `Restore::park` attaches is the restored stack; the parent of a run
   `ParkedRun::park` attaches is the parked run it is attached to, whose `entries` it indexes. Its
-  branch is named by its entries: every entry must be the branched run's variant with its printed
+  branch is named by its entries: every entry must be the branched run's variant with prefix parameters equal to its own
   prefix down to the branched level, all of one branch, and not the branch the parent shows there.
   Both `park`s check the same five rules against the parent before they keep the run, so a
   refusal costs one typed error, the rest of the restore stands, and a parked run that

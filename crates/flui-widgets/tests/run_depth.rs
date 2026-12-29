@@ -80,14 +80,30 @@ enum PhotoRoute {
 }
 
 thread_local! {
-    /// What each printing of a [`Hooked`] runs first, itself apart: a prefix
-    /// whose printing navigates.
+    /// What each comparison and printing of a [`Hooked`] runs first, itself apart: a
+    /// prefix that navigates.
     static HOOK: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
-/// A prefix parameter that runs [`HOOK`] when it is printed.
-#[derive(Debug, Clone, PartialEq)]
+/// A prefix parameter that runs [`HOOK`] when it is compared or printed.
+#[derive(Debug, Clone)]
 struct Hooked(u32);
+
+impl Hooked {
+    fn run_hook() {
+        if let Some(hook) = HOOK.take() {
+            hook();
+            HOOK.set(Some(hook));
+        }
+    }
+}
+
+impl PartialEq for Hooked {
+    fn eq(&self, other: &Self) -> bool {
+        Self::run_hook();
+        self.0 == other.0
+    }
+}
 
 impl FromStr for Hooked {
     type Err = std::num::ParseIntError;
@@ -99,15 +115,12 @@ impl FromStr for Hooked {
 
 impl fmt::Display for Hooked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(hook) = HOOK.take() {
-            hook();
-            HOOK.set(Some(hook));
-        }
+        Self::run_hook();
         write!(f, "{}", self.0)
     }
 }
 
-/// Run `edit` with `hook` run by each printing of a [`Hooked`].
+/// Run `edit` with `hook` run by each comparison and printing of a [`Hooked`].
 fn hooked<T>(hook: impl Fn() + 'static, edit: impl FnOnce() -> T) -> T {
     HOOK.set(Some(Rc::new(hook)));
     let edited = edit();

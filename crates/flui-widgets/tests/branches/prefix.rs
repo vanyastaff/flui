@@ -55,15 +55,11 @@ fn team(location: &str) -> TeamsRoute {
     TeamsRoute::parse(location).expect("a location of the application")
 }
 
-/// A `go` that changes a query, and how the prefix is written, leaves a stack
-/// that opens again as it was saved, with the tab of the shell it shows.
+/// A prefix written another way is the prefix it equals: a `go` to it keeps the
+/// shell with its parked tab, and the stack opens again as it was saved.
 #[test]
-fn a_prefix_printed_otherwise_starts_a_run_of_its_own() {
-    // The location gone to, and how many tabs are parked under it.
-    for (location, parks) in [
-        ("/team/Core/files?sort=b", 1),
-        ("/team/core/files?sort=b", 0),
-    ] {
+fn a_prefix_that_is_equal_but_printed_otherwise_continues_its_run() {
+    for location in ["/team/Core/files?sort=b", "/team/core/files?sort=b"] {
         let app: Rc<RefCell<Option<RouterHandle<TeamsRoute>>>> = Rc::default();
         let built = Rc::clone(&app);
         let router = Router::new(team("/team/Core?sort=a"), move |_: &TeamsRoute, ctx| {
@@ -82,14 +78,25 @@ fn a_prefix_printed_otherwise_starts_a_run_of_its_own() {
         }
 
         let saved = handle.save();
-        assert_eq!(saved.stack(), [team(location)]);
         assert_eq!(saved.stack()[0].to_path().to_string(), location);
-        assert_eq!(saved.parked().len(), parks, "{location}");
+        assert_eq!(saved.parked().len(), 1, "{location}");
         let mut written = Restore::new(saved.stack().to_vec());
         for run in saved.parked() {
             let run = ParkedRun::new(run.at(), run.depth(), run.entries().to_vec());
             assert_eq!(written.park(run), Ok(()), "{location}");
         }
+
+        // A page pushed with the other spelling is in the same shell, and
+        // another team is not.
+        handle
+            .push(team("/team/CORE/files?sort=c"))
+            .expect("pushed");
+        t.settle();
+        assert_eq!(handle.save().parked().len(), 1, "one shell, {location}");
+        assert_eq!(handle.save().run_starts(), [], "one shell, {location}");
+        handle.go("/team/other").expect("the edit is made");
+        t.settle();
+        assert_eq!(handle.save().parked().len(), 0, "another shell, {location}");
         t.finish();
     }
 }

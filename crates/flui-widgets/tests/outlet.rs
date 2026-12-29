@@ -7,7 +7,7 @@
 //! A stack with a run opens with one shell on the outer navigator and the
 //! run's pages in the `Outlet`, in the first frame for a deep link. A push
 //! that continues the top run adds an inner page and keeps the shell; one of
-//! another variant, or of another printed prefix, adds an outer page. A pop
+//! another variant, or of other prefix parameters, adds an outer page. A pop
 //! of an inner page, a Router pop and a system Back each take the run's top
 //! entry off the stack, and a Router pop takes a popup on the `Outlet`'s
 //! navigator first. A replacement continues the run below the replaced
@@ -510,7 +510,7 @@ fn two_runs_with_equal_bottoms_are_two_runs() {
     ]);
     assert_eq!(seen.outer_pages(), 4);
     assert_eq!(seen.inner_pages(), 1);
-    // Adjacent entries of one variant whose printed prefixes differ.
+    // Adjacent entries of one variant whose prefix parameters differ.
     let (_t, seen, _) = open(vec![
         AppRoute::Home,
         org(1, SettingsRoute::Index),

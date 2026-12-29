@@ -71,8 +71,8 @@ fn is_branched(value: &dyn NestedValue) -> bool {
 }
 
 /// The first level at which `value` and `other`, of one run at each level
-/// above, are of two branches of one branched run. Prints the prefixes that
-/// have parameters.
+/// above, are of two branches of one branched run. Compares the prefix
+/// parameters.
 fn parts_at(value: &dyn NestedValue, other: &dyn NestedValue) -> Option<usize> {
     let (mut value, mut other) = (value, other);
     for level in 0.. {
@@ -163,7 +163,7 @@ fn hidden_in<R: Routable, T: Borrow<R>>(stack: &[T], starts: &mut Vec<Option<usi
 }
 
 /// How many of the runs of `near` an entry for `route` is of the same variants
-/// and printed prefixes as, from the outermost in, and how many of those there
+/// and prefixes as, from the outermost in, and how many of those there
 /// are down to the innermost branched one.
 fn continued<R: Routable>(route: &R, near: &RouterEntry<R>) -> (usize, usize) {
     let (mut value, mut other): (&dyn NestedValue, &dyn NestedValue) = (route, &*near.route);
@@ -511,7 +511,7 @@ pub(super) fn branch_of<R: Routable>(route: &R, level: usize) -> Option<usize> {
 }
 
 /// Whether `route` and `other`, placed one on the other, are in one run at each
-/// of the first `depth` levels. Prints the prefixes that have parameters.
+/// of the first `depth` levels. Compares the prefix parameters.
 pub(super) fn in_one_run<R: Routable>(route: &R, other: &R, depth: usize) -> bool {
     let mut values: Option<(&dyn NestedValue, &dyn NestedValue)> = Some((route, other));
     (0..depth).all(|_| {
