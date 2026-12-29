@@ -65,8 +65,8 @@ fn moved(list: impl IntoView, go: impl FnOnce(Duration, SharedCurve)) -> (FrameR
 }
 
 /// A wheel poses each item in sight anew in every frame and paints them out of order, the centre one
-/// last, and asks nothing of the heap for it: no more than a flat
-/// list of the same items (ADR-0544, "Targets").
+/// last, and asks nothing of the heap for it: no more than a flat list of the same items
+/// (ADR-0544, "Targets").
 #[test]
 fn perf_wheel_scroll_within_an_item() {
     let controller = ScrollController::with_initial_scroll_offset(FROM as f64 * EXTENT);

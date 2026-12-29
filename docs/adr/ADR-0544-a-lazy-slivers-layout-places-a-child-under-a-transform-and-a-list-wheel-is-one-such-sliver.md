@@ -301,8 +301,8 @@ the squeeze, `m` the magnification, `n` the count and `o` the scroll offset.
    `p` 0.003 and `r` 115.56, the two edges of a 32 px item differ on each side by 3 px where the item is
    100 px wide, 9 at 300 and 12 at 390. Saved is an offscreen per item, up to twice the resolution
    (ADR-0437 §2): a wheel that keeps the trapezoid opens 9 to 13 a frame beside those of its fade, and
-   this one opens those of its fade alone. These numbers are computed, the pixels from the projection of
-   point 3 and the offscreens from the window of point 2. Neither is measured on a rendered frame yet.
+   this one opens those of its fade alone. The pixels are computed from the projection of point 3, the
+   offscreens of the trapezoid from the window of point 2; those of this one are counted on a frame.
 6. **Out of sight** is an item whose far edge projects no farther than its near one. `y` is a quotient of
    two linear functions of `h`, so that is one angle whatever the item's extent:
    `cos θ ≤ p·r / (1 + p·r)`. It is the quarter turn where `p` is 0, 75° at Flutter's picker values and
