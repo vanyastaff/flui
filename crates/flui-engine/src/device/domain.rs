@@ -650,6 +650,7 @@ impl DeviceDomain {
     pub(crate) fn enter(&self) -> EngineCall {
         self.watch
             .as_ref()
+            .filter(|_| !self.uses_error_scopes)
             .map_or_else(EngineCall::unmarked, |watch| {
                 EngineCaller::new(watch.clone(), Arc::clone(&self.errors)).enter()
             })
