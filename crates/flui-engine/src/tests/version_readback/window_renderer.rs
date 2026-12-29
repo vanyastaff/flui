@@ -623,7 +623,7 @@ fn a_raster_record_tells_what_each_draw_reads() {
                 &Paint::fill(Color::WHITE)
                     .with_shared_edges(true)
                     .with_shader(shader.clone()),
-            )
+            );
         })
     };
     let bent = |inner: f64| {

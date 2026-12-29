@@ -1147,7 +1147,8 @@ fn a_3d_command_says_what_its_scene_holds() {
     let kept = cards(600.0, &|_| ());
     assert_eq!(cards(600.0, &|_| ()), kept);
     assert_eq!(parted(&kept, &cards(500.0, &|_| ())), 1, "the perspective");
-    let of_card: [(&str, &dyn Fn(&mut Card3d)); 5] = [
+    type DressCard<'a> = &'a dyn Fn(&mut Card3d);
+    let of_card: [(&str, DressCard<'_>); 5] = [
         ("width", &|card| card.width = 17.0),
         ("opacity", &|card| card.opacity = 0.5),
         ("picture", &|card| card.content = picture(5.0, Color::WHITE)),
