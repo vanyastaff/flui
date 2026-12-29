@@ -50,8 +50,8 @@ fn fragment(corner: Corner) -> @location(0) vec4<f32> {
         return vec4<f32>(colour, 1.0);
     }
     // Light over light: the picture is encoded, and premultiplied by its alpha.
-    let interface = light_of(picture.rgb / max(picture.a, 0.001)) * picture.a;
-    return vec4<f32>(interface + colour * (1.0 - picture.a), 1.0);
+    let shown = light_of(picture.rgb / max(picture.a, 0.001)) * picture.a;
+    return vec4<f32>(shown + colour * (1.0 - picture.a), 1.0);
 }
 
 // The light of a colour encoded as sRGB encodes it.
