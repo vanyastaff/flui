@@ -87,15 +87,18 @@ impl WindowRenderer {
     ) -> Option<RasterCounters> {
         // Taken for the call and put back once the frame is drawn, so one that is refused or
         // unwinds is never drawn over; the refusal stands until then too.
-        let kept = self.kept.take().filter(|_| size == self.surface.size);
-        if size != self.surface.size {
+        let kept = self.kept.take();
+        let is_resized = size != self.surface.size;
+        if is_resized {
             self.surface = SurfaceKey::new(size, self.surface.generation.next());
         }
-        self.textures.merge(copy_of(updates));
+        self.textures.merge(updates.clone());
         // A renderer that kept nothing holds no texture to release.
         self.textures.retired.clear();
         self.last = Some(publication.clone());
         self.refused = Some("the renderer panicked in the frame".to_owned());
+        // The renderer of another size goes here, once the state is whole: its drop may panic.
+        let kept = kept.filter(|_| !is_resized);
         let drawn = if let Some(mut kept) = kept {
             let damage = self.base.damage_for(
                 publication,
@@ -143,7 +146,11 @@ impl WindowRenderer {
     }
 
     /// `version` drawn whole by a renderer opened for it, at the size of the window's.
+    /// It has a size once it presented a frame.
     pub(super) fn image_from_nothing(&self, version: &SceneVersion) -> Result<DrawnImage, String> {
+        if self.last.is_none() {
+            return Err("the window has presented no frame".to_owned());
+        }
         let (opened, _) = whole(&self.open, self.surface.size, version, &self.textures)
             .map_err(|error| error.to_string())?;
         DrawnImage::of(opened.as_ref())
@@ -161,14 +168,6 @@ fn whole(
     let full = DamageRegion::Full(FullReason::FirstFrame);
     let counters = opened.present(WindowFrame::new(version, full, textures))?;
     Ok((opened, counters))
-}
-
-/// The same images and retirements as `updates`, whose pixels both share.
-fn copy_of(updates: &TextureUpdates) -> TextureUpdates {
-    let mut copy = TextureUpdates::from_frames(updates.frames.clone());
-    copy.surfaces.clone_from(&updates.surfaces);
-    copy.retired.clone_from(&updates.retired);
-    copy
 }
 
 /// An image read back from a renderer.

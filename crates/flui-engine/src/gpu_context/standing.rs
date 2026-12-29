@@ -20,20 +20,37 @@ use crate::{
     resources::memory::MemoryLedger,
 };
 
+/// What a standing image is where the scene draws nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StandingBackground {
+    /// Clear, whatever the background of the scene: the image is laid over what the application
+    /// draws.
+    Clear,
+    /// The background of the scene, as in the image of a window.
+    #[cfg(feature = "testing")]
+    OfScene,
+}
+
 /// A standing slot: what its image is, the image and what its frames owe.
 pub(crate) struct StandingSlot {
     format: wgpu::TextureFormat,
     size: (u32, u32),
+    background: StandingBackground,
     pub(crate) shown: bool,
     frame: FrameProtocol,
 }
 
 impl StandingSlot {
-    /// A shown slot of `size` in `format`, whose image its first frame makes.
-    pub(crate) fn new(format: wgpu::TextureFormat, size: (u32, u32)) -> Self {
+    /// A shown slot of `size` in `format` over `background`, whose image its first frame makes.
+    pub(crate) fn new(
+        format: wgpu::TextureFormat,
+        size: (u32, u32),
+        background: StandingBackground,
+    ) -> Self {
         Self {
             format,
             size,
+            background,
             shown: true,
             frame: FrameProtocol::shown_itself(),
         }
@@ -119,9 +136,8 @@ impl StandingSlot {
     }
 
     /// Draws what `scene` changed of the image since the last frame, owing at
-    /// least `damage`, with `painter`, which is sized to the slot. What the scene
-    /// leaves undrawn is clear, whatever its background: the image is laid over
-    /// what the application draws.
+    /// least `damage`, with `painter`, which is sized to the slot. Where the scene
+    /// draws nothing, the image is what the slot's [`StandingBackground`] says.
     ///
     /// # Errors
     /// The frame's content and submission errors; [`Error::Gpu`] when the
@@ -153,7 +169,11 @@ impl StandingSlot {
             offscreen,
             output: crate::surface::color::OutputEncoding::for_offscreen_format(self.format),
             scene,
-            clear: ClearColor::NOTHING,
+            clear: match self.background {
+                StandingBackground::Clear => ClearColor::NOTHING,
+                #[cfg(feature = "testing")]
+                StandingBackground::OfScene => ClearColor::offscreen(scene.background()),
+            },
         };
         let (_, owed) = self.frame.run(
             plan,

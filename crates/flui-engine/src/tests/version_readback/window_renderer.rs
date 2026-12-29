@@ -1,0 +1,302 @@
+//! The renderer of a test's window ([`WindowRenderer`]): the image it keeps, held against the
+//! same version drawn by a renderer that has kept nothing.
+
+use std::sync::Arc;
+
+use flui_foundation::RasterCounters;
+use flui_layer::testing::{Present, WindowFrame};
+use flui_layer::{FullReason, SceneBackground, TextureUpdates};
+use flui_painting::{
+    paint::{FilterQuality, Image, TextureId},
+    styling::OpaqueColor,
+};
+
+use super::*;
+use crate::testing::{WindowRenderer, WindowRenderers};
+use crate::tests::support::{
+    INJECTED_AT_EVENT, PanicAtEvent, is_gpu_required, renderer_or_skip, resolve_unavailable_gpu,
+};
+
+const WHOLE: DamageRegion = DamageRegion::Full(FullReason::FirstFrame);
+
+/// Renderers of windows, or `None` on a host with no usable GPU.
+fn renderers_or_skip() -> Option<WindowRenderers> {
+    match pollster::block_on(WindowRenderers::try_new()) {
+        Ok(renderers) => Some(renderers),
+        Err(error) => {
+            resolve_unavailable_gpu(&error.to_string(), is_gpu_required());
+            None
+        }
+    }
+}
+
+fn open(renderers: &WindowRenderers) -> WindowRenderer {
+    renderers.open((SIDE, SIDE)).expect("a window's renderer")
+}
+
+/// Presents `version` with `textures`.
+fn present_with(
+    renderer: &mut WindowRenderer,
+    version: &SceneVersion,
+    damage: DamageRegion,
+    textures: &TextureUpdates,
+) -> RasterCounters {
+    renderer
+        .present(WindowFrame::new(version, damage, textures))
+        .expect("the frame draws")
+}
+
+fn present(
+    renderer: &mut WindowRenderer,
+    version: &SceneVersion,
+    damage: DamageRegion,
+) -> RasterCounters {
+    present_with(renderer, version, damage, &TextureUpdates::default())
+}
+
+fn kept(renderer: &WindowRenderer) -> Vec<u8> {
+    let image = renderer.kept().expect("the image reads back");
+    assert_eq!((image.width, image.height), (SIDE, SIDE));
+    image.rgba
+}
+
+/// `version` drawn whole by a renderer opened for it.
+fn cold(renderers: &WindowRenderers, version: &SceneVersion) -> Vec<u8> {
+    let mut opened = open(renderers);
+    present(&mut opened, version, WHOLE);
+    kept(&opened)
+}
+
+/// Over frames that recolour, move, change nothing and change the background, the image a window's
+/// renderer keeps is the version drawn whole: by a renderer of its own kind that kept nothing, and
+/// by the headless renderer a golden is drawn with.
+///
+/// Red-check: clear the image of a window to nothing, as a standing image is; or draw no frame
+/// whose damage is a region.
+#[test]
+fn a_window_s_renderer_draws_what_a_cold_one_draws() {
+    let (Some(renderers), Some(headless)) = (renderers_or_skip(), renderer_or_skip()) else {
+        return;
+    };
+    let mut window = open(&renderers);
+    let mut row = Row::new([Color::RED; 4]);
+    let mut frames = vec![(row.version(), WHOLE)];
+    for color in [Color::BLUE, Color::GREEN, Color::BLUE] {
+        let damage = row.recolor(2, color);
+        frames.push((row.version(), damage));
+    }
+    let damage = row.place(1, 100.0);
+    assert!(matches!(damage, DamageRegion::Region(_)), "{damage:?}");
+    frames.push((row.version(), damage));
+    frames.push((row.version(), DamageRegion::Unchanged));
+    let mut writer = row.owner.writer();
+    writer.set_background(SceneBackground::for_window(OpaqueColor::BLACK, false));
+    row.owner.apply(SURFACE).expect("a background applies");
+    frames.push((row.version(), row.owner.patch_damage()));
+
+    for (step, (version, damage)) in frames.iter().enumerate() {
+        present(&mut window, version, *damage);
+        let image = kept(&window);
+        assert!(
+            image == cold(&renderers, version),
+            "frame {step}: not the image of a renderer that kept nothing"
+        );
+        let golden = headless
+            .render_scene(&Scene::from_version(version.clone()), (SIDE, SIDE))
+            .expect("a capture");
+        assert!(image == golden, "frame {step}: not the image of a golden");
+    }
+    assert_eq!(px(&kept(&window), 120, 120), [0, 0, 0, 255]);
+}
+
+/// A damage that misses what changed leaves the old pixels in the image kept, and the version
+/// drawn from nothing shows them for what they are.
+///
+/// Red-check: draw every frame of a window's renderer whole.
+#[test]
+fn a_stale_kept_image_parts_from_the_cold_frame() {
+    let Some(renderers) = renderers_or_skip() else {
+        return;
+    };
+    let mut window = open(&renderers);
+    let mut row = Row::new([Color::RED; 4]);
+    present(&mut window, &row.version(), WHOLE);
+    let missed = row.recolor(0, Color::BLUE);
+    assert!(matches!(missed, DamageRegion::Region(_)), "{missed:?}");
+    let told = row.recolor(3, Color::BLUE);
+    present(&mut window, &row.version(), told);
+
+    let (image, whole) = (kept(&window), cold(&renderers, &row.version()));
+    let colours = |pixels: &[u8]| [0, 3].map(|index| px(pixels, centre(index).0, centre(index).1));
+    assert_eq!(colours(&image), [RED, BLUE]);
+    assert_eq!(colours(&whole), [BLUE, BLUE]);
+}
+
+/// What a frame did is what the frame path of a window slot counts for it, frame by frame: the
+/// nodes walked, the chunks recorded and replayed, the passes of a region. A frame of nothing new
+/// did nothing.
+///
+/// Red-check: answer a window's frame with `RasterCounters::default()`.
+#[test]
+fn present_counts_what_the_capture_counted() {
+    let (Some(renderers), Some(headless)) = (renderers_or_skip(), renderer_or_skip()) else {
+        return;
+    };
+    let mut window = open(&renderers);
+    let mut capture = headless.retained_capture((SIDE, SIDE)).expect("capture");
+    capture.require_intermediate();
+    let work = |counters: &RasterCounters| {
+        [
+            counters.nodes_entered,
+            counters.cull_tests,
+            counters.chunks_recorded,
+            counters.recording_cache_hits,
+            counters.region_passes,
+        ]
+    };
+    let mut row = Row::new([Color::RED; 4]);
+    let mut damage = WHOLE;
+    let mut replayed = 0;
+    for index in [0, 1, 0, 1, 0, 1] {
+        let counters = present(&mut window, &row.version(), damage);
+        apply(&mut capture, damage);
+        capture
+            .render_scene(&Scene::from_version(row.version()))
+            .expect("the capture draws");
+        assert_eq!(work(&counters), work(&capture.counters()), "box {index}");
+        assert_ne!(counters.nodes_entered, 0);
+        replayed += counters.recording_cache_hits;
+        damage = if index == 0 {
+            row.recolor(index, Color::BLUE)
+        } else {
+            WHOLE
+        };
+    }
+    assert_ne!(replayed, 0, "a recording kept is replayed");
+    let idle = present(&mut window, &row.version(), DamageRegion::Unchanged);
+    let drawn = present(&mut window, &row.version(), DamageRegion::Unchanged);
+    assert_eq!(work(&drawn), [0; 5], "after {:?}", work(&idle));
+}
+
+/// A renderer opened beside a window's on the same device draws, reads back and goes, and the
+/// window's keeps its image and its recordings.
+///
+/// Red-check: answer every `WindowRenderers::open` with the slot of one context.
+#[test]
+fn a_cold_draw_leaves_the_window_s_renderer_alone() {
+    let Some(renderers) = renderers_or_skip() else {
+        return;
+    };
+    let mut window = open(&renderers);
+    let mut alone = open(&renderers);
+    let row = Row::new([Color::RED; 4]);
+    let other = Row::new([Color::GREEN; 4]);
+    for _ in 0..=DRAWS_TO_ADMIT {
+        present(&mut window, &row.version(), WHOLE);
+        present(&mut alone, &row.version(), WHOLE);
+    }
+    let image = kept(&window);
+    assert!(cold(&renderers, &other.version()) != image);
+    assert!(kept(&window) == image, "the image kept is the window's");
+
+    let beside = present(&mut window, &row.version(), WHOLE);
+    let undisturbed = present(&mut alone, &row.version(), WHOLE);
+    assert_ne!(beside.recording_cache_hits, 0);
+    assert_eq!(
+        (beside.recording_cache_hits, beside.chunks_recorded),
+        (
+            undisturbed.recording_cache_hits,
+            undisturbed.chunks_recorded
+        )
+    );
+}
+
+/// A version of one list drawing `texture`.
+fn texture_version(texture: TextureId) -> SceneVersion {
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let mut canvas = Canvas::new();
+    canvas.draw_texture(
+        texture,
+        Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+        None,
+        FilterQuality::None,
+        1.0,
+    );
+    let version = writer.next_content_version().expect("a content version");
+    let mut content = BoundaryContent::builder();
+    content.chunk(Arc::new(Chunk::new(
+        RenderId::new(2),
+        0,
+        version,
+        canvas.finish(),
+    )));
+    writer.push(SceneOp::Publish {
+        node: root,
+        content: Arc::new(content.finish()),
+    });
+    owner.apply(SURFACE).expect("the scene applies");
+    owner.current().clone()
+}
+
+/// The images of a frame's external textures are drawn by it, and a later image replaces one.
+///
+/// Red-check: apply no textures in `present`.
+#[test]
+fn a_frame_draws_the_newest_image_of_a_texture() {
+    let Some(renderers) = renderers_or_skip() else {
+        return;
+    };
+    let texture = TextureId::new(7);
+    let version = texture_version(texture);
+    let mut window = open(&renderers);
+    for colour in [BLUE, GREEN] {
+        let image = Image::from_rgba8(1, 1, colour.to_vec());
+        let textures = TextureUpdates::from_frames(vec![(texture, image)]);
+        present_with(&mut window, &version, WHOLE, &textures);
+        assert_eq!(px(&kept(&window), 16, 16), colour);
+    }
+}
+
+/// A frame the engine drew without a list that panicked is refused, with the panic's words, and
+/// the renderer draws the next one.
+///
+/// Red-check: leave the panic of a list left out untaken in `present`.
+#[test]
+fn a_list_left_out_for_its_panic_refuses_the_frame() {
+    let Some(renderers) = renderers_or_skip() else {
+        return;
+    };
+    let mut window = open(&renderers);
+    let nobody_s = texture_version(TextureId::new(99_999));
+    let subscriber = PanicAtEvent::new("a recording scope left out for its own fault");
+    let refused = tracing::subscriber::with_default(subscriber, || {
+        window.present(WindowFrame::new(
+            &nobody_s,
+            WHOLE,
+            &TextureUpdates::default(),
+        ))
+    })
+    .expect_err("a frame without one of its lists")
+    .to_string();
+    assert!(refused.contains(INJECTED_AT_EVENT), "{refused}");
+
+    let row = Row::new([Color::RED; 4]);
+    present(&mut window, &row.version(), WHOLE);
+    assert!(kept(&window) == cold(&renderers, &row.version()));
+}
+
+/// Before its first frame a renderer has no image, and a window of no size has no renderer.
+#[test]
+fn a_renderer_that_drew_nothing_keeps_no_image() {
+    let Some(renderers) = renderers_or_skip() else {
+        return;
+    };
+    assert!(open(&renderers).kept().is_err());
+    let refused = renderers.open((0, SIDE)).expect_err("no width");
+    assert!(
+        matches!(refused, crate::Error::InvalidTargetSize { width: 0, .. }),
+        "{refused:?}"
+    );
+}

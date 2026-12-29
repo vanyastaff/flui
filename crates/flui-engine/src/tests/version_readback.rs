@@ -27,6 +27,8 @@ mod backdrops;
 mod recordings;
 mod scrolled_lists;
 mod wheel_offscreens;
+#[cfg(feature = "testing")]
+mod window_renderer;
 mod work_counts;
 
 const SIDE: u32 = 128;

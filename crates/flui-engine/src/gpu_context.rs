@@ -91,7 +91,7 @@ use offscreen::OffscreenSlot;
 use probe::DeviceProbe;
 use rebuild::install_device_diagnostics;
 use slots::{ContextSlot, RebuildRefusals, SlotRecord, SlotTable};
-use standing::StandingSlot;
+use standing::{StandingBackground, StandingSlot};
 
 /// The one GPU context of an application (ADR-0305 §1).
 ///
@@ -420,18 +420,37 @@ impl GpuContext {
 
     /// Attach a standing image under `slot`, of `size` device pixels in
     /// `format`, RGBA8, BGRA8 or `Rgba16Float` and not an sRGB one. Its first
-    /// frame makes the image.
+    /// frame makes the image, over `background`.
     fn attach_standing(
         &mut self,
         slot: SlotId,
         size: (u32, u32),
         format: wgpu::TextureFormat,
+        background: StandingBackground,
     ) -> Result<()> {
         let _engine = self.domain.enter();
         let size = extent_within(self.max_texture_dimension(), size)?;
-        let standing = StandingSlot::new(encoded_format(format)?, size);
+        let standing = StandingSlot::new(encoded_format(format)?, size, background);
         self.insert(slot, ContextSlot::Standing(Box::new(standing)))?;
         self.warm_slot(slot);
+        Ok(())
+    }
+
+    /// Attach under `slot` the image of a test's window, of `size` device pixels in RGBA8: a
+    /// standing image over the background of its scenes.
+    ///
+    /// # Errors
+    /// [`Error::InvalidTargetSize`] for a zero or over-limit side;
+    /// [`Error::InvalidRenderTarget`] for an id whose index holds a slot.
+    #[cfg(feature = "testing")]
+    pub(crate) fn attach_window_image(&mut self, slot: SlotId, size: (u32, u32)) -> Result<()> {
+        self.attach_standing(
+            slot,
+            size,
+            wgpu::TextureFormat::Rgba8Unorm,
+            StandingBackground::OfScene,
+        )?;
+        self.refresh_slot_memory();
         Ok(())
     }
 
@@ -1078,7 +1097,12 @@ impl RasterBackend for GpuContext {
                 if !config.debug_overlays.is_empty() {
                     return Err(shows_no_overlay());
                 }
-                self.attach_standing(slot, device_extent(size)?, format)?;
+                self.attach_standing(
+                    slot,
+                    device_extent(size)?,
+                    format,
+                    StandingBackground::Clear,
+                )?;
                 if let Some(record) = self.slots.get_mut(slot) {
                     record.target.set_shown(config.visibility.is_shown());
                 }

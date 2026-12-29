@@ -23,12 +23,16 @@ pub(crate) use crate::surface::scripted::ScriptedConfigure;
 pub use crate::surface::scripted::{AcquireScript, ScriptedAcquire};
 
 mod scripted_slots;
+#[cfg(not(target_arch = "wasm32"))]
+mod window_renderer;
 mod windows;
 
 pub use scripted_slots::{
     AppliedTextures, AttachedTarget, CallHold, ScriptedAnswer, ScriptedSlots, ScriptedSnapshot,
     SlotCall,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use window_renderer::{WindowRenderer, WindowRenderers};
 pub use windows::{AnnouncedSwapChain, FakeWindow, PinnedEdges, ScriptedWindowSlot};
 #[cfg(test)]
 pub(crate) use windows::{RefusedCalls, ScriptedSurface};
