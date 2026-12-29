@@ -79,7 +79,7 @@ impl MaterialViews {
 pub(super) fn resolve_materials(
     instances: &[MeshInstance3d],
     instance_surfaces: &[Option<u16>],
-    live_textures: &[PooledTexture],
+    live_textures: &[Option<PooledTexture>],
     resources: &mut GpuResources,
     views: &mut Vec<MaterialViews>,
 ) -> bool {
@@ -104,7 +104,7 @@ pub(super) fn resolve_materials(
                 instance_surfaces
                     .get(idx)
                     .and_then(|&slot| slot)
-                    .and_then(|s_idx| live_textures.get(usize::from(s_idx)))
+                    .and_then(|s_idx| live_textures.get(usize::from(s_idx))?.as_ref())
                     .map(|t| t.view().clone()),
                 None,
                 BaseTexels::Surface,

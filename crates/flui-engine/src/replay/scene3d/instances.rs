@@ -48,7 +48,7 @@ impl SceneInstances {
         &mut self,
         instances: &[MeshInstance3d],
         instance_surfaces: &[Option<u16>],
-        live_textures: &[PooledTexture],
+        live_textures: &[Option<PooledTexture>],
         resources: &mut GpuResources,
     ) -> bool {
         resolve_materials(
