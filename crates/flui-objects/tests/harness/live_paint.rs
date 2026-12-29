@@ -116,8 +116,8 @@ fn drawn(run: &FrameRun, fill: Color, side: Color) -> (usize, usize) {
 /// drawn.
 /// ```diff
 /// src/proxy/decorated_box.rs
-/// -            let live = node.fill_and_border.as_ref().map(|live| live.source().get());
-/// +            let live: Option<FillAndBorder> = None;
+/// -                .map(|live| live.source().get());
+/// +                .and_then(|_| None);
 /// ```
 pub(super) fn harness_decorated_box_live_fill_and_border_repaint_without_layout() {
     let (white, grey) = (Color::WHITE, Color::rgb(90, 90, 90));
