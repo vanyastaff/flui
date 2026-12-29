@@ -50,7 +50,8 @@ impl ListWheelController {
         Self::default()
     }
 
-    /// A controller whose wheel opens on `item`, or on its last one where it has fewer. A wheel
+    /// A controller whose wheel opens on `item`, or on its last one where it has fewer; a looping
+    /// wheel counts past the last one round. A wheel
     /// that has none yet stands on `item` once they arrive.
     #[must_use]
     pub fn with_initial_item(item: usize) -> Self {
@@ -71,7 +72,8 @@ impl ListWheelController {
         self.wheel()?.selected()
     }
 
-    /// Puts `item`, or the last one past the end, at the centre at once. Before a wheel is
+    /// Puts `item` at the centre at once: past the end the last one, or on a looping wheel the one
+    /// counted round. Before a wheel is
     /// mounted, or while it has no items, the wheel stands on `item` as soon as it can.
     ///
     /// # Errors
@@ -82,7 +84,8 @@ impl ListWheelController {
         self.go_to(item, None)
     }
 
-    /// Turns the wheel to `item`, or to the last one past the end, over `duration` along
+    /// Turns the wheel to `item`, taken as [`jump_to_item`](Self::jump_to_item) takes it and on a
+    /// looping wheel by the shorter way, over `duration` along
     /// `curve`. Any input of the user takes over. Under reduced motion, and where there is
     /// nothing to turn yet, it is [`jump_to_item`](Self::jump_to_item).
     ///

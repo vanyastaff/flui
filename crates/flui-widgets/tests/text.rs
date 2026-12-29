@@ -892,6 +892,7 @@ fn scale_text(laid: &mut crate::common::LaidOut, scale: f64) {
 pub(crate) fn an_icon_theme_shadow_and_opacity_paint() {
     use flui_foundation::geometry::Offset;
     use flui_painting::DrawOp;
+    use flui_painting::PaintValue;
     use flui_painting::styling::{Color, Shadow};
     use flui_view::ViewExt;
     use flui_widgets::{Icon, IconData, IconTheme, IconThemeData};
@@ -908,7 +909,7 @@ pub(crate) fn an_icon_theme_shadow_and_opacity_paint() {
     ];
     for (color, opacity, alpha) in rows {
         let mut theme = IconThemeData::default();
-        theme.color = color;
+        theme.color = color.map(PaintValue::from);
         theme.opacity = opacity;
         theme.shadows = Some([shadow].into());
         let view = IconTheme::new(

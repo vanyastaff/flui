@@ -341,8 +341,12 @@ impl Text {
             Some(own) => ambient.style.merge(own),
             None => ambient.style,
         };
+        // Left out where the merged style names a fill: the paragraph draws in that, and would listen
+        // to the colour for nothing.
+        let live_color = ambient.live_color.filter(|_| style.fill().is_none());
         RichText {
             content: self.span(style).into(),
+            live_color,
             align: self
                 .align
                 .or(ambient.text_align)

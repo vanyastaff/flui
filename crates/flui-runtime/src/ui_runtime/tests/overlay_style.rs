@@ -24,7 +24,7 @@ impl PlatformSystemChrome for RecordingChrome {
     }
 }
 
-/// The whole window annotated with the style `scene` selects: `1` is light,
+/// The top of the window annotated with the style `scene` selects: `1` is light,
 /// anything else dark; the value also sizes the content, so equal styles can
 /// still repaint.
 #[derive(Clone)]
@@ -46,8 +46,9 @@ impl StatelessView for Styled {
         } else {
             SystemUiOverlayStyle::Dark
         };
-        // As wide as the window allows, so it covers the top-edge probe.
-        AnnotatedRegion::new(style, SizedBox::new(f64::INFINITY, 40.0 + f64::from(scene)))
+        // As wide as the window allows and at its top, so it lies under the status bar alone.
+        let strip = SizedBox::new(f64::INFINITY, 40.0 + f64::from(scene));
+        Column::new((AnnotatedRegion::new(style, strip),))
     }
 }
 

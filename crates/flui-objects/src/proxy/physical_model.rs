@@ -434,7 +434,7 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
         field: fn(&mut Self) -> &mut PaintValue<T>,
         value: PaintValue<T>,
     ) -> RenderUpdateImpact {
-        if field(self).paints_alike(&value) {
+        if *field(self) == value {
             return RenderUpdateImpact::NONE;
         }
         let before = self.live_sources();

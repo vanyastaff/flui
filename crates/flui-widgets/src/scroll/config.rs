@@ -9,12 +9,25 @@
 //! the builders. A scroll widget a package writes does the same and gets the
 //! whole vocabulary, and a new setting is one more provided method.
 
+use std::rc::Rc;
+
 use flui_foundation::geometry::Axis;
+use flui_objects::ScrollItems;
 use flui_platform::input::capabilities::PointerKindSet;
 
 use crate::scroll::nested::OverscrollBehavior;
 use crate::scroll::scroll_owner::SharedSnapPolicy;
 use crate::scroll::{ScrollController, SharedScrollPhysics, WheelScrollDistances};
+
+/// The items a scrollable's offset counts, for what moves to one and what names one. A change of
+/// them comes as another value.
+pub(crate) trait CountedItems: ScrollItems {
+    /// Where the first and the last item stand, as Home and End go to them from `from`.
+    fn ends(&self, from: f64) -> Option<[f64; 2]>;
+
+    /// Where the one of `item` nearest to `from` stands; `None` without items.
+    fn offset_of(&self, item: usize, from: f64) -> Option<f64>;
+}
 
 /// How a scroll view scrolls: its controller, axis, direction and the policy
 /// of its gestures. Built through the [`ScrollView`] methods of the widget
@@ -35,6 +48,8 @@ pub struct ScrollViewConfig {
     pub(crate) physics: Option<SharedScrollPhysics>,
     /// Where a release comes to rest, when not where the physics coasts.
     pub(crate) snap: Option<SharedSnapPolicy>,
+    /// The items the offset counts, when it does.
+    pub(crate) items: Option<Rc<dyn CountedItems>>,
     /// Whether this scrollable's remainder goes up its scroll chain.
     pub(crate) overscroll: OverscrollBehavior,
     /// The pointer kinds whose drags and presses the scrollable admits;
@@ -56,6 +71,7 @@ impl Default for ScrollViewConfig {
             reverse: false,
             physics: None,
             snap: None,
+            items: None,
             overscroll: OverscrollBehavior::Auto,
             devices: None,
             wheel_distances: WheelScrollDistances::default(),
