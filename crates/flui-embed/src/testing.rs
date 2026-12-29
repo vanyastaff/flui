@@ -24,6 +24,12 @@ pub fn leave_something_out(painter: &mut crate::EmbeddedPainter) {
     painter.leave_something_out();
 }
 
+/// The texture `painter` keeps a binding of since it was last composited.
+#[cfg(feature = "wgpu-31")]
+pub fn bound_texture(painter: &crate::EmbeddedPainter) -> Option<&flui_engine::wgpu::TextureView> {
+    painter.bound_texture()
+}
+
 /// When `painter` gives back the memory it keeps between frames; `None` once it did.
 #[cfg(feature = "wgpu-31")]
 pub fn idle_release_at(painter: &crate::EmbeddedPainter) -> Option<web_time::Instant> {

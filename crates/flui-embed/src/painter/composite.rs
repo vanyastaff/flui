@@ -68,6 +68,20 @@ impl Compositor {
         }
     }
 
+    /// Lets the binding of the texture composited last go where `standing` is another: it would keep
+    /// one the engine replaced until the next pass, which may not come.
+    pub(super) fn keep_only(&mut self, standing: Option<&wgpu::TextureView>) {
+        if self.bound.as_ref().map(|(of, _)| of) != standing {
+            self.bound = None;
+        }
+    }
+
+    /// The texture a binding is kept of.
+    #[cfg(feature = "testing")]
+    pub(super) fn bound(&self) -> Option<&wgpu::TextureView> {
+        self.bound.as_ref().map(|(of, _)| of)
+    }
+
     /// Records the pass that blends `texture` over the whole of `target`, a view in `format`.
     /// Light is blended with light and an encoded colour with encoded ones, as the target's own are.
     pub(super) fn composite(
