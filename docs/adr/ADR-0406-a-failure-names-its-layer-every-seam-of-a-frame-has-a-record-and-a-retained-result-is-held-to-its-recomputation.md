@@ -369,7 +369,7 @@ image as before. It gains `record`, and beside it stands `Present`, the renderer
 // flui_layer::testing, re-exported by flui_testing::frame
 pub struct RasterImage { pub width: u32, pub height: u32, pub rgba: Vec<u8> }
 
-/// The scene, its tracks at rest, the damage `RasterBase` composed for it and the external
+/// The scene, the damage `RasterBase` composed for it and the external
 /// textures with a new image.
 pub struct WindowFrame<'a> {
     pub version: &'a SceneVersion,

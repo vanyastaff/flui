@@ -1249,7 +1249,7 @@ mod tests {
     use super::{HeadlessHost, HeadlessWindow};
 
     /// A renderer that draws nothing, lists the textures each frame gave it an image of, and panics
-    /// in a frame while the flag is set.
+    /// in a frame with a texture while the flag is set.
     struct TexturesGiven {
         given: Rc<RefCell<Vec<Vec<TextureId>>>>,
         panics: Rc<Cell<bool>>,
@@ -1267,7 +1267,10 @@ mod tests {
             self.given
                 .borrow_mut()
                 .push(frame.textures.changed().collect());
-            assert!(!self.panics.get(), "the device panicked");
+            assert!(
+                frame.textures.is_empty() || !self.panics.get(),
+                "the device panicked"
+            );
             Ok(flui_foundation::RasterCounters::default())
         }
 
@@ -1377,8 +1380,8 @@ mod tests {
     /// A renderer that panics in a frame raises from the pump, is not drawn over, and the one opened
     /// for the next frame is given the texture image the panicked frame had taken.
     ///
-    /// Fails if the renderer that unwound stays the window's, whose next frame carries no texture, or
-    /// if a panic of the frame drawn again for its late textures leaves the turn unfinished.
+    /// Fails if the renderer that unwound stays the window's, whose next frame carries no texture. With
+    /// a reload the panic is of the frame drawn again for its late textures.
     #[test]
     fn a_renderer_that_panicked_is_replaced_and_given_the_textures_again() {
         for reloads in [false, true] {
@@ -1421,6 +1424,9 @@ mod tests {
             assert!(host.sink().kept_image().expect("drawn").is_err());
 
             panics.set(false);
+            // The frame drawn again was presented already, so no other is owed until one is asked.
+            let reload = host.ui_runtime().command_sender().request_reassemble();
+            reload.expect("the inbox takes the reload");
             for _ in 0..4 {
                 let _ = host.pump(Duration::from_secs(1));
             }

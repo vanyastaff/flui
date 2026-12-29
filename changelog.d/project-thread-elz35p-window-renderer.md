@@ -5,4 +5,4 @@
   frame whose damage missed a changed pixel fails at `Seam::Pixels`, by the row of device pixels.
   The renderer is a `flui_testing::frame::Present`.
 - A frame capture's header says what the window's renderer made of the frame (`CapturedRenderer`,
-  a `renderer=` line), and `TestError::NotDrawn` names a renderer that drew no image to compare.
+  a `renderer=` line), and `TestError::NotDrawn` names a renderer that gave no image to compare.

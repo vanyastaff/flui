@@ -70,7 +70,7 @@ where
     /// # Errors
     ///
     /// [`TestError::Stale`] with the seams the two captures part at,
-    /// [`TestError::NotDrawn`] when the window's renderer drew no image of either frame,
+    /// [`TestError::NotDrawn`] when the window's renderer gave no image of either frame,
     /// [`TestError::NotRecomputed`] when the window would present no frame for the reassemble
     /// (it is hidden) or its UI runtime refused the request (its command inbox is full), and the
     /// errors of [`try_settle`](Self::try_settle), which answer a closed window.
