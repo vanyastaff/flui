@@ -1203,7 +1203,7 @@ fn tab_stops_at_each_wheel_and_the_arrows_turn_the_one_it_stops_at() {
     assert_eq!(bands(&mut t), 2, "the two bands of a ring");
     t.press_keys(&["ArrowDown"]);
     t.pump_for(LONG);
-    rests_on(&mut t, &hours, 8);
+    assert_eq!(hours.selected_item(), Some(8));
 
     t.press_keys(&["Tab"]);
     t.expect(&named("Minutes"), matcher::focused());

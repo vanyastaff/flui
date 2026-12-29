@@ -642,6 +642,14 @@ The pointer recovery row observes the resulting disabled button; it does not
 isolate scheduling order because `InkWell` also schedules pressed-state
 updates before invoking the action.
 
+### The focus follows the end a drawer goes to
+
+`DrawerFocus` holds the scope of the panel. It takes the focus as the drawer starts to open and gives
+it back as it starts to close, so a panel that slides out is no stop of Tab. A drag that crosses the
+middle reports the open state and leaves the focus, which moves with the release: a move builds
+nothing (`drawer_slides_without_rebuilding_per_frame`,
+`an_open_drawer_has_the_focus_until_it_closes`).
+
 ### Drawer release uses admitted gesture policy
 
 Panel translation and scrim opacity consume the controller through
