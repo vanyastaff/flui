@@ -631,7 +631,7 @@ impl DrawBatcher {
     ///
     /// A shader paint with a mask filter reaches here as its coverage in white, from the
     /// painter's `draw_mask_blurred_shader`, which draws the shader through it.
-    fn draw_mask_blurred_path(
+    pub(super) fn draw_mask_blurred_path(
         &mut self,
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
