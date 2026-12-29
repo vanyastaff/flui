@@ -55,6 +55,8 @@ fn only_a_long_text_is_allocated_and_only_once() {
         assert_eq!(spent.allocations, blocks, "from {text:?}");
         let (spent, _) = made(&|| SharedText::from(&owned));
         assert_eq!(spent.allocations, blocks, "from the String {text:?}");
+        let (spent, _) = HeapCounts::during(|| SharedText::from(owned));
+        assert_eq!(spent.allocations, blocks, "of the String {text:?}");
         let (spent, taken) = made(&|| SharedText::from(Arc::clone(&given)));
         assert_eq!(spent.allocations, 0, "from the Arc {text:?}");
         assert_eq!(taken.as_ptr() == given.as_ptr(), blocks == 1, "{text:?}");

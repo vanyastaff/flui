@@ -122,7 +122,7 @@ libfuzzer-sys = { workspace = true }
 default = ["bundled-fonts"]
 # Serialize the style values (colours, borders, decorations, text styles) and the geometry
 # they hold. The display list carries no serde (ADR-0066).
-serde = ["dep:serde", "flui-foundation/serde", "cursor-icon/serde"]
+serde = ["dep:serde", "flui-foundation/serde", "cursor-icon/serde", "smol_str/serde"]
 
 # bundled-fonts: embed Roboto Regular. Every `FontCollection` holds it and
 # binds its generic families to it, and a host feed adds a host face of a

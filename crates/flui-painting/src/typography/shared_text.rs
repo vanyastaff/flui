@@ -20,6 +20,8 @@ use smol_str::SmolStr;
 /// or a span takes `impl Into<SharedText>`, a `&str`, a `String` and an `Arc<str>` all do; the last
 /// keeps its block where the text needs one.
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
 pub struct SharedText(SmolStr);
 
 const _: () = assert!(size_of::<Option<SharedText>>() == 24);
@@ -158,20 +160,5 @@ impl fmt::Debug for SharedText {
 impl fmt::Display for SharedText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
-    }
-}
-
-/// Written as a plain string.
-#[cfg(feature = "serde")]
-impl serde::Serialize for SharedText {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for SharedText {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Cow::<str>::deserialize(deserializer).map(Self::from)
     }
 }
