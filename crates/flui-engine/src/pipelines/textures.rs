@@ -112,6 +112,28 @@ impl TextureCompositePipelines {
         })
     }
 
+    /// The pipeline that draws a pane of glass over what it bends.
+    pub(crate) fn lens(
+        &self,
+        gpu: PipelineDevice<'_>,
+        samples: Samples,
+        depth_use: DepthUse,
+    ) -> wgpu::RenderPipeline {
+        create_instanced_texture_pipeline(
+            gpu,
+            self.surface_format,
+            &self.composite_layout,
+            &BlendAssembly {
+                shader: crate::shaders::TEXTURE_LENS,
+                blend_state: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                entry_point: "fs_main",
+            },
+            "Glass Lens Pipeline",
+            samples,
+            PassDepth::passthrough(depth_use),
+        )
+    }
+
     /// The pipeline that draws a decoded image through a colour filter.
     pub(crate) fn filtered_composite(
         &mut self,

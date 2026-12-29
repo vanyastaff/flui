@@ -230,6 +230,9 @@ objc2-app-kit = { workspace = true, features = [
     "NSPasteboard",
     # Drops on a window (`drag::apple`).
     "NSDragging",
+    "NSDraggingItem",
+    "NSDraggingSession",
+    "NSPasteboardItem",
     "NSGraphics",
     # The menu bar of standard menus (ADR-0535).
     "NSMenu",

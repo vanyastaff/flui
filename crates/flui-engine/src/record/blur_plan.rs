@@ -183,6 +183,25 @@ impl Texels {
         ]
     }
 
+    /// Where the middles of the first and the last texel of `rect` lie, as [`Self::uv`] says it: a
+    /// read held between them takes nothing from outside `rect`.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a coordinate on the texture"
+    )]
+    pub(crate) fn middles_of(self, rect: Rect<f64>) -> [f32; 4] {
+        let [left, top, right, bottom] = self.uv(rect);
+        let (width, height) = self.size();
+        let half = |texels: u32| (0.5 / f64::from(texels)) as f32;
+        let held = |first: f32, last: f32, half: f32| {
+            let middle = first.midpoint(last);
+            ((first + half).min(middle), (last - half).max(middle))
+        };
+        let (left, right) = held(left, right, half(width));
+        let (top, bottom) = held(top, bottom, half(height));
+        [left, top, right, bottom]
+    }
+
     /// The map `scale * at + origin` from a position on these texels'
     /// texture to the position over the same place on `source`'s.
     pub(crate) fn onto(self, source: Self) -> ([f32; 2], [f32; 2]) {

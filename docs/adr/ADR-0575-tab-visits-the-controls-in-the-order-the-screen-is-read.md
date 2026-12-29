@@ -1,14 +1,15 @@
 # ADR-0575: Tab visits the controls in the order the screen is read
 
-- **Status:** Accepted (2026-12-29)
+- **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
 - **Supersedes:** [ADR-0160](ADR-0160-focus-reading-order.md) in full (rows of rectangles, a scope's text
   direction and the direction parameter of a policy);
   [ADR-0226](ADR-0226-semantics-reading-order-and-sibling-barriers.md)'s keyed order of siblings only;
   [ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md)
-  §2 only, for its clause that a subtree under a sort key keeps no record
+  §2 only, for its clause that a subtree under a sort key keeps no record;
+  [ADR-0026](ADR-0026-focus-traversal-seam.md) §2 only, for the signature of a traversal policy
 - **Related:** [ADR-0165](ADR-0165-focus-policy-groups-and-directional-traversal.md) (groups, overrides and
-  arrow keys stay), [ADR-0026](ADR-0026-focus-traversal-seam.md) (the focus tree),
+  arrow keys stay),
   [ADR-0452](ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md)
   §6 (children read among the words of a paragraph)
 

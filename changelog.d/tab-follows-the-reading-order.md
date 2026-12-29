@@ -27,7 +27,7 @@
 
 ### Removed
 
-- **`flui-semantics`**: `SemanticsSortKey`, `SemanticsConfiguration::{set_sort_key, sort_key}` and
-  `SemanticsError::InvalidSortKey`; `Semantics::sort_key` of `flui-widgets`. A rank belongs to the child of
+- **`flui-semantics`**, **`flui-rendering`**: `SemanticsSortKey`, `SemanticsConfiguration::{set_sort_key, sort_key}` and
+  `SemanticsError::InvalidSortKey`. A rank belongs to the child of
   one parent and does not reach past it.
 - **`flui-interaction`**: the alias `RectProvider`, and the text direction of a `FocusScopeNode`.

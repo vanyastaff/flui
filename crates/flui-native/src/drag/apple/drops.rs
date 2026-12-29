@@ -21,7 +21,7 @@ use crate::drag::offers::{OfferTable, format_of, offered_types};
 pub(super) fn offered<'a>(types: impl IntoIterator<Item = &'a str>) -> Vec<TransferFormat> {
     let mut offered: Vec<TransferFormat> = Vec::new();
     for name in offered_types(types) {
-        if let Some(format) = format_of(media_type_of(name))
+        if let Some(format) = format_of(&media_type_of(name))
             && !offered.contains(&format)
         {
             offered.push(format);

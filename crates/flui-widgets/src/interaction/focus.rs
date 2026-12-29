@@ -665,7 +665,7 @@ pub(super) fn render_box_position(
     })
 }
 
-/// Wire `node`'s rect to `anchor`'s render node, for a widget that hosts its
+/// Wire `node`'s position to `anchor`'s render node, for a widget that hosts its
 /// node without a [`Focus`].
 pub fn install_position(
     node: &Rc<FocusNode>,

@@ -14,13 +14,22 @@
 //! The pasteboard holds what was dropped until the next drag replaces it, which its change count
 //! tells; a read after that answers `SourceGone`.
 //!
-//! What a drag offers and where it stands is [`drops`], with no AppKit call, so every host checks
-//! it.
+//! A drag of the application's own starts from the held press's event (`NSDraggingSource`). Its files
+//! and links are read as it starts, since AppKit counts what is dragged by its pasteboard items; every
+//! other representation is asked of the source when a target reads it (`NSPasteboardItemDataProvider`).
+//! Over a view of the application the drag is known by its source object, so its data comes from the
+//! source and not from the pasteboard, a move is permitted, and the source hears of the end once the
+//! target has the data.
+//!
+//! What a drag offers and where it stands is [`drops`], and what a drag of the application holds and how
+//! it ends is [`session`], with no AppKit call, so every host checks them.
 
 #[forbid(unsafe_code)]
 mod drops;
 #[cfg(target_os = "macos")]
 mod macos;
+#[forbid(unsafe_code)]
+mod session;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::AppKitDrops;
