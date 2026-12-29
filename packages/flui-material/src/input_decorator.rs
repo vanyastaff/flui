@@ -16,26 +16,29 @@
 //! desktop, where users often click into a field) must show the focused
 //! treatment, not the hovered one.
 
-use flui_sdk::foundation::Subscription;
-use flui_sdk::foundation::{CreationSite, Listenable};
+use std::rc::Rc;
+
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::geometry::Radius;
 use flui_sdk::painting::styling::{
-    Border, BorderRadius, BorderSide, BorderStyle, BoxDecoration, Color,
+    Border, BorderRadius, BorderSide, BorderStyle, BoxDecoration, Color, FillAndBorder,
 };
 use flui_sdk::painting::typography::TextStyle;
+use flui_sdk::painting::{PaintValue, RecordField};
 use flui_sdk::platform::Brightness;
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
 use flui_sdk::semantics::LiveSetting;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Column, DecoratedBox, ExcludeSemantics, IgnorePointer, MouseRegion, Padding, Semantics, Text,
-    WidgetState, WidgetStates, WidgetStatesController,
+    WidgetState, WidgetStates,
 };
 
 use crate::color_scheme::ColorScheme;
+use crate::painted_control::{PaintedControl, PaintedStyle};
 use crate::theme::Theme;
-use crate::theme_data::InputDecorationThemeData;
+use crate::theme_data::ThemeData;
 
 // ============================================================================
 // InputDecoration
@@ -288,14 +291,14 @@ fn should_show_hint(is_empty: bool, has_label: bool, float: bool) -> bool {
 /// text and whether it is the error line (vs. the helper line), so the
 /// caller can pick [`default_error_style`] vs [`default_helper_style`].
 #[must_use]
-fn helper_or_error_line(decoration: &InputDecoration) -> Option<(&str, bool)> {
+fn helper_or_error_line(decoration: &InputDecoration) -> Option<(&str, SupportingLine)> {
     if let Some(error) = decoration.error_text.as_deref() {
-        Some((error, true))
+        Some((error, SupportingLine::Error))
     } else {
         decoration
             .helper_text
             .as_deref()
-            .map(|helper| (helper, false))
+            .map(|helper| (helper, SupportingLine::Helper))
     }
 }
 
@@ -426,19 +429,173 @@ impl InputDecorator {
     }
 }
 
-/// Persistent state behind [`InputDecorator`] — owns the internal hover
-/// tracking (see the struct doc's "State inputs" section).
+/// What a field's colours and text styles resolve from: the decoration's
+/// states and the parts it shows, and the theme.
+struct FieldStyle {
+    /// The states the view gives: `Disabled`, `Focused` and `Error`. The
+    /// controller holds `Hovered` alone.
+    given: WidgetStates,
+    filled: bool,
+    has_label: bool,
+    has_hint: bool,
+    line: Option<SupportingLine>,
+    theme: Rc<ThemeData>,
+}
+
+/// Which supporting line a field shows below its container.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SupportingLine {
+    Helper,
+    Error,
+}
+
+/// The text styles of the parts a field shows, `None` for a part it does not
+/// show. The build reads them, so a state that moves one builds the field
+/// again: under the M3 defaults only a hover of a field in error does.
+#[derive(Clone, Default, PartialEq)]
+struct FieldTextStyles {
+    label: Option<TextStyle>,
+    hint: Option<TextStyle>,
+    line: Option<TextStyle>,
+}
+
+/// The container's fill and underline, read from the field's source at paint.
+const CONTAINER: RecordField<0> = RecordField;
+
+impl FieldStyle {
+    fn new(view: &InputDecorator, shows_hint: bool, theme: Rc<ThemeData>) -> Self {
+        let decoration = &view.decoration;
+        let mut given = WidgetStates::NONE;
+        if !decoration.enabled {
+            given = given.with_state(WidgetState::Disabled);
+        }
+        if view.focused {
+            given = given.with_state(WidgetState::Focused);
+        }
+        if decoration.error_text.is_some() {
+            given = given.with_state(WidgetState::Error);
+        }
+        Self {
+            given,
+            filled: decoration.filled,
+            has_label: decoration.label_text.is_some(),
+            has_hint: shows_hint,
+            line: helper_or_error_line(decoration).map(|(_, line)| line),
+            theme,
+        }
+    }
+
+    /// The given states with the controller's hover, which a disabled field
+    /// does not show.
+    fn states(&self, hover: WidgetStates) -> WidgetStates {
+        if hover.contains_state(WidgetState::Hovered)
+            && !self.given.contains_state(WidgetState::Disabled)
+        {
+            self.given.with_state(WidgetState::Hovered)
+        } else {
+            self.given
+        }
+    }
+}
+
+impl PaintedStyle for FieldStyle {
+    type Painted = (FillAndBorder,);
+    type Composed = FieldTextStyles;
+
+    const UNRESOLVED: Self::Painted = (FillAndBorder {
+        fill: Color::TRANSPARENT,
+        border: None,
+    },);
+
+    fn resolve(&self, hover: WidgetStates) -> (Self::Painted, FieldTextStyles) {
+        let states = self.states(hover);
+        let colors = &self.theme.color_scheme;
+        let text_theme = &self.theme.text_theme;
+        let theme = self.theme.input_decoration_theme.as_ref();
+
+        let fill = if self.filled {
+            theme
+                .and_then(|theme| theme.fill_color.as_ref())
+                .map_or_else(
+                    || Some(default_fill_color(colors, &states)),
+                    |p| p.resolve(&states),
+                )
+                .unwrap_or(Color::TRANSPARENT)
+        } else {
+            Color::TRANSPARENT
+        };
+        let fill = hover_blended_fill(
+            fill,
+            colors.brightness,
+            self.filled,
+            !states.contains_state(WidgetState::Disabled),
+            states.contains_state(WidgetState::Hovered),
+        );
+        let indicator = theme
+            .and_then(|theme| theme.active_indicator.as_ref())
+            .map_or_else(
+                || Some(default_active_indicator(colors, &states)),
+                |p| p.resolve(&states),
+            )
+            .unwrap_or_else(BorderSide::none);
+        let container = FillAndBorder {
+            fill,
+            border: Some(Border::new(None, None, Some(indicator), None)),
+        };
+
+        let label = self.has_label.then(|| {
+            theme
+                .and_then(|theme| theme.label_style.as_ref())
+                .map_or_else(
+                    || {
+                        let base = text_theme.body_large.clone().unwrap_or_default();
+                        Some(default_label_style(colors, base, &states))
+                    },
+                    |p| p.resolve(&states),
+                )
+                .unwrap_or_default()
+        });
+        let hint = self.has_hint.then(|| {
+            theme
+                .and_then(|theme| theme.hint_style.as_ref())
+                .map_or_else(
+                    || Some(default_hint_style(colors, &states)),
+                    |p| p.resolve(&states),
+                )
+                .unwrap_or_default()
+        });
+        let line = self.line.map(|line| {
+            let base = || text_theme.body_small.clone().unwrap_or_default();
+            match line {
+                SupportingLine::Error => theme
+                    .and_then(|theme| theme.error_style.as_ref())
+                    .map_or_else(
+                        || Some(default_error_style(colors, base())),
+                        |p| p.resolve(&states),
+                    ),
+                SupportingLine::Helper => theme
+                    .and_then(|theme| theme.helper_style.as_ref())
+                    .map_or_else(
+                        || Some(default_helper_style(colors, base(), &states)),
+                        |p| p.resolve(&states),
+                    ),
+            }
+            .unwrap_or_default()
+        });
+        ((container,), FieldTextStyles { label, hint, line })
+    }
+}
+
+/// Persistent state behind [`InputDecorator`]: owns the hover it tracks and
+/// what the field paints for it (see the struct doc's "State inputs" section).
 pub struct InputDecoratorState {
-    hover: WidgetStatesController,
-    /// Rebuilds the decorator on every change of `hover`; detaches when the
-    /// state drops.
-    _hover_listener: Subscription,
+    control: PaintedControl<FieldStyle>,
 }
 
 impl std::fmt::Debug for InputDecoratorState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("InputDecoratorState")
-            .field("hover", &self.hover.value())
+            .field("hover", self.control.states())
             .finish_non_exhaustive()
     }
 }
@@ -447,16 +604,9 @@ impl StatefulView for InputDecorator {
     type State = InputDecoratorState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let hover = WidgetStatesController::default();
-        // ADR-0018: fired from the hover-controller listener, never from
-        // `build`.
-        let rebuild = ctx.rebuild_handle();
-        let hover_listener = hover.listen(std::rc::Rc::new(move || {
-            rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
-        }));
         InputDecoratorState {
-            hover,
-            _hover_listener: hover_listener,
+            // The states the view gives reach the style, not the controller.
+            control: PaintedControl::mount(false, true, ctx),
         }
     }
 }
@@ -464,91 +614,31 @@ impl StatefulView for InputDecorator {
 impl ViewState<InputDecorator> for InputDecoratorState {
     fn build(&self, view: &InputDecorator, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = Theme::of(ctx);
-        let colors = theme.color_scheme;
-        let text_theme = theme.text_theme.clone();
-        let decoration_theme: InputDecorationThemeData =
-            theme.input_decoration_theme.clone().unwrap_or_default();
         let decoration = &view.decoration;
-
-        // Widget state set: disabled, focused, hovering (already
-        // enabled-gated), error.
-        let is_hovering =
-            decoration.enabled && self.hover.value().contains_state(WidgetState::Hovered);
-        let mut states = WidgetStates::NONE;
-        if !decoration.enabled {
-            states = states.with_state(WidgetState::Disabled);
-        }
-        if view.focused {
-            states = states.with_state(WidgetState::Focused);
-        }
-        if is_hovering {
-            states = states.with_state(WidgetState::Hovered);
-        }
-        if decoration.error_text.is_some() {
-            states = states.with_state(WidgetState::Error);
-        }
-
-        // Fill + hover blend.
-        let fill_color = if decoration.filled {
-            decoration_theme
-                .fill_color
-                .as_ref()
-                .map_or_else(
-                    || Some(default_fill_color(&colors, &states)),
-                    |p| p.resolve(&states),
-                )
-                .unwrap_or(Color::TRANSPARENT)
-        } else {
-            Color::TRANSPARENT
-        };
-        let blended_fill = hover_blended_fill(
-            fill_color,
-            colors.brightness,
-            decoration.filled,
-            decoration.enabled,
-            is_hovering,
-        );
-
-        // Bottom underline indicator.
-        let indicator = decoration_theme
-            .active_indicator
-            .as_ref()
-            .map_or_else(
-                || Some(default_active_indicator(&colors, &states)),
-                |p| p.resolve(&states),
-            )
-            .unwrap_or_else(BorderSide::none);
-
-        // The 4dp radius is of the top corners, so the underline below the square bottom ones is
-        // a straight line, as `UnderlineInputBorder` draws it under a rounded fill.
-        let box_decoration = BoxDecoration::new()
-            .set_color(Some(blended_fill))
-            .set_border_radius(Some(BorderRadius::top(Radius::circular(4.0))))
-            .set_border(Some(Border::new(None, None, Some(indicator), None)));
-
         let content_padding = decoration
             .content_padding
-            .or(decoration_theme.content_padding)
+            .or_else(|| theme.input_decoration_theme.as_ref()?.content_padding)
             .unwrap_or_else(default_content_padding);
 
         // Label / hint rows.
-        let has_label = decoration.label_text.is_some();
         let float = label_should_float(view.is_empty, view.focused, decoration.enabled);
-        let show_hint = should_show_hint(view.is_empty, has_label, float);
+        let hint_text = decoration
+            .hint_text
+            .clone()
+            .filter(|_| should_show_hint(view.is_empty, decoration.label_text.is_some(), float));
+        let styles = self
+            .control
+            .compose(FieldStyle::new(view, hint_text.is_some(), theme));
+
+        // The 4dp radius is of the top corners, so the underline below the square bottom ones is
+        // a straight line, as `UnderlineInputBorder` draws it under a rounded fill.
+        let box_decoration =
+            BoxDecoration::new().set_border_radius(Some(BorderRadius::top(Radius::circular(4.0))));
 
         let mut rows: Vec<BoxedView> = Vec::new();
-        if let Some(label_text) = decoration.label_text.clone() {
-            let base_label_style = decoration_theme.label_style.as_ref().map_or_else(
-                || {
-                    Some(default_label_style(
-                        &colors,
-                        text_theme.body_large.clone().unwrap_or_default(),
-                        &states,
-                    ))
-                },
-                |p| p.resolve(&states),
-            );
-            let mut label_style = base_label_style.unwrap_or_default();
+        if let (Some(label_text), Some(mut label_style)) =
+            (decoration.label_text.clone(), styles.label)
+        {
             if float {
                 // Flutter's `_kFinalLabelScale` (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/input_decorator.dart:42`) —
                 // applied as a snap, not Flutter's
@@ -566,15 +656,7 @@ impl ViewState<InputDecorator> for InputDecoratorState {
                     .boxed(),
             );
         }
-        if show_hint && let Some(hint_text) = decoration.hint_text.clone() {
-            let hint_style = decoration_theme
-                .hint_style
-                .as_ref()
-                .map_or_else(
-                    || Some(default_hint_style(&colors, &states)),
-                    |p| p.resolve(&states),
-                )
-                .unwrap_or_default();
+        if let (Some(hint_text), Some(hint_style)) = (hint_text, styles.hint) {
             // A field that names itself announces the hint as its
             // placeholder; otherwise the hint stays readable here.
             rows.push(
@@ -591,8 +673,8 @@ impl ViewState<InputDecorator> for InputDecoratorState {
         let content = Padding::new(content_padding)
             .child(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Start));
 
-        let hover_on_enter = self.hover.clone();
-        let hover_on_exit = self.hover.clone();
+        let hover_on_enter = self.control.states().clone();
+        let hover_on_exit = self.control.states().clone();
 
         let container = MouseRegion::new()
             .on_enter(move |_ctx, _device, _offset| {
@@ -601,27 +683,24 @@ impl ViewState<InputDecorator> for InputDecoratorState {
             .on_exit(move |_ctx, _device, _offset| {
                 hover_on_exit.update(WidgetState::Hovered, false);
             })
-            .child(DecoratedBox::new(box_decoration).child(content))
+            .child(
+                DecoratedBox::new(box_decoration)
+                    .fill_and_border(PaintValue::live(
+                        Rc::clone(self.control.source()),
+                        CONTAINER,
+                    ))
+                    .child(content),
+            )
             .boxed();
 
         // The supporting line sits below the container, outside the box whose
         // bottom border is the indicator — see "Supporting line" in
         // [`InputDecorator`]'s docs.
         let mut column = vec![container];
-        if let Some((line_text, is_error)) = helper_or_error_line(decoration) {
-            let base = text_theme.body_small.unwrap_or_default();
-            let style = if is_error {
-                decoration_theme.error_style.as_ref().map_or_else(
-                    || Some(default_error_style(&colors, base)),
-                    |p| p.resolve(&states),
-                )
-            } else {
-                decoration_theme.helper_style.as_ref().map_or_else(
-                    || Some(default_helper_style(&colors, base, &states)),
-                    |p| p.resolve(&states),
-                )
-            }
-            .unwrap_or_default();
+        if let (Some((line_text, line)), Some(style)) =
+            (helper_or_error_line(decoration), styles.line)
+        {
+            let is_error = line == SupportingLine::Error;
             let line = Padding::new(supporting_line_padding(content_padding))
                 .child(Text::new(line_text.to_string()).style(style));
             // An error is announced when it appears, without the user moving

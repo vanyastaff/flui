@@ -309,11 +309,12 @@ struct FabElevation {
 
 impl PaintedStyle for FabElevation {
     type Painted = (f64,);
+    type Composed = ();
 
     const UNRESOLVED: (f64,) = (0.0,);
 
-    fn resolve(&self, states: WidgetStates) -> (f64,) {
-        (resolve_elevation(&states, self.enabled),)
+    fn resolve(&self, states: WidgetStates) -> (Self::Painted, ()) {
+        ((resolve_elevation(&states, self.enabled),), ())
     }
 }
 
