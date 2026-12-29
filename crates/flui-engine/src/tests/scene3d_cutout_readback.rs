@@ -110,13 +110,6 @@ fn a_cut_out_ends_where_its_alpha_meets_the_cutoff() {
 /// -    return select(there, clamp((alpha - cutoff) / ramp + 0.5, 0.0, 1.0), ramp > 1e-4);
 /// +    return clamp((alpha - cutoff) / max(ramp, 1e-4) + 0.5, 0.0, 1.0);
 /// ```
-///
-/// Red-check: the ramp reaches past an empty texel and a full one
-/// ```diff
-/// src/shaders/scene3d/pbr.wgsl
-/// -    let ramp = min(change, 2.0 * min(cutoff, 1.0 - cutoff));
-/// +    let ramp = change;
-/// ```
 #[test]
 fn a_texel_is_there_or_not() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -148,22 +141,47 @@ fn a_texel_is_there_or_not() {
     }
 }
 
+/// A pixel in the middle of a full texel is covered, and one in the middle of an empty texel is
+/// not, also where the alpha jumps between the two and the cutoff is near to one of them.
+///
+/// Red-check: the ramp reaches past an empty texel and a full one
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let ramp = min(change, 2.0 * min(cutoff, 1.0 - cutoff));
+/// +    let ramp = change;
+/// ```
+#[test]
+fn the_ramp_of_an_edge_ends_at_an_empty_texel_and_a_full_one() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    // The jump lies between two pixels that take their derivative together.
+    // An anisotropic sampler takes some of the neighbour, which is a sample of the four at most.
+    let image = alphas(|x, _| if x < 81 { 0 } else { 255 });
+    for cutoff in [0.2, 0.8] {
+        let scene = unlit(front_orthographic())
+            .with_msaa_samples(4)
+            .with_instance(wall(cutout(image.clone(), cutoff, [GLOW; 3])));
+        let shares = shares(&render_160x100(&renderer, scene), 50);
+        for (x, share) in shares.iter().enumerate() {
+            let want = if x < 81 { 0.0 } else { 1.0 };
+            assert!(
+                (share - want).abs() < 0.3,
+                "cutoff {cutoff}, pixel {x}: {share}"
+            );
+        }
+    }
+}
+
 /// Two leaves of one mesh hide each other the same whichever of them the mesh lists first: a pixel
 /// the edge of the near one covers in part shows the far one through it. A painted surface shows
 /// what was drawn before it.
 ///
-/// Red-check: the light drawn without the depth of the near leaf
+/// Red-check: the light drawn over the near leaf
 /// ```diff
 /// src/replay/scene3d/cutouts.rs
-/// -            depth: Some(build(
-/// +            depth: None.and(Some(build(
-/// @@
-/// -                depth(true),
-/// -                4,
-/// -            )),
-/// +                depth(true),
-/// +                4,
-/// +            ))),
+/// -                    depth_compare: Some(wgpu::CompareFunction::Equal),
+/// +                    depth_compare: Some(wgpu::CompareFunction::Always),
 /// ```
 #[test]
 fn the_leaves_of_a_mesh_hide_each_other_in_any_order() {
@@ -357,6 +375,6 @@ fn an_opaque_material_ignores_its_alpha() {
     };
     let whole = draw([255; 4], 1.0);
     assert!(pixel_at(&whole, 160, 80, 50)[0] > 100);
-    assert!(draw([0, 5, 128, 255], 1.0) == whole, "the texels' alpha");
+    assert!(draw([0, 0, 128, 255], 1.0) == whole, "the texels' alpha");
     assert!(draw([255; 4], 0.3) == whole, "the base colour's alpha");
 }

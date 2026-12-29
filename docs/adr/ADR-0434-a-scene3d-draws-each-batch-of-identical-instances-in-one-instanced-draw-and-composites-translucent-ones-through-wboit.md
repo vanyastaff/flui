@@ -2,10 +2,13 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
-- **Revised:** 2026-12-29: §1, textured opaque batches are drawn from the farthest; §2, the matrices
+- **Revised:** 2026-12-29: §1, painted batches are drawn from the farthest; §2, the matrices
   of the shadow views lie in the region (ADR-0573); §2 and §3, cards too are instances with kept groups.
 - **Supersedes:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   §3 only (per-instance uniforms at dynamic offsets, a bind group per material created each frame)
+- **Superseded-by:** [ADR-0580](ADR-0580-a-material-states-how-its-alpha-is-read-and-a-cut-out-settles-its-depth-before-it-is-shaded.md)
+  for §1 (what sets batches apart, the order of the opaque pass) and §4 (which materials are
+  translucent) only
 - **Related:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md)
   (3D scenes as commands of a canvas), [ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md)
   (the passes of a scene and their targets), [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
@@ -62,15 +65,16 @@ Chosen: option 2 for instances, WBOIT for translucency.
 ### §1 Batches
 
 `InstanceBatcher` (`scene3d/batches.rs`) groups a scene's instances by
-`BatchKey { mesh, translucent, material, double_sided }`, the derived order putting a mesh's
+`BatchKey { mesh, kind, material, double_sided }`, the derived order putting a mesh's
 batches side by side. Each batch is one `draw_indexed(0..index_count, 0, 0..n)` in its pass; the
-shadow pass, which reads the model matrix alone, draws each mesh once over the run of its batches.
+shadow pass, which reads the model matrix alone, draws each mesh once over the run of its batches but
+those of cut-outs (ADR-0580 §3).
 The instance buffer is bound from the batch's first record, so every draw's instance range starts
 at zero and no backend needs `first_instance`.
 
-The opaque pass draws the batches without a base colour texture first, then the others from the
-farthest: an opaque material writes depth where its texture covers a pixel in part (a soft edge of a
-live surface, a cut-out of an image), and what is behind has to be there by then. The instances of such
+The opaque pass draws the solid batches first, the cut-outs, then the painted ones from the
+farthest: a painted material writes depth where its texture covers a pixel in part (a soft edge of a
+live surface or of an image), and what is behind has to be there by then. The instances of such
 a batch lie from the farthest as well. The distance of an instance is that of its mesh's middle along the
 camera's sight, and that of a batch is its farthest. Meshes are ordered as wholes, so an order that
 differs from pixel to pixel, as of two that cross or of a small one over the far part of a large one, and
@@ -109,7 +113,7 @@ buffer alive. The recording receives clones and creates none.
 
 ### §4 Translucent instances through WBOIT
 
-An instance whose material blends or whose base alpha is below one joins a translucent batch.
+An instance whose material is translucent (ADR-0580 §1) joins a translucent batch.
 After the opaque pass, a WBOIT accumulation pass draws those batches with the PBR shader's
 `fs_wboit` into two targets, testing the opaque depth without writing it, with the weight
 `CardScene3d` uses: `Rgba16Float` holds the summed weighted colour and, in alpha, the share of

@@ -111,11 +111,12 @@ pixel and every picture is still the one the walk draws.
   through, and an answer that would take a whole decoder is "translucent", so a wrong one costs time and
   no picture. An opaque photograph in any of them is read by the sampler.
 - A 3D card's image and a material's base colour are read through the sampler too, from the texture an
-  image shader tiles (`TextureKey::standalone`), so a cut-out in a scene takes nothing from its transparent
-  texels. One that stays straight, of half floats or of blocks, is interpolated there as it is: the 3D
-  shaders have no walk.
+  image shader tiles (`TextureKey::standalone`), so the edge of an image in a scene takes nothing from its
+  transparent texels. One that stays straight, of half floats or of blocks, is interpolated there as it is:
+  the 3D shaders have no walk.
 - A reader of other data than a colour (a slot of a fragment program at `FilterQuality::None`, a material's
-  normal and metallic-roughness maps) asks for `TextureKey::as_given`, which is never premultiplied. The key
+  data maps), or of a colour whose alpha is ignored (a base colour under `AlphaMode::Opaque`, ADR-0580 §1),
+  asks for `TextureKey::as_given`, which is never premultiplied. The key
   says which of the two an entry is, so an image used both ways has two entries, but for a `KTX2` image that
   is opaque or whose blocks the device samples, which has one.
 - `CachedTexture::route` answers `TexelRoute::Sampled` for opaque and premultiplied texels and
