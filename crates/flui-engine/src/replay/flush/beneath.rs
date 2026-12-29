@@ -6,12 +6,15 @@
 
 use std::ops::Range;
 
-use super::{DrawRun, DrawSegment, ExternalImage};
+use super::{DrawRun, DrawSegment};
 use crate::{
     device::{RenderTarget, domain::PreparedCost},
     error::{Error, Result},
     pixel_space::{RootRect, TexelRect},
-    record::{command_ir::RecordedRun, ink::PixelBox},
+    record::{
+        command_ir::{ExternalImage, RecordedRun},
+        ink::PixelBox,
+    },
     replay::{GpuReplay, ReplayContext},
     resources::texture_pool::PooledTexture,
 };

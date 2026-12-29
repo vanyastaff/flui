@@ -17,6 +17,7 @@ mod mask;
 mod mesh_gradient_box;
 mod opacity;
 pub(crate) mod repaint_boundary;
+mod repeating_decorated_box;
 
 pub use annotated_region::AnnotatedRegion;
 pub use backdrop_filter::{BackdropFilter, BackdropGroup, BackdropGroupState};
@@ -32,3 +33,4 @@ pub use mask::Mask;
 pub use mesh_gradient_box::MeshGradientBox;
 pub use opacity::Opacity;
 pub use repaint_boundary::RepaintBoundary;
+pub use repeating_decorated_box::{RepeatingDecoratedBox, RepeatingDecoratedBoxState};

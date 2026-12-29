@@ -664,6 +664,26 @@ impl Image {
         }
     }
 
+    /// The alpha of the pixel at `x` and `y`, or `None` past the image's sides and for `KTX 2.0` blocks.
+    pub(crate) fn alpha_at(&self, x: u32, y: u32) -> Option<f32> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let ImageInner::Pixels { data, format, .. } = &*self.inner else {
+            return None;
+        };
+        let pixel = (y as usize * self.width as usize + x as usize) * format.bytes_per_pixel();
+        match format {
+            ImagePixels::Rgba8 => data.get(pixel + 3).map(|alpha| f32::from(*alpha) / 255.0),
+            ImagePixels::Rgba16Float => {
+                let bits = data.get(pixel + 6..)?.first_chunk::<2>()?;
+                Some(flui_foundation::half_float::decode(u16::from_le_bytes(
+                    *bits,
+                )))
+            }
+        }
+    }
+
     /// Returns a stable pointer-based identity for this image.
     ///
     /// Images that share the same underlying `Arc` (i.e., cloned handles)
