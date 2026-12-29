@@ -3191,14 +3191,14 @@ impl PlatformDragSource for HoardingDragSource {
 /// the window's edge and stays in it. Red-check: drop the press from the
 /// request, or offer the serialized representations unchecked.
 /// ```diff
-/// src/drag/owner.rs
-///  OsDragRequest::new(
+/// src/drag/escalation.rs
+///  let request = OsDragRequest::new(
 ///  terms,
 /// -        press,
 /// +        press.filter(|_| false),
 /// ```
 /// ```diff
-/// src/drag/owner.rs
+/// src/drag/escalation.rs
 /// -        if seen.insert(descriptor.format.essence().to_owned()) {
 /// +        if seen.insert(descriptor.format.essence().to_owned()) || true {
 /// ```
@@ -6928,6 +6928,11 @@ fn lift(f: &Fixture, press: PressId) -> Option<OsDragParts> {
 /// The moves that still come are not its own, and it ends as the platform says.
 ///
 /// Red-check: tell the source that the item left as the lift is answered.
+/// ```diff
+/// src/drag/lift.rs
+/// -        failure.invoke(|| observer.lifted());
+/// +        failure.invoke(|| { observer.lifted(); observer.left() });
+/// ```
 #[test]
 fn a_lift_takes_the_running_drag_of_its_press() {
     for carried in [true, false] {
@@ -7025,6 +7030,11 @@ fn a_lift_leaves_a_drag_that_is_not_its_own_in_the_window() {
 /// host, and the next press is lifted.
 ///
 /// Red-check: answer the request after the panic.
+/// ```diff
+/// src/drag/lift.rs
+/// -        failure.invoke(|| observer.lifted());
+/// +        drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer.lifted())));
+/// ```
 #[test]
 fn a_source_that_panics_at_the_lift_ends_its_drag() {
     struct Panics(Log);
@@ -7068,6 +7078,11 @@ fn a_source_that_panics_at_the_lift_ends_its_drag() {
 /// given nothing, the drag ends cancelled, and the next press is lifted.
 ///
 /// Red-check: answer the request though the arena panicked.
+/// ```diff
+/// src/drag/lift.rs
+/// -        let _ = first.contain(|| gestures.lift(press));
+/// +        drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gestures.lift(press))));
+/// ```
 #[test]
 fn a_start_that_panics_in_the_arena_ends_its_drag() {
     in_lane(|f| {

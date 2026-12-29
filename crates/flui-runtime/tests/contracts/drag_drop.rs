@@ -1415,8 +1415,6 @@ fn pressed_drag(world: &World) -> (Rc<DragSession>, PressId) {
 
 /// The host that asks for the drag of a press waits for the answer inside its own call: the drag
 /// goes with it, and one the owner can only answer later stays in its window for good.
-///
-/// Red-check: let a question that waited run once nobody waits for it.
 fn a_lift_is_answered_in_the_call_or_not_at_all() {
     let (_seen, first) = receiver(None, false);
     let (_unused, second) = receiver(None, false);
@@ -1442,6 +1440,13 @@ fn a_lift_is_answered_in_the_call_or_not_at_all() {
 
 /// While a window's pointer input waits for the tree it shows, its press is not lifted; the next
 /// lift is, once the frame is on screen.
+///
+/// Red-check: ask while the input is held.
+/// ```diff
+/// src/ui_runtime/input.rs
+/// -            if ui_runtime.refuses_input(presentation) || Self::holds_pointer(presentation) {
+/// +            if ui_runtime.refuses_input(presentation) {
+/// ```
 fn a_lift_waits_for_the_tree_on_screen_as_the_input_does() {
     let (_seen, first) = receiver(None, false);
     let (_unused, second) = receiver(None, false);
