@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::BuildPhase;
-use flui_interaction::focus::{FocusNode, FocusScopeNode};
+use flui_interaction::focus::{FocusNode, FocusRequestOutcome, FocusScopeNode};
 use flui_protocol::locator::Locator;
 use flui_protocol::wire::Role;
 use flui_testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
@@ -23,6 +23,10 @@ use flui_widgets::{
 #[derive(Clone, Copy, Debug)]
 struct Save;
 impl Intent for Save {}
+
+#[derive(Clone, Copy, Debug)]
+struct Leave;
+impl Intent for Leave {}
 
 type Log = Rc<RefCell<Vec<&'static str>>>;
 
@@ -237,28 +241,89 @@ fn the_page_inside_the_focused_scope_counts() {
     t.finish();
 }
 
-/// A widget that had the focus as it mounted had it.
+/// A widget that had the focus as it mounted had it, also one that was asked
+/// to take it before that and has no bindings yet as it does.
 #[test]
 fn the_focus_a_page_begins_with_counts() {
+    for is_asked_before in [false, true] {
+        let written = Log::default();
+        let node = FocusNode::with_debug_label("first");
+        if is_asked_before {
+            assert_eq!(node.request_focus(), FocusRequestOutcome::Queued);
+        }
+        let word = Rc::clone(&written);
+        let first = Focus::new(SizedBox::new(120.0, 40.0))
+            .focus_node(Rc::clone(&node))
+            .autofocus(!is_asked_before);
+        let first = Actions::new(first).action(CallbackAction::new(move |_ctx, _: &Save| {
+            word.borrow_mut().push("first saved");
+        }));
+        let other = FocusNode::with_debug_label("other");
+        let mut t = mount(Column::new(vec![
+            first.of_page().boxed(),
+            editor(&written, "other saved", &other).of_page().boxed(),
+        ]));
+        assert!(node.has_primary_focus());
+        node.unfocus();
+        settle(&mut t);
+        save_by_key(&mut t);
+        assert_eq!(
+            log(&written),
+            ["first saved"],
+            "asked before: {is_asked_before}"
+        );
+        t.finish();
+    }
+}
+
+/// A menu opened from another one acts on the page both of them cover.
+#[test]
+fn a_menu_after_another_acts_on_the_page_under_them() {
     let written = Log::default();
-    let node = FocusNode::with_debug_label("first");
-    let word = Rc::clone(&written);
-    let first = Focus::new(SizedBox::new(120.0, 40.0))
-        .focus_node(Rc::clone(&node))
-        .autofocus(true);
-    let first = Actions::new(first).action(CallbackAction::new(move |_ctx, _: &Save| {
-        word.borrow_mut().push("first saved");
-    }));
-    let other = FocusNode::with_debug_label("other");
+    let node = FocusNode::with_debug_label("editor");
+    let page = editor(&written, "saved", &node).of_page();
+    let app = WidgetsApp::new(page).builder(|_ctx, pages| {
+        MenuBar::new(pages.expect("the application has pages"))
+            .file([GestureCommand::new("Leave", Leave).into()])
+            .menu("Tools", [GestureCommand::new("Save", Save).into()])
+            .boxed()
+    });
+    let mut t = Tester::mount_in(app, TestWindow::new(WindowSpec::new(500, 300)));
+    settle(&mut t);
+    for key in ["F10", "ArrowDown", "ArrowRight", "Enter"] {
+        t.press_keys(&[key]);
+        settle(&mut t);
+    }
+    assert_eq!(log(&written), ["saved"]);
+    t.finish();
+}
+
+/// A page that went away with no menu open is no page any more, though it had
+/// the focus last: Save is the other's.
+#[test]
+fn a_page_that_went_away_leaves_the_menus_to_the_other() {
+    let written = Log::default();
+    let shown = SharedSignal::new(true);
+    let (left, right) = (
+        FocusNode::with_debug_label("left"),
+        FocusNode::with_debug_label("right"),
+    );
     let mut t = mount(Column::new(vec![
-        first.of_page().boxed(),
-        editor(&written, "other saved", &other).of_page().boxed(),
+        Pane {
+            shown: shown.clone(),
+            editor: editor(&written, "left saved", &left).of_page().boxed(),
+        }
+        .boxed(),
+        editor(&written, "right saved", &right).of_page().boxed(),
     ]));
-    assert!(node.has_primary_focus());
-    node.unfocus();
+    let _ = left.request_focus();
+    left.unfocus();
+    settle(&mut t);
+    shown.set(false);
     settle(&mut t);
     save_by_key(&mut t);
-    assert_eq!(log(&written), ["first saved"]);
+    choose_save(&mut t);
+    assert_eq!(log(&written), ["right saved", "right saved"]);
     t.finish();
 }
 
