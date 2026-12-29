@@ -333,6 +333,17 @@ fn a_standing_image_is_drawn_by_its_frames_alone() {
             },
             SlotConfig::default(),
         ),
+        standing.context.attach(
+            SlotId::new_gen(
+                slot.index() + 2,
+                flui_foundation::generation::Generation::FIRST,
+            ),
+            SlotTarget::Standing {
+                size: DeviceSize::new(4, 4),
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            },
+            SlotConfig::default(),
+        ),
     ];
     for refused in refused {
         assert!(

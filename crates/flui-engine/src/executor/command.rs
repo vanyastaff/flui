@@ -164,7 +164,8 @@ pub enum SlotTarget {
     Standing {
         /// The image's size in device pixels.
         size: DeviceSize,
-        /// An RGBA8, BGRA8 or `Rgba16Float` colour format.
+        /// `Rgba8Unorm`, `Bgra8Unorm` or `Rgba16Float`. The colours stored are sRGB-encoded and
+        /// premultiplied by alpha, so an sRGB format, which encodes what it stores, is refused.
         format: wgpu::TextureFormat,
     },
 }
