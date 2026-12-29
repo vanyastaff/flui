@@ -56,7 +56,8 @@ while IFS= read -r package; do packages+=("$package"); done < <(
       . as $dir | $m[0].packages[] | select(.manifest_path == $dir + "/Cargo.toml") | .name')
 
 back=$(git symbolic-ref -q --short HEAD || echo "$head")
-trap 'git merge --abort 2>/dev/null || true; git checkout -q "$back"' EXIT
+stubs=()
+trap 'git merge --abort 2>/dev/null || true; git checkout -q "$back"; rm -f ${stubs[@]+"${stubs[@]}"}' EXIT
 git checkout -q --detach
 if ! git merge -q --no-edit "$main"; then
   echo "merge-check: main conflicts with the change; merge it into the branch" >&2
@@ -99,11 +100,34 @@ if [ ${#packages[@]} -gt 0 ]; then
   if printf '%s\n' "${packages[@]}" | grep -qx flui-native; then
     check 'flui-native with no feature' \
       "${cargo[@]}" clippy -q --locked --lib -p flui-native --no-default-features -- -D warnings
-    # iOS is left out: a dependency compiles Objective-C, which needs Xcode.
-    for target in x86_64-pc-windows-msvc aarch64-apple-darwin aarch64-linux-android; do
+
+    # The C compiler and the archiver of a host this machine cannot build for, for the assembly a
+    # test dependency compiles: clippy links nothing, so an empty file does.
+    stub=$(mktemp)
+    stubs+=("$stub")
+    cat > "$stub" <<'STUB'
+#!/bin/sh
+before=
+for argument in "$@"; do
+  case "$argument" in
+    -out:*|/OUT:*) printf '!<arch>\n' > "${argument#?????}" ;;
+    *) if [ "$before" = -o ]; then : > "$argument"; fi ;;
+  esac
+  before=$argument
+done
+STUB
+    chmod +x "$stub"
+    # Windows with its tests, which hold what every host but Linux leaves out; the other two as an
+    # application builds them. iOS stays the full lane's: a dependency needs Xcode's SDK.
+    for host in x86_64-pc-windows-msvc:--all-targets aarch64-apple-darwin:--lib aarch64-linux-android:--lib; do
+      target=${host%%:*} name=${host%%:*}
+      name=${name//-/_}
       rustup target add "$target" 2>/dev/null
+      # A false positive in std's own macro there: rust-lang/rust-clippy#13422.
       check "flui-native for $target" \
-        "${cargo[@]}" clippy -q --locked --lib -p flui-native --target "$target" -- -D warnings
+        env "CC_$name=$stub" "CXX_$name=$stub" "AR_$name=$stub" \
+        "${cargo[@]}" clippy -q --locked "${host#*:}" -p flui-native --target "$target" -- \
+        -D warnings -A clippy::missing_const_for_thread_local
     done
   fi
 fi
