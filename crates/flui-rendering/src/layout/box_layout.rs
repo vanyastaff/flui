@@ -235,7 +235,7 @@ pub(super) trait Walk: std::fmt::Debug {
 pub(super) struct Commit<'a> {
     /// Borrowed for one call at a time: the layout of a child has a context of its own.
     walk: RefCell<&'a mut (dyn ErasedBoxLayoutContext + 'a)>,
-    /// Where the run placed the only child.
+    /// Where the run placed the first child.
     placed: Cell<Option<Rect>>,
     /// The kind of the box, for the error that blames it.
     kind: &'static str,
@@ -253,7 +253,7 @@ impl<'a> Commit<'a> {
         }
     }
 
-    /// Where the run placed the only child; `None` for one it hid.
+    /// Where the run placed the first child; `None` for one it hid.
     pub(super) fn placed(&self) -> Option<Rect> {
         self.placed.get()
     }
@@ -309,7 +309,9 @@ impl Walk for Commit<'_> {
         let at = shown.origin();
         let at = Offset::new(at.x, at.y);
         self.walk.borrow_mut().position_child(slot, at);
-        self.placed.set(Some(shown));
+        if slot == 0 {
+            self.placed.set(Some(shown));
+        }
     }
 }
 
@@ -322,7 +324,7 @@ pub(super) struct Question<'a> {
     ask: RefCell<&'a mut AskChild<'a>>,
     /// Whether a line of the box is asked for, so that the children that decide no size count too.
     asks_line: bool,
-    /// The only child, as the run placed it: the room it had and where its top is.
+    /// The first child, as the run placed it: the room it had and where its top is.
     placed: Cell<Option<(Room, f64)>>,
 }
 
@@ -342,7 +344,7 @@ impl<'a> Question<'a> {
         question
     }
 
-    /// The distance from the top of the box to the line of its only child, where the run placed
+    /// The distance from the top of the box to the line of its first child, where the run placed
     /// that child.
     pub(super) fn line_of_child(&self, kind: TextBaseline) -> RenderResult<Option<f64>> {
         let Some((room, top)) = self.placed.get() else {
@@ -408,8 +410,10 @@ impl Walk for Question<'_> {
         !self.asks_line
     }
 
-    fn place(&self, _: usize, room: Room, shown: Rect) {
-        self.placed.set(Some((room, shown.origin().y)));
+    fn place(&self, slot: usize, room: Room, shown: Rect) {
+        if slot == 0 {
+            self.placed.set(Some((room, shown.origin().y)));
+        }
     }
 }
 

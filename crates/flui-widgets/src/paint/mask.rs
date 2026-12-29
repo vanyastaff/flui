@@ -3,7 +3,7 @@
 use flui_foundation::CreationSite;
 use flui_objects::RenderMask;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, impl_render_view};
 
 /// Shows its child through another widget: each pixel of the child is multiplied by the alpha the
 /// mask has there. Text filled with a picture, an avatar cut by an icon, an edge that fades out.
@@ -48,23 +48,16 @@ impl Mask {
     }
 }
 
-impl RenderView for Mask {
+impl ConfiguredView for Mask {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderMask;
+    type Render = RenderMask;
 
-    fn create_render_object(
+    fn configure(
         &self,
         _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        RenderMask::new()
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        _render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        flui_rendering::RenderUpdateImpact::NONE
+        _shown: Option<&RenderMask>,
+    ) -> RenderMask {
+        RenderMask
     }
 
     /// A mask with no child to show mounts nothing.

@@ -16804,6 +16804,35 @@ fn harness_render_animated_size_follows_a_child_that_animates_itself() {
     }
 }
 
+/// A box whose motion changes its registry goes by the new one at its next resize, updated or not.
+fn harness_render_animated_size_goes_by_the_registry_its_motion_has() {
+    let (mut size, driver, _) = animated_size_motion();
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(RenderAnimatedSize::new(
+            size.handle(),
+            linear_run(),
+        )))
+        .label("root")
+        .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("child")),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let mut resized = |extent: f64| {
+        run.update::<RenderColoredBox>(run.id("child"), |child| {
+            let _ = child.set_preferred_size(Size::new(extent, extent));
+        });
+        run.pump();
+        let shown = run.box_geometry(run.root()).width;
+        run.pump();
+        shown
+    };
+    size.rebind(None).expect("nothing is registered");
+    assert_eq!(resized(30.0), 30.0, "without a registry it lands at once");
+    size.rebind(Some(driver.vsync())).expect("a seat is free");
+    assert_eq!(resized(60.0), 30.0, "with one it is on its way");
+    assert!(driver.vsync().has_running());
+}
+
 /// A curve that panics while the owner is taken out for a motion change
 /// leaves the owner in place: the next resize still animates.
 fn harness_render_animated_size_keeps_its_owner_through_a_curve_panic() {
@@ -22416,6 +22445,10 @@ fn family_animation() {
                 harness_render_animated_size_follows_a_child_that_animates_itself,
             ),
             (
+                "render_animated_size_goes_by_the_registry_its_motion_has",
+                harness_render_animated_size_goes_by_the_registry_its_motion_has,
+            ),
+            (
                 "render_animated_size_keeps_its_owner_through_a_curve_panic",
                 harness_render_animated_size_keeps_its_owner_through_a_curve_panic,
             ),
@@ -23337,6 +23370,10 @@ fn family_blend_group() {
             (
                 "blend_group_with_no_child_pushes_no_layer",
                 blend_group::harness_blend_group_with_no_child_pushes_no_layer,
+            ),
+            (
+                "mask_with_no_child_pushes_no_layer",
+                blend_group::harness_mask_with_no_child_pushes_no_layer,
             ),
             (
                 "mask_opens_a_clip_and_two_groups",
