@@ -50,8 +50,8 @@ use objc2::runtime::AnyObject;
 
 use super::client::{DocumentChange, InputContext, MarkedText, TextClient};
 use super::secure_input::SecureHold;
+use crate::owner::apple::macos::ContentViewRef;
 use crate::owner::apple::macos::content_view::{ViewText, with_content_view};
-use crate::owner::apple::macos::{ContentViewRef, on_owner_thread};
 
 // ============================================================================
 // TextView — one content view's text input
@@ -272,7 +272,7 @@ impl ViewText for TextView {
 /// One macOS window's text position: its content view's [`TextClient`],
 /// handed to the presentation as the window's store host.
 pub struct MacOSTextInput {
-    /// The window's content view, with its owner lane and whether it has
+    /// The window's content view, and whether it has
     /// closed.
     ///
     /// The view is not retained: the position borrows the window it was made
@@ -307,7 +307,7 @@ impl crate::text::TextInput for MacOSTextInput {
     /// The content view's client, on the owner thread while the window is
     /// open; `None` otherwise.
     fn window_text_input(&self) -> Option<crate::text::WindowTextInput> {
-        if self.is_closed() || !on_owner_thread(self.window.owner, self.window.owner_is_main) {
+        if self.is_closed() || objc2::MainThreadMarker::new().is_none() {
             return None;
         }
         // SAFETY: the view is alive for the lifetime of the window this
