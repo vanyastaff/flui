@@ -333,7 +333,7 @@ contained where a panic in `value()` is. A paused run is still a run, so its tra
 `moving`.
 
 **One owner of the layer-or-offset fork.** One function answers whether a matrix is carried as
-a layer, and every render object that splits on a translation asks it:
+a layer, and every render object that shows a translation at rest without one asks it:
 
 ```rust
 // flui-rendering, traits/paint_effects.rs
@@ -361,8 +361,9 @@ impl Transform { pub fn motion(self, motion: Motion) -> Self; }
 impl Container { pub fn transform_motion(self, motion: Motion) -> Self; }
 ```
 
-`RenderTransform`, the hook `transform` of a configuration, which `RenderContainer` has, and
-`RenderAnimatedTransform` ask it; what `RenderFittedBox` shows is always at rest. A move without a
+`RenderTransform` and the hook `transform` of a configuration, which `RenderContainer` has, ask it.
+`RenderAnimatedTransform` asks `is_collapsed` alone and keeps a layer for every other matrix but the
+identity, whatever the motion; what `RenderFittedBox` shows is always at rest. A move without a
 layer is the node's own place: `RenderObject::own_move` reports it and the paint walk adds it, so the
 picture and the coordinates read one answer.
 A change of the matrix or the motion compares the answer before and after: a layer on both

@@ -621,7 +621,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// in [`Self::hit_test_transform`], as it does for a transform of its effects.
     ///
     /// Pure in `(self, size)` like `paint_effects`, and read beside it. A change of it is a
-    /// change of paint. A collapsed or non-finite matrix is no move
+    /// change of paint. An answer that is not finite is no move, as a collapsed matrix is none
     /// ([`PaintTransform::move_without_layer`](crate::traits::PaintTransform::move_without_layer)
     /// answers for a matrix).
     ///

@@ -3,10 +3,10 @@
 //!
 //! Each row was taken from the object as it was before its layout and its answers became one body,
 //! so a row that moves is either a type the ADR lists, with the reason beside it, or a defect.
-//! Three have moved: "a widest" and the two "limited" over words say at an open width how high the
 //! Five have moved: "a widest", the two "limited", "a container of a width" and "a container of a
 //! widest" over words say at an open width how high the words are in the width the box lays them out
 //! in, and said it of one line before.
+
 use std::fmt::Write;
 use std::rc::Rc;
 

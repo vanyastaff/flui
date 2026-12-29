@@ -295,3 +295,21 @@ fn a_changed_own_move_takes_a_paint() {
     assert_eq!(filled[1].0.origin(), Point::new(16.0 + 60.0, 18.0));
     assert!(reads.0.get().is_some(), "the leaf is not painted again");
 }
+
+/// A move that is not finite is none: the node, its child and their places stay where it lies.
+#[test]
+fn a_move_that_is_not_finite_is_none() {
+    let shown = |by| {
+        let reads = Reads::default();
+        let mut moves = Moves::new(false);
+        moves.by = by;
+        let leaf = box_node(reads.clone()).label("leaf");
+        let run = run(inset(anchored(box_node(moves).child(leaf))));
+        shows(&run, &reads)
+    };
+    let still = shown(Offset::ZERO);
+    for by in [f64::NAN, f64::INFINITY] {
+        assert_eq!(shown(Offset::new(by, 0.0)), still, "{by} along x");
+        assert_eq!(shown(Offset::new(0.0, by)), still, "{by} along y");
+    }
+}

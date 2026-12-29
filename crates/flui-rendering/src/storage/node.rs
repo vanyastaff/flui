@@ -676,11 +676,11 @@ impl RenderNode {
     }
 
     /// How far this node's whole drawing is shown from where it lies, at its committed size
-    /// ([`RenderObject::own_move`]).
+    /// ([`RenderObject::own_move`]). An answer that is not finite is no move.
     #[inline]
     pub(crate) fn own_move(&self) -> Option<flui_foundation::geometry::Offset> {
         let size = self.laid_out_size()?;
-        with_entry!(self, entry => entry.render_object().own_move(size))
+        with_entry!(self, entry => entry.render_object().own_move(size)).filter(|by| by.is_finite())
     }
 
     fn draws_itself(&self) -> bool {

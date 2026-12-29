@@ -13,7 +13,7 @@ use flui_animation::{
     ProxyAnimation, Vsync,
 };
 use flui_foundation::geometry::{Matrix4, Rect, Size};
-use flui_layer::Layer;
+use flui_layer::{Layer, TrackTime};
 use flui_objects::{
     RenderAlign, RenderAnimatedTransform, RenderColoredBox, RenderContainer, RenderFlex,
     RenderRepaintBoundary, RenderTransform, TransformMotion,
@@ -400,6 +400,13 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
             [Rect::from_xywh(10.0, 0.0, CHILD.width, CHILD.height)],
             "{name}"
         );
+        // The node's own box moves with the picture, by a layer or without.
+        let own_box = |run: &FrameRun| {
+            let nodes = run.owner().presented_nodes(TrackTime::REST);
+            let own = nodes.iter().find(|node| node.name == name);
+            own.expect("the node is presented").rect
+        };
+        assert_eq!(own_box(&run), at_rest.child[0], "{name}: at rest");
 
         assert_eq!(
             set_motion(&mut run, Motion::Moving),
@@ -418,6 +425,7 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
             moving.child, at_rest.child,
             "{name}: the statement moves no pixel"
         );
+        assert_eq!(own_box(&run), moving.child[0], "{name}: moving");
         assert!(crossing > PATCH_REPAINTS, "{name}: the crossing repaints");
 
         assert_eq!(

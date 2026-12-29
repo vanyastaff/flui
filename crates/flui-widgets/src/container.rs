@@ -89,8 +89,9 @@ pub struct Container {
     height: Option<f64>,
     constraints: Option<BoxConstraints>,
     margin: Option<EdgeInsets>,
-    /// Boxed: most containers have no transform, and one inline would add 128 bytes to each.
-    transform: Option<Box<Matrix4>>,
+    /// Shared with the render object: one inline would add 128 bytes to every container, and most
+    /// have no transform.
+    transform: Option<Arc<Matrix4>>,
     transform_motion: Motion,
     child: Child,
     site: CreationSite,
@@ -189,7 +190,7 @@ impl Container {
     /// Apply a paint-time [`Matrix4`] transform.
     #[must_use]
     pub fn transform(mut self, transform: Matrix4) -> Self {
-        self.transform = Some(Box::new(transform));
+        self.transform = Some(Arc::new(transform));
         self
     }
 
@@ -248,19 +249,21 @@ impl ConfiguredView for Container {
         _ctx: &RenderObjectContext<'_>,
         _shown: Option<&RenderContainer>,
     ) -> RenderContainer {
-        let configured = RenderContainer::new()
+        let mut configured = RenderContainer::new()
             .with_alignment(self.alignment)
             .with_padding(self.padding)
             .with_margin(self.margin.unwrap_or_default())
             .with_color(self.color)
             .with_color_track(self.color_track.clone())
             .with_additional_constraints(self.effective_constraints())
-            .with_transform(self.transform.as_deref().copied())
             .with_transform_motion(self.transform_motion);
-        match &self.decoration {
-            Some(decoration) => configured.with_decoration(Arc::clone(decoration)),
-            None => configured,
+        if let Some(transform) = &self.transform {
+            configured = configured.with_transform(Arc::clone(transform));
         }
+        if let Some(decoration) = &self.decoration {
+            configured = configured.with_decoration(Arc::clone(decoration));
+        }
+        configured
     }
 
     flui_view::single_child_view_children!();

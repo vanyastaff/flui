@@ -208,9 +208,12 @@ impl PaintEffects {
 }
 
 /// `matrix`, that of a node's effects, over `own_move`, the plain move inside them
-/// ([`RenderObject::own_move`](super::RenderObject::own_move)); `None` without either.
+/// ([`RenderObject::own_move`](super::RenderObject::own_move)), which is none unless finite; `None`
+/// without either.
 pub(crate) fn with_move(matrix: Option<Matrix4>, own_move: Option<Offset>) -> Option<Matrix4> {
-    let Some(by) = own_move else { return matrix };
+    let Some(by) = own_move.filter(|by| by.is_finite()) else {
+        return matrix;
+    };
     let by = Matrix4::translation(by.dx, by.dy, 0.0);
     Some(matrix.map_or(by, |matrix| matrix * by))
 }

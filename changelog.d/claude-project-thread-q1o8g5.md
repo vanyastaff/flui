@@ -197,10 +197,14 @@
   `UnconstrainedBox` whether the box cuts a child, so `false` where it clips nothing.
 - **`flui-objects`**: `RenderContainer` is a configuration, mounted as
   `Mounted::new(RenderContainer::new().with_color(color))`. `with_decoration` takes a `BoxDecoration` or an
-  `Arc` of one held elsewhere too, and the other builders a value or an `Option`. Asked how high it is at an
-  open width, a container whose constraints bound its width answers for that width, and answered for one
-  line before.
+  `Arc` of one held elsewhere too, `with_transform` a matrix in the same way, and the other builders a value
+  or an `Option`. Asked how high it is at an open width, a container whose constraints bound its width
+  answers for that width, and answered for one line before.
 - **`flui-rendering`**: `skip_paint` of a render object is given its size.
+- **`flui-rendering`**: `presented_nodes` places the box of a `RenderTransform` that is moved at rest where it
+  is shown, as it does while the move is under way.
+- **`flui-rendering`**: a `skip_paint` that panics is a paint of its node that panics: the box is filled and
+  the frame goes on. The fill is hit where it lies, without the transform of its node.
 
 ### Fixed
 

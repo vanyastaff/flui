@@ -145,19 +145,6 @@ impl PipelineOwner {
             composer.work.consumed_updates.push(node_id);
         }
 
-        // Fully transparent subtree: skip recording entirely. Children
-        // keep whatever dirty flags they carry; the residue scan in
-        // `run_paint` lets go of them.
-        // Uses `skip_paint()` rather than `effects.opacity`'s alpha being
-        // `Some(0)` so that `paint_effects()`'s opacity field only controls
-        // layer-emission; the skip-paint decision is a separate, explicit
-        // contract (a fully transparent opacity paints nothing).
-        // Its subtree draws nothing until its answer changes, which marks the
-        // node for paint (`RenderObject::skip_paint`).
-        if render_node.skip_paint() {
-            return Entered::Passed(Reach::Nothing);
-        }
-
         // A node that still needs layout must not paint stale geometry.
         // Layout runs before paint in the pipeline, so this guards descendant-error and partial-frame
         // paths where a poisoned layout left the flag set.
@@ -204,6 +191,32 @@ impl PipelineOwner {
         };
         if hole {
             return Entered::Hole;
+        }
+        // Fully transparent subtree: skip recording entirely. Children
+        // keep whatever dirty flags they carry; the residue scan in
+        // `run_paint` lets go of them.
+        // Uses `skip_paint()` rather than `effects.opacity`'s alpha being
+        // `Some(0)` so that `paint_effects()`'s opacity field only controls
+        // layer-emission; the skip-paint decision is a separate, explicit
+        // contract (a fully transparent opacity paints nothing).
+        // Its subtree draws nothing until its answer changes, which marks the
+        // node for paint (`RenderObject::skip_paint`).
+        //
+        // Asked behind the gates above, at the size of a layout, and of no node whose box is
+        // filled: a panic of the answer is one of the node's paint (ADR-0478 §1).
+        match flui_foundation::panic::catch(|| render_node.skip_paint()) {
+            Ok(true) => {
+                if self.paint_poison.contains(node_id) {
+                    composer.work.caught.recover(node_id);
+                }
+                return Entered::Passed(Reach::Nothing);
+            }
+            Ok(false) => {}
+            Err(panic) => {
+                let (kind, site) = (render_node.kind(), PaintPanicSite::Paint);
+                composer.work.caught.catch(self, node_id, kind, site, panic);
+                return Entered::Hole;
+            }
         }
         Entered::Records(Owed {
             paint: owes_paint,

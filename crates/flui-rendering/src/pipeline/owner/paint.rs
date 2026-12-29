@@ -426,7 +426,7 @@ impl PipelineOwner {
         let mut left_out = false;
         let mut at = id;
         while let Some(node) = tree.get(at) {
-            left_out = left_out || !Self::paint_enters(node);
+            left_out = left_out || !self.paint_enters(at, node);
             let Some(parent_id) = tree.parent(at) else {
                 break;
             };

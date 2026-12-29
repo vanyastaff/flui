@@ -118,9 +118,9 @@ pub struct RenderContainer {
 /// whether a layer carries it.
 #[derive(Debug, Clone, Default)]
 struct ShownThrough {
-    /// Boxed: most containers have no transform, and a [`Matrix4`] inline would add 128 bytes
-    /// to every one.
-    matrix: Option<Box<Matrix4>>,
+    /// Shared with the view that states it: a [`Matrix4`] inline would add 128 bytes to every
+    /// container, and most have no transform.
+    matrix: Option<Arc<Matrix4>>,
     motion: Motion,
 }
 
@@ -279,8 +279,8 @@ impl RenderContainer {
 
     /// The same shown through the matrix `transform`, its margin included.
     #[must_use]
-    pub fn with_transform(mut self, transform: impl Into<Option<Matrix4>>) -> Self {
-        self.view.matrix = transform.into().map(Box::new);
+    pub fn with_transform(mut self, transform: impl Into<Arc<Matrix4>>) -> Self {
+        self.view.matrix = Some(transform.into());
         self
     }
 
@@ -561,8 +561,8 @@ mod tests {
         assert_eq!(Arc::strong_count(&first), 1, "the replaced one is let go");
     }
 
-    /// Every container keeps the pointers to what most containers do without: a decoration is
-    /// shared with the view that states it, and a transform is boxed. It was 944 bytes with both
+    /// Every container keeps pointers to what most containers do without: a decoration and a
+    /// transform, each shared with the view that states it. It was 944 bytes with both
     /// inline.
     #[test]
     fn a_container_without_a_transform_carries_no_matrix() {

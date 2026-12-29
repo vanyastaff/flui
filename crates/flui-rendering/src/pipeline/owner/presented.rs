@@ -93,8 +93,8 @@ impl PipelineOwner {
     ///
     /// When a render object does as it is asked what it is (`kind`) or how it paints
     /// (`skip_paint`, `paint_effects`, `drawn_transform`, `apply_paint_transform`,
-    /// `describe_approximate_paint_clip`). Of these a node whose paint panicked is asked only the
-    /// first two.
+    /// `describe_approximate_paint_clip`). Of these a node whose paint panicked is asked only
+    /// the first.
     #[must_use]
     pub fn presented_nodes(&self, at: TrackTime) -> Vec<PresentedNode> {
         let mut nodes = Vec::new();

@@ -105,17 +105,23 @@ impl PipelineOwner {
     /// ([`paint_enters`](Self::paint_enters)), and it is no follower the last composite resolved
     /// to hidden.
     pub(super) fn shows_in_picture(&self, id: RenderId, node: &RenderNode) -> bool {
-        !self.follower_places.is_hidden(id) && Self::paint_enters(node)
+        !self.follower_places.is_hidden(id) && self.paint_enters(id, node)
     }
 
     /// Whether the paint walk goes into `node`: not skipped, laid out, and not a sliver its
     /// geometry hides. It goes into a hidden follower, which the composite leaves out.
-    pub(super) fn paint_enters(node: &RenderNode) -> bool {
-        !(node.skip_paint()
+    pub(super) fn paint_enters(&self, id: RenderId, node: &RenderNode) -> bool {
+        !(self.skips_paint(id, node)
             || node.needs_layout()
             || node
                 .geometry_sliver()
                 .is_some_and(|geometry| !geometry.visible))
+    }
+
+    /// Whether `node` (`id`) says that it and its subtree are not painted. A node whose paint
+    /// panicked is a filled box, and is not asked again what panicked (ADR-0478 §1).
+    pub(super) fn skips_paint(&self, id: RenderId, node: &RenderNode) -> bool {
+        !self.paint_poison.contains(id) && node.skip_paint()
     }
 
     /// Whether `parent_id`'s last paint drew the child in `slot`. A parent that recorded no

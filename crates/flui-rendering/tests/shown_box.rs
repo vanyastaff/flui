@@ -11,7 +11,7 @@ use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Offset, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_layer::{ColorTrack, CubicBezier, CubicBezierTrack, MotionTrack, TrackTime};
-use flui_objects::{RenderColoredBox, RenderPadding, RenderTransform};
+use flui_objects::{RenderColoredBox, RenderFlex, RenderPadding, RenderTransform};
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
 use flui_painting::typography::TextSpan;
@@ -22,7 +22,9 @@ use flui_rendering::layout::{
 };
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::storage::IntrinsicDimension;
-use flui_rendering::testing::{FrameRun, Probe, RenderTester, TreeNode, box_node};
+use flui_rendering::testing::{
+    FrameRun, Probe, RenderTester, TreeNode, box_node, update_render_object,
+};
 use flui_rendering::traits::{Motion, PaintTransform, RenderObject, TextBaseline};
 use flui_rendering::{RenderError, RenderResult};
 
@@ -384,4 +386,133 @@ fn a_stated_track_is_drawn_until_it_settles() {
     assert_eq!(node.update(&mut of(black, None)), Impact::PAINT);
     assert_eq!(node.update(&mut of(black, Some(way(0.5)))), Impact::PAINT);
     assert!(drawn(&node), "taken back and stated anew");
+}
+
+/// What a [`Trips`] answers for its matrix.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Answer {
+    #[default]
+    Panics,
+    Whole,
+    Collapsed,
+}
+
+/// Its child, shown through a matrix whose answer can panic.
+#[derive(Debug, RenderConfig)]
+struct Trips {
+    #[affects(paint)]
+    answer: Answer,
+}
+
+impl Inspect for Trips {
+    fn kind(&self) -> &'static str {
+        "Trips"
+    }
+
+    fn inspect(&self, _: &mut Fields<'_>) {}
+}
+
+impl Render for Trips {
+    type Children = One<BoxProtocol>;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .transform(|shown| {
+            let matrix = match shown.node.answer {
+                Answer::Panics => panic!("Trips: no matrix"),
+                Answer::Whole => Matrix4::IDENTITY,
+                Answer::Collapsed => Matrix4::scaling(0.0, 0.0, 1.0),
+            };
+            Some(PaintTransform::at_rest(matrix))
+        })
+        .hit(|_| Hit::behind_child(HitTestBehavior::Opaque));
+}
+
+impl BoxLayout for Trips {
+    fn layout(
+        &self,
+        room: Room,
+        child: KidsOf<'_, Self>,
+        _: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size> {
+        child.map_or(Ok(Size::ZERO), |child| {
+            let child = child.layout(room)?;
+            let size = child.size();
+            child.place(Offset::ZERO);
+            Ok(size)
+        })
+    }
+}
+
+/// A matrix whose answer panics is a paint of its node that panics (ADR-0478): the box is filled
+/// where it lies, reported once and asked no more, and the box beside it is drawn. Another
+/// configuration is asked again, and one that is shown nowhere is no filled box any more.
+///
+/// Red-check, in `src/pipeline/owner`: call `skip_paint` in `paint/node.rs` without `catch`, or
+/// ask it of a poisoned node in `placement.rs`, or its matrix in `hit_test.rs`.
+#[test]
+fn a_matrix_that_panics_leaves_a_filled_box() {
+    let trips = box_node(Mounted::new(Trips {
+        answer: Answer::Panics,
+    }))
+    .label("trips")
+    .child(box_node(RenderColoredBox::blue(20.0, 10.0)).label("child"));
+    let mut run = RenderTester::mount(
+        box_node(RenderFlex::row())
+            .child(trips)
+            .child(box_node(RenderColoredBox::red(20.0, 40.0)).label("sibling")),
+    )
+    .with_size(Size::new(100.0, 40.0))
+    .with_semantics_enabled()
+    .try_run_frame()
+    .expect("the panic is contained in its node");
+    let trips = run.id("trips");
+    let (child, sibling) = (run.id("child"), run.id("sibling"));
+    let sizes = |run: &FrameRun| {
+        let filled = run.draw_list().rects();
+        filled
+            .iter()
+            .map(|(rect, _)| rect.size())
+            .collect::<Vec<_>>()
+    };
+    let presented = |run: &FrameRun| {
+        let nodes = run.owner().presented_nodes(TrackTime::REST);
+        [trips, child, sibling].map(|id| nodes.iter().any(|node| node.id == id))
+    };
+    let (small, beside) = (Size::new(20.0, 10.0), Size::new(20.0, 40.0));
+    let become_one = |run: &mut FrameRun, answer| {
+        update_render_object::<Mounted<Trips>>(run.owner_mut(), trips, |node| {
+            node.update(&mut Trips { answer })
+        });
+        run.try_pump().expect("the panic is contained in its node");
+    };
+
+    assert_eq!(sizes(&run), [small, beside]);
+    assert_eq!(
+        run.draw_list().rects_of(Color::BLUE),
+        [],
+        "the fill, not the child"
+    );
+    let [panic] = run.paint_panics() else {
+        panic!("one report, got {:?}", run.paint_panics());
+    };
+    assert_eq!(panic.render_id, trips);
+    assert_eq!(presented(&run), [true, false, true]);
+    let at = run.owner().presented_nodes(TrackTime::REST);
+    let at = at.iter().find(|node| node.id == trips).expect("presented");
+    let path = run.hit(at.rect.left() + 5.0, at.rect.top() + 5.0);
+    assert!(
+        path.contains(&trips) && !path.contains(&child),
+        "the fill is hit"
+    );
+    run.mark_needs_paint(sibling);
+    run.try_pump().expect("the filled box is not asked");
+    assert_eq!(sizes(&run), [small, beside]);
+
+    become_one(&mut run, Answer::Whole);
+    assert_eq!(run.draw_list().rects_of(Color::BLUE).len(), 1);
+    assert_eq!(presented(&run), [true, true, true]);
+    become_one(&mut run, Answer::Panics);
+    assert_eq!(presented(&run), [true, false, true]);
+    become_one(&mut run, Answer::Collapsed);
+    assert_eq!(sizes(&run), [beside]);
+    assert_eq!(presented(&run), [false, false, true]);
 }

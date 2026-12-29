@@ -4805,7 +4805,10 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
         ),
         ("none to a turn", None, Some(turn), false),
     ] {
-        let of = |matrix: Option<Matrix4>| RenderContainer::new().with_transform(matrix);
+        let of = |matrix: Option<Matrix4>| match matrix {
+            Some(matrix) => RenderContainer::new().with_transform(matrix),
+            None => RenderContainer::new(),
+        };
         let impact = Mounted::new(of(from)).update(&mut of(to));
         let expected = if patched {
             RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
