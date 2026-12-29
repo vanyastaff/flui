@@ -1113,6 +1113,10 @@ impl<S: Sink> Fingerprint<S> {
             } => {
                 self.u64(texture_id.get());
             }
+            DrawOp::NativeView { view, dst } => {
+                self.u64(view.get());
+                self.rect(dst);
+            }
             DrawOp::Shadow {
                 path: _,
                 color,

@@ -352,23 +352,24 @@ pub(crate) fn a_recreated_surface_of_the_same_size_draws_in_full() {
     let shown = owner.current().id();
     let mut raster = RasterBase::new(DamageMode::On { full_above: 1.0 });
     raster.shown(shown, SURFACE);
+    let mut scratch = flui_layer::RedrawScratch::default();
     move_to(&mut owner, leaves[0], 100.0, 100.0, SURFACE);
     let publication = owner.publication();
     assert!(covers(
-        raster.damage_for(&publication, SURFACE),
+        raster.damage_for(&publication, SURFACE, [], &mut scratch),
         100.0,
         100.0
     ));
 
     let recreated = SurfaceKey::new(SURFACE.size, SURFACE.generation.next());
     assert_eq!(
-        raster.damage_for(&publication, recreated),
+        raster.damage_for(&publication, recreated, [], &mut scratch),
         DamageRegion::Full(FullReason::SurfaceChanged)
     );
 
     raster.forget();
     assert_eq!(
-        raster.damage_for(&publication, SURFACE),
+        raster.damage_for(&publication, SURFACE, [], &mut scratch),
         DamageRegion::Full(FullReason::Resync(ResyncReason::RasterReset))
     );
 }

@@ -42,8 +42,8 @@ use crate::{
         clip_chain::pixels_centred_in,
         command_ir::{
             AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, ExternalSource, FilterFrame,
-            FilterOp, ImageFilterPass, LayerFilter, LayerFilterChain, PendingOpacityLayer,
-            SealedSegment, ShownBackdrop, ShownContent, blur_kernel,
+            FilterOp, ImageFilterPass, LayerFilterChain, PendingOpacityLayer, SealedSegment,
+            ShownBackdrop, ShownContent, blur_kernel,
         },
         morph_plan::MorphPlan,
         shadow_sheet::{self, SheetTile},
@@ -852,7 +852,7 @@ impl FrameGraphBuilder<'_> {
     }
 
     /// A layer draws its items into a content transient cut to its bounds,
-    /// runs one filter pass per entry of its chain and composites the last
+    /// runs the filters its quad does not apply, eight to a pass, and composites the last
     /// texture into the attachment of `context`. A layer whose bounds miss
     /// the attachment declares nothing: replay skips it before it reads a
     /// stage.
@@ -884,9 +884,8 @@ impl FrameGraphBuilder<'_> {
         }
     }
 
-    /// Declares one filter step for a single entry of `filters`, or one fused
-    /// step per chunk of [`crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS`]
-    /// entries for multi-stage chains, over `content` and the composite of the
+    /// Declares one step per chunk of [`crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS`]
+    /// entries of `filters` over `content`, and the composite of the
     /// last texture into `attachment`.
     pub(crate) fn layer_chain(
         &mut self,
@@ -897,18 +896,8 @@ impl FrameGraphBuilder<'_> {
     ) -> StageId {
         let first = self.frame.steps.len() as u32;
         let mut current = content.texture;
-        if filters.len() == 1 {
-            let label = match filters[0] {
-                LayerFilter::ColorMatrix(_) => "Layer Color Matrix",
-                LayerFilter::Mode { .. } => "Layer Mode Filter",
-                LayerFilter::Gamma(_) => "Layer Gamma",
-            };
-            current = self.filter_step(label, current, size).texture;
-        } else if filters.len() > 1 {
-            let passes = fused_pass_count(filters.len());
-            for _ in 0..passes {
-                current = self.filter_step("Layer Color Chain", current, size).texture;
-            }
+        for _ in 0..fused_pass_count(filters.len()) {
+            current = self.filter_step("Layer Color Chain", current, size).texture;
         }
         self.frame
             .graph

@@ -13,6 +13,7 @@ use std::sync::Arc;
 use flui_foundation::{FrameStamp, PresentGrant, SwapMode};
 #[cfg(feature = "testing")]
 use flui_platform::FramePacing;
+use flui_platform::native_view::NativeViewLayer;
 use flui_platform::{DisplayColor, SubpixelOrder, SurfaceTarget};
 
 use crate::{
@@ -127,6 +128,9 @@ pub(crate) struct WindowSlot {
     /// Whether the window can draw a material, given at attach: its surface
     /// asks for premultiplied alpha (ADR-0469 §3).
     may_show_material: bool,
+    /// What the window does with the native views it held as the last frame began; `None` while
+    /// it held none. Its surface keeps alpha for them (ADR-0577 §3).
+    native_views: Option<NativeViewLayer>,
     /// Whether the held surface logged that it cannot show a transparent
     /// background; a surface attached after a release logs it again.
     background_downgrade_warned: bool,
@@ -183,6 +187,7 @@ impl WindowSlot {
             shown: true,
             keep_image: false,
             may_show_material: false,
+            native_views: None,
             background_downgrade_warned: false,
             #[cfg(feature = "testing")]
             doubles: SlotDoubles::default(),
@@ -664,6 +669,27 @@ impl WindowSlot {
         self.configure(gpu)
     }
 
+    /// Takes up what the window does with its native views now, before a frame: the first one it
+    /// holds has its surface configured with alpha, and the last one gone without (ADR-0577 §3).
+    ///
+    /// # Errors
+    /// As [`Self::configure`]; the surface then keeps the configuration it had, and the views are
+    /// not shown on it. The next frame does not ask again: the surface offers what it did.
+    pub(crate) fn fit_native_views(&mut self, gpu: &SlotDevice<'_>) -> Result<()> {
+        let layer = self.target.native_view_layer();
+        let before = std::mem::replace(&mut self.native_views, layer);
+        if before.is_some() && layer.is_some() && before != layer {
+            // The picture on the screen has holes for the views, or none, and no damage says so.
+            self.frame.mark_full_repaint();
+        }
+        // A window that shows a material has the alpha already, and in 8 bits the format too.
+        let is_fit = self.may_show_material && self.color.requested == SurfaceColor::Srgb8;
+        if before.is_some() == layer.is_some() || is_fit || self.configured.is_none() {
+            return Ok(());
+        }
+        self.configure(gpu)
+    }
+
     /// The stripes of the window's pixels stand in `order` from now on (ADR-0528 §4).
     pub(crate) fn set_subpixels(&mut self, order: Option<SubpixelOrder>) {
         if std::mem::replace(&mut self.subpixels, order) != order {
@@ -828,17 +854,24 @@ impl WindowSlot {
 
     /// What `surface` offers on `adapter`.
     fn offer(&self, surface: &wgpu::Surface<'_>, adapter: &wgpu::Adapter) -> Arc<SurfaceOffer> {
+        let made = || {
+            let window = self.layers.as_ref().and_then(LayeredChains::window);
+            let window = window.or_else(|| self.surface()).unwrap_or(surface);
+            Arc::new(SurfaceOffer {
+                capabilities: surface.get_capabilities(adapter),
+                hdr: window.display_hdr_info(adapter),
+                working_renderable: crate::surface::color::is_working_format_renderable(adapter),
+            })
+        };
         #[cfg(feature = "testing")]
-        if let Some(offered) = &self.doubles.offered {
-            return Arc::clone(offered);
+        let offer = (self.doubles.offered.as_ref()).map_or_else(made, Arc::clone);
+        #[cfg(not(feature = "testing"))]
+        let offer = made();
+        if self.native_views.is_some() {
+            Arc::new(offer.without_two_bit_alpha())
+        } else {
+            offer
         }
-        let window = self.layers.as_ref().and_then(LayeredChains::window);
-        let window = window.or_else(|| self.surface()).unwrap_or(surface);
-        Arc::new(SurfaceOffer {
-            capabilities: surface.get_capabilities(adapter),
-            hdr: window.display_hdr_info(adapter),
-            working_renderable: crate::surface::color::is_working_format_renderable(adapter),
-        })
     }
 
     /// Configure the held surface at the slot's size from its own
@@ -879,7 +912,7 @@ impl WindowSlot {
             height,
             self.latency,
             self.color,
-            self.may_show_material,
+            self.may_show_material || self.native_views.is_some(),
         )?;
         #[cfg(feature = "testing")]
         let skip_configure = self.doubles.is_surface_scripted;

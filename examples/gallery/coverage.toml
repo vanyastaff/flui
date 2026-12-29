@@ -237,6 +237,7 @@ support = [
     "MenuSpec",
     "MotionBuilder",
     "MotionScope",
+    "NativeViewState",
     "Navigation",
     "NavigationBlockerState",
     "NavigationCause",

@@ -1319,8 +1319,8 @@ strategy is keyed by `usize` and retains one contiguous band.
 
 ## W17. Native views
 
-Not designed here; the gap says it needs an owner decision. What the ADR must settle is R17's
-table. The shape this spec recommends it consider:
+Decided by [ADR-0577](../../../adr/ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md).
+What this spec recommended it consider:
 
 - **One render object.** `RenderPlatformView` *(proposed)* for every host, not one per OS as in
   Flutter: OS types stay in `flui-native` (ADR-0082, ADR-0151), and the object holds a typed

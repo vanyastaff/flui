@@ -166,7 +166,7 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
                 bounds.translate_offset(origin),
             )
             .with_group(group)
-            .with_lens(lens.map(|lens| *lens)),
+            .with_lens(lens),
         ),
         FragmentScope::AnnotatedRegion { value, bounds } => Effect::from(
             AnnotatedRegionLayer::from_value(bounds.translate_offset(origin), value),

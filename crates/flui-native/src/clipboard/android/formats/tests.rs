@@ -448,7 +448,7 @@ fn a_reader_that_panics_frees_its_place() {
 #[test]
 fn a_clip_is_described_by_what_it_holds() {
     let uris =
-        "https://flui.dev\r\nfile:///data/private\r\nfile://host/share/a\r\ncontent://a/1\r\n";
+        "https://flui.dev\r\nfile:///data/private\r\nFILE://host/share/a\r\ncontent://a/1\r\n";
     let (parts, media) = parts_of(
         "words".to_owned(),
         vec![

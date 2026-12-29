@@ -10,19 +10,17 @@
 //!
 //! | Shader              | OUT_DIR file                  | Uniform size | Imports        |
 //! |---------------------|-------------------------------|--------------|----------------|
-//! | gamma.wgsl          | gamma_generated.rs            | 16 bytes     | color_filter   |
 //! | blur.wgsl           | blur_generated.rs             | 160 bytes    | none           |
 //! | morphology.wgsl     | morphology_generated.rs       | 48 bytes     | none           |
 //! | resample.wgsl       | resample_generated.rs         | 80 bytes     | cubic          |
 //! | color_matrix.wgsl   | color_matrix_generated.rs     | 80 bytes     | color_filter   |
-//! | effects/mode.wgsl   | mode_generated.rs             | 32 bytes     | color_filter   |
 //! | image_source_filter_layout.wgsl | image_source_filter_generated.rs | 112 bytes | color_filter |
 //! | advanced_blend.wgsl | advanced_blend_generated.rs   | 80 bytes     | blend_math     |
 //!
 //! ## Import resolution for the composed shaders
 //!
 //! Composed shaders import `color_filter`, `blend_math` or `cubic` with WESL
-//! (`import package::color_filter::filter_mode;`, a module per file under
+//! (`import package::color_filter::filter_matrix;`, a module per file under
 //! `src/shaders/`). `compose_wesl_shaders` resolves them with the `wesl`
 //! compiler into plain WGSL at `OUT_DIR/shaders/<same path>.wgsl`, before any
 //! binding is generated, so:
@@ -30,8 +28,9 @@
 //! - the pipelines compile that finished WGSL (a constant of `shaders`), and
 //!   no shader composer runs or ships at run time;
 //! - `wgsl_bindgen` reads the composed copy and never resolves an import
-//!   itself. Its workspace root for `effects/mode.wgsl` is the composed
-//!   `effects/`, so the generated module is named `mode`, not `effects::mode`.
+//!   itself. Its workspace root for `effects/color_matrix.wgsl` is the composed
+//!   `effects/`, so the generated module is named `color_matrix`, not
+//!   `effects::color_matrix`.
 //!
 //! ## Shader text for the binary
 //!
@@ -133,7 +132,7 @@ const SHADER_CONFIGS: &[ShaderConfig] = &[
 // ── WESL-composed shaders (`import package::…`) ───────────────────────────────
 
 /// Every shader that imports a shared module, as a WESL module path under
-/// `src/shaders/` (`effects/mode` is `effects/mode.wgsl`).
+/// `src/shaders/` (`effects/resample` is `effects/resample.wgsl`).
 ///
 /// `compose_wesl_shaders` resolves each one into plain WGSL at
 /// `OUT_DIR/shaders/<path>.wgsl`; the constants of `shaders` include that output
@@ -142,8 +141,6 @@ const WESL_ENTRIES: &[&str] = &[
     "advanced_blend",
     "effects/color_chain",
     "effects/color_matrix",
-    "effects/gamma",
-    "effects/mode",
     "effects/resample",
     // A fragment of the decoded-image assemblies in `shaders.rs`: it has
     // no entry point, so the compiler keeps every declaration it makes.
@@ -161,8 +158,8 @@ struct ComposedShaderConfig {
     /// Output file name written into `OUT_DIR`.
     out_file: &'static str,
     /// Workspace root relative to `OUT_DIR/shaders/`.  Empty string = that
-    /// directory itself.  Chosen so the generated module name is flat (`mode`,
-    /// not `effects::mode`).
+    /// directory itself.  Chosen so the generated module name is flat (`resample`,
+    /// not `effects::resample`).
     workspace_rel: &'static str,
     /// Binding overrides for this shader.
     overrides: BindingOverrides,
@@ -188,13 +185,6 @@ const COMPOSED_SHADER_CONFIGS: &[ComposedShaderConfig] = &[
         field_type_overrides: &[],
     },
     ComposedShaderConfig {
-        entry_rel: "effects/gamma.wgsl",
-        out_file: "gamma_generated.rs",
-        workspace_rel: "effects",
-        overrides: NEAREST_SRC,
-        field_type_overrides: &[],
-    },
-    ComposedShaderConfig {
         entry_rel: "effects/color_matrix.wgsl",
         out_file: "color_matrix_generated.rs",
         workspace_rel: "effects",
@@ -213,15 +203,6 @@ const COMPOSED_SHADER_CONFIGS: &[ComposedShaderConfig] = &[
             sampler_regex: "src_sampler",
             sampler_type: SamplerType::Filtering,
         },
-        field_type_overrides: &[],
-    },
-    ComposedShaderConfig {
-        entry_rel: "effects/mode.wgsl",
-        out_file: "mode_generated.rs",
-        // Workspace root = effects/ keeps the generated module named `mode`.
-        workspace_rel: "effects",
-        overrides: NEAREST_SRC,
-        // mode.wgsl has no vec3 field — no override needed.
         field_type_overrides: &[],
     },
     ComposedShaderConfig {

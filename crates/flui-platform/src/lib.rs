@@ -139,6 +139,7 @@ pub mod input;
 pub mod launch;
 mod launch_key;
 pub mod menu;
+pub mod native_view;
 mod notice;
 mod opened;
 mod owner_wait;

@@ -697,7 +697,8 @@ fn covered_scenes() -> [Scene; 2] {
     [alone, every]
 }
 
-/// A square under a layer of each filter: one colour filter of each kind and three in a row,
+/// A square under a layer of each filter: one colour filter of each kind and three in a row, a matrix
+/// of colours before a dilation,
 /// a look-up table of one dimension and of three, a blur of each width of its kernel, a
 /// dilation and a scaling.
 pub(super) fn filtered_scene() -> Scene {
@@ -719,6 +720,10 @@ pub(super) fn filtered_scene() -> Scene {
         ImageFilter::color_lut(cube),
         ImageFilter::blur(FilterLength::new(1.0)),
         ImageFilter::blur(FilterLength::new(24.0)),
+        ImageFilter::Compose(vec![
+            ImageFilter::Matrix(ColorMatrix::saturation(FilterAmount::new(0.5))),
+            ImageFilter::dilate(FilterLength::new(1.0)),
+        ]),
         ImageFilter::dilate(FilterLength::new(1.0)),
         ImageFilter::Transform {
             transform: ImageTransform::try_scale_about(Point::ORIGIN, 1.5, 1.5)

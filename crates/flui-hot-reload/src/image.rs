@@ -13,7 +13,7 @@ mod hook;
 
 use std::ops::Range;
 use std::path::Path;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use flui_sdk::view::dev_reload::{
     Adopter, AdopterEntry, AdopterTable, CodeAddress, CodeVersion, ImageCode,
@@ -36,8 +36,7 @@ type AdoptersFn = extern "Rust" fn() -> &'static [AdopterEntry];
 
 /// One image the hook mapped, which stays mapped until the process exits.
 ///
-/// Its fields are plain data, so that the hook, which the loop takes as `Send`, can share it with
-/// the [`ImageCode`] it lends.
+/// The hook shares it with the [`ImageCode`] it lends.
 struct MappedImage {
     version: CodeVersion,
     code: Vec<Range<usize>>,
@@ -106,8 +105,8 @@ impl MappedImage {
 /// it reads as current: its code is newer than this image's, and adopting it here would take it
 /// back.
 struct LentImage {
-    image: Arc<MappedImage>,
-    mapped: Vec<Arc<MappedImage>>,
+    image: Rc<MappedImage>,
+    mapped: Vec<Rc<MappedImage>>,
 }
 
 impl ImageCode for LentImage {

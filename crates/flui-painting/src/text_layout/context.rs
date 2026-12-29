@@ -199,7 +199,7 @@ mod tests {
 
     use super::{AuthoredSpans, FontCollection, MemoryPressureLevel, TextContext};
     use crate::parley_text::ParagraphSpec;
-    use crate::typography::{SharedText, TextOverflow, TextStyle};
+    use crate::typography::{SharedText, TextOverflow, TextStyle, TextWrap};
     use flui_foundation::TextDirection;
 
     fn owned(texts: &[&str]) -> AuthoredSpans {
@@ -296,7 +296,7 @@ mod tests {
                 language: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                wrap: true,
+                wrap: TextWrap::Wrap,
                 overflow: TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
                 max_height: None,
