@@ -56,8 +56,9 @@ pub struct HeadlessSink {
     /// The fault of the frame submitted last, until the UI runtime takes it
     /// ([`FrameSink::take_gpu_fault`]).
     gpu_fault: Option<flui_foundation::GpuFault>,
-    /// What draws the frames, at a window mounted with a renderer; `None` where nothing does.
-    renderer: Option<WindowRenderer>,
+    /// What draws the frames, at a window mounted with a renderer; `None` where nothing does. Boxed,
+    /// since most windows have none and every tester holds a sink by value.
+    renderer: Option<Box<WindowRenderer>>,
 }
 
 /// Why a [`HeadlessSink`] leaves a frame unshown, as a real surface does:
@@ -152,7 +153,7 @@ impl HeadlessSink {
 
     /// Draws every later frame through a renderer of `open`.
     pub(super) fn draw_with(&mut self, open: OpenRenderer) {
-        self.renderer = Some(WindowRenderer::new(open));
+        self.renderer = Some(Box::new(WindowRenderer::new(open)));
     }
 
     /// The image the window's renderer keeps, or why there is none; `None` at a window mounted with
