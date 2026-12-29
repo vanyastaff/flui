@@ -2788,7 +2788,7 @@ fn harness_paragraph_in_another_size_changes_its_semantics_too() {
 ///  fn paint_text(&self, ctx: &mut PaintContext<'_, Variable>) {
 /// -        self.paint_selection(ctx);
 /// @@
-///              None => self.painter.paint(ctx.canvas(), Offset::ZERO),
+///              None => self.paint_glyphs(ctx.canvas()),
 ///          }
 /// +        self.paint_selection(ctx);
 /// ```
