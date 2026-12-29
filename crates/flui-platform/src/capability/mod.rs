@@ -25,6 +25,7 @@
 
 mod activity_result;
 mod app_links;
+mod bell;
 mod completion;
 mod dock_menu;
 mod main_thread;
@@ -47,6 +48,7 @@ pub use activity_result::{
     ResultTicketHold, ResultToken, ResultTokenMint,
 };
 pub use app_links::{AppLinkRefused, AppLinkRoute, AppLinks, RunAppLinks, WaitingLinks};
+pub use bell::Bell;
 pub use completion::{Abandoned, Completion, CompletionSource, Resolved, Resolver};
 pub use dock_menu::{DockEntry, DockMenu};
 /// How a handle contains the backend code it calls: a capability crate
@@ -231,6 +233,14 @@ impl<'a> ProviderContext<'a> {
     #[must_use]
     pub fn dock_menu(&self) -> DockMenu {
         self.host.dock_menu()
+    }
+
+    /// The desktop's bell, where it is rung through the host's connection to the
+    /// window server: X11, and Wayland under a compositor that has one. `None`
+    /// on every other host.
+    #[must_use]
+    pub fn bell(&self) -> Option<Bell> {
+        self.host.bell()
     }
 
     /// The application's id (ADR-0351), which a desktop portal attributes
