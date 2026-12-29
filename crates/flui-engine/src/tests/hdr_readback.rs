@@ -625,3 +625,122 @@ fn screen_of_two_highlights_is_white() {
         );
     }
 }
+
+/// A fragment program shows a colour past SDR white and one outside sRGB on a float target, over a
+/// box, a path and a mesh, and as a filter that answers what it read; an answer no half float
+/// holds is bounded, and its alpha is held in `0..=1`.
+///
+/// Red-check: clamp the colour to `0..=1` in `answeredColor` of `fragment_program_host.wgsl`, or
+/// leave it unbounded there.
+#[test]
+fn a_program_answers_an_extended_colour() {
+    use flui_foundation::geometry::Point;
+    use flui_painting::{
+        Path, VertexMesh,
+        paint::{FragmentProgram, ImageFilter, VertexBlendMode, VertexMode},
+    };
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let program = |body: &str| {
+        let source =
+            format!("fn flui_fragment(_at: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {{ {body} }}");
+        FragmentProgram::try_new("extended", source, 0).expect("the program is valid")
+    };
+    let paint = |body: &str| {
+        Paint::fill(Color::WHITE).with_shader(Shader::fragment(program(body).shader()))
+    };
+    let scene = |record: &dyn Fn(&mut Canvas)| {
+        let mut canvas = Canvas::new();
+        record(&mut canvas);
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        builder.build()
+    };
+    let bounds = Rect::from_xywh(0.0, 0.0, 16.0, 16.0);
+    let bright = "return vec4<f32>(1.25, -0.25, 0.5, 1.0);";
+    let expected = [1.25, -0.25, 0.5, 1.0];
+
+    let mut triangle = Path::new();
+    triangle.move_to(Point::new(-20.0, -4.0));
+    triangle.line_to(Point::new(36.0, -4.0));
+    triangle.line_to(Point::new(8.0, 60.0));
+    triangle.close();
+    let mesh = VertexMesh::new(
+        VertexMode::TriangleFan,
+        [(0.0, 0.0), (16.0, 0.0), (16.0, 16.0), (0.0, 16.0)]
+            .map(Point::from)
+            .to_vec(),
+        None,
+        None,
+        vec![0, 1, 2, 3],
+    );
+    let p3_red = Color::display_p3(1.0, 0.0, 0.0, 1.0);
+    let mut filtered = SceneBuilder::new();
+    filtered.push_image_filter(
+        ImageFilter::try_program(
+            program("return flui_input(vec2<f32>(0.0));").shader(),
+            0.0,
+            0.0,
+        )
+        .expect("a program that reads its own pixel"),
+    );
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(bounds, &Paint::fill(p3_red));
+    filtered.add_picture(canvas.finish());
+    filtered.pop();
+
+    for (what, scene, expected) in [
+        (
+            "a box",
+            scene(&|canvas| canvas.draw_rect(bounds, &paint(bright))),
+            expected,
+        ),
+        (
+            "a path",
+            scene(&|canvas| canvas.draw_path(&triangle, &paint(bright))),
+            expected,
+        ),
+        (
+            "a mesh",
+            scene(&|canvas| {
+                canvas.draw_vertices(mesh.clone(), VertexBlendMode::Src, &paint(bright));
+            }),
+            expected,
+        ),
+        (
+            "a filter",
+            filtered.build(),
+            [p3_red.red_f32(), p3_red.green_f32(), p3_red.blue_f32(), 1.0],
+        ),
+        (
+            "an answer past a half float",
+            scene(&|canvas| {
+                canvas.draw_rect(bounds, &paint("return vec4<f32>(1e30, -1e30, 0.5, 2.0);"));
+            }),
+            [65504.0, -65504.0, 0.5, 1.0],
+        ),
+    ] {
+        let wide = renderer
+            .render_scene_rgba16f(&scene, (16, 16))
+            .expect("Rgba16Float capture succeeds");
+        let pixel = wide[8 * 16 + 8];
+        for (drawn, expected) in pixel.iter().zip(expected) {
+            assert!(
+                (drawn - expected).abs() < 2e-3,
+                "{what}: {pixel:?} against {expected:?}"
+            );
+        }
+        let narrow = renderer
+            .render_scene(&scene, (16, 16))
+            .expect("RGBA8 capture succeeds");
+        let pixel = &narrow[(8 * 16 + 8) * 4..][..4];
+        for (drawn, expected) in pixel.iter().zip(expected) {
+            assert!(
+                (f32::from(*drawn) - expected.clamp(0.0, 1.0) * 255.0).abs() <= 1.0,
+                "{what}: an 8-bit target clips per channel: {pixel:?} against {expected:?}"
+            );
+        }
+    }
+}

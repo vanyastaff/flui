@@ -461,7 +461,9 @@ struct FragmentProgramInner {
 /// Reusable custom WGSL fragment program definition.
 ///
 /// User WGSL code defines `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`
-/// returning straight RGBA (`0.0..=1.0`), and reads custom uniforms from
+/// returning straight RGBA in extended sRGB, whose colour may lie past `0.0..=1.0` as a
+/// [`Color`]'s may (an HDR highlight, a colour outside sRGB) and whose alpha is clamped to it,
+/// and reads custom uniforms from
 /// `flui_uniform(index: u32) -> vec4<f32>`. `uv` is `0.0` to `1.0` over the box of
 /// what is filled; over a mesh of `Canvas::draw_vertices` it is the texture
 /// coordinate in that box, past the ends where the coordinate is. The engine wraps the function with
@@ -775,6 +777,7 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "VertexOutput"
             | "FilterVertexOutput"
             | "buildHostVertexOutput"
+            | "answeredColor"
             | "programUv"
             | "withVertexColor"
             | "shapeCoverage"
