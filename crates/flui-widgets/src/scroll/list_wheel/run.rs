@@ -259,7 +259,8 @@ impl WheelRun {
             || Self::standing_on(item, items),
             |run| (run, run.offset_of(slot)),
         );
-        if items.count > 0 && run.slot_at(rest) == Some(slot) && items.extent == self.item_extent {
+        let stays = heading.is_some() || run.slot_at(offset) == Some(slot);
+        if stays && run.slot_at(rest) == Some(slot) && items.extent == self.item_extent {
             return Succession { run, offset: None };
         }
         // An item that is gone, and one the wheel was only on its way to, is stood on.
@@ -269,15 +270,18 @@ impl WheelRun {
             (offset - self.offset_of(slot)) / self.item_extent.get()
         };
         let there = rest + distance * items.extent.get();
+        // One pulled past an end keeps its pull, unless other items follow it there now.
         let within = (0.0..=self.end()).contains(&offset);
+        let there = if within {
+            there.clamp(0.0, run.end())
+        } else if run.slot_at(there) == run.slot_at(rest) {
+            there
+        } else {
+            rest
+        };
         Succession {
             run,
-            // One pulled past an end keeps its pull.
-            offset: Some(if within {
-                there.clamp(0.0, run.end())
-            } else {
-                there
-            }),
+            offset: Some(there),
         }
     }
 }

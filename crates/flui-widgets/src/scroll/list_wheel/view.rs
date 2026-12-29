@@ -447,26 +447,29 @@ impl ViewState<ListWheelScrollView> for ListWheelScrollViewState {
     }
 
     fn did_update_view(&mut self, old_view: &ListWheelScrollView, new_view: &ListWheelScrollView) {
-        let outgoing = self
+        // Dropped last: it runs the `Drop` of what the application captured.
+        let _replaced = self
             .wheel
             .callback
             .replace(new_view.on_selected_item_changed.clone());
-        drop(outgoing);
         let is_swapped = match (&old_view.controller, &new_view.controller) {
             (Some(old), Some(new)) => !old.ptr_eq(new),
             (None, None) => false,
             _ => true,
         };
-        self.wheel.follow_view(old_view, new_view);
         if is_swapped {
+            // Before the new data: the item it leaves with is one of the old.
             let incoming = new_view.controller.clone();
             if let Some(outgoing) = std::mem::replace(&mut self.controller, incoming) {
                 outgoing.detach(&self.wheel, self.wheel.heading_item());
             }
-            if let Some(controller) = &self.controller {
+        }
+        match &self.controller {
+            Some(controller) if is_swapped => {
                 let item = controller.attach(&self.wheel);
                 self.wheel.open(new_view, item);
             }
+            _ => self.wheel.follow_view(old_view, new_view),
         }
         self.wheel.report();
     }

@@ -746,6 +746,16 @@ fn a_looping_wheel_turns_past_its_last_item_to_the_first() {
     t.pump_for(LONG);
     let rested = controller.selected_item().expect("it has items");
     stands_on_copy(&mut t, &controller, rested);
+
+#[test]
+fn a_replaced_controller_keeps_its_item_of_the_old_data() {
+    let first = ListWheelController::with_initial_item(50);
+    let second = ListWheelController::with_initial_item(3);
+    let mut t = mount(wheel(&first, 60, ITEM));
+    show(&mut t, wheel(&second, 5, ITEM));
+    rests_on(&mut t, &second, 3);
+    show(&mut t, wheel(&first, 60, ITEM));
+    rests_on(&mut t, &first, 50);
     t.finish();
 }
 
@@ -874,4 +884,24 @@ fn copies_of_an_item_keep_a_state_each_when_the_order_changes() {
     let kept = before.iter().filter(|text| after.contains(text)).count();
     assert!(kept >= 5, "{before:?} then {after:?}");
     t.finish();
+}
+
+fn a_wheel_pulled_past_its_last_item_stays_on_it_when_more_follow() {
+    for extent in [ITEM, 40.0] {
+        let controller = ListWheelController::with_initial_item(9);
+        let view = |count, extent| {
+            wheel(&controller, count, extent).physics(Rc::new(BouncingScrollPhysics::new()))
+        };
+        let mut t = mount(view(10, ITEM));
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, pt(100.0, 210.0));
+        finger.move_to(&mut t, pt(100.0, 180.0));
+        finger.move_to(&mut t, pt(100.0, 5.0));
+        let pulled = off_centre(&mut t, 9);
+        assert!(pulled < -ITEM, "more than an item past: {pulled}");
+        show(&mut t, view(60, extent));
+        rests_on(&mut t, &controller, 9);
+        finger.release(&mut t);
+        t.finish();
+    }
 }
