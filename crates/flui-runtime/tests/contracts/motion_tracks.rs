@@ -294,19 +294,15 @@ fn a_track_is_on_its_way_until_the_tick_that_shows_it_at_rest() {
             .causes()
             .any(|cause| cause.reason == UnsettledReason::Ticker)
     };
-    assert!(moves(), "the slide is on its way");
-    let step = Duration::from_millis(1);
-    let last = (0..5_000).find(|_| {
-        host.advance(step);
+    let instant = Duration::from_nanos(1);
+    let resting = (0..500).find(|_| {
+        host.advance(cadence.interval() - instant);
+        let moved = moves();
+        host.advance(instant);
+        assert!(moved, "the slide ended between two ticks");
         !moves()
     });
-    assert!(last.is_some(), "the slide rests");
-    let now = TrackTime::now(&flui_scheduler::ClockSource::Manual(host.clone()));
-    let drawn_for = now.saturating_duration_since(cadence.tick_drawn_at(now));
-    assert!(
-        drawn_for < step,
-        "its last tick was drawn {drawn_for:?} ago"
-    );
+    assert!(resting.is_some(), "the slide rests");
 }
 
 /// A machine that begins to save energy, or ends it, has the window draw a frame while a track
@@ -566,12 +562,12 @@ fn slide(slid: &Slid) {
 }
 
 /// Where frames alone move the tracks, each frame at a later time publishes the scene again, and
-/// one at the same time has nothing to show. While the sink is full the slide is listed as waiting
-/// for it.
+/// one at the same time, or after the one that shows them at rest, has nothing to show. While the
+/// sink is full the slide is listed as waiting for it.
 #[test]
 fn frames_that_alone_move_the_tracks_publish_the_scene_at_each_later_time() {
     let host = ManualClock::new();
-    let (mut runtime, mut sink, [slid, _]) = boxes(&host);
+    let (mut runtime, mut sink, [slid, resting]) = boxes(&host);
     slide(&slid);
     let _ = runtime.pump(&mut host.clone(), &mut sink);
     let (scene, began) = sink.settle(&mut runtime, SubmitVerdict::Presented);
@@ -596,6 +592,20 @@ fn frames_that_alone_move_the_tracks_publish_the_scene_at_each_later_time() {
         assert_eq!(at, began.saturating_add(DEFAULT_REFRESH_PERIOD * refreshes));
     }
     assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame);
+
+    host.advance(Duration::from_secs(5));
+    for _ in 0..2 {
+        let _ = runtime.pump(&mut host.clone(), &mut sink);
+        assert_eq!(
+            sink.0.len(),
+            1,
+            "the frame that shows it at rest is the last"
+        );
+        host.advance(DEFAULT_REFRESH_PERIOD);
+        // A build that changes nothing has the next frame run.
+        let rebuild = resting.rebuild.borrow().clone().expect("the box is built");
+        rebuild.schedule(RebuildReason::StateChange);
+    }
 }
 
 /// A box that came to rest is told by the frame that shows it so, though another is still on its
