@@ -88,6 +88,24 @@ impl Corners {
     }
 }
 
+/// What a slot is read for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// The part of each pixel the shape covers.
+    Coverage,
+    /// Whether the shape holds the centre of a pixel.
+    Centre,
+    /// How far a point lies from the edge and which way, by the line the shape comes nearest to:
+    /// that is told of a corner of any bend.
+    Edge,
+}
+
+impl Reading {
+    const fn of_clip(hard: bool) -> Self {
+        if hard { Self::Centre } else { Self::Coverage }
+    }
+}
+
 impl ClipSlot {
     /// No clip.
     pub(crate) const NONE: Self = Self {
@@ -131,7 +149,7 @@ impl ClipSlot {
             ],
             Corners::Ellipse,
             transform,
-            hard,
+            Reading::of_clip(hard),
         )
     }
 
@@ -149,15 +167,32 @@ impl ClipSlot {
             ],
             Corners::Superellipse,
             transform,
-            hard,
+            Reading::of_clip(hard),
         )
+    }
+
+    /// The edge of a pane of glass over `bounds` with these radii from the top left clockwise,
+    /// none past half of a side (`shaders/texture_lens.wgsl`). `None` for a box without area, for a
+    /// transform that keeps none, and for a box no `f32` holds.
+    pub(crate) fn pane(
+        bounds: Rect<f64>,
+        corners: [Radius<f64>; 4],
+        is_superellipse: bool,
+        transform: &DMat4,
+    ) -> Option<Self> {
+        let curve = if is_superellipse {
+            Corners::Superellipse
+        } else {
+            Corners::Ellipse
+        };
+        Self::placed(bounds, corners, curve, transform, Reading::Edge)
     }
 
     /// The shader cuts a pixel by one line (`clipShapeCoverage`), which a
     /// corner that bends to much less than a pixel is not. Such a corner is
     /// drawn square, and the box as much smaller as its corners leave out, so
     /// a shape within a pixel keeps its area. Three shapes are far from what
-    /// that leaves, and have no slot:
+    /// that leaves, and have no slot to cut by:
     ///
     /// - A corner far longer than wide, whose ends bend that sharply.
     /// - A square corner whose sides lean to within 78 degrees of each other:
@@ -170,7 +205,7 @@ impl ClipSlot {
         corners: [Radius<f64>; 4],
         curve: Corners,
         transform: &DMat4,
-        hard: bool,
+        reading: Reading,
     ) -> Option<Self> {
         /// The squares of a longer side pass what an `f32` holds.
         const LONGEST: f64 = (1_u64 << 62) as f64;
@@ -245,13 +280,14 @@ impl ClipSlot {
                 radii
             }
         });
-        if !is_near {
+        if !is_near && reading != Reading::Edge {
             return None;
         }
         let half = 0.5 * size * (1.0 - left_out / size.element_product()).sqrt();
         let (first, last) = (centre - half, centre + half);
         let [top_left, top_right, bottom_right, bottom_left] = radii;
         let turn = |from: f64, to: f64| from.midpoint(to) as f32;
+        let hard = reading == Reading::Centre;
         let sides = if hard {
             let [along_first, along_second] =
                 [0, 1].map(|at| hard_sides(first[at], last[at], axes[at]));
@@ -426,6 +462,13 @@ impl ClipSlot {
     #[inline]
     pub(crate) const fn first_sides(&self) -> [f32; 2] {
         self.first
+    }
+
+    /// Half of the shape's shorter side, in pixels.
+    pub(crate) fn half_across(&self) -> f64 {
+        let across = f64::from(self.last[0]) - f64::from(self.first[0]);
+        let down = f64::from(self.last[1]) - f64::from(self.first[1]);
+        0.5 * across.min(down)
     }
 
     /// The box of a slot whose axes are the screen's, in root pixels.
