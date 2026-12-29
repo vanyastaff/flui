@@ -168,7 +168,6 @@ impl<T: CoordinateSpace> BoxDecoration<T, Logical> {
     /// let drawn = quote.resolve(TextDirection::Rtl);
     /// assert_eq!(drawn.border, Some(Border::new(None, Some(rule), None, None)));
     /// ```
-    ///
     #[inline]
     #[must_use]
     pub const fn directional() -> Self {
