@@ -217,19 +217,25 @@ pub(super) fn import(
     {
         return Err(SurfaceRefusal::Layout);
     }
-    let import = |index, layout| import_plane(device, metal, &surface, index, layout);
+    let import = |index, layout| import_plane(&metal, &surface, index, layout);
     Ok(SurfacePlanes {
         first: import(0, layouts.first)?,
         chroma: layouts.chroma.map(|layout| import(1, layout)).transpose()?,
     })
 }
 
-/// The `id<MTLDevice>` behind `device`, borrowed: `device` keeps it alive.
+/// A device and the `id<MTLDevice>` behind it, which the device keeps alive.
+struct MetalDevice<'a> {
+    device: &'a wgpu::Device,
+    raw: *mut c_void,
+}
+
+/// `device`'s own Metal device.
 #[expect(
     unsafe_code,
     reason = "a device's `id<MTLDevice>` is read only through wgpu's hal, whose `as_hal` is an `unsafe fn`"
 )]
-fn metal_device(device: &wgpu::Device) -> Result<*mut c_void, SurfaceRefusal> {
+fn metal_device(device: &wgpu::Device) -> Result<MetalDevice<'_>, SurfaceRefusal> {
     // SAFETY: `as_hal` guard is used only to borrow the raw `MTLDevice`
     // pointer for texture creation and dropped before any `wgpu::Device` call.
     let Some(hal_device) = (unsafe { device.as_hal::<wgpu::hal::api::Metal>() }) else {
@@ -242,7 +248,10 @@ fn metal_device(device: &wgpu::Device) -> Result<*mut c_void, SurfaceRefusal> {
         unsafe { *std::ptr::from_ref(raw_ref).cast::<*mut c_void>() }
     };
     drop(hal_device);
-    Ok(raw_device)
+    Ok(MetalDevice {
+        device,
+        raw: raw_device,
+    })
 }
 
 /// The texture of `surface`'s plane `index`.
@@ -251,8 +260,7 @@ fn metal_device(device: &wgpu::Device) -> Result<*mut c_void, SurfaceRefusal> {
     reason = "wraps a +1 id<MTLTexture> created from IOSurface into wgpu::hal::metal::Texture without adding objc2-metal to Cargo.toml"
 )]
 fn import_plane(
-    device: &wgpu::Device,
-    metal: *mut c_void,
+    metal: &MetalDevice<'_>,
     surface: &LiveIoSurface,
     index: usize,
     layout: PlaneLayout,
@@ -271,7 +279,7 @@ fn import_plane(
         ) -> *mut c_void;
         let new_tex = std::mem::transmute::<*const (), NewTex>(objc_msgSend as *const ());
         new_tex(
-            metal,
+            metal.raw,
             selector(c"newTextureWithDescriptor:iosurface:plane:"),
             descriptor.0.as_ptr(),
             surface.0.as_ptr(),
@@ -284,8 +292,9 @@ fn import_plane(
     let texture = unsafe { wrap(raw, layout, wgpu::hal::metal::Device::texture_from_raw) };
     // SAFETY: `texture` wraps the IOSurface plane on this Metal device: one
     // level of one layer in the layout's format and size, made for sampling.
+    // The producer finished its writes before it lent the surface.
     Ok(unsafe {
-        layout.adopt::<wgpu::hal::api::Metal>(device, texture, "IOSurface external plane")
+        layout.adopt::<wgpu::hal::api::Metal>(metal.device, texture, "IOSurface external plane")
     })
 }
 

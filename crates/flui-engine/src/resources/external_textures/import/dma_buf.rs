@@ -17,6 +17,9 @@ pub(super) fn import(
     if !imports_dma_buf(device) {
         return Err(SurfaceRefusal::Unsupported);
     }
+    if buffer.planes().len() != access.format().plane_count() {
+        return Err(SurfaceRefusal::Layout);
+    }
     let layouts = separate_planes(device, access)?;
     let import = |plane, layout| import_plane(device, plane, buffer.modifier(), layout);
     match (layouts.chroma, buffer.planes()) {
@@ -115,6 +118,7 @@ fn import_plane(
     // SAFETY: `hal_texture` was created just above from this device's hal
     // device in the layout's format and size, one level of one layer of one
     // sample, for sampling; wgpu-hal owns its image and memory. The image was
-    // created in `VK_IMAGE_LAYOUT_UNDEFINED`, the state `adopt` names.
+    // created in `VK_IMAGE_LAYOUT_UNDEFINED`, the state `adopt` names, over
+    // memory whose producer finished its writes before it lent the surface.
     Ok(unsafe { layout.adopt::<wgpu::hal::api::Vulkan>(device, hal_texture, PLANE_LABEL) })
 }

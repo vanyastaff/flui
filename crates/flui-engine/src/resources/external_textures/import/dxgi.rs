@@ -28,6 +28,7 @@ pub(super) fn import(
     // it is one 2D level and layer of one sample in the layout's format and
     // size, not denied to shader resources. `UNINITIALIZED` lets wgpu emit
     // its first barrier from COMMON, the state a shared resource is opened in.
+    // The producer finished its writes before it lent the surface.
     let first = unsafe {
         layout.adopt::<wgpu::hal::api::Dx12>(device, texture, "DXGI shared external surface")
     };

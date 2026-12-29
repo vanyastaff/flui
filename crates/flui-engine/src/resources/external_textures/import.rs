@@ -9,11 +9,11 @@
 //! are built; a surface of any other memory, or on a device without the
 //! import, is refused with a typed [`SurfaceRefusal`].
 //!
-//! A platform's module opens the producer's memory, reads what it says of
-//! itself and wraps it. What those steps share is outside them: the size is
-//! checked here, whether the memory is what the surface declares in `shape`,
-//! and the textures a format is read through and their hand-over to wgpu are
-//! `plane`'s.
+//! A platform's module opens the producer's memory, checks that it is what the
+//! surface declares and wraps it. What the platforms share is outside them: the
+//! size is checked here, `shape` holds the checks of a buffer that describes
+//! itself, and `plane` the textures a format is read through where each plane is
+//! one, and their hand-over to wgpu.
 
 use flui_layer::{SurfaceAccess, SurfaceRefusal};
 
@@ -30,7 +30,8 @@ mod io_surface;
     windows,
     target_os = "macos",
     target_os = "ios",
-    target_os = "android"
+    target_os = "android",
+    all(test, feature = "testing", not(target_arch = "wasm32"))
 ))]
 mod plane;
 #[cfg(any(

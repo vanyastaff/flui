@@ -132,7 +132,7 @@ impl PlaneLayout {
     /// # Safety
     /// `texture` was made on `device`'s own hal device, and is a 2D texture of
     /// this format and size, one level of one layer of one sample, that a
-    /// shader may sample.
+    /// shader may sample. Its memory holds texels its producer wrote.
     #[expect(
         unsafe_code,
         reason = "a texture a backend made becomes wgpu's only through `create_texture_from_hal`, an `unsafe fn`"
@@ -144,7 +144,7 @@ impl PlaneLayout {
         label: &'static str,
     ) -> wgpu::Texture {
         // SAFETY: the caller promises that `texture` is of `device` and fits
-        // the descriptor, and that its memory holds the producer's texels.
+        // the descriptor, and that its memory holds written texels.
         unsafe {
             device.create_texture_from_hal::<A>(
                 texture,

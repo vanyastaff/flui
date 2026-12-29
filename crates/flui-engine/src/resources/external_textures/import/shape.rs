@@ -1,8 +1,9 @@
 //! What a producer's memory says of itself, against what its surface declares.
 //!
-//! The handle a producer hands over is untrusted, so an import reads the
-//! memory's own description before wgpu wraps it. The descriptions are held as
-//! plain values: the checks run, and are tested, on every host.
+//! A buffer that names another size, format or layout than its surface would be
+//! read as texels it does not hold, so an import reads the buffer's own
+//! description before wgpu wraps it. The descriptions are held as plain values:
+//! the checks run, and are tested, on every host.
 
 /// The fields of an Apple `IOSurface` that decide whether Metal may wrap it
 /// as a surface's planes, tested on every host.

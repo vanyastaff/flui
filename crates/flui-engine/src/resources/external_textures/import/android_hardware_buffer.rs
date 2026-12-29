@@ -62,12 +62,12 @@ pub(super) fn import(
     if !shape_of(buffer).is_sampled_as(layout.format, layout.size) {
         return Err(SurfaceRefusal::Layout);
     }
-    let memory = memory_of(&hal_device, buffer)?;
-    let texture = bind(&hal_device, buffer, &memory, layout, vk_format)?;
+    let texture = bind(&hal_device, buffer, layout, vk_format)?;
     drop(hal_device);
     // SAFETY: `bind` made the image on this Vulkan device, one level of one
     // layer of one sample in the layout's format and size, for sampling, in
-    // `VK_IMAGE_LAYOUT_UNDEFINED`, the state `adopt` names.
+    // `VK_IMAGE_LAYOUT_UNDEFINED`, the state `adopt` names, over memory whose
+    // producer finished its writes before it lent the surface.
     let first = unsafe { layout.adopt::<wgpu::hal::api::Vulkan>(device, texture, LABEL) };
     Ok(SurfacePlanes {
         first,
@@ -109,8 +109,8 @@ fn shape_of(buffer: AndroidHardwareBuffer) -> AndroidBufferShape {
     }
 }
 
-/// The size and the memory types Vulkan imports `buffer` with. `device` has
-/// the extension enabled.
+/// The size and the memory types Vulkan imports `buffer` with. A device without
+/// the extension has no such entry point and refuses.
 #[expect(
     unsafe_code,
     reason = "vkGetAndroidHardwareBufferPropertiesANDROID is loaded and called through its C signature"
@@ -126,8 +126,8 @@ fn memory_of(
     ) -> i32;
 
     let vk_dev = device.raw_device().handle();
-    // SAFETY: queries the extension entry point on `vk_dev`, whose extension
-    // the caller found enabled.
+    // SAFETY: `vk_dev` is the live device of `device`, and the name is a C
+    // string. An entry point of an extension it did not enable is null.
     let entry = unsafe {
         device
             .shared_instance()
@@ -174,10 +174,10 @@ fn memory_of(
 fn bind(
     device: &wgpu::hal::vulkan::Device,
     buffer: AndroidHardwareBuffer,
-    memory: &VkAndroidHardwareBufferProperties,
     layout: PlaneLayout,
     vk_format: i32,
 ) -> Result<wgpu::hal::vulkan::Texture, SurfaceRefusal> {
+    let memory = memory_of(device, buffer)?;
     let (width, height) = layout.size;
     let vk_dev = device.raw_device().handle();
     let fp = device.raw_device().fp_v1_0();
