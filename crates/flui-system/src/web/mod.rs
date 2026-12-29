@@ -131,6 +131,8 @@ mod services {
             secrets: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
             // A browser marks the words of its own editors, and tells a page none of it.
             spelling: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+            // A browser has no sound of its own a page may ask for.
+            sounds: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         }
     }
 }

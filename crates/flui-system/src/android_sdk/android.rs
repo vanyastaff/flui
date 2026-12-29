@@ -5,6 +5,7 @@
 pub mod app;
 pub mod content;
 pub mod database;
+pub mod media;
 pub mod net;
 pub mod os;
 pub mod provider;
