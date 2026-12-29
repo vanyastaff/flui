@@ -851,6 +851,7 @@ fn builds_of_every_scene(context: &mut GpuContext, slot: SlotId, program: &Fragm
     scenes.extend(covered_scenes_under_modes());
     scenes.extend(clipped_fill_scenes());
     scenes.extend(glass_scenes());
+    scenes.extend(reading_scenes());
     scenes
         .iter()
         .map(|scene| builds_of(context, slot, scene))
@@ -1002,6 +1003,31 @@ fn glass_scenes() -> [Scene; 4] {
         builder.add_picture(on_it.finish());
         builder.pop();
         builder.build()
+    })
+}
+
+/// A layer that is mixed with a copy of what is under it, first in each pass a frame has.
+fn reading_scenes() -> [Scene; 3] {
+    let at = Rect::from_xywh(4.0, 4.0, 24.0, 24.0);
+    let mut path = Path::new();
+    path.move_to(Point::new(2.0, 2.0));
+    path.line_to(Point::new(14.0, 3.0));
+    path.line_to(Point::new(7.0, 14.0));
+    path.close();
+    let stroke = |color| Paint::stroke(color, 4.0).with_shared_edges(true);
+    let above: [&dyn Fn(&mut Canvas); 3] = [
+        &|canvas| canvas.draw_rect(at, &Paint::fill(Color::rgba(0, 0, 255, 128))),
+        &|canvas| canvas.draw_path(&path, &stroke(Color::BLUE)),
+        &|canvas| canvas.draw_path(&path, &stroke(Color::rgba(255, 0, 0, 128))),
+    ];
+    above.map(|above| {
+        picture(|canvas| {
+            canvas.save_layer_blend(Some(at), BlendMode::Overlay);
+            canvas.draw_rect(at, &Paint::fill(Color::RED));
+            canvas.draw_rect(at.inflate(-4.0, -4.0), &Paint::fill(Color::GREEN));
+            canvas.restore();
+            above(canvas);
+        })
     })
 }
 

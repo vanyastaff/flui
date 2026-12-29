@@ -65,8 +65,8 @@ use crate::shape::MaterialShape;
 /// # Slots
 ///
 /// `text_style`, `background_color`, `foreground_color`,
-/// `overlay_color`, `elevation`, `padding`, `minimum_size`, `fixed_size`,
-/// `maximum_size`, `side`, `shape`, `alignment`: the twelve slots every M3 default table
+/// `overlay_color`, `elevation`, `shadow_color`, `padding`, `minimum_size`, `fixed_size`,
+/// `maximum_size`, `side`, `shape`, `alignment`: the thirteen slots every M3 default table
 /// in the button family populates.
 ///
 /// Named omissions, not silently dropped:
@@ -83,10 +83,8 @@ use crate::shape::MaterialShape;
 /// - **`visual_density` / `tap_target_size`** — FLUI has no `VisualDensity`
 ///   type; every button below skips the tap-target padding and
 ///   density-adjustment step.
-/// - **`shadow_color` / `surface_tint_color`** — `Material`'s own
-///   `surfaceTintColor` is itself a named deferral (`material.rs`), and
-///   `Material` has no `shadow_color` field yet for a resolved
-///   `shadow_color` to feed.
+/// - **`surface_tint_color`**: [`Material`](crate::Material) has no surface
+///   tint; a button's fill is its `background_color`.
 /// - **`icon_alignment` / `background_builder` / `foreground_builder`** —
 ///   all three presuppose the icon constructor and/or an extension point
 ///   (`crate::button_style_button`'s composition is currently fixed, not
@@ -113,6 +111,9 @@ pub struct ButtonStyle {
 
     /// The elevation of the button's `Material`.
     pub elevation: Option<WidgetStateProperty<Option<f64>>>,
+
+    /// The color of the shadow the [`elevation`](Self::elevation) casts.
+    pub shadow_color: Option<WidgetStateProperty<Option<Color>>>,
 
     /// The padding between the button's boundary and its child (an
     /// `EdgeInsets`; a directional variant has no FLUI consumer yet).

@@ -88,6 +88,8 @@ impl Contents {
 pub(super) const KINDS: u32 = 21;
 /// The kind whose coverage is kept apart from its colour, at four samples a pixel.
 const KEPT_APART: u32 = KINDS;
+/// The kind that is a layer mixed with a copy of what is under it.
+pub(super) const READING_LAYER: u32 = 20;
 
 /// One draw at random of the first `kinds`, within the frame or across its clip.
 fn draw_any(painter: &mut FramePainter, random: &mut Numbers, kinds: u32, contents: &Contents) {
@@ -172,7 +174,7 @@ pub(super) fn draw(
             painter.draw_rect(area, &fill);
             painter.restore_layer();
         }
-        20 => {
+        READING_LAYER => {
             painter.save_layer(
                 None,
                 &Paint::fill(color).with_blend_mode(BlendMode::Overlay),

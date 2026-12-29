@@ -7,6 +7,7 @@
 //! embedded `KTX2` textures and `KHR_lights_punctual` lights without pulling
 //! `gltf` or `serde_json` into production dependencies.
 
+mod animations;
 mod buffers;
 mod json;
 mod lights;
@@ -15,8 +16,14 @@ mod meshes;
 mod nodes;
 mod writer;
 
-use super::{mesh::Mesh3d, scene::Scene3d};
+use super::{
+    mesh::Mesh3d,
+    model::{Model3d, ModelParts, Motion},
+    scene::Scene3d,
+};
 use buffers::Buffers;
+use json::JsonObject;
+use nodes::Placed;
 
 const GLB_MAGIC: u32 = 0x4654_6C67; // "glTF"
 const GLB_VERSION_2: u32 = 2;
@@ -79,20 +86,53 @@ impl Scene3d {
     /// Returns [`GlbError`] if the `.glb` container, JSON schema, or binary accessors are invalid,
     /// and [`GlbError::EmptyScene`] for a valid file with no triangle mesh primitive.
     pub fn from_glb_bytes(bytes: &[u8]) -> Result<Self, GlbError> {
-        let (json, binary) = chunks(bytes)?;
-        let json = std::str::from_utf8(json).map_err(|_| GlbError::MalformedChunk)?;
-        let root = json::parse_json(json).ok_or(GlbError::MalformedChunk)?;
-        let root = root.as_obj().ok_or(GlbError::MalformedChunk)?;
-
-        let buffers = Buffers::read(root, binary)?;
-        let materials = materials::read_materials(root, &buffers)?;
-        let meshes = meshes::read_meshes(root, &buffers, &materials)?;
-        let scene = nodes::place(root, &meshes)?;
-        if scene.instances().is_empty() {
-            return Err(GlbError::EmptyScene);
-        }
-        Ok(scene)
+        let model = read(bytes, |_, _, _| Ok(Vec::new()))?;
+        Ok(model.scene())
     }
+}
+
+impl Model3d {
+    /// Reads a `.glb` as [`Scene3d::from_glb_bytes`] does, and keeps its nodes and the `animations` that
+    /// move, turn or scale them.
+    ///
+    /// The `weights` of a morph target and the properties an extension animates move nothing, and a mesh
+    /// with a `skin` moves with the node that holds it, not with the joints of its skin.
+    ///
+    /// # Errors
+    /// What [`Scene3d::from_glb_bytes`] refuses, and an animation that glTF does not allow: keys whose
+    /// times do not rise, as many values as fit no interpolation, a rotation of no length, two channels
+    /// for one property of a node, or one for a node placed by a matrix.
+    pub fn from_glb_bytes(bytes: &[u8]) -> Result<Self, GlbError> {
+        read(bytes, animations::read_animations)
+    }
+}
+
+/// The model of the container `bytes`, with the animations `animations` reads from it.
+fn read(
+    bytes: &[u8],
+    animations: impl FnOnce(&JsonObject, &Buffers<'_>, &Placed) -> Result<Vec<Motion>, GlbError>,
+) -> Result<Model3d, GlbError> {
+    let (json, binary) = chunks(bytes)?;
+    let json = std::str::from_utf8(json).map_err(|_| GlbError::MalformedChunk)?;
+    let root = json::parse_json(json).ok_or(GlbError::MalformedChunk)?;
+    let root = root.as_obj().ok_or(GlbError::MalformedChunk)?;
+
+    let buffers = Buffers::read(root, binary)?;
+    let materials = materials::read_materials(root, &buffers)?;
+    let meshes = meshes::read_meshes(root, &buffers, &materials)?;
+    let placed = nodes::place(root, &meshes)?;
+    let motions = animations(root, &buffers, &placed)?;
+    if placed.instance_nodes.is_empty() {
+        return Err(GlbError::EmptyScene);
+    }
+    let parts = ModelParts {
+        scene: placed.scene,
+        nodes: placed.nodes,
+        instance_nodes: placed.instance_nodes,
+        lights: placed.lights,
+        motions,
+    };
+    Model3d::try_new(parts).ok_or(GlbError::MalformedChunk)
 }
 
 /// The JSON chunk of the container `bytes`, and its binary one, empty where it has none. The first of

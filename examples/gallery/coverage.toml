@@ -285,6 +285,7 @@ support = [
     "PlacementSide",
     "PlainMagnifier",
     "PlainSelectionMenu",
+    "Plane3d",
     "PopInvoked",
     "PopOutcome",
     "PopupOrigin",

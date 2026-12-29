@@ -299,6 +299,7 @@ impl EdgeRects {
             | DrawRun::GradientGlyph(_)
             | DrawRun::CachedImage(_)
             | DrawRun::ExternalImage(_)
+            | DrawRun::ReadingImage(_)
             | DrawRun::PathTiles(_)
             | DrawRun::ShaderFill(_) => Some(()),
         }

@@ -16,11 +16,6 @@
 //! | [`Matrix4`] | 4×4 transform (glam inside) |
 //! | [`Angle`] | plane angle in radians; whole turns are kept |
 
-// Math-crate idiom: single-letter coordinate names are the domain's vocabulary.
-#![expect(
-    clippy::many_single_char_names,
-    reason = "single-letter coordinate names are the geometry domain's vocabulary"
-)]
 // The crate root re-enables all of `clippy::pedantic`; value types follow the workspace's
 // relaxations instead: exact float comparison is how the tests pin results, and builder-style
 // value methods are pure by construction.
@@ -62,6 +57,7 @@ pub mod size;
 pub mod snap;
 pub mod traits;
 pub mod transform;
+mod unit_quaternion;
 pub mod vector;
 pub mod window_metrics;
 
@@ -135,6 +131,7 @@ pub use traits::{
     NumericUnit, Sign,
 };
 pub use transform::Transform;
+pub use unit_quaternion::UnitQuaternion;
 pub use vector::{Vec2, vec2};
 pub use window_metrics::{InvalidMetrics, WindowMetrics};
 

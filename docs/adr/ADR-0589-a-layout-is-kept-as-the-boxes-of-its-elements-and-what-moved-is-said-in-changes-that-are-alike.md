@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
+- **Revised:** 2026-12-29: §5 is added: a model asks what its edit moved.
 - **Related:** [ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md)
   (one element's distances and their causes; it leaves snapshots of a layout undecided);
   [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
@@ -58,13 +59,16 @@ in order within the matched container (chosen; Playwright matches an aria templa
 Where the boxes come from: 12. the semantics tree every window already answers (chosen); 13. a method of its
 own over what each render object draws, as ADR-0582 measures.
 
+Where a model's earlier layout is kept: 14. in the app; 15. in the model's context, as the tree it read; 16. nowhere, and
+the answer of `app.reload` says what moved; 17. in the MCP server (chosen).
+
 ## Decision
 
-Chosen: 1, 7, 10 and 12.
+Chosen: 1, 7, 10, 12 and 17.
 
 ### §1. A pin is the semantics tree's elements, each with its box
 
-`LayoutPin::of(&Tree) -> Option<LayoutPin>` keeps the depth, role, name (40 characters), identifier and box, in whole
+`LayoutPin::of(&Tree) -> Option<LayoutPin>` keeps the depth, role, name (40 characters), identifier (200) and box, in whole
 device pixels, of each element that has a box. A tree cut at its budget gives none, and so does one whose boxes are
 on the screen alone, as an accessibility interface of the system answers it. It is a value of `flui-protocol`, so the
 tree of any connection to the app gives one. Two pins are equal where every line is: no element is
@@ -105,10 +109,33 @@ key by platform. It needs no feature, no renderer and no `goldens.toml`: a layou
 - A picture with the distances drawn on it: vision models answer 58% of a benchmark of simple geometry
   (ADR-0582, context), and an image costs a model more than ten of these answers.
 
+### §5. A model asks what its edit moved, and the server has kept what it was
+
+`window.layout_shifts {window, from?}` is a row the driver serves, read-only, tier `layout`, the tool
+`window_layout_shifts` of `flui mcp`. It waits up to 5 s for the window to settle, reads its tree, compares it by §2
+and answers the lines, the name the layout of now is kept under (`l4`), and the name of the one it was compared
+with. A window that had not settled is read as it is, and the answer says so.
+
+- **The server keeps the layouts**, 16 at most beside those from before the last reload, since the app that was
+  edited is gone when the question comes. A window is known by its number, which the window an app starts with has in
+  every run; one opened later may have another in the next. `app.launch` forgets them all: it is another app, or the
+  same after a while.
+- **It reads the windows before every `app.reload` it is asked for**, the first 8, so nobody has to think of it
+  before the edit. It does so over a connection of its own, which leaves the model's, its trace and its seat alone,
+  and for one second at most: an app that hangs is one a model reloads. A reload that is cancelled in that second
+  leaves the layouts kept before as they are.
+- With no `from` that layout is compared with, and it stays until the next reload, so **an answer that is lost takes
+  nothing with it**. Where it could not be read, as after an edit that crashed the app, the answer says so and names
+  the last one kept, for `from`; it never puts that in its place unasked. With no reload at all it is the last
+  answer's. An edit that a save applies has no reload the server hears of: `from` names what the question before it
+  was kept as.
+- Where the app was started anew between the two, an answer with changes says that it may show another screen.
+- `flui drive` refuses the call, as a command keeps nothing; a test has §3.
+
 ### Consequences
 
 - Good, because one edit is a line or a few, and an element that moved cannot pass.
-- Good, because nothing is added to the app, the wire or a trace, and the whole comparison is tested without an app.
+- Good, because the app gains nothing and the protocol one row that the driver serves, and the whole comparison is tested without an app.
 - Bad, because the file's own diff shows a box for each element that moved: the failure is what to read.
 - Bad, because two edits that change one place by one amount read as one, and a container's own resize is
   left out where something in it changed too.
@@ -127,6 +154,7 @@ key by platform. It needs no feature, no renderer and no `goldens.toml`: a layou
 | §2 the cases of a match | `layout_pin::what_differs_is_said_by_what_it_is` |
 | §2 at most 19 lines on 2100 changed rows | `layout_pin::an_answer_is_short_whatever_the_page` |
 | §3 the file | `scenario_layout_pin::a_screen_is_held_to_its_file`, `scenario::layout_pin::tests::a_blessing_run_writes_what_differs_alone`, `a_failure_says_what_moved` |
+| §5 what is told after a reload, again, and against a named layout | `flui-driver` `mcp::what_an_edit_moved_is_told_after_the_reload`, `an_app_that_hangs_holds_up_no_reload_and_is_said_not_to_be_read`, `a_reload_keeps_every_window_and_whether_it_rested`, `a_bounded_number_of_layouts_is_kept`, `a_cancelled_reload_leaves_the_layouts_from_before_the_last`, `a_launched_app_is_compared_with_nothing` |
 
 ## Pros and cons of the options
 
@@ -140,6 +168,9 @@ key by platform. It needs no feature, no renderer and no `goldens.toml`: a layou
   of the nodes, and a plausible wrong mapping is harder to read than `appeared` and `gone`.
 - 12 has whole pixels and layout boxes, and is there. 13 has fractions and drawn boxes, for a second method that
   answers the same elements; a background that appears would then move them.
+- 14 goes with the restart most edits need. 15 costs two trees of a screen, thousands of tokens, and leaves the
+  comparing to the model. 16 says it when nobody asked, after a wait for the screen to settle, and not of an edit that
+  a save applied or of a tap.
 
 ## More information
 

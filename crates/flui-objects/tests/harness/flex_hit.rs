@@ -1399,11 +1399,12 @@ fn harness_grid_hit_search_matches_the_linear_scan() {
 
 /// The boxes that can be hit outside their own size, or that test a child before their size: a
 /// parent holding one tests its children one by one.
-const HIT_OUTSIDE_THEIR_SIZE: [&str; 9] = [
+const HIT_OUTSIDE_THEIR_SIZE: [&str; 10] = [
     // A paint transform that hits follow.
     "RenderAnimatedTransform",
     "RenderContainer",
     "RenderFractionalTranslation",
+    "RenderSpace3d",
     "RenderTransform",
     // The leader's place, resolved by the last composite.
     "RenderFollowerLayer",

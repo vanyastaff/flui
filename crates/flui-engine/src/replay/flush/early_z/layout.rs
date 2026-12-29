@@ -171,13 +171,14 @@ struct Layout<'a> {
 }
 
 impl EarlyZState {
-    /// Fills the arenas with the compact instances of `segment`'s runs, each under the clip
+    /// Fills the arenas with the compact instances of `runs` of `segment`, each under the clip
     /// `clip_of` gives it, and lists the draws of the pass. Every run is one
     /// [`is_drawn_among_occluders`](super::is_drawn_among_occluders) is true of. `base_stop` is
     /// where the stops of the segment's gradients begin.
     pub(super) fn lay_out(
         &mut self,
         segment: &DrawSegment,
+        runs: Range<usize>,
         clip_of: impl Fn(&RecordedRun) -> ClipForm,
         place: PassPlace,
         base_stop: u32,
@@ -189,7 +190,8 @@ impl EarlyZState {
             place,
             depths: Depths::of(segment),
         };
-        for (index, recorded) in segment.runs.iter().enumerate() {
+        for index in runs {
+            let recorded = &segment.runs[index];
             let clip = clip_of(recorded);
             let run = &recorded.kind;
             if !has_compact_draws(segment, run, clip) {

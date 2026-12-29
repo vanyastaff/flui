@@ -399,6 +399,7 @@ pub(crate) fn install_into(
 ///
 /// fontique keeps a list of its own for some languages of a script, and where such a list was not
 /// written it answers with no faces, not with the script's.
+#[cfg(feature = "bundled-fonts")]
 pub(crate) fn set_script_fallbacks(
     collection: &mut Collection,
     script: Script,

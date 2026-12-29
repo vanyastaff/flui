@@ -501,14 +501,15 @@ publication; a `ListTile` title keeps `body_large`/`on_surface`).
 
 `ButtonStyleButtonCore`'s state and its controller's listener share one `ButtonStyleSource`, the
 one allocation the button makes for its painted state: a `flui_painting::PaintSource` (a
-`flui_foundation::Hosted` value) whose `PaintRecord` holds the background, the elevation and the foreground as one
+`flui_foundation::Hosted` value) whose `PaintRecord` holds the background, the elevation, the shadow color and the
+foreground as one
 `Cell` record beside a `StyleOwner` (the style tiers with the computed default style inline,
 the build fields of the last build as the listener compares them, and the mark of a running
 resolve), with the source's listener list in the same allocation. The source is the `Listenable`
-the `Material` surface's `RenderPhysicalModel` subscribes to, once for both values, so the
-surface's relay is the subscription's one allocation; the fields `SURFACE_FILL` and
-`SURFACE_ELEVATION` (`RecordField<0>` and `RecordField<1>` of the record) are read at paint by
-`flui_painting`'s own code, so no application code runs at paint, and a commit that changes either
+the `Material` surface's `RenderPhysicalModel` subscribes to, once for the three values it reads, so the
+surface's relay is the subscription's one allocation; the fields `SURFACE_FILL`, `SURFACE_ELEVATION` and
+`SURFACE_SHADOW` (`RecordField<0>` to `RecordField<2>` of the record) are read at paint by
+`flui_painting`'s own code, so no application code runs at paint, and a commit that changes any
 field notifies once. A resolve reads the tiers
 under a shared borrow: only `did_update_view` replaces them, and it never runs inside a resolve.
 The listener keeps the padding, the sizes and the shape of the last build only when a tier their
@@ -520,7 +521,7 @@ After the first hover, a hover and a press allocate nothing on this path, the co
 listener and the mounted surface's relay included
 (`a_hover_and_press_after_the_first_allocate_nothing`, counted by the lib test binary's
 `CountingAllocator` around each state change).
-The label's paragraphs and icons take the foreground (`FOREGROUND`, `RecordField<2>`) the same way,
+The label's paragraphs and icons take the foreground (`FOREGROUND`, `RecordField<3>`) the same way,
 through `DefaultTextStyle::live_color` and one `IconTheme`: the ambient theme with the button's
 fields over it (`IconThemeData::merge`), of which `IconButton` sets the size and the symbol effect.
 The resolve, its commit and the listener are `src/state_source.rs`'s, generic over the family's
