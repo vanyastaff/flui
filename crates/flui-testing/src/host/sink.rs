@@ -178,6 +178,12 @@ impl HeadlessSink {
         })
     }
 
+    /// What a renderer that kept nothing records to draw the scene presented last whole, or why
+    /// it draws none; `None` at a window that has no renderer or has presented no scene.
+    pub(crate) fn record_from_nothing(&self) -> Option<Result<String, String>> {
+        Some((self.renderer.as_ref()?).record_from_nothing(self.version()?))
+    }
+
     /// Notes where `publication`'s native views stand at its own frame's time, as the scene has
     /// them: no pixels are drawn here that they would be fitted to.
     fn note_native_views(&mut self, publication: &ScenePublication) {
