@@ -7,10 +7,11 @@
 /// The `build`, `pipeline`, `probes` and `scene` sections are counts, each a
 /// deterministic function of the tree and the change applied, and so are the work
 /// counts of `raster`, which is present only for a frame a raster backend settled:
-/// they are what [`counters`](Self::counters) lists and a perf scenario compares
-/// exactly against a checked-in baseline. The rest of `raster` (its timings, the
-/// levels of the engine's memory and atlases, the refusals) and `gpu_time` are in
-/// no baseline, and `counters` lists none of them. The derived `PartialEq` compares every
+/// they are what [`counters`](Self::counters) lists and a perf scenario holds to a
+/// checked-in baseline, exactly, or as a ceiling for a count of bytes. The rest of
+/// `raster` (its timings, the levels of the engine's memory and atlases, the content
+/// refused or drawn by a fallback) and `gpu_time` are in no baseline, and `counters`
+/// lists none of them. The derived `PartialEq` compares every
 /// field, timings included, so two reports of a GPU run are compared through
 /// `counters` or a section, not as wholes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -209,8 +210,10 @@ impl RasterCounter {
 ///
 /// Every one counts work, so a sum of frames is the work of them all. Left out are the
 /// timings, the levels (memory, atlas occupancy), which a sum keeps and does not add, and the
-/// refusals, which a test asserts and a file would hold at zero.
-const RASTER_COUNTERS: [RasterCounter; 20] = [
+/// counters of content refused or drawn by a fallback (`chunks_left_out`, `color_glyphs_unplaced`,
+/// `dashed_strokes_drawn_solid` and the like), which say what a scene holds that the engine
+/// cannot draw as asked, and not what a frame cost.
+const RASTER_COUNTERS: [RasterCounter; 21] = [
     RasterCounter::new("nodes_entered", |r| r.nodes_entered),
     RasterCounter::new("cull_tests", |r| r.cull_tests),
     RasterCounter::new("chunks_recorded", |r| r.chunks_recorded),
@@ -218,6 +221,7 @@ const RASTER_COUNTERS: [RasterCounter; 20] = [
     RasterCounter::new("recording_cache_hits", |r| r.recording_cache_hits),
     RasterCounter::new("recording_cache_evictions", |r| r.recording_cache_evictions),
     RasterCounter::new("pipeline_builds", |r| u64::from(r.pipeline_builds)),
+    RasterCounter::new("ktx2_levels_decoded", |r| r.ktx2_levels_decoded),
     RasterCounter::new("render_passes", |r| r.gpu.render_passes),
     RasterCounter::new("pipeline_binds", |r| r.gpu.pipeline_binds),
     RasterCounter::new("bind_group_binds", |r| r.gpu.bind_group_binds),
@@ -237,7 +241,7 @@ const RASTER_COUNTERS: [RasterCounter; 20] = [
 /// order: the raster keys of [`FrameReport::counters`], for a scenario that draws a scene with
 /// no window over it.
 #[must_use]
-pub fn raster_counters(raster: &flui_foundation::RasterCounters) -> [(&'static str, u64); 20] {
+pub fn raster_counters(raster: &flui_foundation::RasterCounters) -> [(&'static str, u64); 21] {
     RASTER_COUNTERS.map(|counter| (counter.key, (counter.read)(raster)))
 }
 
@@ -537,6 +541,7 @@ mod tests {
             .uploaded_bytes(18)
             .copied_bytes(19)
             .resolved_bytes(20);
+        raster.ktx2_levels_decoded = 21;
         let keys = [
             ("nodes_entered", 1),
             ("cull_tests", 2),
@@ -545,6 +550,7 @@ mod tests {
             ("recording_cache_hits", 5),
             ("recording_cache_evictions", 6),
             ("pipeline_builds", 7),
+            ("ktx2_levels_decoded", 21),
             ("render_passes", 8),
             ("pipeline_binds", 9),
             ("bind_group_binds", 10),

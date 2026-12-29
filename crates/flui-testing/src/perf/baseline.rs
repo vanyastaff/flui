@@ -58,7 +58,7 @@
 //! A counter on one side only fails either way.
 //!
 //! A check that fails lists each difference under the section of the frame
-//! report that declares its counter (build, pipeline, scene), and the
+//! report that declares its counter (build, pipeline, probes, scene, raster), and the
 //! scenario's own counts and its window's costs after them, so the list starts
 //! at the phase whose work moved.
 

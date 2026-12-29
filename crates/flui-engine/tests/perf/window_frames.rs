@@ -32,8 +32,8 @@ const CELL: f64 = 20.0;
 /// draw of a chunk is the one it captures (ADR-0304 §9).
 const FRAMES_TO_KEEP: usize = 2;
 
-/// The height of a row of [`Page::list`], of which 20 fill the window.
-const ROW: f64 = 30.0;
+/// The height of a row of [`Page::list`], of which 15 fill the window.
+const ROW: f64 = 40.0;
 const ROWS_IN_VIEW: u64 = (HEIGHT as f64 / ROW) as u64;
 
 /// A page of [`CHUNKS`] boundaries of one chunk each over a panel, and the window that shows it.
@@ -104,7 +104,7 @@ impl Page {
         )
     }
 
-    /// 1 000 rows of a line of text, 20 of them in view.
+    /// 1 000 rows of a line of text, 15 of them in view.
     fn list() -> Option<Self> {
         let text = paragraph();
         Self::new(
@@ -186,13 +186,14 @@ fn cell(color: Color) -> DisplayList {
     canvas.finish()
 }
 
+/// A row whose ink stays inside it, so no row outside the window touches its edge.
 fn row(text: &Arc<ShapedParagraph>, color: Color) -> DisplayList {
     let mut canvas = Canvas::new();
     canvas.draw_rect(
         Rect::from_xywh(0.0, 1.0, f64::from(WIDTH), ROW - 2.0),
         &Paint::fill(color),
     );
-    canvas.draw_paragraph(text, Offset::new(8.0, 4.0), Color::BLACK);
+    canvas.draw_paragraph(text, Offset::new(8.0, 10.0), Color::BLACK);
     canvas.finish()
 }
 
@@ -236,11 +237,12 @@ fn window_recolored_chunk() {
     let _held = hold("window_recolored_chunk", &counters);
     assert_eq!(rects(damage), 1);
     assert_eq!(counters.chunks_recorded, 1);
+    assert!(counters.gpu.uploaded_bytes > 0, "{counters:?}");
 }
 
-/// A panel that changes its colour under four rows of cells is all its frame records: the cells in the
-/// one rect of the damage are replayed from what the renderer kept, and the others are not
-/// reached.
+/// A panel that changes its colour under five rows of cells is all its frame records: the cells
+/// the one rect of its damage reaches are replayed from what the renderer kept, and the others are
+/// culled.
 #[test]
 fn window_panel_under_chunks() {
     let Some(mut page) = Page::grid() else { return };
@@ -274,6 +276,6 @@ fn window_scrolled_one_screen() {
     let (counters, _) = page.present(false);
     let _held = hold("window_scrolled_one_screen", &counters);
     assert_eq!(counters.chunks_recorded, ROWS_IN_VIEW, "{counters:?}");
-    // The rows either side of the window were kept, and touch its edges.
-    assert_eq!(counters.recording_cache_hits, 2, "{counters:?}");
+    // The panel, which stands still behind the rows.
+    assert_eq!(counters.recording_cache_hits, 1, "{counters:?}");
 }

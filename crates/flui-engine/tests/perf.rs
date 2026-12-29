@@ -341,6 +341,8 @@ fn warm_frame(device: &Arc<wgpu::Device>, queue: &Arc<wgpu::Queue>, scene: &Scen
     work
 }
 
+/// The keys the files of the frames a [`FramePainter`] draws hold; a scenario of a window's
+/// renderer holds every raster key (`flui_testing::raster_counters`).
 fn counts(work: &GpuWork) -> [(&'static str, u64); 6] {
     [
         ("draws", work.draws),

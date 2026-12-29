@@ -9,6 +9,7 @@ clip_masks = 0
 copied_bytes = 0
 cull_tests = 1003
 draws = 2
+ktx2_levels_decoded = 0
 multisample_passes = 0
 nodes_entered = 3
 pipeline_binds = 2
