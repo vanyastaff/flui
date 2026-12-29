@@ -160,3 +160,25 @@ pub(crate) fn a_physical_decoration_keeps_its_size() {
     let size = size_of::<BoxDecoration>();
     assert!(size <= 304, "a BoxDecoration takes {size} bytes");
 }
+
+/// A physical decoration is stored as it was before it had a frame, so a stored one reads back,
+/// and a logical one is stored too.
+#[cfg(feature = "serde")]
+pub(crate) fn a_decoration_is_stored_in_either_frame() {
+    let stored = |value| serde_json::to_value(value).expect("a border serializes");
+    let rule = Some(BorderSide::new(Color::GREEN, 2.0, BorderStyle::Solid));
+    let border = Border::new(None, None, None, rule);
+    let physical = BoxDecoration::<f64>::new().set_border(Some(border));
+    let json = serde_json::to_value(&physical).expect("a decoration serializes");
+    assert_eq!(json["border"], stored(border));
+    let back: BoxDecoration = serde_json::from_value(json).expect("a stored one reads back");
+    assert_eq!(back, physical);
+
+    let logical = BoxDecoration::<f64, _>::directional()
+        .border(BorderDirectional::new(rule, None, None, None))
+        .gradient(LinearGradient::along_text(RAMP));
+    let either = DecorationGeometry::from(logical);
+    let json = serde_json::to_string(&either).expect("a logical decoration serializes");
+    let back: DecorationGeometry = serde_json::from_str(&json).expect("it reads back");
+    assert_eq!(back, either);
+}

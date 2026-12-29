@@ -2993,6 +2993,11 @@ fn logical_anchors_contract() {
                 "a_physical_decoration_keeps_its_size",
                 logical_anchors::a_physical_decoration_keeps_its_size,
             ),
+            #[cfg(feature = "serde")]
+            (
+                "a_decoration_is_stored_in_either_frame",
+                logical_anchors::a_decoration_is_stored_in_either_frame,
+            ),
         ],
     );
 }
