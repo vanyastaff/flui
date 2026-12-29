@@ -116,8 +116,9 @@ impl RasterKey {
 /// of the target, which a fill of the whole target (`DrawOp::Color`,
 /// `DrawOp::Paint`) records, and whether its glyphs hold a coverage for each
 /// stripe of a pixel (ADR-0528 §2). The scissor, the SDF clip and the clip chain it is
-/// entered under are not in it: a chunk is recorded in its own pixel frame,
-/// culled by none of them, and the splice applies the entry's (ADR-0306 §2).
+/// entered under are not in it: a chunk is recorded in its own pixel frame, and
+/// the splice applies the entry's (ADR-0306 §2). What a recording left out for its
+/// window it knows itself ([`ChunkRecording::shows`](super::ChunkRecording::shows)).
 /// Nor is an opacity: a translucent layer is a group of its own, and the
 /// group's composite applies it. Flutter's raster cache likewise keys an entry
 /// on its matrix and picture and the parent clip layer applies when the entry
