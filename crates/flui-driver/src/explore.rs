@@ -51,7 +51,7 @@ use fastrand::Rng;
 use flui_protocol::arguments::{ArgumentForm, ArgumentValues};
 use flui_protocol::locator::{Locator, LocatorParams};
 use flui_protocol::method;
-use flui_protocol::tree::{ElementId, ElementRef, Node, Tree};
+use flui_protocol::tree::{ElementId, ElementRef, Node, Tree, WindowId};
 use flui_protocol::wire::ActionName;
 
 pub use sample::{Sample, Samples};
@@ -94,6 +94,33 @@ type Begins<'a> = dyn Fn() -> Box<Condition<'a>> + 'a;
 /// What a test takes some trees or elements by.
 type Takes<'a, T> = dyn Fn(&T) -> bool + 'a;
 
+/// What [`Explore::see_each_step`] shows: the app as the search has just left it.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Sight<'s> {
+    /// The window the search is in.
+    pub window: WindowId,
+    /// What the search tried before this; `None` as a run of the app opens.
+    pub after: Option<Tried<'s>>,
+}
+
+/// A step of the search, as [`Sight::after`] names it.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Tried<'s> {
+    /// Its number among the steps of the search, from 1: [`Exploration::steps`] counts the same.
+    pub number: u32,
+    /// The step; `None` where the search only waited for the app.
+    pub step: Option<&'s Step>,
+    /// Whether what the step led to was read once the app settled. Not after a
+    /// [hurried](Step::hurried) step that is not the last: the app may still be drawing what it led
+    /// to, and the step after answers for both.
+    pub is_awaited: bool,
+}
+
+/// Is shown the app after the start of a run and after each step the run goes on from.
+type Sees<'a> = dyn FnMut(&Sight<'_>, &mut Driver) + 'a;
+
 /// Hears how far an exploration is.
 type Watches<'a> = dyn FnMut(&Progress) + 'a;
 
@@ -123,6 +150,7 @@ pub struct Explore<'a> {
     conditions: Conditions<'a>,
     interrupt: Interrupt,
     watched: Option<Box<Watches<'a>>>,
+    seen: Option<Box<Sees<'a>>>,
 }
 
 impl<'a> Explore<'a> {
@@ -144,6 +172,7 @@ impl<'a> Explore<'a> {
             conditions: Conditions::default(),
             interrupt: Interrupt::new(),
             watched: None,
+            seen: None,
         }
     }
 
@@ -220,6 +249,20 @@ impl<'a> Explore<'a> {
     /// failure: for a person who waits.
     pub fn watch(mut self, watch: impl FnMut(&Progress) + 'a) -> Self {
         self.watched = Some(Box::new(watch));
+        self
+    }
+
+    /// Show `see` the app as each run of it opens, and again after every step the run goes on from:
+    /// one that was taken, one that missed its element or was refused its values, a wait. For a
+    /// caller that measures or audits what the steps lead to, by any call of the [`Driver`].
+    ///
+    /// The step a run ends with is not shown: the one that fails, the one the app leaves under, and
+    /// a hurried one after which the search takes no other. Nor
+    /// is a step that was [left alone](Self::avoid). The runs that shorten a failure take steps the
+    /// caller has seen already, and show it nothing. What `see` asks of the app is its own to judge: no
+    /// answer of it is a failure of the app, which is what [`Self::holds`] is for.
+    pub fn see_each_step(mut self, see: impl FnMut(&Sight<'_>, &mut Driver) + 'a) -> Self {
+        self.seen = Some(Box::new(see));
         self
     }
 
@@ -396,6 +439,16 @@ impl<'a> Explore<'a> {
                 return Ok(());
             }
         };
+        if let Some(see) = &mut self.seen {
+            let window = run.window();
+            see(
+                &Sight {
+                    window,
+                    after: None,
+                },
+                run.driver(),
+            );
+        }
         search.places.append(&mut run.take_places());
         let mut here = run.shown(&self.mix);
         search.map.opened(&here);
@@ -433,6 +486,19 @@ impl<'a> Explore<'a> {
                 Some(step) => run.take(step, is_last)?,
                 None => run.rest()?,
             };
+            let goes_on = matches!(
+                came,
+                Came::Taken { .. } | Came::Missed(None) | Came::Refused
+            );
+            if let (Some(see), true) = (&mut self.seen, goes_on) {
+                let window = run.window();
+                let after = Some(Tried {
+                    number: search.taken,
+                    step: step.as_ref(),
+                    is_awaited: is_last || !step.as_ref().is_some_and(|step| step.hurried),
+                });
+                see(&Sight { window, after }, run.driver());
+            }
             if !self.pause.is_zero() {
                 std::thread::sleep(self.pause);
             }
