@@ -4,10 +4,11 @@
 //! depth of the end's handle, while there is no room above, and pinned to
 //! the start's leader so it moves with the selection.
 
+use std::any::TypeId;
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::{TextDirection, ValueKey};
 use flui_layer::LayerLink;
 use flui_platform::TargetPlatform;
 use flui_rendering::constraints::BoxConstraints;
@@ -216,7 +217,15 @@ impl ViewState<PlacedToolbar> for PlacedToolbarState {
             ),
             watch: self.watch.clone(),
         };
-        let look = view.look.toolbar(&view.items, &self.watch, ctx);
+        let look = OfferedLook {
+            commands: ValueKey::new(
+                view.items
+                    .iter()
+                    .map(|item| (item.label().to_owned(), item.intent_type()))
+                    .collect::<Vec<(String, TypeId)>>(),
+            ),
+            look: view.look.toolbar(&view.items, &self.watch, ctx),
+        };
         // The keys stay with the text, so no item takes the focus: the menu key pressed there opens
         // the same items as a popup whose rows do.
         let keys = SingleActivator::aria_list(&ShowContextMenuIntent::default_keys(view.platform));
@@ -227,6 +236,23 @@ impl ViewState<PlacedToolbar> for PlacedToolbarState {
             .keyboard_shortcut(keys)
             .child(look);
         CustomSingleChildLayout::new(layout).child(keyed)
+    }
+}
+
+/// The look over the commands it offers. Other commands are another toolbar:
+/// a press held on a button ends with the button, so it never runs the
+/// command that took the button's place, whatever look drew it.
+#[derive(Clone, StatelessView)]
+struct OfferedLook {
+    /// The label and the intent of each command, in order.
+    #[view(key)]
+    commands: ValueKey<Vec<(String, TypeId)>>,
+    look: BoxedView,
+}
+
+impl StatelessView for OfferedLook {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.look.clone()
     }
 }
 

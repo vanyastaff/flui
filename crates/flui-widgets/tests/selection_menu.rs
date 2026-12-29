@@ -586,6 +586,59 @@ pub(crate) fn a_rebuilt_field_refreshes_its_shown_toolbar() {
     scene.t.finish();
 }
 
+/// A press held on a command is the press of that command: it runs when the toolbar is built again
+/// with the same commands, and never runs the command another build put in its place.
+///
+/// Red-check: keep the buttons whatever they offer; make a new toolbar of every build.
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -    #[view(key)]
+/// ```
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -    commands: ValueKey<Vec<(String, TypeId)>>,
+/// +    commands: flui_foundation::UniqueKey,
+/// @@
+/// -            commands: ValueKey::new(
+/// +            commands: { let _ = ValueKey::new(
+/// @@
+/// -                    .collect::<Vec<(String, TypeId)>>(),
+/// -            ),
+/// +                    .collect::<Vec<(String, TypeId)>>()); flui_foundation::UniqueKey::new() },
+/// ```
+pub(crate) fn a_press_held_on_a_command_runs_no_other() {
+    let offering = |command: GestureCommand| {
+        move |field: EditableText| {
+            field
+                .menu_policy(SelectionMenuPolicy::ALWAYS)
+                .menu_command(command)
+        }
+    };
+    let whisper = || offering(GestureCommand::new("Whisper", Whisper));
+    for (name, next, ran) in [
+        (
+            "the same command",
+            GestureCommand::new("Whisper", Whisper),
+            &["whisper"][..],
+        ),
+        ("another command", GestureCommand::new("Shout", Shout), &[]),
+    ] {
+        let mut scene = Scene::app_handles();
+        scene.rebuild(whisper());
+        let at = scene.along(width_of("alpha be"));
+        scene.long_press(at);
+        let at = scene.center_of(WireRole::Button, "Whisper");
+        let finger = HeldPointer::touch();
+        finger.press(&mut scene.t, at);
+        scene.rebuild(offering(next));
+        assert_eq!(scene.toolbar().len(), 5, "{name}: the toolbar still shows");
+        finger.release(&mut scene.t);
+        scene.settle();
+        assert_eq!(*scene.parts.log.borrow(), ran, "{name}");
+        scene.t.finish();
+    }
+}
+
 /// Commands wider together than the window leave the trailing ones behind
 /// "More", which shows them in a column with "Back"; assistive technology
 /// finds exactly the buttons that show, and choosing a hidden command
