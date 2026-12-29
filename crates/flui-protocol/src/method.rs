@@ -771,7 +771,7 @@ macro_rules! __method_table {
             /// What the target can do.
             SessionCapabilities = "session.capabilities", Driver, ReadOnly, leaves nothing, Control,
                 $crate::session::Empty => $crate::session::Capabilities;
-            /// End the session, and the app it launched.
+            /// End the session. An app the session launched ends with it; one that was running already goes on.
             SessionClose = "session.close", Driver, Destructive, leaves nothing, Core,
                 $crate::session::CloseParams => $crate::session::Closed;
             /// What the connection's leases hold, window by window, and its subscriptions to

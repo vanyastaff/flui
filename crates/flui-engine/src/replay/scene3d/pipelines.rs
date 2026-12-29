@@ -9,7 +9,7 @@ use crate::{
         pipeline_device::PipelineDevice,
         pipeline_table::GroupLayout,
     },
-    resources::image_range::ImageRangeBinding,
+    resources::{image_range::ImageRangeBinding, mipmap::premultiplied_pipeline},
 };
 
 use super::{
@@ -24,6 +24,8 @@ pub(crate) struct Scene3dPipelines {
     pub(super) meshes: MeshPipelines,
     pub(super) cards: CardPipelines,
     pub(super) composite: CompositePipeline,
+    /// Averages a level of a live surface from the one before it.
+    pub(super) surface_levels: wgpu::RenderPipeline,
 }
 
 impl Scene3dPipelines {
@@ -45,6 +47,7 @@ impl Scene3dPipelines {
             meshes: MeshPipelines::new(gpu, color_format),
             cards: CardPipelines::new(gpu, color_format),
             composite: CompositePipeline::new(gpu, color_format),
+            surface_levels: premultiplied_pipeline(gpu, color_format),
         })
     }
 }
