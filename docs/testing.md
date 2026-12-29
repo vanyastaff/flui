@@ -1790,9 +1790,27 @@ steps around the Command IR, and keeps recordings and an image between frames (A
 | A frame's raster counts (`FrameReport::raster`) moved and its other counts did not | the engine's work for a frame; its pipelines built and recordings evicted are the context's work since the previous report |
 
 A capture holds `Pixels` at a window mounted with a renderer (`TestWindow::drawn_by`), a line a row
-of device pixels, so two images part at the topmost row that differs. The engine's renderer behind it
-and the `Raster` seam are not built yet
-([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
+of device pixels, so two images part at the topmost row that differs. The engine draws the window
+with `flui::testing::golden::window_renderer` (the facade's `golden` feature), on the machine's
+software adapter where it has one:
+
+```rust,ignore
+let window = TestWindow::new(spec).drawn_by(golden::window_renderer()?);
+let mut t = Tester::mount_in(view, window);
+t.recompute(); // the image kept against the scene drawn whole
+```
+
+Three things differ from an application's window. Every fill the tiles take is drawn by them,
+where a window otherwise keeps the route its last whole frame chose (ADR-0515), so the edges of its
+fills would depend on its history; a path drawn from triangles all the same (`Paint::shares_edges`)
+keeps the mesh of its first scale over a sixteenth of an octave, so `recompute` may part at its
+edges while it is scaled. A frame the engine drew around a panic is refused. Motion tracks are drawn
+at rest. Not covered: what only a surface has (acquiring, the copy, the present), the stripes of
+text on a display with subpixels, headroom, and the colour an opaque surface puts under a
+transparent scene.
+
+A crate below the facade opens the renderers with `flui_engine::testing::WindowRenderers`. The
+`Raster` seam is not built yet ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
 
 **A failure on a device that the headless host does not show.** The device's input recording
 (ADR-0215) is replayed on the headless host, and the device's outline is the one its agent answers
