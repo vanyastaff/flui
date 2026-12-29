@@ -7189,3 +7189,75 @@ fn interleaved_hover_skips_retired_pointer_and_detached_mouse_region() {
         "an ancestor MouseRegion detached by a leaf handler must not receive on_hover in the same pass"
     );
 }
+
+#[test]
+fn hit_test_snapshot_drop_contains_multiple_panicking_metadata_drops() {
+    use flui_foundation::{geometry::Offset, panic::payload_text};
+    use flui_interaction::events::PointerKind;
+    use flui_interaction::pointer::{HitTestHandle, HitTestProbe, HitTestResult};
+    use std::{
+        cell::Cell,
+        panic::{AssertUnwindSafe, catch_unwind},
+        rc::Rc,
+    };
+
+    struct PanickingMeta {
+        message: &'static str,
+        drops: Rc<Cell<u32>>,
+    }
+
+    impl Drop for PanickingMeta {
+        fn drop(&mut self) {
+            self.drops.set(self.drops.get() + 1);
+            panic!("{}", self.message);
+        }
+    }
+
+    struct MetaHitScene {
+        drops: Rc<Cell<u32>>,
+    }
+
+    impl HitTestProbe for MetaHitScene {
+        fn probe(
+            &self,
+            _position: Offset<f64>,
+            _kind: PointerKind,
+            result: &mut HitTestResult,
+        ) -> Result<(), InteractionDispatchError> {
+            result.add(
+                HitTestEntry::new(RenderId::new(1)).metadata(HitMetadata::new(PanickingMeta {
+                    message: "first-meta",
+                    drops: Rc::clone(&self.drops),
+                })),
+            );
+            result.add(
+                HitTestEntry::new(RenderId::new(2)).metadata(HitMetadata::new(PanickingMeta {
+                    message: "second-meta",
+                    drops: Rc::clone(&self.drops),
+                })),
+            );
+            Ok(())
+        }
+    }
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let drops = Rc::new(Cell::new(0_u32));
+    let drops_check = Rc::clone(&drops);
+    let outcome = catch_unwind(AssertUnwindSafe(move || {
+        lane.enter(|| {
+            let scene = Rc::new(MetaHitScene { drops });
+            let hit = HitTestHandle::new(lane.dispatch_handle(), scene);
+            let snapshot = hit
+                .hit_test_at(Offset::new(5.0, 5.0), PointerKind::Mouse)
+                .expect("hit test");
+            drop(snapshot);
+        });
+    }));
+    let err = outcome.expect_err("first metadata panic must propagate without aborting");
+    assert_eq!(payload_text(err.as_ref()), Some("first-meta"));
+    assert_eq!(
+        drops_check.get(),
+        2,
+        "both HitMetadata destructors must run under containment"
+    );
+}
