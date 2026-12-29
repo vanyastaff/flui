@@ -16,7 +16,7 @@ use flui_testing::scenario::Tester;
 use flui_view::prelude::*;
 use flui_widgets::{
     AnimatedDefaultTextStyle, AnimatedIcon, AnimatedIconData, Column, DefaultTextStyle, Icon,
-    IconCommand, IconData, IconPath, IconTheme, IconThemeData, Text,
+    IconCommand, IconData, IconPath, IconTheme, IconThemeData, SizedBox, Text,
 };
 
 use flui_testing::fixture::Constrain;
@@ -184,4 +184,52 @@ pub(crate) fn a_replaced_colour_of_an_animated_style_does_not_animate() {
     assert_eq!(report.build.builds_run, 0, "no tick builds the text anew");
     assert_eq!(colors(&mut t), [INK]);
     t.finish();
+}
+
+/// A scope that merges `style` over the one around it.
+#[derive(Clone, StatelessView)]
+#[view(always_rebuild)]
+struct Merged {
+    style: TextStyle,
+    child: Text,
+}
+
+impl StatelessView for Merged {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        DefaultTextStyle::merge(ctx, &self.style, self.child.clone())
+    }
+}
+
+/// A merged scope takes from the one above what its style leaves unset, the live colour among it,
+/// and a colour of its own replaces that one.
+///
+/// Red-check: a merged scope takes nothing from the one above.
+/// ```diff
+/// src/text/default_text_style.rs
+/// -        let mut ambient = ctx.depend_on::<Self, _>(Self::ambient).unwrap_or_default();
+/// +        let _ = ctx;
+/// +        let mut ambient = AmbientText::default();
+/// ```
+pub(crate) fn a_merged_scope_keeps_what_its_style_leaves_unset() {
+    let merged = |style, ink: &PaintValue<Color>| {
+        let child = Merged {
+            style,
+            child: Text::new("one two three four five six seven"),
+        };
+        DefaultTextStyle::new(TextStyle::new(), child)
+            .live_color(ink.clone())
+            .max_lines(1)
+            .boxed()
+    };
+    let [before, after] = repainted(|ink| {
+        let narrow = |child| SizedBox::new(60.0, 60.0).child(child).boxed();
+        column(vec![
+            narrow(merged(TextStyle::new().with_font_size(20.0), &ink)),
+            narrow(merged(TextStyle::new().with_color(Color::RED), &ink)),
+        ])
+        .boxed()
+    });
+    // One line each, as the scope above caps them: a run more would be a line more.
+    assert_eq!(before, [INK, Color::RED]);
+    assert_eq!(after, [NEXT, Color::RED]);
 }

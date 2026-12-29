@@ -10,9 +10,10 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::tree::outline;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::{BorderSide, BorderStyle, Color};
-use flui_sdk::painting::typography::{InlineSpan, TextFill, TextStyle};
+use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::widgets::{
-    SizedBox, TextEditingController, WidgetState, WidgetStateProperty, WidgetStates,
+    DefaultTextStyle, SizedBox, TextEditingController, WidgetState, WidgetStateProperty,
+    WidgetStates,
 };
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 
@@ -188,18 +189,42 @@ pub fn hovering_a_field_repaints_without_building() {
     }
 }
 
+/// The colours of the text the last presented scene draws, in the order it is drawn.
+fn text_colors(t: &mut Tester) -> Vec<Color> {
+    let commands = t.frame().draw_list();
+    let mut colors = Vec::new();
+    for command in &commands {
+        if let DrawOp::Paragraph {
+            paragraph, fill, ..
+        } = &command.op
+        {
+            colors.extend(
+                paragraph
+                    .runs()
+                    .map(|run| run.fill().unwrap_or(fill).color().expect("one colour")),
+            );
+        }
+    }
+    colors
+}
+
 /// The label of a field in error takes another colour under the pointer
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/input_decorator.dart:6037-6058`),
-/// which its text is built with, so that hover builds the field.
+/// which it reads at paint, so that hover builds nothing. The line below keeps its own.
 ///
-/// Red-check: hold a build to be up to date whatever it composed with, and the label keeps the
-/// colour of the field at rest.
+/// Red-check: the label's style keeps the colour, and the hover builds the field.
 /// ```diff
-/// src/painted_control.rs
-/// -        built != build
-/// +        false && built != build
+/// src/input_decorator.rs
+/// -                Some(_) => label.map(|style| style.with_fill(None)),
+/// +                Some(_) => label,
 /// ```
-pub fn hovering_a_field_in_error_recolours_its_label() {
+/// Red-check: the record holds no colour of the label.
+/// ```diff
+/// src/input_decorator.rs
+/// -        ((container, label_color.unwrap_or(Color::TRANSPARENT)), styles)
+/// +        ((container, Color::TRANSPARENT), styles)
+/// ```
+pub fn hovering_a_field_in_error_repaints_its_label_without_building() {
     let theme = ThemeData::light();
     let colors = theme.color_scheme;
     let decoration = InputDecoration {
@@ -207,33 +232,88 @@ pub fn hovering_a_field_in_error_recolours_its_label() {
         ..filled()
     };
     let mut t = Tester::mount_in(field(theme, decoration), decorator_window());
-    let label = |t: &mut Tester| {
-        let texts = t.frame().read_all::<RenderParagraph, _>(|paragraph| {
-            (
-                paragraph.plain_text().to_string(),
-                match paragraph
-                    .painter()
-                    .text()
-                    .and_then(InlineSpan::style)
-                    .and_then(TextStyle::fill)
-                {
-                    Some(TextFill::Color(color)) => Some(*color),
-                    _ => None,
-                },
-            )
-        });
-        texts
-            .into_iter()
-            .find_map(|(_, (text, color))| (text == "Email").then_some(color))
-            .expect("the label's paragraph")
-    };
-    assert_eq!(label(&mut t), Some(colors.error));
+    assert_eq!(text_colors(&mut t), [colors.error, colors.error]);
     let mouse = HeldPointer::mouse();
-    mouse.move_to(&mut t, ON);
-    assert_eq!(label(&mut t), Some(colors.on_error_container));
-    mouse.move_to(&mut t, OFF);
-    assert_eq!(label(&mut t), Some(colors.error));
+    let hovered = builds(&mut t, |t| mouse.move_to(t, ON));
+    assert_eq!(
+        text_colors(&mut t),
+        [colors.on_error_container, colors.error]
+    );
+    let left = builds(&mut t, |t| mouse.move_to(t, OFF));
+    assert_eq!(text_colors(&mut t), [colors.error, colors.error]);
+    assert_eq!((hovered, left), (0, 0));
     t.finish();
+}
+
+/// A label's style that names a colour alone keeps the size of the text around the field, and one
+/// that names none keeps its colour too. A style that differs under the pointer in more than its
+/// colour is the new one at once.
+///
+/// Red-check: the label stands in a scope of its own style alone.
+/// ```diff
+/// src/input_decorator.rs
+/// -                DefaultTextStyle::merge(ctx, &label_style, Text::new(label_text))
+/// +                DefaultTextStyle::new(label_style, Text::new(label_text))
+/// ```
+/// Red-check: a build is held to be up to date whatever it composed with.
+/// ```diff
+/// src/painted_control.rs
+/// -        built != build
+/// +        false && built != build
+/// ```
+pub fn a_label_keeps_the_text_style_around_its_field() {
+    const AROUND: f64 = 30.0;
+    const LARGE: f64 = 40.0;
+    let mounted = |label: fn(bool) -> TextStyle| {
+        let mut theme = ThemeData::light();
+        theme.input_decoration_theme = Some(InputDecorationThemeData {
+            label_style: Some(WidgetStateProperty::resolve_with(
+                move |states: &WidgetStates| {
+                    Some(label(states.contains_state(WidgetState::Hovered)))
+                },
+            )),
+            ..InputDecorationThemeData::default()
+        });
+        let decoration = InputDecoration {
+            helper_text: None,
+            ..filled()
+        };
+        let around = TextStyle::new().with_font_size(AROUND).with_color(IDLE);
+        let field = InputDecorator::new(decoration)
+            .is_empty(true)
+            .child(child_stub());
+        Tester::mount_in(
+            Theme::new(theme, DefaultTextStyle::new(around, field)),
+            decorator_window(),
+        )
+    };
+    let height = |t: &mut Tester| {
+        let label = t.frame().only::<RenderParagraph>().expect("one text");
+        label.size.expect("the label is laid out").height
+    };
+
+    let mut plain = mounted(|_| TextStyle::new());
+    assert_eq!(text_colors(&mut plain), [IDLE]);
+    let around = height(&mut plain);
+    plain.finish();
+
+    let mut coloured = mounted(|_| TextStyle::new().with_color(HOVERED));
+    assert_eq!(text_colors(&mut coloured), [HOVERED]);
+    assert_eq!(height(&mut coloured), around);
+    coloured.finish();
+
+    let mut grown = mounted(|hovered| {
+        let style = TextStyle::new().with_color(HOVERED);
+        if hovered {
+            style.with_font_size(LARGE)
+        } else {
+            style
+        }
+    });
+    assert_eq!(height(&mut grown), around);
+    HeldPointer::mouse().move_to(&mut grown, ON);
+    assert!(height(&mut grown) > around, "the larger label is laid out");
+    grown.finish();
 }
 
 /// A field disabled under the pointer shows no hover, and one enabled again shows it at once: the

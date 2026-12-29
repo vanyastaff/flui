@@ -552,7 +552,7 @@ rebuilds the button out of its error view. A style or theme change
 that leaves the states alone commits in `build` and repaints the surface.
 `checkbox_states_at_paint`, `selection_states_at_paint`,
 `hovering_and_pressing_a_fab_repaints_without_building`, `hovering_a_field_repaints_without_building`,
-`hovering_a_field_in_error_recolours_its_label` and
+`hovering_a_field_in_error_repaints_its_label_without_building` and
 `button_states_at_paint` (the hover and press counts, a foreground and a padding that vary by state, a
 panicking resolver, a style or theme change, a button removed while pressed),
 `a_resolver_that_panics_commits_no_field`, `a_panicking_record_reader_does_not_drop_the_rebuild`,

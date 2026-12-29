@@ -23,27 +23,33 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use flui_material::{
     AlertDialog, AppBar, Checkbox, Chip, ElevatedButton, FilterChip, InkWell,
     LinearProgressIndicator, ListTile, MaterialApp, NavigationBar, NavigationDestination, Radio,
     Scaffold, Switch, Tab, TabBar, TabController, TextButton, Theme, ThemeData, show_dialog,
 };
+use flui_protocol::geometry::LogicalPoint;
+use flui_sdk::painting::Alignment;
 use flui_sdk::scheduler::{AsyncDriver, TaskToken};
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{Signal, WriterSource};
 use flui_sdk::widgets::IconData;
 use flui_sdk::widgets::{
-    Column, Icon, MergeSemantics, PageHandle, Routable, Router, Row, Semantics, Text,
+    Align, Column, Icon, MergeSemantics, PageHandle, Routable, Router, Row, Semantics, SizedBox,
+    Text,
 };
+use flui_testing::FrameReport;
 use flui_testing::control_cost::{
     ControlCost, control_alone_under, control_over_text, control_over_text_under,
 };
 use flui_testing::heap::{CountingAllocator, assert_rounds_plateau};
-use flui_testing::perf::{Baselines, Held};
+use flui_testing::perf::{Baselines, Cost, Held};
+use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::matcher::exists;
-use flui_testing::scenario::{Tester, find};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -51,6 +57,7 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 /// Every scenario that holds a file, kept sorted.
 const SCENARIOS: &[&str] = &[
     "checkbox_alone",
+    "checkbox_hovered_and_pressed",
     "chip_over_text",
     "elevated_button_over_text",
     "filter_chip_over_text",
@@ -168,6 +175,56 @@ fn perf_checkbox_alone() {
             .on_changed(|_ctx, _value| {})
             .boxed()
     });
+}
+
+/// The work and the cost of a mouse that comes over `control`, presses it and leaves until it is at
+/// rest, after a first visit that sets up its ink and its listeners.
+fn visited(control: BoxedView) -> (FrameReport, Cost) {
+    let inside = LogicalPoint::new(24.0, 24.0);
+    let outside = LogicalPoint::new(90.0, 90.0);
+    let visit = |t: &mut Tester<_>| {
+        let mouse = Pointer::mouse(outside)
+            .move_to(inside, Duration::from_millis(16))
+            .down()
+            .hold(Duration::from_millis(48))
+            .up()
+            .hold(Duration::from_millis(160))
+            .move_to(outside, Duration::from_millis(16));
+        t.perform(&Gesture::new().pointer(mouse).build());
+        t.pump_for(Duration::from_secs(2));
+    };
+    let mut t = Tester::mount_unobserved(
+        Theme::new(
+            ThemeData::light(),
+            Align::new(Alignment::TOP_LEFT).child(control),
+        ),
+        TestWindow::new(WindowSpec::new(96, 96)),
+    );
+    visit(&mut t);
+    let measured = t.measure(visit);
+    let work = measured
+        .report()
+        .expect("the window has a host at both ends")
+        .clone();
+    t.finish();
+    (work, measured.cost())
+}
+
+/// Every colour of a checkbox is read at paint (ADR-0423 §5), so a visit of the mouse builds what
+/// it builds of a bare well, which attaches its ink and lets it go at rest, and lays nothing out.
+#[test]
+fn perf_checkbox_hovered_and_pressed() {
+    let checkbox = Checkbox::new(false).on_changed(|_ctx, _value| {});
+    let (work, cost) = visited(checkbox.boxed());
+    let _baseline =
+        baselines().hold_measured("checkbox_hovered_and_pressed", &work.counters(), &cost);
+    let well = InkWell::new()
+        .on_tap(|_ctx| {})
+        .child(SizedBox::new(48.0, 48.0));
+    let (of_a_well, _) = visited(well.boxed());
+    assert!(of_a_well.build.builds_run > 0, "the mouse reaches the well");
+    assert_eq!(work.build.builds_run, of_a_well.build.builds_run);
+    assert_eq!(work.pipeline.layout_passes, 0, "nothing is laid out");
 }
 
 #[test]

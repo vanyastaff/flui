@@ -31,8 +31,8 @@ use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
 use flui_sdk::semantics::LiveSetting;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Column, DecoratedBox, DefaultTextStyle, ExcludeSemantics, IgnorePointer, MouseRegion, Padding, Semantics, Text,
-    WidgetState, WidgetStates,
+    Column, DecoratedBox, DefaultTextStyle, ExcludeSemantics, IgnorePointer, MouseRegion, Padding,
+    Semantics, Text, WidgetState, WidgetStates,
 };
 
 use crate::color_scheme::ColorScheme;
@@ -608,7 +608,10 @@ impl PaintedStyle for FieldStyle {
             hint,
             line,
         };
-        ((container, label_color.unwrap_or(Color::TRANSPARENT)), styles)
+        (
+            (container, label_color.unwrap_or(Color::TRANSPARENT)),
+            styles,
+        )
     }
 }
 
