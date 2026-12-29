@@ -25,7 +25,7 @@ use crate::{
     resources::glyph_atlas::FontSource,
     surface::{
         acquire::{Acquire, SwapchainTexture},
-        layers::{DRAWN_WITHIN, HeldSurface, LayeredChains, wait_for_gpu},
+        layers::{DRAWN_WITHIN, LayeredChains, wait_for_gpu},
         present::{Acquired, AfterPresent, SwapchainFrame, acquire_surface_texture_with},
         swap_chain::{swap_chain_statistics, tell_host},
     },
