@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use flui_animation::{MotionSpec, ProxyAnimation, SharedCurve, curves};
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, RelativeRect, Size};
+use flui_foundation::geometry::{Axis, EdgeInsets, Matrix4, Offset, RelativeRect, Size};
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
 use flui_layer::LayerLink;
 use flui_objects::*;
@@ -289,15 +289,25 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderAnimatedAlign", || {
-        box_node(RenderAnimatedAlign::new(AlignMotion::Alignment(held(
+        box_node(Mounted::new(RenderAnimatedAlign::new(Rc::new(held(
             Alignment::BOTTOM_RIGHT,
-        ))))
+        )))))
+        .child(leaf())
+    }),
+    ("RenderAnimatedSizeFactor", || {
+        box_node(Mounted::new(RenderAnimatedSizeFactor::new(
+            Axis::Horizontal,
+            Rc::new(held(0.5)),
+            Alignment::TOP_LEFT,
+        )))
         .child(leaf())
     }),
     ("RenderAnimatedInset", || {
-        box_node(RenderAnimatedInset::new(held(RelativeRect::from_ltrb(
-            1.0, 2.0, 3.0, 4.0,
-        ))))
+        let rect = RelativeRect::from_ltrb(1.0, 2.0, 3.0, 4.0);
+        box_node(Mounted::new(RenderAnimatedInset::new(
+            Rc::new(held(rect)),
+            Clip::HardEdge,
+        )))
         .child(leaf())
     }),
     ("RenderAnimatedDecoratedBox", || {

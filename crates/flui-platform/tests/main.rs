@@ -143,3 +143,7 @@ mod popup_area;
 mod popup_placement;
 #[path = "popup_positioner.rs"]
 mod popup_positioner;
+
+#[cfg(feature = "testing")]
+#[path = "spelling.rs"]
+mod spelling;

@@ -7,6 +7,8 @@
 actions_for = 'Actions for {$target}'
 # The name of the same control where the item has no name.
 more_actions = 'More actions'
+# The menu item that teaches a misspelled word to the system's dictionary.
+add_to_dictionary = 'Add to dictionary'
 # The name of a dialog that has no title of its own.
 alert_dialog = 'Alert'
 autoplay_pause = 'Pause autoplay'
@@ -23,6 +25,8 @@ delete = 'Delete'
 dismiss = 'Dismiss'
 # The barrier behind an open popup menu.
 dismiss_menu = 'Dismiss menu'
+# The menu item that takes a misspelled word for right until the application ends.
+ignore_spelling = 'Ignore'
 # What assistive technology says of a busy indicator.
 loading = 'Loading'
 look_up = 'Look Up'

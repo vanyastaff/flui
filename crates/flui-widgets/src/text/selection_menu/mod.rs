@@ -17,7 +17,9 @@ mod toolbar;
 mod toolbar_items;
 mod toolbar_pages;
 
-pub(crate) use self::host::{MenuHost, MenuSettings, ShowSelectionMenu, show_menu_action};
+pub(crate) use self::host::{
+    MenuHost, MenuOpening, MenuSettings, ShowSelectionMenu, show_menu_action,
+};
 pub(crate) use self::magnifier::MagnifierChoice;
 pub(crate) use self::magnifier::magnifier;
 pub use self::magnifier::{MagnifierInfo, PlainMagnifier, SelectionMagnifier};

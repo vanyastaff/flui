@@ -38,8 +38,8 @@ Chosen option: 2, because it delivers real browser Back, Forward, history-list j
 
 ### §1. Stack publication and incoming location requests
 
-- `UrlOwner::stack(&self) -> Vec<RoutePath>` (default: `Vec::new()`, keeping apps without a `Router` on the single-entry sentinel path) publishes the active flat stack paths bottom to top. `RouterUrlOwner` overrides it with the full flat stack; `UrlOwnerSlot::stack` forwards it.
-- `SystemNavigationState` gains `pub stack: Vec<String>` (default empty via `SystemNavigationState::new`; populated via `SystemNavigationState::with_stack`). `SystemNavigationCoalescer` sends updates whenever `handles_back`, `location`, or `stack` changes.
+- `UrlOwner::stack(&self) -> Option<Rc<[RoutePath]>>` (default: `None`, keeping apps without a `Router` on the single-entry sentinel path) publishes the active flat stack paths bottom to top, the last of them the current location. `RouterUrlOwner` overrides it with the full flat stack; `UrlOwnerSlot::stack` forwards it. The runtime asks after every frame, so `RouterUrlOwner` keeps what it answered with the keys and revisions of the entries it is of, and runs a route's `to_path` again only once those differ.
+- `SystemNavigationState` gains `pub stack: Vec<String>` (default empty via `SystemNavigationState::new`; populated via `SystemNavigationState::with_stack`). `SystemNavigationCoalescer` sends updates whenever `handles_back` or `stack` changes; `location` is the last of `stack`.
 - `WindowHandler::location_requested(&self, location: String)` (required method, no default body, ADR-0254 §4) delivers browser Forward and multi-step history jumps in the window's causal FIFO alongside `back_requested`. `UiRuntime::handle_system_location` bounds `location.len()` to `OpenedUrl::MAX_LEN`, parses the path and applies `NavigationOp::Go`, notifying `RouterHandle` listeners and forcing a fresh `SystemNavigationState` delivery (even if the guard refused) so the web adapter reconciles any refused traversal back to the committed entry.
 
 ### §2. Pure-Rust multi-entry state machine and URL strategies

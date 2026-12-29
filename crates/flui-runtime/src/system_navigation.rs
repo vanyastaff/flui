@@ -1,16 +1,17 @@
-//! Reporting a presentation's system-Back readiness, route location and flat
-//! stack to its window (ADR-0255, ADR-0330 §5, ADR-0546).
+//! Reporting a presentation's system-Back readiness and the locations of its
+//! stack, whose last is the current one, to its window (ADR-0255, ADR-0330 §5, ADR-0546).
 //!
 //! After each frame build and after each navigation edit or system-Back turn,
 //! the presentation inspects its [`UrlOwnerSlot`] and sends a
 //! [`SystemNavigationState`] to [`PlatformWindow::system_navigation`] only when
-//! `handles_back`, `location` or `stack` changed since the last delivery.
+//! `handles_back` or `stack` changed since the last delivery.
 
 use std::cell::RefCell;
 
 use flui_foundation::panic::catch;
 use flui_platform::{PlatformWindow, SystemNavigationState};
 use flui_view::__runtime::UrlOwnerSlot;
+use flui_view::navigation::RoutePath;
 
 /// Coalesces system-navigation state updates for one presentation's window.
 #[derive(Debug, Default)]
@@ -19,31 +20,24 @@ pub(crate) struct SystemNavigationCoalescer {
 }
 
 impl SystemNavigationCoalescer {
-    /// Sync `url_owner`'s current `handles_back` and `location` to `window`
-    /// when `window` exposes a system-navigation facet and either field changed.
+    /// Tell `window` of the Back readiness and stack `url_owner` has now, if `window` exposes a
+    /// system-navigation facet and either differs from what it was last told. Every frame asks:
+    /// the comparison reads the locations where they are, and copies them only to send.
     pub(crate) fn sync(&self, window: &dyn PlatformWindow, url_owner: &UrlOwnerSlot) {
         let Some(system_nav) = window.system_navigation() else {
             return;
         };
         let handles_back = url_owner.handles_back();
-        let location = url_owner.location();
-        let location_str = location
-            .as_ref()
-            .map(flui_view::navigation::RoutePath::as_str);
-        let stack: Vec<String> = url_owner
-            .stack()
-            .into_iter()
-            .map(|path| path.to_string())
-            .collect();
+        let published = url_owner.stack();
+        let stack = published.as_deref().unwrap_or_default();
         if let Some(last) = self.delivered.borrow().as_ref()
             && last.handles_back == handles_back
-            && last.location.as_deref() == location_str
-            && last.stack == stack
+            && last.stack.iter().eq(stack.iter().map(RoutePath::as_str))
         {
             return;
         }
-        let next =
-            SystemNavigationState::with_stack(handles_back, location_str.map(str::to_owned), stack);
+        let stack: Vec<String> = stack.iter().map(RoutePath::to_string).collect();
+        let next = SystemNavigationState::with_stack(handles_back, stack.last().cloned(), stack);
         let previous = self.delivered.replace(Some(next.clone()));
         if let Err(payload) = catch(|| {
             system_nav.set_state(&next);
@@ -76,15 +70,13 @@ mod tests {
 
     struct ScriptedNavigationOwner {
         handles_back: Cell<bool>,
-        location: RefCell<Option<RoutePath>>,
-        stack: RefCell<Vec<RoutePath>>,
+        stack: RefCell<Rc<[RoutePath]>>,
     }
 
     impl ScriptedNavigationOwner {
-        fn new(handles_back: bool, location: Option<&str>, stack: &[&str]) -> Rc<Self> {
+        fn new(handles_back: bool, stack: &[&str]) -> Rc<Self> {
             Rc::new(Self {
                 handles_back: Cell::new(handles_back),
-                location: RefCell::new(location.map(|s| RoutePath::parse(s).expect("valid path"))),
                 stack: RefCell::new(
                     stack
                         .iter()
@@ -107,12 +99,8 @@ mod tests {
             Ok(())
         }
 
-        fn location(&self) -> Option<RoutePath> {
-            self.location.borrow().clone()
-        }
-
-        fn stack(&self) -> Vec<RoutePath> {
-            self.stack.borrow().clone()
+        fn stack(&self) -> Option<Rc<[RoutePath]>> {
+            Some(Rc::clone(&self.stack.borrow()))
         }
     }
 
@@ -127,10 +115,10 @@ mod tests {
     }
 
     #[test]
-    fn sync_delivers_when_only_stack_changes_and_coalesces_identical_triples() {
+    fn sync_delivers_when_only_stack_changes_and_coalesces_identical_pairs() {
         let window = HeadlessWindow::new(400, 400);
         let slot = UrlOwnerSlot::new();
-        let owner = ScriptedNavigationOwner::new(true, Some("/a"), &["/", "/a"]);
+        let owner = ScriptedNavigationOwner::new(true, &["/", "/a"]);
         let _url_reg = slot.register(&(Rc::clone(&owner) as Rc<dyn UrlOwner>));
         let _back_reg = slot.register_back_root(Rc::clone(&owner) as Rc<dyn BackParticipant>);
 
@@ -147,12 +135,12 @@ mod tests {
             )
         );
 
-        // Identical `(handles_back, location, stack)` is coalesced.
+        // Identical `(handles_back, stack)` is coalesced.
         coalescer.sync(&window, &slot);
         assert_eq!(
             window.system_navigation_delivery_count(),
             1,
-            "unchanged triple must not resend"
+            "unchanged pair must not resend"
         );
 
         // Mutating only `stack` while `handles_back` (true) and `location` ("/a")
@@ -188,7 +176,7 @@ mod tests {
             ]
         );
 
-        // `forget_delivery` forces a resend even when the triple is unchanged.
+        // `forget_delivery` forces a resend even when the pair is unchanged.
         coalescer.forget_delivery();
         coalescer.sync(&window, &slot);
         assert_eq!(window.system_navigation_delivery_count(), 4);

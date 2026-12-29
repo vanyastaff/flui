@@ -372,16 +372,15 @@ fn field_effect(field: &Field, member: &Member, refusals: &mut Refusals) -> Opti
     if names(&field.ty, "Tracked") {
         return match affects {
             Affects::By(path) => Some(Affects::Tracked(Change::By(path))),
-            Affects::Constant(constant) if constant != "NONE" && constant != "LAYOUT" => {
+            Affects::Constant(constant) if constant != "NONE" => {
                 Some(Affects::Tracked(Change::Marks(constant)))
             }
             _ => {
                 refusals.push(syn::Error::new_spanned(
                     attr,
                     format!(
-                        "field `{name}` is tracked: each change of its value marks `paint`, \
-                         `layer`, `semantics` or what a function answers, `by = path`; one that \
-                         changes a layout is not read by a configuration yet"
+                        "field `{name}` is tracked: each change of its value marks `layout`, \
+                         `paint`, `layer`, `semantics` or what a function answers, `by = path`"
                     ),
                 ));
                 None
@@ -584,7 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tracked_field_says_what_a_change_short_of_a_layout_marks() {
+    fn a_tracked_field_says_what_a_change_marks() {
         let input: DeriveInput = parse_quote! {
             struct S {
                 #[affects(none)]
@@ -593,10 +592,7 @@ mod tests {
                 placed: layout::Tracked<f64, Fade>,
             }
         };
-        assert_refused(
-            expand(&input),
-            &["field `silent` is tracked", "field `placed` is tracked"],
-        );
+        assert_refused(expand(&input), &["field `silent` is tracked"]);
     }
 
     #[test]

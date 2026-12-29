@@ -9,6 +9,7 @@ use flui_foundation::{Listenable, TextDirection};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::text_input::{ClipboardCapability, TextInputClient};
 use flui_platform::input::capabilities::PointerKindSet;
+use flui_platform::text::spelling::SpellingCapability;
 use flui_platform::text::store::OwnerCalls;
 use flui_view::environment::{GestureArenaScope, MediaQuery};
 use flui_view::prelude::*;
@@ -23,8 +24,9 @@ use crate::interaction::focus_reveal::SharedRevealTarget;
 use crate::text::primary_selection::PrimarySelectionOwner;
 use crate::text::selection_area::handles::Look;
 use crate::text::selection_style::DefaultSelectionStyle;
+use crate::text::spelling::{Clock, SpellingLabels};
 use crate::text::text_store::{EditableTextStore, FieldParts};
-use crate::{AnimatedBuilder, ScrollView, Scrollable};
+use crate::{AnimatedBuilder, ScrollView, Scrollable, WidgetsMessages};
 use crate::{DefaultSelectionControls, DotHandles};
 
 impl ViewState<EditableText> for EditableTextState {
@@ -52,6 +54,23 @@ impl ViewState<EditableText> for EditableTextState {
         // through the field's clipboard actions.
         self.clipboard = ctx.capability::<ClipboardCapability>().ok();
         self.primary = Rc::new(PrimarySelectionOwner::acquire(ctx));
+        // A host with no spell checker leaves the field without marks.
+        if let Ok(spelling) = ctx.capability::<SpellingCapability>() {
+            let clock = ctx.async_driver().zip(ctx.timer());
+            let clock = clock.map(|(driver, timer)| Clock {
+                driver,
+                timer,
+                writer: self.writer.clone(),
+            });
+            self.spelling.acquire(spelling, clock);
+        }
+        let spelling = Rc::downgrade(&self.spelling);
+        self.touch_handles
+            .menu()
+            .set_lead(move |opening| match spelling.upgrade() {
+                Some(spelling) => spelling.lead(opening),
+                None => Err(opening),
+            });
         self.text_store = Some(EditableTextStore::new(FieldParts {
             controller: Rc::clone(&self.controller),
             handle: self.ime_handle.clone(),
@@ -361,6 +380,15 @@ impl ViewState<EditableText> for EditableTextState {
             calls.run(|| store.status_changed());
         }
 
+        // Before the text is another: that of a field which is not checked from now on, a
+        // password's among them, is shown to no checker.
+        let checked = new_view.checks_spelling();
+        if new_view.obscure_text {
+            calls.run(|| self.spelling.hides_text());
+        } else if !checked {
+            calls.run(|| self.spelling.follow(false));
+        }
+
         // A parent rebuilding with a DIFFERENT controller retargets the
         // mounted field onto it, rather than the field silently going on
         // driving the one it was born with. The reference does the same in
@@ -398,6 +426,7 @@ impl ViewState<EditableText> for EditableTextState {
             // is the one the primary selection holds now.
             calls.run(|| self.rebuild_notifier.notify_listeners());
             reclaim = true;
+            calls.run(|| self.spelling.controller_replaced());
             // The input method's document is the replacement's too.
             if let Some(store) = &self.text_store {
                 calls.run(|| store.controller_changed());
@@ -407,6 +436,8 @@ impl ViewState<EditableText> for EditableTextState {
             let controller = Rc::downgrade(&self.controller);
             calls.run(|| claim_primary(&self.primary, &controller, &self.obscure));
         }
+
+        calls.run(|| self.spelling.follow(checked));
 
         // Whether the focus node's replacement already started or ended the
         // input method's session against the new view.
@@ -602,6 +633,7 @@ impl ViewState<EditableText> for EditableTextState {
         (self.chip_reveal).of_control(&self.focus_node, &self.scroll, axis, ctx);
         let chip_reveal = Rc::clone(&self.chip_reveal) as SharedRevealTarget;
         let reveals_caret = Rc::clone(&self.reveals_caret);
+        let spelling = Rc::clone(&self.spelling);
         // The handles look as the area's do: given, a default's, else dots
         // in the opaque active selection colour.
         let look = view
@@ -648,6 +680,12 @@ impl ViewState<EditableText> for EditableTextState {
             view.menu.clone()
         };
         (self.touch_handles).menu_configured(ctx, &menu, chain, &origin);
+        self.spelling.set_labels(SpellingLabels {
+            learn: WidgetsMessages::ADD_TO_DICTIONARY
+                .resolve(ctx)
+                .into_shared(),
+            ignore: WidgetsMessages::IGNORE_SPELLING.resolve(ctx).into_shared(),
+        });
         let touch_handles = Rc::clone(&self.touch_handles);
         let anchored: Vec<_> = self.claims.leaders(&view.anchors).collect();
 
@@ -686,6 +724,7 @@ impl ViewState<EditableText> for EditableTextState {
                                 chip_reveal: Rc::clone(&chip_reveal),
                                 reveals_caret: reveals_caret.get(),
                                 anchored: anchored.clone(),
+                                spelling: Rc::clone(&spelling),
                             },
                             &semantics_actions,
                             &touch_handles,
@@ -753,6 +792,7 @@ impl ViewState<EditableText> for EditableTextState {
             let controller = self.controller.borrow().clone();
             calls.run(|| controller.end_composition());
         }
+        calls.run(|| self.spelling.release());
         // A selection that is gone is no longer offered to other clients.
         calls.run(|| self.primary.release());
         let attachment = self.focus_attachment.borrow_mut().take();

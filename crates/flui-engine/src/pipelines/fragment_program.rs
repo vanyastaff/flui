@@ -20,7 +20,7 @@ use crate::device::{
     pipeline_descriptor::{PipelineDescriptor, Stage},
     pipeline_device::{PipelineDevice, PipelineRequest},
     pipeline_table::{GroupLayout, PipelineLayout},
-    samples::{PassDepth, StrokeDepth},
+    samples::{DepthUse, PassDepth},
     shader::Shader,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -398,11 +398,11 @@ impl ProgramGeometry {
     }
 
     /// The geometry a fragment program draws `kind` as.
-    pub(crate) const fn from_kind(kind: ShaderGeometryKind, stroke_depth: StrokeDepth) -> Self {
-        match (kind, stroke_depth) {
+    pub(crate) const fn from_kind(kind: ShaderGeometryKind, depth_use: DepthUse) -> Self {
+        match (kind, depth_use) {
             (ShaderGeometryKind::Quad, _) => Self::Quad,
-            (ShaderGeometryKind::Mesh, StrokeDepth::Absent) => Self::Mesh,
-            (ShaderGeometryKind::Mesh, StrokeDepth::Present) => Self::StrokedMesh,
+            (ShaderGeometryKind::Mesh, DepthUse::Absent | DepthUse::Occluders) => Self::Mesh,
+            (ShaderGeometryKind::Mesh, DepthUse::Strokes) => Self::StrokedMesh,
             (ShaderGeometryKind::Tiles, _) => Self::Tiles,
             (ShaderGeometryKind::TexturedMesh, _) => Self::VertexMesh,
         }
@@ -461,7 +461,7 @@ pub(crate) struct FragmentProgramPipelines {
     /// [`Self::image_pipe_layout`] with the sheet of a path's pieces at group 3.
     image_tiles_pipe_layout: PipelineLayout,
     image_shader_pipelines:
-        FxHashMap<(FillOutput, ShaderGeometryKind, StrokeDepth), wgpu::RenderPipeline>,
+        FxHashMap<(FillOutput, ShaderGeometryKind, DepthUse), wgpu::RenderPipeline>,
     /// Group 2 of a gradient over a vertex mesh, [`MeshGradientUniforms`].
     pub(crate) mesh_gradient_block: GroupLayout,
     mesh_gradient_pipe_layout: PipelineLayout,
@@ -691,7 +691,7 @@ impl FragmentProgramPipelines {
         gpu: PipelineDevice<'_>,
         output: FillOutput,
         geometry: ShaderGeometryKind,
-        stroke_depth: StrokeDepth,
+        depth_use: DepthUse,
     ) -> &wgpu::RenderPipeline {
         let (text, layout) = match geometry {
             ShaderGeometryKind::Tiles => (
@@ -705,7 +705,7 @@ impl FragmentProgramPipelines {
             }
         };
         self.image_shader_pipelines
-            .entry((output, geometry, stroke_depth))
+            .entry((output, geometry, depth_use))
             .or_insert_with(|| {
                 let shader = gpu.shader("FLUI ImageShader Module", text);
                 let targets = fill_targets(self.surface_format, output);
@@ -716,7 +716,7 @@ impl FragmentProgramPipelines {
                     self.surface_format,
                     &targets,
                     geometry,
-                    PassDepth::single_coverage(stroke_depth),
+                    PassDepth::single_coverage(depth_use),
                 );
                 let constants = image_fill_constants(geometry);
                 descriptor.fragment = descriptor
