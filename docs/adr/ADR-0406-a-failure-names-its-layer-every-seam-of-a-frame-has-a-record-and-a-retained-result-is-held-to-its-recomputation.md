@@ -408,7 +408,8 @@ pub trait Present {
   image, and `FrameSink`'s contract gives every such sink one rule, `flui_layer::RasterBase`.
   `RasterBase::damage_for` answers what the publication damaged, the users of the frame's texture
   updates and the threshold over both, so every host and the kit's sink compose a frame's damage
-  with one function. What a host does when the device
+  with one function. What a host does when the device does not show a frame (a stale surface, a
+  lost device, a dead executor) stays its own, and
   `flui-app`'s tests hold it: under a headless test run the engine's frame protocol and the
   base's rule, not the host.
 - **Counts by frame.** `present` returns the counts of its frame, and the connection sums them
@@ -546,8 +547,7 @@ without the fix, and a reader checks that the test is the fixed crate's own.
 - The `Raster` and `Pixels` seams' tests (`Present::kept` over a run of frames against
   `Rasterize`'s image of the last, a cold draw beside a window's renderer, one scene's `Raster`
   record after frames that filled the atlases and the recording cache) and the perf scenarios that
-  hold the raster counts wait
-  with the parts of §5 not built ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
+  hold the raster counts wait with the parts of §5 not built ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
 - `a_frame_s_damage_is_composed_in_one_place` (`flui-layer`): a patch, a texture's users, both, and
   the threshold over both.
 - `a_report_carries_only_the_raster_counters_of_the_frame_its_pump_settled` (`flui-testing`):
