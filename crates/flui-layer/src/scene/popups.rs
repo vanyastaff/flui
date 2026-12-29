@@ -6,12 +6,12 @@ use flui_foundation::PopupId;
 use flui_painting::paint::TextureId;
 use smallvec::SmallVec;
 
-use super::content::{BoundaryContent, EntryIndex, LinkRole};
+use super::content::{BoundaryContent, EntryIndex};
 use super::footprint::{moves, same_entry};
 use super::geometry::Geometry;
+use super::holders::Feature;
 use super::id::{NodeKey, SceneVersionId};
 use super::version::{Address, VersionInner};
-use crate::link::LayerLink;
 use crate::track::TrackTime;
 
 /// The popup layers of a version and the last change of their pages. A window has a few, so each is
@@ -116,11 +116,12 @@ impl Popups {
                 }
                 // The moved followers are paired by their rank on a link: where one came or went,
                 // those after it pair with others, or with none.
-                if !followers(old)
+                if !old
+                    .followers()
                     .map(|(link, _)| link)
-                    .eq(followers(new).map(|(link, _)| link))
+                    .eq(new.followers().map(|(link, _)| link))
                 {
-                    for (_, entry) in followers(new) {
+                    for (_, entry) in new.followers() {
                         mark(above.entry(Address { node, entry }));
                     }
                 }
@@ -151,7 +152,7 @@ pub(crate) fn page_moved(
     }
     let mut above = Above::new(Geometry::new(version));
     let mut on_page = |node, entry| above.entry(Address { node, entry }) == Some(popup);
-    for (_, &node) in version.tracked.iter() {
+    for node in version.holders.of(Feature::Track) {
         let Some(record) = version.record(node) else {
             continue;
         };
@@ -308,12 +309,4 @@ fn run(
         at += 1;
         Some((at - 1, depth))
     })
-}
-
-/// The followers of `content`, in paint order.
-fn followers(content: &BoundaryContent) -> impl Iterator<Item = (LayerLink, EntryIndex)> + '_ {
-    let users = content.links().iter();
-    users
-        .filter(|(_, role, _)| *role == LinkRole::Follower)
-        .map(|(link, _, entry)| (*link, *entry))
 }

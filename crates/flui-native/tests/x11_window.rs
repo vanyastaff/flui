@@ -488,7 +488,7 @@ mod cases {
     }
 
     /// Wait, bounded at 10 s, until `done` holds.
-    fn until(what: &str, done: impl Fn() -> bool) {
+    pub(crate) fn until(what: &str, done: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !done() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");

@@ -10,6 +10,7 @@ use flui_painting::{DisplayList, DrawOp};
 use smallvec::SmallVec;
 
 use super::geometry::{Reach, Scope};
+use super::holders::Feature;
 use super::id::{ContentVersion, NodeKey, SceneNodeId};
 use super::marks::Marks;
 use super::siblings::{BLOCK, Blocks, Families, Siblings};
@@ -698,6 +699,8 @@ struct LayerIndexes {
     blocks: Blocks,
     /// Each effect that follows a track, in paint order.
     tracked: Vec<EntryIndex>,
+    /// Each annotated region, in paint order.
+    annotated: Vec<EntryIndex>,
     /// The last time a track of the content settles at, `None` when it states none
     /// (ADR-0439 §4).
     tracks_settle: Option<TrackTime>,
@@ -752,6 +755,7 @@ impl LayerIndexes {
                     self.links.push((leader.link(), LinkRole::Leader, index));
                 }
                 Layer::Popup(popup) => self.popups.push((popup.id(), index)),
+                Layer::AnnotatedRegion(_) => self.annotated.push(index),
                 Layer::Follower(follower) => {
                     self.links
                         .push((follower.link(), LinkRole::Follower, index));
@@ -775,6 +779,7 @@ impl LayerIndexes {
         self.textures.clear();
         self.closures.clear();
         self.tracked.clear();
+        self.annotated.clear();
         self.blocks.clear();
         self.tracks_settle = None;
     }
@@ -786,6 +791,7 @@ impl LayerIndexes {
             + self.textures.capacity()
             + self.closures.capacity()
             + self.tracked.capacity()
+            + self.annotated.capacity()
     }
 }
 
@@ -1008,8 +1014,27 @@ impl BoundaryContent {
             .filter_map(|&entry| Some((entry, self.effect_layer(entry)?)))
     }
 
-    pub(crate) fn is_filtered(&self) -> bool {
-        !self.stream.chunk_closures.is_empty() || !self.indexes.closures.is_empty()
+    /// Each annotated region, in paint order.
+    pub(crate) fn annotated(&self) -> &[EntryIndex] {
+        &self.indexes.annotated
+    }
+
+    /// Each follower with its link, in paint order.
+    pub(crate) fn followers(&self) -> impl Iterator<Item = (LayerLink, EntryIndex)> + '_ {
+        (self.links().iter())
+            .filter(|(_, role, _)| *role == LinkRole::Follower)
+            .map(|&(link, _, entry)| (link, entry))
+    }
+
+    pub(crate) fn holds(&self, feature: Feature) -> bool {
+        match feature {
+            Feature::Closure => {
+                !self.stream.chunk_closures.is_empty() || !self.indexes.closures.is_empty()
+            }
+            Feature::Track => self.tracks_settle_at().is_some(),
+            Feature::Follower => self.followers().next().is_some(),
+            Feature::Annotation => !self.indexes.annotated.is_empty(),
+        }
     }
 
     /// Writes into `target` the same stream with the effects at the given
@@ -1182,8 +1207,9 @@ impl BoundaryContent {
             && self.indexes.links == other.indexes.links
             && self.indexes.popups == other.indexes.popups
             && self.indexes.textures == other.indexes.textures
-            && self.is_filtered() == other.is_filtered()
-            && self.tracks_settle_at().is_some() == other.tracks_settle_at().is_some()
+            && Feature::ALL
+                .iter()
+                .all(|&feature| self.holds(feature) == other.holds(feature))
     }
 }
 
