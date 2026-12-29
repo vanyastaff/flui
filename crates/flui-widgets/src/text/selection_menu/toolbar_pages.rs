@@ -6,7 +6,9 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{Animation, AnimationController, AnimationStatus, DrivenController, curves};
+use flui_animation::{
+    Animation, AnimationController, AnimationStatus, DrivenController, MotionPolicy, curves,
+};
 use flui_foundation::{CreationSite, Subscription, TextDirection};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{RenderToolbarPages, ToolbarDivider, ToolbarPagesReport};
@@ -15,7 +17,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_semantics::SemanticsRole;
 use flui_view::ViewSeq;
 use flui_view::element::ElementKind;
-use flui_view::environment::VsyncScope;
+use flui_view::environment::{MediaQuery, VsyncScope};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, View};
 
@@ -114,8 +116,8 @@ impl ToolbarPages {
 
     /// Fades a page out over `duration` when the toolbar steps, then the next
     /// page in over it while the toolbar runs to that page's width. A step made
-    /// within the fade counts: two of them turn two pages. Zero, the default,
-    /// turns the page at once.
+    /// within the fade counts: two of them turn two pages. Zero, the default, or
+    /// a user who asks for less motion turns the page at once.
     #[must_use]
     pub fn transition(mut self, duration: Duration) -> Self {
         self.transition = duration;
@@ -169,6 +171,7 @@ impl StatefulView for ToolbarPages {
             wanted: Cell::new(0),
             shown: Cell::new(0),
             fade: fade.controller().clone(),
+            fades: Cell::new(false),
             report: ToolbarPagesReport::new(),
             handle: ctx.rebuild_handle(),
         });
@@ -221,6 +224,9 @@ struct Pager {
     shown: Cell<usize>,
     /// The opacity of the page: 1 at rest.
     fade: AnimationController,
+    /// Whether a step fades, as the last build read it: the toolbar has a
+    /// transition and the user did not ask for less motion.
+    fades: Cell<bool>,
     report: ToolbarPagesReport,
     handle: RebuildHandle,
 }
@@ -240,14 +246,20 @@ impl Pager {
             ToolbarPageStep::Next => Some(from + 1).filter(|&page| page <= last),
         };
         if let Some(page) = page {
-            self.turn_to(page);
+            self.turn_to(page, last);
         }
     }
 
-    /// Fades the shown page out toward `page`, or back in when it is `page`.
-    fn turn_to(&self, page: usize) {
+    /// Fades the shown page out toward `page`, or back in when it is `page`;
+    /// `last` is the last page, which shows where a later one was asked for.
+    fn turn_to(&self, page: usize, last: usize) {
+        if !self.fades.get() {
+            self.settle_on(page);
+            self.handle.schedule(RebuildReason::StateChange);
+            return;
+        }
         self.wanted.set(page);
-        let run = if page == self.shown.get() {
+        let run = if page == self.shown.get().min(last) {
             self.fade.forward()
         } else {
             self.fade.reverse()
@@ -265,11 +277,11 @@ impl Pager {
         let _run = self.fade.forward();
     }
 
-    /// Goes to the first page with no fade, before the build that shows it.
-    fn reset(&self) {
-        self.wanted.set(0);
-        self.shown.set(0);
-        let _run = self.fade.forward();
+    /// Rests on `page` with no fade. The caller brings the build that shows it.
+    fn settle_on(&self, page: usize) {
+        self.wanted.set(page);
+        self.shown.set(page);
+        let _settled = self.fade.set_value(1.0);
     }
 }
 
@@ -286,6 +298,9 @@ impl ViewState<ToolbarPages> for ToolbarPagesState {
 
     fn build(&self, view: &ToolbarPages, ctx: &dyn BuildContext) -> impl IntoView {
         let strings = BoxedWidgetsLocalizations::of(ctx);
+        let fades =
+            !view.transition.is_zero() && MediaQuery::motion_of(ctx) != Some(MotionPolicy::Reduce);
+        self.pager.fades.set(fades);
         let button = |step: ToolbarPageStep, label: &str| {
             let states = match step {
                 ToolbarPageStep::Back => &self.back,
@@ -319,9 +334,7 @@ impl ViewState<ToolbarPages> for ToolbarPagesState {
                 report: self.pager.report.clone(),
                 children,
             });
-        let row = if view.transition.is_zero() {
-            row.boxed()
-        } else {
+        let row = if fades {
             // The page stays in the semantics tree at zero opacity: it is
             // about to show, and assistive technology keeps its place.
             FadeTransition::new(Rc::new(self.pager.fade.clone()))
@@ -333,6 +346,8 @@ impl ViewState<ToolbarPages> for ToolbarPagesState {
                         .child(row),
                 )
                 .boxed()
+        } else {
+            row.boxed()
         };
         // A toolbar never takes the focus, so a field keeps it and its input
         // session, and no item of another page can hold it.
@@ -344,7 +359,7 @@ impl ViewState<ToolbarPages> for ToolbarPagesState {
             self.pager.fade.set_duration(new_view.transition);
         }
         if old_view.items.len() != new_view.items.len() {
-            self.pager.reset();
+            self.pager.settle_on(0);
         }
     }
 

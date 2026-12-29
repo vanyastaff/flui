@@ -1,6 +1,6 @@
 ### Added
 
-- flui-widgets: `ToolbarPages` turns its page on a horizontal fling, mirrored right to left, and `ToolbarPages::transition` fades a page out and the next one in while the toolbar runs to its width. A step made within the fade counts.
+- flui-widgets: `ToolbarPages` turns its page on a horizontal fling, mirrored right to left, and `ToolbarPages::transition` fades a page out and the next one in while the toolbar runs to its width. A step made within the fade counts, and reduced motion turns the page at once.
 
 ### Changed
 

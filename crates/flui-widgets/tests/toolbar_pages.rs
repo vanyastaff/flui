@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_animation::MotionOverride;
 use flui_foundation::TextDirection;
 
 use flui_interaction::focus::FocusNode;
@@ -357,8 +358,8 @@ fn quick_tap(t: &mut Tester, label: &str) {
 /// size the box at once.
 /// ```diff
 /// src/text/selection_menu/toolbar_pages.rs
-/// -        self.wanted.set(page);
-/// +        self.wanted.set(page); self.show_wanted();
+/// -            self.fade.reverse()
+/// +            self.show_wanted(); self.fade.reverse()
 /// ```
 /// ```diff
 /// src/text/selection_menu/toolbar_pages.rs
@@ -413,13 +414,13 @@ pub(crate) fn a_toolbar_with_a_transition_fades_between_its_pages() {
 /// ```
 /// ```diff
 /// src/text/selection_menu/toolbar_pages.rs
-/// -        let run = if page == self.shown.get() {
+/// -        let run = if page == self.shown.get().min(last) {
 /// +        let run = if false {
 /// ```
 /// ```diff
 /// src/text/selection_menu/toolbar_pages.rs
-/// -            self.pager.reset();
-/// +            self.pager.shown.set(0);
+/// -            self.pager.settle_on(0);
+/// +            self.pager.turn_to(0, 0);
 /// ```
 pub(crate) fn steps_within_a_toolbar_s_fade_all_count() {
     let toolbar = |count| {
@@ -448,9 +449,81 @@ pub(crate) fn steps_within_a_toolbar_s_fade_all_count() {
     quick_tap(&mut t, "More");
     t.pump_for(Duration::from_millis(50));
     t.replace_root(app(toolbar(4)));
+    assert_eq!(fade_and_width(&mut t).0, 1.0, "new items show at once");
     t.pump_for(Duration::from_millis(400));
     assert_eq!(shown(&mut t), ["a", "b", "More"]);
-    assert_eq!(fade_and_width(&mut t).0, 1.0);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "a toolbar alone, without the text whose keys do the same",
+    );
+    t.finish();
+}
+
+/// A step back and one on within a fade bring the page back where a wider
+/// toolbar shows its last page in place of a later one.
+///
+/// Red-check: compare with the page asked for, not the one that shows.
+/// ```diff
+/// src/text/selection_menu/toolbar_pages.rs
+/// -        let run = if page == self.shown.get().min(last) {
+/// +        let run = if page == self.shown.get() {
+/// ```
+pub(crate) fn a_widened_toolbar_keeps_the_page_two_steps_return_to() {
+    let root = |width| {
+        let toolbar =
+            narrow_buttons(ToolbarPages::new(items(5))).transition(Duration::from_millis(400));
+        let room = SizedBox::width(width).child(toolbar);
+        WidgetsApp::new(Align::new(Alignment::TOP_LEFT).child(room))
+    };
+    let mut t = Tester::mount_in(root(100.0), TestWindow::new(WindowSpec::new(200, 200)));
+    for _ in 0..2 {
+        quick_tap(&mut t, "More");
+        t.pump_for(Duration::from_millis(1000));
+    }
+    assert_eq!(shown(&mut t), ["Back", "e"], "the third page");
+    t.replace_root(root(130.0));
+    t.pump_for(Duration::from_millis(1000));
+    assert_eq!(shown(&mut t), ["Back", "d", "e"], "two pages hold them");
+
+    quick_tap(&mut t, "Back");
+    t.pump_for(Duration::from_millis(30));
+    // "More" is not on the last page: a fling steps on.
+    stroke(&mut t, "d", -20.0, 5);
+    let (faded, _) = fade_and_width(&mut t);
+    t.pump_for(Duration::from_millis(40));
+    let (opacity, _) = fade_and_width(&mut t);
+    assert!(opacity > faded, "the page comes back: {faded} to {opacity}");
+    t.pump_for(Duration::from_millis(1000));
+    assert_eq!(shown(&mut t), ["Back", "d", "e"]);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "a toolbar alone, without the text whose keys do the same",
+    );
+    t.finish();
+}
+
+/// Under reduced motion a step turns the page at once, with no frame of an
+/// empty bar and at the page's own width.
+///
+/// Red-check: fade whatever the user asked for.
+/// ```diff
+/// src/text/selection_menu/toolbar_pages.rs
+/// -            !view.transition.is_zero() && MediaQuery::motion_of(ctx) != Some(MotionPolicy::Reduce);
+/// +            !view.transition.is_zero();
+/// ```
+pub(crate) fn under_reduced_motion_a_toolbar_turns_its_page_at_once() {
+    let mut t =
+        mount(narrow_buttons(ToolbarPages::new(items(5))).transition(Duration::from_millis(100)));
+    t.platform().set_motion(MotionOverride::Reduce);
+    t.pump();
+    quick_tap(&mut t, "More");
+    assert_eq!(shown(&mut t), ["Back", "c", "d", "More"]);
+    assert!(
+        t.frame()
+            .render_all::<Mounted<RenderAnimatedOpacity>>()
+            .is_empty(),
+        "nothing fades"
+    );
     t.expect_finding(
         flui_protocol::audit::AuditRule::NoKeyboard,
         "a toolbar alone, without the text whose keys do the same",
