@@ -60,6 +60,14 @@ impl FrameLink {
 #[must_use = "a frame dropped undrawn is offered again by the next turn"]
 pub struct EmbeddedFrame {
     /// `None` once whoever draws the frame took it.
+    #[cfg_attr(
+        not(any(feature = "wgpu-31", feature = "testing")),
+        expect(
+            dead_code,
+            reason = "only a painter or a test reads it; without either the frame carries it for \
+                      its drop alone"
+        )
+    )]
     publication: Option<ScenePublication>,
     epoch: FrameEpoch,
     size: DeviceSize,

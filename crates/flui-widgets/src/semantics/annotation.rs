@@ -69,6 +69,8 @@ pub struct Semantics {
         flui_rendering::view::ScrollPosition,
         flui_foundation::geometry::AxisDirection,
     )>,
+    /// Names the item the scroll position stands on, where it counts items.
+    scroll_items: Option<Rc<dyn flui_objects::ScrollItems>>,
     child: Child,
     site: CreationSite,
 }
@@ -109,6 +111,7 @@ impl Semantics {
             refresh: Vec::new(),
             options: SemanticsOptions::default(),
             scroll: None,
+            scroll_items: None,
             child: Child::empty(),
             site: CreationSite::here(),
         }
@@ -119,6 +122,12 @@ impl Semantics {
         direction: flui_foundation::geometry::AxisDirection,
     ) -> Self {
         self.scroll = Some((position, direction));
+        self
+    }
+
+    /// Describes the scroll source by the item it stands on.
+    pub(crate) fn scroll_items(mut self, items: Rc<dyn flui_objects::ScrollItems>) -> Self {
+        self.scroll_items = Some(items);
         self
     }
 
@@ -1399,6 +1408,7 @@ impl ConfiguredView for Semantics {
             .with_exclude_semantics(has(SemanticsOptions::EXCLUDE_DESCENDANTS))
             .with_block_user_actions(has(SemanticsOptions::BLOCK_USER_ACTIONS))
             .with_scroll_source(self.scroll.clone())
+            .with_scroll_items(self.scroll_items.clone())
             .with_custom_actions(
                 self.configuration.custom_actions().count(),
                 self.gated_custom_actions(route.as_ref()),

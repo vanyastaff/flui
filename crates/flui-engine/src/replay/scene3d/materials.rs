@@ -48,6 +48,12 @@ pub(super) struct MaterialViews {
 }
 
 impl MaterialViews {
+    /// Whether a texel of the material's base colour may cover a pixel in part, though the
+    /// material does not blend: every texture may, for none states its alpha.
+    pub(super) const fn may_be_translucent(&self) -> bool {
+        self.base.is_some()
+    }
+
     /// What the material binds: its own textures, and the stand-ins that leave
     /// its factors as they are for those it lacks.
     pub(super) fn binding(
@@ -73,7 +79,7 @@ impl MaterialViews {
 pub(super) fn resolve_materials(
     instances: &[MeshInstance3d],
     instance_surfaces: &[Option<u16>],
-    live_textures: &[PooledTexture],
+    live_textures: &[Option<PooledTexture>],
     resources: &mut GpuResources,
     views: &mut Vec<MaterialViews>,
 ) -> bool {
@@ -98,7 +104,7 @@ pub(super) fn resolve_materials(
                 instance_surfaces
                     .get(idx)
                     .and_then(|&slot| slot)
-                    .and_then(|s_idx| live_textures.get(usize::from(s_idx)))
+                    .and_then(|s_idx| live_textures.get(usize::from(s_idx))?.as_ref())
                     .map(|t| t.view().clone()),
                 None,
                 BaseTexels::Surface,

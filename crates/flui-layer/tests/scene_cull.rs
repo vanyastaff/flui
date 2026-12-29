@@ -884,7 +884,7 @@ pub(crate) fn many_siblings_take_a_test_per_block() {
 
 /// A content built entry by entry as `like` is, each effect with the layer
 /// `like` holds for it.
-fn rebuilt(like: &BoundaryContent) -> BoundaryContent {
+pub(crate) fn rebuilt(like: &BoundaryContent) -> BoundaryContent {
     let mut content = BoundaryContent::builder();
     let mut open: Vec<EntryIndex> = Vec::new();
     for (position, entry) in like.entries().iter().enumerate() {

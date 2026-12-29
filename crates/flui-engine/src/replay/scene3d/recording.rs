@@ -46,6 +46,9 @@ pub(super) struct MeshBatch {
     pub(super) double_sided: bool,
     /// Positions in the scene's instance array.
     pub(super) instances: Range<u32>,
+    /// How far from the camera the farthest of them is, where their texture may cover a pixel in
+    /// part.
+    pub(super) distance: Option<f32>,
 }
 
 /// What a pass of a recording draws, and with which pipelines.
@@ -131,7 +134,7 @@ impl Scene3dRecording {
         mesh_buffers: impl Fn(&NonZeroU64) -> MeshBuffers,
     ) {
         let mut shadow_mesh = None;
-        for (key, positions) in batcher.batches() {
+        for (key, positions, distance) in batcher.batches() {
             if casts_shadow {
                 // A mesh's batches are adjacent, so its instances form one run.
                 match self.shadow_batches.last_mut() {
@@ -155,8 +158,18 @@ impl Scene3dRecording {
                 material: key.material,
                 double_sided: key.double_sided,
                 instances: positions,
+                distance,
             });
         }
+        // An opaque material writes depth where its texture covers a pixel in part, so what is
+        // behind it is drawn before it: the untextured batches, then the others from the farthest.
+        self.opaque_batches.sort_unstable_by(|a, b| {
+            let order = match (a.distance, b.distance) {
+                (Some(a), Some(b)) => b.total_cmp(&a),
+                (a, b) => a.is_some().cmp(&b.is_some()),
+            };
+            order.then(a.instances.start.cmp(&b.instances.start))
+        });
     }
 
     /// The passes prepared so far.

@@ -3,6 +3,8 @@
 
 use flui_animation::MotionSpec;
 use flui_foundation::CreationSite;
+use flui_painting::PaintValue;
+use flui_painting::styling::Color;
 use flui_painting::typography::{TextAlign, TextOverflow, TextStyle};
 use flui_view::prelude::{BuildContext, StatelessView};
 use flui_view::{BoxedView, IntoView, ViewExt};
@@ -32,6 +34,7 @@ use crate::{AnimatedLerp, DefaultTextStyle};
 #[derive(Clone, StatelessView)]
 pub struct AnimatedDefaultTextStyle {
     style: TextStyle,
+    live_color: Option<PaintValue<Color>>,
     text_align: Option<TextAlign>,
     max_lines: Option<u32>,
     overflow: Option<TextOverflow>,
@@ -48,6 +51,7 @@ impl AnimatedDefaultTextStyle {
     pub fn new(style: TextStyle, child: impl IntoView) -> Self {
         Self {
             style,
+            live_color: None,
             text_align: None,
             max_lines: None,
             overflow: None,
@@ -55,6 +59,15 @@ impl AnimatedDefaultTextStyle {
             child: child.into_view().boxed(),
             site: CreationSite::here(),
         }
+    }
+
+    /// Draw the subtree's text in `color`, read at each paint, in place of the fill of the style: see
+    /// [`DefaultTextStyle::live_color`]. It applies at once, and the rest of the style animates.
+    #[must_use]
+    pub fn live_color(mut self, color: PaintValue<Color>) -> Self {
+        self.style = self.style.with_fill(None);
+        self.live_color = Some(color);
+        self
     }
 
     /// The alignment for the subtree's text.
@@ -97,9 +110,13 @@ impl std::fmt::Debug for AnimatedDefaultTextStyle {
 impl StatelessView for AnimatedDefaultTextStyle {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         let (text_align, max_lines, overflow) = (self.text_align, self.max_lines, self.overflow);
+        let live_color = self.live_color.clone();
         let child = self.child.clone();
         AnimatedLerp::new(self.style.clone(), move |style: &TextStyle| {
             let mut styled = DefaultTextStyle::new(style.clone(), child.clone());
+            if let Some(live_color) = &live_color {
+                styled = styled.live_color(live_color.clone());
+            }
             if let Some(text_align) = text_align {
                 styled = styled.text_align(text_align);
             }
