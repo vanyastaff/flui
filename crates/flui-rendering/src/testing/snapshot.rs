@@ -734,6 +734,10 @@ fn write_layer(out: &mut String, tree: &LayerTree, id: LayerId, depth: usize) {
             out.push_str(&indent);
             out.push_str("AnnotatedRegion\n");
         }
+        Layer::MeshMotion(_) => {
+            out.push_str(&indent);
+            out.push_str("MeshMotion\n");
+        }
         Layer::OverPopups(_) => {
             out.push_str(&indent);
             out.push_str("OverPopups\n");

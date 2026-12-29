@@ -81,8 +81,9 @@ const JOURNAL_KEPT: usize = 32;
 /// (it may be on its way to the caller through `?`; a test that calls `finish` says it is
 /// done, an error it kept included): the application is
 /// settled, its frame audited (a rule the test [says it breaks](Tester::expect_finding) has to find
-/// something, any other nothing), its root unmounted, its driver lease released (on an unobserved
-/// target, which has no agent, the end runs neither the audit nor a release), the tester's
+/// something, any other nothing) and what it published for assistive technology held to its render
+/// tree, its root unmounted, its driver lease released (on an unobserved
+/// target, which has no agent, the end runs neither of the two nor a release), the tester's
 /// [`ledger`](Tester::ledger) read, and what keeps the application busy after that (a timer, a
 /// ticker or background work left behind) or a node the unmount left in the window's element,
 /// render or semantics tree or in its retained scene fails the end. `finish` raises what did not

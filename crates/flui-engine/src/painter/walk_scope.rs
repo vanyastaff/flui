@@ -1,11 +1,13 @@
 //! The one stack of scopes the layer walk opens on the painter (ADR-0463 §5):
-//! a clip, a transform or offset, a follower's resolved transform. Each pop
+//! a clip, a transform or offset, a follower's resolved transform, a mesh in motion. Each pop
 //! of the walk takes no argument, so this stack is what says what it closes.
+
+use flui_painting::styling::MeshGradient;
 
 use super::{FramePainter, TransformScope};
 
 /// What one push of the layer walk opened, and so what its pop closes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum WalkScope {
     /// A clip layer.
     Clip(ClipFrame),
@@ -16,6 +18,8 @@ pub(crate) enum WalkScope {
         at: flui_layer::EntryAddress,
         transform: TransformScope,
     },
+    /// A layer that shows this mesh in place of the ones its subtree draws.
+    Mesh(MeshGradient),
 }
 
 /// What one clip push did to the painter, and so what its pop undoes. The
@@ -47,7 +51,6 @@ impl FramePainter {
         match self.walk_scopes.last() {
             Some(top) if closes(top) => self.walk_scopes.pop(),
             top => {
-                let top = top.copied();
                 tracing::warn!(
                     ?top,
                     "the layer walk closed a scope it did not open; the painter is left as it is"
@@ -55,6 +58,14 @@ impl FramePainter {
                 None
             }
         }
+    }
+
+    /// The mesh the innermost layer that moves one shows, in place of any drawn under it.
+    pub(crate) fn moving_mesh(&self) -> Option<&MeshGradient> {
+        self.walk_scopes.iter().rev().find_map(|scope| match scope {
+            WalkScope::Mesh(mesh) => Some(mesh),
+            WalkScope::Clip(_) | WalkScope::Transform(_) | WalkScope::Follower { .. } => None,
+        })
     }
 
     /// How many scopes the walk holds open.

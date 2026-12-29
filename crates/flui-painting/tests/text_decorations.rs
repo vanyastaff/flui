@@ -8,8 +8,8 @@ use flui_foundation::geometry::{Lerp, Offset, Rect};
 use flui_painting::paint::PaintStyle;
 use flui_painting::styling::Color;
 use flui_painting::typography::{
-    DecorationThickness, TextBaseline, TextDecoration, TextDecorationLines, TextDecorationStyle,
-    TextFill, TextSpan, TextStyle,
+    BaselineShift, DecorationThickness, TextBaseline, TextDecoration, TextDecorationLines,
+    TextDecorationStyle, TextFill, TextSpan, TextStyle,
 };
 use flui_painting::{
     Canvas, DisplayList, DrawOp, FontCollection, Invalidation, ShapedParagraph, TextContext,
@@ -640,5 +640,37 @@ pub(crate) fn a_pattern_far_from_the_origin_is_drawn_in_bounded_steps() {
             ),
             "{style:?} far from the origin draws one line: {ops:?}"
         );
+    }
+}
+
+/// An underline runs straight under a phrase and the script in it, as under a link with a footnote
+/// mark (ADR-0580).
+pub(crate) fn an_underline_runs_straight_under_a_script() {
+    let fonts = FontCollection::new();
+    let underline = |mark: Option<BaselineShift>| {
+        let mark = TextStyle::new().with_baseline_shift(mark);
+        let text = TextSpan::styled("a claim", decorated(TextDecoration::UNDERLINE))
+            .with_child(TextSpan::styled("7", mark));
+        let painter = painter_of(&fonts, text);
+        bars(&record(&painter, Offset::ZERO))
+    };
+    let plain = underline(None);
+    let [line] = plain[..] else {
+        panic!("one bar: {plain:?}")
+    };
+    for (shift, runs) in [
+        (BaselineShift::Superscript, 1),
+        // The foot of the 7 reaches into the line, which leaves it free (ADR-0552).
+        (BaselineShift::Subscript, 2),
+    ] {
+        let bars = underline(Some(shift));
+        assert_eq!(bars.len(), runs, "{shift:?}: {bars:?}");
+        for bar in bars {
+            assert!(
+                close(bar.top(), line.top()) && close(bar.bottom(), line.bottom()),
+                "{shift:?}: {bar:?}, not as high as {line:?}"
+            );
+            assert!(bar.right() < line.right(), "{shift:?} is drawn smaller");
+        }
     }
 }

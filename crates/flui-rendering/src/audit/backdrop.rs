@@ -512,6 +512,7 @@ impl Walk<'_> {
             | Layer::Transform(_)
             | Layer::Leader(_)
             | Layer::AnnotatedRegion(_)
+            | Layer::MeshMotion(_)
             | Layer::OverPopups(_) => {}
             Layer::ClipRect(clip) => {
                 if clip.is_clipping() {

@@ -154,6 +154,12 @@ impl Inspect for Layer {
                 out.field("zoom_across", &across);
                 out.field("zoom_down", &down);
             }
+            Layer::MeshMotion(layer) => {
+                let rest = layer.track().rest();
+                out.field("columns", &rest.columns());
+                out.field("rows", &rest.rows());
+                out.field("moving", &!layer.track().is_still());
+            }
             Layer::OverPopups(_) => {}
             Layer::Popup(layer) => {
                 out.field("popup", &layer.id().get());

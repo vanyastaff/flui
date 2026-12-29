@@ -408,6 +408,8 @@ mod rich_text_example;
 mod scene3d_contract;
 #[path = "scene3d_environment_map.rs"]
 mod scene3d_environment_map;
+#[path = "scene3d_glb_lights.rs"]
+mod scene3d_glb_lights;
 
 #[test]
 fn scene3d_contract() {
@@ -2240,6 +2242,10 @@ fn text_decorations_contract() {
                 td::trailing_whitespace_and_breaks_are_not_decorated,
             ),
             (
+                "an_underline_runs_straight_under_a_script",
+                td::an_underline_runs_straight_under_a_script,
+            ),
+            (
                 "a_decoration_only_change_repaints_without_relayout",
                 td::a_decoration_only_change_repaints_without_relayout,
             ),
@@ -2986,6 +2992,52 @@ fn logical_anchors_contract() {
             (
                 "a_physical_decoration_keeps_its_size",
                 logical_anchors::a_physical_decoration_keeps_its_size,
+            ),
+        ],
+    );
+}
+
+#[path = "baseline_shift.rs"]
+mod baseline_shift;
+
+/// Text off the baseline of its line stands where its font says and parts no lines (ADR-0580).
+#[test]
+fn baseline_shift_contract() {
+    use baseline_shift as bs;
+    run_cases(
+        "baseline shift",
+        &[
+            (
+                "a_script_stands_where_its_font_says",
+                bs::a_script_stands_where_its_font_says,
+            ),
+            (
+                "a_font_that_says_no_script_is_not_asked",
+                bs::a_font_that_says_no_script_is_not_asked,
+            ),
+            (
+                "a_script_does_not_move_the_lines",
+                bs::a_script_does_not_move_the_lines,
+            ),
+            (
+                "a_script_asks_the_font_it_is_drawn_in",
+                bs::a_script_asks_the_font_it_is_drawn_in,
+            ),
+            (
+                "a_cut_line_is_as_high_as_the_whole",
+                bs::a_cut_line_is_as_high_as_the_whole,
+            ),
+            (
+                "a_shift_by_hand_is_interpolated",
+                bs::a_shift_by_hand_is_interpolated,
+            ),
+            (
+                "a_paragraph_shifts_what_no_span_does",
+                bs::a_paragraph_shifts_what_no_span_does,
+            ),
+            (
+                "a_shift_that_is_no_number_is_refused",
+                bs::a_shift_that_is_no_number_is_refused,
             ),
         ],
     );
