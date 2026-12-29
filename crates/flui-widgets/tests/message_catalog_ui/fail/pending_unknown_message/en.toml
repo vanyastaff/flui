@@ -5,4 +5,3 @@ rows = '''
 .match $count
 one {{{$count} row}}
 * {{{$count} rows}}'''
-

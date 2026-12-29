@@ -708,7 +708,7 @@ fn a_declaration_is_read_by_one_parser() {
     ] {
         let parsed = LanguageList::parse(list);
         assert_eq!(
-            parsed.map(|parsed| parsed.locales().map(|locale| locale.to_string()).count()),
+            parsed.map(|parsed| parsed.locales().count()),
             entries.map(<[&str]>::len),
             "{list}"
         );
@@ -734,7 +734,7 @@ fn a_declaration_is_read_by_one_parser() {
         Some(list) => list.names("de-AT"),
         None => false,
     };
-    assert!(DECLARED);
+    const { assert!(DECLARED) };
 }
 
 fn a_locale_gives_its_unicode_keywords() {
@@ -763,7 +763,14 @@ fn the_number_region_is_the_numeric_region_the_override_or_the_first_preferred_l
     let none = RegionalFormats::default();
     let overridden = none.with_region(region("DK"));
     let numeric = overridden.with_numeric_region(region("US"));
-    let rows: &[(&str, &RegionalFormats, &str, &[&str], Option<&str>)] = &[
+    type Row<'a> = (
+        &'a str,
+        &'a RegionalFormats,
+        &'a str,
+        &'a [&'a str],
+        Option<&'a str>,
+    );
+    let rows: &[Row<'_>] = &[
         (
             "a numeric region over an override",
             &numeric,

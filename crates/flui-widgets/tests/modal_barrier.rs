@@ -18,7 +18,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
 use flui_objects::RenderSemanticsAnnotations;
 use flui_platform::TargetPlatform;
 use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
