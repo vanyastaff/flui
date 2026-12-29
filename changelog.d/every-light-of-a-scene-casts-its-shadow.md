@@ -4,4 +4,4 @@
 
 ### Fixed
 
-- **`flui-engine`**: every directional light with `casts_shadows` casts one, not only the first.
+- **`flui-engine`**: each of the four directional lights a scene shades with casts a shadow where it asks for one, not only the first. A double-sided mesh casts one from both its faces.

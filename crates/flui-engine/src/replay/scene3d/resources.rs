@@ -52,8 +52,8 @@ pub(super) struct FallbackTextures {
     pub(super) dfg: wgpu::TextureView,
 }
 
-/// Persistent 3D mesh buffer cache, lazy fallback PBR textures, lazy shadow-map
-/// target, the targets a later pass of a scene reads, and warm-frame scratch
+/// Persistent 3D mesh buffer cache, lazy fallback PBR textures, lazy shadow
+/// atlases, the targets a later pass of a scene reads, and warm-frame scratch
 /// vectors owned by [`crate::resources::GpuResources`].
 pub(crate) struct Scene3dResources {
     pub(super) meshes: FxHashMap<NonZeroU64, CachedGpuMesh>,
@@ -518,7 +518,7 @@ impl MemoryHolder for Scene3dResources {
         attachments.add(MemoryClass::Transient, self.kept_targets.take_dropped());
         let mut meshes = DroppedBytes::default();
         std::mem::swap(&mut meshes, &mut self.dropped);
-        // The shadow map is an attachment; the meshes the only cache bytes.
+        // The shadow atlases are attachments; the meshes the only cache bytes.
         let shadow = meshes.take(MemoryClass::Transient);
         attachments.add(MemoryClass::Transient, shadow);
         report.dropped(MemoryHolderKind::SceneAttachments, &mut attachments);

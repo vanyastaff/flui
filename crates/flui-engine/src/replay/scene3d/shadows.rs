@@ -48,8 +48,10 @@ const GUARD: f64 = 2.0;
 /// a point light.
 const WIDEST_FLAT_CONE: f32 = std::f32::consts::FRAC_PI_3;
 
-/// How much nearer than its farthest reach a light starts to cast.
-const NEAR_SHARE: f64 = 1e-3;
+/// The share of its reach a light at a point starts to cast at. A depth is an `f32` below one, so at
+/// the reach it tells two surfaces apart by 6e-8 of it over this share, a sixth of the texel the
+/// shader lifts a surface by; a smaller share would speckle what lies far away.
+const NEAR_SHARE: f64 = 1e-4;
 
 /// The faces of the cube around a point light: the direction each looks along
 /// and what is up in it. `shadowFace` in `pbr.wgsl` picks one and its axes.
@@ -525,5 +527,30 @@ mod tests {
         };
         assert!(!plan.views()[3].may_show(&beside));
         assert!(plan.views()[0].may_show(&beside));
+    }
+
+    /// A tile goes [`GUARD`] texels past the edge of what it is drawn for, so the filter reads that
+    /// edge from depths of the same light: what lies on the edge between two faces of a cube, and on
+    /// the rim of a spot light's cone.
+    ///
+    /// Red-check: draw the light to the very edge of its tile.
+    /// ```diff
+    /// src/replay/scene3d/shadows.rs
+    /// -    tangent * side / (side - 2.0 * GUARD)
+    /// +    tangent
+    /// ```
+    #[test]
+    fn a_tile_goes_two_texels_past_the_edge_of_its_light() {
+        let past_edge = |view: &ShadowView, point: [f64; 3]| {
+            let across = view.view_proj.transform_point3(point)[0].abs();
+            f64::from(view.tile.side) * (1.0 - across) / 2.0
+        };
+        // The lamp is three above the origin and looks down.
+        let face = past_edge(&planned(0, 0, 1).views()[3], [2.0, 1.0, 0.0]);
+        assert!((face - 2.0).abs() < 1e-6, "{face}");
+        let plan = planned(0, 1, 0);
+        let rim = SpotLight3d::new([0.0; 3], [1.0; 3], [1.0; 3], 1.0).outer_cone_angle;
+        let spot = past_edge(&plan.views()[0], [2.0 * f64::from(rim).tan(), 1.0, 0.0]);
+        assert!((spot - 2.0).abs() < 1e-3, "{spot}");
     }
 }

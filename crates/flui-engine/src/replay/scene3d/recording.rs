@@ -32,12 +32,14 @@ pub(super) struct MeshBuffers {
     pub(super) index_count: u32,
 }
 
-/// Instances of one mesh drawn into the shadow atlas: every batch of the mesh.
+/// Instances of one mesh and one sidedness drawn into the shadow atlas, whatever their materials.
 struct ShadowBatch {
     mesh: MeshBuffers,
     /// Positions in the scene's instance array.
     instances: Range<u32>,
-    /// What they fill together: a view that sees none of it draws none of them.
+    /// Whether their back faces cast too.
+    double_sided: bool,
+    /// What the instances of the mesh fill: a view that sees none of it draws none of them.
     bounds: WorldBox,
 }
 
@@ -57,7 +59,7 @@ pub(super) struct MeshBatch {
 /// What a pass of a recording draws, and with which pipelines.
 pub(super) enum SceneDraws {
     /// The meshes' depths into the shadow atlas, from every view of the lights.
-    Shadow { pipeline: wgpu::RenderPipeline },
+    Shadow { pipelines: SidedPipelines },
     /// The lit colour of the opaque batches.
     Opaque { pipelines: SidedPipelines },
     /// The translucent batches into the accumulation and weight targets,
@@ -140,21 +142,22 @@ impl Scene3dRecording {
         mesh_buffers: impl Fn(&NonZeroU64) -> MeshBuffers,
     ) {
         self.shadow_views.extend_from_slice(shadows.views());
-        let mut shadow_mesh = None;
+        let mut shadow_run = None;
         for (key, positions, distance) in batcher.batches() {
             if !self.shadow_views.is_empty() {
-                // A mesh's batches are adjacent, so its instances form one run.
+                // A mesh's batches are adjacent, so those of one sidedness that meet form a run.
                 match self.shadow_batches.last_mut() {
-                    Some(last) if shadow_mesh == Some(key.mesh) => {
+                    Some(last) if shadow_run == Some((key.mesh, key.double_sided)) => {
                         last.instances.end = positions.end;
                     }
                     _ => self.shadow_batches.push(ShadowBatch {
                         mesh: mesh_buffers(&key.mesh),
                         instances: positions.clone(),
                         bounds: shadows.bounds_of(key.mesh),
+                        double_sided: key.double_sided,
                     }),
                 }
-                shadow_mesh = Some(key.mesh);
+                shadow_run = Some((key.mesh, key.double_sided));
             }
             let batches = if key.translucent {
                 &mut self.translucent_batches
@@ -187,11 +190,11 @@ impl Scene3dRecording {
     }
 
     /// Draws what each light sees into its tiles, one after another.
-    fn draw_shadow(&self, render: &mut CountedPass<'_>, pipeline: &wgpu::RenderPipeline) {
-        render.set_pipeline(pipeline);
+    fn draw_shadow(&self, render: &mut CountedPass<'_>, pipelines: &SidedPipelines) {
         let (Some(buffer), Some(group)) = (&self.frame_buffer, &self.shadow_group) else {
             return;
         };
+        let mut bound_pipeline = None;
         let mut offset = u64::from(self.scene_offset) + SCENE_UNIFORMS_STRIDE;
         for view in &self.shadow_views {
             let mut seen = (self.shadow_batches.iter())
@@ -204,6 +207,11 @@ impl Scene3dRecording {
                 render.set_bind_group(0, group, &[offset]);
             }
             for batch in seen {
+                let pipeline = pipelines.of(batch.double_sided);
+                if bound_pipeline != Some(pipeline) {
+                    render.set_pipeline(pipeline);
+                    bound_pipeline = Some(pipeline);
+                }
                 self.draw(render, buffer, &batch.mesh, &batch.instances);
             }
             offset += SHADOW_VIEW_STRIDE;
@@ -264,7 +272,7 @@ impl SideRecording for Scene3dRecording {
             for RecordedPass { pass, stamp, draws } in &passes {
                 let mut render = pass.begin_reserved(stamp.clone(), encoder);
                 match draws {
-                    SceneDraws::Shadow { pipeline } => self.draw_shadow(&mut render, pipeline),
+                    SceneDraws::Shadow { pipelines } => self.draw_shadow(&mut render, pipelines),
                     SceneDraws::Opaque { pipelines } => {
                         self.draw_batches(&mut render, &self.opaque_batches, |batch| {
                             pipelines.of(batch.double_sided)

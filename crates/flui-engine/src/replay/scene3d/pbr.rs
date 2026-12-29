@@ -247,10 +247,10 @@ impl GpuReplay {
         };
         let scenes = replay_resources.scene3d_mut();
         if let Some(atlas) = atlas {
-            let pipeline = pipes_3d.shadow.pipeline.clone();
+            let pipelines = pipes_3d.shadow.pipelines.clone();
             recording.push_pass(
                 ScenePass::shadow("Scene3d Shadow Pass", atlas),
-                SceneDraws::Shadow { pipeline },
+                SceneDraws::Shadow { pipelines },
                 encoder,
             );
         }

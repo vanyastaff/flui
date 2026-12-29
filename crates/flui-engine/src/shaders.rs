@@ -743,7 +743,7 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     GAMMA = composed_wgsl!("effects/gamma");
     /// Per-pixel `ColorFilter::Mode` (`filters::mode`).
     MODE = composed_wgsl!("effects/mode");
-    /// Directional light `Depth32Float` shadow-map pass (`scene3d`).
+    /// The `Depth32Float` pass of the shadows of every light (`scene3d`).
     SCENE3D_SHADOW_DEPTH = wgsl_source!("scene3d/shadow_depth.wgsl");
     /// Cook-Torrance GGX PBR microfacet shader (`scene3d`).
     SCENE3D_PBR = assembly![

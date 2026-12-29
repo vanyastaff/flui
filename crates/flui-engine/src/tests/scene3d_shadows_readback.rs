@@ -1,8 +1,10 @@
 //! GPU readbacks of the shadows a `Scene3d`'s lights cast, against where geometry says each falls
 //! (ADR-0571).
 
-use flui_foundation::geometry::Matrix4;
+use flui_foundation::geometry::{Matrix4, Rect};
+use flui_layer::SceneBuilder;
 use flui_painting::{
+    Canvas,
     scene3d::{
         Camera3d, DirectionalLight3d, MAX_PUNCTUAL_LIGHTS, Mesh3d, MeshInstance3d, PbrMaterial,
         PointLight3d, PunctualLight3d, Scene3d, SpotLight3d,
@@ -40,20 +42,24 @@ fn shadow() -> Square {
 /// A white wall that fills the view, with a small square hung over the middle of it, both turned
 /// by `turn` along with the camera, so that the picture is the same whichever way it faces.
 fn blocked_wall(turn: Matrix4) -> Scene3d {
-    let white = || PbrMaterial::from_color(Color::WHITE, 1.0);
-    let side = 2.0 * BLOCKER.1;
-    #[expect(clippy::cast_possible_truncation, reason = "a fifth of a unit")]
-    let side = side as f32;
+    let hung = turn * Matrix4::translation(0.0, 0.0, BLOCKER.0);
+    wall(turn).with_instance(MeshInstance3d::new(blocker(), white(), hung))
+}
+
+fn white() -> PbrMaterial {
+    PbrMaterial::from_color(Color::WHITE, 1.0)
+}
+
+fn blocker() -> Mesh3d {
+    let side = narrowed([2.0 * BLOCKER.1; 3])[0];
+    Mesh3d::quad(side, side)
+}
+
+fn wall(turn: Matrix4) -> Scene3d {
     let mut camera = Camera3d::orthographic(turned(turn, [0.0, 0.0, 2.0]), [0.0; 3], 1.0)
         .with_clip_planes(0.1, 10.0);
     camera.up = turned(turn, [0.0, 1.0, 0.0]);
-    unlit(camera)
-        .with_instance(MeshInstance3d::new(Mesh3d::quad(3.4, 2.2), white(), turn))
-        .with_instance(MeshInstance3d::new(
-            Mesh3d::quad(side, side),
-            white(),
-            turn * Matrix4::translation(0.0, 0.0, BLOCKER.0),
-        ))
+    unlit(camera).with_instance(MeshInstance3d::new(Mesh3d::quad(3.4, 2.2), white(), turn))
 }
 
 fn turned(turn: Matrix4, point: [f64; 3]) -> [f64; 3] {
@@ -138,16 +144,16 @@ fn a_shadow_falls_where_the_rays_past_the_blocker_end() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let wall = |light: PunctualLight3d| {
+    let under = |light: PunctualLight3d| {
         let scene = blocked_wall(Matrix4::IDENTITY).punctual_light(light);
         render_160x100(&renderer, scene)
     };
-    let pixels = wall(point(Matrix4::IDENTITY).into());
+    let pixels = under(point(Matrix4::IDENTITY).into());
     assert_shadow(&pixels, "point", shadow(), everywhere);
-    let pixels = wall(spot(1.4).into());
+    let pixels = under(spot(1.4).into());
     let inside_rim = |at: [f64; 2]| at[0] < 1.2;
     assert_shadow(&pixels, "wide spot", shadow(), inside_rim);
-    let pixels = wall(spot(0.7).into());
+    let pixels = under(spot(0.7).into());
     let in_cone = |at: [f64; 2]| (at[0] + 0.4).hypot(at[1]) < 0.45;
     assert_shadow(&pixels, "spot", shadow(), in_cone);
 
@@ -196,8 +202,9 @@ fn a_point_light_casts_through_every_face_and_across_their_edges() {
     }
 }
 
-/// With every light a scene shades with casting, the last of them still casts its own: the
-/// others, too faint to see, take the rest of the atlas.
+/// With every light a scene shades with casting, the last of them still casts its own, and so does
+/// a sun, whose tile has half the texels it has alone: the others, too faint to see, take the rest
+/// of the atlas.
 ///
 /// Red-check: keep the large cells, and the last tiles lie past the atlas.
 /// ```diff
@@ -210,13 +217,122 @@ fn the_last_of_twelve_casting_lights_casts_its_shadow() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let sun = DirectionalLight3d::new([0.0, 0.0, -1.0], [1.0; 3], 1e-6).shadows(true);
-    let mut scene = blocked_wall(Matrix4::IDENTITY).with_lights(vec![sun; 4]);
-    for _ in 1..MAX_PUNCTUAL_LIGHTS {
+    let faint_sun = DirectionalLight3d::new([0.0, 0.0, -1.0], [1.0; 3], 1e-6).shadows(true);
+    let lit_by = |sun, lamp| {
         let faint = PointLight3d::new([0.0, 0.0, 1.5], [1.0; 3], 1e-6).shadows(true);
-        scene = scene.punctual_light(faint);
-    }
-    let scene = scene.punctual_light(point(Matrix4::IDENTITY));
-    let pixels = render_160x100(&renderer, scene);
+        let suns = vec![faint_sun, faint_sun, faint_sun, sun];
+        let scene = blocked_wall(Matrix4::IDENTITY).with_lights(suns);
+        let scene = (1..MAX_PUNCTUAL_LIGHTS).fold(scene, |scene, _| scene.punctual_light(faint));
+        render_160x100(&renderer, scene.punctual_light(lamp))
+    };
+    let pixels = lit_by(faint_sun, point(Matrix4::IDENTITY));
     assert_shadow(&pixels, "the last", shadow(), everywhere);
+    let mut faint = point(Matrix4::IDENTITY);
+    faint.intensity = 1e-6;
+    let sun = DirectionalLight3d::new(AIM, [1.0; 3], 2.0).shadows(true);
+    let beside = ([-BLOCKER.0, 0.0], BLOCKER.1);
+    assert_shadow(&lit_by(sun, faint), "the last sun", beside, everywhere);
+}
+
+/// What hangs near a lamp casts, however far the ground behind it goes: with a finite range over a
+/// ground of any size, and without one over a ground a thousand times as wide as the lamp is high.
+///
+/// Red-check: cast from farther off, or as far as the ground goes whatever the light's range.
+/// ```diff
+/// src/replay/scene3d/shadows.rs
+/// -const NEAR_SHARE: f64 = 1e-4;
+/// +const NEAR_SHARE: f64 = 1e-3;
+/// ```
+/// ```diff
+/// src/replay/scene3d/shadows.rs
+/// -    let far = (farthest * 1.01).min(f64::from(range));
+/// +    let far = farthest * 1.01;
+/// ```
+#[test]
+fn a_blocker_near_a_lamp_casts_over_a_wide_ground() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let over = |side: f32, light: PunctualLight3d| {
+        let below = Matrix4::translation(0.0, 0.0, -0.01);
+        let ground = MeshInstance3d::new(Mesh3d::quad(side, side), white(), below);
+        let scene = blocked_wall(Matrix4::IDENTITY).with_instance(ground);
+        render_160x100(&renderer, scene.punctual_light(light))
+    };
+    let lamp = point(Matrix4::IDENTITY);
+    let pixels = over(1500.0, lamp.into());
+    assert_shadow(&pixels, "endless", shadow(), everywhere);
+    let pixels = over(20_000.0, lamp.range(10.0).into());
+    assert_shadow(&pixels, "ranged", shadow(), everywhere);
+}
+
+/// A double-sided square turned away from the lamp casts the shadow it casts turned to it, and a
+/// single-sided one casts none, as it shows nothing from there.
+///
+/// Red-check: draw every mesh with its back faces left out.
+/// ```diff
+/// src/replay/scene3d/recording.rs
+/// -                let pipeline = pipelines.of(batch.double_sided);
+/// +                let pipeline = pipelines.of(false);
+/// ```
+#[test]
+fn a_double_sided_mesh_casts_from_behind() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let away =
+        Matrix4::translation(0.0, 0.0, BLOCKER.0) * Matrix4::rotation_y(std::f64::consts::PI);
+    let under = |double_sided: bool| {
+        let material = white().double_sided(double_sided);
+        let scene = wall(Matrix4::IDENTITY)
+            .with_instance(MeshInstance3d::new(blocker(), material, away))
+            .punctual_light(point(Matrix4::IDENTITY));
+        render_160x100(&renderer, scene)
+    };
+    assert_shadow(&under(true), "double-sided", shadow(), everywhere);
+    // The middle of the shadow: 0.4 left of the wall's middle.
+    assert!(pixel_at(&under(false), 160, 60, 50)[0] > LIT);
+}
+
+/// Two scenes of one frame whose shadows take atlases of different sizes each read their own, and
+/// two that share one each read what they drew into it.
+///
+/// Red-check: keep one atlas whatever its size.
+/// ```diff
+/// src/replay/scene3d/shadow_atlas.rs
+/// -        if let Some(atlas) = self.atlases.iter_mut().find(|atlas| atlas.size == size) {
+/// +        if let Some(atlas) = self.atlases.iter_mut().find(|_| true) {
+/// ```
+#[test]
+fn the_scenes_of_one_frame_each_read_their_own_shadows() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let lamp = point(Matrix4::IDENTITY);
+    let one = || blocked_wall(Matrix4::IDENTITY).punctual_light(lamp);
+    let unblocked = || wall(Matrix4::IDENTITY).punctual_light(lamp);
+    let faint = PointLight3d::new([0.0, 0.0, 1.5], [1.0; 3], 1e-6).shadows(true);
+    let three = || one().punctual_light(faint).punctual_light(faint);
+    let together = |left: Scene3d, right: Scene3d| {
+        let mut canvas = Canvas::new();
+        canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 160.0, 100.0), left);
+        canvas.draw_scene3d(Rect::from_xywh(0.0, 100.0, 160.0, 100.0), right);
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        renderer
+            .render_scene(&builder.build(), (160, 200))
+            .expect("the scenes render")
+    };
+    let size = 160 * 100 * 4;
+    for (what, first, second) in [
+        ("two sizes", one(), three()),
+        ("sizes swapped", three(), one()),
+    ] {
+        let pixels = together(first, second);
+        assert_shadow(&pixels[..size], what, shadow(), everywhere);
+        assert_shadow(&pixels[size..], what, shadow(), everywhere);
+    }
+    let pixels = together(one(), unblocked());
+    assert_shadow(&pixels[..size], "beside a bare wall", shadow(), everywhere);
+    assert!(pixel_at(&pixels[size..], 160, 60, 50)[0] > LIT);
 }

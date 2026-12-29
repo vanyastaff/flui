@@ -33,8 +33,7 @@ every backend FLUI draws with, WebGL2 included, at a cost a user interface can p
 
 ## Decision drivers
 
-- A light that asks for a shadow casts one. No limit an author can meet drops it.
-- A point light shines in every direction, so its shadow has no seam and no direction without one.
+- A light the scene shades with casts a shadow where it asks for one: no second, lower limit drops it.
 - One bind group layout and one pipeline, whatever the lights (ADR-0434, ADR-0456): a light that
   begins to cast builds nothing on a frame.
 - Few passes. Each one is a load and a store of its target on a tile-based GPU.
@@ -52,8 +51,8 @@ every backend FLUI draws with, WebGL2 included, at a cost a user interface can p
 
 ## Decision
 
-Chosen option: 1, because it is the only one that keeps every light on WebGL2, and it draws them
-all in one pass through one binding.
+Chosen option: 1, because it draws every light in one pass through one binding, on WebGL2 as on Metal.
+Option 4 keeps every light there too, in up to 52 passes.
 
 ### §1 A light asks for its shadow
 
@@ -93,14 +92,17 @@ clears the atlas once, then for each view sets its viewport and the offset of it
 batches ADR-0434 made. A mesh whose instances all lie on the far side of one plane of a view is not
 drawn in it, so a point light above a table draws the table into one face and not into six.
 
-A light at a point casts from a thousandth of its reach to the farthest corner of what the scene
+A double-sided mesh casts from both faces and any other from the faces turned to the light, so a lamp
+inside its own bulb is not dark.
+
+A light at a point casts from a ten-thousandth of its reach to the farthest corner of what the scene
 draws, and no farther than its range.
 
 ### §4 The shader reads the view a surface falls in
 
 A flat light projects the surface by its matrix. A point light takes the axis its offset is longest
-along, which names the face, and divides the other two by it: no matrix and no cube texture. A tile
-is drawn two texels wider on each side than the light needs, and the four taps of the filter are
+along, which names the face, and divides the other two by it: no matrix and no cube texture. The
+tile of a light at a point is drawn two texels wider on each side than the light needs, and the four taps of the filter are
 clamped to it, so no light reads another's depths.
 
 A texel of a light at a point covers more of the world the farther it is, so the surface is lifted
@@ -115,6 +117,12 @@ grazes it, before it is compared. A directional light keeps its constant bias.
 - Bad, because a point light's face has 512 texels, and 256 in a scene with many casting lights: its
   shadow is coarser than a directional light's. Percentage-closer filtering softens it by a texel;
   a shadow that softens with distance is not drawn.
+- Bad, because the cells halve past sixteen: a sun beside three casting lamps has a tile of 512 texels in
+  place of 1024.
+- Bad, because a light at a point does not cast what stands nearer to it than a ten-thousandth of the
+  way to the farthest corner of the scene: 7 cm in one with a ground a kilometre wide. A finite `range`
+  brings it nearer. Depths reversed from far to near would lift the limit, but not on WebGL2, whose
+  clip space takes the precision away again.
 - Bad, because a view tests a mesh's instances together: a thousand cubes around a lamp are drawn
   into all six faces.
 - Bad, because a scene whose lights move between two sizes keeps two atlases until one is 60 draws
@@ -125,10 +133,13 @@ grazes it, before it is compared. A directional light keeps its constant bias.
 
 - `tests::scene3d_shadows_readback::a_shadow_falls_where_the_rays_past_the_blocker_end` (each kind
   of light against the geometry, and no speckle on what is lit),
-  `a_point_light_casts_through_every_face_and_across_their_edges` and
-  `the_last_of_twelve_casting_lights_casts_its_shadow`.
-- `the_tiles_of_every_mix_of_lights_lie_apart_in_the_atlas` and
-  `a_view_leaves_out_what_stands_outside_it` in `replay/scene3d/shadows.rs`.
+  `a_point_light_casts_through_every_face_and_across_their_edges`,
+  `the_last_of_twelve_casting_lights_casts_its_shadow`,
+  `a_blocker_near_a_lamp_casts_over_a_wide_ground`, `a_double_sided_mesh_casts_from_behind` and
+  `the_scenes_of_one_frame_each_read_their_own_shadows`.
+- `the_tiles_of_every_mix_of_lights_lie_apart_in_the_atlas`,
+  `a_view_leaves_out_what_stands_outside_it` and `a_tile_goes_two_texels_past_the_edge_of_its_light` in
+  `replay/scene3d/shadows.rs`.
 - `scene3d_instancing::a_lamp_draws_its_shadows_in_one_pass_and_a_mesh_in_the_faces_that_see_it`.
 
 ## Pros and cons of the options
@@ -156,6 +167,10 @@ grazes it, before it is compared. A directional light keeps its constant bias.
 
 - Good, because no filter reads past a layer.
 - Bad, because every layer is a pass and all have the size of the largest.
+
+Four views of a tetrahedron in place of the six of a cube (a variant of options 1 and 4) save two
+views, but each is wider than a right angle and not square, so its tile wastes texels and the face of a
+surface is found by four dot products in place of its longest axis.
 
 ### 5. Rays
 

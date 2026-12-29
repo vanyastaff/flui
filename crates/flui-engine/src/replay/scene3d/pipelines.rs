@@ -1,5 +1,5 @@
 //! The pipelines of 3D scenes and 2D cards for one target `TextureFormat`, by the pass that draws
-//! with them: the shadow map, the meshes, the cards and the WBOIT composite.
+//! with them: the shadows, the meshes, the cards and the WBOIT composite.
 
 use smallvec::{SmallVec, smallvec};
 
@@ -80,11 +80,11 @@ impl SidedPipelines {
     }
 }
 
-/// Depths from the light, one sample, into a shadow map.
+/// Depths from a light, one sample, into a shadow atlas.
 #[derive(Clone)]
 pub(super) struct ShadowPipeline {
     pub(super) group: GroupLayout,
-    pub(super) pipeline: wgpu::RenderPipeline,
+    pub(super) pipelines: SidedPipelines,
 }
 
 impl ShadowPipeline {
@@ -98,29 +98,31 @@ impl ShadowPipeline {
             &[uniform_at_offset(0, wgpu::ShaderStages::VERTEX)],
         );
         let layout = gpu.pipeline_layout("FLUI Scene3d Shadow PL", &[Some(&group)]);
-        let pipeline = gpu.render_pipeline(
-            &layout,
-            &PipelineDescriptor {
-                label: "FLUI Scene3d Shadow Pipeline",
-                vertex: Stage::new(&shader, "vs_main"),
-                buffers: &[
-                    Some(vertices(&wgpu::vertex_attr_array![0 => Float32x3])),
-                    Some(instances(&SHADOW_INSTANCE_ATTRIBUTES)),
-                ],
-                fragment: None,
-                primitive: triangles(Some(wgpu::Face::Back)),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    bias: wgpu::DepthBiasState {
-                        constant: 2,
-                        slope_scale: 2.0,
-                        clamp: 0.0,
-                    },
-                    ..depth(true)
-                }),
-                multisample: wgpu::MultisampleState::default(),
-            },
-        );
-        Self { group, pipeline }
+        let pipelines = SidedPipelines::new(|cull| {
+            gpu.render_pipeline(
+                &layout,
+                &PipelineDescriptor {
+                    label: "FLUI Scene3d Shadow Pipeline",
+                    vertex: Stage::new(&shader, "vs_main"),
+                    buffers: &[
+                        Some(vertices(&wgpu::vertex_attr_array![0 => Float32x3])),
+                        Some(instances(&SHADOW_INSTANCE_ATTRIBUTES)),
+                    ],
+                    fragment: None,
+                    primitive: triangles(cull),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        bias: wgpu::DepthBiasState {
+                            constant: 2,
+                            slope_scale: 2.0,
+                            clamp: 0.0,
+                        },
+                        ..depth(true)
+                    }),
+                    multisample: wgpu::MultisampleState::default(),
+                },
+            )
+        });
+        Self { group, pipelines }
     }
 }
 

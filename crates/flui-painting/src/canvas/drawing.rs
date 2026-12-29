@@ -452,7 +452,7 @@ impl Canvas {
     /// Draws a `3D-in-2D` PBR [`Scene3d`](crate::scene3d::Scene3d) into `dst`.
     ///
     /// The scene is drawn into an image of its own, with a depth buffer, the
-    /// samples it asks for and a shadow map where a light casts one, and the
+    /// samples it asks for and the shadows its lights cast, and the
     /// image is composited into the 2D canvas under the current clip stack and
     /// layer effects.
     pub fn draw_scene3d(&mut self, dst: Rect<f64>, scene: crate::scene3d::Scene3d) {
