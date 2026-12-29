@@ -9,14 +9,16 @@
 
 use std::rc::Rc;
 
-use flui_foundation::geometry::{Axis, Size};
+use flui_foundation::geometry::{Axis, EdgeInsets, Size};
 use flui_objects::{
-    RenderColoredBox, RenderShrinkWrappingViewport, RenderSliverFractionalPadding,
-    RenderSliverLayoutBuilder, RenderSliverToBoxAdapter, RenderViewport, SliverBuildInput,
-    SliverConstraintsCell, SliverLayoutDimensions,
+    LayoutConstraintsCell, RenderColoredBox, RenderConstrainedBox, RenderLayoutBuilder,
+    RenderPadding, RenderShrinkWrappingViewport, RenderSingleChildViewport,
+    RenderSliverFractionalPadding, RenderSliverLayoutBuilder, RenderSliverToBoxAdapter,
+    RenderViewport, SliverBuildInput, SliverConstraintsCell, SliverLayoutDimensions,
 };
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, GrowthDirection};
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{Probe, RenderTester, TreeNode, box_node, sliver_node};
 use flui_rendering::view::{ScrollDirection, ScrollPosition, ViewportOffset};
 
@@ -123,6 +125,112 @@ pub(super) fn harness_sliver_layout_builder_unbuilt_holds_the_range_over_every_p
         run.relayout();
         let laid_out = run.owner().counters().nodes_laid_out - before;
         assert_eq!(laid_out, 1, "the viewport alone");
+    }
+}
+
+/// `page` in a viewport of each kind, scrolled by `position`: in a box adapter, or as the one
+/// child.
+fn page_viewports(
+    position: &ScrollPosition,
+    page: &dyn Fn() -> TreeNode,
+) -> [(&'static str, TreeNode); 3] {
+    let (axis, cross) = (AxisDirection::TopToBottom, AxisDirection::LeftToRight);
+    let adapted = || sliver_node(RenderSliverToBoxAdapter::new()).child(page());
+    [
+        (
+            "viewport",
+            box_node(RenderViewport::with_offset(axis, cross, position.clone())).child(adapted()),
+        ),
+        (
+            "shrink-wrapping viewport",
+            box_node(RenderShrinkWrappingViewport::with_offset(
+                axis,
+                cross,
+                position.clone(),
+            ))
+            .child(adapted()),
+        ),
+        (
+            "single-child viewport",
+            box_node(RenderSingleChildViewport::with_offset(
+                axis,
+                position.clone(),
+            ))
+            .child(page()),
+        ),
+    ]
+}
+
+/// The box twin: a box between the viewport and the builder would serve the size it took around
+/// an empty builder. A viewport laid out again before the build walks down to the builder and
+/// publishes no range; built, the boxes are laid out once more, and then served.
+pub(super) fn harness_layout_builder_unbuilt_holds_the_range_over_every_pass() {
+    for kind in 0..3 {
+        let position = ScrollPosition::fixed(500.0);
+        let cell = Rc::new(LayoutConstraintsCell::new());
+        let page = || {
+            box_node(Mounted::new(RenderPadding::new(EdgeInsets::all(5.0))))
+                .child(box_node(RenderLayoutBuilder::new(Rc::clone(&cell))))
+        };
+        let (case, viewport) = page_viewports(&position, &page)
+            .into_iter()
+            .nth(kind)
+            .expect("a kind");
+        let mut run = RenderTester::mount(viewport.label("viewport"))
+            .with_size(Size::new(CROSS, MAIN))
+            .run_layout();
+        let viewport = run.id("viewport");
+        for pass in 0..3 {
+            assert_eq!(position.pixels(), 500.0, "{case}, pass {pass}");
+            run.owner_mut().mark_needs_layout(viewport);
+            run.relayout();
+        }
+
+        cell.commit();
+        for _ in 0..2 {
+            run.owner_mut().mark_needs_layout(viewport);
+            run.relayout();
+        }
+        assert_eq!(
+            position.pixels(),
+            0.0,
+            "{case}: the range of the page is out"
+        );
+        let before = run.owner().counters().nodes_laid_out;
+        run.owner_mut().mark_needs_layout(viewport);
+        run.relayout();
+        let laid_out = run.owner().counters().nodes_laid_out - before;
+        assert_eq!(laid_out, 1, "{case}: the viewport alone");
+    }
+}
+
+/// A box of a tight size is as large before the builder in it is built as after, and the build
+/// lays out nothing above it. So its page has its range at once, and the box is served.
+pub(super) fn harness_layout_builder_unbuilt_in_a_box_of_a_fixed_size_holds_no_range() {
+    for kind in 0..3 {
+        let position = ScrollPosition::fixed(500.0);
+        let page = || {
+            box_node(Mounted::new(RenderConstrainedBox::new(
+                BoxConstraints::tight(Size::new(CROSS, 300.0)),
+            )))
+            .child(box_node(RenderLayoutBuilder::new(Rc::new(
+                LayoutConstraintsCell::new(),
+            ))))
+        };
+        let (case, viewport) = page_viewports(&position, &page)
+            .into_iter()
+            .nth(kind)
+            .expect("a kind");
+        let mut run = RenderTester::mount(viewport.label("viewport"))
+            .with_size(Size::new(CROSS, MAIN))
+            .run_layout();
+        assert_eq!(position.pixels(), 200.0, "{case}: the end of the page");
+        let viewport = run.id("viewport");
+        let before = run.owner().counters().nodes_laid_out;
+        run.owner_mut().mark_needs_layout(viewport);
+        run.relayout();
+        let laid_out = run.owner().counters().nodes_laid_out - before;
+        assert_eq!(laid_out, 1, "{case}: the viewport alone");
     }
 }
 

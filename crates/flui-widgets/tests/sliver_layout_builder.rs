@@ -712,3 +712,51 @@ fn a_scroll_view_over_a_layout_builder_keeps_its_initial_scroll_offset() {
         t.finish();
     }
 }
+
+/// A page whose content becomes a box of another fixed size around a new `LayoutBuilder` can be
+/// scrolled to its new end in the same frame: the box is as large before the build as after it,
+/// so the build lays out nothing above it, and nobody else would tell the scroll view of the new
+/// range.
+#[test]
+fn a_page_that_becomes_a_fixed_box_around_a_layout_builder_scrolls_to_its_new_end() {
+    const BEFORE: f64 = 500.0;
+    const AFTER: f64 = 800.0;
+
+    fn content(with_builder: bool) -> BoxedView {
+        if with_builder {
+            let builder =
+                LayoutBuilder::new(|_ctx, _constraints: BoxConstraints| SizedBox::new(10.0, 10.0));
+            SizedBox::new(WINDOW.width, AFTER).child(builder).boxed()
+        } else {
+            SizedBox::new(WINDOW.width, BEFORE).boxed()
+        }
+    }
+
+    type Page = fn(ScrollController, BoxedView) -> BoxedView;
+    let cases: [(&str, Page); 2] = [
+        ("SingleChildScrollView", |controller, content| {
+            SingleChildScrollView::new()
+                .controller(controller)
+                .child(content)
+                .boxed()
+        }),
+        ("SliverToBoxAdapter", |controller, content| {
+            CustomScrollView::new((SliverToBoxAdapter::new().child(content),))
+                .controller(controller)
+                .boxed()
+        }),
+    ];
+    for (name, page) in cases {
+        let controller = ScrollController::new();
+        let view = |with_builder| {
+            Constrain::tight(WINDOW).child(page(controller.clone(), content(with_builder)))
+        };
+        let end = || controller.position().extents_snapshot().max_scroll_extent;
+        let mut t = Tester::mount(view(false));
+        assert_eq!(end(), BEFORE - WINDOW.height, "{name}");
+
+        t.replace_root(view(true));
+        assert_eq!(end(), AFTER - WINDOW.height, "{name}: the new end");
+        t.finish();
+    }
+}
