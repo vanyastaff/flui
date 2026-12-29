@@ -239,7 +239,7 @@ Scene3dView::new(scene)
   where that is opaque and its mesh, taken as a whole, is farther
   ([ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md) §1):
   where two meshes cross or a small one stands over the far part of a large one, and before a translucent
-  mesh, the soft pixels may show the background. A translucent material (`AlphaMode::Blend`) writes
+  mesh, the soft pixels may show the background. A translucent material (`PbrMaterial::alpha_blend`) writes
   no depth, and mixes by weight.
 - Bad, because its levels cost a pass each in every frame that shows a surface, five for one
   of 32 texels a side or more.

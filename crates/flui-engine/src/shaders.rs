@@ -757,8 +757,6 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     COLOR_MATRIX = composed_wgsl!("effects/color_matrix");
     /// The `Depth32Float` pass of the shadows of every light (`scene3d`).
     SCENE3D_SHADOW_DEPTH = wgsl_source!("scene3d/shadow_depth.wgsl");
-    /// The same of cut-outs, whose alpha it reads (`scene3d`).
-    SCENE3D_SHADOW_CUTOUT = wgsl_source!("scene3d/shadow_cutout.wgsl");
     /// Cook-Torrance GGX PBR microfacet shader (`scene3d`).
     SCENE3D_PBR = assembly![
         image_sample_in_group!(1),

@@ -71,6 +71,14 @@ impl NativeViewPlaces {
         });
     }
 
+    /// Whether the announced frame shows the views elsewhere than the one on the screen: for a
+    /// host that presents such a frame in one step with the move.
+    #[must_use]
+    pub fn is_moving(&self) -> bool {
+        let state = self.state.lock();
+        (state.announced.as_ref()).is_some_and(|frame| *frame != state.seen)
+    }
+
     /// Takes [`SurfaceTarget::native_views_settled`](crate::SurfaceTarget::native_views_settled):
     /// the places of the frame, where it is on the screen now and differs from the one before.
     #[must_use = "the host brings the views there"]

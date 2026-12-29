@@ -4,7 +4,7 @@
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{
     paint::Image,
-    scene3d::{AlphaMode, MeshInstance3d, SurfaceContent},
+    scene3d::{MeshInstance3d, SurfaceContent},
 };
 
 use crate::resources::{GpuResources, image_range::ImageRangeBinding, texture_pool::PooledTexture};
@@ -95,8 +95,7 @@ pub(super) fn resolve_materials(
     for (idx, inst) in instances.iter().enumerate() {
         let (base_view, base_range, base_texels) = match &inst.material.base_color_texture {
             Some(SurfaceContent::Image(img)) => {
-                let loaded =
-                    load_color_texture(resources, img, hides_colour(inst.material.alpha_mode));
+                let loaded = load_color_texture(resources, img);
                 complete &= loaded.is_some();
                 match loaded {
                     Some(texture) if texture.is_premultiplied => (
@@ -148,9 +147,6 @@ pub(super) fn mesh_instance(
 ) -> MeshInstance {
     let mut normal_cols = normal_matrix_cols(&inst.transform);
     normal_cols[0][3] = inst.material.occlusion_strength.clamp(0.0, 1.0);
-    let [reading, cutoff] = alpha_reading(inst.material.alpha_mode);
-    normal_cols[1][3] = reading;
-    normal_cols[2][3] = cutoff;
     MeshInstance {
         model: inst.transform.to_cols_array_f32(),
         normal_col0: normal_cols[0],
@@ -177,27 +173,6 @@ pub(super) fn mesh_instance(
                 0.0
             },
         ],
-    }
-}
-
-/// Whether a texel of no alpha is never seen, so that its colour must not bleed into its neighbours'.
-/// Where it is seen, the texture keeps the colour it stores.
-fn hides_colour(mode: AlphaMode) -> bool {
-    match mode {
-        AlphaMode::Opaque => false,
-        AlphaMode::Cutout { cutoff } => cutoff > 0.0,
-        _ => true,
-    }
-}
-
-/// How `pbr.wgsl` reads the alpha of a material, and the cutoff of a cut-out: `0` as it is, `1`
-/// compared with the cutoff, `2` compared so while the colour of a texel is taken without it.
-fn alpha_reading(mode: AlphaMode) -> [f32; 2] {
-    match mode {
-        AlphaMode::Cutout { cutoff } if hides_colour(mode) => [1.0, cutoff],
-        AlphaMode::Cutout { cutoff } => [2.0, cutoff],
-        AlphaMode::Opaque => [2.0, 0.0],
-        _ => [0.0, 0.0],
     }
 }
 

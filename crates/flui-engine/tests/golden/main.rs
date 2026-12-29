@@ -26,8 +26,8 @@ use flui_painting::{
         ImageRepeat, MaskFilter, Paint, Path, PointMode, Shader, StrokeCap, StrokeJoin, TileMode,
     },
     scene3d::{
-        AlphaMode, Camera3d, DirectionalLight3d, EnvironmentLight3d, Mesh3d, MeshInstance3d,
-        PbrMaterial, Scene3d,
+        Camera3d, DirectionalLight3d, EnvironmentLight3d, Mesh3d, MeshInstance3d, PbrMaterial,
+        Scene3d,
     },
     styling::{Color, ColorRamp, GradientAlpha, GradientColorSpace, Shadow},
     testing::{EVERY_BLEND_MODE, colrv1_gradient_font},
@@ -305,8 +305,7 @@ fn text_colrv1() {
 }
 
 fn scene3d_pbr_wboit_scene() -> Scene {
-    let mut glass =
-        PbrMaterial::from_color(Color::rgb(40, 110, 255), 0.3).alpha_mode(AlphaMode::Blend);
+    let mut glass = PbrMaterial::from_color(Color::rgb(40, 110, 255), 0.3).alpha_blend(true);
     glass.base_color[3] = 0.45;
     let scene = Scene3d::new(Camera3d::perspective(
         [0.0, 1.3, 3.4],

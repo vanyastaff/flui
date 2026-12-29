@@ -22,7 +22,6 @@ use crate::{
 };
 
 use super::{
-    alpha::AlphaMode,
     bvh::{CardHit, SceneHit, moller_trumbore},
     camera::{Camera3d, Projection3d},
     environment_map::EnvironmentMap,
@@ -179,8 +178,10 @@ pub struct PbrMaterial {
     pub occlusion_texture: Option<Image>,
     /// How much of `occlusion_texture` is applied (`0.0..=1.0`, `1.0` by default).
     pub occlusion_strength: f32,
-    /// What the alpha of the base colour means.
-    pub alpha_mode: AlphaMode,
+    /// Whether this material is translucent: its instances composite over the
+    /// opaque geometry through weighted blended order-independent
+    /// transparency, so their order in the scene does not change the frame.
+    pub alpha_blend: bool,
     /// Whether back-facing triangles are rendered (`true`) or culled (`false`). Those of a
     /// translucent material ([`Self::is_translucent`]) are always rendered.
     pub double_sided: bool,
@@ -201,7 +202,7 @@ impl Default for PbrMaterial {
             emissive_texture: None,
             occlusion_texture: None,
             occlusion_strength: 1.0,
-            alpha_mode: AlphaMode::Painted,
+            alpha_blend: false,
             double_sided: false,
         }
     }
@@ -307,10 +308,10 @@ impl PbrMaterial {
         self
     }
 
-    /// Says what the alpha of the base colour means.
+    /// Enables or disables translucent alpha blending.
     #[must_use]
-    pub const fn alpha_mode(mut self, mode: AlphaMode) -> Self {
-        self.alpha_mode = mode;
+    pub const fn alpha_blend(mut self, enabled: bool) -> Self {
+        self.alpha_blend = enabled;
         self
     }
 
@@ -321,17 +322,11 @@ impl PbrMaterial {
         self
     }
 
-    /// Whether the instances of the material composite over the opaque geometry through weighted
-    /// blended order-independent transparency, so that their order in the scene does not change the
-    /// frame: those of [`AlphaMode::Blend`], and of [`AlphaMode::Painted`] with a base colour that
-    /// is not opaque.
+    /// Whether an instance of the material is blended over the opaque geometry: by
+    /// [`Self::alpha_blend`], or because its base color is not opaque.
     #[must_use]
     pub const fn is_translucent(&self) -> bool {
-        match self.alpha_mode {
-            AlphaMode::Blend => true,
-            AlphaMode::Painted => self.base_color[3] < 0.999,
-            AlphaMode::Opaque | AlphaMode::Cutout { .. } => false,
-        }
+        self.alpha_blend || self.base_color[3] < 0.999
     }
 
     /// Whether the back of a triangle is neither drawn nor hit. A translucent one is drawn from
@@ -359,7 +354,6 @@ impl PbrMaterial {
             && self.emissive.iter().all(|v| v.is_finite())
             && self.normal_scale.is_finite()
             && self.occlusion_strength.is_finite()
-            && !matches!(self.alpha_mode, AlphaMode::Cutout { cutoff } if !cutoff.is_finite())
     }
 }
 
@@ -969,7 +963,7 @@ impl ContentHasher {
             emissive_texture,
             occlusion_texture,
             occlusion_strength,
-            alpha_mode,
+            alpha_blend,
             double_sided,
         } = &instance.material;
         self.f32s(base_color);
@@ -992,20 +986,8 @@ impl ContentHasher {
         }
         self.f32(*normal_scale);
         self.f32(*occlusion_strength);
-        self.alpha_mode(*alpha_mode);
+        self.0.write_u8(u8::from(*alpha_blend));
         self.0.write_u8(u8::from(*double_sided));
-    }
-
-    fn alpha_mode(&mut self, mode: AlphaMode) {
-        self.0.write_u8(match mode {
-            AlphaMode::Painted => 0,
-            AlphaMode::Opaque => 1,
-            AlphaMode::Cutout { .. } => 2,
-            AlphaMode::Blend => 3,
-        });
-        if let AlphaMode::Cutout { cutoff } = mode {
-            self.f32(cutoff);
-        }
     }
 
     fn scene(&mut self, scene: &Scene3d) {

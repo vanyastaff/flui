@@ -333,18 +333,6 @@ impl PipelineSet {
         self.scene3d.as_ref()
     }
 
-    /// [`Self::ensure_scene3d`] with the pipelines of cut-outs (ADR-0583).
-    pub(crate) fn ensure_scene3d_cutouts(
-        &mut self,
-        device: &wgpu::Device,
-    ) -> Option<&Scene3dPipelines> {
-        self.ensure_scene3d(device)?;
-        let gpu = self.source.on_frame(device, &self.demanded);
-        let pipelines = self.scene3d.as_mut()?;
-        pipelines.ensure_cutouts(gpu, self.surface_format);
-        Some(pipelines)
-    }
-
     /// The pipeline that draws the shapes of `geometry` under `key` at `samples` and `depth`.
     pub(crate) fn shape_pipeline(
         &mut self,

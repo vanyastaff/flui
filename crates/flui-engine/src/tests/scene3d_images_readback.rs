@@ -6,8 +6,7 @@ use flui_painting::{
     Canvas,
     paint::Image,
     scene3d::{
-        AlphaMode, Card3d, CardScene3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial,
-        Scene3d,
+        Card3d, CardScene3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d,
     },
     styling::Color,
 };
@@ -56,7 +55,7 @@ fn card(image: Image, opacity: f32) -> CardScene3d {
         .with_card(Card3d::from_image(image, side, side, Matrix4::IDENTITY).opacity(opacity))
 }
 
-fn mesh(image: Image, alpha_mode: AlphaMode) -> Scene3d {
+fn mesh(image: Image, alpha_blend: bool) -> Scene3d {
     unlit(front_orthographic())
         .with_lights(vec![DirectionalLight3d::new(
             [0.0, 0.0, -1.0],
@@ -68,7 +67,7 @@ fn mesh(image: Image, alpha_mode: AlphaMode) -> Scene3d {
             Mesh3d::quad(2.0, 2.0),
             PbrMaterial::from_color(Color::WHITE, 0.6)
                 .metallic(0.0)
-                .alpha_mode(alpha_mode)
+                .alpha_blend(alpha_blend)
                 .base_color_image(image),
             Matrix4::IDENTITY,
         ))
@@ -107,10 +106,10 @@ fn a_cut_out_in_a_3d_scene_shows_no_hidden_colour_along_its_edge() {
             canvas.draw_card_scene3d(bounds, card(image, 0.5));
         }),
         ("a material", true, &|canvas, image| {
-            canvas.draw_scene3d(bounds, mesh(image, AlphaMode::Painted));
+            canvas.draw_scene3d(bounds, mesh(image, false));
         }),
         ("a blended material", true, &|canvas, image| {
-            canvas.draw_scene3d(bounds, mesh(image, AlphaMode::Blend));
+            canvas.draw_scene3d(bounds, mesh(image, true));
         }),
     ];
     let [red, green, blue] = shown;

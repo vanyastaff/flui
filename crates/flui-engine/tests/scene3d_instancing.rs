@@ -17,8 +17,8 @@ use flui_painting::{
     Canvas,
     paint::Image,
     scene3d::{
-        AlphaMode, Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d,
-        EnvironmentMap, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d, Scene3d, SpotLight3d,
+        Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, EnvironmentMap,
+        Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d, Scene3d, SpotLight3d,
     },
     styling::Color,
 };
@@ -172,7 +172,7 @@ fn lit_quads(count: usize) -> flui_layer::Scene {
     let camera = Camera3d::perspective([0.0, 0.0, 3.0], [0.0, 0.0, 0.0], 50.0_f64.to_radians());
     let quad = Mesh3d::quad(0.05, 0.05);
     let opaque = PbrMaterial::from_color(Color::WHITE, 0.8);
-    let mut translucent = opaque.clone().alpha_mode(AlphaMode::Blend);
+    let mut translucent = opaque.clone().alpha_blend(true);
     translucent.base_color[3] = 0.5;
     let mut scene = Scene3d::new(camera)
         .with_lights(Vec::new())

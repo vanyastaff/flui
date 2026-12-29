@@ -1,14 +1,16 @@
 //! What the AppKit and UIKit windows report and are asked, as pure rules:
 //! where an `NSWindow` is (`frame`), which mode it is in and how to reach
 //! another (`mode`), how a frame styles it and where its traffic lights go
-//! (`title_bar`), where its popups are (`popup`), whether its surface is seen (`surface`), and which
-//! screen edges a UIKit window defers its system gestures on
-//! (`screen_edges`).
+//! (`title_bar`), where its popups (`popup`) and native views (`native_view`) are, whether its
+//! surface is seen (`surface`), and which screen edges a UIKit window defers its system gestures
+//! on (`screen_edges`).
 //!
 //! Nothing here calls the OS, so `test` keeps the rules checked on every host.
 
 #![forbid(unsafe_code)]
 
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+pub(crate) mod native_view;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod popup;
 

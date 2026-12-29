@@ -138,6 +138,8 @@ pub trait MountedNativeView: 'static {
 /// | Host | [`get`](Self::get) answers |
 /// |---|---|
 /// | the Web | `web_sys::HtmlElement`, which holds the view's element |
+/// | macOS | `objc2::rc::Retained<objc2_app_kit::NSView>`, whose `subviews` the view is one of; it counts from its top left. Tab leaves it past the first and the last of what accepts the keyboard in it, unless the source gives those neighbours of its own |
+/// | iOS | `objc2::rc::Retained<objc2_ui_kit::UIView>`, whose `subviews` the view is one of. The source tells that Tab leaves it ([`NativeViewEvents::leaves`]) |
 /// | headless | nothing |
 #[derive(Clone)]
 pub struct NativeContainer(Rc<dyn Any>);

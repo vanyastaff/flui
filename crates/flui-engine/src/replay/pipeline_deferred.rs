@@ -77,10 +77,8 @@ pub(crate) enum DeferredPipeline {
     /// A gradient of this kind drawn into the isolation targets, with or without
     /// single-coverage `Depth16Unorm` (ADR-0481 §4).
     GradientIsolation(GradientKind, Samples, DepthUse),
-    /// Every pipeline of a 3D scene but those of cut-outs.
+    /// Every pipeline of a 3D scene.
     Scene3d,
-    /// Those of a 3D scene with cut-outs (ADR-0583).
-    Scene3dCutouts,
 }
 
 /// The passes a frame opens.
@@ -218,8 +216,7 @@ impl DeferredPipeline {
     }
 
     /// The entry that stands for every one that draws with this one's shaders: two entries with
-    /// the same answer differ in the state of their pipelines, or one draws with the other's and some
-    /// that no third entry has.
+    /// the same answer differ in the state of their pipelines alone.
     pub(crate) fn shaders(self) -> Self {
         match self {
             Self::EarlyZ(EarlyZPipeline::Shadow) => {
@@ -261,8 +258,8 @@ impl DeferredPipeline {
             | Self::Filter(_)
             | Self::PathShadow
             | Self::PortableCoverage
-            | Self::ImageIsolation { .. } => self,
-            Self::Scene3d | Self::Scene3dCutouts => Self::Scene3d,
+            | Self::ImageIsolation { .. }
+            | Self::Scene3d => self,
         }
     }
 
@@ -429,7 +426,7 @@ impl DeferredPipeline {
         list.extend([Self::MeshGradient, Self::GradientPatches]);
         list.extend(PASSES.map(|(samples, depth_use)| Self::Lens(samples, depth_use)));
         list.extend(PASSES.map(|(samples, depth_use)| Self::ExternalYuv(samples, depth_use)));
-        list.extend([Self::Scene3d, Self::Scene3dCutouts]);
+        list.push(Self::Scene3d);
         if can_isolate && can_filter_image {
             list.push(Self::ImageIsolation {
                 route: TexelRoute::Sampled,
@@ -608,7 +605,6 @@ impl PipelineSet {
                 _ = self.gradient_isolation(device, kind, samples, depth_use);
             }
             DeferredPipeline::Scene3d => _ = self.ensure_scene3d(device),
-            DeferredPipeline::Scene3dCutouts => _ = self.ensure_scene3d_cutouts(device),
         }
     }
 }
@@ -779,8 +775,8 @@ mod tests {
     /// (ADR-0527 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, the modes of a
     /// source factor sharing one. Its only one more is the shape's four-sample `SingleCoverage`
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
-    const UNLIKELY_ENTRIES: usize = 623;
-    const UNLIKELY_PIPELINES: u32 = 650;
+    const UNLIKELY_ENTRIES: usize = 622;
+    const UNLIKELY_PIPELINES: u32 = 642;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial

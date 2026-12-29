@@ -2,7 +2,6 @@
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
-- **Revised:** 2026-12-29: §3 names the cut-outs beside the batches (ADR-0583 §3).
 - **Supersedes:**
   [ADR-0435](ADR-0435-a-scene3d-shades-eight-punctual-lights-in-one-forward-loop-and-its-environment-as-sh9-radiance-through-a-precomputed-dfg-table.md)
   §2 only (the clause that point and spot lights cast no shadow);
@@ -13,8 +12,6 @@
   (scenes that share a target run one after another),
   [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   (the batches a shadow draws and the region its matrices lie in),
-  [ADR-0583](ADR-0583-a-material-states-how-its-alpha-is-read-and-a-cut-out-settles-its-depth-before-it-is-shaded.md)
-  (the shadow of a cut-out),
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
   (the ledger that counts and evicts an atlas),
   [ADR-0473](ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md)
@@ -92,9 +89,8 @@ spreads its texels thin at the rim of such a cone.
 
 The matrices of the views follow the scene's uniforms in its region, 256 bytes apart. The shadow pass
 clears the atlas once, then for each view sets its viewport and the offset of its matrix and draws the
-batches ADR-0434 made, then the cut-outs, which read their alpha (ADR-0583 §3). A mesh whose instances
-all lie on the far side of one plane of a view is not drawn in it, so a point light above a table draws
-the table into one face and not into six.
+batches ADR-0434 made. A mesh whose instances all lie on the far side of one plane of a view is not
+drawn in it, so a point light above a table draws the table into one face and not into six.
 
 A double-sided mesh casts from both faces and any other from the faces turned to the light, so a lamp
 inside its own bulb is not dark.

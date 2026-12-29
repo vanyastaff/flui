@@ -32,7 +32,7 @@
     reason = "AppKit's classes are reached through Objective-C messages, which have no safe wrapper"
 )]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -51,9 +51,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
-    NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags,
-    NSEventType, NSMenuItem, NSResponder, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions,
-    NSView, NSViewLayerContentsPlacement, NSViewLayerContentsRedrawPolicy,
+    NSCursor, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent,
+    NSEventModifierFlags, NSEventType, NSMenuItem, NSResponder, NSTextInputClient, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSViewLayerContentsPlacement, NSViewLayerContentsRedrawPolicy,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSObject, NSObjectProtocol,
@@ -126,6 +126,17 @@ pub(crate) trait ViewInput {
         regions: &[flui_platform::input::regions::InputRegion],
         scale: flui_foundation::geometry::DevicePixelRatio,
     );
+
+    /// Whether the mouse at `at`, from the top left of the view, is over a part of a native view:
+    /// a press there is that view's (ADR-0577 §6). Never while the pointer is locked.
+    fn is_over_a_native_view(&self, at: Point<f64>) -> bool;
+
+    /// Whether the mouse went into a native view by its last move, and shows that view's cursor.
+    fn is_in_a_native_view(&self) -> bool;
+
+    /// The mouse is in no native view any more, by another way than a move over the page. `true`
+    /// where it was in one.
+    fn left_the_native_view(&self) -> bool;
 
     /// The window holds the pointer locked (`CursorGrab::Locked`), or no
     /// longer does: while it does, the mouse's motion is raw motion, and no
@@ -317,6 +328,12 @@ impl ContentView<'_> {
         }
     }
 
+    /// The mouse came back from a native view, whose cursor AppKit still shows.
+    pub(crate) fn show_cursor_again(&self) {
+        let cursor = self.context().cursor.borrow().clone();
+        cursor.unwrap_or_else(NSCursor::arrowCursor).set();
+    }
+
     /// Zoom the window, or put it back, as the system title bar's
     /// double-click does.
     pub(crate) fn zoom_window(&self) {
@@ -360,6 +377,10 @@ pub(crate) struct ViewContext {
     /// The window's frames, which the view's layer tells of, and their wait for it.
     frames: Arc<LayerFrames>,
     room: FrameRoom,
+    /// The cursor the window showed last.
+    cursor: RefCell<Option<Retained<NSCursor>>>,
+    /// Native views or a backdrop have stood under the view, so its frames may show what is there.
+    shows_what_is_under: Cell<bool>,
     /// `None` on a system without one (macOS 11).
     low_power: Option<LowPowerMode>,
     input: Box<dyn ViewInput>,
@@ -382,7 +403,7 @@ define_class!(
     #[thread_kind = MainThreadOnly]
     #[name = "FLUIContentView"]
     #[ivars = ContainedIvars<ViewContext>]
-    /// Every window's content view and first responder.
+    /// What every window draws FLUI on, and its first responder.
     pub(crate) struct FluiContentView;
 
     // SAFETY: `NSObjectProtocol` has no requirements of its own.
@@ -407,7 +428,7 @@ define_class!(
 
         #[unsafe(method(isOpaque))]
         fn is_opaque(&self) -> bool {
-            true
+            !self.ivars().shows_what_is_under.get()
         }
 
         #[unsafe(method(acceptsTouchEvents))]
@@ -426,6 +447,21 @@ define_class!(
 
     /// Input routing.
     impl FluiContentView {
+        /// Answers nothing where a press is a native view's, so that AppKit goes on to what lies
+        /// under this view. After a panic the press is FLUI's.
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            // SAFETY: `NSView`'s own method, with the point it was asked about.
+            let hit: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
+            let is_a_native_views = os_entry("hitTest:", (), AfterPanic::Answer(|()| false), || {
+                // SAFETY: a plain query of the live view, in whose superview the point is.
+                let around = unsafe { self.superview() };
+                let at = self.convertPoint_fromView(point, around.as_deref());
+                self.is_over_a_native_view(at)
+            });
+            hit.filter(|_| !is_a_native_views)
+        }
+
         /// A click into a window that is not key: the input decides whether
         /// it is delivered as well as activating the window. After a panic
         /// AppKit's own default holds: it only activates.
@@ -1183,6 +1219,12 @@ impl FluiContentView {
         }
     }
 
+    /// Whether the mouse at `at`, a point of this view's, is over a part of a native view.
+    fn is_over_a_native_view(&self, at: NSPoint) -> bool {
+        let at = Point::new(at.x, self.bounds().size.height - at.y);
+        self.ivars().input.is_over_a_native_view(at)
+    }
+
     /// The view's backing layer, a [`FluiMetalLayer`] (`makeBackingLayer`).
     fn backing_layer(&self) -> Option<Retained<AnyObject>> {
         // SAFETY: `layer` takes no argument and answers the view's backing
@@ -1209,12 +1251,15 @@ impl FluiContentView {
     /// the main thread, which is why the flag is set only while the user
     /// drags an edge.
     fn present_with_transaction_while_resizing(&self) {
-        let resizing = self.inLiveResize();
+        self.present_with_transaction(self.inLiveResize());
+    }
+
+    fn present_with_transaction(&self, does: bool) {
         if let Some(layer) = self
             .backing_layer()
             .and_then(|layer| layer.downcast::<FluiMetalLayer>().ok())
         {
-            layer.setPresentsWithTransaction(resizing);
+            layer.setPresentsWithTransaction(does);
         }
     }
 }
@@ -1255,6 +1300,8 @@ pub(crate) fn create(
         pressed_outside: Box::new(pressed_outside),
         frames: Arc::new(frames),
         room: FrameRoom::default(),
+        cursor: RefCell::default(),
+        shows_what_is_under: Cell::new(false),
         low_power: LowPowerMode::of_this_system(),
         input: (hooks.input)(),
         text: (hooks.text)(),
@@ -1319,12 +1366,46 @@ pub(crate) fn set_input_regions(
     regions: &[flui_platform::input::regions::InputRegion],
     scale: flui_foundation::geometry::DevicePixelRatio,
 ) {
-    view.ivars().input.set_input_regions(regions, scale);
+    let input = &view.ivars().input;
+    input.set_input_regions(regions, scale);
+    // What came over the native view the mouse rests in takes its cursor back at once: the mouse
+    // may not move for long.
+    if input.is_in_a_native_view()
+        && let Some(window) = view.window()
+        && let at = view.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None)
+        && !view.is_over_a_native_view(at)
+        && input.left_the_native_view()
+    {
+        view.content().show_cursor_again();
+    }
 }
 
 /// Tell the input of `view` whether its window holds the pointer locked.
 pub(crate) fn set_pointer_locked(view: &FluiContentView, locked: bool) {
     view.ivars().input.set_pointer_locked(locked);
+}
+
+/// Has the frame that is drawn now presented in the Core Animation transaction of its display pass,
+/// with whatever else that pass moves. The next pass is as every one again.
+pub(crate) fn present_with_transaction(view: &FluiContentView) {
+    view.present_with_transaction(true);
+}
+
+/// Show `cursor` over `view`, and again each time the mouse comes back to it from a native view,
+/// which shows its own.
+pub(crate) fn show_cursor(view: &FluiContentView, cursor: &NSCursor) {
+    let context = view.ivars();
+    let replaced = context.cursor.replace(Some(cursor.retain()));
+    if !context.input.is_in_a_native_view() {
+        cursor.set();
+    }
+    drop(replaced);
+}
+
+/// From now on frames of `view` may show what stands under it, a native view or a backdrop, and AppKit does not count on its
+/// covering that.
+pub(crate) fn let_what_is_under_show(view: &FluiContentView) {
+    view.ivars().shows_what_is_under.set(true);
 }
 
 /// The frames of the window of `view`.

@@ -7,7 +7,7 @@
 //! a test that wants what a window orders asks for it with `Order::Frames`.
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
+use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_layer::{
     DamageRegion, ExternalSurface, FullReason, Scene, SceneBuilder, SurfaceAccess, SurfaceFormat,
     SurfaceMemory, TextureUpdates, YuvColor, YuvMatrix, YuvRange,
@@ -19,9 +19,7 @@ use flui_painting::{
         FilterQuality, FragmentProgram, Image, ImageFilter, ImageRange, ImageSampling, ImageShader,
         ImageTransform, Paint, Path, Shader, TextureId, TileMode, VertexBlendMode, VertexMode,
     },
-    scene3d::{
-        AlphaMode, Camera3d, Card3d, CardScene3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d,
-    },
+    scene3d::{Card3d, CardScene3d},
     styling::{Color, ColorRamp, LinearGradient},
     typography::{TextSpan, TextStyle},
 };
@@ -111,20 +109,6 @@ pub(super) fn card_scene() -> Scene {
                 .with_perspective_distance(220.0)
                 .with_card(card(Color::RED, 38.0))
                 .with_card(card(Color::BLUE, -38.0)),
-        );
-    })
-}
-
-/// A surface of a 3D scene that is there where its alpha reaches a cutoff: the pipelines of
-/// cut-outs, which the cards of [`card_scene`] ask for none of.
-fn cutout_scene() -> Scene {
-    let material =
-        PbrMaterial::from_color(Color::WHITE, 1.0).alpha_mode(AlphaMode::Cutout { cutoff: 0.5 });
-    let leaf = MeshInstance3d::new(Mesh3d::quad(2.0, 2.0), material, Matrix4::IDENTITY);
-    picture(|canvas| {
-        canvas.draw_scene3d(
-            Rect::from_xywh(0.0, 0.0, 48.0, 48.0),
-            Scene3d::new(Camera3d::default()).with_instance(leaf.clone()),
         );
     })
 }
@@ -765,7 +749,6 @@ fn builds_of_every_scene(context: &mut GpuContext, slot: SlotId, program: &Fragm
     let mut scenes = vec![
         every_cache_scene(program),
         card_scene(),
-        cutout_scene(),
         filtered_scene(),
         wide_mipmap_scene(),
         mesh_gradient_scene(),

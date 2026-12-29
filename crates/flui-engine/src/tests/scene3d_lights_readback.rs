@@ -5,8 +5,8 @@ use flui_foundation::geometry::Matrix4;
 use flui_painting::{
     paint::Image,
     scene3d::{
-        AlphaMode, Camera3d, EnvironmentLight3d, EnvironmentMap, Mesh3d, MeshInstance3d,
-        PbrMaterial, PointLight3d, RadianceSh9, Scene3d, SpotLight3d,
+        Camera3d, EnvironmentLight3d, EnvironmentMap, Mesh3d, MeshInstance3d, PbrMaterial,
+        PointLight3d, RadianceSh9, Scene3d, SpotLight3d,
     },
     styling::Color,
 };
@@ -394,7 +394,7 @@ fn a_thousand_instances_lit_by_point_and_spot_lights_draw_their_analytic_radianc
                 let mut material = PbrMaterial::from_color(Color::WHITE, 1.0);
                 if (row + column) % 2 == 1 {
                     material.base_color[3] = 0.5;
-                    material = material.alpha_mode(AlphaMode::Blend);
+                    material = material.alpha_blend(true);
                 }
                 scene = scene.with_instance(MeshInstance3d::new(
                     mesh,

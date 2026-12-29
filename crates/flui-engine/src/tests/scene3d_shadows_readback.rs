@@ -274,8 +274,8 @@ fn a_blocker_near_a_lamp_casts_over_a_wide_ground() {
 /// Red-check: draw every mesh with its back faces left out.
 /// ```diff
 /// src/replay/scene3d/recording.rs
-/// -                let pipeline = of_kind.of(batch.double_sided);
-/// +                let pipeline = of_kind.of(false);
+/// -                let pipeline = pipelines.of(batch.double_sided);
+/// +                let pipeline = pipelines.of(false);
 /// ```
 #[test]
 fn a_double_sided_mesh_casts_from_behind() {
