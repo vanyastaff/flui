@@ -387,11 +387,7 @@ impl ViewState<Checkbox> for CheckboxState {
 
     fn build(&self, view: &Checkbox, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = Theme::of(ctx);
-        let colors = theme.color_scheme;
-        let theme_overlay = theme
-            .checkbox_theme
-            .as_ref()
-            .and_then(|theme| theme.overlay_color.clone());
+        let overlay_theme = Rc::clone(&theme);
 
         self.control.compose(CheckboxColors {
             active_color: view.active_color,
@@ -402,12 +398,21 @@ impl ViewState<Checkbox> for CheckboxState {
 
         let is_error = view.is_error;
         let overlay_color = WidgetStateProperty::resolve_with(move |live_states: &WidgetStates| {
+            let theme = overlay_theme.checkbox_theme.as_ref();
             let mut resolved_states = *live_states;
             if is_error {
                 resolved_states = resolved_states.with_state(WidgetState::Error);
             }
-            resolve_state_color(theme_overlay.as_ref(), &resolved_states)
-                .or_else(|| Some(checkbox_default_overlay_color(&colors, resolved_states)))
+            resolve_state_color(
+                theme.and_then(|theme| theme.overlay_color.as_ref()),
+                &resolved_states,
+            )
+            .or_else(|| {
+                Some(checkbox_default_overlay_color(
+                    &overlay_theme.color_scheme,
+                    resolved_states,
+                ))
+            })
         });
 
         let painter = CheckboxPainter {

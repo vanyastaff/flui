@@ -410,19 +410,19 @@ impl ViewState<Switch> for SwitchState {
 
     fn build(&self, view: &Switch, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = Theme::of(ctx);
-        let colors = theme.color_scheme;
-        let theme_overlay = theme
-            .switch_theme
-            .as_ref()
-            .and_then(|theme| theme.overlay_color.clone());
+        let overlay_theme = Rc::clone(&theme);
         self.control.compose(SwitchStyle {
             active_thumb_color: view.active_thumb_color,
             theme,
         });
 
         let overlay_color = WidgetStateProperty::resolve_with(move |live_states: &WidgetStates| {
-            resolve_state_color(theme_overlay.as_ref(), live_states)
-                .or_else(|| switch_default_overlay_color(&colors, *live_states))
+            let theme = overlay_theme.switch_theme.as_ref();
+            resolve_state_color(
+                theme.and_then(|theme| theme.overlay_color.as_ref()),
+                live_states,
+            )
+            .or_else(|| switch_default_overlay_color(&overlay_theme.color_scheme, *live_states))
         });
 
         let painter = SwitchPainter {

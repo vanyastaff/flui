@@ -503,10 +503,14 @@ listener and the mounted surface's relay included
 `CountingAllocator` around each state change). This is the first step of ADR-0423:
 §4 adds the label's foreground to the record.
 The resolve, its commit and the listener are `src/state_source.rs`'s, generic over the family's
-`StateStyle`. `Checkbox` is the second family: its painter reads the fill, the mark's colour and
-the outline from its source and returns the source from `repaint`. Its state reads the theme in
-`build`, so it adds no element, and `did_update_view` writes the states under
-`FollowStates::before_build`, so that no resolver sees the old theme with the new view's states.
+`StateStyle`. `Checkbox`, `Radio` and `Switch` share `src/selection_control.rs`'s
+`SelectionControl` over it: the controller seeded with `Selected` and `Disabled`, the source and
+the listener. Each gives its colours (`ControlColors`); its painter reads them from the source and
+repaints for it, and a switch's painter for its toggle position too (`SwitchPaint`), the record
+holding the colours of both ends. The state reads the theme in `build`, so such a control adds no
+element, and `did_update_view` writes the states under `FollowStates::before_build`, so that no
+resolver sees the old theme with the new view's states. A mounted one allocates its source and, in
+its painter's subscription, a relay and the gate that silences it.
 One function resolves every painted and build field of the style against the controller's states
 into locals, and only a whole resolve is committed; it runs in the controller's listener and in
 `build`, which follows every change of the view or of a dependency. Each holds the source's
