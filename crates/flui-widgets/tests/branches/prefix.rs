@@ -31,10 +31,7 @@ impl fmt::Display for Team {
 #[derive(Routable, Debug, Clone, PartialEq)]
 enum TeamsRoute {
     #[nest("/team/:team", branches)]
-    Of {
-        team: Team,
-        route: Nested<TeamTab>,
-    },
+    Of { team: Team, route: Nested<TeamTab> },
 }
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -63,14 +60,19 @@ fn team(location: &str) -> TeamsRoute {
 #[test]
 fn a_prefix_printed_otherwise_starts_a_run_of_its_own() {
     // The location gone to, and how many tabs are parked under it.
-    for (location, parks) in [("/team/Core/files?sort=b", 1), ("/team/core/files?sort=b", 0)] {
+    for (location, parks) in [
+        ("/team/Core/files?sort=b", 1),
+        ("/team/core/files?sort=b", 0),
+    ] {
         let app: Rc<RefCell<Option<RouterHandle<TeamsRoute>>>> = Rc::default();
         let built = Rc::clone(&app);
         let router = Router::new(team("/team/Core?sort=a"), move |_: &TeamsRoute, ctx| {
             *built.borrow_mut() = Router::<TeamsRoute>::of(ctx).ok();
             Outlet::<TeamTab>::new(|_: &TeamTab, _| {
-                Outlet::<ListRoute>::new(|_: &ListRoute, _| SizedBox::new(10.0, 10.0))
+                Outlet::<ListRoute>::new(|_: &ListRoute, _| SizedBox::new(10.0, 10.0).boxed())
+                    .boxed()
             })
+            .boxed()
         });
         let mut t = Tester::mount(router);
         let handle = app.borrow().clone().expect("the shell was built");
