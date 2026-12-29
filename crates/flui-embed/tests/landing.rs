@@ -177,14 +177,16 @@ fn a_wheel_is_of_what_it_turns() {
     let wheel = |at| make_scroll_event(at, Offset::new(0.0, -20.0)).expect("a place");
     assert_eq!(heard(&mut app, down(1, OFF)), No);
     assert_eq!(heard(&mut app, wheel(OFF)), No);
-    app.turn_after(Duration::from_secs(5));
+    drop(app.turn_after(Duration::from_secs(5)));
+    app.settle();
     assert_eq!(
         heard(&mut app, wheel(ON)),
         Yes,
         "under the application's drag"
     );
     assert_eq!(heard(&mut app, wheel(OFF)), Yes, "the list turns on");
-    app.turn_after(Duration::from_secs(5));
+    drop(app.turn_after(Duration::from_secs(5)));
+    app.settle();
     assert_eq!(heard(&mut app, wheel(OFF)), No, "the wheel had rested");
 }
 
