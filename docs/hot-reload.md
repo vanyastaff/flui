@@ -203,7 +203,7 @@ Terminal 1 — build plugin on change:
 cargo watch -w examples/desktop_scene -x "build -p flui-desktop-scene"
 ```
 
-Terminal 2 — run the host, a FLUI application that installs `ScenePluginHook` through `AppConfig::dev_scene`:
+Terminal 2: run the host, a FLUI application that installs `ScenePluginHook` through `AppConfig::dev_scene`:
 
 ```bash
 # Loads target/debug/libflui_scene.so (.dylib on macOS, flui_scene.dll on
