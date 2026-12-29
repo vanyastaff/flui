@@ -1309,7 +1309,7 @@ pin these rules, and the tree sliver is one of the shown family's lazy slivers
 ### Lazy slivers lay out a pinned child outside the band
 
 `RenderSliverList`, `RenderSliverVariedExtentList`, `RenderTreeSliver`, `RenderSliverFixedExtentList`,
-`RenderSliverGrid` and `RenderSliverCarousel` share `PinnedChildren<K>`
+`RenderSliverGrid`, `RenderSliverCarousel` and `RenderSliverWheel` share `PinnedChildren<K>`
 (`sliver/pinned.rs`). The host hands each the indices of its pinned residents outside the
 region it committed (`set_pinned`), ascending; after the band, the sliver lays every such
 attached child out under the band's child constraints, at the place the band would give
@@ -1318,7 +1318,7 @@ holds; the varied-extent list at its answer, asked once for a row the index
 holds none for and kept beside it, since a pin moves no offset; the tree sliver
 where the reveals put its row, at its answer as the list takes it, with the same
 `PinnedAnswers`),
-`index × item_extent`, the tile layout's cell, or
+`index × item_extent`, the tile layout's cell, the wheel's flat list, or
 the carousel item's rest place on the large keyline. `PinnedChildren::lay_out`
 announces the slots it lays out on the sliver's pass and keeps none.
 
@@ -1429,6 +1429,26 @@ they are in. A child whose extent changes while the header snaps hidden moves th
 where the header now hides (`FloatingHeaderState::retarget_hiding_snap`). Both are rows of
 `harness_floating_header_snaps_open_when_released_past_half`. Its layout extent is what is left of it
 past the real scroll offset (`FloatingHeaderSnapMode::Overlay`) or its paint extent (`Scroll`).
+
+### A wheel sliver places its items round a cylinder at layout
+
+`RenderSliverWheel` (`src/sliver/wheel/`, ADR-0544 §2) lays every item of its window out at one
+extent and places it under the scale and offset `WheelGeometry::pose` answers, through
+`SliverLayoutContext::place_child_under`. Paint, hits, semantics and input regions read that one
+placement and the wheel computes nothing in them. Flutter's wheel is a viewport that projects its
+items while it paints.
+
+- **It fills its viewport and stands alone in it.** Its scroll extent is one viewport more than the
+  rest of its last item, so the first and the last item can stand at the centre without padding.
+- **Its window is its own.** It follows from the viewport and the squeeze and not from the cache
+  extent or the item count: `harness_wheel_lays_out_its_window_whatever_the_item_count`.
+- **An item turned out of sight is laid out and not shown.** A pinned one is announced, on its flat
+  place, so that its rectangle is finite: `harness_wheel_keeps_a_pinned_item_out_of_sight`.
+- **The centre is painted last and hit first.** Consecutive items of one opacity are one group, so a
+  faded wheel opens at most three.
+- **A magnifier is a scale of the distance** and not a second drawing of the band, so an item has one
+  place, one region and one semantics node:
+  `harness_wheel_item_across_the_band_edge_reports_its_regions_once`.
 
 ### A sliver clip is one answer, written when layout commits
 

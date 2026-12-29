@@ -137,7 +137,7 @@ publishing), and its loop is arithmetic on a slot number.
 |---|---|---|
 | Heap requests of a wheel's frame that scrolls and brings in no item | 0 above those of the same frame of a `SliverFixedExtentList` | the perf scenario `wheel_scroll_within_an_item`, its baseline file |
 | Items laid out in a frame: viewport 216, item 32, squeeze 1.45 | at most `ceil(216 · 1.45 / 32) + 3` = 13 | `harness_wheel_lays_out_its_window_whatever_the_item_count` |
-| The same counts at 10 items, 10 000 000 items and a looping wheel of 7 | equal | the same row |
+| The same counts at 20 items, 10 000 000 items and the run of a looping wheel | equal | the same row |
 | Offscreens of a wheel's frame | none at an off-centre opacity of 1; at any other, 1 at rest and at most 3 while it scrolls | `a_wheel_frame_opens_an_offscreen_for_its_fade_alone` (engine readback suite), `harness_wheel_paints_at_most_three_opacity_groups` |
 | Transforms inverted by a hit test | one per item asked, none for a sliver without transforms | the walk inverts in one place, for the child it is asked about; no count holds it yet |
 | Cost of the seam for a child without a transform | one flag test per reader, no byte in `RenderState` | a `const` size assertion on `RenderState` the seam adds; `list_10k_scroll_one_screen` and `app_start` unchanged |
@@ -236,11 +236,16 @@ impl RenderTree {
 
 ```rust
 // flui-objects, sliver/wheel/
-/// Pure arithmetic of a wheel: which slots are in its window, and the pose of each.
-pub struct WheelGeometry { /* item extent, viewport extent, cross extent, diameter ratio, perspective,
-                              squeeze, off-axis fraction, magnification: each a validated newtype */ }
-pub struct WheelPose { pub offset: Offset, pub transform: Matrix4, pub distance: f64 }
+/// What an application authors: diameter ratio, perspective, squeeze, off-axis fraction and
+/// magnification, each a validated newtype.
+pub struct WheelShape { .. }
+/// Pure arithmetic of a wheel over one viewport: which slots are in its window, and the pose of each.
+pub struct WheelGeometry { .. }
+/// Along the scroll axis ("main") and across it, so that a turned wheel needs no arithmetic of its own.
+pub struct WheelPose { pub main: f64, pub main_scale: f64, pub cross: f64, pub cross_scale: f64, pub distance: f64 }
 impl WheelGeometry {
+    /// `None` for a viewport without a finite extent above zero.
+    pub fn try_new(shape: &WheelShape, item_extent: WheelItemExtent, viewport: f64, cross: f64) -> Option<Self>;
     pub fn window(&self, offset: f64, slots: usize) -> Range<usize>;
     /// `None` for an item turned out of sight.
     pub fn pose(&self, slot: usize, offset: f64) -> Option<WheelPose>;
@@ -248,7 +253,8 @@ impl WheelGeometry {
     pub fn slot_at(&self, offset: f64, slots: NonZeroUsize) -> usize;
     pub fn offset_of(&self, slot: usize) -> f64;
 }
-pub struct RenderSliverWheel { /* WheelGeometry's parameters, slots, off-centre opacity, SliverParts */ }
+pub struct WheelConfig { pub item_extent: WheelItemExtent, pub shape: WheelShape, pub off_center_opacity: WheelOpacity }
+pub struct RenderSliverWheel { /* WheelConfig, item count, slots, demand, SliverParts */ }
 ```
 
 Below, `e` is the item extent, `V` and `C` the viewport's extent along and across the scroll axis, `s`
@@ -318,9 +324,9 @@ the squeeze, `m` the magnification, `n` the count and `o` the scroll offset.
    (`crates/flui-engine/src/record/compositor.rs:35`); at 1 there is no group.
 10. **Both axes.** The geometry is written along the main and the cross axis, and reversed axes come
     from the viewport.
-11. **Failure.** An unbounded cross axis is a layout error. Every parameter is finite and in range by
-    its type (`try_new`): an extent of at least one logical pixel, a perspective of 0 to 0.01, a
-    diameter ratio and a squeeze above 0. With point 4 a pose that is not finite cannot arise from them;
+11. **Failure.** An unbounded viewport or cross axis is a layout error. Every parameter is finite and in range by
+    its type (`try_new`): an extent of 1 to 10 000 000 logical pixels, a perspective of 0 to 0.01, a
+    diameter ratio, a squeeze and a magnification of 0.01 to 100. With point 4 a pose that is not finite cannot arise from them;
     if one did, the refusal of §1.6 is the wheel's layout error, and it publishes nothing. A viewport of
     no extent shows nothing.
 

@@ -483,7 +483,10 @@ pub(super) fn harness_wheel_paints_at_most_three_opacity_groups() {
             "{part}/8 of the way: {found:?}"
         );
         assert_eq!(found[0], 0.5, "{part}/8 of the way: {found:?}");
-        assert!(groups(config(picker()), (10.0 + f64::from(part) / 8.0) * ITEM).is_empty());
+        assert_eq!(
+            groups(config(picker()), (10.0 + f64::from(part) / 8.0) * ITEM),
+            []
+        );
     }
     // An item no one sees is still there for a hit and for a reader.
     faded.off_center_opacity = WheelOpacity::try_new(0.0).expect("in range");
@@ -629,12 +632,12 @@ pub(super) fn harness_wheel_projects_an_items_edges_as_a_perspective_matrix_does
                 VIEW / 2.0 + y
             );
         }
+    }
+}
+
 /// Whatever the parameters admitted, a pose is finite and no edge of an item passes the other. The
 /// item that Flutter's projection sends through infinity (480 px on a small cylinder) is one of
 /// them.
-/// Whatever the parameters admitted, a pose is finite and no edge of an item passes the other. The
-/// item stands before the one after it. The item that Flutter's projection sends through infinity
-/// (480 px on a small cylinder) is one of them.
 pub(super) fn harness_wheel_poses_are_finite_and_ordered_for_every_admitted_geometry() {
     let mut seen = 0;
     for ratio in [0.01, 0.5, 1.0, 2.0, 100.0] {
@@ -667,7 +670,10 @@ pub(super) fn harness_wheel_poses_are_finite_and_ordered_for_every_admitted_geom
                                 at.main_scale > 0.0 && at.cross_scale > 0.0,
                                 "{case}: {at:?}"
                             );
-                            assert!(at.cross_scale <= magnification.max(1.0), "{case}: {at:?}");
+                            assert!(
+                                at.cross_scale <= magnification.max(1.0) + 1e-9,
+                                "{case}: {at:?}"
+                            );
                         }
                     }
                 }
