@@ -1123,6 +1123,15 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - An effect in a boundary of its own does not read the effects of another: `perf_scaling_observers_under_a_spinner_report_nothing_while_nothing_moves` (`crates/flui-widgets/tests/perf.rs`) holds a spinner over 100 and over 300 observed rows to one cost.
 - The entry closes when an update of one effect costs that effect and a frame resolves for hit tests the followers its patch moved, and two scenarios hold two sizes each with `Baselines::hold_scaling`: a turning effect among others in one boundary, and one beside followers.
 
+### A bound above a 3D card is every pixel its clips show
+
+> **Environments:** all · **Who it hurts:** Apps that slide or fade a page, a dialog or a group that holds a `Transform3d`: that frame repaints all the clips around it show · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A node stores the bound of its subtree for whatever maps stand above it. Across a camera there is none to store: the flat pixels around what is drawn (`FLAT_GRID` and `SAMPLE_REACH` in `crates/flui-layer/src/scene/geometry/camera.rs`) show larger or smaller by the scale above the node. So `Scope` is `Reach::Unbounded` there, and a moved node, or an effect above the 3D layer in its content, damages all its clips allow. A change on the card, and the card's own turn, damage the box the camera shows them in.
+- What it takes: a stored bound that carries the least scale it holds under, or a walk down to the card where a footprint would otherwise be the window.
+- A backdrop filter under a camera makes any damage in the window, wherever it stands, the whole window: its closure is `Closure::Unbounded` (`direct_closures` in `crates/flui-layer/src/scene/footprint.rs`).
+- The entry closes when a fade above a `Transform3d` and a slide of the boundary that holds one damage the box they show, with rows beside `crates/flui-layer/tests/camera_damage.rs`.
+
 ### The notification transport has no production listener or sender
 
 > **Environments:** all · **Who it hurts:** Widgets that would report a change of their own layout to an ancestor as a notification (Flutter's `LayoutChangedNotification`); a size or placement reaches application code through `GeometryObserver` instead · **Parity:** none yet
