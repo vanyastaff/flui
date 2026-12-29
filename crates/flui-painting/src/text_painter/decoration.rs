@@ -1,6 +1,7 @@
 //! Drawing a decoration's lines along the stretches a layout gives
 //! (ADR-0310 §4).
 
+use flui_foundation::ShortSort as _;
 use std::ops::Range;
 
 use flui_foundation::geometry::{Offset, Point, Rect};
@@ -236,7 +237,7 @@ impl Crossed {
     /// What of the line is drawn: all of it where the ink would leave nothing of the stretch, so
     /// that a linked letter is not shown as a plain one.
     fn runs(mut self) -> Runs {
-        self.ink.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+        self.ink.sort_short_by(|a, b| a[0].total_cmp(&b[0]));
         let (left, right) = (self.band.left, self.band.right);
         let mut runs = Runs::new();
         let mut from = left;

@@ -40,6 +40,8 @@ pub(crate) enum DeferredPipeline {
     /// The two-plane Y'CbCr pipeline of an external texture, in a pass at this count and stroke
     /// depth.
     ExternalYuv(Samples, DepthUse),
+    /// A pane of glass that bends its backdrop, in a pass of these samples and stroke depth.
+    Lens(Samples, DepthUse),
     /// An image shader over this geometry, in a pass of this stroke depth.
     ImageShader {
         /// What the draw leaves of a pixel.
@@ -52,6 +54,8 @@ pub(crate) enum DeferredPipeline {
     /// A gradient over a vertex mesh under `SrcOver`, in a pass with no stroke depth. The other
     /// modes of one are built as a frame asks: next to no draw does.
     MeshGradient,
+    /// A gradient over a grid of points, as [`Self::MeshGradient`] is.
+    GradientPatches,
     /// The clear a partial frame opens with.
     BackgroundClear,
     /// The clip mask.
@@ -215,6 +219,7 @@ impl DeferredPipeline {
             Self::TextureComposite(key) => Self::composite(OVER, key.route, PASSES[0]),
             Self::FilteredComposite(_, route) => Self::FilteredComposite(OVER, route),
             Self::ExternalYuv(..) => Self::ExternalYuv(Samples::One, DepthUse::Absent),
+            Self::Lens(..) => Self::Lens(Samples::One, DepthUse::Absent),
             Self::ImageShader { .. } => Self::ImageShader {
                 output: FillOutput::Folded(BlendMode::SrcOver),
                 geometry: ShaderGeometryKind::Quad,
@@ -228,6 +233,7 @@ impl DeferredPipeline {
             }
             Self::EarlyZ(_)
             | Self::MeshGradient
+            | Self::GradientPatches
             | Self::BackgroundClear
             | Self::ClipMasks
             | Self::Filter(_)
@@ -394,7 +400,8 @@ impl DeferredPipeline {
                 depth_use,
             }));
         }
-        list.push(Self::MeshGradient);
+        list.extend([Self::MeshGradient, Self::GradientPatches]);
+        list.extend(PASSES.map(|(samples, depth_use)| Self::Lens(samples, depth_use)));
         list.extend(PASSES.map(|(samples, depth_use)| Self::ExternalYuv(samples, depth_use)));
         list.push(Self::Scene3d);
         if can_isolate && can_filter_image {
@@ -473,6 +480,7 @@ fn occluded_twins() -> impl Iterator<Item = DeferredPipeline> {
             PassDepth::Tested,
         ),
         DeferredPipeline::ExternalYuv(samples, depth_use),
+        DeferredPipeline::Lens(samples, depth_use),
     ])
 }
 
@@ -544,6 +552,9 @@ impl PipelineSet {
             DeferredPipeline::ExternalYuv(samples, depth_use) => {
                 _ = self.external_yuv(device, samples, depth_use);
             }
+            DeferredPipeline::Lens(samples, depth_use) => {
+                _ = self.lens(device, samples, depth_use);
+            }
             DeferredPipeline::ImageShader {
                 output,
                 geometry,
@@ -555,6 +566,10 @@ impl PipelineSet {
             DeferredPipeline::MeshGradient => {
                 let (gpu, programs) = self.fragment_programs_on(device);
                 _ = programs.mesh_gradient(gpu, FillOutput::Folded(BlendMode::SrcOver));
+            }
+            DeferredPipeline::GradientPatches => {
+                let (gpu, programs) = self.fragment_programs_on(device);
+                _ = programs.gradient_patches(gpu, FillOutput::Folded(BlendMode::SrcOver));
             }
             DeferredPipeline::BackgroundClear => _ = self.background_clear(device),
             DeferredPipeline::ClipMasks => _ = self.clip_mask().find(self.frame_device(device)),
@@ -741,8 +756,8 @@ mod tests {
     /// (ADR-0527 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, the modes of a
     /// source factor sharing one. Its only one more is the shape's four-sample `SingleCoverage`
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
-    const UNLIKELY_ENTRIES: usize = 477;
-    const UNLIKELY_PIPELINES: u32 = 496;
+    const UNLIKELY_ENTRIES: usize = 482;
+    const UNLIKELY_PIPELINES: u32 = 501;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial

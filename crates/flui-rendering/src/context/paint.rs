@@ -54,7 +54,7 @@ use flui_foundation::{Arity, Optional, Single, Variable};
 use flui_layer::{
     ColorTrack, FollowerLayer, LayerFilter, LeaderLayer, MotionTrack, TransformTrack,
 };
-use flui_painting::paint::{BlendMode, Clip, Shader};
+use flui_painting::paint::{BlendMode, Clip, GlassLens, Shader};
 use flui_painting::{Canvas, DamageExtent, DisplayList, MeasuringCanvas, RecordingCanvas};
 
 use crate::delegates::InkMotion;
@@ -169,7 +169,7 @@ pub enum FragmentScope {
     /// (`pipeline/owner/paint/effect_layers.rs`) maps it onto its `flui-layer` layer
     /// identically whether it arrived here (an imperative `with_clip*`
     /// scope) or through that value, so the two routes stay one
-    /// implementation.
+    /// implementation. A scope nothing was recorded in is dropped as it closes.
     Clip(PaintClip),
     /// GPU shader mask (`RenderShaderMask`) — the shader is resolved by
     /// the render object from its LOCAL bounds (`Offset.zero & size`)
@@ -206,6 +206,8 @@ pub enum FragmentScope {
         bounds: Rect<f64>,
         /// The shared backdrop sampled instead of the live one, if grouped.
         group: Option<flui_layer::BackdropGroupKey>,
+        /// The pane of glass the filtered backdrop is seen through, if any.
+        lens: Option<GlassLens>,
     },
     /// Annotated region (`RenderAnnotatedRegion`) — attaches `value` to
     /// this node's box for readers of the composited scene.
@@ -604,9 +606,15 @@ impl FragmentRecorder {
         self.open_scopes += 1;
     }
 
+    /// Closes the innermost scope. A clip that nothing was recorded in leaves no operation: it would
+    /// cut nothing, and still be a layer.
     fn pop_scope(&mut self) {
         self.seal();
-        self.ops.push(FragmentOp::Pop);
+        if let Some(FragmentOp::Push(FragmentScope::Clip(_))) = self.ops.last() {
+            self.ops.pop();
+        } else {
+            self.ops.push(FragmentOp::Pop);
+        }
         debug_assert!(
             self.open_scopes > 0,
             "FragmentRecorder scope underflow: Pop without matching Push — \
@@ -833,14 +841,21 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         }
     }
 
+    /// Splices child `index` at a custom offset, whatever the arity.
+    pub(crate) fn paint_slot_at(&mut self, index: usize, offset: Offset) {
+        if index < self.child_count {
+            self.rec.child(index, Some(offset));
+        }
+    }
+
     /// Clips everything recorded inside `f` — self draws AND child
     /// subtrees — to `clip` (local coordinates).
     ///
     /// The shared entry point behind every `with_clip_*` convenience
     /// below: each builds the same [`PaintClip`] value a node's
     /// declarative `paint_effects().clip` carries and pushes it through
-    /// here, so an imperative scope and the declarative value produce
-    /// identical layers.
+    /// here, so an imperative scope and the declarative value produce identical layers around
+    /// whatever is recorded. A scope nothing is recorded in leaves no layer.
     pub fn with_clip(&mut self, clip: PaintClip, f: impl FnOnce(&mut Self)) {
         self.rec.push_scope(FragmentScope::Clip(clip));
         f(self);
@@ -956,6 +971,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         filter: impl Into<LayerFilter>,
         blend_mode: BlendMode,
         group: Option<flui_layer::BackdropGroupKey>,
+        lens: Option<GlassLens>,
         f: impl FnOnce(&mut Self),
     ) {
         let bounds = Rect::from_origin_size(Point::ZERO, self.size);
@@ -964,6 +980,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
             blend_mode,
             bounds,
             group,
+            lens,
         });
         f(self);
         self.rec.pop_scope();

@@ -1,5 +1,6 @@
 //! Contact and device identity, and the pure decoder over them.
 
+use flui_foundation::ShortSort as _;
 use std::num::{NonZeroU8, NonZeroU64};
 
 use flui_foundation::IdMint;
@@ -814,7 +815,7 @@ impl ContactRegistry {
             false
         });
         // Stable: a touch's cancel stays before its leave.
-        ended.sort_by_key(|(surface, id, _)| (*surface, *id));
+        ended.sort_short_by_key(|(surface, id, _)| (*surface, *id));
         ended
             .into_iter()
             .map(|(surface, _, input)| (surface, input))

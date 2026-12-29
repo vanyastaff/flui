@@ -30,17 +30,17 @@ use crate::{
     filters::program::{program_textures, resolve_program_slots},
     pipelines::{
         fragment_program::{
-            FillOutput, FragmentProgramHostUniforms, ImageShaderFlags, ImageShaderUniforms,
-            MeshGradientUniforms, ProgramGeometry, ProgramUse, TiledRead, VertexBlendFactors,
-            tile_code,
+            FillOutput, FragmentProgramHostUniforms, GradientPatchesUniforms, ImageShaderFlags,
+            ImageShaderUniforms, MeshGradientUniforms, ProgramGeometry, ProgramUse, TiledRead,
+            VertexBlendFactors, tile_code,
         },
         samplers::Tiling,
         textures::texture_bind_group,
     },
     record::{
         command_ir::{
-            DrawRun, DrawSegment, MeshGradient, RecordedRun, ShaderFill, ShaderFillGeometry,
-            ShaderFillPaint,
+            DrawRun, DrawSegment, GradientPatches, MeshGradient, RecordedRun, ShaderFill,
+            ShaderFillGeometry, ShaderFillPaint,
         },
         ink::Reach,
         path_tiles::pages::PlacedTiles,
@@ -62,6 +62,9 @@ use crate::{
     shaders::keys::ShaderGeometryKind,
 };
 
+/// The texels of the stop texture a stop takes (`gradients/stops.wgsl`).
+const TEXELS_PER_STOP: u32 = 2;
+
 /// What a [`ShaderFill`] binds for its draw.
 pub(crate) enum PreparedFill {
     /// It draws nothing: an image it reads is missing, or it is a mask whose program does not
@@ -81,6 +84,8 @@ enum FillVertices<'a> {
     None,
     /// Those of the segment's meshes of its kind.
     Mesh(Option<&'a MeshBuffers>),
+    /// None: the vertex stage places this many patches of a gradient.
+    Patches(u32),
     /// The tiles of a path.
     Tiles(PlacedTiles<'a>),
 }
@@ -134,12 +139,16 @@ fn pipeline_of<'p>(
     depth_use: DepthUse,
 ) -> Result<&'p wgpu::RenderPipeline> {
     let (gpu, pipelines) = pipelines.fragment_programs_on(device);
-    let (output, geometry) = (output_of(fill), fill.geometry.kind());
+    let output = output_of(fill);
+    let geometry = match &fill.paint {
+        ShaderFillPaint::Gradient(_) => return Ok(pipelines.mesh_gradient(gpu, output)),
+        ShaderFillPaint::Patches(_) => return Ok(pipelines.gradient_patches(gpu, output)),
+        _ => (fill.geometry.kind()).expect("BUG: a gradient alone fills patches"),
+    };
     let (program, program_use) = match &fill.paint {
-        ShaderFillPaint::Image(_) => {
+        ShaderFillPaint::Image(_) | ShaderFillPaint::Gradient(_) | ShaderFillPaint::Patches(_) => {
             return Ok(pipelines.image_shader(gpu, output, geometry, depth_use));
         }
-        ShaderFillPaint::Gradient(_) => return Ok(pipelines.mesh_gradient(gpu, output)),
         ShaderFillPaint::Program { shader, .. } => (shader.program(), ProgramUse::Paint),
         ShaderFillPaint::Mask(shader) => (shader.program(), ProgramUse::Mask),
     };
@@ -179,6 +188,11 @@ impl GpuReplay {
                 ShaderFillPaint::Gradient(gradient) => {
                     let stops = stops.expect("BUG: the segment of a gradient has stops");
                     let block = prepare_mesh_gradient(fill, gradient, base_stop, ctx);
+                    Some((stops.clone(), block))
+                }
+                ShaderFillPaint::Patches(patches) => {
+                    let stops = stops.expect("BUG: the segment of a gradient has stops");
+                    let block = prepare_gradient_patches(fill, patches, base_stop, ctx);
                     Some((stops.clone(), block))
                 }
                 ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask(shader) => {
@@ -308,9 +322,10 @@ impl GpuReplay {
         host.transform_translate = [x, y, 0.0, 0.0];
         host.uv_box = match fill.paint {
             ShaderFillPaint::Program { uv_box, .. } => uv_box,
-            ShaderFillPaint::Mask(_) | ShaderFillPaint::Image(_) | ShaderFillPaint::Gradient(_) => {
-                [0.0, 0.0, fill.bounds[2], fill.bounds[3]]
-            }
+            ShaderFillPaint::Mask(_)
+            | ShaderFillPaint::Image(_)
+            | ShaderFillPaint::Gradient(_)
+            | ShaderFillPaint::Patches(_) => [0.0, 0.0, fill.bounds[2], fill.bounds[3]],
         };
         host.paint_meta[0] = fill.opacity;
         host.clip = fill.clip;
@@ -363,6 +378,15 @@ impl GpuReplay {
             // tiles of a path are the path cache's, which keeps what the frame draws.
             let (drawn, geometry) = match &fill.geometry {
                 ShaderFillGeometry::Box => (0..6, FillVertices::None),
+                ShaderFillGeometry::Patches => {
+                    let ShaderFillPaint::Patches(patches) = &fill.paint else {
+                        continue;
+                    };
+                    (
+                        0..patches.vertices(),
+                        FillVertices::Patches(patches.count()),
+                    )
+                }
                 ShaderFillGeometry::Mesh(indices) => {
                     (indices.clone(), FillVertices::Mesh(inputs.gradient_mesh))
                 }
@@ -401,10 +425,11 @@ impl GpuReplay {
             }
             match geometry {
                 FillVertices::None => pass.draw(drawn, 0..1),
+                FillVertices::Patches(count) => pass.draw(drawn, 0..count),
                 FillVertices::Mesh(buffers) => {
                     let buffers =
                         buffers.expect("BUG: a segment with the mesh of a fill uploads it");
-                    let bound = Some(BoundVertices::Mesh(fill.geometry.kind()));
+                    let bound = fill.geometry.kind().map(BoundVertices::Mesh);
                     if bound_vertices != bound {
                         buffers.bind(pass);
                         bound_vertices = bound;
@@ -690,7 +715,9 @@ fn corners_or_placement(fill: &ShaderFill) -> ([f32; 4], f32) {
             let combined = VertexBlendFactors::of(*blend);
             (combined.factors, combined.product)
         }
-        ShaderFillGeometry::Box | ShaderFillGeometry::Mesh(_) => (fill.corner_radii, 0.0),
+        ShaderFillGeometry::Box | ShaderFillGeometry::Mesh(_) | ShaderFillGeometry::Patches => {
+            (fill.corner_radii, 0.0)
+        }
         ShaderFillGeometry::Tiles(placed) => {
             let [x, y] = placed.origin;
             ([placed.unit, x, y, 0.0], 0.0)
@@ -729,6 +756,36 @@ fn prepare_mesh_gradient(
         RingBlock::MeshGradient,
         bytemuck::bytes_of(&uniforms),
         &pipelines.mesh_gradient_block,
+    )
+}
+
+/// The block of a fill of `patches`, whose segment's stops stand after `base_stop` others.
+fn prepare_gradient_patches(
+    fill: &ShaderFill,
+    patches: &GradientPatches,
+    base_stop: u32,
+    ctx: &mut ReplayContext<'_>,
+) -> DynamicUniformBinding {
+    let [x, y] = fill.translate;
+    let wide = |[red, green, blue]: [f32; 3]| [red, green, blue, 0.0];
+    let uniforms = GradientPatchesUniforms {
+        transform: fill.transform,
+        placed: [x, y, fill.opacity, patches.facing],
+        grid: [
+            (base_stop + patches.first_stop) * TEXELS_PER_STOP,
+            u32::from(patches.columns),
+            patches.steps,
+            patches.encoding | (u32::from(patches.rows) << 16),
+        ],
+        low: wide(patches.low),
+        high: wide(patches.high),
+        clip: fill.clip,
+    };
+    let (_, pipelines) = ctx.pipelines.fragment_programs_on(ctx.device);
+    ctx.resources.uniform_pool_mut().alloc_block(
+        RingBlock::GradientPatches,
+        bytemuck::bytes_of(&uniforms),
+        &pipelines.gradient_patches_block,
     )
 }
 

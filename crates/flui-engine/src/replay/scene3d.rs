@@ -13,6 +13,7 @@ mod ahead;
 mod batches;
 mod bindings;
 mod dfg;
+mod environments;
 #[cfg(all(test, feature = "testing"))]
 pub(crate) use dfg::sample_dfg;
 mod cards;
@@ -253,6 +254,7 @@ impl GpuReplay {
                 route: crate::resources::texture_cache::TexelRoute::Sampled,
                 sampling: wgpu::FilterMode::Linear,
                 scissor: op.scissor,
+                bends: false,
             },
             None,
             ctx,

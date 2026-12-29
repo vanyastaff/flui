@@ -17,17 +17,17 @@ use std::sync::Arc;
 use flui_foundation::PopupId;
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point};
 use objc2::rc::{Retained, Weak};
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSEvent, NSPanel, NSResponder, NSTrackingAreaOptions, NSView,
-    NSViewLayerContentsPlacement, NSViewLayerContentsRedrawPolicy, NSWindow,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSBackingStoreType, NSColor, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent,
+    NSPanel, NSResponder, NSTrackingAreaOptions, NSView, NSViewLayerContentsPlacement,
+    NSViewLayerContentsRedrawPolicy, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect};
 use objc2_quartz_core::CALayer;
 
-use super::content_view::{self, FluiContentView, is_press};
+use super::content_view::{self, ContentView, FluiContentView, ViewDrops, is_press};
 use crate::owner::apple::layer_frames::LayerFrames;
 use crate::owner::apple::metal_layer::FluiMetalLayer;
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
@@ -288,6 +288,44 @@ define_class!(
             Self::input(self, "a popup's endGestureWithEvent:", event);
         }
     }
+
+    // SAFETY: each method has the signature `NSDraggingDestination` declares for its selector.
+    unsafe impl NSDraggingDestination for FluiPopupView {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, drag: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            self.drag("a popup's draggingEntered:", NSDragOperation::None, |drops, view, popup| {
+                drops.entered(view, popup, drag)
+            })
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, drag: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            self.drag("a popup's draggingUpdated:", NSDragOperation::None, |drops, view, popup| {
+                drops.updated(view, popup, drag)
+            })
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _drag: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            self.drag("a popup's draggingExited:", (), |drops, view, popup| {
+                drops.left(view, popup);
+            });
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag_operation(&self, drag: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            self.drag("a popup's performDragOperation:", false, |drops, view, popup| {
+                drops.performed(view, popup, drag)
+            })
+        }
+
+        #[unsafe(method(draggingEnded:))]
+        fn dragging_ended(&self, _drag: &ProtocolObject<dyn NSDraggingInfo>) {
+            self.drag("a popup's draggingEnded:", (), |drops, view, popup| {
+                drops.left(view, popup);
+            });
+        }
+    }
 );
 
 impl std::fmt::Debug for FluiPopupView {
@@ -333,6 +371,7 @@ impl FluiPopupView {
         // As a window's own content is laid out (`content_view::create`).
         view.setLayerContentsPlacement(NSViewLayerContentsPlacement::TopLeft);
         view.keep_scale();
+        window.with_drops(|drops, _| drops.register(&view));
         // Its panel is never the key window.
         content_view::track_the_mouse(&view, NSTrackingAreaOptions::ActiveAlways);
         view
@@ -355,6 +394,27 @@ impl FluiPopupView {
     /// The popup leaves the screen, and hears no more.
     pub(crate) fn leave(&self) {
         self.ivars().gone.set(true);
+    }
+
+    /// Ask the window's drops of a drag over this popup; `refused` once it left the screen.
+    fn drag<R: Copy + std::fmt::Debug>(
+        &self,
+        selector: &'static str,
+        refused: R,
+        ask: impl FnOnce(&dyn ViewDrops, &ContentView<'_>, Option<PopupId>) -> R,
+    ) -> R {
+        os_entry(
+            selector,
+            refused,
+            AfterPanic::Answer(|refused| refused),
+            || {
+                let popup = self.ivars();
+                let window = (!popup.gone.get()).then(|| popup.window.load()).flatten();
+                window.map_or(refused, |window| {
+                    window.with_drops(|drops, view| ask(drops, view, Some(popup.id)))
+                })
+            },
+        )
     }
 
     fn input(&self, selector: &'static str, event: &NSEvent) {

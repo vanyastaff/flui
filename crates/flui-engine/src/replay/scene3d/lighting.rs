@@ -63,6 +63,7 @@ pub(super) fn scene_uniforms(
     let light_view_proj = shadow_light.map_or_else(Matrix4::identity, |(_, light)| {
         shadow_view_projection(scene, light)
     });
+    let environment = scene.environment();
     let (punctual, punctual_count) = punctual_uniforms(scene.punctual_lights());
     #[expect(
         clippy::cast_possible_truncation,
@@ -80,13 +81,16 @@ pub(super) fn scene_uniforms(
             u32::from(shadow_light.is_some()),
             light_count,
             punctual_count,
-            0,
+            environment
+                .reflection
+                .as_ref()
+                .map_or(0, |map| map.level_count() - 1),
         ],
-        radiance_sh: radiance_uniforms(scene.environment()),
+        radiance_sh: radiance_uniforms(environment),
         light_dirs,
         light_colors,
         punctual,
-        headroom: [headroom, 0.0, 0.0, 0.0],
+        headroom: [headroom, environment.intensity, 0.0, 0.0],
     }
 }
 

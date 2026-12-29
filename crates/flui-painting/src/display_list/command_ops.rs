@@ -266,6 +266,7 @@ impl DrawOp {
             | Self::Border { .. }
             | Self::Points { .. }
             | Self::Vertices { .. }
+            | Self::MeshGradient { .. }
             | Self::Color { .. }
             | Self::Paint { .. }
             | Self::Atlas { .. }
@@ -307,6 +308,7 @@ impl DrawOp {
             | Self::Border { .. }
             | Self::Points { .. }
             | Self::Vertices { .. }
+            | Self::MeshGradient { .. }
             | Self::Color { .. }
             | Self::Paint { .. }
             | Self::Atlas { .. } => false,
@@ -507,7 +509,8 @@ impl DrawOp {
             | DrawOp::ImageNineSlice { .. }
             | DrawOp::Texture { .. }
             | DrawOp::Spatial { .. }
-            | DrawOp::Vertices { .. } => self.local_bounds(payloads).map(DamageExtent::Bounded),
+            | DrawOp::Vertices { .. }
+            | DrawOp::MeshGradient { .. } => self.local_bounds(payloads).map(DamageExtent::Bounded),
             DrawOp::Atlas { atlas, .. } => {
                 let atlas = resolve(payloads, *atlas);
                 if atlas.transforms.iter().any(is_projective) {
@@ -623,6 +626,15 @@ impl DrawOp {
                 point_bounds(points.iter()).map(|b| b.expand(stroke_half))
             }
             DrawOp::Vertices { mesh, .. } => point_bounds(resolve(payloads, *mesh).vertices.iter()),
+            DrawOp::MeshGradient { rect, mesh, .. } => {
+                let unit = resolve(payloads, *mesh).bounds();
+                Some(Rect::from_ltrb(
+                    rect.left() + unit.left() * rect.width(),
+                    rect.top() + unit.top() * rect.height(),
+                    rect.left() + unit.right() * rect.width(),
+                    rect.top() + unit.bottom() * rect.height(),
+                ))
+            }
             DrawOp::Atlas { atlas, .. } => {
                 let atlas = resolve(payloads, *atlas);
                 atlas

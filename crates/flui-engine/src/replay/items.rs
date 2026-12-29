@@ -146,9 +146,8 @@ impl GpuReplay {
         mut run: ItemRun<'_, '_>,
     ) -> Result<()> {
         let tail = tail.filter(|segment| !segment.is_empty());
-        let waits = |item: &DrawItem| waits_for_a_segment(ctx, item);
-        if matches!(run.first_load, wgpu::LoadOp::Clear(_))
-            && !first_pass_is_a_segment(items, tail, &waits)
+
+        if matches!(run.first_load, wgpu::LoadOp::Clear(_)) && !first_pass_is_a_segment(items, tail)
         {
             let _clear = run.target.begin_single_sample_pass(
                 ctx.encoder,
@@ -188,7 +187,7 @@ impl GpuReplay {
         run: &mut ItemRun<'_, '_>,
     ) -> Result<()> {
         let target = run.target;
-        if !matches!(item, DrawItem::Segment(_)) && !waits_for_a_segment(ctx, item) {
+        if !matches!(item, DrawItem::Segment(_)) && !waits_for_a_segment(item) {
             ctx.clear_waiting_rect(target);
         }
         match item {
@@ -272,21 +271,16 @@ impl std::fmt::Display for ItemGroup {
     }
 }
 
-/// Whether `item` is a layer that a later segment composites, so its turn leaves the target as it is.
-fn waits_for_a_segment(ctx: &ReplayContext<'_>, item: &DrawItem) -> bool {
-    matches!(item, DrawItem::OpacityLayer(layer)
-        if ctx.replay_resources.frame_graph().layer_is_beneath_a_segment(layer.stage))
+/// Whether `item` is a layer whose quads a segment draws, so its turn leaves the target as it is.
+fn waits_for_a_segment(item: &DrawItem) -> bool {
+    matches!(item, DrawItem::OpacityLayer(layer) if layer.shown_as.is_some())
 }
 
 /// Whether the first pass of a run is a segment's, which then takes the run's
 /// clear instead of a clear pass of its own: the first item is a segment, or
-/// there is no item and the tail holds draws. An item that `waits` for a segment is passed over.
-fn first_pass_is_a_segment(
-    items: &[DrawItem],
-    tail: Option<&DrawSegment>,
-    waits: &impl Fn(&DrawItem) -> bool,
-) -> bool {
-    match items.iter().find(|item| !waits(item)) {
+/// there is no item and the tail holds draws. An item that waits for a segment is passed over.
+fn first_pass_is_a_segment(items: &[DrawItem], tail: Option<&DrawSegment>) -> bool {
+    match items.iter().find(|item| !waits_for_a_segment(item)) {
         Some(DrawItem::Segment(_)) => true,
         Some(_) => false,
         None => tail.is_some_and(|segment| !segment.is_empty()),
@@ -295,11 +289,8 @@ fn first_pass_is_a_segment(
 
 #[cfg(test)]
 mod tests {
+    use super::first_pass_is_a_segment;
     use crate::record::command_ir::{DrawItem, DrawSegment};
-
-    fn first_pass_is_a_segment(items: &[DrawItem], tail: Option<&DrawSegment>) -> bool {
-        super::first_pass_is_a_segment(items, tail, &|_| false)
-    }
 
     #[test]
     fn a_runs_clear_folds_into_its_first_segment() {

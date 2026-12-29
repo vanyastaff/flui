@@ -8,12 +8,14 @@
 //! share, with the representations the types of an X selection or a Wayland
 //! data offer give and what their bytes are read as (`offers::Kind`), which
 //! the X11 and Wayland files share. `reads` holds the reads of a drop's data
-//! that another application serves on threads of their own, which the Android
-//! and Windows files share. Beside them, one file per platform holds the
+//! that another application serves on threads of their own, which the Android,
+//! Windows and AppKit files share. Beside them, one file per platform holds the
 //! host's one `DragTransport` (the drag position of its table) and what
 //! a window needs to take and start drags:
 //!
 //! - `windows`: OLE;
+//! - `apple`: drops on AppKit windows and their popups (`NSDraggingDestination`), and the sessions
+//!   they start (`NSDraggingSource`);
 //! - `android`: `FluiView`'s drag events and system drags;
 //! - `web`: HTML drag and drop;
 //! - `linux::wayland`: drops on the native Wayland host's windows through the seats'
@@ -22,19 +24,21 @@
 //!   start;
 //! - `headless`: a double that plays the operating system's side.
 //!
-//! What the first three decide with no OS call (what crosses OLE, what a
-//! clip offers and holds, how `DataTransfer` types map) is a module of the
+//! What the Windows, AppKit, Android and Web files decide with no OS call (what
+//! crosses OLE, how a drag over the AppKit views is offered and answered and one out of
+//! them ends, what a clip offers and holds, how `DataTransfer` types map) is a module of the
 //! file under `forbid(unsafe_code)`, and the file is compiled under
 //! `cfg(any(<os>, test))` with its OS side under `cfg(<os>)`, so every host
 //! checks it. The Windows file is also compiled under the `testing`
 //! feature on every target, for the fuzz target of its parser of foreign
 //! bytes (`testing::foreign_bytes`).
 //!
-//! macOS and iOS have no drag and drop yet: their
-//! table names `Absent<Drag>`.
+//! iOS has no drag and drop yet: its table names `Absent<Drag>`.
 
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod apple;
 pub(crate) mod headless;
 #[cfg(linux_host)]
 pub(crate) mod linux {
@@ -47,7 +51,7 @@ pub(crate) mod linux {
     pub(crate) mod x11;
 }
 pub(crate) mod offers;
-#[cfg(any(windows, target_os = "android", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "android", test))]
 mod reads;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod web;

@@ -5,6 +5,7 @@
 //! one entry per view type and place of creation, both fixed in the app's code, and the report
 //! names the [`MAX_VIEWS`] costliest at most.
 
+use flui_foundation::ShortSort as _;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -47,7 +48,7 @@ impl ViewCosts {
     pub(super) fn report(&self) -> Vec<ViewCost> {
         let mut views = self.profile.views();
         views.retain(|view| view.builds > 0);
-        views.sort_unstable_by(costlier_first);
+        views.sort_short_by(costlier_first);
         views.truncate(self.kept);
         views.iter().map(cost).collect()
     }

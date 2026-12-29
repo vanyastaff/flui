@@ -31,6 +31,7 @@ use crate::{
     resources::texture_cache::TexelRoute,
 };
 use flui_foundation::MemoryHolderKind;
+use flui_foundation::ShortSort as _;
 use flui_foundation::geometry::{Point, Rect};
 use flui_layer::{
     SurfaceAccess, SurfaceAlpha, SurfaceBufferKey, SurfaceFormat, SurfaceRefusal, YuvColor,
@@ -1153,7 +1154,7 @@ impl MemoryHolder for ExternalTextureRegistry {
                 (tick < before).then_some((*key, tick))
             })
             .collect();
-        candidates.sort_unstable_by_key(|(_, tick)| *tick);
+        candidates.sort_short_by_key(|(_, tick)| *tick);
         let mut freed = 0_u64;
         for (key, _) in candidates {
             if freed >= need {

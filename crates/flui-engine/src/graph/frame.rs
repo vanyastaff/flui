@@ -41,9 +41,9 @@ use crate::{
         blur_plan::{BlurPlan, MAX_PASSES, Texels},
         clip_chain::pixels_centred_in,
         command_ir::{
-            AdvancedShapeOp, BackdropOp, Beneath, ChainStep, DrawItem, FilterOp, ImageFilterPass,
-            LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer, SealedSegment,
-            ShownBackdrop, blur_kernel,
+            AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, ExternalSource, FilterFrame,
+            FilterOp, ImageFilterPass, LayerFilter, LayerFilterChain, PathShadowOp,
+            PendingOpacityLayer, SealedSegment, ShownBackdrop, ShownLayer, blur_kernel,
         },
         morph_plan::MorphPlan,
         spatial::IsolatedSurface,
@@ -151,8 +151,6 @@ enum StagePlan {
         content: Step,
         /// One step of `steps` per entry of the layer's filter chain.
         filters: Range<u32>,
-        /// Whether a later segment of its attachment draws its last texture.
-        beneath_a_segment: bool,
     },
     Foreground {
         /// The pass an advanced shape's geometry draws in and its texture.
@@ -167,13 +165,21 @@ enum StagePlan {
     },
 }
 
+/// The texture a segment draws the quads of a layer from.
+#[derive(Clone, Copy, Debug)]
+struct LayerTexture {
+    step: Step,
+    /// The texels it holds.
+    holds: Texels,
+}
+
 /// A read of the group being lowered.
 #[derive(Clone, Copy, Debug)]
 struct GroupMember {
     item: usize,
-    /// The filter it was added to the group's runs as and what it writes, when
-    /// it writes.
-    shows: Option<(usize, Rect<f64>)>,
+    /// The filter it was added to the group's runs as, what it writes, when it writes, and what a
+    /// pane of glass reads.
+    shows: Option<(usize, Rect<f64>, Option<Rect<f64>>)>,
 }
 
 /// One copy of a backdrop and a run of a filter chain over it, which one
@@ -209,6 +215,8 @@ pub(crate) struct FrameGraph {
     /// Leaves each pane of glass and each layer passes of its own where it stands, to compare with.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) keeps_composites_apart: bool,
+    /// The textures of the layers that segments draw, by their number.
+    shown_layers: Vec<Option<LayerTexture>>,
     /// The runs of the frame's backdrop chains.
     backdrops: Vec<BackdropRun>,
     /// The runs of the group being lowered and its reads. Empty between groups.
@@ -272,6 +280,7 @@ impl FrameGraph {
         self.chain.clear();
         self.pass_slots.clear();
         self.backdrops.clear();
+        self.shown_layers.clear();
         self.format = Some(format);
         self.max_extent = max_extent;
         FrameGraphBuilder { frame: self }
@@ -293,6 +302,7 @@ impl FrameGraph {
     /// Gives back every bound texture and what the backdrop chains hold.
     pub(crate) fn release(&mut self) {
         self.backdrops.clear();
+        self.shown_layers.clear();
         self.bindings.release();
     }
 
@@ -402,23 +412,11 @@ impl FrameGraph {
         )
     }
 
-    /// The last texture of the layer lowered as `stage`.
-    pub(crate) fn layer_texture(&self, stage: StageId) -> PassTarget {
-        let (content, filters) = self.layer(Some(stage));
-        self.target(filters.last().copied().unwrap_or(content))
-    }
-
-    /// Whether a later segment of its attachment composites the layer lowered as `stage`, so its own
-    /// turn draws nothing into the attachment.
-    pub(crate) fn layer_is_beneath_a_segment(&self, stage: Option<StageId>) -> bool {
-        stage.is_some()
-            && matches!(
-                self.plan(stage),
-                StagePlan::Layer {
-                    beneath_a_segment: true,
-                    ..
-                }
-            )
+    /// The last texture of `layer` and the texels it holds, `None` where none of it is in the
+    /// attachment.
+    pub(crate) fn shown_layer(&self, layer: ShownLayer) -> Option<(PassTarget, Texels)> {
+        let shown = (*self.shown_layers.get(layer.0 as usize)?)?;
+        Some((self.target(shown.step), shown.holds))
     }
 
     /// The runs the backdrop read lowered as `stage` captures the backdrop
@@ -589,91 +587,90 @@ impl FrameGraphBuilder<'_> {
         }
     }
 
-    /// Has `segment` draw what the panes of glass and the layers that end `items` show, under its own
-    /// draws and in its pass, in place of a pass for each. A pane that captures the backdrop of its
-    /// group reads what was drawn before it, so nothing earlier goes past it. The layers keep their
-    /// textures until then, which are held to the pixels of the attachment, or to one layer's.
+    /// Has `segment` draw what the panes of glass that end `items` show, under its own draws and in
+    /// its pass, in place of a pass for each. A pane that captures the backdrop of its group reads what
+    /// was drawn before it, so nothing earlier goes past it. The layers among them draw in no pass of
+    /// `items`.
     fn show_beneath(
         &mut self,
         items: &[DrawItem],
         segment: &mut SealedSegment,
         context: LowerContext,
     ) {
+        let mut held = SmallVec::<[TextureHandle; 8]>::new();
         // Of any other backing the composite is laid out on its own.
-        if !self.frame.joins_composites() || context.backing != Some(context.size) {
-            return;
+        if self.frame.joins_composites() && context.backing == Some(context.size) {
+            self.show_panes(items, segment, &mut held);
         }
-        let plans = &mut self.frame.plans;
-        let pixels = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
-        let mut held = 0;
+        self.hold_until_drawn(segment, held, context.attachment);
+    }
+
+    /// The part of [`Self::show_beneath`] that is of the panes. Adds the textures they show to `held`.
+    fn show_panes(
+        &mut self,
+        items: &[DrawItem],
+        segment: &mut SealedSegment,
+        held: &mut SmallVec<[TextureHandle; 8]>,
+    ) {
+        let plans = &self.frame.plans;
         let mut reads_what_is_drawn = false;
-        let beneath = items.iter().rev().map_while(|item| {
+        let panes = (items.iter().rev())
+            .filter(
+                |item| !matches!(item, DrawItem::OpacityLayer(layer) if layer.shown_as.is_some()),
+            )
+            .map_while(|item| match item {
+                DrawItem::Backdrop(op) if !op.ends_a_rect => Some(op),
+                _ => None,
+            });
+        let beneath = panes.clone().map_while(|op| {
             if reads_what_is_drawn {
                 return None;
             }
-            match item {
-                DrawItem::Backdrop(op) if !op.ends_a_rect => {
-                    let StagePlan::Backdrop { makes, shows } = &plans[op.stage?.0 as usize] else {
-                        return None;
-                    };
-                    reads_what_is_drawn = !makes.is_empty();
-                    Some(Beneath::Pane(op, (*shows)?))
-                }
-                DrawItem::OpacityLayer(layer) if !layer.ends_a_rect => {
-                    let (origin, size) =
-                        tight_attachment_bounds(layer.target(), context.origin, context.size)?;
-                    if held > 0 && held + pixels(size) > pixels(context.size) {
-                        return None;
-                    }
-                    held += pixels(size);
-                    Some(Beneath::Layer {
-                        layer,
-                        stage: layer.stage?,
-                        held: held_by(origin, size),
-                    })
-                }
-                _ => None,
-            }
+            let StagePlan::Backdrop { makes, shows } = &plans[op.stage?.0 as usize] else {
+                return None;
+            };
+            reads_what_is_drawn = !makes.is_empty();
+            Some((op, (*shows)?))
         });
         let taken = segment.show_beneath(beneath);
-        let mut textures = SmallVec::<[TextureHandle; 8]>::new();
-        for item in items.iter().rev().take(taken) {
-            let stage = match item {
-                DrawItem::Backdrop(op) => op.stage,
-                DrawItem::OpacityLayer(layer) => layer.stage,
-                _ => None,
-            };
-            let Some(StageId(stage)) = stage else {
-                continue;
-            };
-            let texture = match &mut self.frame.plans[stage as usize] {
-                StagePlan::Backdrop { shows, .. } => {
-                    let run = shows.take().map(|shown| shown.run as usize);
-                    run.map(|run| self.frame.filtered(&self.frame.backdrops[run]).texture)
+        for op in panes.take(taken) {
+            if let Some(StageId(stage)) = op.stage
+                && let StagePlan::Backdrop { shows, .. } = &mut self.frame.plans[stage as usize]
+                && let Some(shown) = shows.take()
+            {
+                let run = &self.frame.backdrops[shown.run as usize];
+                let texture = self.frame.filtered(run).texture;
+                if !held.contains(&texture) {
+                    held.push(texture);
                 }
-                StagePlan::Layer {
-                    content,
-                    filters,
-                    beneath_a_segment,
-                } => {
-                    *beneath_a_segment = true;
-                    let last =
-                        self.frame.steps[filters.start as usize..filters.end as usize].last();
-                    Some(last.unwrap_or(content).texture)
-                }
-                _ => None,
-            };
-            textures.extend(texture.filter(|texture| !textures.contains(texture)));
+            }
+        }
+    }
+
+    /// Declares the read that keeps `textures`, and that of each layer `segment` draws, from being drawn over until
+    /// it is.
+    fn hold_until_drawn(
+        &mut self,
+        segment: &SealedSegment,
+        mut textures: SmallVec<[TextureHandle; 8]>,
+        attachment: TextureHandle,
+    ) {
+        for image in &*segment.external_images {
+            if let ExternalSource::Layer(layer, _) = image.texture
+                && let Some(Some(shown)) = self.frame.shown_layers.get(layer.0 as usize)
+                && textures.last() != Some(&shown.step.texture)
+            {
+                textures.push(shown.step.texture);
+            }
         }
         if !textures.is_empty() {
-            // The read that keeps each texture its own until the segment draws.
             self.frame
                 .graph
-                .add_pass("Layers Beneath A Segment", PassKind::Composite, |pass| {
+                .add_pass("Textures Of A Segment", PassKind::Composite, |pass| {
                     for texture in textures {
                         pass.read(texture);
                     }
-                    pass.write_color(context.attachment, None);
+                    pass.write_color(attachment, None);
                 });
         }
     }
@@ -737,9 +734,10 @@ impl FrameGraphBuilder<'_> {
             };
             members.push(GroupMember {
                 item: at,
-                shows: geometry.draw.map(|draw| {
-                    let output = draw.output;
-                    (runs.add(at, draw, attachment, op_of), output)
+                shows: geometry.draw.and_then(|draw| {
+                    let reads = op.lens.is_some().then_some(draw.output);
+                    let output = draw.output.intersect(&geometry.shown)?;
+                    Some((runs.add(at, draw, attachment, op_of), output, reads))
                 }),
             });
         }
@@ -749,9 +747,10 @@ impl FrameGraphBuilder<'_> {
         });
         let mut makes = made..self.frame.backdrops.len() as u32;
         for GroupMember { item, shows } in members.drain(..) {
-            let shows = shows.map(|(filter, output)| ShownBackdrop {
+            let shows = shows.map(|(filter, output, reads)| ShownBackdrop {
                 run: runs.place(filter),
                 output: pixels_centred_in(output),
+                reads,
             });
             let makes = std::mem::replace(&mut makes, 0..0);
             let stage = self.push_plan(StagePlan::Backdrop { makes, shows });
@@ -832,7 +831,19 @@ impl FrameGraphBuilder<'_> {
                 backing: Some(size),
             },
         );
-        layer.stage = Some(self.layer_chain(content, &layer.filters, size, context.attachment));
+        let stage = self.layer_chain(content, &layer.filters, size, context.attachment);
+        layer.stage = Some(stage);
+        if let Some(ShownLayer(shown)) = layer.shown_as {
+            let (content, filters) = self.frame.layer(layer.stage);
+            let step = filters.last().copied().unwrap_or(content);
+            let shown = shown as usize;
+            let layers = &mut self.frame.shown_layers;
+            layers.resize(layers.len().max(shown + 1), None);
+            layers[shown] = Some(LayerTexture {
+                step,
+                holds: Texels::of(FilterFrame { origin, dim: size }),
+            });
+        }
     }
 
     /// Declares one filter step for a single entry of `filters`, or one fused
@@ -869,7 +880,6 @@ impl FrameGraphBuilder<'_> {
         self.push_plan(StagePlan::Layer {
             content,
             filters: first..self.frame.steps.len() as u32,
-            beneath_a_segment: false,
         })
     }
 
@@ -1057,16 +1067,6 @@ impl FrameGraphBuilder<'_> {
         self.frame.plans.push(plan);
         id
     }
-}
-
-/// The root pixels an attachment of `size` at `origin` holds.
-fn held_by(origin: AttachmentOrigin, (width, height): (u32, u32)) -> Rect<f64> {
-    Rect::from_xywh(
-        origin.x as f64,
-        origin.y as f64,
-        f64::from(width),
-        f64::from(height),
-    )
 }
 
 /// The backdrop read among `items` at `at`, `None` where another item is.
