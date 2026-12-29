@@ -847,7 +847,12 @@ fn seeds() -> Range<u64> {
         .to_str()
         .and_then(|asked| asked.split_once(".."))
         .and_then(|(from, to)| Some(from.parse().ok()?..to.parse().ok()?))
-        .unwrap_or_else(|| panic!("{ASKED} is a range of seeds, as 60..20000, not {asked:?}"))
+        .unwrap_or_else(|| {
+            panic!(
+                "{ASKED} is a range of seeds, as 60..20000, not {}",
+                asked.display()
+            )
+        })
 }
 
 #[test]

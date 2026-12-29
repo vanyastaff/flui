@@ -62,7 +62,7 @@ pub struct DetachedRenderSubtrees {
     semantics_root_vacated_before: bool,
     /// The nodes of the batch a split took a child from: reattached, they owe a layout the
     /// closed interval could not mark them for.
-    split_from: SlotSet<RenderId>,
+    split_from: Vec<RenderId>,
 }
 
 impl DetachedRenderSubtrees {
@@ -354,7 +354,7 @@ impl PipelineOwner {
             nodes,
             vacated_owner_root,
             semantics_root_vacated_before,
-            split_from: SlotSet::new(),
+            split_from: Vec::new(),
         })
     }
 
@@ -387,7 +387,9 @@ impl PipelineOwner {
         for &root_id in root_ids {
             if let Some(parent_id) = self.render_tree.parent(root_id) {
                 self.render_tree.drop_child(parent_id, root_id);
-                token.split_from.insert(parent_id);
+                if !token.split_from.contains(&parent_id) {
+                    token.split_from.push(parent_id);
+                }
             }
             if let Some(root) = self.render_tree.get_mut(root_id) {
                 let _ = root.clear_parent_data();
@@ -395,12 +397,10 @@ impl PipelineOwner {
         }
 
         let membership: SlotSet<_> = nodes.iter().map(|record| record.render_id).collect();
-        let mut split_from = SlotSet::new();
-        for &render_id in membership.as_slice() {
-            if token.split_from.remove(render_id) {
-                split_from.insert(render_id);
-            }
-        }
+        let split_from;
+        (split_from, token.split_from) = std::mem::take(&mut token.split_from)
+            .into_iter()
+            .partition(|parent| membership.contains(*parent));
         // The roots that stay keep their order, and their nodes name them by it.
         let stays: Vec<Option<usize>> = token
             .roots
@@ -534,7 +534,7 @@ impl PipelineOwner {
             }
         }
 
-        for &parent_id in token.split_from.as_slice() {
+        for &parent_id in &token.split_from {
             self.note_render_child_membership_changed(parent_id);
         }
 
