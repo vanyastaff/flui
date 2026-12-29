@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use flui_foundation::geometry::{Offset, Point};
-use flui_foundation::{PresentationAddress, PresentationId};
+use flui_foundation::{IdMint, PresentationAddress, PresentationId, PressId};
 use flui_interaction::drag::{
     AllowedActions, DragFetch, DragHandle, DragItem, DragOutcome, DragPoint, DragScope,
     DragSession, DragStage, DragStart, DragView, DropReceiver, DropReceiverSlot, MoveOutcome,
@@ -1398,11 +1398,79 @@ fn a_start_that_panics_is_a_refusal_and_the_next_still_starts() {
     assert_eq!(accepted.len(), 1);
 }
 
+/// A drag the first window's platform can lift, and the press it is on.
+fn pressed_drag(world: &World) -> (Rc<DragSession>, PressId) {
+    let press = IdMint::<PressId>::new().next().expect("a fresh mint");
+    let window = as_platform(&world.first);
+    let start = DragStart::new(
+        world.primary,
+        vec![DragItem::new().with_text("carried")],
+        AllowedActions::new(COPY, COPY),
+    )
+    .window(Rc::downgrade(&window))
+    .press(press);
+    let session = world.handle.start(start).expect("a drag starts");
+    (Rc::new(session), press)
+}
+
+/// The host that asks for the drag of a press waits for the answer inside its own call: the drag
+/// goes with it, and one the owner can only answer later stays in its window for good.
+///
+/// Red-check: let a question that waited run once nobody waits for it.
+fn a_lift_is_answered_in_the_call_or_not_at_all() {
+    let (_seen, first) = receiver(None, false);
+    let (_unused, second) = receiver(None, false);
+    let world = world(&first, &second, OsDragStart::AtLift);
+    let (session, press) = pressed_drag(&world);
+
+    // From inside the application's code, which the owner is running.
+    let lifted = Rc::new(Cell::new(None));
+    let (inside, dispatcher) = (Rc::clone(&lifted), world.dispatchers[0].clone());
+    world.in_callback(move || {
+        let answer = dispatcher.lift(press, &Effects);
+        inside.set(Some(answer.ok().flatten().is_some()));
+    });
+    assert_eq!(lifted.get(), Some(false));
+    assert_eq!(session.stage(), Ok(DragStage::Armed));
+
+    let request = world.dispatchers[0].lift(press, &Effects);
+    let request = request.expect("the owner is free").expect("the drag");
+    assert_eq!(session.stage(), Ok(DragStage::System));
+    (request.into_parts().on_end)(flui_platform::transfer::drag::OsDragEnd::Cancelled);
+    assert_eq!(session.stage(), Ok(DragStage::Concluded));
+}
+
+/// While a window's pointer input waits for the tree it shows, its press is not lifted; the next
+/// lift is, once the frame is on screen.
+fn a_lift_waits_for_the_tree_on_screen_as_the_input_does() {
+    let (_seen, first) = receiver(None, false);
+    let (_unused, second) = receiver(None, false);
+    let world = world(&first, &second, OsDragStart::AtLift);
+    let (session, press) = pressed_drag(&world);
+    let lifts = || {
+        let answer = world.dispatchers[0].lift(press, &Effects);
+        answer.expect("the owner is free").is_some()
+    };
+    world.draw_first(SubmitVerdict::NotShown);
+    assert!(!lifts());
+    assert_eq!(session.stage(), Ok(DragStage::Armed));
+    world.draw_first(SubmitVerdict::Presented);
+    assert!(lifts());
+}
+
 #[test]
 fn drag_and_drop_reaches_the_runtime() {
     crate::table_test::run_table(
         "drag and drop delivery",
         &[
+            (
+                "a_lift_is_answered_in_the_call_or_not_at_all",
+                a_lift_is_answered_in_the_call_or_not_at_all as fn(),
+            ),
+            (
+                "a_lift_waits_for_the_tree_on_screen_as_the_input_does",
+                a_lift_waits_for_the_tree_on_screen_as_the_input_does,
+            ),
             (
                 "a_start_that_panics_is_a_refusal_and_the_next_still_starts",
                 a_start_that_panics_is_a_refusal_and_the_next_still_starts,

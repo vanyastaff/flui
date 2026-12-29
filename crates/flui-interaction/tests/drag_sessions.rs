@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use flui_foundation::DataTransferId;
 use flui_foundation::geometry::{Offset, Point};
-use flui_foundation::{DragSessionId, IdMint, PresentationId, RenderId, UiRuntimeId};
+use flui_foundation::{DragSessionId, IdMint, ManualClock, PresentationId, RenderId, UiRuntimeId};
 use flui_interaction::drag::{
     AllowedActions, Autoscroll, DragError, DragFetch, DragHandle, DragItem, DragObserver,
     DragOutcome, DragOwner, DragPoint, DragReach, DragScope, DragSession, DragStage, DragStart,
@@ -295,6 +295,12 @@ impl DragObserver for Observer {
         self.0
             .borrow_mut()
             .push(format!("observer:refused {error}"));
+    }
+    fn lifted(&self) {
+        self.0.borrow_mut().push("observer:lifted".to_owned());
+    }
+    fn left(&self) {
+        self.0.borrow_mut().push("observer:left".to_owned());
     }
     fn ended(&self, outcome: DragOutcome) {
         self.0
@@ -6891,5 +6897,190 @@ fn drag_owner_post_drop_quiescence_stop_coverage_and_hit_metadata_containment() 
         );
         let _ = spot_b;
         drop(session);
+    });
+}
+
+// --- the platform lifts a press (ADR-0577) -------------------------------------------------------
+
+/// A window whose system recognises the drag gesture itself.
+fn lifting() -> Rc<dyn PlatformWindow> {
+    window(Some(OsDragStart::AtLift))
+}
+
+fn fresh_press() -> PressId {
+    IdMint::<PressId>::new().next().expect("a fresh mint")
+}
+
+/// Ask for the drag of `press`, as a host does from the platform's gesture.
+fn lift(f: &Fixture, press: PressId) -> Option<OsDragParts> {
+    let gestures = GestureBinding::with_clock(Rc::new(ManualClock::new()));
+    f.owner
+        .lift(f.presentation, press, &gestures)
+        .map(OsDragRequest::into_parts)
+}
+
+/// A drag that runs in its window leaves with the platform's lift of its press: its targets and
+/// its source hear so at once, and hear that the item left only as the platform carries it away.
+/// The moves that still come are not its own, and it ends as the platform says.
+///
+/// Red-check: tell the source that the item left as the lift is answered.
+#[test]
+fn a_lift_takes_the_running_drag_of_its_press() {
+    for carried in [true, false] {
+        in_lane(|f| {
+            let _a = f.spot("A", 0.0, 50.0, Some(COPY));
+            let press = fresh_press();
+            let session = f.start_pressed(
+                lifting(),
+                AllowedActions::new(COPY, COPY),
+                None,
+                vec![DragItem::new().with_text("x")],
+                Some(press),
+            );
+            moved(&session, 10.0);
+            let mut parts = lift(f, press).expect("the drag leaves");
+            assert_eq!(parts.press, Some(press));
+            assert_eq!(session.stage(), Ok(DragStage::System));
+            assert_eq!(moved(&session, 20.0), MoveOutcome::OsOwned);
+            let begin = parts.on_begin.take().expect("a lift is told it began");
+            if carried {
+                begin();
+            }
+            assert!(lift(f, press).is_none(), "lifted once");
+            (parts.on_end)(OsDragEnd::Cancelled);
+            let mut expected = vec!["A:enter", "observer:moved", "A:left", "observer:lifted"];
+            expected.extend(carried.then_some("observer:left"));
+            expected.push("observer:ended Cancelled");
+            assert_eq!(logged(&f.log), expected);
+        });
+    }
+}
+
+/// A hook the platform runs late, once the session is over, tells the source nothing more.
+#[test]
+fn an_item_that_leaves_after_its_drag_ended_is_not_reported() {
+    in_lane(|f| {
+        let press = fresh_press();
+        let _session = f.start_pressed(
+            lifting(),
+            AllowedActions::new(COPY, COPY),
+            None,
+            vec![DragItem::new().with_text("x")],
+            Some(press),
+        );
+        let mut parts = lift(f, press).expect("the drag leaves");
+        let begin = parts.on_begin.take().expect("a lift is told it began");
+        (parts.on_end)(OsDragEnd::Cancelled);
+        begin();
+        assert_eq!(
+            logged(&f.log),
+            ["observer:lifted", "observer:ended Cancelled"]
+        );
+    });
+}
+
+/// A lift with no drag of its press to give changes nothing: the drag of another press, of
+/// another window, and one that stays in the application go on in their window.
+#[test]
+fn a_lift_leaves_a_drag_that_is_not_its_own_in_the_window() {
+    let within = AllowedActions::within(COPY);
+    let outside = AllowedActions::new(COPY, COPY);
+    for (name, allowed, own_press, own_window) in [
+        ("another press", outside, false, true),
+        ("another window", outside, true, false),
+        ("inside the application", within, true, true),
+    ] {
+        in_lane(|f| {
+            let mint = IdMint::<PressId>::new();
+            let [press, other] = [(); 2].map(|()| mint.next().expect("a fresh mint"));
+            let session = f.start_pressed(
+                lifting(),
+                allowed,
+                None,
+                vec![DragItem::new().with_text("x")],
+                Some(press),
+            );
+            let gestures = GestureBinding::with_clock(Rc::new(ManualClock::new()));
+            let asked = f.owner.lift(
+                if own_window {
+                    f.presentation
+                } else {
+                    presentation(2)
+                },
+                if own_press { press } else { other },
+                &gestures,
+            );
+            assert!(asked.is_none(), "{name}");
+            assert_eq!(session.stage(), Ok(DragStage::Armed), "{name}");
+            assert_eq!(logged(&f.log), Vec::<String>::new(), "{name}");
+        });
+    }
+}
+
+/// A source that panics as its drag is lifted ends the drag cancelled, with the panic told to the
+/// host, and the next press is lifted.
+///
+/// Red-check: answer the request after the panic.
+#[test]
+fn a_source_that_panics_at_the_lift_ends_its_drag() {
+    struct Panics(Log);
+    impl DragObserver for Panics {
+        fn lifted(&self) {
+            panic!("the source panics");
+        }
+        fn ended(&self, outcome: DragOutcome) {
+            self.0.borrow_mut().push(format!("ended {outcome:?}"));
+        }
+    }
+    in_lane(|f| {
+        let mint = IdMint::<PressId>::new();
+        let [press, next] = [(); 2].map(|()| mint.next().expect("a fresh mint"));
+        let window = lifting();
+        let item = || vec![DragItem::new().with_text("x")];
+        let start = DragStart::new(f.presentation, item(), AllowedActions::new(COPY, COPY))
+            .window(Rc::downgrade(&window))
+            .press(press)
+            .observer(Rc::new(Panics(Rc::clone(&f.log))));
+        let session = f.handle.start(start).expect("a valid drag starts");
+        let caught = catch_unwind(AssertUnwindSafe(|| lift(f, press).is_some()));
+        assert_eq!(
+            caught.expect_err("resumed").downcast_ref::<&str>(),
+            Some(&"the source panics")
+        );
+        assert_eq!(logged(&f.log), ["ended Cancelled"]);
+        assert_eq!(session.stage(), Ok(DragStage::Concluded));
+        let _next = f.start_pressed(
+            window,
+            AllowedActions::new(COPY, COPY),
+            None,
+            item(),
+            Some(next),
+        );
+        assert!(lift(f, next).is_some());
+    });
+}
+
+/// A drag made ready leaves no trace until a platform that asks for it starts it: nobody asks
+/// here, so it neither starts nor tells its source.
+#[test]
+fn a_prepared_drag_starts_only_for_a_platform_that_asks() {
+    in_lane(|f| {
+        let window = lifting();
+        let start = |allowed| {
+            DragStart::new(
+                f.presentation,
+                vec![DragItem::new().with_text("x")],
+                allowed,
+            )
+            .window(Rc::downgrade(&window))
+            .observer(Rc::new(Observer(Rc::clone(&f.log))))
+        };
+        let stays = f.handle.prepare(start(AllowedActions::within(COPY)));
+        assert!(stays.expect("a valid drag").is_none(), "it stays inside");
+        let ready = f.handle.prepare(start(AllowedActions::new(COPY, COPY)));
+        let ready = ready.expect("a valid drag").expect("it leaves");
+        assert_eq!(ready.start().err(), Some(DragError::SessionClosed));
+        assert_eq!(logged(&f.log), Vec::<String>::new());
+        assert!(f.owner.take_pending_os_drags().is_empty());
     });
 }

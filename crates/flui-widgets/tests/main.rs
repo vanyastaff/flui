@@ -215,6 +215,8 @@ mod lazy_grid;
 #[path = "lazy_list.rs"]
 mod lazy_list;
 mod lazy_window_cap;
+#[path = "lifted_drag.rs"]
+mod lifted_drag;
 #[path = "list_wheel.rs"]
 mod list_wheel;
 #[path = "listenable_relays.rs"]
