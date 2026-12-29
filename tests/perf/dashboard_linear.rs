@@ -124,6 +124,7 @@ fn aim_first(t: &mut UnobservedTester, text: &str) -> LogicalPoint {
                 .painter()
                 .text()
                 .map_or_default(InlineSpan::to_plain_text)
+                .to_string()
         })
         .into_iter()
         .find_map(|(geometry, shown)| (shown == text).then(|| geometry.rect()).flatten())

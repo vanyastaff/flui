@@ -148,6 +148,7 @@ fn a_read_copies_a_field_of_the_render_object_under_the_element() {
                 .painter()
                 .text()
                 .map_or_default(flui_painting::typography::InlineSpan::to_plain_text)
+                .to_string()
         })
         .expect("one paragraph under the group");
     assert_eq!(shown, "right");
@@ -1994,6 +1995,7 @@ fn an_unobserved_tester_aims_at_the_render_object_a_read_picks() {
             .painter()
             .text()
             .map_or_default(flui_painting::typography::InlineSpan::to_plain_text)
+            .to_string()
     });
     let texts: Vec<&str> = read.iter().map(|(_, text)| text.as_str()).collect();
     assert_eq!(

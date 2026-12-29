@@ -94,7 +94,8 @@ fn shown(t: &mut Tester) -> Vec<(String, usize)> {
         let mut text = painter
             .text()
             .expect("a paragraph has a text")
-            .to_plain_text();
+            .to_plain_text()
+            .to_string();
         let hidden: Vec<_> = painter.hidden_text().collect();
         for range in hidden.into_iter().rev() {
             text.replace_range(range, "…");

@@ -61,7 +61,7 @@ use super::shape::{KeptLine, Label, ParagraphLayout, ParagraphSpec, ShapedSpan, 
 use crate::display_list::{InkBox, PlacedGradient, ShapedParagraph};
 use crate::styling::Gradient;
 use crate::text_layout::TextLayoutError;
-use crate::typography::{TextAlign, TextFill, TextOverflow, TextStyle};
+use crate::typography::{SharedText, TextAlign, TextFill, TextOverflow, TextStyle};
 
 use charge::{Charge, KeptTotals};
 use kept_paragraph::KeptParagraph;
@@ -396,7 +396,7 @@ impl Shaping {
     /// The same text in another font or size, and one far longer or shorter, may well stand
     /// there from now on. A copy that fits costs it a few allocations beside its shaping, and
     /// the room of these buffers would stay held.
-    pub(super) fn serves(&self, spans: &[(String, Option<TextStyle>)]) -> bool {
+    pub(super) fn serves(&self, spans: &[(SharedText, Option<TextStyle>)]) -> bool {
         let near = |count: usize, room: usize| count / 2 <= room && room / 2 <= count;
         let length = spans.iter().map(|(text, _)| text.len()).sum::<usize>();
         near(length, self.room.max(self.filled()) as usize)
@@ -561,7 +561,7 @@ impl BoxSides {
 }
 
 /// Whether `spans`' texts, one after another, are `text`.
-fn spans_text_is(spans: &[(String, Option<TextStyle>)], text: &str) -> bool {
+fn spans_text_is(spans: &[(SharedText, Option<TextStyle>)], text: &str) -> bool {
     spans
         .iter()
         .try_fold(text, |rest, (span, _)| rest.strip_prefix(span.as_str()))
@@ -1116,10 +1116,11 @@ mod tests {
     use crate::styling::{Color, ColorStop, Gradient, LinearGradient};
     use crate::text_layout::{FontCollection, TextContext};
     use crate::typography::{
-        FontWeight, PlaceholderAlignment, PlaceholderDimensions, TextAlign, TextOverflow, TextStyle,
+        FontWeight, PlaceholderAlignment, PlaceholderDimensions, SharedText, TextAlign,
+        TextOverflow, TextStyle,
     };
 
-    fn spec(spans: &[(String, Option<TextStyle>)]) -> ParagraphSpec<'_> {
+    fn spec(spans: &[(SharedText, Option<TextStyle>)]) -> ParagraphSpec<'_> {
         ParagraphSpec {
             spans,
             inline_boxes: &[],
@@ -1138,11 +1139,8 @@ mod tests {
         }
     }
 
-    fn spans(texts: &[&str]) -> Vec<(String, Option<TextStyle>)> {
-        texts
-            .iter()
-            .map(|text| ((*text).to_owned(), None))
-            .collect()
+    fn spans(texts: &[&str]) -> Vec<(SharedText, Option<TextStyle>)> {
+        texts.iter().map(|&text| (text.into(), None)).collect()
     }
 
     /// A key holds none of its text, and matches its spec over the shaping's text and
@@ -1174,7 +1172,7 @@ mod tests {
     fn a_key_counts_its_styles() {
         let family = |name: &str| TextStyle::new().with_font_family(name);
         let default_style = family("Inter");
-        let kept = vec![("Some words".to_owned(), Some(family("Mono")))];
+        let kept = vec![("Some words".into(), Some(family("Mono")))];
         let spec = ParagraphSpec {
             default_style: Some(&default_style),
             ..spec(&kept)
@@ -1184,7 +1182,7 @@ mod tests {
             size_of::<TextKey>() + "Inter".len() + "Mono".len()
         );
         let listed = TextStyle::new().with_font_family_fallback(["Noto Sans"]);
-        let listed = vec![("Some words".to_owned(), Some(listed))];
+        let listed = vec![("Some words".into(), Some(listed))];
         assert!(
             key_bytes(&self::spec(&listed)) >= size_of::<TextKey>() + 100 + "Noto Sans".len(),
             "what few styles set is counted with the block that holds it"
@@ -1193,7 +1191,7 @@ mod tests {
         let of_key = size_of::<Gradient>() + 3 * size_of::<ColorStop>();
         let placed = size_of::<PlacedGradient>();
         let style = TextStyle::new().with_gradient(gradient);
-        let filled = vec![("Some words".to_owned(), Some(style.clone()))];
+        let filled = vec![("Some words".into(), Some(style.clone()))];
         assert_eq!(
             key_bytes(&self::spec(&filled)),
             size_of::<TextKey>() + of_key,
@@ -1205,7 +1203,7 @@ mod tests {
             "and a painting in others than the key's holds as many, laid over the text"
         );
         let words = ["Some ", "more ", "words"];
-        let sharing = words.map(|word| (word.to_owned(), Some(style.clone())));
+        let sharing = words.map(|word| (word.into(), Some(style.clone())));
         let spec = ParagraphSpec {
             default_style: Some(&style),
             ..self::spec(&sharing)

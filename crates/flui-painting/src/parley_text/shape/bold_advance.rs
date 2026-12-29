@@ -6,7 +6,7 @@ use parley::setting::{FontFeature, Tag};
 
 use super::style_properties::{adjusted_weight, font_features};
 use super::{Unpainted, display};
-use crate::typography::TextStyle;
+use crate::typography::{SharedText, TextStyle};
 
 /// The advance a run painted with synthetic bold adds to each of its
 /// clusters over one span's share of it, set as that span's letter spacing.
@@ -37,7 +37,7 @@ pub(super) struct BoldAdvance {
 /// weight from a run of its own.
 pub(super) fn bold_advances(
     layout: &Layout<Unpainted>,
-    spans: &[(String, Option<TextStyle>)],
+    spans: &[(SharedText, Option<TextStyle>)],
     default: Option<&TextStyle>,
     adjustment: i32,
 ) -> Vec<BoldAdvance> {
