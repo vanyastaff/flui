@@ -1,0 +1,39 @@
+[package]
+name = "flui-host-loop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "An application with a loop and a wgpu device of its own that shows a FLUI interface"
+autotests = false
+
+[lib]
+name = "host_loop"
+
+[[bin]]
+name = "host-loop"
+path = "src/main.rs"
+
+[[test]]
+name = "host_loop_it"
+path = "tests/main.rs"
+
+[dependencies]
+flui-embed = { path = "../../crates/flui-embed", features = ["wgpu-31"] }
+flui-foundation = { workspace = true }
+flui-interaction = { workspace = true }
+flui-painting = { workspace = true }
+flui-platform = { workspace = true }
+flui-view = { workspace = true }
+flui-widgets = { workspace = true }
+png = { workspace = true }
+pollster = { workspace = true }
+thiserror = { workspace = true }
+web-time = { workspace = true }
+
+[lints]
+workspace = true
+
+[package.metadata.flui]
+tier-kind = "tool"
