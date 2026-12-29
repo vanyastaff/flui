@@ -343,6 +343,7 @@ fn extent_in(lo: f64, hi: f64) -> impl proptest::strategy::Strategy<Value = f64>
 
 mod prop {
     use super::*;
+    use flui_foundation::testing::goals::Goals;
     use proptest::prelude::*;
 
     /// Compares two extent sums that were accumulated in different orders (the
@@ -661,21 +662,24 @@ mod prop {
         }
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(128))]
-
-        /// `splice` against `Vec::splice` on the item-wise model, over trees
-        /// of up to 2000 distinct runs (four levels), so the cuts and joins
-        /// meet subtrees of every height: the items, their extents read back
-        /// exactly, the offsets, the measured tally and its mean, the tree's
-        /// balance, and the anchor with its correction.
-        #[test]
-        fn splice_matches_the_item_wise_model(
+    /// `splice` against `Vec::splice` on the item-wise model, over trees
+    /// of up to 2000 distinct runs (four levels), so the cuts and joins
+    /// meet subtrees of every height: the items, their extents read back
+    /// exactly, the offsets, the measured tally and its mean, the tree's
+    /// balance, and the anchor with its correction.
+    #[test]
+    fn splice_matches_the_item_wise_model() {
+        let goals = Goals::new();
+        let deep = goals.must("a tree of four levels was spliced");
+        let corrected = goals.must("a splice above the anchor moved it");
+        let gone = goals.must("a splice took the anchored item away");
+        let stored = goals.must("an anchor past the end gave way to the stored one");
+        proptest!(ProptestConfig::with_cases(128), |(
             measured_head in proptest::collection::vec(extent_in(0.1, 100.0), 0..2000),
             unmeasured_tail in 0usize..60,
             default_estimate in extent_in(0.5, 50.0),
             ops in proptest::collection::vec(splice_op_strategy(), 0..80),
-        ) {
+        )| {
             let count = measured_head.len() + unmeasured_tail;
             let mut v = Virtualizer::new(count, default_estimate);
             let mut oracle = Oracle::new(count, default_estimate);
@@ -695,6 +699,9 @@ mod prop {
                     let anchor = if caller_in_range { caller } else { v.anchor_item() };
                     let offset_before = if anchor.0 < len { oracle.offset_of(anchor.0) } else { 0.0 };
                     let seams_before = v.tree.seams();
+                    deep.reach_if(v.tree.depth() >= 4);
+                    stored.reach_if(!caller_in_range && len > 0);
+                    gone.reach_if((at..(at + removed).min(len)).contains(&anchor.0));
                     let result = v
                         .splice(at, removed, inserted, caller)
                         .expect("`at` is taken modulo one past the length");
@@ -717,6 +724,7 @@ mod prop {
                         ),
                         Some(expected) => {
                             let delta = result.correction.map_or(0.0, |c| c.delta);
+                            corrected.reach_if(delta != 0.0);
                             prop_assert!(
                                 approx_sum(delta, expected),
                                 "splice({}, {}, {}) corrected {} where the model moved the anchor by {}",
@@ -745,7 +753,7 @@ mod prop {
                     "offset_of({}) {} != oracle {}", i, v.offset_of(i), oracle.offset_of(i)
                 );
             }
-        }
+        });
     }
 
     /// The per-op checks of `splice_matches_the_item_wise_model`: count,

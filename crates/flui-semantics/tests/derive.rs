@@ -1,6 +1,7 @@
 //! A locator derived from an element (ADR-0497), through the public API: which of the element's
 //! facts it is written with, and that it finds the element and nothing else.
 
+use flui_foundation::testing::goals::Goals;
 use flui_foundation::testing::heap::HeapCounts;
 use flui_protocol::{
     locator::LocateParams, locator::Locator, locator::Pick, locator::TextMatch, wire::Role,
@@ -424,16 +425,17 @@ fn row() -> impl Strategy<Value = Row> {
     )
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
-
-    /// Whatever the tree, the locator derived for each element of it finds that element alone, and
-    /// only one that needs its place among others like it picks by place.
-    #[test]
-    fn a_derived_locator_finds_its_element_and_no_other(
+/// Whatever the tree, the locator derived for each element of it finds that element alone, and
+/// only one that needs its place among others like it picks by place.
+#[test]
+fn a_derived_locator_finds_its_element_and_no_other() {
+    let goals = Goals::new();
+    let by_place = goals.must("an element was picked by its place among others");
+    let by_words = goals.must("an element was picked by what it says");
+    proptest!(ProptestConfig::with_cases(512), |(
         rows in prop::collection::vec(row(), 0..40),
         focused in any::<prop::sample::Index>(),
-    ) {
+    )| {
         let count = rows.len();
         let focused = focused.index(count + 1);
         let mut f = Fixture::new();
@@ -453,7 +455,9 @@ proptest! {
         for shown in found(&f, &Locator::default()) {
             let locator = f.owner.derive_locator_wire(shown, placement());
             let locator = locator.expect("the tree shows it").locator;
+            by_place.reach_if(locator.pick != Pick::default());
+            by_words.reach_if(locator.pick == Pick::default() && !locator.root);
             prop_assert_eq!(found(&f, &locator), [shown], "{:?}", locator);
         }
-    }
+    });
 }

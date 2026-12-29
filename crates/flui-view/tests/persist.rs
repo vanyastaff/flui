@@ -11,6 +11,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use flui_foundation::Listenable;
+#[cfg(not(target_arch = "wasm32"))]
 use flui_foundation::testing::goals::Goals;
 use flui_objects::RenderSizedBox;
 use flui_platform::StorageName;
