@@ -44,7 +44,12 @@ pub enum SemanticsClip {
     Bounds(flui_foundation::geometry::Rect<f64>),
     /// A viewport's materialization cache, rather than author exclusion.
     /// Laid-out descendants remain addressable when a reveal ancestor exists.
-    ScrollCache(flui_foundation::geometry::Rect<f64>),
+    ScrollCache {
+        /// What the viewport keeps laid out: its own bounds and the cache past them.
+        bounds: flui_foundation::geometry::Rect<f64>,
+        /// The axis the viewport scrolls: its clip cuts nothing along it that a scroll does not show.
+        along: flui_foundation::geometry::Axis,
+    },
 }
 
 use flui_foundation::PopupId;

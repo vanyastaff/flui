@@ -15,9 +15,9 @@ use flui_platform::{Unsupported, UnsupportedReason};
 use crate::autostart::AutostartCapability;
 use crate::dialog::{FileDialogCapability, MessageBoxCapability};
 use crate::grant::GrantCapability;
-use crate::jump_list::JumpListCapability;
 use crate::notifications::NotificationCapability;
 use crate::os::OsCapability;
+use crate::quick_actions::QuickActionCapability;
 use crate::secrets::SecretCapability;
 use crate::share::ShareCapability;
 use crate::shortcuts::GlobalShortcutCapability;
@@ -71,7 +71,7 @@ pub(crate) struct Providers {
     pub(crate) global_shortcuts: Provision<GlobalShortcutCapability>,
     pub(crate) taskbar: Provision<TaskbarCapability>,
     pub(crate) user_dirs: Provision<UserDirCapability>,
-    pub(crate) jump_list: Provision<JumpListCapability>,
+    pub(crate) quick_actions: Provision<QuickActionCapability>,
     pub(crate) os: Provision<OsCapability>,
     pub(crate) grants: Provision<GrantCapability>,
     pub(crate) secrets: Provision<SecretCapability>,
@@ -92,7 +92,7 @@ impl Providers {
             global_shortcuts,
             taskbar,
             user_dirs,
-            jump_list,
+            quick_actions,
             os,
             grants,
             secrets,
@@ -107,7 +107,7 @@ impl Providers {
         global_shortcuts.register(registrar);
         taskbar.register(registrar);
         user_dirs.register(registrar);
-        jump_list.register(registrar);
+        quick_actions.register(registrar);
         os.register(registrar);
         grants.register(registrar);
         secrets.register(registrar);

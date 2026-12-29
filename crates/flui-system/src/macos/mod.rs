@@ -42,9 +42,9 @@ pub(crate) use appkit::providers;
 #[cfg(target_os = "macos")]
 #[expect(unsafe_code, reason = "a raw window handle's view")]
 mod appkit {
+    use flui_platform::Unsupported;
     use flui_platform::capability::{ProviderContext, RunAppLinks, WindowRef};
     use flui_platform::launch::Launcher;
-    use flui_platform::{Unsupported, UnsupportedReason};
     use objc2::MainThreadMarker;
     use objc2::rc::Retained;
     use objc2_app_kit::{NSView, NSWindow};
@@ -62,6 +62,7 @@ mod appkit {
     use crate::off_owner::OffOwner;
     use crate::os::Os;
     use crate::providers::{NO_APP_ID, Providers, Provision};
+    use crate::quick_actions::QuickActions;
     use crate::secrets::Secrets;
     use crate::secrets::lane::{LaneSecrets, blocking};
     use crate::share::{Share, ShareCapability};
@@ -86,7 +87,7 @@ mod appkit {
         view.window()
     }
 
-    /// The macOS providers: every service but the jump list, which is refused.
+    /// The macOS providers: every service.
     pub(crate) fn providers(links: &RunAppLinks) -> Providers {
         Providers {
             launcher: Provision::provided(|ctx: &ProviderContext<'_>| {
@@ -191,8 +192,12 @@ mod appkit {
                     ctx,
                 ))
             }),
-            // The jump list is Windows'.
-            jump_list: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+            quick_actions: Provision::provided(|ctx: &ProviderContext<'_>| {
+                QuickActions::try_new(
+                    crate::apple::quick_actions::DockActions(ctx.dock_menu()),
+                    ctx,
+                )
+            }),
         }
     }
 }

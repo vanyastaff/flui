@@ -19,6 +19,8 @@ use crate::view::View;
 
 use super::containment::{ChildHookPanic, contain_window};
 
+mod last_build;
+pub(crate) use last_build::BuildPassNumber;
 mod inherited_scope;
 pub(crate) use inherited_scope::InheritedScope;
 use inherited_scope::compute_inherited_scope;

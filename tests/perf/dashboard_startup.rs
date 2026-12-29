@@ -4,8 +4,8 @@
 //! `startup` replaces an empty root with the dashboard and runs to its first
 //! settled frame; its window holds the work of every frame on the way and the
 //! bytes the UI thread keeps live once it settles (`live_bytes`). An order row's
-//! share of the live heap is `(live_bytes(3000) - live_bytes(300)) / 2700`,
-//! read from the files; `docs/gaps.md` holds it against its 22 000-byte target.
+//! share of the live heap is `(live_bytes(3000) - live_bytes(300)) / 2700`, read
+//! from the files; `an_order_row_keeps_no_more_than_the_bar` measures and holds it.
 //!
 //! `reclaim` delivers the system's critical memory-pressure notice to the
 //! settled dashboard: the framework gives back what it can rebuild before any
@@ -167,4 +167,33 @@ fn perf_memory_pressure_frees_the_settled_dashboards_caches_at_300_orders() {
 #[test]
 fn perf_memory_pressure_frees_the_settled_dashboards_caches_at_3000_orders() {
     hold_reclaim("dashboard_reclaim_3000", 3_000);
+}
+
+/// The bytes an order row keeps live, at most: what Iced keeps for one in the dashboard of
+/// gui-bench, 22 kB of process memory. The rows are the memory of a long table, so a change that
+/// passes the bar finds the bytes and does not raise it.
+const ROW_BYTES: u64 = 22_000;
+
+/// Measured here and not read from the files. A run of the perf target holds it, and CI runs that
+/// target on demand only (`perf.yml`).
+#[test]
+fn an_order_row_keeps_no_more_than_the_bar() {
+    fn live_bytes(rows: u32) -> u64 {
+        let mut t = Tester::mount_unobserved(
+            SizedBox::shrink(),
+            TestWindow::new(WindowSpec::new(WINDOW_WIDTH, WINDOW_HEIGHT)),
+        );
+        let app = DashboardApp::new(Rows::try_new(rows).expect("the row count is in range"));
+        let (heap, ()) = HeapCounts::during(|| {
+            t.replace_root(app);
+            t.settle();
+        });
+        t.finish();
+        heap.live_bytes
+    }
+    let row = (live_bytes(3_000) - live_bytes(300)) / (3_000 - 300);
+    assert!(
+        (ROW_BYTES / 2..=ROW_BYTES).contains(&row),
+        "a row keeps {row} bytes: past the bar, or so few that no row was mounted"
+    );
 }
