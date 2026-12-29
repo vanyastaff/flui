@@ -46,7 +46,7 @@ pub(crate) const MESH_GRADIENT_UNIFORM_BYTES: u64 = 208;
 
 /// Size in bytes of `FragmentProgramHost` (`fragment_program_host.wgsl`), which
 /// `pipelines::fragment_program` lays out and asserts.
-pub(crate) const PROGRAM_HOST_UNIFORM_BYTES: u64 = 4576;
+pub(crate) const PROGRAM_HOST_UNIFORM_BYTES: u64 = 4512;
 
 /// Initial ring capacity (64 KiB = 256 aligned 256-byte slots): four clip tables, each bound
 /// whole.

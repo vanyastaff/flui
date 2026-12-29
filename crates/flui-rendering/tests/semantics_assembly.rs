@@ -922,7 +922,12 @@ impl RenderBox for SemanticsContainer {
         _size: Size,
     ) -> Option<flui_rendering::traits::SemanticsClip> {
         self.scroll_cache
-            .map(flui_rendering::traits::SemanticsClip::ScrollCache)
+            .map(
+                |bounds| flui_rendering::traits::SemanticsClip::ScrollCache {
+                    bounds,
+                    along: flui_foundation::geometry::Axis::Vertical,
+                },
+            )
             .or(self
                 .semantics_clip
                 .map(flui_rendering::traits::SemanticsClip::Bounds))

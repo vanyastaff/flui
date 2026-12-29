@@ -291,7 +291,7 @@ impl BoxDecoration {
         let paints_no_area = rect.width() == 0.0 || rect.height() == 0.0;
         if paints_no_area {
             // fall through to the border/shadow/image passes
-        } else if let Some(gradient) = &decoration.gradient {
+        } else if let Some(gradient) = decoration.gradient.as_deref() {
             // Circle dispatch narrows the radius before constructing shader bounds.
             // Resolve alignments in the decoration rect, but validate in that same
             // bounds-local domain the engine uses for the silhouette.

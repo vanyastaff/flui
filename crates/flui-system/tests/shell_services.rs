@@ -1,4 +1,4 @@
-//! The message box, the share sheet, the jump list and the system
+//! The message box, the share sheet and the system
 //! information through their handles on the scripted doubles: what each
 //! refuses before asking, what reaches its window, and what it answers.
 
@@ -14,9 +14,6 @@ use flui_system::dialog::{
     DialogError, FileDialogCapability, MAX_TEXT_LEN, MalformedRequest, MessageAnswer,
     MessageBoxCapability, MessageBoxRequest, MessageBoxResult, MessageButtons, MessageLevel,
     OpenRequest,
-};
-use flui_system::jump_list::{
-    JumpList, JumpListCapability, JumpListError, JumpListResult, JumpListTask, MalformedTask,
 };
 use flui_system::os::{Architecture, OsCapability, OsInfo, OsVersion};
 use flui_system::share::{MalformedShare, ShareCapability, ShareError, ShareRequest, ShareResult};
@@ -368,62 +365,6 @@ fn a_share_reaches_its_windows_sheet_and_a_malformed_one_is_refused_without_aski
     scenario
         .verify()
         .expect("no malformed share reached the system");
-}
-
-#[test]
-fn a_jump_list_is_refused_without_asking_when_its_tasks_are_malformed() {
-    let scenario = Scenario::new();
-    let (mut host, plugin) = host_on(&scenario);
-    let jump_list = acquire_on::<JumpListCapability>(&mut host).expect("scripted jump list");
-    let tasks = vec![
-        JumpListTask::new("New note")
-            .argument("--new")
-            .argument("my notes"),
-        JumpListTask::new("Open inbox").description("The inbox"),
-    ];
-    plugin
-        .jump_list()
-        .script()
-        .expect(Expect::exactly(tasks.clone()), Answer::value(Ok(())));
-    let set = land_completion(jump_list.set_tasks(tasks));
-    let refused: Vec<(Vec<JumpListTask>, MalformedTask)> = vec![
-        (vec![JumpListTask::new(" ")], MalformedTask::Text),
-        (vec![JumpListTask::new("a\tb")], MalformedTask::Text),
-        (
-            vec![JumpListTask::new("x").argument("nul\0")],
-            MalformedTask::Argument,
-        ),
-        (
-            vec![
-                (0..=JumpListTask::MAX_ARGUMENTS).fold(JumpListTask::new("x"), |task, index| {
-                    task.argument(index.to_string())
-                }),
-            ],
-            MalformedTask::TooManyArguments,
-        ),
-        (
-            (0..=JumpList::MAX_TASKS)
-                .map(|index| JumpListTask::new(format!("T{index}")))
-                .collect::<Vec<JumpListTask>>(),
-            MalformedTask::TooManyTasks,
-        ),
-    ];
-    let slots = refused
-        .into_iter()
-        .map(|(tasks, reason)| (land_completion(jump_list.set_tasks(tasks)), reason))
-        .collect::<Vec<(Slot<JumpListResult>, MalformedTask)>>();
-    turn(&mut host);
-    assert_eq!(*set.borrow(), Some(Ok(Ok(()))));
-    for (slot, reason) in slots {
-        assert_eq!(
-            *slot.borrow(),
-            Some(Ok(Err(JumpListError::InvalidTasks(reason)))),
-            "{reason:?}"
-        );
-    }
-    scenario
-        .verify()
-        .expect("only the well-formed list reached the system");
 }
 
 #[test]

@@ -57,7 +57,7 @@ pub(super) struct ChildBlocks {
     /// that placed them.
     children: usize,
     edits: u32,
-    layout: u64,
+    layout: u32,
     /// How often a mark or a forgotten reach passed through the parent. A block of an earlier epoch
     /// asks its children: a paint of the parent need not come to every block, so each keeps its own.
     epoch: u64,
@@ -189,7 +189,7 @@ impl BlockCache {
         parent: RenderId,
         children: usize,
         edits: u32,
-        layout: u64,
+        layout: u32,
     ) -> Option<ChildBlocks> {
         if children <= BLOCK {
             self.forget(parent);

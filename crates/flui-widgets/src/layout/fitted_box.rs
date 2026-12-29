@@ -6,7 +6,7 @@ use flui_painting::BoxFit;
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, AlignmentGeometry};
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 use crate::Directionality;
 
@@ -75,26 +75,20 @@ impl FittedBox {
     }
 }
 
-impl RenderView for FittedBox {
+impl ConfiguredView for FittedBox {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderFittedBox;
+    type Render = RenderFittedBox;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
+    fn configure(
+        &self,
+        ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderFittedBox>,
+    ) -> RenderFittedBox {
         RenderFittedBox::new(
             self.fit,
             Directionality::resolve_alignment(ctx, self.alignment),
             self.clip,
         )
-    }
-
-    fn update_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_fit(self.fit)
-            | render_object.set_alignment(Directionality::resolve_alignment(ctx, self.alignment))
-            | render_object.set_clip_behavior(self.clip)
     }
 
     flui_view::single_child_view_children!();

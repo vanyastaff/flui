@@ -10,13 +10,15 @@ use flui_foundation::geometry::{RRect, Rect};
 use smallvec::SmallVec;
 
 use super::bounds::BoundsRefit;
-use super::content::{BoundaryContent, Entry, EntryIndex, LinkRole};
+use super::content::{BoundaryContent, Entry, EntryIndex};
 use super::geometry::{
     ContentLanding, Geometry, Links, Reach, Scope, ToSurface, Watch, map_out_spread,
 };
+use super::holders::Feature;
 use super::id::NodeKey;
 use super::table::TableCost;
-use super::version::{Address, VersionInner};
+use super::unmoved::{Unmoved, UnmovedScratch};
+use super::version::{Address, NodeRecord, VersionInner};
 use crate::damage::closure::{Closure, Closures, FilterReads, close_over};
 use crate::damage::{DamageRect, DamageRegion, FullReason, Region};
 use crate::layer::Layer;
@@ -31,11 +33,10 @@ pub(crate) struct PatchFacts<'p> {
     /// A node whose operations leave no footprint: the planted defect the
     /// property test must catch.
     pub(crate) skip: Option<NodeKey>,
-    /// Whether the pass reads once what many footprints share: an effect
-    /// update's inside and the chain both versions share, and the chain into
-    /// a republished content for each of its chunks. `false` reads each
-    /// version's and each entry's own, the path a test holds the shared one
-    /// equal to.
+    /// Whether the pass skips the followers the patch cannot have moved, and reads once what many
+    /// footprints share: an effect update's inside and the chain both versions share, and the
+    /// chain into a republished content for each of its chunks. `false` resolves every follower
+    /// and reads each version's and each entry's own, the path a test holds this one equal to.
     pub(crate) share: bool,
 }
 
@@ -80,6 +81,7 @@ pub(crate) struct DamageScratch {
     moved: Vec<(Address, Address)>,
     bounds: BoundsRefit,
     pairs: FollowerPairs,
+    unmoved: UnmovedScratch,
     content: ContentScratch,
     closures: Closures,
 }
@@ -166,10 +168,11 @@ pub(crate) fn patch_damage(
         moved,
         bounds,
         pairs,
+        unmoved,
         content,
         closures,
     } = scratch;
-    moved_followers(base, next, facts, &mut cost, pairs, moved);
+    moved_followers(base, next, facts, &mut cost, pairs, unmoved, moved);
     bounds.run(base, next, facts, moved, table, &mut cost.bounds_reads);
 
     let (old, new) = (Geometry::new(base), Geometry::new(next));
@@ -312,7 +315,7 @@ pub(crate) fn track_damage(
     let (before, after) = (geometry.at(from), geometry.at(to));
     let RedrawScratch { rects, closures } = scratch;
     let mut footprints = Footprints::new(rects);
-    for (_, &key) in version.tracked.iter() {
+    for key in version.holders.of(Feature::Track) {
         let Some(record) = version.record(key) else {
             continue;
         };
@@ -518,18 +521,19 @@ pub(crate) fn texture_damage(
 /// either version: a clip there can show or hide it with the transform
 /// unchanged, and its footprint covers it either way. So does one whose
 /// chain passes through such a follower: hidden, it hides the chain.
+///
+/// With `facts.share` a follower [`Unmoved`] holds is passed over without being resolved.
 fn moved_followers(
     base: &VersionInner,
     next: &VersionInner,
     facts: &PatchFacts<'_>,
     cost: &mut FootprintCost,
     pairs: &mut FollowerPairs,
+    unmoved: &mut UnmovedScratch,
     moved: &mut Vec<(Address, Address)>,
 ) {
     moved.clear();
-    // No content of either version holds a link: no follower to pair, and
-    // no link to count.
-    if base.links.len() == 0 && next.links.len() == 0 {
+    if next.holders.of(Feature::Follower).next().is_none() {
         return;
     }
     let changed = |key: NodeKey| facts.touched.contains(key) || facts.placed.contains(key);
@@ -548,8 +552,14 @@ fn moved_followers(
         facts.touched.as_slice(),
         &mut cost.pairing_reads,
     );
-    for (_, users) in next.links.iter() {
-        for &after in &users.followers {
+    let mut unmoved = Unmoved::new(base, next, facts, unmoved);
+    for node in next.holders.of(Feature::Follower) {
+        let content = next.record(node).map(NodeRecord::content);
+        for (_, entry) in content.into_iter().flat_map(|content| content.followers()) {
+            let after = Address { node, entry };
+            if facts.share && unmoved.holds(after) {
+                continue;
+            }
             let Some(before) = pairs.before(base, next, after) else {
                 continue;
             };
@@ -650,15 +660,9 @@ fn pair_followers(
 ) {
     let followers =
         |content: &BoundaryContent, out: &mut Vec<(u64, EntryIndex)>, reads: &mut u64| {
-            let links = content.links();
-            *reads = reads.saturating_add(u64::try_from(links.len()).unwrap_or(u64::MAX));
+            *reads = reads.saturating_add(u64::try_from(content.links().len()).unwrap_or(u64::MAX));
             out.clear();
-            out.extend(
-                links
-                    .iter()
-                    .filter(|(_, role, _)| *role == LinkRole::Follower)
-                    .map(|(link, _, entry)| (link.id(), *entry)),
-            );
+            out.extend((content.followers()).map(|(link, entry)| (link.id(), entry)));
             // Within a link, by entry: its followers in paint order.
             out.sort_unstable();
         };
@@ -865,7 +869,7 @@ fn effects_damage(
     // space that holds it is read once when the patch left every node above
     // the boundary, and the boundary's placement, as they were and no
     // follower sits on it.
-    let chain_kept = facts.share && same_chain(key, after, new, facts);
+    let chain_kept = facts.share && same_chain(key, new, facts);
     let structural = after.structural();
     let mut reaches: SmallVec<[(Reach, Reach); 4]> = SmallVec::with_capacity(tops.len());
     for &index in &tops {
@@ -925,20 +929,9 @@ fn effects_damage(
 /// Whether both versions read one chain from the surface into `key`'s
 /// content: the patch placed neither `key` nor any node above it,
 /// republished none above it, and no follower is on the way (a follower's
-/// transform is resolved in each version on its own). `after` is `key`'s
-/// content in `new`.
-fn same_chain(
-    key: NodeKey,
-    after: &BoundaryContent,
-    new: Geometry<'_>,
-    facts: &PatchFacts<'_>,
-) -> bool {
-    if facts.placed.contains(key)
-        || after
-            .links()
-            .iter()
-            .any(|(_, role, _)| *role == LinkRole::Follower)
-    {
+/// transform is resolved in each version on its own).
+fn same_chain(key: NodeKey, new: Geometry<'_>, facts: &PatchFacts<'_>) -> bool {
+    if facts.placed.contains(key) || new.holds_followers(key) {
         return false;
     }
     let mut at = key;
@@ -1063,7 +1056,7 @@ pub(crate) fn close_filtered(
     closures.clear();
     let mut waiting: SmallVec<[_; 8]> = SmallVec::new();
     for &(geometry, version) in versions {
-        for (_, &key) in version.filtered.iter() {
+        for key in version.holders.of(Feature::Closure) {
             let Some(record) = version.record(key) else {
                 continue;
             };

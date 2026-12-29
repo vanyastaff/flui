@@ -206,7 +206,7 @@ call: the mechanism the walk uses for `hit_test_transform` and for resolved foll
 positions in the child's own space.
 
 `hit_test_child(index, position)` alone records nothing: a render object that computed the child's
-position itself opens a scope around the call, as `RenderFlow` and `RenderFittedBox` do. A sliver places
+position itself opens a scope around the call, as `RenderFlow` does. A sliver places
 its children along the main axis and has no such scope.
 
 ## Tests

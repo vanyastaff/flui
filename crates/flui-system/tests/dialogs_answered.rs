@@ -251,6 +251,35 @@ fn a_reply_the_question_cannot_have_leaves_it_open() {
     open(OpenRequest::folders(), climbs);
 }
 
+/// A reply the question cannot have whatever is at its paths is refused for that, with no look at the
+/// disk: none of these paths is there, and no refusal says so.
+#[test]
+fn a_reply_the_question_cannot_have_is_refused_without_a_look() {
+    let gone = |name: &str| std::env::temp_dir().join("flui-not-there").join(name);
+    let refused = |heard: Result<Taken, ReplyRefused>, why: &str| {
+        let Err(ReplyRefused::CannotHave(said)) = &heard else {
+            panic!("{heard:?}");
+        };
+        assert!(said.contains(why), "{said}");
+    };
+    let mut desk = Desk::over(ScriptedFileDialogs::new());
+    let _open = land(desk.files.open(png()));
+    let two = Reply::Paths(vec![gone("a.png"), gone("b.png")]);
+    refused(desk.reply(two), "takes one");
+    refused(
+        desk.reply(Reply::Paths(vec![PathBuf::from("a.png")])),
+        "is not an absolute path",
+    );
+    let mut desk = Desk::over(ScriptedFileDialogs::new());
+    let _save = land(desk.files.save(SaveRequest::new()));
+    let filter = Some(3);
+    let path = gone("a.png");
+    refused(
+        desk.reply(Reply::SaveTo { path, filter }),
+        "offers 0 filters",
+    );
+}
+
 #[test]
 fn a_folder_is_handed_over_with_its_files() {
     let mut desk = Desk::over(ScriptedFileDialogs::new());

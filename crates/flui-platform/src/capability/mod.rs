@@ -26,6 +26,7 @@
 mod activity_result;
 mod app_links;
 mod completion;
+mod dock_menu;
 mod main_thread;
 mod owner;
 pub mod questions;
@@ -47,6 +48,7 @@ pub use activity_result::{
 };
 pub use app_links::{AppLinkRefused, AppLinkRoute, AppLinks, RunAppLinks, WaitingLinks};
 pub use completion::{Abandoned, Completion, CompletionSource, Resolved, Resolver};
+pub use dock_menu::{DockEntry, DockMenu};
 /// How a handle contains the backend code it calls: a capability crate
 /// depends on this contract alone (ADR-0154 §1), and the code a handle does
 /// not own runs under `flui-foundation`'s containment (ADR-0287).
@@ -222,6 +224,13 @@ impl<'a> ProviderContext<'a> {
     #[must_use]
     pub fn way_back(&self) -> WayBack {
         self.host.way_back()
+    }
+
+    /// What the application adds to the menu of its Dock tile, which only a macOS
+    /// host shows.
+    #[must_use]
+    pub fn dock_menu(&self) -> DockMenu {
+        self.host.dock_menu()
     }
 
     /// The application's id (ADR-0351), which a desktop portal attributes

@@ -175,7 +175,7 @@ impl Room {
 | `Children` | The body gets | A question |
 |---|---|---|
 | `()` | nothing | runs the body |
-| `One<P>` | `Option<Kid>` | runs the body |
+| `One<P, K>` | `Option<Kid>` | runs the body |
 | `Many<D, P>` | `Kids`: an iterator in child order, and `child(slot)`; `D` is the parent data, lent by `Kid::data` | runs the body |
 | `Through` | no body | is asked of the child |
 | `Repeated<D>` | `Passes`: sliver children, lent afresh for each pass of a box that scrolls | is refused |
@@ -195,6 +195,10 @@ on its children does, and so does a viewport that answers with what it last meas
   `Kid` or `Laid` that is dropped is a hidden child, for paint, hit test, semantics and coordinates.
 - **`overlay(self, room, at: impl FnOnce(Size) -> Offset)`** lays out and places a child that does not
   decide the size, such as a positioned child of a `Stack`. A question about the size skips it.
+- **Where the child lies is for the hooks of a type that says so.** `One<BoxProtocol, Kept>` keeps the
+  rectangle of the last layout that ended well; `Shown` lends it with a word on whether it can be relied
+  on, and a box that cuts what leaves it cuts while it cannot. `One<P>` keeps nothing, and reading the
+  place there does not compile.
 - **In a question, `Kid::layout` asks the child** the same room and commits nothing. A child that
   refuses counts as an empty one: its `Laid` has the least size of the room and is not sound. The answer
   above it stands, as a row holding a text and a builder is as wide as the text.
@@ -318,7 +322,7 @@ forwards it: its method is `#[doc(hidden)]`.
 
 | Hook | Holds, of today's methods |
 |---|---|
-| `line` | `compute_distance_to_actual_baseline`, `forwards_baseline_to_only_child`: `None`, `Child`, `First`, `Highest` or `Own(fn)`; by default the child's for `One` and `Through`, none for `Many` |
+| `line` | `compute_distance_to_actual_baseline`, `forwards_baseline_to_only_child`: a function of the kind of line that answers `None`, `Child`, `At(f64)`, `First` or `Highest`; by default the child's for `One` and `Through`, none for `Many`, and none without a child |
 | `fills_without_child` | the size `perform_layout` and `compute_dry_layout` give a `Through` box without a child: the largest of its constraints, in place of the least |
 | `answers` | none: the size for a room without running the body, or a refusal |
 | `paint`, `skip_paint` | the same; `paint` stands in place of painting the child, which it paints itself, and answers `RenderObject::draws_itself` |
@@ -330,9 +334,9 @@ forwards it: its method is `#[doc(hidden)]`.
 | `targets` | the same: `RenderObject::targets` answers in one value what an entry of a hit path carries, the pointer, scroll, pan-zoom and smart zoom targets, the mouse region, the cursor and the metadata |
 | `adds_regions`, `claims_presses`, `passes_presses` | `describe_input_regions`; `REPORTS_INPUT_REGIONS` holds for a type with the first |
 | `effects` | `paint_effects`. The opacity and the filter are left out while the node has no child and no `paint`: over nothing, a filter or a blend mode changes the empty pixels up to the clip |
-| `clip` | the clip of `paint_effects`, the part of the box `hit_test` accepts, and `describe_approximate_paint_clip`: one `PaintClip` cuts the picture, the hits and the semantics alike, and none of them at `Clip::None`. Of a box alone, until a sliver has its laid-out rectangle; `describe_semantics_clip` comes with the viewport |
+| `clip` | the clip of `paint_effects`, the part of the box `hit_test` accepts, and `describe_approximate_paint_clip`: one `PaintClip` cuts the picture, the hits and the semantics alike, and none of them at `Clip::None`, where it is still a layer; `None` is neither a cut nor a layer. Of a box alone, until a sliver has its laid-out rectangle; `describe_semantics_clip` comes with the viewport |
 | `boundary` | `is_repaint_boundary`, `is_paint_anchor`: a constant, `Repaint` or `PaintAnchor` |
-| `present` | `drawn_transform`, `apply_paint_transform`, `hit_test_transform` |
+| `present` | `drawn_transform`, `apply_paint_transform`, `hit_test_transform`: one matrix over the place of the child, or `None` for a child shown nowhere. The picture, the coordinates and, unless it says otherwise, the hits follow it; a plain move has no layer. Of a box alone, whose kind of children knows the place, and without `paint` |
 | `order` | none: a paint order other than the child order |
 | `semantics`, `excludes_semantics` | `describe_semantics_configuration` and `semantics_regions`; `excludes_semantics_subtree` |
 | `visits` | `visits_child_for_semantics` |
@@ -453,6 +457,7 @@ The families, each with its sliver twins and its users outside the catalog, move
   | `ConstrainedBox`, `Container` | asks its child across at the offered width, not at its own maximum |
   | `LimitedBox`, and `ConstrainedBox` with a highest | the same along both axes: its child's height at the offered width and its width at the offered height, not at the limits it lays it out in |
   | `IntrinsicWidth` with steps of the height | asks its child how high it is at the width it resolved, where its layout asks at the offered one |
+  | `OverflowBox` | reports its child's size without the bounds it lays the child out in, and asks for it where it fills its room and the child decides nothing |
   | `Image` | reads a loose limit across as its width: 200 for 100 |
   | `Wrap` | asks a child for its height at a width the wrap does not have |
 

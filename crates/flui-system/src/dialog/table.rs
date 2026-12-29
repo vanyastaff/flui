@@ -489,8 +489,17 @@ impl OpenDialogs {
             use super::question::Named;
             use crate::off_owner::NotRun;
 
-            let named = match self.answerable(&asked) {
-                Ok(shown) => Named::of(&shown.question, &reply),
+            // What the question cannot have is refused by what it says alone: a look takes one of a
+            // few places, and a stalled volume may hold it for good.
+            let named = self.answerable(&asked).and_then(|shown| {
+                let named = Named::of(&shown.question, &reply);
+                if named.is_some() {
+                    drop((shown.read)(reply.clone())?);
+                }
+                Ok(named)
+            });
+            let named = match named {
+                Ok(named) => named,
                 Err(refused) => return self.refuse_reply(&asked, refused, heard),
             };
             if let (Some(named), Some(runtime)) = (named, self.runtime.get()) {

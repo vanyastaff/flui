@@ -374,6 +374,16 @@ impl UiRuntime {
         self.request_redraw_for(presentation);
     }
 
+    /// [`Self::redraw_primary_scene`] for a renderer that is new and holds nothing: a dropped
+    /// frame's wait is over too, since the renderer it was dropped by is gone. A host whose clock
+    /// stands still while its application is paused has the picture back with it (ADR-0554 §5).
+    // Primary-addressed for the same reason as
+    // `mark_primary_needs_full_repaint`.
+    pub fn redraw_primary_scene_anew(&self) {
+        self.presentations.primary().end_failure_wait();
+        self.redraw_primary_scene();
+    }
+
     /// Where the rebuild of the primary presentation's lost GPU device
     /// stands; `None` while its device is healthy. The renderer's owner reads
     /// this to learn that the application asked for a new device after a

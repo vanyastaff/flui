@@ -15,7 +15,7 @@ use flui_platform::{
     Unsupported, UnsupportedReason,
     capability::{
         Abandoned, Activity, ActivityBridge, Capability, CapabilityId, CapabilityProvider,
-        CapabilityRegistrar, CompletionSource, DataRefused, HostBridge, IntentFrame,
+        CapabilityRegistrar, CompletionSource, DataRefused, DockEntry, HostBridge, IntentFrame,
         InvalidResultKey, JniFrame, MAX_RESULT_KEY_LEN, MainThreadRefused, OwnerJob, OwnerPoster,
         OwnerRetired, OwnerScope, PendingCompletions, PostedWork, ProviderContext, RequestKey,
         Resolver, ResultCode, ResultIntent, ResultKey, ResultMint, ResultOutcome, ResultRefused,
@@ -938,4 +938,25 @@ fn a_window_closes_once_and_tells_only_the_watches_still_held() {
     assert!(lifetime.is_closed(), "a dropped closer closes its window");
     assert_eq!(heard.get(), 2);
     drop(watch);
+}
+
+/// What a service leaves for the Dock is what the host has, and a menu that is
+/// being built keeps the entries it was asked with (ADR-0563 §3).
+#[test]
+fn the_host_reads_the_dock_entries_a_service_set_last() {
+    let bridge = HostBridge::new();
+    let for_the_host = bridge.dock_menu();
+    assert!(for_the_host.entries().is_empty());
+
+    let owner = Owner::new();
+    let locals = RuntimeLocals::new();
+    let context =
+        ProviderContext::new(owner.source.poster(), &owner.source, &locals, &bridge, None);
+    let first = DockEntry::new("New note", "notes:///new");
+    context.dock_menu().set([first.clone()]);
+    let asked = for_the_host.entries();
+    let second = DockEntry::new("Shopping", "notes:///note/7");
+    context.dock_menu().set([second.clone()]);
+    assert_eq!(*asked, [first]);
+    assert_eq!(*for_the_host.entries(), [second]);
 }

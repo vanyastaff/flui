@@ -3,6 +3,7 @@
 mod at_rest;
 mod frames;
 mod loop_time;
+mod painter;
 mod support;
 mod surroundings;
 mod tracks;
@@ -14,3 +15,5 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 
 static_assertions::assert_not_impl_any!(flui_embed::EmbeddedUi: Send, Sync);
 static_assertions::assert_impl_all!(flui_embed::EmbeddedFrame: Send);
+static_assertions::assert_impl_all!(flui_embed::PaintLink: Send);
+static_assertions::assert_not_impl_any!(flui_embed::EmbeddedPainter: Send, Sync);

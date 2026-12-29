@@ -222,9 +222,9 @@ impl SpanRuns {
         fn interactive(span: &InlineSpan) -> bool {
             match span {
                 InlineSpan::Text(span) => {
-                    span.link.is_some()
-                        || span.mouse_cursor.is_some()
-                        || span.semantics_label.is_some()
+                    span.link().is_some()
+                        || span.mouse_cursor().is_some()
+                        || span.semantics_label().is_some()
                         || span.children.iter().any(interactive)
                 }
                 InlineSpan::Placeholder(placeholder) => {
@@ -268,17 +268,16 @@ impl SpanRuns {
         } else {
             link
         };
-        let cursor = span.mouse_cursor.or(cursor);
-        self.has_cursor |= span.mouse_cursor.is_some();
+        let cursor = span.mouse_cursor().or(cursor);
+        self.has_cursor |= span.mouse_cursor().is_some();
         let text = span.text.as_deref().unwrap_or_default();
         let label = span
-            .semantics_label
-            .as_deref()
+            .semantics_label()
             .or(span.text.as_deref())
             .unwrap_or_default();
         // An override replaces the span's own text only: its children keep
         // their own reading.
-        let overridden = span.semantics_label.is_some().then(|| {
+        let overridden = span.semantics_label().is_some().then(|| {
             self.override_count += 1;
             self.override_count - 1
         });

@@ -261,12 +261,14 @@ pub(crate) fn a_service_opens_the_applications_own_links() {
         return;
     }
     let links = links.expect("a scheme is declared");
-    assert!(links.admits("myapp:///note/3"));
+    assert!(links.admit(&mut "myapp:///note/3".to_owned()));
     assert!(
-        !links.admits("https://notes.example.com/note/3"),
+        !links.admit(&mut "https://notes.example.com/note/3".to_owned()),
         "a desktop opens it in the browser"
     );
-    assert!(!links.admits("other:///note/3") && !links.admits("note/3"));
+    assert!(
+        !links.admit(&mut "other:///note/3".to_owned()) && !links.admit(&mut "note/3".to_owned())
+    );
 
     let pressed = links.clone();
     std::thread::spawn(move || pressed.open("myapp:///note/3"))
