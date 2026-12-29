@@ -1799,6 +1799,12 @@ let mut t = Tester::mount_in(view, window);
 t.recompute(); // the image kept against the scene drawn whole
 ```
 
+
+Two things differ from an application's window. Every fill is drawn as tiles, where a window
+otherwise keeps the route its last whole frame chose (ADR-0515), so the edges of its fills would
+depend on its history. And a frame the engine drew around a panic is refused. Not covered: what
+only a surface has (acquiring, the copy, the present), the stripes of text on a display with
+subpixels, headroom, and the colour an opaque surface puts under a transparent scene.
 A crate below the facade opens the renderers with `flui_engine::testing::WindowRenderers`. The
 `Raster` seam is not built yet ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
 
