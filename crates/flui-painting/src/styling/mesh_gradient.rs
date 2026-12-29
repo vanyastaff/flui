@@ -392,6 +392,7 @@ fn smooth_handles(
 /// How a [`MeshGradient`] is written, and read back through [`MeshGradient::try_new`].
 #[cfg(feature = "serde")]
 #[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "MeshGradient")]
 struct StoredMesh {
     columns: usize,
     points: Vec<MeshPoint>,

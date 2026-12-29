@@ -177,12 +177,12 @@ impl Patch {
             let here = self.place(u, v);
             let across = self.place(u + STEP, v);
             let down = self.place(u, v + STEP);
-            let [a, c] = from_fn(|n| (across[n] - here[n]) / STEP);
-            let [b, d] = from_fn(|n| (down[n] - here[n]) / STEP);
-            let (dx, dy) = (x - here[0], y - here[1]);
-            let area = a * d - b * c;
-            u = (u + (d * dx - b * dy) / area).clamp(-0.5, 1.5);
-            v = (v + (a * dy - c * dx) / area).clamp(-0.5, 1.5);
+            let [along, below] =
+                [across, down].map(|to| -> [f64; 2] { from_fn(|n| (to[n] - here[n]) / STEP) });
+            let [dx, dy] = [x - here[0], y - here[1]];
+            let area = along[0] * below[1] - below[0] * along[1];
+            u = (u + (below[1] * dx - below[0] * dy) / area).clamp(-0.5, 1.5);
+            v = (v + (along[0] * dy - along[1] * dx) / area).clamp(-0.5, 1.5);
         }
         let [at_x, at_y] = self.place(u, v);
         let inside = (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v);
@@ -350,7 +350,7 @@ fn patches_meet_without_a_seam() {
         let mut point = *point;
         if inner(index % 6) && inner(index / 6) {
             let turn = index as f64 * 2.4;
-            point.at = point.at + Offset::new(0.05 * turn.cos(), 0.05 * turn.sin());
+            point.at += Offset::new(0.05 * turn.cos(), 0.05 * turn.sin());
         }
         point
     });
