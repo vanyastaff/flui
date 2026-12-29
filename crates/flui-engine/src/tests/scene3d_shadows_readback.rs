@@ -127,13 +127,7 @@ fn everywhere(_: [f64; 2]) -> bool {
 /// else darkens, whichever kind of light casts it: a point light, a spot light drawn into one
 /// tile, one too wide for a tile, and a directional light that is not the scene's first.
 ///
-/// Red-check: compare the surface where it lies, which speckles the wall, or let only the first sun
-/// cast.
-/// ```diff
-/// src/shaders/scene3d/pbr.wgsl
-/// -    let position = world_pos + lift;
-/// +    let position = world_pos;
-/// ```
+/// Red-check: let only the first sun cast.
 /// ```diff
 /// src/replay/scene3d/shadows.rs
 /// -        let directional = scene.lights().iter().take(MAX_DIRECTIONAL_LIGHTS);
@@ -343,4 +337,38 @@ fn the_scenes_of_one_frame_each_read_their_own_shadows() {
     let pixels = together(one(), unblocked());
     assert_shadow(&pixels[..size], "beside a bare wall", shadow(), everywhere);
     assert!(pixel_at(&pixels[size..], 160, 60, 50)[0] > LIT);
+}
+
+/// A ball casts no shadow on the side a lamp lights, for a lamp anywhere around it: its facets are
+/// coarser than the texels of its shadow, or finer.
+///
+/// Red-check: compare the surface where it lies, and its facets shade each other in specks.
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let position = world_pos + lift;
+/// +    let position = world_pos;
+/// ```
+#[test]
+fn a_ball_does_not_darken_the_side_a_lamp_lights() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let lamps = [[1.2, 0.5, 1.0], [0.0, 0.0, 1.0], [0.7, 0.7, 0.7]];
+    for (segments, lamp) in [24, 96].into_iter().flat_map(|n| lamps.map(|at| (n, at))) {
+        let ball = |casts: bool| {
+            let camera = Camera3d::orthographic([0.0, 0.0, 2.0], [0.0; 3], 1.0);
+            let mesh = Mesh3d::uv_sphere(0.8, segments, segments / 2);
+            let scene = unlit(camera.with_clip_planes(0.1, 10.0))
+                .with_instance(MeshInstance3d::new(mesh, white(), Matrix4::IDENTITY))
+                .punctual_light(PointLight3d::new(lamp, [1.0; 3], 30.0).shadows(casts));
+            render_160x100(&renderer, scene)
+        };
+        let (casting, bare) = (ball(true), ball(false));
+        // The side away from the lamp is dark in both, so every pixel that differs is a false shadow.
+        let specks = casting
+            .iter()
+            .zip(&bare)
+            .filter(|(a, b)| a.abs_diff(**b) > 8);
+        assert_eq!(specks.count(), 0, "{segments} segments, a lamp at {lamp:?}");
+    }
 }

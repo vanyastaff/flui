@@ -58,6 +58,11 @@ const NEAR_SHARE: f64 = 1e-4;
 /// which side of the light it is cut, and it darkens a face of the cube or leaves one empty.
 const NEAR_SHARE_OF_SCENE: f64 = 2e-6;
 
+/// The least a light at a point casts as far as, and the tangent of the narrowest cone it casts in:
+/// `Matrix4::perspective_rh` has no lens for less than a millionth of either.
+const SHORTEST_REACH: f64 = 0.02;
+const NARROWEST_CONE: f64 = 1e-4;
+
 /// The faces of the cube around a point light: the direction each looks along
 /// and what is up in it. `shadowFace` in `pbr.wgsl` picks one and its axes.
 const CUBE: [([f64; 3], [f64; 3]); FACES as usize] = [
@@ -369,7 +374,11 @@ fn reach(position: [f64; 3], range: f32, bounds: &WorldBox) -> (f64, f64) {
         .fold(0.0, f64::max);
     // A little past the farthest corner, so that rounding leaves it inside.
     let far = (farthest * 1.01).min(f64::from(range));
-    let far = if far.is_finite() { far.max(0.01) } else { 1e6 };
+    let far = if far.is_finite() {
+        far.max(SHORTEST_REACH)
+    } else {
+        1e6
+    };
     let near = (far * NEAR_SHARE).max(farthest * NEAR_SHARE_OF_SCENE);
     // A light that shines no farther than that casts nothing worth drawing; its view stays valid.
     (near.min(0.5 * far), far)
@@ -381,7 +390,8 @@ fn spot_view(light: &SpotLight3d, bounds: &WorldBox, side: u32) -> (Matrix4, f32
     let position = light.position.map(f64::from);
     let along = unit(light.direction.map(f64::from));
     let (near, far) = reach(position, light.range, bounds);
-    let spread = spread(f64::from(light.outer_cone_angle).tan(), side);
+    let tangent = f64::from(light.outer_cone_angle).tan().max(NARROWEST_CONE);
+    let spread = spread(tangent, side);
     let target = std::array::from_fn(|axis| position[axis] + along[axis]);
     let view = Matrix4::look_at_rh(position, target, upright(along));
     let lens = Matrix4::perspective_rh(2.0 * spread.atan(), 1.0, near, far);
@@ -559,5 +569,41 @@ mod tests {
         let rim = SpotLight3d::new([0.0; 3], [1.0; 3], [1.0; 3], 1.0).outer_cone_angle;
         let spot = past_edge(&plan.views()[0], [2.0 * f64::from(rim).tan(), 1.0, 0.0]);
         assert!((spot - 2.0).abs() < 1e-3, "{spot}");
+    }
+
+    /// A light that shines a hair's breadth or in a cone as thin as one still sees the scene through
+    /// a lens: what lies behind it is outside its view.
+    ///
+    /// Red-check: take the range or the cone as it is given.
+    /// ```diff
+    /// src/replay/scene3d/shadows.rs
+    /// -const SHORTEST_REACH: f64 = 0.02;
+    /// +const SHORTEST_REACH: f64 = 0.0;
+    /// ```
+    /// ```diff
+    /// src/replay/scene3d/shadows.rs
+    /// -const NARROWEST_CONE: f64 = 1e-4;
+    /// +const NARROWEST_CONE: f64 = 0.0;
+    /// ```
+    #[test]
+    fn a_light_of_no_reach_or_width_still_has_a_lens() {
+        let speck = |at: [f64; 3]| WorldBox { low: at, high: at };
+        let scene = WorldBox {
+            low: [-1.0; 3],
+            high: [1.0; 3],
+        };
+        let down = [0.0, 0.0, -1.0];
+        let light = SpotLight3d::new([0.0; 3], down.map(narrowed), [1.0; 3], 1.0);
+        for light in [light.range(1e-5), light.cone(0.0, 1e-7)] {
+            let view = ShadowView {
+                view_proj: spot_view(&light, &scene, 1024).0,
+                tile: Tile {
+                    origin: (0, 0),
+                    side: 1024,
+                },
+            };
+            assert!(view.may_show(&speck([0.0, 0.0, -0.01])), "{light:?}");
+            assert!(!view.may_show(&speck([0.0, 0.0, 0.01])), "{light:?}");
+        }
     }
 }
