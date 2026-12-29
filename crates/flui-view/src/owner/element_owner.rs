@@ -402,7 +402,7 @@ impl ElementOwner<'_> {
     /// rebuilds ends the frame describing a child it no longer has, and the
     /// reservation ledger cannot see it because it never reserved. This is
     /// the record that closes that hole.
-    pub fn displace_global_key(
+    pub(crate) fn displace_global_key(
         &mut self,
         losing_parent: ElementId,
         child: ElementId,
@@ -466,7 +466,7 @@ impl ElementOwner<'_> {
     /// `did_change_dependencies` fires at most once per
     /// dependency-change-then-rebuild cycle even if multiple inherited
     /// ancestors fire in the same update phase.
-    pub fn note_dependency_change(&mut self, id: ElementId) {
+    pub(crate) fn note_dependency_change(&mut self, id: ElementId) {
         self.pending_dependency_changes.insert(id);
     }
 
@@ -475,7 +475,7 @@ impl ElementOwner<'_> {
     /// Called from `ElementBase::unmount` paths so a dependent that
     /// leaves the tree before its rebuild ever runs does not leave a
     /// stale entry behind. No-op if the id is not present.
-    pub fn clear_pending_dependency_change(&mut self, id: ElementId) {
+    pub(crate) fn clear_pending_dependency_change(&mut self, id: ElementId) {
         self.pending_dependency_changes.remove(id);
     }
 
@@ -526,7 +526,7 @@ impl ElementOwner<'_> {
     /// reconciliation, when a parent drops a child without unmounting
     /// it). `BuildOwner::finalize_tree` drains the queue at frame end
     /// and unmounts each entry deepest-first.
-    pub fn push_inactive(&mut self, id: ElementId, depth: usize) {
+    pub(crate) fn push_inactive(&mut self, id: ElementId, depth: usize) {
         self.inactive_elements.push(InactiveElement::new(id, depth));
     }
 
@@ -600,36 +600,13 @@ impl ElementOwner<'_> {
     /// `ElementTree::remove`), because `retake_inactive_global_key` activates
     /// from `Inactive`. The unmount-only pushes in `sliver_adaptor` leave the
     /// element `Active` on purpose and rely on never being retake candidates.
-    pub fn is_inactive(&self, id: ElementId) -> bool {
+    pub(crate) fn is_inactive(&self, id: ElementId) -> bool {
         self.inactive_elements.iter().any(|entry| entry.id() == id)
     }
 
-    /// Iterate over inactive entries without draining.
-    ///
-    /// `BuildOwner::finalize_tree` uses an owned-drain pattern with
-    /// `mem::take` to avoid re-entrancy hazards during recursive
-    /// unmounts; this iterator is for introspection / debug-only.
-    pub fn finalize_inactive(&self) -> impl Iterator<Item = ElementId> + '_ {
-        self.inactive_elements.iter().map(InactiveElement::id)
-    }
-
     /// Number of elements queued for end-of-frame unmount.
-    pub fn inactive_len(&self) -> usize {
+    pub(crate) fn inactive_len(&self) -> usize {
         self.inactive_elements.len()
-    }
-
-    /// Number of `GlobalKey`s currently registered.
-    pub fn global_key_count(&self) -> usize {
-        self.global_keys.len()
-    }
-
-    /// Number of `GlobalKey` declarations recorded so far this frame.
-    ///
-    /// Diagnostic surface for tests that assert the reservation ledger is
-    /// being populated at all; the verification itself reads the ledger by
-    /// identity, never by size.
-    pub fn global_key_reservation_is_empty(&self) -> bool {
-        self.global_key_reservations.is_empty()
     }
 
     /// Number of dirty elements pending rebuild.

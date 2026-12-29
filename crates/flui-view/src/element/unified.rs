@@ -83,19 +83,9 @@ where
         &self.core
     }
 
-    /// Get a mutable reference to the element core.
-    pub fn core_mut(&mut self) -> &mut ElementCore<V, A> {
-        &mut self.core
-    }
-
     /// Get a reference to the behavior.
     pub fn behavior(&self) -> &B {
         &self.behavior
-    }
-
-    /// Get a mutable reference to the behavior.
-    pub fn behavior_mut(&mut self) -> &mut B {
-        &mut self.behavior
     }
 }
 
@@ -424,11 +414,6 @@ where
     pub fn state(&self) -> Option<&V::State> {
         self.behavior.state()
     }
-
-    /// The state, mutably, once the element's first build has created it.
-    pub fn state_mut(&mut self) -> Option<&mut V::State> {
-        self.behavior.state_mut()
-    }
 }
 
 // ============================================================================
@@ -458,11 +443,5 @@ where
     /// Get the RenderId of this element's RenderObject.
     pub fn render_id(&self) -> Option<RenderId> {
         self.behavior.render_id()
-    }
-
-    /// Set the [`PipelineCell`](flui_rendering::pipeline::PipelineCell) for
-    /// this element.
-    pub fn set_pipeline_owner(&mut self, owner: flui_rendering::pipeline::PipelineCell) {
-        self.core.set_pipeline_owner(owner);
     }
 }
