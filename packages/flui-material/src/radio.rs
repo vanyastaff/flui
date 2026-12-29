@@ -29,11 +29,14 @@
 //! (`_RadioDefaultsM3.backgroundColor`) is fixed `Colors.transparent` with
 //! no override surface in this crate, so it is not painted at all rather than
 //! drawn as a no-op transparent fill.
+//!
+//! The colour is read at paint from the [`SelectionControl`] the state holds
+//! (ADR-0423), so a hover or a press repaints the radio and builds nothing.
 
 use std::any::Any;
 use std::rc::Rc;
 
-use flui_sdk::foundation::{CreationSite, Listenable, Subscription};
+use flui_sdk::foundation::{CreationSite, Listenable};
 use flui_sdk::geometry::{Point, Size};
 use flui_sdk::painting::paint::Paint;
 use flui_sdk::painting::styling::Color;
@@ -42,16 +45,16 @@ use flui_sdk::semantics::{SemanticsRole, Toggled};
 use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
-use flui_sdk::widgets::{
-    CustomPaint, WidgetState, WidgetStateProperty, WidgetStates, WidgetStatesController,
-};
+use flui_sdk::widgets::{CustomPaint, WidgetState, WidgetStateProperty, WidgetStates};
 
 use crate::color_scheme::ColorScheme;
 use crate::ink_well::{FocusIndicator, InkWell};
 use crate::ripple::StateLayerAlpha;
+use crate::selection_control::{ControlColors, ControlSource, SelectionControl};
 use crate::shape::MaterialShape;
 use crate::state_color::resolve_state_color;
 use crate::theme::Theme;
+use crate::theme_data::ThemeData;
 
 /// The outer ring's radius, `8.0`.
 const OUTER_RADIUS: f64 = 8.0;
@@ -248,16 +251,38 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
 /// `Selected` lives here while `Hovered`/`Focused`/`Pressed`/`Disabled` are
 /// `InkWell`'s to manage.
 pub struct RadioState {
-    states: WidgetStatesController,
-    /// Rebuilds the radio on every change of `states`; detaches when the
-    /// state drops.
-    _states_listener: Subscription,
+    control: SelectionControl<RadioColors>,
+}
+
+/// What the radio's colour resolves from, as its last build read it.
+struct RadioColors {
+    active_color: Option<Color>,
+    theme: Rc<ThemeData>,
+}
+
+impl ControlColors for RadioColors {
+    /// The colour of the ring and of the dot.
+    type Painted = Color;
+
+    const UNRESOLVED: Color = Color::TRANSPARENT;
+
+    fn resolve(&self, states: WidgetStates) -> Color {
+        resolve_radio_ring_color(
+            self.active_color,
+            self.theme
+                .radio_theme
+                .as_ref()
+                .and_then(|theme| theme.fill_color.as_ref()),
+            &self.theme.color_scheme,
+            states,
+        )
+    }
 }
 
 impl std::fmt::Debug for RadioState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RadioState")
-            .field("states", &self.states)
+            .field("states", self.control.states())
             .finish_non_exhaustive()
     }
 }
@@ -266,62 +291,30 @@ impl<T: PartialEq + Clone + 'static> StatefulView for Radio<T> {
     type State = RadioState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let initial = if self.is_selected() {
-            WidgetStates::from(WidgetState::Selected)
-        } else {
-            WidgetStates::NONE
-        };
-        // `Disabled` is seeded from the switch the well is given: the well's
-        // node writes the same value, and this build reads it first
-        // (ADR-0322 §3).
-        let initial = if self.is_interactive() {
-            initial
-        } else {
-            initial.with_state(WidgetState::Disabled)
-        };
-        let states = WidgetStatesController::new(initial);
-        // Fired from the listener, never from `build` (ADR-0018).
-        let rebuild = ctx.rebuild_handle();
-        let states_listener = states.listen(std::rc::Rc::new(move || {
-            rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
-        }));
         RadioState {
-            states,
-            _states_listener: states_listener,
+            control: SelectionControl::mount(self.is_selected(), self.is_interactive(), ctx),
         }
     }
 }
 
 impl<T: PartialEq + Clone + 'static> ViewState<Radio<T>> for RadioState {
-    fn did_update_view(&mut self, old_view: &Radio<T>, new_view: &Radio<T>) {
-        // Seeded before this build reads it, from the switch the well is
-        // given; the well's node writes the same value (ADR-0322 §3).
-        if old_view.is_interactive() != new_view.is_interactive() {
-            self.states
-                .update(WidgetState::Disabled, !new_view.is_interactive());
-        }
-        let was_selected = old_view.is_selected();
-        let is_selected = new_view.is_selected();
-        if was_selected != is_selected {
-            self.states.update(WidgetState::Selected, is_selected);
-        }
+    fn did_update_view(&mut self, _old_view: &Radio<T>, new_view: &Radio<T>) {
+        self.control
+            .update(new_view.is_selected(), new_view.is_interactive());
     }
 
     fn build(&self, view: &Radio<T>, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = Theme::of(ctx);
-        let radio_theme = theme.radio_theme.clone();
         let colors = theme.color_scheme;
+        let theme_overlay = theme
+            .radio_theme
+            .as_ref()
+            .and_then(|theme| theme.overlay_color.clone());
+        self.control.compose(RadioColors {
+            active_color: view.active_color,
+            theme,
+        });
 
-        let states = self.states.value();
-
-        let ring_color = resolve_radio_ring_color(
-            view.active_color,
-            radio_theme.as_ref().and_then(|t| t.fill_color.as_ref()),
-            &colors,
-            states,
-        );
-
-        let theme_overlay = radio_theme.as_ref().and_then(|t| t.overlay_color.clone());
         let overlay_color = WidgetStateProperty::resolve_with(move |live_states: &WidgetStates| {
             resolve_state_color(theme_overlay.as_ref(), live_states)
                 .or_else(|| radio_default_overlay_color(&colors, *live_states))
@@ -329,7 +322,7 @@ impl<T: PartialEq + Clone + 'static> ViewState<Radio<T>> for RadioState {
 
         let selected = view.is_selected();
         let painter = RadioPainter {
-            ring_color,
+            source: Rc::clone(self.control.source()),
             selected,
         };
 
@@ -344,7 +337,7 @@ impl<T: PartialEq + Clone + 'static> ViewState<Radio<T>> for RadioState {
             )
             .shape(MaterialShape::Stadium)
             .overlay_color(overlay_color)
-            .states_controller(self.states.clone())
+            .states_controller(self.control.states().clone())
             .enabled(interactive)
             .focus_indicator(FocusIndicator::Halo)
             // Flutter's `Semantics(checked: …, inMutuallyExclusiveGroup: true,
@@ -447,14 +440,15 @@ fn radio_default_overlay_color(colors: &ColorScheme, states: WidgetStates) -> Op
 /// (see [`Radio`]'s docs' scope section), evaluated at
 /// `position ∈ {0.0, 1.0}` throughout with no radial-reaction paint (the
 /// overlay comes from [`InkWell`] instead).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 struct RadioPainter {
-    ring_color: Color,
+    source: Rc<ControlSource<RadioColors>>,
     selected: bool,
 }
 
 impl CustomPainter for RadioPainter {
     fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        let ring_color = self.source.record();
         let size = ctx.size();
         let canvas = ctx.canvas();
         let center = Point::new(size.width / 2.0, size.height / 2.0);
@@ -462,17 +456,23 @@ impl CustomPainter for RadioPainter {
         canvas.draw_circle(
             center,
             OUTER_RADIUS,
-            &Paint::stroke(self.ring_color, RING_STROKE_WIDTH),
+            &Paint::stroke(ring_color, RING_STROKE_WIDTH),
         );
 
         if self.selected {
-            canvas.draw_circle(center, INNER_RADIUS, &Paint::fill(self.ring_color));
+            canvas.draw_circle(center, INNER_RADIUS, &Paint::fill(ring_color));
         }
     }
 
     fn should_repaint(&self, old_delegate: &dyn CustomPainter) -> bool {
         (old_delegate as &dyn Any)
             .downcast_ref::<Self>()
-            .is_none_or(|old| old != self)
+            .is_none_or(|old| {
+                old.selected != self.selected || !Rc::ptr_eq(&old.source, &self.source)
+            })
+    }
+
+    fn repaint(&self) -> Option<Rc<dyn Listenable>> {
+        Some(Rc::clone(&self.source) as Rc<dyn Listenable>)
     }
 }

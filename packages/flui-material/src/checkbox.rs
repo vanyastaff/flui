@@ -26,16 +26,15 @@
 //! # Colours are read at paint (ADR-0423)
 //!
 //! The fill, the mark's colour and the outline are one record in the
-//! [`StateSource`](crate::state_source) the state shares with its controller's
+//! [`SelectionControl`] the state shares with its controller's
 //! listener. The painter reads it at each paint and returns the source from
 //! `repaint`, so a hover or a press repaints the box and builds nothing. The
 //! theme reaches the source in `build`, which every change of it runs.
 
 use std::any::Any;
-use std::cell::RefCell;
 use std::rc::Rc;
 
-use flui_sdk::foundation::{CreationSite, Listenable, Subscription};
+use flui_sdk::foundation::{CreationSite, Listenable};
 use flui_sdk::painting::Canvas;
 use flui_sdk::painting::paint::{Paint, Path};
 use flui_sdk::painting::styling::{BorderSide, BorderStyle};
@@ -44,9 +43,7 @@ use flui_sdk::semantics::{SemanticsRole, Toggled};
 use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
-use flui_sdk::widgets::{
-    CustomPaint, WidgetState, WidgetStateProperty, WidgetStates, WidgetStatesController,
-};
+use flui_sdk::widgets::{CustomPaint, WidgetState, WidgetStateProperty, WidgetStates};
 use flui_sdk::{
     geometry::{Point, RRect, Rect, Size},
     painting::styling::Color,
@@ -55,9 +52,9 @@ use flui_sdk::{
 use crate::color_scheme::ColorScheme;
 use crate::ink_well::{FocusIndicator, InkWell};
 use crate::ripple::StateLayerAlpha;
+use crate::selection_control::{ControlColors, ControlSource, SelectionControl};
 use crate::shape::MaterialShape;
 use crate::state_color::resolve_state_color;
-use crate::state_source::{FollowStates, StateSource, StateStyle, follow_listener, state_source};
 use crate::theme::Theme;
 use crate::theme_data::ThemeData;
 
@@ -309,17 +306,6 @@ impl Checkbox {
     }
 }
 
-/// What the checkbox paints, in the order the painter reads it: the box's
-/// fill, the mark's colour and the box's outline.
-type PaintedRecord = (Color, Color, BorderSide);
-
-/// What a checkbox paints before its first build resolves its colours: nothing.
-const UNRESOLVED: PaintedRecord = (
-    Color::TRANSPARENT,
-    Color::TRANSPARENT,
-    BorderSide::new(Color::TRANSPARENT, 0.0, BorderStyle::None),
-);
-
 /// What the checkbox's colours resolve from, as its last build read them.
 struct CheckboxColors {
     active_color: Option<Color>,
@@ -328,38 +314,18 @@ struct CheckboxColors {
     theme: Rc<ThemeData>,
 }
 
-/// What the checkbox's state, its controller's listener and its painter share.
-/// The colours it resolves from are `None` before the first build.
-type CheckboxSource = StateSource<RefCell<Option<CheckboxColors>>>;
+impl ControlColors for CheckboxColors {
+    /// The box's fill, the mark's colour and the box's outline.
+    type Painted = (Color, Color, BorderSide);
 
-impl StateStyle for RefCell<Option<CheckboxColors>> {
-    type Painted = PaintedRecord;
-    /// No field of the build follows the states: `Disabled` changes with the
-    /// view, and the well resolves its overlay itself.
-    type Build = ();
-    type Built = ();
+    const UNRESOLVED: Self::Painted = (
+        Color::TRANSPARENT,
+        Color::TRANSPARENT,
+        BorderSide::new(Color::TRANSPARENT, 0.0, BorderStyle::None),
+    );
 
-    fn resolve(&self, states: &WidgetStates) -> (PaintedRecord, ()) {
-        let colors = self.borrow();
-        (
-            colors
-                .as_ref()
-                .map_or(UNRESOLVED, |colors| colors.resolve(*states)),
-            (),
-        )
-    }
-
-    fn record_build(&self, _previous: Option<()>, (): &()) {}
-
-    fn needs_build((): &(), (): &()) -> bool {
-        false
-    }
-}
-
-impl CheckboxColors {
-    /// The colours for the controller's `states`, `Error` folded in here since
-    /// the controller never holds it. The theme's resolvers run in it.
-    fn resolve(&self, states: WidgetStates) -> PaintedRecord {
+    /// `Error` is folded in here, since the controller never holds it.
+    fn resolve(&self, states: WidgetStates) -> Self::Painted {
         let states = if self.is_error {
             states.with_state(WidgetState::Error)
         } else {
@@ -392,17 +358,13 @@ impl CheckboxColors {
 /// "Composition" section for why `Selected` lives here while
 /// `Hovered`/`Focused`/`Pressed`/`Disabled` are `InkWell`'s to manage.
 pub struct CheckboxState {
-    states: WidgetStatesController,
-    source: Rc<CheckboxSource>,
-    /// Resolves the colours on every change of `states` and commits them for the
-    /// painter to read; detaches when the state drops.
-    _states_listener: Subscription,
+    control: SelectionControl<CheckboxColors>,
 }
 
 impl std::fmt::Debug for CheckboxState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CheckboxState")
-            .field("states", &self.states)
+            .field("states", self.control.states())
             .finish_non_exhaustive()
     }
 }
@@ -411,53 +373,16 @@ impl StatefulView for Checkbox {
     type State = CheckboxState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        // `Selected` is seeded from the initial view (`&self` here IS that
-        // initial view; an indeterminate value counts as selected), so it is
-        // correct before the first `build` rather than needing a same-frame
-        // correction.
-        let initial = if self.mode.is_selected() {
-            WidgetStates::from(WidgetState::Selected)
-        } else {
-            WidgetStates::NONE
-        };
-        // `Disabled` too, from the switch the well is given: the well's node
-        // writes the same value, and this build reads it first (ADR-0322 §3).
-        let initial = if self.is_interactive() {
-            initial
-        } else {
-            initial.with_state(WidgetState::Disabled)
-        };
-        let states = WidgetStatesController::new(initial);
-        // The record holds `UNRESOLVED` until the first build commits, before the
-        // square that reads it is created.
-        let source = state_source(UNRESOLVED, RefCell::new(None));
-        let rebuild = ctx.rebuild_handle();
-        let states_listener = states.listen(follow_listener(&states, &source, move || {
-            rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
-        }));
         CheckboxState {
-            states,
-            source,
-            _states_listener: states_listener,
+            control: SelectionControl::mount(self.mode.is_selected(), self.is_interactive(), ctx),
         }
     }
 }
 
 impl ViewState<Checkbox> for CheckboxState {
-    fn did_update_view(&mut self, old_view: &Checkbox, new_view: &Checkbox) {
-        // The states are written before the build reads them, `Disabled` from the
-        // switch the well is given, whose node writes the same value (ADR-0322
-        // §3). They resolve in that build, which reads the new view and theme.
-        self.source.before_build(|| {
-            if old_view.is_interactive() != new_view.is_interactive() {
-                self.states
-                    .update(WidgetState::Disabled, !new_view.is_interactive());
-            }
-            if old_view.mode.value() != new_view.mode.value() {
-                self.states
-                    .update(WidgetState::Selected, new_view.mode.is_selected());
-            }
-        });
+    fn did_update_view(&mut self, _old_view: &Checkbox, new_view: &Checkbox) {
+        self.control
+            .update(new_view.mode.is_selected(), new_view.is_interactive());
     }
 
     fn build(&self, view: &Checkbox, ctx: &dyn BuildContext) -> impl IntoView {
@@ -468,18 +393,12 @@ impl ViewState<Checkbox> for CheckboxState {
             .as_ref()
             .and_then(|theme| theme.overlay_color.clone());
 
-        // Every change of the view or of the theme builds, so the build is
-        // where the painted record takes new colours. The replaced ones drop
-        // last: a theme's resolvers hold application values, whose `Drop` runs
-        // with the new colours committed.
-        let replaced = self.source.style.replace(Some(CheckboxColors {
+        self.control.compose(CheckboxColors {
             active_color: view.active_color,
             check_color: view.check_color,
             is_error: view.is_error,
             theme,
-        }));
-        self.source.compose(&self.states);
-        drop(replaced);
+        });
 
         let is_error = view.is_error;
         let overlay_color = WidgetStateProperty::resolve_with(move |live_states: &WidgetStates| {
@@ -492,7 +411,7 @@ impl ViewState<Checkbox> for CheckboxState {
         });
 
         let painter = CheckboxPainter {
-            source: Rc::clone(&self.source),
+            source: Rc::clone(self.control.source()),
             value: view.mode.value(),
         };
 
@@ -509,7 +428,7 @@ impl ViewState<Checkbox> for CheckboxState {
             .child(square)
             .shape(MaterialShape::Stadium)
             .overlay_color(overlay_color)
-            .states_controller(self.states.clone())
+            .states_controller(self.control.states().clone())
             .enabled(interactive)
             .focus_indicator(FocusIndicator::Halo)
             // Flutter's `Semantics(checked: …, mixed: …, enabled: …)` around
@@ -665,7 +584,7 @@ fn checkbox_default_overlay_color(colors: &ColorScheme, states: WidgetStates) ->
 /// the module docs' "Composition" section).
 #[derive(Debug)]
 struct CheckboxPainter {
-    source: Rc<CheckboxSource>,
+    source: Rc<ControlSource<CheckboxColors>>,
     value: Option<bool>,
 }
 

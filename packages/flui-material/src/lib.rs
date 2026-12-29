@@ -78,6 +78,7 @@ mod radio;
 mod ripple;
 mod scaffold;
 mod scaffold_messenger;
+mod selection_control;
 mod selection_handles;
 mod selection_toolbar;
 mod shape;

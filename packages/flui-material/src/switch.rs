@@ -28,7 +28,7 @@ use std::rc::Rc;
 
 use flui_sdk::animation::{AnimatedValue, AnimatedValueView, Animation, MotionSpec};
 use flui_sdk::foundation::{CreationSite, TextDirection};
-use flui_sdk::foundation::{Listenable, Subscription};
+use flui_sdk::foundation::{Listenable, ListenerCallback, ListenerObserver, Subscription};
 use flui_sdk::geometry::{Point, RRect, Rect, Size};
 use flui_sdk::painting::paint::Paint;
 use flui_sdk::painting::styling::Color;
@@ -40,15 +40,16 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
     CustomPaint, Directionality, MotionBuilder, WidgetState, WidgetStateProperty, WidgetStates,
-    WidgetStatesController,
 };
 
 use crate::color_scheme::ColorScheme;
 use crate::ink_well::{FocusIndicator, InkWell};
 use crate::ripple::StateLayerAlpha;
+use crate::selection_control::{ControlColors, ControlSource, SelectionControl};
 use crate::shape::MaterialShape;
 use crate::state_color::resolve_state_color;
 use crate::theme::Theme;
+use crate::theme_data::ThemeData;
 
 /// The track's width (M3: `52.0`).
 pub(crate) const SWITCH_TRACK_WIDTH: f64 = 52.0;
@@ -254,17 +255,95 @@ impl Switch {
 /// `Hovered`/`Focused`/`Pressed`/`Disabled` are `InkWell`'s to manage.
 /// It also owns the animated toggle position (see [`Switch`]'s docs).
 pub struct SwitchState {
-    states: WidgetStatesController,
-    /// Rebuilds the switch on every change of `states`; detaches when the
-    /// state drops.
-    _states_listener: Subscription,
+    control: SelectionControl<SwitchStyle>,
     position: AnimatedValue<f64>,
+    /// What the painter reads, made once.
+    paint: Rc<SwitchPaint>,
+}
+
+/// What the switch's colours resolve from, as its last build read them.
+struct SwitchStyle {
+    active_thumb_color: Option<Color>,
+    theme: Rc<ThemeData>,
+}
+
+impl ControlColors for SwitchStyle {
+    type Painted = SwitchEnds;
+
+    const UNRESOLVED: SwitchEnds = SwitchEnds {
+        off: SwitchColors::NONE,
+        on: SwitchColors::NONE,
+    };
+
+    /// Both ends of the toggle, for the other states of `states`: the painter
+    /// interpolates between them, so a toggle changes no colour here.
+    fn resolve(&self, states: WidgetStates) -> SwitchEnds {
+        SwitchEnds {
+            off: self.resolve_end(states.without_state(WidgetState::Selected)),
+            on: self.resolve_end(states.with_state(WidgetState::Selected)),
+        }
+    }
+}
+
+impl SwitchStyle {
+    fn resolve_end(&self, states: WidgetStates) -> SwitchColors {
+        let theme = self.theme.switch_theme.as_ref();
+        let colors = &self.theme.color_scheme;
+        SwitchColors {
+            thumb: resolve_switch_thumb_color(
+                self.active_thumb_color,
+                theme.and_then(|theme| theme.thumb_color.as_ref()),
+                colors,
+                states,
+            ),
+            track: resolve_state_color(theme.and_then(|theme| theme.track_color.as_ref()), &states)
+                .unwrap_or_else(|| switch_default_track_color(colors, states)),
+            track_outline: resolve_state_color(
+                theme.and_then(|theme| theme.track_outline_color.as_ref()),
+                &states,
+            )
+            .unwrap_or_else(|| switch_default_track_outline_color(colors, states)),
+        }
+    }
+}
+
+/// What the switch's painter reads at paint and repaints for: the toggle
+/// position and the colours of its ends.
+struct SwitchPaint {
+    /// `0.0` off, `1.0` on.
+    position: AnimatedValueView<f64>,
+    colors: Rc<ControlSource<SwitchStyle>>,
+}
+
+impl std::fmt::Debug for SwitchPaint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SwitchPaint")
+            .field("position", &self.position.value())
+            .field("colors", &self.colors.record())
+            .finish()
+    }
+}
+
+impl Listenable for SwitchPaint {
+    fn listen(&self, listener: ListenerCallback) -> Subscription {
+        Subscription::joined(
+            self.position.listen(Rc::clone(&listener)),
+            self.colors.listen(listener),
+        )
+    }
+
+    fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
+        Subscription::joined(
+            self.position.listen_with_recovery(Rc::clone(&relay)),
+            Listenable::listen_with_recovery(&*self.colors, relay),
+        )
+    }
 }
 
 impl std::fmt::Debug for SwitchState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SwitchState")
-            .field("states", &self.states)
+            .field("states", self.control.states())
             .field("position", &self.position.value())
             .finish_non_exhaustive()
     }
@@ -279,33 +358,19 @@ impl StatefulView for Switch {
     type State = SwitchState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let initial = if self.value {
-            WidgetStates::from(WidgetState::Selected)
-        } else {
-            WidgetStates::NONE
-        };
         let position = AnimatedValue::builder(switch_position(self.value), self.motion.clone())
             .debug_label("Switch")
             .build_on(None)
             .expect("BUG: a switch position is 0 or 1, always finite");
-        // `Disabled` is seeded from the switch the well is given: the well's
-        // node writes the same value, and this build reads it first
-        // (ADR-0322 §3).
-        let initial = if self.is_interactive() {
-            initial
-        } else {
-            initial.with_state(WidgetState::Disabled)
-        };
-        let states = WidgetStatesController::new(initial);
-        // Fired from the listener, never from `build` (ADR-0018).
-        let rebuild = ctx.rebuild_handle();
-        let states_listener = states.listen(std::rc::Rc::new(move || {
-            rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
-        }));
+        let control = SelectionControl::mount(self.value, self.is_interactive(), ctx);
+        let paint = Rc::new(SwitchPaint {
+            position: position.animation(),
+            colors: Rc::clone(control.source()),
+        });
         SwitchState {
-            states,
-            _states_listener: states_listener,
+            control,
             position,
+            paint,
         }
     }
 }
@@ -329,15 +394,8 @@ impl ViewState<Switch> for SwitchState {
     }
 
     fn did_update_view(&mut self, old_view: &Switch, new_view: &Switch) {
-        // Seeded before this build reads it, from the switch the well is
-        // given; the well's node writes the same value (ADR-0322 §3).
-        if old_view.is_interactive() != new_view.is_interactive() {
-            self.states
-                .update(WidgetState::Disabled, !new_view.is_interactive());
-        }
-        if old_view.value != new_view.value {
-            self.states.update(WidgetState::Selected, new_view.value);
-        }
+        self.control
+            .update(new_view.value, new_view.is_interactive());
         let target = switch_position(new_view.value);
         if (old_view.value != new_view.value || old_view.motion != new_view.motion)
             && let Err(error) = self.position.retarget(target, new_view.motion.clone())
@@ -352,46 +410,23 @@ impl ViewState<Switch> for SwitchState {
 
     fn build(&self, view: &Switch, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = Theme::of(ctx);
-        let switch_theme = theme.switch_theme.clone();
         let colors = theme.color_scheme;
+        let theme_overlay = theme
+            .switch_theme
+            .as_ref()
+            .and_then(|theme| theme.overlay_color.clone());
+        self.control.compose(SwitchStyle {
+            active_thumb_color: view.active_thumb_color,
+            theme,
+        });
 
-        let states = self.states.value();
-
-        // Both ends of the toggle resolve against the live hover/focus/press/
-        // disabled states; the painter interpolates between them.
-        let resolve_end = |states: WidgetStates| SwitchColors {
-            thumb: resolve_switch_thumb_color(
-                view.active_thumb_color,
-                switch_theme.as_ref().and_then(|t| t.thumb_color.as_ref()),
-                &colors,
-                states,
-            ),
-            track: resolve_state_color(
-                switch_theme.as_ref().and_then(|t| t.track_color.as_ref()),
-                &states,
-            )
-            .unwrap_or_else(|| switch_default_track_color(&colors, states)),
-            track_outline: resolve_state_color(
-                switch_theme
-                    .as_ref()
-                    .and_then(|t| t.track_outline_color.as_ref()),
-                &states,
-            )
-            .unwrap_or_else(|| switch_default_track_outline_color(&colors, states)),
-        };
-        let off = resolve_end(states.without_state(WidgetState::Selected));
-        let on = resolve_end(states.with_state(WidgetState::Selected));
-
-        let theme_overlay = switch_theme.as_ref().and_then(|t| t.overlay_color.clone());
         let overlay_color = WidgetStateProperty::resolve_with(move |live_states: &WidgetStates| {
             resolve_state_color(theme_overlay.as_ref(), live_states)
                 .or_else(|| switch_default_overlay_color(&colors, *live_states))
         });
 
         let painter = SwitchPainter {
-            position: self.position.animation(),
-            off,
-            on,
+            paint: Rc::clone(&self.paint),
             rtl: Directionality::maybe_of(ctx) == Some(TextDirection::Rtl),
         };
 
@@ -406,7 +441,7 @@ impl ViewState<Switch> for SwitchState {
             )
             .shape(MaterialShape::Stadium)
             .overlay_color(overlay_color)
-            .states_controller(self.states.clone())
+            .states_controller(self.control.states().clone())
             .enabled(interactive)
             .focus_indicator(FocusIndicator::Halo)
             // Flutter's `Semantics(toggled: …, enabled: …)` around the switch:
@@ -556,16 +591,28 @@ struct SwitchColors {
     track_outline: Color,
 }
 
-/// Paints the switch's track (fill + border) and thumb at the animated
-/// toggle position, sampled at paint time, with no radial-reaction paint
-/// (the overlay comes from [`InkWell`] instead — see [`Switch`]'s
-/// "Overlay shape" section).
-#[derive(Debug, Clone)]
-struct SwitchPainter {
-    /// `0.0` off, `1.0` on; repaints this painter as it moves.
-    position: AnimatedValueView<f64>,
+impl SwitchColors {
+    const NONE: Self = Self {
+        thumb: Color::TRANSPARENT,
+        track: Color::TRANSPARENT,
+        track_outline: Color::TRANSPARENT,
+    };
+}
+
+/// The painted colours of both ends of the toggle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SwitchEnds {
     off: SwitchColors,
     on: SwitchColors,
+}
+
+/// Paints the switch's track (fill + border) and thumb at the animated
+/// toggle position, both read at paint with the colours, with no
+/// radial-reaction paint (the overlay comes from [`InkWell`] instead — see
+/// [`Switch`]'s "Overlay shape" section).
+#[derive(Debug)]
+struct SwitchPainter {
+    paint: Rc<SwitchPaint>,
     /// The thumb travels from the right end (off) to the left end (on).
     rtl: bool,
 }
@@ -574,11 +621,12 @@ impl CustomPainter for SwitchPainter {
     fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
         let size = ctx.size();
         let canvas = ctx.canvas();
+        let SwitchEnds { off, on } = self.paint.colors.record();
         // A spring may overshoot; the thumb stays on its track.
-        let t = self.position.value().clamp(0.0, 1.0);
-        let track_color = Color::lerp(self.off.track, self.on.track, t);
-        let track_outline_color = Color::lerp(self.off.track_outline, self.on.track_outline, t);
-        let thumb_color = Color::lerp(self.off.thumb, self.on.thumb, t);
+        let t = self.paint.position.value().clamp(0.0, 1.0);
+        let track_color = Color::lerp(off.track, on.track, t);
+        let track_outline_color = Color::lerp(off.track_outline, on.track_outline, t);
+        let thumb_color = Color::lerp(off.thumb, on.thumb, t);
         let thumb_radius =
             INACTIVE_THUMB_RADIUS + (ACTIVE_THUMB_RADIUS - INACTIVE_THUMB_RADIUS) * t;
 
@@ -619,14 +667,14 @@ impl CustomPainter for SwitchPainter {
     }
 
     fn should_repaint(&self, old_delegate: &dyn CustomPainter) -> bool {
-        // The position repaints through `repaint`; only the endpoints and
-        // direction come from a rebuild.
+        // The position and the colours repaint through `repaint`; only the
+        // direction comes from a rebuild.
         (old_delegate as &dyn Any)
             .downcast_ref::<Self>()
-            .is_none_or(|old| old.off != self.off || old.on != self.on || old.rtl != self.rtl)
+            .is_none_or(|old| old.rtl != self.rtl || !Rc::ptr_eq(&old.paint, &self.paint))
     }
 
     fn repaint(&self) -> Option<Rc<dyn Listenable>> {
-        Some(Rc::new(self.position.clone()))
+        Some(Rc::clone(&self.paint) as Rc<dyn Listenable>)
     }
 }
