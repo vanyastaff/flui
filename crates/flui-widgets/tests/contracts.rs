@@ -152,6 +152,7 @@ fn drag_and_drop() {
         "drag_and_drop",
         &[
             ("drag_and_drop::a_drag_drops_on_the_target_that_accepted_its_last_move", crate::drag_and_drop::a_drag_drops_on_the_target_that_accepted_its_last_move as fn()),
+            ("drag_and_drop::the_feedback_shows_over_a_popup", crate::drag_and_drop::the_feedback_shows_over_a_popup as fn()),
             ("drag_and_drop::a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it", crate::drag_and_drop::a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it),
             ("drag_and_drop::a_drag_the_os_takes_at_its_start_shows_no_feedback_in_the_window", crate::drag_and_drop::a_drag_the_os_takes_at_its_start_shows_no_feedback_in_the_window),
             ("drag_and_drop::escape_cancels_a_drag_in_its_window", crate::drag_and_drop::escape_cancels_a_drag_in_its_window),
@@ -1832,6 +1833,10 @@ fn animation_and_visibility() {
             ("animated_icon::reduced_motion_shows_the_target_frame", crate::animated_icon::reduced_motion_shows_the_target_frame),
             ("animated_icon::the_label_lives_on_the_icon", crate::animated_icon::the_label_lives_on_the_icon),
             ("animated_icon::icon_mirrors_under_rtl", crate::animated_icon::icon_mirrors_under_rtl),
+            ("live_color::text_that_names_no_colour_repaints_in_the_live_one", crate::live_color::text_that_names_no_colour_repaints_in_the_live_one),
+            ("live_color::an_animated_style_carries_the_live_colour", crate::live_color::an_animated_style_carries_the_live_colour),
+            ("live_color::a_replaced_colour_of_an_animated_style_does_not_animate", crate::live_color::a_replaced_colour_of_an_animated_style_does_not_animate),
+            ("live_color::icons_that_name_no_colour_repaint_in_the_live_one", crate::live_color::icons_that_name_no_colour_repaint_in_the_live_one),
             ("symbol_effect::each_effect_peaks_where_its_timing_says", crate::symbol_effect::each_effect_peaks_where_its_timing_says),
             ("symbol_effect::a_one_shot_effect_plays_per_change_and_repeat", crate::symbol_effect::a_one_shot_effect_plays_per_change_and_repeat),
             ("symbol_effect::a_repeating_effect_finishes_its_cycle_when_turned_off", crate::symbol_effect::a_repeating_effect_finishes_its_cycle_when_turned_off),

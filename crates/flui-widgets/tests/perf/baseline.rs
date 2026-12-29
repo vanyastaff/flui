@@ -42,6 +42,8 @@ const SCENARIOS: &[&str] = &[
     "setting_600_readers_signal",
     "slide_transition_tick",
     "sort_3000_equal_rows",
+    "spinner_among_100_observed_rows",
+    "spinner_among_300_observed_rows",
     "spinner_over_1000_rows",
     "spinner_over_100_observed_rows",
     "spinner_over_100_rows",

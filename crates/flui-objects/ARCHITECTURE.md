@@ -644,11 +644,23 @@ nonrectangular paths, as with ordinary path clips.
 `harness_physical_shape_clips_accessible_bounds_and_updates_without_layout`
 checks initial clipping and transitions through the mounted pipeline.
 
+### A paragraph and an icon read a live colour at paint
+
+`RenderParagraph::set_live_color` and `RenderIcon::set_live_color` take a `PaintValue<Color>` for the
+glyphs whose style names no fill (ADR-0423 §4). `LiveColor` (`text/live_color.rs`) holds the
+object's node, from which it takes the handle of the present attachment when it subscribes
+(`LocalRenderNode`), and the value with its subscription in one box that exists only while
+the value is live, so text of a fixed colour carries a pointer more and asks the heap for nothing.
+The paragraph paints through `TextPainter::paint_with_root_color`: the colour is no part of what is
+shaped or laid out, so a new one marks `PAINT` alone. The icon multiplies its opacity into the value
+as it paints. `harness_paragraph_follows_its_live_color` and `harness_icon_follows_its_live_color`
+hold the marks, the change of source and the detach.
+
 ### A physical surface reads a live colour or elevation at paint
 
 `RenderPhysicalModel` and `RenderPhysicalShape` take a `PaintValue` for the fill, the shadow
-colour and the elevation: ADR-0423 §3; this object and the M3 buttons that
-write its source are the ADR's first step. A `Live` value reads one field of its owner's
+colour and the elevation (ADR-0423 §3).
+A `Live` value reads one field of its owner's
 `PaintSource` through flui-painting's own reader, so no application code runs at paint.
 The object's `PaintSubscriptions` (`paint_subscriptions.rs`) holds its self-dirty handle and,
 inline, one subscription per distinct source its live values read, compared by its `Rc` and held
@@ -675,6 +687,17 @@ a setter while detached), `harness_physical_shape_swapped_live_value_resubscribe
 live case of `harness_physical_model_unusable_elevation_casts_no_shadow` pin it, and
 `a_slot_whose_listen_panicked_is_subscribed_by_the_next_follow` (`paint_subscriptions.rs`) the
 slot a panicking `listen` left empty.
+
+### A decorated box reads its fill and border at paint
+
+`RenderDecoratedBox::with_fill_and_border` takes a `PaintValue<FillAndBorder>`. A live one is a
+`Watched<LiveValue<_>>` field of the configuration, so `Mounted` subscribes it, hands the subscription
+over while the source and the field stay, and ends it at the removal; the relay is the subscription's
+one allocation. The box paints its decoration with the two parts replaced by what the source holds,
+and is hit by the decoration's shape, which neither part changes. The two are one value because they
+are one resolution of the control that writes them: two live values would be two subscriptions.
+`harness_decorated_box_live_fill_and_border_repaint_without_layout` and
+`harness_decorated_box_swapped_live_value_follows_the_new_source` hold it.
 
 ### An overflow clip is one answer, written when layout commits
 
@@ -1457,7 +1480,8 @@ items while it paints.
 `RenderSliverClip<S>` (`RenderSliverClipRect`, `RenderSliverClipRRect`) passes layout through
 to its child and then builds its shape over the sliver's maximum paint rectangle
 (`sliver/max_paint_rect.rs`, Flutter 3.50.1's `getMaxPaintRect`: the geometry's maximum paint
-extent from where the leading edge is now, `scroll_offset + cache_extent + cache_origin` where
+extent from where the leading edge is now, less what the sliver keeps pinned past its end
+(`SliverGeometry::pinned_extent`), `scroll_offset + cache_extent + cache_origin` where
 that extent is infinite, across the claimed cross-axis extent). Unless
 `ClipOverlapBehavior::None`, the leading edge moves to the end of a preceding pinned sliver's
 overlap by Flutter's `getClipOriginForOverlap`, and never past the opposite edge, so the shape
@@ -1669,15 +1693,16 @@ the sizing and the raycast the `Scene3dView` widget's tap callback uses, so a pi
 viewport the paint does (ADR-0436 §2). Pinned by
 `harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh`.
 
-It takes one optional child, the live surface of one instance's material (ADR-0438). With a
-`SurfaceBinding` the child is laid out tight at the binding's size, painted inside
-`PaintContext::with_mesh_surface` under the `MeshSurfaceId` the view minted at construction, and
-the painted scene binds that id as a `SurfaceContent::Layer` on the instance, so the child's
-subtree is recorded before the scene that samples it. A hit on the bound instance enters the child
-at the hit's `surface_2d_point` (`uv` times the binding's size) through a translation entry, then
-the view reports itself hit, so a widget in the child wins a gesture over the view's own `on_pick`.
-The child's paint transform and window geometry stay its flat layout at the view's origin.
-Pinned by `harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface`.
+Each child is the live surface of one instance's material (ADR-0438 §4). The child at an index is laid
+out tight at the size of the `SurfaceBinding` at that index, painted inside
+`PaintContext::with_mesh_surface` under the `MeshSurfaceId` the view minted for the binding, and the
+scene shown binds that id as a `SurfaceContent::Layer` on the instance, so the children's subtrees are
+recorded before the scene that samples them. A hit meets the meshes nearest first and enters the child of each, until one is hit, at the
+hit's `surface_2d_point` (`uv` times the binding's size) through a translation entry, then the view
+reports itself hit, so a widget in the child wins a gesture over the view's own `on_pick`. A child's
+paint transform and window geometry stay its flat layout at the view's origin.
+Pinned by `harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface` and
+`harness_scene3d_view_enters_the_child_of_the_nearest_mesh`.
 
 ### Assistive activation is a semantics action of the detector, not a handler object
 

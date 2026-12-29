@@ -1,10 +1,13 @@
 //! [`RichText`] — lays out and paints a tree of styled inline spans as one
 //! paragraph, with the widgets that stand among them.
 
+use std::rc::Rc;
+
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::RenderParagraph;
-use flui_painting::TextSizing;
+use flui_painting::styling::Color;
 use flui_painting::typography::{TextAlign, TextOverflow};
+use flui_painting::{PaintValue, TextSizing};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{BoxedView, RenderObjectContext, RenderView, impl_render_view};
@@ -55,6 +58,9 @@ pub struct RichText {
     /// presentation's, which only [`Text`](crate::Text) asks for.
     pub(super) text_sizing: Option<TextSizing>,
     pub(super) font_weight_adjustment: i32,
+    /// What draws the text that names no fill, read at paint; [`Text`](crate::Text) gives the
+    /// ambient one, held once for every text below.
+    pub(super) live_color: Option<Rc<PaintValue<Color>>>,
     pub(super) site: CreationSite,
 }
 
@@ -74,6 +80,7 @@ impl RichText {
             overflow: TextOverflow::Visible,
             text_sizing: Some(TextSizing::fixed()),
             font_weight_adjustment: 0,
+            live_color: None,
             site: CreationSite::here(),
         }
     }
@@ -151,6 +158,7 @@ impl RichText {
             | paragraph.set_overflow(self.overflow)
             | paragraph.set_text_sizing(self.text_sizing.clone())
             | paragraph.set_font_weight_adjustment(self.font_weight_adjustment)
+            | paragraph.set_live_color(self.live_color.as_deref().cloned())
     }
 }
 

@@ -1731,7 +1731,8 @@ pub(crate) struct BackdropOp {
     /// of the backdrop (ADR-0468); inline for the usual single step.
     pub(crate) chain: SmallVec<[ImageFilterPass; 1]>,
     pub(crate) blend: BlendMode,
-    /// Grouped filters read one backdrop snapshot per item list and pass.
+    /// Grouped filters read the backdrop where the first of them in an item
+    /// list and pass stands.
     pub(crate) group: Option<flui_layer::BackdropGroupKey>,
     /// The pass of a partial frame the filter was recorded in
     /// (`FramePainter::begin_region_pass`); `0` in a frame of one pass.

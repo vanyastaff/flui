@@ -73,8 +73,13 @@ pub struct SliverGeometry {
     /// Maximum extent this sliver could paint if unconstrained.
     pub max_paint_extent: f64,
 
-    /// Maximum extent that should block scrolling (for pinned elements).
+    /// The most of the viewport this sliver covers with what it pins while it is scrolled through.
     pub max_scroll_obstruction_extent: f64,
+
+    /// How much of the viewport this sliver keeps covered, in logical pixels, once its end has
+    /// scrolled past the edge it pins at: the obstruction of a pinned header, and `0.0` for a group
+    /// or a list, whose pinned children leave with it.
+    pub pinned_extent: f64,
 
     /// Cross-axis extent if this sliver affects cross-axis sizing.
     pub cross_axis_extent: Option<f64>,
@@ -109,6 +114,7 @@ impl Hash for SliverGeometry {
         canonical_bits_f64(self.layout_extent).hash(state);
         canonical_bits_f64(self.max_paint_extent).hash(state);
         canonical_bits_f64(self.max_scroll_obstruction_extent).hash(state);
+        canonical_bits_f64(self.pinned_extent).hash(state);
 
         if let Some(extent) = self.cross_axis_extent {
             canonical_bits_f64(extent).hash(state);
@@ -141,6 +147,7 @@ impl PartialEq for SliverGeometry {
                 self.max_scroll_obstruction_extent,
                 other.max_scroll_obstruction_extent,
             )
+            && same(self.pinned_extent, other.pinned_extent)
             && same_opt(self.cross_axis_extent, other.cross_axis_extent)
             && same(self.hit_test_extent, other.hit_test_extent)
             && self.visible == other.visible
@@ -168,6 +175,7 @@ impl SliverGeometry {
         layout_extent: 0.0,
         max_paint_extent: 0.0,
         max_scroll_obstruction_extent: 0.0,
+        pinned_extent: 0.0,
         cross_axis_extent: None,
         hit_test_extent: 0.0,
         visible: false,
@@ -204,6 +212,7 @@ impl SliverGeometry {
             layout_extent: paint_extent,
             max_paint_extent: paint_extent,
             max_scroll_obstruction_extent: 0.0,
+            pinned_extent: 0.0,
             cross_axis_extent: None,
             hit_test_extent: paint_extent,
             visible: paint_extent > 0.0,
@@ -229,6 +238,7 @@ impl SliverGeometry {
             layout_extent,
             max_paint_extent: paint_extent,
             max_scroll_obstruction_extent: 0.0,
+            pinned_extent: 0.0,
             cross_axis_extent: None,
             hit_test_extent: paint_extent,
             visible: paint_extent > 0.0,
@@ -251,6 +261,7 @@ impl SliverGeometry {
             layout_extent: 0.0,
             max_paint_extent: 0.0,
             max_scroll_obstruction_extent: 0.0,
+            pinned_extent: 0.0,
             cross_axis_extent: None,
             hit_test_extent: 0.0,
             visible: false,
@@ -321,11 +332,28 @@ impl SliverGeometry {
         self
     }
 
-    /// Sets max scroll obstruction extent (for pinned headers).
+    /// Sets the max scroll obstruction extent of a sliver that pins itself, and the
+    /// [`pinned_extent`](Self::pinned_extent) with it.
+    ///
+    /// A sliver whose pinned children leave with it narrows that with
+    /// [`with_pinned_extent`](Self::with_pinned_extent).
     #[inline]
     #[must_use]
     pub const fn with_max_scroll_obstruction(mut self, extent: f64) -> Self {
         self.max_scroll_obstruction_extent = extent;
+        self.pinned_extent = extent;
+        self
+    }
+
+    /// Sets how much of the viewport stays covered past the sliver's end.
+    ///
+    /// Call it after [`with_max_scroll_obstruction`](Self::with_max_scroll_obstruction), which
+    /// sets it to the same extent: `0.0` for a sliver whose pinned children leave with it, and the
+    /// value of the child for one that passes a child's obstruction on.
+    #[inline]
+    #[must_use]
+    pub const fn with_pinned_extent(mut self, extent: f64) -> Self {
+        self.pinned_extent = extent;
         self
     }
 
@@ -429,6 +457,9 @@ impl SliverGeometry {
         if !self.max_scroll_obstruction_extent.is_finite() {
             return Some("max_scroll_obstruction_extent is not finite");
         }
+        if !self.pinned_extent.is_finite() {
+            return Some("pinned_extent is not finite");
+        }
         if !self.hit_test_extent.is_finite() {
             return Some("hit_test_extent is not finite");
         }
@@ -450,6 +481,9 @@ impl SliverGeometry {
         }
         if self.max_scroll_obstruction_extent < 0.0 {
             return Some("max_scroll_obstruction_extent is negative");
+        }
+        if self.pinned_extent < 0.0 {
+            return Some("pinned_extent is negative");
         }
         if self.hit_test_extent < 0.0 {
             return Some("hit_test_extent is negative");
@@ -550,6 +584,10 @@ impl fmt::Debug for SliverGeometry {
                 "max_scroll_obstruction",
                 &self.max_scroll_obstruction_extent,
             );
+        }
+
+        if self.pinned_extent != self.max_scroll_obstruction_extent {
+            debug.field("pinned_extent", &self.pinned_extent);
         }
 
         if let Some(extent) = self.cross_axis_extent {

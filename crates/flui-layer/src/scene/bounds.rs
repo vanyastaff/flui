@@ -110,7 +110,7 @@ impl BoundsRefit {
             };
             let scope = taken.unwrap_or_else(|| {
                 let geometry = Geometry::new(next);
-                *reads += geometry.structural_len(node) as u64;
+                *reads += geometry.subtree_reads(node) as u64;
                 geometry.subtree_scope(node)
             });
             // What is not finite has no bound to store.

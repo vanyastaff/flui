@@ -293,7 +293,8 @@ the tree and applied the impact. A `by` field is swapped whatever the function a
 delegates cannot be compared. Only the derive implements the trait, and a `Box` of a configuration
 forwards it: its method is `#[doc(hidden)]`.
 
-- **`Watched<T>`** is a listened object without a value, alone in a field, in an `Option` or in a `Vec`.
+- **`Watched<T>`** is a listened object, alone in a field, in an `Option` or in a `Vec`. The field keeps no
+  value of it: a `LiveValue` (ADR-0423 §3) is read by the paint it marks.
   It holds its subscription while the node is mounted, and an update keeps that of a source that stays.
 - **`Tracked<V, T>`** is the value of an animation in a field, with the same subscription, and where the
   raster may draw the motion alone the track `T` of it (ADR-0439). A tick only marks. The value is read

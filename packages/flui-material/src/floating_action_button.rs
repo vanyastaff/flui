@@ -310,14 +310,15 @@ struct FabElevation {
 
 impl PaintedStyle for FabElevation {
     type Painted = (f64,);
+    type Composed = ();
 
     const UNRESOLVED: (f64,) = (0.0,);
 
     /// The elevation the surface paints, so that two a theme gives and the surface shows alike
     /// (`NaN`, one below zero) are one value to the source.
-    fn resolve(&self, states: WidgetStates) -> (f64,) {
+    fn resolve(&self, states: WidgetStates) -> (Self::Painted, ()) {
         let elevation = resolve_elevation(&states, self.enabled);
-        (RenderPhysicalModel::shadow_elevation(elevation),)
+        ((RenderPhysicalModel::shadow_elevation(elevation),), ())
     }
 }
 

@@ -160,6 +160,16 @@ pub(super) const PAGE: Page = Page {
             },
         },
         Story {
+            name: "looping(true): the first item follows the last one",
+            build: || {
+                Opened {
+                    item: 58,
+                    picker: |controller| picker(minutes(controller).looping(true)),
+                }
+                .boxed()
+            },
+        },
+        Story {
             name: "scroll_direction(Axis::Horizontal): the wheel lies on its side",
             build: || {
                 Opened {

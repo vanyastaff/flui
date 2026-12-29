@@ -2,6 +2,7 @@ mod editable;
 mod icon;
 mod inline_children;
 mod leaders;
+mod live_color;
 mod paragraph;
 mod runs;
 

@@ -332,6 +332,18 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
         None
     }
 
+    /// What stays painted over the leading edge once the child in `child_slot` is scrolled to it.
+    ///
+    /// Default: [`PinnedBefore::Nothing`](crate::traits::PinnedBefore::Nothing). See
+    /// [`RenderObject::pinned_before_child`].
+    fn pinned_before_child(
+        &self,
+        _child_slot: usize,
+        _parent_data: Option<&Self::ParentData>,
+    ) -> crate::traits::PinnedBefore {
+        crate::traits::PinnedBefore::Nothing
+    }
+
     /// Writes what this render object's last layout computed and keeps beyond its geometry.
     ///
     /// Default: nothing. See [`RenderObject::inspect_layout`].
@@ -507,6 +519,15 @@ where
         size: flui_foundation::geometry::Size,
     ) -> Option<crate::traits::SemanticsClip> {
         <T as RenderSliver>::describe_semantics_clip(self, child_slot, size)
+    }
+
+    fn pinned_before_child(
+        &self,
+        child_slot: usize,
+        parent_data: Option<&dyn crate::parent_data::ParentData>,
+    ) -> crate::traits::PinnedBefore {
+        let parent_data = parent_data.and_then(|data| data.downcast_ref::<T::ParentData>());
+        <T as RenderSliver>::pinned_before_child(self, child_slot, parent_data)
     }
 
     fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
