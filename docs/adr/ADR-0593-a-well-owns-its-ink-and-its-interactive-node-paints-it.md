@@ -77,23 +77,23 @@ timing and the state layer's alphas are Material's opinion and stay in `flui-mat
 ```rust
 /// What the control draws beside its child.
 #[affects(part = paint)]
-backdrop: Option<Box<PainterPart>>,
+drawing: Option<Box<Drawing>>,
 
-pub struct PainterPart { painter: Rc<dyn CustomPainter>, order: PaintOrder, /* its subscription */ }
+struct Drawing { painter: PainterPart, order: PaintOrder }
 pub enum PaintOrder { UnderChild, OverChild }
 ```
 
-`InteractiveNode::painter(painter, order)` sets it, private to the catalogs as the node is. The order
-of painting is: the painter under the child, the child, the painter over it, the focus ring.
+`InteractiveNode::drawing(painter, order)` sets it, private to the catalogs as the node is. The
+order of painting is: the drawing under the child, the child, the drawing over it, the focus ring.
 
-- **`PainterPart` is what `RenderCustomPaint` does for one painter, moved into a type both hold**: that
-  object holds two, its background and its foreground. It subscribes to `CustomPainter::repaint`
-  through the gated `RenderSubscription`, since a painter's listenable is the application's code; it
-  keeps the report that the painter's motion tracks rest; and replacing a painter asks the new one
-  `should_repaint`, so a rebuild while ink shows paints nothing by itself.
-- **It is watched as a part's sources are**: listened to on attach, silenced on detach and on a
-  replacement, in that order, and told when tracks settle (`Mounted`, `Watches`). An `Rc<dyn
-  CustomPainter>` has no equality, so the part states its change by `should_repaint` and not by `==`.
+- **`PainterPart` is one painter with what a render object keeps for it**, and `RenderCustomPaint`
+  holds two of the same type. It subscribes to `CustomPainter::repaint` through the gated
+  `RenderSubscription`, since a painter's listenable is the application's code; it keeps the report
+  that the painter's motion tracks rest; and replacing a painter asks the new one `should_repaint`, so
+  a rebuild while ink shows paints nothing by itself.
+- **It is watched as a part's sources are** (`Mounted`, `Watches`): listened to on attach, silenced on
+  detach and on a replacement, and told when tracks settle. An `Rc<dyn CustomPainter>` has no equality,
+  so the part writes its `RenderConfig` by hand and states its change by `should_repaint`, not by `==`.
 - **The node asks a painter to paint and nothing else.** `CustomPainter::hit_test`, `mouse_cursor` and
   `semantics_regions` are the node's own answers and are not read from it.
 

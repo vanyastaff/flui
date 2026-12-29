@@ -84,7 +84,8 @@ pub struct InteractiveNode {
     press: Option<Rc<dyn NodePress>>,
     focus: Option<FocusConfig>,
     focus_ring: bool,
-    drawing: Option<(Rc<dyn CustomPainter>, PaintOrder)>,
+    /// Shared: few nodes draw, and the view of one that does not holds a word for it.
+    drawing: Option<Rc<(Rc<dyn CustomPainter>, PaintOrder)>>,
     /// Shared, so a clone of the view copies no list.
     /// `None` while the node binds nothing, so such a node holds no list.
     actions: Option<Rc<Vec<(TypeId, ErasedAction)>>>,
@@ -766,7 +767,7 @@ impl InteractiveNode {
     /// (ADR-0593 §2).
     #[must_use]
     pub fn drawing(mut self, painter: Rc<dyn CustomPainter>, order: PaintOrder) -> Self {
-        self.drawing = Some((painter, order));
+        self.drawing = Some(Rc::new((painter, order)));
         self
     }
 
@@ -1073,7 +1074,7 @@ impl InteractiveNodeState {
                 .focus_node()
                 .is_some_and(|node| node.has_visible_focus());
         let style = self.ring_style.as_deref().copied();
-        let (painter, order) = view.drawing.clone().unzip();
+        let (painter, order) = view.drawing.as_deref().cloned().unzip();
         RenderInteractive::new(pointer)
             .with_semantics(self.semantics_part(
                 view,
