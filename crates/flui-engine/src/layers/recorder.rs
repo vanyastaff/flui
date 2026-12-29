@@ -5,6 +5,7 @@ use flui_foundation::{LayerFault, LeftOut, RasterCounters, geometry::Rect};
 use flui_layer::{
     Chunk, ClipRectLayer, EntryAddress, Layer, PopupView, SceneVersion, TransformLayer,
 };
+use flui_painting::DisplayList;
 use flui_painting::paint::Clip;
 
 use super::{
@@ -314,6 +315,16 @@ impl Recorder<'_, '_> {
         }
     }
 
+    /// Records `list`, of which no recording is kept, in a scope of its own (ADR-0463 §1).
+    fn record_list(&mut self, site: Site<'_>, list: &DisplayList) {
+        let scope = self.backend.painter_mut().begin_list();
+        dispatch_commands(list, self.backend);
+        match scope.finish(self.backend.painter_mut(), None) {
+            None => (self.backend.painter_mut()).note_recorded_chunk(list.bounds()),
+            Some(kind) => self.leave_out(site, kind, list.bounds()),
+        }
+    }
+
     fn enter_layer(&mut self, site: Site<'_>, layer: &Layer) -> Step {
         match layer {
             // On the popup's surface, not on this one (ADR-0536 §5).
@@ -326,16 +337,13 @@ impl Recorder<'_, '_> {
                 };
             }
             Layer::Picture(picture) => {
-                let scope = self.backend.painter_mut().begin_list();
-                dispatch_commands(picture.picture(), self.backend);
-                match scope.finish(self.backend.painter_mut(), None) {
-                    None => self
-                        .backend
-                        .painter_mut()
-                        .note_recorded_chunk(picture.picture().bounds()),
-                    Some(kind) => self.leave_out(site, kind, picture.picture().bounds()),
-                }
+                self.record_list(site, picture.picture());
                 return Step::Descend;
+            }
+            Layer::DecorationMotion(layer) => {
+                let at = self.backend.painter_mut().track_time();
+                self.record_list(site, &layer.picture_at(at));
+                return Step::SkipSubtree;
             }
             _ => {}
         }

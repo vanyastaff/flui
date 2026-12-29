@@ -1,5 +1,5 @@
-//! The motion of a value that is sent from one end to the next as a whole, a mesh or a lens: a track of
-//! runs that add up (ADR-0439 §2) where the raster side can draw it, run on the UI thread where it
+//! The motion of a value that is sent from one end to the next as a whole, a mesh, a lens or a
+//! decoration: a track of runs (ADR-0439 §2) where the raster side can draw it, run on the UI thread where it
 //! cannot.
 
 use std::fmt;
@@ -7,8 +7,10 @@ use std::rc::Rc;
 
 use flui_animation::{Animatable, Animation, MotionSpec, Vsync};
 use flui_foundation::geometry::Lerp;
-use flui_layer::{LensMix, LensTrack, MeshTrack, MotionTrack, TrackSample, TrackTime};
-use flui_painting::styling::MeshGradient;
+use flui_layer::{
+    DecorationTrack, LensMix, LensTrack, MeshTrack, MotionTrack, TrackSample, TrackTime,
+};
+use flui_painting::styling::{BoxDecoration, MeshGradient};
 use flui_scheduler::ClockSource;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::LifecycleContext;
@@ -16,7 +18,7 @@ use flui_view::prelude::LifecycleContext;
 use super::implicitly_animated::ImplicitMotion;
 use super::tracked_motion::{clock_of, raster_track};
 
-/// A track of runs that add up.
+/// A track that is sent on from what it shows.
 pub(crate) trait SentTrack: Clone + 'static {
     /// What the track moves.
     type Value: Clone + PartialEq + 'static;
@@ -38,6 +40,34 @@ pub(crate) trait SentTrack: Clone + 'static {
 
     /// The value at `at`.
     fn value_at(&self, at: TrackTime) -> Self::Value;
+}
+
+/// Any two decorations meet.
+impl SentTrack for DecorationTrack {
+    type Value = BoxDecoration;
+
+    fn meets(_begin: &BoxDecoration, _end: &BoxDecoration) -> bool {
+        true
+    }
+
+    fn between(begin: &BoxDecoration, end: &BoxDecoration, t: f64) -> BoxDecoration {
+        BoxDecoration::lerp(begin, end, t)
+    }
+
+    fn sent(
+        under_way: Option<&Self>,
+        shown: &BoxDecoration,
+        end: &BoxDecoration,
+        at: TrackTime,
+        fade: MotionTrack,
+    ) -> Option<Self> {
+        let under_way = under_way.map_or_else(|| Self::still(shown.clone()), Self::clone);
+        under_way.try_sent(end.clone(), at, fade).ok()
+    }
+
+    fn value_at(&self, at: TrackTime) -> BoxDecoration {
+        self.decoration_at(at)
+    }
 }
 
 /// Meshes meet on the same grid.
@@ -130,7 +160,8 @@ impl<T: SentTrack> Animatable for Ends<T> {
 ///
 /// A new end is stated as a track, with the animation held at that end, when the motion has a form the
 /// raster side evaluates and the clock runs in real time ([`Vsync::runs_in_real_time`]): each part of
-/// the value goes on from where it is, at its speed. Otherwise the tree moves it from the value shown,
+/// the value goes on from where it is, at its speed, but a decoration sent to one of other parts is held
+/// as it stands ([`DecorationTrack::try_sent`]). Otherwise the tree moves it from the value shown,
 /// at rest.
 pub(crate) struct SentMotion<T: SentTrack> {
     /// The two ends of a run the tree moves; the same one twice where a track draws the motion.

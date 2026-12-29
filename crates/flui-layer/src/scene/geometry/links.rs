@@ -363,24 +363,25 @@ mod tests {
     use std::sync::Arc;
 
     use flui_foundation::IdMint;
-    use flui_foundation::geometry::{Point, RRect, RSuperellipse, Size};
+    use flui_foundation::geometry::{DevicePixelRatio, Point, RRect, RSuperellipse, Size};
     use flui_painting::DisplayList;
     use flui_painting::paint::{
         BlendMode, Clip, ColorAdjustment, ColorFilter, ColorLut, ColorMatrix, FilterLength,
         FragmentProgram, Path, Shader, TileMode, UnitAmount,
     };
     use flui_painting::scene3d::MeshSurfaceId;
-    use flui_painting::styling::{Color, MeshGradient};
+    use flui_painting::styling::{BoxDecoration, Color, MeshGradient};
 
     use super::super::reach::outset;
     use super::super::scope::Scope;
     use super::*;
     use crate::{
         AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
-        ClipSuperellipseLayer, ColorFilterLayer, EffectReach, FollowerLayer, GroupComposite,
-        ImageFilterLayer, LayerLink, LeaderLayer, MeshMotionLayer, MeshSurfaceLayer, MeshTrack,
-        OffsetLayer, OpacityLayer, OverPopupsLayer, PictureLayer, PopupLayer, ShaderMaskLayer,
-        Spring, SpringTrack, TrackSample, TrackTime, TransformTrack,
+        ClipSuperellipseLayer, ColorFilterLayer, DecorationMotionLayer, DecorationTrack,
+        EffectReach, FollowerLayer, GroupComposite, ImageFilterLayer, LayerLink, LeaderLayer,
+        MeshMotionLayer, MeshSurfaceLayer, MeshTrack, OffsetLayer, OpacityLayer, OverPopupsLayer,
+        PictureLayer, PopupLayer, ShaderMaskLayer, Spring, SpringTrack, TrackSample, TrackTime,
+        TransformTrack,
     };
 
     const BOX: Rect<f64> = Rect {
@@ -410,6 +411,7 @@ mod tests {
             Layer::Popup(_) => 16,
             Layer::OverPopups(_) => 17,
             Layer::MeshMotion(_) => 18,
+            Layer::DecorationMotion(_) => 19,
         }
     }
 
@@ -557,6 +559,11 @@ mod tests {
             Layer::from(MeshMotionLayer::new(MeshTrack::still(
                 MeshGradient::try_even(2, [Color::RED; 4]).expect("two rows of two"),
             ))),
+            Layer::from(DecorationMotionLayer::new(
+                DecorationTrack::still(BoxDecoration::with_color(Color::RED)),
+                BOX,
+                DevicePixelRatio::ONE,
+            )),
         ];
         layers.extend(
             filters()
@@ -571,7 +578,7 @@ mod tests {
     /// kind of layer, stage of a filter and tile mode.
     #[test]
     fn effect_reach_is_the_coarse_form_of_each_layers_links() {
-        let mut kinds = [false; 19];
+        let mut kinds = [false; 20];
         for layer in layers() {
             kinds[kind(&layer)] = true;
             let answers: &[_] = match layer {
@@ -604,6 +611,6 @@ mod tests {
                 assert_eq!(layer.effect_reach(), widest, "{layer:?}");
             }
         }
-        assert_eq!(kinds, [true; 19], "a kind of layer has no row");
+        assert_eq!(kinds, [true; 20], "a kind of layer has no row");
     }
 }
