@@ -133,8 +133,7 @@ impl CopyLevels {
         let range = run.kind.range();
         let reads = reads(&run.kind);
         let whole = run.ink.unwrap_or_else(|| segment.ink_of(&run.kind));
-        // Shapes that share an edge leave no seam where one pass smooths both by its samples, and the image a
-        // copy is taken of holds none: such draws stay on the side of each copy they were recorded on.
+        // Draws that four samples smooth stay on the side of each copy they were recorded on (`are_smoothed`).
         if segment.run_draws_tessellated_edges(&run.kind) {
             run.ink = Some(whole);
             self.push(run, self.top);

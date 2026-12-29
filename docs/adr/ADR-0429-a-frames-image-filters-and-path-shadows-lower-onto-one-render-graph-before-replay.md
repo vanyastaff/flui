@@ -184,7 +184,9 @@ one each card of a page is a ground, such a quad and a label on it, and needs a 
 pixel give the same image in any order, so each draw has a level, the copies taken before it: the highest
 level under it, and one more for a quad that reads. None of the quads of a level lies on another, so they are one run, and
 a page needs as many copies as its highest pile of such quads. A run whose draws have several
-levels comes apart, which costs a draw call a piece and moves no instance. Past 1024 draws that wait for a
+levels comes apart, which costs a draw call a piece and moves no instance; past 8 pieces it stays one, of the highest
+level its draws have. Draws that four samples smooth stay on the side of each copy they were recorded on: shapes that
+share an edge leave no seam where one pass smooths both, and a copy holds none of its samples. Past 1024 draws that wait for a
 copy, all that follow wait for the copies of every one before, which bounds the walk.
 
 A copy is one box around the quads where they fill at least half of it, else a box for each. Every run of a

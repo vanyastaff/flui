@@ -96,9 +96,9 @@ fn a_page_of_layers_that_read_it_takes_one_copy() {
             }
         };
         let [apart, shared] = both(&mut stage, page);
-        let worst = farthest(&apart.pixels, &shared.pixels);
+        let (worst, ..) = farthest(&apart.pixels, &shared.pixels);
         // Apart, the round clips are masks, which tell the share of a cut pixel in steps of 1/64.
-        assert!(worst.0 <= 4, "{worst:?} levels off, x, y");
+        assert!(worst <= 4, "{worst} levels off");
         let work = shared.work;
         assert_eq!(
             (work.render_passes, work.texture_copies),
@@ -129,8 +129,8 @@ fn layers_on_each_other_read_one_another() {
         }
     };
     let [apart, shared] = both(&mut stage, stack);
-    let worst = farthest(&apart.pixels, &shared.pixels);
-    assert!(worst.0 <= 1, "{worst:?} levels off, x, y");
+    let (worst, ..) = farthest(&apart.pixels, &shared.pixels);
+    assert!(worst <= 1, "{worst} levels off");
     assert_eq!(shared.work.texture_copies, 5);
 }
 
@@ -148,8 +148,8 @@ fn layers_far_apart_copy_their_own_pixels() {
         }
     };
     let [apart, shared] = both(&mut stage, corners);
-    let worst = farthest(&apart.pixels, &shared.pixels);
-    assert!(worst.0 <= 1, "{worst:?} levels off, x, y");
+    let (worst, ..) = farthest(&apart.pixels, &shared.pixels);
+    assert!(worst <= 1, "{worst} levels off");
     assert_eq!(shared.work.texture_copies, 3);
 }
 
@@ -188,15 +188,16 @@ fn filters_nested_layers_and_shadows_read_what_is_under_them() {
         painter.restore();
     };
     let [apart, shared] = both(&mut stage, page);
-    let worst = farthest(&apart.pixels, &shared.pixels);
-    assert!(worst.0 <= 1, "{worst:?} levels off, x, y");
+    let (worst, ..) = farthest(&apart.pixels, &shared.pixels);
+    assert!(worst <= 1, "{worst} levels off");
     assert!(shared.work.render_passes < apart.work.render_passes);
 }
 
 /// Two shapes that share an edge between pixels leave no seam where a layer that reads what is under
 /// it lies under one of them alone: one pass smooths both.
 ///
-/// Red-check: order the draws whose edges four samples smooth by what is under them, as the others.
+/// Red-check: have `CopyLevels` order such draws by what is under them, as the others, or have
+/// `are_smoothed` answer `false`.
 #[test]
 fn shapes_that_share_an_edge_stay_in_one_pass() {
     let mut stage = Stage::new(SIZE);
@@ -220,14 +221,17 @@ fn shapes_that_share_an_edge_stay_in_one_pass() {
             painter,
             [(20.0, 30.0), (100.4, 30.0), (102.7, 100.0), (20.0, 100.0)],
         );
+        // A draw of another kind, so that the two are recorded in runs of their own.
+        let mark = Rect::from_xywh(10.0, 110.0, 20.0, 20.0);
+        painter.draw_rect(mark, &Paint::fill(Color::rgb(200, 90, 40)));
         shape(
             painter,
             [(100.4, 30.0), (180.0, 30.0), (180.0, 100.0), (102.7, 100.0)],
         );
     };
     let [apart, shared] = both(&mut stage, page);
-    let worst = farthest(&apart.pixels, &shared.pixels);
-    assert!(worst.0 <= 1, "{worst:?} levels off, x, y");
+    let (worst, ..) = farthest(&apart.pixels, &shared.pixels);
+    assert!(worst <= 1, "{worst} levels off");
 }
 
 /// Draws of one run that lie by turns on such a layer and beside it are not drawn one by one.
@@ -250,8 +254,8 @@ fn a_run_is_cut_into_few_pieces() {
         }
     };
     let [apart, shared] = both(&mut stage, page);
-    let worst = farthest(&apart.pixels, &shared.pixels);
-    assert!(worst.0 <= 1, "{worst:?} levels off, x, y");
+    let (worst, ..) = farthest(&apart.pixels, &shared.pixels);
+    assert!(worst <= 1, "{worst} levels off");
     assert_eq!(shared.work.draws, apart.work.draws, "{:?}", shared.work);
 }
 

@@ -70,6 +70,8 @@ struct Latest {
     since: usize,
     /// Whether its draws share their pass ([`joins`]).
     joins: bool,
+    /// How many copies are taken before it.
+    copies: usize,
     /// What its draws may change.
     ink: PixelBox,
 }
@@ -173,6 +175,7 @@ impl RunOrder {
         self.levels.order(segment);
         self.boxes.clear();
         let mut latest: [Option<Latest>; KINDS] = [None; KINDS];
+        let mut copies = 0;
         let mut kept = 0;
         let mut moved = false;
         for index in 0..segment.runs.len() {
@@ -183,10 +186,15 @@ impl RunOrder {
                 segment.holds_ink(&run.kind, ink),
                 "BUG: a run kept a box its draws have outgrown"
             );
+            copies += usize::from(matches!(run.kind, DrawRun::ReadingImage(_)));
             let joins = joins(segment, &run.kind);
             let last = latest[kind].as_mut().filter(|last| {
                 let first = &segment.runs[last.place];
-                last.joins && joins && follows(first, run) && cut_alike(first, run)
+                last.joins
+                    && joins
+                    && follows(first, run)
+                    && cut_alike(first, run)
+                    && (last.copies == copies || !are_smoothed(segment, [first, run]))
             });
             if let Some(last) = last {
                 let joined = last.ink.union(ink);
@@ -212,6 +220,7 @@ impl RunOrder {
                         place: kept,
                         since: self.boxes.len(),
                         joins,
+                        copies,
                         ink: joined,
                     };
                     segment.runs.swap(kept, index);
@@ -226,6 +235,7 @@ impl RunOrder {
                 place: kept,
                 since: self.boxes.len(),
                 joins,
+                copies,
                 ink,
             });
             segment.runs.swap(kept, index);
@@ -367,6 +377,13 @@ fn cut_alike(last: &RecordedRun, next: &RecordedRun) -> bool {
         [true, true] => last.clip == next.clip,
         _ => false,
     }
+}
+
+/// Whether four samples smooth the edges of a draw of `runs`. Shapes that share an edge leave no seam where
+/// one pass smooths both, and the image a copy is taken of holds none of its samples: such draws stay on
+/// the side of each copy they were recorded on.
+fn are_smoothed(segment: &DrawSegment, runs: [&RecordedRun; 2]) -> bool {
+    (runs.iter()).any(|run| segment.run_draws_tessellated_edges(&run.kind))
 }
 
 /// Whether a draw of `run` may name a slot.
