@@ -25,8 +25,8 @@ pub(crate) const W_MIN: f64 = 1.0 / 1024.0;
 pub(crate) const W_MAX: f64 = 256.0;
 
 /// A convex polygon in homogeneous coordinates: a quad, with a corner more for
-/// each plane it is cut by, six at the most (`record::card_window`).
-pub(crate) type Polygon = SmallVec<[DVec3; 10]>;
+/// each plane it is cut by.
+type Polygon = SmallVec<[DVec3; 10]>;
 
 /// A projective map between two planes in device pixels, and its inverse.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -163,7 +163,7 @@ fn corners(rect: Rect<f64>) -> [DVec2; 4] {
 /// The part of convex `polygon` where `distance` is at least zero
 /// (Sutherland-Hodgman against one plane). A homogeneous edge is linear in its
 /// parameter, so the crossing is interpolated before any divide.
-pub(crate) fn clip(polygon: &[DVec3], distance: impl Fn(DVec3) -> f64) -> Polygon {
+fn clip(polygon: &[DVec3], distance: impl Fn(DVec3) -> f64) -> Polygon {
     let mut kept = Polygon::new();
     for (index, &current) in polygon.iter().enumerate() {
         let next = polygon[(index + 1) % polygon.len()];

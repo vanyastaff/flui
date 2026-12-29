@@ -412,3 +412,64 @@ fn two_surfaces_of_a_scene_cross_by_depth() {
         );
     }
 }
+
+/// A surface shown seven times as large as it is laid out keeps its edge, where one rasterised at
+/// its own size has a texel of the edge over seven pixels (ADR-0568).
+///
+/// Red-check: leave the layer's zoom out of `begin_mesh_surface`.
+#[test]
+fn a_magnified_surface_keeps_its_edges() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let size = Size::new(10.0, 10.0);
+    let id = MeshSurfaceId::mint();
+    let shown = scene(id).with_layer_surface(0, LayerSurface::new(id, size));
+    let zoom = shown.surface_zoom(0, size, VIEW.size());
+    assert_eq!(zoom, [8.0, 8.0], "72 pixels over 10 units, in steps");
+    // The pixels of a row that show neither half.
+    let blurred = |zoom: [f64; 2]| {
+        let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let bounds = Rect::from_origin_size(VIEW.min, size);
+        let mut child = Canvas::new();
+        for (x, color) in [(0.0, Color::RED), (5.0, Color::GREEN)] {
+            let half = Rect::from_xywh(bounds.left() + x, bounds.top(), 5.0, 10.0);
+            child.draw_rect(half, &Paint::fill(color));
+        }
+        let mut view = Canvas::new();
+        view.draw_scene3d(VIEW, shown.clone());
+        let mut content = BoundaryContent::builder();
+        let layer = MeshSurfaceLayer::new(id, bounds, VIEW).with_zoom(zoom);
+        content.push_effect(Effect::from(layer), RenderId::new(3), 0);
+        for (at, canvas) in [(3, child), (2, view)] {
+            let version = writer.next_content_version().expect("a content version");
+            let chunk = Chunk::new(RenderId::new(at), 0, version, canvas.finish());
+            content.chunk(Arc::new(chunk));
+            if at == 3 {
+                content.pop_effect();
+            }
+        }
+        writer.push(SceneOp::Publish {
+            node: root,
+            content: Arc::new(content.finish()),
+        });
+        owner.apply(SURFACE).expect("the scene applies");
+        capture.apply_damage(DamageRegion::Full(flui_layer::FullReason::FirstFrame));
+        capture
+            .render_scene(&Scene::from_version(owner.current().clone()))
+            .expect("the frame renders");
+        let pixels = capture.read_rgba().expect("readback");
+        (LEFT.0..=RIGHT.0)
+            .map(|x| px(&pixels, (x, LEFT.1)))
+            .filter(|pixel| !shows(*pixel, 0) && !shows(*pixel, 1))
+            .count()
+    };
+    let (sharp, soft) = (blurred(zoom), blurred([1.0; 2]));
+    assert!(
+        sharp <= 2 && soft >= 4,
+        "{sharp} pixels between the halves, and {soft} at the surface's own size"
+    );
+}

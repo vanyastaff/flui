@@ -38,6 +38,9 @@ pub struct PipelineProbes {
     /// ratio or the window is another. The watches are the cell's, so an owner put into a cell in
     /// place of another counts on from its total.
     pub leaders_read: u64,
+    /// Followers whose place in an applied scene was resolved for hit tests: those its patch moved
+    /// and those of the boundaries painted, and every one where the scene before was not read.
+    pub followers_read: u64,
     /// Children a paint walk came to one by one, whatever it did with them. Those a paint steps over by
     /// blocks (ADR-0490 §5) are not among them, and no other count tells the two apart.
     pub children_looked_at: u64,
@@ -58,6 +61,7 @@ impl PipelineProbes {
                 .hit_test_child_rects_read
                 .saturating_sub(before.hit_test_child_rects_read),
             leaders_read: self.leaders_read.saturating_sub(before.leaders_read),
+            followers_read: self.followers_read.saturating_sub(before.followers_read),
             children_looked_at: self
                 .children_looked_at
                 .saturating_sub(before.children_looked_at),
@@ -96,12 +100,13 @@ impl ProbeTotals {
         bump(&self.children_looked_at);
     }
 
-    fn read(&self, leaders: &LeaderWatchTotals) -> PipelineProbes {
+    fn read(&self, leaders: &LeaderWatchTotals, followers_read: u64) -> PipelineProbes {
         PipelineProbes {
             render_objects_created: self.render_objects_created.get(),
             hit_test_nodes_visited: self.hit_test_nodes_visited.get(),
             hit_test_child_rects_read: self.hit_test_child_rects_read.get(),
             leaders_read: leaders.leaders_read.get(),
+            followers_read,
             children_looked_at: self.children_looked_at.get(),
         }
     }
@@ -129,6 +134,9 @@ impl PipelineOwner {
     /// What this owner has inserted, hit-tested and read of its scenes since it was made; see [`PipelineProbes`].
     #[must_use]
     pub fn probes(&self) -> PipelineProbes {
-        self.probes.read(&self.leader_watches.probes)
+        self.probes.read(
+            &self.leader_watches.probes,
+            self.follower_places.followers_read,
+        )
     }
 }

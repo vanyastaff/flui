@@ -4,7 +4,7 @@
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::inspect::Inspect;
 use flui_rendering::RenderResult;
-use flui_rendering::layout::{BoxLayout, KidsOf, One, Render, RenderConfig, Room};
+use flui_rendering::layout::{BoxLayout, Cx, KidsOf, One, Render, RenderConfig, Room};
 use flui_rendering::protocol::BoxProtocol;
 
 #[derive(RenderConfig, Inspect)]
@@ -15,7 +15,7 @@ impl Render for RenderTwice {
 }
 
 impl BoxLayout for RenderTwice {
-    fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+    fn layout(&self, room: Room, child: KidsOf<'_, Self>, _: &mut Cx<'_, Self>) -> RenderResult<Size> {
         let child = child.expect("a child");
         let first = child.layout(room)?;
         let second = child.layout(room)?;

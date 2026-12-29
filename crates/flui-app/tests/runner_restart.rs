@@ -449,16 +449,18 @@ fn a_restart_cancels_and_joins_the_earlier_applications_tasks() {
     type Kept = Arc<CrossThreadMutex<Option<(flui_app::TaskSpawner, flui_app::TaskHandle<()>)>>>;
     let kept: Kept = Arc::default();
     let ended = Arc::new(AtomicBool::new(false));
+    let (starts, started) = std::sync::mpsc::channel();
     let service = {
         let (kept, ended) = (Arc::clone(&kept), Arc::clone(&ended));
         ServiceDefinition::new(
             "spawns",
             ServiceLifetime::StopsWithLastWindow,
             move |context| {
-                let ended = Arc::clone(&ended);
+                let (ended, starts) = (Arc::clone(&ended), starts.clone());
                 let task = context
                     .spawner()
                     .spawn_compute("until cancelled", move |task| {
+                        starts.send(()).expect("the test waits for it");
                         while !task.is_cancelled() {
                             std::thread::sleep(std::time::Duration::from_millis(1));
                         }
@@ -490,6 +492,9 @@ fn a_restart_cancels_and_joins_the_earlier_applications_tasks() {
         note(&Lives::new()),
     );
     let (spawner, task) = kept.lock().take().expect("the service spawned its task");
+    // A task still in the lane's queue would be cancelled without a run.
+    let started = started.recv_timeout(std::time::Duration::from_secs(30));
+    started.expect("the task runs");
     assert!(!ended.load(Ordering::SeqCst), "the task runs");
 
     hook.load(version(2, 2));
@@ -1412,7 +1417,9 @@ fn named_by_the_agent(endpoint: &str, token: &str) -> [String; 2] {
             .expect("a line of text");
         serde_json::from_str(&answer).expect("a line of JSON")
     };
-    let hello = ask(json!({ "hello": { "token": token, "protocol": protocol } }));
+    // An observer needs no seat, which the connection before this one may not have left yet.
+    let hello = json!({ "token": token, "protocol": protocol, "role": "observer" });
+    let hello = ask(json!({ "hello": hello }));
     assert!(hello["hello"].is_object(), "{hello}");
     let build = ask(json!({ "id": 1, "method": "app.build", "params": {} }));
     let config = ask(json!({ "id": 2, "method": "app.config", "params": {} }));

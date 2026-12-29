@@ -21,9 +21,9 @@
 //! controller run twice (forward to completion, then reverse) is ticked from the
 //! second run's own start instead of snapping to its target on the first frame.
 
-use flui_foundation::BuildPhase;
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::panic::{FailureClass, RecoveryScope};
+use flui_foundation::{BuildPhase, ChangeNotifier, ListenerCallback, Subscription};
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::rc::{Rc, Weak};
@@ -317,6 +317,11 @@ struct VsyncInner {
     /// Whether runs on the presentation this registry ticks for move with the frame clock, as
     /// its [`VsyncDriver`] says; a registry without a word reads its parent's.
     real_time: Option<bool>,
+    /// Told when [`Vsync::runs_in_real_time`] may answer otherwise than before; made by the first
+    /// that listens.
+    pace: Option<Rc<ChangeNotifier>>,
+    /// Whether `real_time` changed since those that listen were told.
+    pace_due: bool,
     request_frame: Option<Rc<dyn Fn()>>,
     next_id: u64,
     closed: bool,
@@ -585,8 +590,16 @@ impl Vsync {
         if child.has_frame_demand(tick) {
             registration.request_frame(&mut retirement.scope());
         }
+        let told = !retirement.has_failure();
+        if told {
+            child.tell_pace(&mut retirement.scope());
+        }
         if retirement.has_failure() {
             retirement.run(|| self.detach_child(&registration));
+            if told {
+                // The others heard of a parent that is gone again.
+                child.tell_pace(&mut retirement.scope());
+            }
         }
         retirement.finish();
         Ok(registration)
@@ -646,8 +659,57 @@ impl Vsync {
     }
 
     /// See [`VsyncDriver::set_real_time`].
-    pub(crate) fn set_real_time(&self, real_time: bool) {
-        self.inner.borrow_mut().real_time = Some(real_time);
+    pub(crate) fn set_real_time(&self, real_time: bool) -> bool {
+        let changed = {
+            let mut inner = self.inner.borrow_mut();
+            let changed = inner.real_time.replace(real_time) != Some(real_time);
+            inner.pace_due |= changed;
+            changed
+        };
+        let mut told = Vec::new();
+        if changed {
+            self.collect_pace(&mut told);
+        }
+        !told.is_empty()
+    }
+
+    /// See [`VsyncDriver::tell_pace_with_recovery`].
+    pub(crate) fn tell_pace_due(&self, retirement: &mut RecoveryScope<'_>) {
+        let due = std::mem::take(&mut self.inner.borrow_mut().pace_due);
+        if due {
+            self.tell_pace(retirement);
+        }
+    }
+
+    /// Calls `listener` after each change that may alter [`runs_in_real_time`](Self::runs_in_real_time):
+    /// of the motion clock's rate or policy, at the start of the presentation's next frame, and at
+    /// once of a mute here or above and where this registry or one above it is attached. A motion
+    /// stated once and drawn without end by the raster side has no frame of its own to read the
+    /// answer in.
+    ///
+    /// Detaching a registry tells nobody: what runs on it is leaving, or is told as it is attached
+    /// again.
+    pub fn listen_pace(&self, listener: ListenerCallback) -> Subscription {
+        let pace = Rc::clone(self.inner.borrow_mut().pace.get_or_insert_default());
+        pace.listen(listener)
+    }
+
+    /// Tells those that listen to the pace here and below, with no registry borrowed; one that
+    /// fails keeps none of the others from it.
+    fn tell_pace(&self, retirement: &mut RecoveryScope<'_>) {
+        let mut told = Vec::new();
+        self.collect_pace(&mut told);
+        for pace in told {
+            retirement.run(|| pace.notify_listeners());
+        }
+    }
+
+    fn collect_pace(&self, into: &mut Vec<Rc<ChangeNotifier>>) {
+        let inner = self.inner.borrow();
+        into.extend(inner.pace.clone().filter(|pace| pace.has_listeners()));
+        for registered in &inner.children {
+            registered.child.collect_pace(into);
+        }
     }
 
     /// Whether a run started here now moves with the frame clock for as long as it states, so
@@ -776,17 +838,19 @@ impl Vsync {
             inner.muted = muted;
             changed
         };
-        if changed {
-            self.invalidate_walks();
+        if !changed {
+            return;
         }
-        if changed && !muted {
+        self.invalidate_walks();
+        let mut retirement = Retirement::new();
+        if !muted {
             self.clear_quiet_chain();
+            if self.has_frame_demand(None) {
+                Self::request_frame_from(&self.inner, &mut retirement.scope());
+            }
         }
-        if changed && !muted && self.has_frame_demand(None) {
-            let mut retirement = Retirement::new();
-            Self::request_frame_from(&self.inner, &mut retirement.scope());
-            retirement.finish();
-        }
+        self.tell_pace(&mut retirement.scope());
+        retirement.finish();
     }
 
     /// Include one-shot settlement and resumption in wake demand, without
@@ -886,6 +950,7 @@ impl Vsync {
     ) {
         // A tick can resume a parked run anywhere below the root it reaches.
         self.clear_quiet_chain();
+        self.tell_pace_due(retirement);
         retirement.run_with(|retirement| {
             let authority = self.frame_authority();
             self.tick_all_with_retirement(*tick, &authority, None, retirement);

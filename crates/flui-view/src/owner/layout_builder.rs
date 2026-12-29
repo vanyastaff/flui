@@ -683,6 +683,9 @@ impl BuildOwner {
         // The nodes marked for layout, or with an animation to read, by the passes since the last that
         // built something.
         let mut noted = NotedLayouts::default();
+        // Builds that waited before the first pass are asked for by the application, and so are the
+        // layouts they lead to. Any other build here answers a layout.
+        let is_built_from_outside = self.has_dirty_elements();
         let converged: Result<
             FixpointEnd,
             flui_foundation::TreeError<flui_rendering::error::RenderError>,
@@ -706,23 +709,31 @@ impl BuildOwner {
                 // builder inside a lazy item and a lazy list inside a layout
                 // builder each need the other's output laid out before the
                 // frame can settle. `|`, not `||`, on purpose.
-                let service = owner.service_layout_builders_in_pass(tree, pipeline);
-                // The lazy seam has its own budget. A lazy band that needs
-                // more passes than the budget is content — an estimate so far
-                // from the measured extents that the band keeps growing.
-                // Past the budget the loop stops servicing, converges on the
-                // layout builders alone, and the frame's post-`run_frame`
-                // call defers the rest to the next frame: the old multi-frame
-                // settle as the fallback.
-                let serviced_lazy_children = if lazy_passes < owner.lazy_band_pass_budget {
-                    let did_work = owner.service_child_requests_between_passes(tree, pipeline);
-                    if did_work {
-                        lazy_passes += 1;
-                    }
-                    did_work
+                let mut build = || {
+                    let service = owner.service_layout_builders_in_pass(tree, pipeline);
+                    // The lazy seam has its own budget. A lazy band that needs
+                    // more passes than the budget is content: an estimate so far
+                    // from the measured extents that the band keeps growing.
+                    // Past the budget the loop stops servicing, converges on the
+                    // layout builders alone, and the frame's post-`run_frame`
+                    // call defers the rest to the next frame: the old multi-frame
+                    // settle as the fallback.
+                    let serviced_lazy_children = if lazy_passes < owner.lazy_band_pass_budget {
+                        let did_work = owner.service_child_requests_between_passes(tree, pipeline);
+                        if did_work {
+                            lazy_passes += 1;
+                        }
+                        did_work
+                    } else {
+                        lazy_budget_exhausted = true;
+                        false
+                    };
+                    (service, serviced_lazy_children)
+                };
+                let (service, serviced_lazy_children) = if is_built_from_outside {
+                    build()
                 } else {
-                    lazy_budget_exhausted = true;
-                    false
+                    pipeline.answering_layout(&mut build)
                 };
                 let outcome = classify_pass(
                     &service,
@@ -773,7 +784,7 @@ impl BuildOwner {
             // is gone before anything paints, hit-tests, or assembles
             // semantics over it. The wanted children stay with their render
             // objects for the post-frame service, as the deferral intends.
-            self.service_child_requests_evict_only(tree, pipeline);
+            pipeline.answering_layout(|| self.service_child_requests_evict_only(tree, pipeline));
         }
         // Lazy eviction runs first, so the error below reports a tree that is
         // ready to paint, and no checkout or lock is held when a subscriber

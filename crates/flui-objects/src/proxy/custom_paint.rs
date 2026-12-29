@@ -42,7 +42,7 @@ use crate::subscription::RenderSubscription;
 // NOT `Clone`: this render object holds live per-node lifecycle state (a
 // `LocalRenderInvalidationHandle` bound to its `RenderId` plus repaint-`Listenable`
 // subscription ids). Cloning would duplicate ids the clone does not own,
-// so — like `RenderAnimatedSize` (the ADR-0013 sibling) — it is move-only.
+// so it is move-only.
 #[derive(Debug)]
 pub struct RenderCustomPaint {
     /// Painted behind the child.

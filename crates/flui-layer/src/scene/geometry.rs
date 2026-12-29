@@ -18,13 +18,14 @@ mod reach;
 mod scope;
 mod to_surface;
 
+use std::cell::Cell;
+
 use flui_foundation::geometry::Matrix4;
 use smallvec::SmallVec;
 
 use self::chain::landed;
 pub(crate) use self::chain::map_out_spread;
 pub(crate) use self::chain::{Chain, ContentLanding, Steps};
-pub(crate) use self::followers::Watch;
 pub(crate) use self::links::{Link, Links};
 pub(crate) use self::reach::Reach;
 pub(crate) use self::scope::Scope;
@@ -74,8 +75,8 @@ pub(crate) type Sweeps = SmallVec<[Option<Sweep>; 1]>;
 #[derive(Clone, Copy)]
 pub(crate) struct Geometry<'v> {
     pub(super) version: &'v VersionInner,
-    /// What the resolutions it makes report, when a patch is being read.
-    watch: Option<&'v Watch<'v>>,
+    /// Counts the follower resolutions it makes, nested ones included, when a patch is being read.
+    resolutions: Option<&'v Cell<u64>>,
     /// Whether a follower under [`LeaderClip::Hide`](crate::LeaderClip::Hide) whose leader's anchor a
     /// clip on the leader's chain leaves out resolves to nothing, as the
     /// renderer draws it. A footprint reader leaves it shown and over-reports.
@@ -88,7 +89,7 @@ impl<'v> Geometry<'v> {
     pub(crate) fn new(version: &'v VersionInner) -> Self {
         Self {
             version,
-            watch: None,
+            resolutions: None,
             clip_hides: false,
             moment: Moment::Any,
         }
@@ -99,19 +100,17 @@ impl<'v> Geometry<'v> {
     pub(crate) fn shown(version: &'v VersionInner) -> Self {
         Self {
             version,
-            watch: None,
+            resolutions: None,
             clip_hides: true,
             moment: Moment::Any,
         }
     }
 
-    /// A reader whose follower resolutions report to `watch`.
-    pub(crate) fn watching(version: &'v VersionInner, watch: &'v Watch<'v>) -> Self {
+    /// The same reader, whose follower resolutions add to `resolutions`.
+    pub(crate) fn counted(self, resolutions: &'v Cell<u64>) -> Self {
         Self {
-            version,
-            clip_hides: false,
-            watch: Some(watch),
-            moment: Moment::Any,
+            resolutions: Some(resolutions),
+            ..self
         }
     }
 

@@ -8,7 +8,7 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::paint::Clip;
 use flui_rendering::RenderResult;
 use flui_rendering::layout::{
-    BoxLayout, Hooks, Kept, KidsOf, One, Render, RenderConfig, Room, Tracked,
+    BoxLayout, Cx, Hooks, Kept, KidsOf, One, Render, RenderConfig, Room, Tracked,
 };
 use flui_rendering::protocol::BoxProtocol;
 
@@ -74,7 +74,12 @@ impl Render for RenderAnimatedInset {
 }
 
 impl BoxLayout for RenderAnimatedInset {
-    fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+    fn layout(
+        &self,
+        room: Room,
+        child: KidsOf<'_, Self>,
+        _: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size> {
         let rect = self.rect();
         let insets = EdgeInsets {
             left: rect.left,
@@ -93,8 +98,8 @@ impl BoxLayout for RenderAnimatedInset {
         };
         // Up to `f64::MAX`: a box publishes no infinite size.
         Ok(room.clamp(Size::new(
-            (inside.width + insets.horizontal_total()).min(f64::MAX),
-            (inside.height + insets.vertical_total()).min(f64::MAX),
+            (inside.width + insets.horizontal_total()).clamp(0.0, f64::MAX),
+            (inside.height + insets.vertical_total()).clamp(0.0, f64::MAX),
         )))
     }
 }

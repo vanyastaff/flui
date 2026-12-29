@@ -179,7 +179,7 @@ pub(crate) struct InboxState {
     /// Whether a panic of the slot was held since its last settlement and
     /// the owner has not taken it.
     pub(crate) panicked: bool,
-    /// The frame and the tick the slot drew its last moving track at rest at, not taken by the
+    /// The frame and the tick the slot last drew a track come to rest at, not taken by the
     /// owner yet (ADR-0439 §6). A later one replaces it: the owner reads where the screen stands.
     pub(crate) track_settled: Option<TrackSettled>,
     /// Whether the ticks of the slot's scene ended with its tracks on their way, and no frame was

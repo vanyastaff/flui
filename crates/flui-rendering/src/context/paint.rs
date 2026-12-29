@@ -57,6 +57,7 @@ use flui_layer::{
 use flui_painting::paint::{BlendMode, Clip, Shader};
 use flui_painting::{Canvas, DamageExtent, DisplayList, MeasuringCanvas, RecordingCanvas};
 
+use crate::delegates::InkMotion;
 use crate::pipeline::{TextContextMut, TextSource, lend_text};
 use crate::traits::{PaintClip, PaintOpacity, PaintTransform};
 
@@ -235,6 +236,8 @@ pub enum FragmentScope {
         bounds: Rect<f64>,
         /// The box the scene is drawn over, in node-local coordinates.
         viewport: Rect<f64>,
+        /// How many times its size the surface's offscreen is, on each axis.
+        zoom: [f64; 2],
     },
     /// What goes over the popups (`RenderOverPopups`): everything inside is drawn in the window
     /// and over the page of each popup it crosses (ADR-0536 §5).
@@ -926,6 +929,15 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
+    /// Draws with `draw` ink of this node's own that moves by `motion`: recorded once and drawn by
+    /// the raster side at each tick (ADR-0439 §2). [`InkMotion`] says in what order its parts apply.
+    ///
+    /// A track that settles stays in the scene until the node paints without it: a node whose
+    /// motion ends answers [`RenderBox::track_settled`](crate::traits::RenderBox::track_settled).
+    pub fn draw_in_motion(&mut self, motion: &InkMotion, draw: impl FnOnce(&mut Canvas)) {
+        (self.rec).within(motion.scopes(), |recorder| draw(recorder.canvas()));
+    }
+
     /// Samples and filters the backdrop behind everything recorded inside
     /// `f`, then paints `f`'s content on top (`RenderBackdropFilter`).
     ///
@@ -985,17 +997,20 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// Records everything painted inside `f` as the surface `id` of a mesh in this node's
     /// scene, laid out over `surface` from the node's origin, instead of at its place in the
     /// boundary (`RenderScene3dView`, ADR-0438). The scene drawn over this node's box after the
-    /// scope samples it through a material that names `id`.
+    /// scope samples it through a material that names `id`. Its offscreen is `zoom` times as large
+    /// as `surface` on each axis (`Scene3d::surface_zoom`, ADR-0568).
     pub fn with_mesh_surface(
         &mut self,
         id: flui_painting::scene3d::MeshSurfaceId,
         surface: Size<f64>,
+        zoom: [f64; 2],
         f: impl FnOnce(&mut Self),
     ) {
         self.rec.push_scope(FragmentScope::MeshSurface {
             id,
             bounds: Rect::from_origin_size(Point::ZERO, surface),
             viewport: Rect::from_origin_size(Point::ZERO, self.size),
+            zoom,
         });
         f(self);
         self.rec.pop_scope();

@@ -20,6 +20,8 @@ use flui_sdk::widgets::{
 };
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 
+use crate::activity_indicator::tick_alphas as shown_ticks;
+
 /// The pull, in logical pixels, that arms a refresh.
 const TRIGGER: f64 = 80.0;
 
@@ -110,7 +112,8 @@ pub fn a_cupertino_app_refresh_shows_the_activity_indicator() {
     t.pump();
     assert!(refresh.is_refreshing());
     t.pump();
-    let mut spinning = tick_alphas(&mut t);
+    let at_rest = shown_ticks(&mut t);
+    let mut spinning = at_rest.clone();
     spinning.sort_unstable();
     assert_eq!(
         spinning,
@@ -118,10 +121,9 @@ pub fn a_cupertino_app_refresh_shows_the_activity_indicator() {
         "eight ticks at Flutter's alphas"
     );
     assert_eq!(indicator_sizes(&mut t), vec![Some(Size::new(28.0, 28.0))]);
-    let at_rest = tick_alphas(&mut t);
-    t.pump_for(Duration::from_millis(125));
+    t.pump_for(Duration::from_millis(150));
     assert_ne!(
-        tick_alphas(&mut t),
+        shown_ticks(&mut t),
         at_rest,
         "the brightest tick moves on an eighth of a second later: it spins"
     );

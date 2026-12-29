@@ -19,7 +19,7 @@ Citations below name symbols, not line numbers.
 | `ColorFilterLayer`, `ImageFilterLayer`, `ShaderMaskLayer`, `BackdropFilterLayer` | `color_filter.rs`, `image_filter.rs`, `shader_mask.rs`, `backdrop_filter.rs` | |
 | `LayerLink`, `LeaderLayer`, `FollowerLayer`, `LeaderClip` | [`src/link.rs`](src/link.rs) `LayerLink`; `SceneVersion::follower_transform` resolves a follower (`src/scene/geometry/followers.rs`), and `resolve_follower_transform` over a hand-built tree (`src/tree/follower.rs`, feature `testing`) is its oracle; `leader.rs`; `follower.rs` | The leader index lives on the tree, not on the link (decision 2); the anchor math lives on the follower layer (decision 4). |
 | `AnnotatedRegionLayer` | `annotated_region.rs` | Carries an `AnnotationValue`; written by `RenderAnnotatedRegion`, read by `SceneVersion::find_annotation`, whose oracle over a hand-built tree is `LayerTree::find_annotations` (`src/tree/annotations.rs`, feature `testing`); see [Producers](#producers). |
-| `MeshSurfaceLayer` | `mesh_surface.rs` | Its subtree is the live surface a 3D mesh shows (ADR-0438): nothing under it draws into the parent; the engine records it into an offscreen keyed by its `MeshSurfaceId`, which the bound material of a later `Scene3d` samples. Its reach and damage are its `viewport` (the scene view's box), and an annotation lookup does not descend into it. |
+| `MeshSurfaceLayer` | `mesh_surface.rs` | Its subtree is the live surface a 3D mesh shows (ADR-0438): nothing under it draws into the parent; the engine records it into an offscreen keyed by its `MeshSurfaceId` and `zoom` times its size (ADR-0568), which the bound material of a later `Scene3d` samples. Its reach and damage are its `viewport` (the scene view's box), and an annotation lookup does not descend into it. |
 | `PopupLayer` | `popup.rs` | Its subtree is the page of a popup of the window (ADR-0536 §5), shown on the popup's own surface: nothing under it is drawn, bounds, damages or answers an annotation lookup in the window. The engine steps over the subtree in the window's frame and draws it alone in the frame of a `Scene::of_popup`, which no host asks for yet. |
 | `OverPopupsLayer` | `over_popups.rs` | Its subtree is drawn in the window and again over the page of each popup it crosses (ADR-0536 §5); `SceneVersion::over_popup` places it there |
 | `MotionTrack`, `TransformTrack`, `TrackTime`, `TrackCadence` | [`src/track.rs`](src/track.rs), `src/track/spring.rs`, `src/track/bezier.rs` | An animation as a pure function of time, carried by `TransformLayer::tracked` and `OpacityLayer::tracked` (decision 10). |
@@ -297,10 +297,13 @@ patch may have moved is resolved again in both versions against its link's last 
 published node no slot reaches draws nothing and never shadows it), and one whose transform changed
 damages its subtree under both. Both chains of a follower stop at the lowest common ancestor of it and its leader, as
 `SceneVersion::follower_transform` walks them, so nested followers cost their unshared chains.
-A follower is passed over, unresolved, when the patch names no node on its chain or its leader's
-(`src/scene/unmoved.rs`); the patch climbs from each node over the followers once, however many
-stand under it. One under another follower, one whose leader is, one beside a second leader and one
-the root does not reach, itself or its leader, are always resolved. `find_annotation` reads the nodes
+A follower is passed over, unresolved, when the patch changes nothing on its chain or its leader's: no node placed
+or recorded anew, and no effect over either replaced (`src/scene/changes.rs`, `src/scene/unmoved.rs`). So an effect that turns in
+a boundary leaves the followers beside it (`an_effect_replaced_beside_followers_moves_none`). The patch climbs from each node over the followers once, however many
+stand under it, and reads none where it did no more than replace effects that hold no leader, no follower and
+no child boundary. `SceneOwner::moved_followers` names those that moved, for a reader that keeps where each
+stands. One under another follower, one whose leader is, one beside a second leader and one
+the root does not reach, itself or its leader, are resolved whenever any follower is read. `find_annotation` reads the nodes
 that hold a region and the effects over them, not the scene. A picture
 effect changes its display list's damage extent. A subtree carries, beside its local
 bounds, a kernel in device pixels. How far a shadow or a mask blurs is in the bounds, since a map above
@@ -311,9 +314,9 @@ by and those a moving translation carries, the maximum of the children's and a s
 filter no length bounds, one with a tiled blur or a transform that is not a uniform scale, is unbounded
 up to the nearest clip. A
 footprint adds the kernel once the bounds are mapped to the surface. The region then closes over the filtered nodes of
-both versions. A follower under `LeaderClip::Hide` is damaged when the patch changes a node on its
-leader's branch, and so is every follower whose chains pass through it, since hidden it hides
-them. A scope's footprint folds only its effects and slots, in one pass in paint order that keeps
+both versions. A follower that a leader's clip hides in one version and not in the other has moved, whatever hid it:
+its own `LeaderClip::Hide` or that of a follower on its chain
+(`a_follower_that_starts_to_hide_moves_the_followers_of_what_it_holds`). A scope's footprint folds only its effects and slots, in one pass in paint order that keeps
 the effects open around the entry it reads, each effect starting from its direct chunks' union; a
 clip over
 filters with a kernel bounds their scope by the clip. Any other clip keeps what a pixel shows of the

@@ -1276,8 +1276,8 @@ fn a_panicking_outside_callback_leaves_the_registry_usable() {
 /// `Down` and `Up` of each pan, and `Tap` of the one of 2 px.
 /// ```diff
 /// src/binding/scroll_contact.rs
-/// -                |_| crate::pointer::DownHit::ScrollFed(route.unwrap_or_default()),
-/// +                |_| crate::pointer::DownHit::answered(route.unwrap_or_default()),
+/// -                    crate::pointer::DownHit::ScrollFed(route.unwrap_or_default())
+/// +                    crate::pointer::DownHit::answered(route.unwrap_or_default())
 /// ```
 #[test]
 fn a_touchpad_pan_is_no_press_outside_a_region() {
