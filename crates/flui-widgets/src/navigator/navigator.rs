@@ -569,10 +569,9 @@ impl NavigatorShared {
     fn pages_of_pop(&self, modal: Option<&ModalHandle>, route: RouteId) -> Vec<PopEntryRegistry> {
         let inside = self
             .stack_of(route)
-            .map_or_else(Vec::new, |stack| stack.pages_inside(route));
+            .map_or_else(Vec::new, |stack| stack.scopes_inside(route));
         inside
-            .iter()
-            .filter_map(|(inner, page)| inner.route_scopes(*page))
+            .into_iter()
             .chain(modal.map(|modal| modal.scopes().clone()))
             .flat_map(|scopes| scopes.hearers())
             .collect()

@@ -139,6 +139,7 @@ type ButtonBuilder = Rc<dyn Fn(&ToolbarItemsController, &dyn BuildContext) -> Bo
 pub struct ToolbarItems {
     items: Vec<BoxedView>,
     button: Option<ButtonBuilder>,
+    row_height: f64,
     controller: Option<ToolbarItemsController>,
     site: CreationSite,
 }
@@ -151,6 +152,7 @@ impl ToolbarItems {
         Self {
             items,
             button: None,
+            row_height: f64::INFINITY,
             controller: None,
             site: CreationSite::here(),
         }
@@ -168,6 +170,15 @@ impl ToolbarItems {
         build: impl Fn(&ToolbarItemsController, &dyn BuildContext) -> BoxedView + 'static,
     ) -> Self {
         self.button = Some(Rc::new(build));
+        self
+    }
+
+    /// The most height the row gives its items and its button. The column gives them the room
+    /// there is, so a button that asks for 48 px stands 44 px tall in a row of 44 and 48 px tall
+    /// in the column. Without it, or where it is negative or not a number, the row has no cap.
+    #[must_use]
+    pub fn row_height(mut self, row_height: f64) -> Self {
+        self.row_height = row_height;
         self
     }
 
@@ -272,6 +283,7 @@ impl ViewState<ToolbarItems> for ToolbarItemsState {
         ExcludeFocus::new(ToolbarRow {
             expanded: controller.is_expanded(),
             direction: Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr),
+            row_height: view.row_height,
             split: controller.inner.split.clone(),
             children,
         })
@@ -330,6 +342,7 @@ fn plain_button(controller: &ToolbarItemsController, ctx: &dyn BuildContext) -> 
 struct ToolbarRow {
     expanded: bool,
     direction: TextDirection,
+    row_height: f64,
     split: ToolbarItemsSplit,
     children: Vec<BoxedView>,
 }
@@ -361,6 +374,7 @@ impl flui_view::RenderView for ToolbarRow {
         RenderToolbarItems::new(self.split.clone())
             .with_expanded(self.expanded)
             .with_text_direction(self.direction)
+            .with_row_height(self.row_height)
     }
 
     fn update_render_object(
@@ -372,6 +386,7 @@ impl flui_view::RenderView for ToolbarRow {
         impact |= render_object.set_split(self.split.clone());
         impact |= render_object.set_expanded(self.expanded);
         impact |= render_object.set_text_direction(self.direction);
+        impact |= render_object.set_row_height(self.row_height);
         impact
     }
 
