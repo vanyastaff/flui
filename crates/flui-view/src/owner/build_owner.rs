@@ -243,7 +243,7 @@ pub struct BuildOwner {
     /// A mid-drain absorb for an id already dirty (on the heap or in a
     /// deferred layout-builder-scope bucket) is always a free merge. A
     /// absorb with no entry for an element that has NOT built in this pass is the first time it has
-    /// come up this frame and is also free — a page whose N unrelated elements
+    /// come up this frame and is also free: a page whose N unrelated elements
     /// each get notified once in one frame performs N such absorbs, all
     /// legitimate. A absorb with no entry for an element that ALREADY has is a
     /// RE-ENTRY — it built, its `dirty_reasons` entry was removed, and it
