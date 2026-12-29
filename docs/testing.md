@@ -961,6 +961,13 @@ of `crates/flui-widgets/tests/perf.rs` still count with the deprecated
 `LaidOut::pump_report`, which counts a frame alike
 (`measure_unobserved_matches_pump_report`).
 
+A window with a renderer (`TestWindow::drawn_by`) adds a section: what the renderer did over the same
+frames, the counts `Present::present` returned. `FrameReport::counters` lists them after the frame's
+own, so a scenario hands both to its hold in one call, and a failed hold names the moved ones under
+`raster (RasterCounters)`. A window with no renderer lists no raster key, and no list holds a timing,
+a level of the engine's memory or a refusal. `Tester::measure` reports no raster section: its cost
+would count the renderer's heap with the frame's.
+
 `crates/flui-widgets/tests/perf.rs` drives a fixed app — a label over a lazy
 10 000-row list — through a one-screen scroll (measured once as the first after
 mount on the binding, and once after earlier scrolls through the UI runtime,
@@ -1001,6 +1008,13 @@ creations, the passes drawn at four samples and the passes downgraded to one),
 so a path that opens a pass of its own, or a frame without one that draws at
 four samples, moves a count
 ([ADR-0454](adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)).
+
+Its module `window_frames` holds what the renderer of a window (`flui_engine::testing::WindowRenderers`)
+does for a scene of 1 000 chunks, by the raster keys of a frame's report
+(`flui_testing::raster_counters`): the first frame, which records every chunk; one chunk recoloured,
+which is all its frame records; a panel recoloured under five rows of cells, which are replayed from
+what the renderer kept; and a list scrolled by its window's height, which records the rows that came
+into view.
 
 `tests/perf.rs`, the facade's own target, holds a whole application: the
 acceptance application of `tests/fixtures/acceptance_app/`, mounted through a
