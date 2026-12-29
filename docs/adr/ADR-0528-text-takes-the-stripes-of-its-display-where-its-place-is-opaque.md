@@ -115,7 +115,7 @@ field write one value three times, which is what they blended before. So a run i
 colours and places.
 
 `Glyph`, `GlyphUnclipped` and `GlyphGradient` have a twin in each pass they have a pipeline in, and the two
-compact ones of the early-Z pass have one: eleven. They are built ahead of the frame (ADR-0513) once a window
+compact ones of the early-Z pass have one. They are built ahead of the frame (ADR-0513) once a window
 is given an order of stripes, those of a page of text first, and none is built for a format no striped window has.
 
 The correction of ADR-0471 goes by channel for a glyph with stripes, as Skia's `preBlend` does: red's

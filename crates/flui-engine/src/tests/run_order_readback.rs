@@ -237,8 +237,8 @@ fn drawn(renderer: &crate::headless::HeadlessRenderer, scene: &Scene) -> (Vec<u8
 /// Draws laid over each other at random, under no clip, a rectangle or a
 /// rounded one, read back as the recorded order paints them, whichever of them
 /// were joined: those every kind of which has a compact pipeline, drawn against
-/// the depth of the opaque rectangles, and those a path or a picture keeps out
-/// of that pass.
+/// the depth of the opaque rectangles, and those with a path or a picture among them, whose boxes
+/// are too small to send them there (`among_occluders.rs` draws the same with large ones).
 ///
 /// Red-check: with an opaque rectangle left whole by its scissor (`lay_out`),
 /// with a run moved past one it meets (`apart_since`), or with the scissor of a

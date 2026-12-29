@@ -173,10 +173,11 @@ under a rounded clip, a draw read through a mask) is drawn in the same pass (`ta
 Such a draw goes by the ordered pass's pipeline in a twin that tests the depth and writes none
 (`PassDepth::Tested`), and its place among the occluders is the depth range of the viewport, which
 puts all of its fragments at one depth, so its instances and shaders are the ordered pass's. Changing
-the pipeline costs what a run costs there, so the pass is taken where the opaque boxes over something
-cover a 32nd of the attachment and at least 4096 pixels (`hides_enough`); a segment of compact
-instances alone takes it always. A run of boxes in which compact ones and others alternate more than
-four times is one draw, and its opaque boxes hide only what the runs before it painted. The ordered pass
+the pipeline costs what a run costs there, so the pass is taken where the opaque boxes after the first
+add up to a 32nd of the attachment and at least 4096 pixels (`hides_enough`, an estimate: it does not ask
+what lies under each); a segment of compact instances alone takes it from four boxes or two runs on.
+Of a run of boxes in which compact ones and others alternate, what follows the fourth change is one draw,
+whose opaque boxes hide only what is painted before it. The ordered pass
 keeps a segment that holds a draw at four samples, a mesh, a shader fill, a blend mode other than
 `SrcOver` or a filtered image. Dropping what is hidden before it is sent was the
 alternative: it saves the vertices as well, but only of a draw that lies wholly under one box, which a

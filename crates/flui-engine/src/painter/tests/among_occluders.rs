@@ -5,9 +5,9 @@ use super::{clip_frames::Stage, *};
 use crate::tests::support::shaped_paragraph;
 use flui_foundation::geometry::{Offset, Point, RRect, Radius};
 use flui_painting::{
-    FontCollection, ShapedParagraph,
-    paint::{BlendMode, Clip, Image, Paint, Path, Shader, TileMode},
-    styling::{Color, ColorRamp},
+    BlurSigma, BoxShadowSide, FontCollection, ShapedParagraph,
+    paint::{BlendMode, Clip, FilterQuality, Image, Paint, Path, Shader, TextureId, TileMode},
+    styling::{Color, ColorRamp, LinearGradient},
     typography::{TextSpan, TextStyle},
 };
 
@@ -23,9 +23,16 @@ fn fill(red: u8, green: u8, blue: u8) -> Paint {
     Paint::fill(Color::rgb(red, green, blue))
 }
 
+/// The texture of an application, which [`Stage::lend`] fills.
+const TEXTURE: TextureId = TextureId::new(10);
+
+fn styled(text: &str, style: TextStyle) -> Arc<ShapedParagraph> {
+    let text = TextSpan::styled(text.to_owned(), style.with_font_size(20.0));
+    shaped_paragraph(&FontCollection::new(), text)
+}
+
 fn words(text: &str) -> Arc<ShapedParagraph> {
-    let style = TextStyle::new().with_font_size(20.0);
-    shaped_paragraph(&FontCollection::new(), TextSpan::styled(text, style))
+    styled(text, TextStyle::new())
 }
 
 /// A page and a card on it, which hide what is painted before them.
@@ -57,9 +64,19 @@ fn kinds() -> Vec<(&'static str, Draw)> {
         start_angle: 0.0,
         end_angle: std::f64::consts::TAU,
     };
+    let linear = Shader::LinearGradient {
+        from: Offset::new(0.0, 0.0),
+        to: Offset::new(60.0, 0.0),
+        ramp: ramp(),
+        tile_mode: TileMode::Clamp,
+    };
+    let across = linear.clone();
     let picture = |alpha: u8| Image::from_rgba8(8, 8, [30, 140, 90, alpha].repeat(64));
     let (opaque, translucent) = (picture(255), picture(120));
+    let masked = opaque.clone();
     let text = words("Turned");
+    let gradient = LinearGradient::horizontal([Color::RED, Color::BLUE]);
+    let shaded_text = styled("Shaded", TextStyle::new().with_gradient(gradient));
     let elliptical = RRect::from_rect_and_corners(
         area,
         Radius::elliptical(30.0, 10.0),
@@ -72,7 +89,50 @@ fn kinds() -> Vec<(&'static str, Draw)> {
     leaf.quadratic_bezier_to(Point::new(30.0, -14.0), Point::new(58.0, 20.0));
     leaf.quadratic_bezier_to(Point::new(30.0, 54.0), Point::new(2.0, 20.0));
     leaf.close();
+    let (shaded_leaf, masking_leaf) = (leaf.clone(), leaf.clone());
     vec![
+        (
+            "a linear gradient",
+            Box::new(move |painter| {
+                painter.draw_rect(area, &Paint::default().with_shader(linear.clone()));
+            }),
+        ),
+        (
+            "a shadow",
+            Box::new(move |painter| {
+                let sigma = BlurSigma::try_new(3.0).expect("a finite sigma");
+                let shape = RRect::from_rect_circular(area.inflate(-6.0, -6.0), 5.0);
+                let side = BoxShadowSide::Outer;
+                painter.draw_box_shadow(shape, side, Offset::ZERO, sigma, Color::BLACK);
+            }),
+        ),
+        (
+            "text in a gradient",
+            Box::new(move |painter| {
+                painter.draw_paragraph(&shaded_text, Point::new(0.0, 0.0), Color::BLACK);
+            }),
+        ),
+        (
+            "a path in a gradient",
+            Box::new(move |painter| {
+                let paint = Paint::default().with_shader(across.clone());
+                painter.draw_path(&shaded_leaf, &paint);
+            }),
+        ),
+        (
+            "an application's texture",
+            Box::new(|painter| {
+                let area = Rect::from_ltrb(0.0, 0.0, 60.0, 40.0);
+                painter.draw_texture(TEXTURE, area, None, FilterQuality::Low, 1.0);
+            }),
+        ),
+        (
+            "an image a mask cuts",
+            Box::new(move |painter| {
+                painter.clip_path(&masking_leaf);
+                painter.draw_image(&masked, area, BlendMode::SrcOver);
+            }),
+        ),
         (
             "a turned box",
             Box::new(move |painter| {
@@ -170,6 +230,7 @@ fn every_kind_beside_a_card_is_drawn_in_its_pass_and_changes_no_pixel() {
     let text = words("On the card");
     for (what, draw) in kinds() {
         let mut stage = Stage::new(SIZE);
+        stage.lend(TEXTURE);
         let shared = stage
             .frame(|painter| around_the_card(painter, &text, &draw))
             .expect("the frame renders");
@@ -191,6 +252,7 @@ fn the_kinds_follow_each_other_in_one_pass() {
         }
     };
     let mut stage = Stage::new(SIZE);
+    stage.lend(TEXTURE);
     let shared = stage.frame(all).expect("the frame renders");
     assert_eq!(shared.early_z_passes, 1);
     let ordered = stage.in_order(all);
@@ -235,10 +297,10 @@ fn a_small_cover_and_a_draw_without_a_twin_stay_in_the_ordered_pass() {
     assert_eq!(passes(&sharing_edges), 0, "a path at four samples");
 }
 
-/// Upright and turned boxes in turn, whose run would be a draw for each: past a few stretches it
-/// is one, and its boxes hide what the runs before it painted, not each other.
+/// Upright and turned boxes in turn, whose run would be a draw for each: past a few stretches the rest
+/// is one, and its boxes hide what is painted before it, not each other.
 ///
-/// Red-check: give the rectangles of such a run their depths after the run's own, and each hides
+/// Red-check: give the rectangles of the rest their depths after its own, and each hides
 /// the turned box that lies on it.
 #[test]
 fn boxes_of_two_kinds_in_turn_are_one_draw_and_change_no_pixel() {
@@ -269,4 +331,66 @@ fn boxes_of_two_kinds_in_turn_are_one_draw_and_change_no_pixel() {
         shared.work.draws
     });
     assert_eq!(four, six, "four rows and six take the same calls");
+}
+
+/// Cards and every kind of draw laid over each other at random, open, under a rounded clip or
+/// under a mask, come out of the shared pass as the ordered one paints them.
+///
+/// Red-check: bind the clip of the first run for every other, and what a mask cuts is whole; keep
+/// what a compact step bound for the ordinary one after it, and wgpu refuses the pass.
+#[test]
+fn draws_at_random_among_cards_change_no_pixel() {
+    let kinds = kinds();
+    let text = words("Letters");
+    let mut stage = Stage::new(SIZE);
+    stage.lend(TEXTURE);
+    for seed in 0..12_u32 {
+        let picture = |painter: &mut FramePainter| {
+            let mut state = seed.wrapping_mul(0x9E37_79B9) | 1;
+            let mut below = |most: usize| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as usize % most
+            };
+            page(painter);
+            for at in 0..20 {
+                let (left, top) = (below(190) as f64, below(150) as f64);
+                painter.save();
+                let is_open_card = at % 5 == 4;
+                match if is_open_card { 3 } else { below(4) } {
+                    0 => {
+                        let clip = round(left - 8.0, top - 8.0, left + 50.0, top + 40.0, 16.0);
+                        painter.clip_rrect(clip, Clip::AntiAlias);
+                    }
+                    1 => {
+                        let mut clip = Path::new();
+                        clip.move_to(Point::new(left, top));
+                        clip.line_to(Point::new(left + 70.0, top + 10.0));
+                        clip.line_to(Point::new(left + 20.0, top + 60.0));
+                        clip.close();
+                        painter.clip_path(&clip);
+                    }
+                    _ => {}
+                }
+                let color = fill(below(256) as u8, below(256) as u8, below(256) as u8);
+                match if is_open_card { 0 } else { below(4) } {
+                    0 => {
+                        let (right, bottom) = (left + 90.0, top + 70.0);
+                        painter.draw_rrect(round(left, top, right, bottom, 9.0), &color);
+                    }
+                    1 => painter.draw_paragraph(&text, Point::new(left, top), Color::BLACK),
+                    _ => {
+                        painter.translate(Offset::new(left, top));
+                        kinds[below(kinds.len())].1(painter);
+                    }
+                }
+                painter.restore();
+            }
+        };
+        let shared = stage.frame(picture).expect("the frame renders");
+        assert!(shared.early_z_passes > 0, "seed {seed}");
+        let ordered = stage.in_order(picture);
+        assert_same(&format!("seed {seed}"), &shared.pixels, &ordered.pixels);
+    }
 }

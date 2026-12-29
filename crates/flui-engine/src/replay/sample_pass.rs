@@ -453,7 +453,7 @@ impl RenderTargetPass for RenderTarget<'_> {
     }
 
     /// Opens a one-sample pass on this target, attaching a transient
-    /// single-sample `Depth16Unorm` buffer when `depth_use` is `Present`
+    /// single-sample `Depth16Unorm` buffer when `depth_use` is `Strokes`
     /// and the memory ledger admits it (ADR-0481 §3). If the ledger refuses
     /// the depth attachment, opens at `DepthUse::Absent` instead of
     /// dropping the frame.

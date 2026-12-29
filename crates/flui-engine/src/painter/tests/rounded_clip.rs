@@ -867,10 +867,10 @@ fn a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it() {
 /// A rounded clip cuts a draw of each kind the pass that tests depth has a
 /// pipeline for, over a page of four opaque quarters that lets the segment take
 /// that pass: the page shows in the corner of the card, and the card beside it. A
-/// gradient and a shadow have no pipeline there that reads a slot, so
-/// they keep the segment out of it.
+/// gradient and a shadow have no instance there that names a slot, and the page hides too little
+/// for the pass to draw them as the ordered one does (`hides_enough`).
 ///
-/// Red-check: with a gradient admitted under a slot (`is_compact_run`), its card keeps
+/// Red-check: with a gradient admitted under a slot (`has_compact_draws`), its card keeps
 /// its corners, and so do the first three with the slot left unread in `rect_rounded_z.wgsl`.
 #[test]
 fn a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page() {
@@ -1041,7 +1041,7 @@ fn a_large_unclipped_fill_beside_a_clipped_one_takes_the_pipeline_without_a_clip
                         &Paint::fill(Color::WHITE),
                     );
                 } else {
-                    // Early-Z draws no path.
+                    // Nothing opaque lies over the path, so the frame has no use for a depth.
                     let mut path = Path::new();
                     path.move_to(Point::new(2.0, 2.0));
                     path.line_to(Point::new(90.0, 40.0));

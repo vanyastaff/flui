@@ -3,6 +3,7 @@
 - **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-20
 - **Revised:** 2026-12-24: §4 names the warm-up's list of ADR-0513 in place of a set's deferred pipelines.
+- **Revised:** 2026-12-29: `StrokeDepth` is `DepthUse`, which also names the depth of occluders (ADR-0427 §3).
 - **Revised:** 2026-12-24: the strokes of images and programs are fills of a segment (ADR-0524), several to a
   pass of §4, where each had a pass of its own.
 - **Supersedes:**
@@ -195,7 +196,8 @@ mirroring `CountedPass::samples`:
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum DepthUse {
     Absent,
-    Present,
+    Strokes,
+    Occluders,
 }
 
 impl CountedPass<'_> {

@@ -15,7 +15,8 @@
 //!
 //! Every other run the pass takes ([`is_drawn_among_occluders`]) is drawn as the ordered pass
 //! draws it, by pipelines that test the depth, at the one depth the viewport gives it. A segment
-//! of compact draws alone always takes the pass; one with others where enough is hidden
+//! of compact draws alone takes the pass where it has more than a few boxes or a second run; any
+//! other where enough is hidden
 //! ([`hides_enough`]).
 
 use std::ops::Range;
@@ -384,9 +385,9 @@ fn cut_by_scissor(
     (left < right && top < bottom).then_some([left, top, right - left, bottom - top])
 }
 
-/// The most stretches a run of boxes is drawn in, those of the pass's own instances and those of
-/// the ordered pass's in turn: past them the run is one draw, and its opaque boxes hide what the
-/// runs before it painted, not each other.
+/// The stretches a run of boxes is drawn in, those of the pass's own instances and those of the
+/// ordered pass's in turn, before the rest of it is one draw, whose opaque boxes hide what is painted
+/// before it, not each other.
 const MOST_STRETCHES: usize = 4;
 
 fn area([_, _, width, height]: [f32; 4]) -> f32 {
@@ -408,16 +409,17 @@ fn occluder(rect: &RectInstance, scissor: TexelRect, origin: AttachmentOrigin) -
         .filter(|&part| area(part) >= LEAST_SOLID_AREA)
 }
 
-/// The least part of the attachment that occluders over something cover together for a pass with
-/// ordinary draws to be worth its depth, as one in so many pixels.
+/// The least part of the attachment that occluders cover, by the estimate of [`hides_enough`], for a
+/// pass with ordinary draws to be worth its depth, as one in so many pixels.
 const LEAST_HIDDEN_SHARE: f32 = 32.0;
 
 /// The least such area in device pixels, whatever the attachment: a smaller one saves less than
 /// the change between the two kinds of draws costs.
 const LEAST_HIDDEN_AREA: f32 = 4096.0;
 
-/// Whether the opaque boxes of `segment` painted over something cover enough of `size` for a
-/// depth to pay ([`LEAST_HIDDEN_SHARE`]).
+/// Whether the opaque boxes of `segment` after its first, whose areas are added up as if none met
+/// another and each lay on something, cover enough of `size` for a depth to pay
+/// ([`LEAST_HIDDEN_SHARE`]).
 fn hides_enough(
     segment: &DrawSegment,
     clip_of: impl Fn(&RecordedRun) -> ClipForm,
@@ -498,37 +500,38 @@ impl EarlyZState {
             }
             match run {
                 DrawRun::Rect(range) => {
-                    let rects = &segment.rect_batch.instances[range.clone()];
-                    let stretches =
-                        rects.chunk_by(|one, next| is_compact_rect(one) == is_compact_rect(next));
-                    if stretches.clone().nth(MOST_STRETCHES).is_some() {
-                        // Behind the run, whose boxes all lie at one depth. The first run
-                        // painted has nothing beneath it to hide.
-                        for (piece, region) in spans_within(&segment.rect_scissors, range.clone()) {
-                            let Some(scissor) = texels(region.scissor).filter(|_| index > 0) else {
-                                continue;
-                            };
-                            for rect in &segment.rect_batch.instances[piece] {
-                                if let Some(bounds) = occluder(rect, scissor, origin) {
-                                    self.opaque_rects.push(CompactOpaqueRectInstance {
-                                        bounds,
-                                        color: rect.color,
-                                        depth_z: next_depth(),
-                                    });
-                                }
-                            }
-                        }
-                        self.steps.push(Step::Ordinary(OrdinaryDraws {
-                            run: index,
-                            draws: range.clone(),
-                            depth: next_depth(),
-                        }));
-                        continue;
-                    }
                     let mut start = range.start;
-                    for stretch in stretches {
+                    let stretches = segment.rect_batch.instances[range.clone()]
+                        .chunk_by(|one, next| is_compact_rect(one) == is_compact_rect(next));
+                    for (number, stretch) in stretches.enumerate() {
                         let draws = start..start + stretch.len();
                         start = draws.end;
+                        if number == MOST_STRETCHES && draws.end < range.end {
+                            let rest = draws.start..range.end;
+                            // Behind the rest of the run, whose boxes all lie at one depth.
+                            for (piece, region) in
+                                spans_within(&segment.rect_scissors, rest.clone())
+                            {
+                                let Some(scissor) = texels(region.scissor) else {
+                                    continue;
+                                };
+                                for rect in &segment.rect_batch.instances[piece] {
+                                    if let Some(bounds) = occluder(rect, scissor, origin) {
+                                        self.opaque_rects.push(CompactOpaqueRectInstance {
+                                            bounds,
+                                            color: rect.color,
+                                            depth_z: next_depth(),
+                                        });
+                                    }
+                                }
+                            }
+                            self.steps.push(Step::Ordinary(OrdinaryDraws {
+                                run: index,
+                                draws: rest,
+                                depth: next_depth(),
+                            }));
+                            break;
+                        }
                         if !is_compact_rect(&stretch[0]) {
                             self.steps.push(Step::Ordinary(OrdinaryDraws {
                                 run: index,

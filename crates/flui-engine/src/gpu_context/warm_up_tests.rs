@@ -493,8 +493,8 @@ fn draw_text(canvas: &mut Canvas, at: Offset<f64>) {
 }
 
 /// The kinds an interface is made of, each open and under a rounded clip its slot holds:
-/// rectangles, text, circles, a shadow, a linear gradient, and what an early-Z pass has no
-/// pipeline for where `ordered` is set.
+/// rectangles, text, circles, a shadow, a linear gradient, and what an early-Z pass has no compact
+/// instance for where `ordered` is set.
 fn draw_everyday_kinds(canvas: &mut Canvas, ordered: bool) {
     let glass = Paint::fill(Color::rgba(255, 0, 0, 128));
     let at = Rect::from_xywh(0.25, 0.25, 40.5, 40.5);
