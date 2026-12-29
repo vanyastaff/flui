@@ -142,13 +142,15 @@ impl MeshGradient {
         columns: usize,
         points: impl IntoIterator<Item = MeshPoint>,
     ) -> Result<Self, MeshGradientError> {
-        // One past the most is enough to refuse, whatever the iterator goes on with.
-        let points: Arc<[MeshPoint]> = points
-            .into_iter()
-            .take(Self::MAX_SIDE * Self::MAX_SIDE + 1)
-            .collect();
         let side = 2..=Self::MAX_SIDE;
-        let rows = points.len().checked_div(columns).unwrap_or(0);
+        // One past the most is enough to refuse, whatever the iterator goes on with.
+        let most = columns.min(Self::MAX_SIDE) * Self::MAX_SIDE;
+        let points: Arc<[MeshPoint]> = points.into_iter().take(most + 1).collect();
+        let rows = if points.len() > most {
+            Self::MAX_SIDE + 1
+        } else {
+            points.len().checked_div(columns).unwrap_or(0)
+        };
         if !side.contains(&columns) || !side.contains(&rows) {
             return Err(MeshGradientError::Side { columns, rows });
         }
@@ -297,7 +299,13 @@ impl MeshGradient {
                     bottom,
                 } = self.handles(column, row);
                 // A patch lies in the hull of its sixteen control points: a corner, the ends of the
-                // two handles on its sides, and their sum.
+                // two handles on its sides, and their sum. A handle that points out of the grid is
+                // of no patch.
+                let of_a_patch = |handle, held| if held { handle } else { Offset::ZERO };
+                let left = of_a_patch(left, column > 0);
+                let right = of_a_patch(right, column + 1 < self.columns());
+                let top = of_a_patch(top, row > 0);
+                let bottom = of_a_patch(bottom, row + 1 < self.rows());
                 for across in [Offset::ZERO, left, right] {
                     for down in [Offset::ZERO, top, bottom] {
                         let point = at + across + down;

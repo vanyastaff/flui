@@ -34,6 +34,7 @@ fn a_mesh_is_a_whole_grid_at_finite_places() {
     assert_eq!(of(4, 4), side(4, 1));
     assert_eq!(of(65, 130), side(65, 2));
     assert_eq!(of(2, 130), side(2, 65));
+    assert_eq!(of(64, 64 * 65), side(64, 65));
     assert_eq!(
         of(3, 7),
         Err(MeshGradientError::Uneven {
@@ -120,7 +121,9 @@ fn the_box_of_a_mesh_holds_its_handles() {
     points[1].handles = Some(MeshHandles {
         left: Offset::new(0.0, -0.25),
         bottom: Offset::new(0.5, 0.0),
-        ..MeshHandles::default()
+        // Out of the grid, of no patch.
+        right: Offset::new(3.0, 0.0),
+        top: Offset::new(0.0, -3.0),
     });
     let mesh = MeshGradient::try_new(2, points).expect("a grid of 2 by 2");
     assert_eq!(mesh.bounds(), Rect::from_ltrb(0.0, -0.25, 1.5, 1.0));

@@ -17947,6 +17947,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     layout_geometry,
     lazy_demand,
     live_paint,
+    mesh_gradient,
     one_child_boxes,
     overflow_bar,
     paragraph_overflow,

@@ -60,6 +60,10 @@ impl DrawBatcher {
             place.at(Point::new(unit.left(), unit.top())),
             place.at(Point::new(unit.right(), unit.bottom())),
         );
+        // Checked before the points take their room among the stops.
+        if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+            return;
+        }
         let transform = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
         let linear = glam::DMat2::from_cols(
             transform.x_axis.truncate().truncate(),
