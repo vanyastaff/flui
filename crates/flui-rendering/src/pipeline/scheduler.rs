@@ -125,8 +125,8 @@ pub(super) struct DirtyTracker {
     /// exhausted, which turns stamping off. See `commit_needs_layout`.
     layout_walk_epoch: u64,
 
-    /// Whether anything but a node's own request asked for a layout since a frame last ended its
-    /// layout. A layout pass that marks a node for another one's sake is not from outside.
+    /// Whether a layout was asked for since a frame last ended its layout, by anything but a node for
+    /// itself, a layout pass, and what is built to answer one (`PipelineCell::answering_layout`).
     is_asked_from_outside: bool,
 
     /// Rejected layout retains its work until a live layout invalidation.
@@ -166,8 +166,8 @@ impl DirtyTracker {
         std::mem::replace(&mut self.is_asked_from_outside, false)
     }
 
-    /// Puts back what [`take_asked_from_outside`](Self::take_asked_from_outside) answered before the
-    /// nodes' own requests were marked.
+    /// Puts back what [`take_asked_from_outside`](Self::take_asked_from_outside) answered before
+    /// layouts were asked for that the nodes themselves caused.
     pub(super) const fn restore_asked_from_outside(&mut self, is_asked: bool) {
         self.is_asked_from_outside = is_asked;
     }
@@ -459,6 +459,7 @@ impl DirtyTracker {
     /// Commits `node_id` into the active layout dirty queue without firing
     /// `notify_visual_update`, returning `true` when new work was queued.
     pub(super) fn commit_node_needing_layout(&mut self, node_id: RenderId, depth: usize) -> bool {
+        self.is_asked_from_outside |= !self.is_laying_out;
         self.invalidate_layout_premise();
         let resumed = self.blocked_layout.take().is_some();
         let target = if self.is_laying_out {

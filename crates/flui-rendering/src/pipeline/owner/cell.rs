@@ -674,6 +674,20 @@ impl PipelineCell {
         self.with(|owner| owner.local_dirty.note_layout_marks(noted))
     }
 
+    /// Runs `build`, which builds what the layout before it asked for, so that no layout it asks for
+    /// counts as asked from outside.
+    ///
+    /// A node that asks for its own layout in every frame is stopped after a few of them, unless
+    /// something else asks for layouts too (ADR-0521 §7). What is built for the room such a node gave
+    /// is its own doing. A frame driver leaves this out where a build waited before the first layout
+    /// of the frame.
+    pub fn answering_layout<R>(&self, build: impl FnOnce() -> R) -> R {
+        let is_asked = self.with_mut(|owner| owner.scheduler.take_asked_from_outside());
+        let built = build();
+        self.with_mut(|owner| owner.scheduler.restore_asked_from_outside(is_asked));
+        built
+    }
+
     /// Reports the semantics diagnostics the last frames queued to `tracing`
     /// ([`flui_semantics::report_diagnostic`]).
     ///

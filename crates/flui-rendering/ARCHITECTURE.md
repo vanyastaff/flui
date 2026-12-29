@@ -195,7 +195,8 @@ remembers nor starts a motion. It leaves a draft: the memory it would have next 
   started from there is refused by a panic. Phases driven by hand (`FramePass`) hand nothing over.
 - **`Verdict::Again` and a panic keep the memory** and lay the node out in the next frame; `Taken` adopts
   the memory of the same run. A node asks for itself in at most eight frames in a row in which nothing
-  else in the tree asked for a layout: the bound is there to let the host sleep.
+  else in the tree asked for a layout: the bound is there to let the host sleep. A build between two
+  layout passes answers the first of them and is not something else (`PipelineCell::answering_layout`).
 - **`remember_settled` promises** that the body answers the room it has the same from the new memory, and
   costs no second layout. A node whose answer to a question is in use is laid out again even so, since
   that may have been about another room.
