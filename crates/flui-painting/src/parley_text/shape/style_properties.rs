@@ -51,7 +51,7 @@ impl Strut {
         Self::kind(property).is_some()
     }
 
-    pub(super) fn of(first_text: &[StyleProperty<'static, Unpainted>]) -> Self {
+    pub(super) fn of(first_text: &[StyleProperty<'_, Unpainted>]) -> Self {
         Self {
             first: first_text
                 .iter()
@@ -103,12 +103,12 @@ impl Strut {
     clippy::cast_possible_truncation,
     reason = "f64 style values narrow to Parley's f32 layout space"
 )]
-pub(super) fn properties(
+pub(super) fn properties<'a>(
     collection: &mut Collection,
-    style: &TextStyle,
+    style: &'a TextStyle,
     default: Option<&TextStyle>,
     adjustment: i32,
-    properties: &mut Vec<StyleProperty<'static, Unpainted>>,
+    properties: &mut Vec<StyleProperty<'a, Unpainted>>,
 ) {
     let adjusted = adjusted_weight(Some(style), default, adjustment);
     if style.font_family().is_some() || !style.font_family_fallback().is_empty() {
