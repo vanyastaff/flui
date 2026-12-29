@@ -820,7 +820,8 @@ struct AskedBefore<'a> {
 
 impl Drop for AskedBefore<'_> {
     fn drop(&mut self) {
-        // What unwinds may hold the owner still. The frame may then count as asked for.
+        // Never blocked in a build that returns. One that unwinds may hold the owner still: its
+        // answer is lost then, and a second panic is not raised.
         if let Ok(mut owner) = self.cell.0.owner.try_borrow_mut() {
             owner.scheduler.restore_asked_from_outside(self.is_asked);
         }

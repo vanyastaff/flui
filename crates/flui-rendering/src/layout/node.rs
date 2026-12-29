@@ -12,7 +12,7 @@ use flui_semantics::SemanticsConfiguration;
 
 use super::box_layout::{Commit, Question, Walk, line_seen_from_above};
 use super::children::InBox;
-use super::hooks::Outside;
+use super::hooks::{Cut, Outside};
 use super::memory::{Draft, DueDraft, MemoryOf, Recall, Settled};
 use super::shown::{ChildPlace, Presented};
 use super::{
@@ -94,8 +94,8 @@ impl<T: Render> Mounted<T> {
     /// The clip that cuts the node now; `None` without the hook, and at [`Clip::None`].
     fn cut(&self, size: Size) -> Option<PaintClip> {
         T::HOOKS
-            .clip
-            .and_then(|clip| clip(&self.shown(size)))
+            .cut
+            .shape(&self.shown(size))
             .filter(|clip| clip.behavior() != Clip::None)
     }
 
@@ -233,7 +233,10 @@ macro_rules! answers_of_both_protocols {
                 child_count,
                 size,
             );
-            match self.cut(size).filter(|_| T::HOOKS.clips_in_paint) {
+            match self
+                .cut(size)
+                .filter(|_| matches!(T::HOOKS.cut, Cut::InPaint(_)))
+            {
                 Some(clip) => ctx.with_clip(clip, |ctx| self.paint_content(ctx, size)),
                 None => self.paint_content(&mut ctx, size),
             }
@@ -260,13 +263,12 @@ macro_rules! answers_of_both_protocols {
                 }
                 _ => effects,
             };
-            match T::HOOKS
-                .clip
-                .filter(|_| !T::HOOKS.clips_in_paint)
-                .and_then(|clip| clip(&shown))
-            {
-                Some(clip) => effects.with_clip(clip),
-                None => effects,
+            match T::HOOKS.cut {
+                Cut::Layer(clip) => match clip(&shown) {
+                    Some(clip) => effects.with_clip(clip),
+                    None => effects,
+                },
+                Cut::InPaint(_) | Cut::Nothing => effects,
             }
         }
 
@@ -457,6 +459,14 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
                  where the child lies: `Through`, or `One<BoxProtocol, Kept>`"
             );
         }
+        const {
+            assert!(
+                T::HOOKS.present.is_none()
+                    || (T::HOOKS.only_drawn.is_none() && !matches!(T::HOOKS.cut, Cut::InPaint(_))),
+                "a render object with a `present` hook has no `only_drawn` hook, since its child is \
+                 the one shown, and no `clip_in_paint` hook, since the matrix would move the clip"
+            );
+        }
         let in_size = ctx.is_within_own_size();
         if (!in_size && matches!(T::HOOKS.outside, Outside::Misses))
             || self
@@ -641,7 +651,7 @@ impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> 
     ) -> HitTestOutcome {
         const {
             assert!(
-                T::HOOKS.clip.is_none()
+                matches!(T::HOOKS.cut, Cut::Nothing)
                     && T::HOOKS.hit_shape.is_none()
                     && T::HOOKS.hit_self.is_none()
                     && T::HOOKS.hit_area.is_none()

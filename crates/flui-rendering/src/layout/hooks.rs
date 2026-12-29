@@ -58,6 +58,26 @@ type LineOf<T> = fn(&T, TextBaseline) -> Line;
 /// What cuts a box and its children, by [`Hooks::clip`] or [`Hooks::clip_in_paint`].
 type ClipOf<T> = fn(&Shown<'_, T>) -> Option<PaintClip>;
 
+/// How a box is cut. One value, so that the later of the two hooks is the one that holds.
+pub(super) enum Cut<T: Render> {
+    /// It is not.
+    Nothing,
+    /// By a layer of its own, by [`Hooks::clip`].
+    Layer(ClipOf<T>),
+    /// By a scope of its own picture, by [`Hooks::clip_in_paint`].
+    InPaint(ClipOf<T>),
+}
+
+impl<T: Render> Cut<T> {
+    /// The shape it is cut to now, whichever hook says so.
+    pub(super) fn shape(&self, shown: &Shown<'_, T>) -> Option<PaintClip> {
+        match self {
+            Self::Nothing => None,
+            Self::Layer(clip) | Self::InPaint(clip) => clip(shown),
+        }
+    }
+}
+
 /// How the child of a box is seen, by [`Hooks::present`].
 type Present<T> = fn(&Shown<'_, T>) -> Option<Presented>;
 
@@ -88,9 +108,7 @@ type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
 /// field that feeds them alone marks nothing.
 pub struct Hooks<T: Render> {
     pub(super) effects: Option<fn(&Shown<'_, T>) -> PaintEffects>,
-    pub(super) clip: Option<ClipOf<T>>,
-    /// Whether the clip is recorded with the paint, and no layer.
-    pub(super) clips_in_paint: bool,
+    pub(super) cut: Cut<T>,
     pub(super) paint: Option<Paint<T>>,
     pub(super) skip_paint: Option<fn(&T) -> bool>,
     pub(super) offstage: Option<fn(&T) -> bool>,
@@ -120,8 +138,7 @@ impl<T: Render> Hooks<T> {
     /// No hook: a node that adds nothing to what its kind of children does.
     pub const NONE: Self = Self {
         effects: None,
-        clip: None,
-        clips_in_paint: false,
+        cut: Cut::Nothing,
         paint: None,
         skip_paint: None,
         offstage: None,
@@ -206,17 +223,21 @@ impl<T: Render> Hooks<T> {
     /// compile: a sliver is cut to what its layout committed.
     #[must_use]
     pub const fn clip(mut self, hook: fn(&Shown<'_, T>) -> Option<PaintClip>) -> Self {
-        self.clip = Some(hook);
+        self.cut = Cut::Layer(hook);
         self
     }
 
     /// As [`clip`](Self::clip), but the clip is a part of the node's own picture and not a layer. A
     /// change of it paints the node, and a node out of view is known to draw nothing past it, whatever
     /// its paint does inside: the clip of a box that always cuts to its size.
+    /// Of the two hooks the later one holds.
+    ///
+    /// The clip is inside the node's [`effects`](Self::effects): a blur there spreads the cut picture
+    /// past the edge. A type with a [`present`](Self::present) hook has none: the matrix would move the
+    /// clip with the picture. Together the two do not compile.
     #[must_use]
     pub const fn clip_in_paint(mut self, hook: fn(&Shown<'_, T>) -> Option<PaintClip>) -> Self {
-        self.clip = Some(hook);
-        self.clips_in_paint = true;
+        self.cut = Cut::InPaint(hook);
         self
     }
 
@@ -288,8 +309,9 @@ impl<T: Render> Hooks<T> {
     }
 
     /// Where the line of text of each kind is in a box, for a question before a layout and one
-    /// after it. A field that changes the answer marks a layout. Without the hook,
-    /// [`Line::Child`]. A sliver has no line, so there it says nothing.
+    /// after it. A field that changes the answer marks a layout. Without the hook, [`Line::Child`], and
+    /// [`Line::None`] for the kind [`Many`](super::Many), which says no line of its own. A sliver has no
+    /// line, so there it says nothing.
     #[must_use]
     pub const fn line(mut self, hook: fn(&T, TextBaseline) -> Line) -> Self {
         self.line = Some(hook);
@@ -470,6 +492,8 @@ impl<T: Render> Hooks<T> {
 
     /// Whether the child in a slot is a part of the picture alone, as a mask or a decoration is: it is
     /// painted, and neither hit nor [presented](Self::visits). Without the hook, no child is.
+    /// A type with a [`present`](Self::present) hook has none, since that child is the one shown:
+    /// together the two do not compile.
     #[must_use]
     pub const fn only_drawn(mut self, hook: fn(&T, usize) -> bool) -> Self {
         self.only_drawn = Some(hook);
@@ -524,8 +548,8 @@ impl<T: Render> fmt::Debug for Hooks<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Hooks")
             .field("effects", &self.effects.is_some())
-            .field("clip", &self.clip.is_some())
-            .field("clips_in_paint", &self.clips_in_paint)
+            .field("clip", &matches!(self.cut, Cut::Layer(_)))
+            .field("clip_in_paint", &matches!(self.cut, Cut::InPaint(_)))
             .field("paint", &self.paint.is_some())
             .field("skip_paint", &self.skip_paint.is_some())
             .field("offstage", &self.offstage.is_some())

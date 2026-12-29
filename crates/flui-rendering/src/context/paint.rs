@@ -604,9 +604,15 @@ impl FragmentRecorder {
         self.open_scopes += 1;
     }
 
+    /// Closes the innermost scope. A clip that nothing was recorded in leaves no operation: it would
+    /// cut nothing, and still be a layer.
     fn pop_scope(&mut self) {
         self.seal();
-        self.ops.push(FragmentOp::Pop);
+        if let Some(FragmentOp::Push(FragmentScope::Clip(_))) = self.ops.last() {
+            self.ops.pop();
+        } else {
+            self.ops.push(FragmentOp::Pop);
+        }
         debug_assert!(
             self.open_scopes > 0,
             "FragmentRecorder scope underflow: Pop without matching Push — \

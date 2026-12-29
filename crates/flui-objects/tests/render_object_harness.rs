@@ -23250,6 +23250,10 @@ fn family_blend_group() {
                 blend_group::harness_blend_group_with_no_child_pushes_no_layer,
             ),
             (
+                "mask_with_no_child_pushes_no_layer",
+                blend_group::harness_mask_with_no_child_pushes_no_layer,
+            ),
+            (
                 "mask_opens_a_clip_and_two_groups",
                 blend_group::harness_mask_opens_a_clip_and_two_groups,
             ),
