@@ -12,6 +12,7 @@ use super::bold_advance::{BoldAdvance, bold_advances};
 use super::breaking::{Kept, allocated, break_above, break_width, line_limit, placing_alignment};
 use super::cutting::Cutting;
 use super::family::{family, holds_exactly};
+use super::hyphen::{fit_hyphens, narrowest_with_hyphens};
 use super::kept_lines::KeptLines;
 use super::label::Label;
 use super::line_boxes::LineBoxes;
@@ -313,6 +314,14 @@ impl TextContext {
                     break_lines(layout, stable_widths, width, em, steps_back)
                 }
             };
+            let text = Arc::clone(&shaped.text);
+            // The widths beside this one were tried with no hyphen on a line.
+            let stable_widths = if fit_hyphens(shaped.layout_mut(), &text, width, usize::MAX, None)
+            {
+                StableWidths::only(width)
+            } else {
+                stable_widths
+            };
             Kept::of(paragraph, shaped, width, stable_widths, justified)
         };
         let wraps = paragraph.wrap && cutting.is_none();
@@ -328,7 +337,8 @@ impl TextContext {
                 None => (break_width(paragraph.shaped_width()), usize::MAX),
             };
             let aligned = Some((alignment, alignment_width));
-            break_above(shaped.layout_mut(), width, above, aligned);
+            let text = Arc::clone(&shaped.text);
+            break_above(shaped.layout_mut(), &text, width, above, aligned);
             #[cfg(any(test, feature = "testing"))]
             {
                 self.rebroken += 1;
@@ -338,7 +348,7 @@ impl TextContext {
         let cuts = cutting.as_ref().map_or(&[][..], |cutting| &cutting.lines);
         let mut lines = KeptLines::of(shaped.laid_out(), kept.count, cuts, kept.reach, line_height);
         if justified {
-            lines = lines.justified(shaped.laid_out(), cuts);
+            lines = lines.justified(shaped.laid_out(), &shaped.text, cuts);
         }
         let layout = shaped.laid_out();
         lines = lines.at_the_foot_of_the_text(layout, cuts, || match &cutting {
@@ -664,7 +674,9 @@ impl TextContext {
         into.layout_mut().break_all_lines(paragraph.shaped_width());
         into.forget();
         into.text = text;
-        into.content_widths = (widths.min, widths.max);
+        let widths = (widths.min, widths.max);
+        let narrowest = narrowest_with_hyphens(into.laid_out(), &into.text, widths);
+        into.content_widths = (narrowest, widths.1);
         into.set_closer = sets_closer(paragraph);
         into.one_line_box = set_one_line_box(paragraph);
         Ok(())
