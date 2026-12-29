@@ -1,11 +1,14 @@
 //! What a painter makes of an interface's frames, on a device the test lends it.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use flui_embed::{
-    DeviceWatch, Drawn, EmbeddedPainter, EngineError, HostDevice, NextTurn, PaintError, testing,
-    wgpu,
+    DeviceWatch, Drawn, EmbeddedFrame, EmbeddedPainter, EngineError, HostDevice, NextTurn,
+    PaintError, testing, wgpu,
 };
 use flui_foundation::GpuFault;
 use flui_foundation::geometry::Size;
@@ -84,24 +87,47 @@ impl Device {
         .warm_pipelines(false)
     }
 
-    /// Has the next submission raise an error inside itself: wgpu runs the callbacks of finished
-    /// work there, and what they raise is the frame's.
-    fn fault_next_frame(&self) {
+    /// Has wgpu raise an error each time it runs the callbacks of finished work, until the answer
+    /// drops: one of those times is the frame's own submission.
+    fn faults(&self) -> Faults {
+        let faults = Faults(Arc::new(AtomicBool::new(true)));
+        self.raise_while(Arc::clone(&faults.0));
+        faults
+    }
+
+    fn raise_while(&self, on: Arc<AtomicBool>) {
         let _submitted = self.queue.submit(std::iter::empty());
-        let device = self.device.clone();
-        self.queue.on_submitted_work_done(move || {
-            let _refused = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("refused"),
-                size: 4,
-                usage: wgpu::BufferUsages::empty(),
-                mapped_at_creation: false,
-            });
-        });
+        let (device, queue) = (self.device.clone(), self.queue.clone());
+        self.queue
+            .on_submitted_work_done(move || raise(device, queue, on));
     }
 
     fn lose(&self) {
         self.device.destroy();
         let _polled = self.device.poll(wgpu::PollType::Poll);
+    }
+}
+
+/// While it lives, wgpu raises errors on the device ([`Device::faults`]).
+struct Faults(Arc<AtomicBool>);
+
+impl Drop for Faults {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn raise(device: wgpu::Device, queue: wgpu::Queue, on: Arc<AtomicBool>) {
+    if on.load(Ordering::SeqCst) {
+        let _refused = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("refused"),
+            size: 4,
+            usage: wgpu::BufferUsages::empty(),
+            mapped_at_creation: false,
+        });
+        queue
+            .clone()
+            .on_submitted_work_done(move || raise(device, queue, on));
     }
 }
 
@@ -141,6 +167,29 @@ impl Drawing {
         panic!("the interface did not come to rest in ten turns");
     }
 
+    /// Widens the panel, or brings it back, and gives the first frame that shows a new width.
+    fn widens(&mut self) -> EmbeddedFrame {
+        self.panel.toggle();
+        self.next_frame()
+    }
+
+    /// The next frame, with the time of a frame passed before each turn.
+    fn next_frame(&mut self) -> EmbeddedFrame {
+        (0..4)
+            .find_map(|_| self.app.turn_after(FRAME).frame)
+            .expect("the panel moves within four frames")
+    }
+
+    /// Lets the panel come to its width, drawing every frame.
+    fn comes_to_rest(&mut self) {
+        for _ in 0..20 {
+            if let Some(frame) = self.app.turn_after(FRAME).frame {
+                self.painter.draw(frame).expect("the frame is drawn");
+            }
+        }
+        assert_eq!(self.app.turn().next, NextTurn::WhenWoken);
+    }
+
     /// Whether the frame drawn last was drawn whole.
     fn was_whole(&self) -> bool {
         testing::counters(&self.painter)
@@ -168,16 +217,23 @@ fn a_change_draws_its_damage_alone() {
         (400, 300)
     );
 
-    it.panel.toggle();
-    let mut moved = 0;
-    for _ in 0..4 {
-        let frame = it.app.turn_after(FRAME).frame.expect("the panel widens");
-        if it.painter.draw(frame).expect("the frame is drawn") == Drawn::New {
-            moved += 1;
-            assert!(!it.was_whole(), "the panel alone is drawn again");
-        }
+    let frame = it.widens();
+    let mut drawn = vec![(
+        it.painter.draw(frame).expect("the frame is drawn"),
+        it.was_whole(),
+    )];
+    for _ in 0..3 {
+        let frame = it.next_frame();
+        drawn.push((
+            it.painter.draw(frame).expect("the frame is drawn"),
+            it.was_whole(),
+        ));
     }
-    assert!(moved >= 2, "the panel moved in {moved} of four frames");
+    assert_eq!(
+        drawn,
+        [(Drawn::New, false); 4],
+        "the panel alone is drawn again"
+    );
     assert_eq!(it.texture(), Some(first));
 }
 
@@ -188,11 +244,10 @@ fn a_fault_is_drawn_over_whole_and_the_texture_stays_lent() {
     let mut it = Drawing::on(Device::checked());
     it.settle();
     let first = it.texture();
-    it.panel.toggle();
-    let _ = it.settle();
-    let frame = it.app.turn_after(FRAME).frame.expect("the panel widens");
-    it.device.fault_next_frame();
+    let frame = it.widens();
+    let faults = it.device.faults();
     let answer = it.painter.draw(frame);
+    drop(faults);
     assert!(
         matches!(answer, Err(PaintError::Fault(GpuFault::Validation))),
         "{answer:?}"
@@ -217,8 +272,9 @@ fn a_resize_that_faults_keeps_the_old_texture() {
         .expect("the size has an area");
     let frame = it.app.turn().frame.expect("a frame of the new size");
     assert_eq!(it.texture(), first);
-    it.device.fault_next_frame();
+    let faults = it.device.faults();
     assert!(matches!(it.painter.draw(frame), Err(PaintError::Fault(_))));
+    drop(faults);
     assert_eq!(it.texture(), first);
 
     it.settle();
@@ -243,6 +299,7 @@ fn a_size_the_device_refuses_waits_for_another() {
         .expect("the size has an area");
     let frame = it.app.turn().frame.expect("a frame of the new size");
     let answer = it.painter.draw(frame);
+    drop(faults);
     assert!(
         matches!(
             answer,
@@ -323,20 +380,12 @@ fn a_painter_with_an_older_link_draws_nothing() {
 fn a_frame_older_than_the_picture_is_let_go() {
     let mut it = Drawing::on(Device::checked());
     it.settle();
-    it.panel.toggle();
-    let _ = it.settle();
-    let older = it.app.turn_after(FRAME).frame.expect("the panel widens");
-    let newer = it.app.turn_after(FRAME).frame.expect("it widens on");
+    let older = it.widens();
+    let newer = it.next_frame();
     assert_eq!(it.painter.draw(newer).expect("the newer"), Drawn::New);
     assert_eq!(it.painter.draw(older).expect("the older"), Drawn::Same);
     // The panel comes to rest all the same.
-    for _ in 0..20 {
-        let turn = it.app.turn_after(FRAME);
-        if let Some(frame) = turn.frame {
-            it.painter.draw(frame).expect("the frame is drawn");
-        }
-    }
-    assert_eq!(it.app.turn().next, NextTurn::WhenWoken);
+    it.comes_to_rest();
 }
 
 /// The interface is drawn whole on the device that follows a lost one, at rest, and where the loss
@@ -348,8 +397,7 @@ fn a_replaced_device_redraws_an_interface_at_rest_with_its_time_stopped() {
     for failed_a_frame in [false, true] {
         it.device.lose();
         if failed_a_frame {
-            it.panel.toggle();
-            let frame = it.app.turn().frame.expect("the panel is built again");
+            let frame = it.widens();
             assert!(matches!(
                 it.painter.draw(frame),
                 Err(PaintError::DeviceLost)
@@ -366,8 +414,11 @@ fn a_replaced_device_redraws_an_interface_at_rest_with_its_time_stopped() {
             .replace_device(it.device.lent())
             .expect("a device the engine draws on");
         assert!(it.texture().is_none(), "nothing is drawn on it yet");
-        assert_eq!(it.settle().first(), Some(&Drawn::New));
+        let frame = it.app.turn().frame.expect("the picture is owed whole");
+        assert_eq!(it.painter.draw(frame).expect("it is drawn"), Drawn::New);
+        assert!(it.was_whole());
         assert!(it.texture().is_some());
+        it.comes_to_rest();
     }
 }
 
@@ -378,6 +429,7 @@ fn a_displaced_watch_is_named() {
     let frame = it.app.turn().frame.expect("the whole interface");
     it.device.device.on_uncaptured_error(Arc::new(|_| {}));
     let answer = it.painter.draw(frame);
+    drop(faults);
     assert!(
         matches!(
             answer,
