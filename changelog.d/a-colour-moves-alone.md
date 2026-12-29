@@ -3,7 +3,7 @@
 - **`flui-layer`**: `ColorTrack`, the motion of a colour, and `ColorFilterLayer::tint`, a layer that draws its content in the colour
   the track has at each time.
 - **`flui-rendering`**: `PaintContext::with_tint`, the same for a part of what a render object paints.
-- **`flui-objects`**: `RenderContainer::set_color_track` states the whole motion of the background.
+- **`flui-objects`**: `RenderContainer::with_color_track` states the whole motion of the background.
 
 ### Changed
 

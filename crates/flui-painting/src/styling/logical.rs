@@ -153,6 +153,11 @@ into_a_gradient!(
 impl<T: CoordinateSpace> BoxDecoration<T, Logical> {
     /// Creates an empty decoration whose sides may follow the text direction.
     ///
+    /// The parts that have a side are set by [`border`](Self::border),
+    /// [`border_radius`](Self::border_radius), [`gradient`](Self::gradient) and
+    /// [`image`](Self::image). The rest is set as on a physical decoration, such as by
+    /// [`set_color`](Self::set_color).
+    ///
     /// A widget that takes a [`DecorationGeometry`] resolves it by the direction around it.
     /// A painter takes a physical decoration alone, which [`resolve`](Self::resolve) makes:
     ///

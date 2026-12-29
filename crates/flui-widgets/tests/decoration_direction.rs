@@ -215,13 +215,20 @@ fn dependents(decoration: DecorationGeometry, take: Taker) -> usize {
     laid.inherited_dependent_count::<Directionality>()
 }
 
-/// Only a decoration that follows the text makes its box hear of the direction.
+/// Only a decoration that follows the text makes its box hear of the direction. The scroll view
+/// around a sliver hears of it by itself.
 #[test]
 fn a_box_of_a_physical_decoration_does_not_hear_of_the_direction() {
-    for (widget, take) in takers().into_iter().take(2) {
+    let of_the_page = [
+        ("DecoratedBox", 0),
+        ("Container", 0),
+        ("DecoratedSliver", 1),
+    ];
+    for ((widget, take), (name, around)) in takers().into_iter().zip(of_the_page) {
+        assert_eq!(widget, name);
         let physical = BoxDecoration::with_color(Color::RED);
-        assert_eq!(dependents(physical.into(), take), 0, "{widget}");
+        assert_eq!(dependents(physical.into(), take), around, "{widget}");
         let logical = BoxDecoration::directional().set_color(Some(Color::RED));
-        assert_eq!(dependents(logical.into(), take), 1, "{widget}");
+        assert_eq!(dependents(logical.into(), take), around + 1, "{widget}");
     }
 }

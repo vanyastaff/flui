@@ -10,7 +10,7 @@ use flui_semantics::SemanticsConfiguration;
 use super::{Children, Hit, Presented, Render, Room, Shown, SubtreeAnchor, Targets};
 use crate::context::PaintContext;
 use crate::input_regions::InputRegionSink;
-use crate::traits::{PaintClip, PaintEffects, TextBaseline};
+use crate::traits::{PaintClip, PaintEffects, PaintTransform, TextBaseline};
 
 /// A node's part in how the paint of its subtree is kept and measured. The answer belongs to the
 /// type: it is a constant of its hooks, not a function of the configuration.
@@ -81,6 +81,9 @@ impl<T: Render> Cut<T> {
 /// How the child of a box is seen, by [`Hooks::present`].
 type Present<T> = fn(&Shown<'_, T>) -> Option<Presented>;
 
+/// What a box is shown through, by [`Hooks::transform`].
+type TransformOf<T> = fn(&Shown<'_, T>) -> Option<PaintTransform>;
+
 /// The area a pointer of a kind reaches a node from, by [`Hooks::hit_area`].
 type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
 
@@ -104,7 +107,8 @@ type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
 /// A hook is a function of its arguments alone: it is asked outside a paint too, and its answer
 /// is kept until an update of the configuration marks what the hook feeds. The hooks of a hit
 /// test ([`hit`](Self::hit), [`hit_shape`](Self::hit_shape), [`hit_self`](Self::hit_self),
-/// [`hit_area`](Self::hit_area), [`targets`](Self::targets)) are asked at every one instead, so a
+/// [`hit_child`](Self::hit_child), [`hit_area`](Self::hit_area), [`targets`](Self::targets)) are
+/// asked at every one instead, so a
 /// field that feeds them alone marks nothing.
 pub struct Hooks<T: Render> {
     pub(super) effects: Option<fn(&Shown<'_, T>) -> PaintEffects>,
@@ -116,11 +120,13 @@ pub struct Hooks<T: Render> {
     pub(super) popup: Option<fn(&T) -> PopupId>,
     pub(super) line: Option<LineOf<T>>,
     pub(super) present: Option<Present<T>>,
+    pub(super) transform: Option<TransformOf<T>>,
     pub(super) same_room: Option<fn(&T, Room, Room) -> bool>,
     pub(super) fills_without_child: bool,
     pub(super) hit: Option<fn(&T) -> Hit>,
     pub(super) hit_shape: Option<fn(&Shown<'_, T>, Offset) -> bool>,
     pub(super) hit_self: Option<fn(&Shown<'_, T>, Offset) -> bool>,
+    pub(super) hit_child: Option<fn(&Shown<'_, T>, Offset) -> bool>,
     pub(super) outside: Outside,
     pub(super) hit_area: Option<HitArea<T>>,
     pub(super) targets: Option<fn(&T) -> Targets>,
@@ -147,11 +153,13 @@ impl<T: Render> Hooks<T> {
         popup: None,
         line: None,
         present: None,
+        transform: None,
         same_room: None,
         fills_without_child: false,
         hit: None,
         hit_shape: None,
         hit_self: None,
+        hit_child: None,
         outside: Outside::Misses,
         hit_area: None,
         targets: None,
@@ -168,9 +176,9 @@ impl<T: Render> Hooks<T> {
 
     /// The opacity and the filter the node's picture is shown under, its own paint included.
     /// Without the hook, [`PaintEffects::NONE`]. A clip belongs to [`clip`](Self::clip), which cuts
-    /// the hits and the semantics too; a transform here would change the
-    /// picture alone, since hits and semantics do not read this hook: [`present`](Self::present) moves
-    /// all of them.
+    /// the hits and the semantics too; a transform here would change the picture alone, since hits
+    /// and semantics do not read this hook: [`transform`](Self::transform) and
+    /// [`present`](Self::present) move all of them.
     ///
     /// A filter and some blend modes change pixels nothing is drawn on, up to the clip around the
     /// node, so the pipeline leaves both out while the node has no child and no
@@ -358,6 +366,51 @@ impl<T: Render> Hooks<T> {
         self
     }
 
+    /// What the whole box is shown through, its own paint included, or `None` where it is shown as
+    /// it lies. One answer moves the picture, the hits of the box and of its child, and the
+    /// coordinates that semantics and
+    /// [`PipelineOwner::transform_to`](crate::pipeline::PipelineOwner::transform_to) map through;
+    /// the other hooks of the hit test are asked in the coordinates of the box, before the matrix.
+    /// Of a [collapsed](PaintTransform::is_collapsed) matrix nothing is painted and nothing is
+    /// hit. [`present`](Self::present) moves the child alone.
+    ///
+    /// A plain move at rest is painted without a layer, and any other matrix by one, which is
+    /// inside those of [`effects`](Self::effects): the opacity and the filter are outside the
+    /// matrix. A field that changes the matrix or its motion marks the layer where one is there
+    /// before and after ([`PaintTransform::needs_layer`]) and a paint otherwise, and one that changes
+    /// the matrix marks the semantics too.
+    ///
+    /// ```
+    /// # use flui_foundation::geometry::Matrix4;
+    /// # use flui_foundation::inspect::Inspect;
+    /// # use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
+    /// # use flui_rendering::traits::PaintTransform;
+    /// /// Shows its child in a mirror.
+    /// # #[derive(RenderConfig, Inspect)]
+    /// struct RenderMirror {}
+    ///
+    /// impl Render for RenderMirror {
+    ///     type Children = Through;
+    ///     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.transform(|shown| {
+    ///         let turned = Matrix4::scaling(-1.0, 1.0, 1.0);
+    ///         let back = Matrix4::translation(shown.size.width, 0.0, 0.0);
+    ///         Some(PaintTransform::at_rest(back * turned))
+    ///     });
+    /// }
+    /// ```
+    ///
+    /// The type has none of the hooks whose answer is read where the box lies and not where it is
+    /// shown: [`present`](Self::present), [`clip`](Self::clip),
+    /// [`clip_in_paint`](Self::clip_in_paint), [`popup`](Self::popup), [`hit_area`](Self::hit_area),
+    /// [`semantics`](Self::semantics), [`adds_regions`](Self::adds_regions),
+    /// [`claims_presses`](Self::claims_presses) and [`passes_presses`](Self::passes_presses). It
+    /// serves a box tree alone. Anything else does not compile.
+    #[must_use]
+    pub const fn transform(mut self, hook: fn(&Shown<'_, T>) -> Option<PaintTransform>) -> Self {
+        self.transform = Some(hook);
+        self
+    }
+
     /// Whether a layout in one room is the layout in another: the box that was laid out in the
     /// first and fits the second is then not laid out again. For a box that holds its child to
     /// limits of its own and so cannot tell a window resized around it. Without the hook, no two
@@ -406,6 +459,19 @@ impl<T: Render> Hooks<T> {
     #[must_use]
     pub const fn hit_self(mut self, hook: fn(&Shown<'_, T>, Offset) -> bool) -> Self {
         self.hit_self = Some(hook);
+        self
+    }
+
+    /// Whether the child is asked at a position in the node's own coordinates, for a box whose child
+    /// is hit in a part of it: inside the frame it is drawn in, or inside the area it is
+    /// [aligned in](super::Laid::place_in). It narrows what [`hit`](Self::hit) says of the child.
+    /// Where it answers `false` the node itself may still be hit. Without the hook, the child is
+    /// asked wherever the node is.
+    ///
+    /// A sliver has no such part, so a type with the hook does not compile in a sliver tree.
+    #[must_use]
+    pub const fn hit_child(mut self, hook: fn(&Shown<'_, T>, Offset) -> bool) -> Self {
+        self.hit_child = Some(hook);
         self
     }
 
@@ -569,11 +635,13 @@ impl<T: Render> fmt::Debug for Hooks<T> {
             .field("popup", &self.popup.is_some())
             .field("line", &self.line.is_some())
             .field("present", &self.present.is_some())
+            .field("transform", &self.transform.is_some())
             .field("same_room", &self.same_room.is_some())
             .field("fills_without_child", &self.fills_without_child)
             .field("hit", &self.hit.is_some())
             .field("hit_shape", &self.hit_shape.is_some())
             .field("hit_self", &self.hit_self.is_some())
+            .field("hit_child", &self.hit_child.is_some())
             .field("outside", &self.outside)
             .field("hit_area", &self.hit_area.is_some())
             .field("targets", &self.targets.is_some())

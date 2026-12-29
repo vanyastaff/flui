@@ -28,9 +28,9 @@ pub use flui_macros::RenderConfig;
 /// itself. Two fields that decide together are one value with a `by`.
 ///
 /// A field of [`Watched`](super::Watched) sources, or one of a [`Tracked`](super::Tracked) value, marks
-/// what it names at each change it hears of too. Neither takes `none`, and a watched one takes no
-/// `by`. The derive reads the written type: under an alias such a field does not compile, for want of
-/// a `PartialEq`.
+/// what it names at each change it hears of too, and one of a [`Stated`](super::Stated) value as its
+/// track settles. None of them takes `none`, and a watched one takes no `by`. The derive reads the
+/// written type: under an alias such a field does not compile, for want of a `PartialEq`.
 ///
 /// `#[remembers(M)]` on the struct names the [`Memory`](super::Memory) its node keeps from frame to frame,
 /// which a layout reads and answers through its [`Cx`](super::Cx). That of a part is not kept.
@@ -73,7 +73,7 @@ pub trait RenderConfig {
     fn update(&mut self, next: &mut Self) -> RenderUpdateImpact;
 
     /// Calls `visit` with each field of [`Watched`](super::Watched) sources and each of a
-    /// [`Tracked`](super::Tracked) value.
+    /// [`Tracked`](super::Tracked) or a [`Stated`](super::Stated) value.
     #[doc(hidden)]
     fn visit_watched(&mut self, _visit: &mut dyn FnMut(&mut dyn Watches)) {}
 }

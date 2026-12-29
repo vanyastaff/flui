@@ -96,13 +96,7 @@ impl PipelineOwner {
         site: PaintSite,
         inputs: &PaintInputs<'_>,
     ) -> Walked {
-        let PaintSite {
-            origin,
-            space,
-            anchor,
-            cull,
-            ..
-        } = site;
+        let cull = site.cull;
         let pinned = Walked::of(Reach::Pinned, cull);
         let Some(render_node) = self.render_tree.get(node_id) else {
             return Walked::of(Reach::Nothing, cull);
@@ -120,14 +114,8 @@ impl PipelineOwner {
             Entered::Hole => return pinned,
             Entered::Records(_) => {}
         }
-        let Some(recorded) = self.record_node(
-            composer,
-            node_id,
-            render_node,
-            origin,
-            anchor,
-            RecordedFor::Measure,
-        ) else {
+        let recorded = self.record_node(composer, node_id, render_node, site, RecordedFor::Measure);
+        let Some(recorded) = recorded else {
             return pinned;
         };
         composer.note_measured();
@@ -138,8 +126,14 @@ impl PipelineOwner {
             end,
             own,
             read_anchor,
-            anchor,
+            inside,
         } = recorded;
+        let PaintSite {
+            origin,
+            space,
+            anchor,
+            ..
+        } = inside;
         let children = render_node.children().len();
         let mut painted_children = PaintedChildren::default();
         let mut reach = FragmentReach::new(cull, own);

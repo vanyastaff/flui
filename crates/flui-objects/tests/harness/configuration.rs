@@ -225,11 +225,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderContainer", || {
-        box_node(
+        box_node(Mounted::new(
             RenderContainer::new()
                 .with_margin(EdgeInsets::all(2.0))
                 .with_padding(EdgeInsets::all(3.0)),
-        )
+        ))
         .child(leaf())
     }),
     ("RenderLayoutBuilder", || {
