@@ -2232,6 +2232,7 @@ version = "0.1.0-dev"
 dependencies = [
  "flui-embed",
  "flui-foundation",
+ "flui-objects",
  "flui-painting",
  "flui-platform",
  "flui-view",
