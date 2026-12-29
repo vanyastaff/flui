@@ -214,7 +214,9 @@ fn program(
                 let from = out.len();
                 let grouping = ((op >> 4) & 0x3) as u8;
                 numbers.write_integer(integer_at(values, (op & 0xF) as usize), grouping, out);
-                isolate(out, from, rtl, false);
+                // A number is left to right: in a marked message it is isolated as in a
+                // right-to-left one.
+                isolate(out, from, rtl || marked, false);
                 at += 1;
             }
             _ => return,

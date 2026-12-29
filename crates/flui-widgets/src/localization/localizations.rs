@@ -106,6 +106,8 @@ impl fmt::Debug for BoxedLocalizationsDelegate {
 struct LocalizationsSnapshot {
     state: Rc<ScopeState>,
     resources: Rc<FxHashMap<TypeId, Rc<dyn Any>>>,
+    /// The delegates `resources` were loaded from.
+    delegates: Rc<[BoxedLocalizationsDelegate]>,
 }
 
 /// Private inherited scope publishing the [`LocalizationsSnapshot`].
@@ -291,6 +293,12 @@ impl StatefulView for Localizations {
     }
 }
 
+/// Whether two delegate lists are the same delegates in the same order: a list rebuilt from new
+/// delegates loads again.
+fn same_delegates(a: &[BoxedLocalizationsDelegate], b: &[BoxedLocalizationsDelegate]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Rc::ptr_eq(&a.0, &b.0))
+}
+
 fn load_resources(
     locale: &Locale,
     delegates: &[BoxedLocalizationsDelegate],
@@ -319,21 +327,27 @@ impl ViewState<Localizations> for LocalizationsState {
             }
             _ => Rc::clone(&view.packs),
         };
-        if let Some(snapshot) = &self.snapshot
-            && snapshot.state.locale() == &view.locale
-            && **snapshot.state.packs() == *packs
+        let delegates_kept = self.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.state.locale() == &view.locale
+                && same_delegates(&snapshot.delegates, &view.delegates)
+        });
+        if delegates_kept
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| **snapshot.state.packs() == *packs)
         {
             return;
         }
         let resources = match &self.snapshot {
-            Some(snapshot) if snapshot.state.locale() == &view.locale => {
-                Rc::clone(&snapshot.resources)
-            }
+            // The same delegates in the same locale load the same resources.
+            Some(snapshot) if delegates_kept => Rc::clone(&snapshot.resources),
             _ => load_resources(&view.locale, &view.delegates),
         };
         self.snapshot = Some(LocalizationsSnapshot {
             state: Rc::new(ScopeState::new(view.locale.clone(), packs)),
             resources,
+            delegates: Rc::clone(&view.delegates),
         });
     }
 

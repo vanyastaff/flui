@@ -1,3 +1,4 @@
 [messages]
 named = 'مرحبا {$name :string}'
 marked = 'مرحبا {$name :string}'
+counted = 'مرحبا {$count :integer}'

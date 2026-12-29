@@ -770,6 +770,12 @@ fn a_value_is_isolated_only_where_directions_can_mix() {
             .to_string()),
         "שלום \u{2068}Alice\u{2069}"
     );
+    // A number is left to right: in a marked message it is a left-to-right isolate, or the
+    // bidi algorithm would draw it to the left of the right-to-left text before it.
+    assert_eq!(
+        read("en", |ctx| Isolation::counted(5).resolve(ctx).to_string()),
+        "שלום \u{2066}5\u{2069}"
+    );
 }
 
 /// Two readers of one scope under two `MediaQuery`s write each its own
@@ -796,4 +802,88 @@ fn a_reader_under_another_media_query_writes_its_own_formats() {
         german_read.borrow_mut().take().as_deref(),
         Some("1.234.567")
     );
+}
+
+/// What a delegate loads, named by the delegate that loaded it.
+#[derive(Debug)]
+struct Greeting(&'static str);
+
+#[derive(Debug)]
+struct GreetingDelegate(&'static str);
+
+impl flui_widgets::LocalizationsDelegate for GreetingDelegate {
+    type Resources = Greeting;
+
+    fn is_supported(&self, _: &Locale) -> bool {
+        true
+    }
+
+    fn load(&self, _: &Locale) -> Greeting {
+        Greeting(self.0)
+    }
+}
+
+/// A scope of one locale whose delegate list a signal picks.
+#[derive(Clone, StatefulView)]
+struct Delegated {
+    second: flui_testing::widgets::SharedSignal<bool>,
+    delegates: [flui_widgets::BoxedLocalizationsDelegate; 2],
+    seen: Rc<RefCell<Option<Option<&'static str>>>>,
+}
+
+struct DelegatedState {
+    second: Signal<bool>,
+}
+
+impl StatefulView for Delegated {
+    type State = DelegatedState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        DelegatedState {
+            second: self.second.bind(ctx),
+        }
+    }
+}
+
+impl ViewState<Delegated> for DelegatedState {
+    fn build(&self, view: &Delegated, ctx: &dyn BuildContext) -> impl IntoView {
+        let delegate = view.delegates[usize::from(self.second.get(ctx))].clone();
+        let reader = Probe {
+            read: Rc::new(|ctx: &dyn BuildContext| {
+                Localizations::maybe_of::<Greeting>(ctx).map(|greeting| greeting.0)
+            }),
+            captured: Rc::clone(&view.seen),
+        };
+        Localizations::new(locale("en"), reader).delegates([delegate])
+    }
+}
+
+/// A scope that keeps its locale and packs but gets another delegate list loads that list's
+/// resources: the subtree reads the new delegate's, not the old one's.
+///
+/// Fails if the scope keeps the resources it loaded while its locale and packs stay.
+#[test]
+fn a_new_delegate_list_in_the_same_locale_loads_its_resources() {
+    let view = Delegated {
+        second: flui_testing::widgets::SharedSignal::new(false),
+        delegates: [
+            flui_widgets::BoxedLocalizationsDelegate::new(GreetingDelegate("first")),
+            flui_widgets::BoxedLocalizationsDelegate::new(GreetingDelegate("second")),
+        ],
+        seen: Rc::default(),
+    };
+    let mut t = flui_testing::scenario::Tester::mount_unobserved(
+        view.clone(),
+        flui_testing::scenario::TestWindow::default(),
+    );
+    t.pump();
+    assert_eq!(view.seen.borrow_mut().take(), Some(Some("first")));
+    view.second.set(true);
+    t.pump();
+    assert_eq!(
+        view.seen.borrow_mut().take(),
+        Some(Some("second")),
+        "the scope loaded the new delegate"
+    );
+    t.finish();
 }
