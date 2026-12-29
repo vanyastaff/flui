@@ -1398,3 +1398,213 @@ mod lens {
         assert!(corner.x > 1e9 && corner.y == 10.0, "{corner:?}");
     }
 }
+
+mod decoration {
+    use std::time::Duration;
+
+    use flui_foundation::geometry::{DevicePixelRatio, Offset, Rect};
+    use flui_layer::{
+        CubicBezier, CubicBezierTrack, DecorationMotionLayer, DecorationTrack, RepeatTrack,
+        TrackError, TrackTime,
+    };
+    use flui_painting::BoxShape;
+    use flui_painting::styling::{
+        Border, BorderRadius, BorderRadiusExt, BorderSide, BorderStyle, BoxDecoration, BoxShadow,
+        Color, Gradient, LinearGradient, RadialGradient, SweepGradient,
+    };
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    fn after(millis: u64) -> TrackTime {
+        TrackTime::ZERO.saturating_add(Duration::from_millis(millis))
+    }
+
+    fn fade(start: TrackTime, curve: CubicBezier) -> CubicBezierTrack {
+        CubicBezierTrack::try_new(curve, start, SECOND, 1.0, 0.0).expect("from one to zero")
+    }
+
+    /// White in corners of `radius`.
+    fn rounded(radius: f64) -> BoxDecoration {
+        BoxDecoration::with_color(Color::WHITE)
+            .set_border_radius(Some(BorderRadius::circular(radius)))
+    }
+
+    fn radius(track: &DecorationTrack, at: TrackTime) -> f64 {
+        let shown = track.decoration_at(at).border_radius;
+        shown.expect("it is rounded all the way").top_left.x
+    }
+
+    #[test]
+    fn a_decoration_shows_what_the_tree_would() {
+        let (from, to) = decorations();
+        let track = DecorationTrack::still(from.clone())
+            .try_sent(to.clone(), after(0), fade(after(0), CubicBezier::LINEAR))
+            .expect("a fade");
+        for (at, share) in [(0, 0.0), (250, 0.25), (500, 0.5), (1000, 1.0)] {
+            let wanted = BoxDecoration::lerp(&from, &to, share);
+            assert_eq!(track.decoration_at(after(at)), wanted, "at {at}");
+        }
+        assert_eq!((track.rest(), track.settles_at()), (&to, after(1000)));
+        assert!(!track.is_still() && DecorationTrack::still(to).is_still());
+        assert!(track.moves_between(after(250), after(251)));
+        assert!(track.moves_between(after(999), TrackTime::REST));
+        assert!(!track.moves_between(after(1000), TrackTime::REST));
+    }
+
+    #[test]
+    fn a_decoration_sent_elsewhere_midway_keeps_its_place_and_speed() {
+        let ease = CubicBezier::EASE_IN_OUT;
+        let first = DecorationTrack::still(rounded(10.0))
+            .try_sent(rounded(50.0), after(0), fade(after(0), ease))
+            .expect("a fade");
+        let second = first
+            .try_sent(rounded(20.0), after(500), fade(after(500), ease))
+            .expect("a fade");
+        let speed = (radius(&first, after(501)) - radius(&first, after(499))) / 0.002;
+        let is = radius(&second, after(500));
+        assert!((is - radius(&first, after(500))).abs() < 1e-9, "{is}");
+        let ahead = (radius(&second, after(502)) - is) / 0.002;
+        assert!(speed > 40.0, "it is under way: {speed}");
+        assert!((ahead - speed).abs() < 0.03 * speed, "{ahead}, {speed}");
+        assert_eq!(second.settles_at(), after(1500));
+        assert_eq!(second.decoration_at(after(1500)), rounded(20.0));
+    }
+
+    /// Sent on again and again it holds a few decorations, and none of the changes of mind shows.
+    #[test]
+    fn a_decoration_sent_often_stays_small_and_in_place() {
+        let ease = CubicBezier::EASE_IN_OUT;
+        let mut track = DecorationTrack::still(rounded(10.0));
+        for turn in 0..40_u32 {
+            let at = after(u64::from(turn) * 30);
+            let to = rounded(if turn % 2 == 0 { 50.0 } else { 10.0 });
+            let next = track.try_sent(to, at, fade(at, ease)).expect("a fade");
+            let (was, is) = (radius(&track, at), radius(&next, at));
+            assert!((was - is).abs() < 1e-9, "turn {turn}: {was}, {is}");
+            track = next;
+        }
+        let held = format!("{track:?}").matches("Run {").count();
+        assert_eq!(held, 6, "the last decorations alone are blended");
+        // One that has come to rest is let go of.
+        let late = track
+            .try_sent(rounded(0.0), after(9_000), fade(after(9_000), ease))
+            .expect("a fade");
+        assert_eq!(format!("{late:?}").matches("Run {").count(), 1);
+        assert_eq!(late.decoration_at(after(9_000)), rounded(10.0));
+    }
+
+    #[test]
+    fn a_decoration_refuses_a_fade_that_would_jump() {
+        let still = DecorationTrack::still(rounded(10.0));
+        let half =
+            CubicBezierTrack::try_new(CubicBezier::LINEAR, after(0), SECOND, 0.5, 0.0).expect("");
+        assert_eq!(
+            still.try_sent(rounded(1.0), after(0), half),
+            Err(TrackError::Fade)
+        );
+        let late = fade(after(0), CubicBezier::LINEAR);
+        assert_eq!(
+            still.try_sent(rounded(1.0), after(500), late),
+            Err(TrackError::Fade)
+        );
+    }
+
+    #[test]
+    fn a_decoration_goes_round_or_there_and_back_without_end() {
+        let rounds = RepeatTrack::try_new(after(0), SECOND, 0.0, 1.0).expect("a second");
+        let round = DecorationTrack::repeating(rounded(10.0), rounded(50.0), rounds);
+        let sway = DecorationTrack::swaying(rounded(10.0), rounded(50.0), rounds);
+        for (at, turned, swayed) in [
+            (0, 10.0, 10.0),
+            (250, 20.0, 30.0),
+            (500, 30.0, 50.0),
+            (60_750, 40.0, 30.0),
+        ] {
+            assert!((radius(&round, after(at)) - turned).abs() < 1e-9, "at {at}");
+            assert!((radius(&sway, after(at)) - swayed).abs() < 1e-9, "at {at}");
+        }
+        for track in [&round, &sway] {
+            assert_eq!(track.settles_at(), TrackTime::REST);
+            assert_eq!(track.decoration_at(TrackTime::REST), rounded(10.0));
+            assert!(track.moves_between(after(100), after(101)));
+        }
+        // Sent elsewhere it ends, from the place it had.
+        let ends = sway
+            .try_sent(
+                rounded(0.0),
+                after(500),
+                fade(after(500), CubicBezier::LINEAR),
+            )
+            .expect("a fade");
+        assert!((radius(&ends, after(500)) - 50.0).abs() < 1e-9);
+        assert_eq!(ends.settles_at(), after(1500));
+        assert_eq!(ends.decoration_at(after(1500)), rounded(0.0));
+    }
+
+    /// Two that share no field, or each in its own way.
+    fn decorations() -> (BoxDecoration, BoxDecoration) {
+        let side = |width, outside| {
+            BorderSide::new(Color::BLACK, width, BorderStyle::Solid).with_stroke_align(outside)
+        };
+        let from = rounded(4.0)
+            .set_border(Some(Border::all(side(9.0, 0.0))))
+            .set_box_shadow(Some(vec![BoxShadow::new(
+                Color::BLACK,
+                Offset::new(-30.0, 4.0),
+                2.0,
+                40.0,
+            )]))
+            .set_shape(BoxShape::Rectangle);
+        let sweep = SweepGradient::centered([Color::RED, Color::BLUE]);
+        let to = BoxDecoration::with_gradient(Gradient::Sweep(sweep))
+            .set_border(Some(Border::all(side(1.0, 1.0))))
+            .set_box_shadow(Some(vec![
+                BoxShadow::new(Color::RED, Offset::new(0.0, 60.0), 20.0, 0.0),
+                BoxShadow::inner(Color::RED, Offset::new(5.0, 5.0), 3.0, 1.0),
+            ]))
+            .set_shape(BoxShape::Circle);
+        (from, to)
+    }
+
+    /// Nothing between any of the decorations of a motion is drawn past what the layer tells of
+    /// itself, a border that turns outwards as it thins and a shadow whose box becomes a circle among
+    /// them.
+    #[test]
+    fn a_moving_decoration_stays_in_its_reach() {
+        let (from, to) = decorations();
+        let linear = LinearGradient::horizontal([Color::RED, Color::BLUE]);
+        let radial = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
+        let spread = BoxShadow::new(Color::BLACK, Offset::ZERO, 0.0, 90.0);
+        let all = [
+            from,
+            to,
+            BoxDecoration::new(),
+            BoxDecoration::with_gradient(Gradient::Linear(linear)),
+            BoxDecoration::with_gradient(Gradient::Radial(radial))
+                .set_box_shadow(Some(vec![spread]))
+                .set_shape(BoxShape::Circle),
+        ];
+        let rect = Rect::from_xywh(10.3, 20.6, 300.0, 40.0);
+        for ratio in [1.0, 1.5] {
+            let ratio = DevicePixelRatio::try_new(ratio).expect("a ratio");
+            for (first, second, third) in [(0, 1, 2), (4, 0, 3), (2, 4, 1), (1, 0, 4), (3, 4, 0)] {
+                let line = CubicBezier::LINEAR;
+                let track = DecorationTrack::still(all[first].clone())
+                    .try_sent(all[second].clone(), after(0), fade(after(0), line))
+                    .and_then(|sent| {
+                        sent.try_sent(all[third].clone(), after(300), fade(after(300), line))
+                    })
+                    .expect("fades");
+                let layer = DecorationMotionLayer::new(track, rect, ratio);
+                let reach = layer.reach();
+                for at in (0..1_400).step_by(25) {
+                    let Some(drawn) = layer.picture_at(after(at)).bounds() else {
+                        continue;
+                    };
+                    let held = reach.union(&drawn);
+                    assert_eq!(held, reach, "{first} {second} {third} at {at}: {drawn:?}");
+                }
+            }
+        }
+    }
+}

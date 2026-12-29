@@ -1989,3 +1989,72 @@ pub(crate) fn a_side_below_zero_leaves_the_hole_in_its_box() {
     assert_eq!(hole(-6.0), hole(0.0));
     assert_eq!(hole(0.0).expect("a hole").rect.left(), outer.rect.left());
 }
+
+/// A fill never goes out on its way to another: a colour takes on a gradient's colours, and a gradient
+/// evens out into one colour before another kind comes out of it.
+pub(crate) fn a_fill_becomes_a_gradient_without_going_out() {
+    let sheen = [Color::RED, Color::BLUE];
+    let linear = Gradient::Linear(LinearGradient::horizontal(sheen));
+    let sweep = Gradient::Sweep(flui_painting::styling::SweepGradient::centered([
+        Color::GREEN,
+        Color::WHITE,
+    ]));
+    let plain = BoxDecoration::with_color(Color::GREEN);
+    let of = |gradient: &Gradient| BoxDecoration::with_gradient(gradient.clone());
+    let stops = |shown: &BoxDecoration| -> Vec<Color> {
+        let gradient = shown.gradient.as_deref().expect("a gradient all the way");
+        gradient
+            .ramp()
+            .stops()
+            .iter()
+            .map(|stop| stop.color)
+            .collect()
+    };
+    let near = |a: Color, b: Color| {
+        let (a, b) = (a.to_rgba8(), b.to_rgba8());
+        std::iter::zip(a, b).all(|(a, b)| a.abs_diff(b) <= 2)
+    };
+
+    for t in [0.001, 0.25, 0.5, 0.75, 0.999] {
+        let there = stops(&BoxDecoration::lerp(&plain, &of(&linear), t));
+        let back = stops(&BoxDecoration::lerp(&of(&linear), &plain, 1.0 - t));
+        for (n, (there, back)) in std::iter::zip(there, back).enumerate() {
+            let wanted = Color::lerp(Color::GREEN, sheen[n], t);
+            assert!(
+                near(there, wanted) && near(back, wanted),
+                "{t}: {there:?}, {back:?}"
+            );
+        }
+        let between = BoxDecoration::lerp(&of(&linear), &of(&sweep), t);
+        assert!(
+            stops(&between).iter().all(|color| color.opacity() == 1.0),
+            "{t}"
+        );
+    }
+
+    let at = |t| BoxDecoration::lerp(&of(&linear), &of(&sweep), t);
+    let (before, after) = (at(0.4999), at(0.5));
+    assert!(matches!(
+        before.gradient.as_deref(),
+        Some(Gradient::Linear(_))
+    ));
+    assert!(matches!(
+        after.gradient.as_deref(),
+        Some(Gradient::Sweep(_))
+    ));
+    let one = stops(&after)[0];
+    assert!(
+        stops(&before)
+            .into_iter()
+            .chain(stops(&after))
+            .all(|color| near(color, one))
+    );
+
+    // With no colour on the other side there is nothing to come out of.
+    let alone = stops(&BoxDecoration::lerp(
+        &BoxDecoration::new(),
+        &of(&linear),
+        0.5,
+    ));
+    assert!((alone[0].opacity() - 0.5).abs() < 0.01, "{alone:?}");
+}

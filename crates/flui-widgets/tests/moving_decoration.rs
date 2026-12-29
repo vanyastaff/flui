@@ -1,0 +1,265 @@
+//! A box whose decoration moves, as an application mounts it: to a new one by
+//! [`AnimatedDecoratedBox`], and without end by [`RepeatingDecoratedBox`].
+
+use std::f64::consts::TAU;
+use std::time::Duration;
+
+use flui_animation::__runtime::VsyncDriver;
+use flui_animation::{MotionClock, MotionOverride};
+use flui_foundation::geometry::Offset;
+use flui_layer::{DecorationTrack, TrackTime};
+use flui_objects::{RenderAnimatedDecoratedBox, RenderDecoratedBox};
+use flui_painting::DrawOp;
+use flui_painting::styling::{
+    BorderRadius, BorderRadiusExt, BoxDecoration, BoxShadow, Color, Gradient, SweepGradient,
+};
+use flui_rendering::layout::Mounted;
+use flui_testing::scenario::Tester;
+use flui_view::environment::VsyncScope;
+use flui_widgets::{
+    AnimatedDecoratedBox, Center, ColoredBox, MotionBuilder, RepeatingDecoratedBox, SizedBox,
+    TickerMode,
+};
+
+/// The track that is drawn, the decoration it rests at, and the tick the window shows.
+fn moving(t: &mut Tester) -> (Option<DecorationTrack>, BoxDecoration, Option<TrackTime>) {
+    let mut frame = t.frame();
+    let mut boxes = frame.read_all::<Mounted<RenderAnimatedDecoratedBox>, _>(|node| {
+        let node = node.configuration();
+        (node.drawn_track().cloned(), node.decoration().clone())
+    });
+    assert_eq!(boxes.len(), 1, "one box is mounted");
+    let (_, (track, rest)) = boxes.remove(0);
+    (track, rest, frame.shown_at())
+}
+
+/// Red in corners of `radius`, with a shadow as far under it.
+fn raised(radius: f64) -> BoxDecoration {
+    let shadow = BoxShadow::new(Color::BLACK, Offset::new(0.0, radius), 4.0, 0.0);
+    BoxDecoration::with_color(Color::RED)
+        .set_border_radius(Some(BorderRadius::circular(radius)))
+        .set_box_shadow(Some(vec![shadow]))
+}
+
+fn radius(decoration: &BoxDecoration) -> f64 {
+    decoration.border_radius.expect("rounded").top_left.x
+}
+
+/// Where the radius is, by the tree or by the track, and whether by the track.
+fn shown(t: &mut Tester) -> (bool, f64) {
+    let (track, held, now) = moving(t);
+    let is_tracked = track.is_some();
+    let decoration = track.map_or(held, |track| track.decoration_at(now.expect("a tick")));
+    (is_tracked, radius(&decoration))
+}
+
+/// The raster side moves the decoration: one frame of the tree states the run, and one after it
+/// settled lets go of it. Sent elsewhere midway it goes on from what it shows, at the speed it has.
+#[test]
+fn an_animated_decorated_box_states_its_motion_once() {
+    let at = |to: f64| {
+        let boxed = AnimatedDecoratedBox::new(raised(to)).duration(Duration::from_millis(400));
+        Center::new().child(boxed.child(SizedBox::new(80.0, 60.0)))
+    };
+    let mut t = Tester::mount(at(4.0));
+    assert_eq!(moving(&mut t).0, None);
+
+    t.replace_root(at(24.0));
+    t.pump_for(Duration::from_millis(200));
+    let (track, rest, now) = moving(&mut t);
+    let (track, now) = (track.expect("a track draws it"), now.expect("a tick"));
+    assert_eq!((track.rest(), &rest), (&raised(24.0), &raised(24.0)));
+    let made = t.frame().report().pipeline;
+    assert_eq!(made.frames_produced, 0, "the raster side moves it");
+    let (_, midway) = shown(&mut t);
+    assert!(4.0 < midway && midway < 24.0, "{midway}");
+    // What a test reads of the screen is the decoration in motion, not what the tree recorded.
+    let drawn = t.frame().shown_commands();
+    let corners = drawn.iter().find_map(|shown| match &shown.command.op {
+        DrawOp::RRect { rrect, .. } => Some(shown.command.payload(*rrect).top_left.x),
+        _ => None,
+    });
+    assert_eq!(corners, Some(midway));
+
+    t.replace_root(at(4.0));
+    t.pump();
+    let (back, _, turned) = moving(&mut t);
+    let (back, turned) = (back.expect("a track draws it"), turned.expect("a tick"));
+    let speed = |track: &DecorationTrack| {
+        let later = turned.saturating_add(Duration::from_millis(2));
+        (radius(&track.decoration_at(later)) - radius(&track.decoration_at(turned))) / 0.002
+    };
+    let (was, is) = (speed(&track), speed(&back));
+    assert!(was > 40.0 && (was - is).abs() < 0.4 * was, "{was}, {is}");
+    assert!(now < turned);
+
+    t.pump_for(Duration::from_millis(600));
+    t.settle();
+    let (track, rest, _) = moving(&mut t);
+    assert_eq!((track, rest), (None, raised(4.0)));
+    t.finish();
+}
+
+/// A curve the raster side is not told is drawn by the tree, which takes a run of the raster side over
+/// from what it shows.
+#[test]
+fn an_animated_decorated_box_moves_by_the_tree_where_no_track_can() {
+    let at = |to: f64, bounces: bool| {
+        let boxed = AnimatedDecoratedBox::new(raised(to))
+            .duration(Duration::from_millis(400))
+            .child(SizedBox::new(80.0, 60.0));
+        let boxed = if bounces {
+            boxed.curve(flui_animation::curves::BOUNCE_OUT)
+        } else {
+            boxed
+        };
+        Center::new().child(boxed)
+    };
+    let mut t = Tester::mount(at(4.0, false));
+    t.replace_root(at(24.0, false));
+    t.pump_for(Duration::from_millis(200));
+    let (is_tracked, midway) = shown(&mut t);
+    assert!(is_tracked);
+    t.replace_root(at(4.0, true));
+    t.pump();
+    let (is_tracked, taken) = shown(&mut t);
+    assert!(!is_tracked, "the tree moves it");
+    assert!((taken - midway).abs() < 3.0, "{taken}, {midway}");
+    t.pump_for(Duration::from_millis(600));
+    t.settle();
+    assert_eq!(moving(&mut t).1, raised(4.0));
+    t.finish();
+}
+
+/// The decoration is painted over the child where the widget says so, moving or not.
+#[test]
+fn a_moving_decoration_lies_behind_its_child_or_over_it() {
+    let at = |to: f64, over: bool| {
+        let boxed = AnimatedDecoratedBox::new(raised(to))
+            .duration(Duration::from_millis(400))
+            .child(ColoredBox::new(Color::BLUE).child(SizedBox::new(80.0, 60.0)));
+        Center::new().child(if over { boxed.foreground() } else { boxed })
+    };
+    for over in [false, true] {
+        let mut t = Tester::mount(at(4.0, over));
+        for to in [4.0, 24.0] {
+            t.replace_root(at(to, over));
+            t.pump_for(Duration::from_millis(100));
+            let drawn = t.frame().shown_commands();
+            let place = |is: &dyn Fn(&DrawOp) -> bool| {
+                let found = drawn.iter().position(|shown| is(&shown.command.op));
+                found.expect("both are drawn")
+            };
+            let child =
+                place(&|op| matches!(op, DrawOp::Rect { paint, .. } if paint.color == Color::BLUE));
+            let decoration = place(&|op| matches!(op, DrawOp::RRect { .. }));
+            assert_eq!(decoration > child, over, "to {to}");
+        }
+        t.pump_for(Duration::from_millis(600));
+        t.settle();
+        t.finish();
+    }
+}
+
+fn halo(turned: f64) -> BoxDecoration {
+    let colors = [Color::RED, Color::GREEN, Color::RED];
+    let sweep = SweepGradient::centered(colors).angles(turned, turned + TAU);
+    BoxDecoration::with_gradient(Gradient::Sweep(sweep))
+}
+
+/// The raster side turns the ring for as long as it is shown, and the tree draws no frame for it.
+/// Where the subtree is muted, and under reduced motion, the ring stands at its start.
+#[test]
+fn a_repeating_decorated_box_turns_by_a_track_without_end() {
+    let turns = |seconds, moves| {
+        let ring = RepeatingDecoratedBox::new(halo(0.0), halo(TAU), Duration::from_secs(seconds));
+        let ring = ring.child(SizedBox::new(80.0, 80.0));
+        Center::new().child(TickerMode::new(ring).enabled(moves))
+    };
+    let angle = |decoration: &BoxDecoration| match decoration.gradient.as_deref() {
+        Some(Gradient::Sweep(sweep)) => sweep.start_angle,
+        other => panic!("a sweep all the way: {other:?}"),
+    };
+    let mut t = Tester::mount(turns(4, true));
+    let (track, rest, start) = moving(&mut t);
+    let (track, start) = (track.expect("a track draws it"), start.expect("a tick"));
+    assert_eq!((&rest, track.settles_at()), (&halo(0.0), TrackTime::REST));
+    for (millis, turned) in [(0, 0.0), (1_000, TAU / 4.0), (6_000, TAU / 2.0)] {
+        let at = start.saturating_add(Duration::from_millis(millis));
+        let is = angle(&track.decoration_at(at));
+        assert!((is - turned).abs() < 0.03, "after {millis} ms: {is}");
+    }
+    t.pump_for(Duration::from_secs(1));
+    let made = t.frame().report().pipeline;
+    assert_eq!(made.frames_produced, 0, "the raster side moves it");
+
+    // Another period goes on from the angle shown.
+    t.replace_root(turns(8, true));
+    t.pump();
+    let (slower, _, now) = moving(&mut t);
+    let (slower, now) = (slower.expect("a track draws it"), now.expect("a tick"));
+    let (was, is) = (
+        angle(&track.decoration_at(now)),
+        angle(&slower.decoration_at(now)),
+    );
+    assert!(was > 1.0 && (was - is).abs() < 0.1, "{was}, {is}");
+
+    t.replace_root(turns(8, false));
+    t.pump();
+    assert_eq!(moving(&mut t).0, None);
+    assert_eq!(moving(&mut t).1, halo(0.0));
+    t.replace_root(turns(8, true));
+    t.pump();
+    assert!(moving(&mut t).0.is_some());
+    t.platform().set_motion(MotionOverride::Reduce);
+    t.pump();
+    let (track, rest, _) = moving(&mut t);
+    assert_eq!((track, rest), (None, halo(0.0)));
+    t.finish();
+}
+
+/// The tree takes the rounds over where they are as the clock leaves its own rate, and hands them
+/// back, around the child the box had. A sway goes back before its round ends.
+#[test]
+fn a_repeating_decorated_box_keeps_its_place_and_its_child_as_the_clock_changes_pace() {
+    let driver = VsyncDriver::new();
+    let mut clock = MotionClock::new();
+    assert!(!driver.set_real_time(true));
+    let breathes = RepeatingDecoratedBox::new(raised(0.0), raised(20.0), Duration::from_secs(2))
+        .there_and_back()
+        .child(ColoredBox::new(Color::BLUE).child(SizedBox::new(80.0, 60.0)));
+    let view = VsyncScope::new(driver.vsync().clone(), Center::new().child(breathes));
+    let mut t = Tester::mount(view);
+    let child = |t: &mut Tester| {
+        let boxes = t.frame().read_all::<Mounted<RenderDecoratedBox>, _>(|_| ());
+        assert_eq!(boxes.len(), 1, "one child");
+        boxes[0].0.render
+    };
+    let near = |(by_track, is): (bool, f64), wanted: (bool, f64)| {
+        assert!(
+            by_track == wanted.0 && (is - wanted.1).abs() < 0.7,
+            "{by_track}, {is}"
+        );
+    };
+    let first = child(&mut t);
+    t.pump_for(Duration::from_millis(500));
+    near(shown(&mut t), (true, 10.0));
+
+    assert!(driver.set_real_time(false), "a frame is owed");
+    driver.tick_all(&clock.frame(Duration::ZERO));
+    t.pump();
+    near(shown(&mut t), (false, 10.0));
+    driver.tick_all(&clock.frame(Duration::from_millis(500)));
+    t.pump();
+    near(shown(&mut t), (false, 20.0));
+    driver.tick_all(&clock.frame(Duration::from_secs(1)));
+    t.pump();
+    near(shown(&mut t), (false, 10.0));
+
+    assert!(driver.set_real_time(true), "a frame is owed");
+    driver.tick_all(&clock.frame(Duration::ZERO));
+    t.pump();
+    near(shown(&mut t), (true, 10.0));
+    assert_eq!(child(&mut t), first, "the child stays mounted");
+    t.finish_unchecked("a glow breathes for as long as it is mounted");
+}

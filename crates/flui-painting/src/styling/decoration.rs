@@ -386,6 +386,8 @@ where
     /// extrapolates with `t`; other fields clamp `t` to `0..=1`.
     /// Extrapolation retains a bounded endpoint for painting when the resolved
     /// geometry cannot be represented at the actual box size.
+    /// A gradient whose other side is filled with a color alone starts, or ends, in that color at
+    /// every stop, and one of another kind passes through a single color half way.
     /// A field set on only one side fades toward nothing: a lone
     /// color or gradient scales its alpha, a lone border, radius or shadow
     /// list scales its geometry (by `1 - t` for `a`'s, `t` for `b`'s). Images
@@ -461,11 +463,16 @@ where
             (None, Some(shadows)) => Some(scale_shadows(shadows, fade_b)),
             (None, None) => None,
         };
-        let mix_gradient = |a: Option<&Gradient>, b: Option<&Gradient>| match (a, b) {
+        let mix_gradient = |from: Option<&Gradient>, to: Option<&Gradient>| match (from, to) {
             (Some(a_grad), Some(b_grad)) => Gradient::lerp(a_grad, b_grad, gradient_t)
-                .or_else(|| Gradient::lerp(a_grad, b_grad, t)),
-            (Some(gradient), None) => Some(scale_gradient(gradient, fade_a)),
-            (None, Some(gradient)) => Some(scale_gradient(gradient, fade_b)),
+                .or_else(|| Gradient::lerp(a_grad, b_grad, t))
+                .or_else(|| Gradient::through_one_color(a_grad, b_grad, t)),
+            (Some(gradient), None) => (b.color)
+                .and_then(|color| Gradient::lerp(gradient, &gradient.in_one_color(color), t))
+                .or_else(|| Some(scale_gradient(gradient, fade_a))),
+            (None, Some(gradient)) => (a.color)
+                .and_then(|color| Gradient::lerp(&gradient.in_one_color(color), gradient, t))
+                .or_else(|| Some(scale_gradient(gradient, fade_b))),
             (None, None) => None,
         };
         let gradient = mix_gradient(a.gradient.as_deref(), b.gradient.as_deref());

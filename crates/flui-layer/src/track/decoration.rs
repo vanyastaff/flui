@@ -1,0 +1,225 @@
+//! The motion of all a box is decorated with.
+
+use std::sync::Arc;
+
+use flui_painting::styling::BoxDecoration;
+
+use super::runs::{Weight, check_fade};
+use super::{MotionTrack, RepeatTrack, TrackError, TrackTime};
+
+/// A [`BoxDecoration`] that moves (ADR-0439 §2): its fill, its gradient, its border, its corners and its
+/// shadows at once.
+///
+/// Sent to another decoration ([`Self::try_sent`]) it blends from the one it shows, which goes on
+/// moving under the blend, so nothing jumps and nothing stops where it is turned midway. Each step of it is a
+/// [`BoxDecoration::lerp`], and so is a motion the UI thread runs: both show the same between any two
+/// decorations.
+///
+/// It can also go from one decoration to another without end, round after round
+/// ([`Self::repeating`]) or there and back ([`Self::swaying`]).
+///
+/// ```rust
+/// use std::f64::consts::TAU;
+/// use std::time::Duration;
+///
+/// use flui_layer::{DecorationTrack, RepeatTrack, TrackTime};
+/// use flui_painting::styling::{BoxDecoration, Color, Gradient, SweepGradient};
+///
+/// // A ring of colors that turns once in three seconds.
+/// let ring = |turned: f64| {
+///     let colors = [Color::RED, Color::GREEN, Color::BLUE, Color::RED];
+///     let sweep = SweepGradient::centered(colors).angles(turned, turned + TAU);
+///     BoxDecoration::with_gradient(Gradient::Sweep(sweep))
+/// };
+/// let start = TrackTime::from_nanos(0);
+/// let round = RepeatTrack::try_new(start, Duration::from_secs(3), 0.0, 1.0)?;
+/// let turns = DecorationTrack::repeating(ring(0.0), ring(TAU), round);
+///
+/// let third = start.saturating_add(Duration::from_secs(1));
+/// let shown = turns.decoration_at(third);
+/// let Some(Gradient::Sweep(shown)) = shown.gradient.as_deref() else {
+///     panic!("it is a sweep all the way");
+/// };
+/// assert!((shown.start_angle - TAU / 3.0).abs() < 1e-9);
+/// # Ok::<(), flui_layer::TrackError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecorationTrack(Arc<Motion>);
+
+/// Shared, so a paint and the layers built from it copy a pointer.
+#[derive(Debug, PartialEq)]
+struct Motion {
+    first: First,
+    /// Each blends what those before it show into its own decoration.
+    runs: Vec<Run>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum First {
+    Still(BoxDecoration),
+    /// `share` of the way from one to the other.
+    Between {
+        from: BoxDecoration,
+        to: BoxDecoration,
+        share: Weight,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Run {
+    to: BoxDecoration,
+    /// How much of what was shown before is left, from one to zero.
+    fade: MotionTrack,
+}
+
+impl First {
+    fn at(&self, at: TrackTime) -> BoxDecoration {
+        match self {
+            Self::Still(decoration) => decoration.clone(),
+            Self::Between { from, .. } if at == TrackTime::REST => from.clone(),
+            Self::Between { from, to, share } => BoxDecoration::lerp(from, to, share.at(at)),
+        }
+    }
+}
+
+impl DecorationTrack {
+    /// The most decorations it blends at once. Sent once more, it holds the first of them as they
+    /// stand, of which the later ones leave little to see.
+    const MOST_RUNS: usize = 6;
+
+    /// `decoration`, at rest.
+    #[must_use]
+    pub fn still(decoration: BoxDecoration) -> Self {
+        Self::beginning(First::Still(decoration))
+    }
+
+    /// From `from` towards `to`, again and again: `rounds` holds the share of the way, from 0 to 1. A
+    /// motion whose two ends look the same goes on without a jump, as a gradient does that turns once.
+    #[must_use]
+    pub fn repeating(from: BoxDecoration, to: BoxDecoration, rounds: RepeatTrack) -> Self {
+        let share = Weight::Round(rounds);
+        Self::beginning(First::Between { from, to, share })
+    }
+
+    /// From `from` to `to` and back, slowest at both, once in each round of `rounds`, whose value is the
+    /// share of the round that passed.
+    #[must_use]
+    pub fn swaying(from: BoxDecoration, to: BoxDecoration, rounds: RepeatTrack) -> Self {
+        let share = Weight::Sway(rounds);
+        Self::beginning(First::Between { from, to, share })
+    }
+
+    fn beginning(first: First) -> Self {
+        let runs = Vec::new();
+        Self(Arc::new(Motion { first, runs }))
+    }
+
+    /// The same motion under way to `decoration`, which it reaches as `fade`, a track from one to zero,
+    /// ends. A motion without end ends with it too.
+    ///
+    /// # Errors
+    /// [`TrackError::Fade`] for a `fade` that is elsewhere than at one at `at`, rests elsewhere than at
+    /// zero, or never rests.
+    pub fn try_sent(
+        &self,
+        decoration: BoxDecoration,
+        at: TrackTime,
+        fade: impl Into<MotionTrack>,
+    ) -> Result<Self, TrackError> {
+        let fade = fade.into();
+        check_fade(&fade, at)?;
+        let (first, under_way) = self.under_way(at);
+        let kept = under_way.len().min(Self::MOST_RUNS - 1);
+        let (folded, kept) = under_way.split_at(under_way.len() - kept);
+        let first = match first {
+            None if folded.is_empty() => self.0.first.clone(),
+            Some(reached) if folded.is_empty() => First::Still(reached.clone()),
+            _ => First::Still(self.blended(first, folded, at)),
+        };
+        let run = Run {
+            to: decoration,
+            fade,
+        };
+        let runs = kept.iter().cloned().chain([run]).collect();
+        Ok(Self(Arc::new(Motion { first, runs })))
+    }
+
+    /// The decoration the last run that has settled at `at` reached, if one has, and the runs after it.
+    fn under_way(&self, at: TrackTime) -> (Option<&BoxDecoration>, &[Run]) {
+        let runs = &self.0.runs;
+        match runs.iter().rposition(|run| run.fade.settles_at() <= at) {
+            Some(settled) => (Some(&runs[settled].to), &runs[settled + 1..]),
+            None => (None, runs),
+        }
+    }
+
+    /// `runs` over `first`, or over what the motion begins with.
+    fn blended(&self, first: Option<&BoxDecoration>, runs: &[Run], at: TrackTime) -> BoxDecoration {
+        let first = first.map_or_else(|| self.0.first.at(at), BoxDecoration::clone);
+        runs.iter().fold(first, |shown, run| {
+            let left = Weight::Track(run.fade).at(at);
+            BoxDecoration::lerp(&shown, &run.to, 1.0 - left)
+        })
+    }
+
+    /// The decoration at `at`.
+    #[must_use]
+    pub fn decoration_at(&self, at: TrackTime) -> BoxDecoration {
+        let (first, runs) = self.under_way(at);
+        self.blended(first, runs, at)
+    }
+
+    /// The decoration it rests at once it has settled, or of a motion without end the one each round
+    /// starts from.
+    #[must_use]
+    pub fn rest(&self) -> &BoxDecoration {
+        match (self.0.runs.last(), &self.0.first) {
+            (Some(run), _) => &run.to,
+            (None, First::Still(rest) | First::Between { from: rest, .. }) => rest,
+        }
+    }
+
+    /// The first time from which it holds [`Self::rest`].
+    #[must_use]
+    pub fn settles_at(&self) -> TrackTime {
+        match (self.0.runs.last(), &self.0.first) {
+            (Some(run), _) => run.fade.settles_at(),
+            (None, First::Still(_)) => TrackTime::ZERO,
+            (None, First::Between { share, .. }) => share.settles_at(),
+        }
+    }
+
+    /// Whether it shows [`Self::rest`] at any time.
+    #[must_use]
+    pub fn is_still(&self) -> bool {
+        self.settles_at() == TrackTime::ZERO
+    }
+
+    /// Whether it may show otherwise at `to` than at `from`: a comparison of the weights alone.
+    #[must_use]
+    pub fn moves_between(&self, from: TrackTime, to: TrackTime) -> bool {
+        let weights = |at| {
+            let (reached, runs) = self.under_way(at);
+            let first = match &self.0.first {
+                First::Between { share, .. } if reached.is_none() && at != TrackTime::REST => {
+                    share.at(at)
+                }
+                _ => 0.0,
+            };
+            let left = runs.iter().map(move |run| Weight::Track(run.fade).at(at));
+            (runs.len(), left.chain([first]))
+        };
+        let ((before, from), (after, to)) = (weights(from), weights(to));
+        before != after || !from.eq(to)
+    }
+
+    /// Every decoration it blends: at any time it shows one of them or something between them.
+    pub(crate) fn ends(&self) -> impl Iterator<Item = &BoxDecoration> {
+        let (from, to) = match &self.0.first {
+            First::Still(decoration) => (decoration, None),
+            First::Between { from, to, .. } => (from, Some(to)),
+        };
+        let sent = self.0.runs.iter().map(|run| &run.to);
+        [from].into_iter().chain(to).chain(sent)
+    }
+}

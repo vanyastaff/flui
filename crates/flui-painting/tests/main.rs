@@ -2044,6 +2044,10 @@ fn decoration_contract() {
                 "a_decorations_gradient_paints_over_an_opaque_paint",
                 decoration_unit::a_decorations_gradient_paints_over_an_opaque_paint,
             ),
+            (
+                "a_fill_becomes_a_gradient_without_going_out",
+                decoration_unit::a_fill_becomes_a_gradient_without_going_out,
+            ),
         ],
     );
 }

@@ -553,6 +553,16 @@ impl Walk<'_> {
                 inner.effect = inner.effect.unresolved();
             }
             Layer::ImageFilter(_) | Layer::Picture(_) => inner.effect = Effect::Spread,
+            Layer::DecorationMotion(decorated) => {
+                // It draws in place of its subtree, by the time.
+                let region = Region::of_bounds(&scope.transform, decorated.reach());
+                self.push(
+                    Some(region.may),
+                    Mark::Other(ContrastUnknown::UnresolvedEffect),
+                    scope,
+                );
+                return None;
+            }
             Layer::BackdropFilter(filter) => {
                 // It filters what is already behind its bounds; what it holds paints as recorded.
                 let region = Region::of_bounds(&scope.transform, filter.bounds());

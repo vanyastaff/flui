@@ -90,6 +90,21 @@ impl Gradient {
             _ => None,
         }
     }
+
+    /// `t` of the way between two gradients of different kinds: up to the half `a` evens out into the
+    /// colour between the middles of both, and from there `b` comes out of it. `None` for two of one
+    /// kind.
+    pub(crate) fn through_one_color(a: &Self, b: &Self, t: f64) -> Option<Self> {
+        if std::mem::discriminant(a) == std::mem::discriminant(b) {
+            return None;
+        }
+        let middle = Color::lerp(a.ramp().color_at(0.5), b.ramp().color_at(0.5), 0.5);
+        if t < 0.5 {
+            Self::lerp(a, &a.in_one_color(middle), 2.0 * t)
+        } else {
+            Self::lerp(&b.in_one_color(middle), b, 2.0 * t - 1.0)
+        }
+    }
 }
 
 /// A gradient that transitions colors along a line between two alignment
