@@ -21176,6 +21176,10 @@ fn family_sliver_layout_builder() {
                 sliver_layout_builder::harness_sliver_layout_builder_passes_its_dimensions_to_its_cell,
             ),
             (
+                "sliver_layout_builder_unbuilt_holds_the_range_over_every_pass",
+                sliver_layout_builder::harness_sliver_layout_builder_unbuilt_holds_the_range_over_every_pass,
+            ),
+            (
                 "sliver_constraints_report_the_logical_scroll_direction",
                 sliver_layout_builder::harness_sliver_constraints_report_the_logical_scroll_direction,
             ),

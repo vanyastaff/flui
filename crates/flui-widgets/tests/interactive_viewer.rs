@@ -403,36 +403,28 @@ pub(crate) fn viewer_inertia_is_a_side_effect_of_the_releasing_sequence() {
     }
 }
 
-/// One release starts two runs, one on each axis, and they share its sequence: a photo at its lower
-/// edge keeps the sideways share of a diagonal fling, and the page under it takes the other. Both
-/// move at once, neither waits for the other to rest, and the sequence ends once, after both. A
-/// table that scrolls across in a page that scrolls down stands on it (ADR-0560 §5).
+/// One release starts two runs, one on each axis, under one sequence: a photo at its lower edge
+/// keeps the sideways share of a diagonal fling, and the page under it takes the other. Both move
+/// at once and neither waits for the other to rest. A connection between the two hears the end of the
+/// photo's run; one above the page hears both runs, and one end for each, under the same sequence id.
+/// A table that scrolls across in a page that scrolls down stands on it (ADR-0560 §5).
 pub(crate) fn one_release_flings_a_viewer_and_its_page_on_an_axis_each() {
     for device in ALL_DEVICES {
-        let (page, transform, probe) = (
-            ScrollController::new(),
-            TransformationController::new(),
-            Probe::new(),
-        );
+        let (page, transform) = (ScrollController::new(), TransformationController::new());
+        let (between, above) = (Probe::new(), Probe::new());
         // Four times as large, 300 in from its side and at its lower edge.
         transform.set_value(
             Matrix4::translation(-PAGE, -3.0 * PAGE, 0.0) * Matrix4::scaling(4.0, 4.0, 1.0),
         );
-        let mut t = show(
-            PAGE,
-            PAGE,
-            SingleChildScrollView::new()
-                .controller(page.clone())
-                .child(flui_widgets::Column::new(vec![
-                    SizedBox::new(PAGE, PAGE)
-                        .child(NestedScroll::new(
-                            probe.connection(),
-                            scene(photo(&transform)),
-                        ))
-                        .boxed(),
-                    SizedBox::new(PAGE, 5000.0).boxed(),
-                ])),
-        );
+        let photo = NestedScroll::new(between.connection(), scene(photo(&transform)));
+        let content = flui_widgets::Column::new(vec![
+            SizedBox::new(PAGE, PAGE).child(photo).boxed(),
+            SizedBox::new(PAGE, 5000.0).boxed(),
+        ]);
+        let scroll = SingleChildScrollView::new()
+            .controller(page.clone())
+            .child(content);
+        let mut t = show(PAGE, PAGE, NestedScroll::new(above.connection(), scroll));
         t.perform(&seq::fling(device, at(250.0, 250.0), at(130.0, 130.0)));
 
         let mut places = vec![(translation_x(&transform), page.pixels())];
@@ -447,23 +439,46 @@ pub(crate) fn one_release_flings_a_viewer_and_its_page_on_an_axis_each() {
             "{device:?}: the photo and the page glide in the same frames: {places:?}"
         );
         assert!(
-            probe.ended().is_empty(),
+            between.ended().is_empty() && above.ended().is_empty(),
             "{device:?}: the sequence outlives the contact"
         );
-
         t.settle();
-        let started = probe.started();
-        assert_eq!(started.len(), 1, "{device:?}: one sequence");
-        let released = probe
-            .seen()
-            .into_iter()
-            .filter(|seen| matches!(seen, Seen::Released(_)))
-            .count();
-        assert_eq!(released, 1, "{device:?}: one release");
-        assert_eq!(
-            probe.ended(),
-            [(started[0], ScrollEndReason::Released)],
-            "{device:?}: and one end"
+
+        let sequence = between.started()[0];
+        let releases = |probe: &Probe| {
+            let seen = probe.seen();
+            seen.iter()
+                .filter(|seen| matches!(seen, Seen::Released(_)))
+                .count()
+        };
+        assert_eq!(between.started(), [sequence], "{device:?}: one start");
+        assert_eq!(releases(&between), 1, "{device:?}: one release");
+        let end = (sequence, ScrollEndReason::Released);
+        assert_eq!(between.ended(), [end], "{device:?}: and one end");
+
+        assert!(
+            above.started().iter().all(|id| *id == sequence)
+                && above.steps().iter().all(|step| step.sequence == sequence),
+            "{device:?}: the page glides under the contact's sequence"
+        );
+        let glides = |down: bool| {
+            above.steps().iter().any(|step| {
+                let along = if down {
+                    step.available.y
+                } else {
+                    step.available.x
+                };
+                step.cause == ScrollCause::SideEffect && along != 0.0
+            })
+        };
+        assert!(
+            glides(true) && glides(false),
+            "{device:?}: the connection above hears both runs"
+        );
+        assert!(
+            !above.ended().is_empty() && above.ended().iter().all(|ended| *ended == end),
+            "{device:?}: {:?}",
+            above.ended()
         );
         t.finish();
     }
