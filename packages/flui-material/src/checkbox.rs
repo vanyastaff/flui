@@ -4,7 +4,7 @@
 //!
 //! [`InkWell`] already provides the hover/focus/press wiring and `Disabled`
 //! derivation, so it is reused here rather than re-deriving that composition
-//! from scratch. `Checkbox` shares one [`WidgetStatesController`] with the
+//! from scratch. `Checkbox` shares the states of its [`SelectionControl`] with the
 //! `InkWell` it builds (via [`InkWell::states_controller`]): `InkWell`
 //! manages `Hovered`/`Focused`/`Pressed`/`Disabled` on it, `Checkbox` manages
 //! `Selected` on it (a `None` value counts as selected) — both read the same
@@ -353,8 +353,8 @@ impl ControlColors for CheckboxColors {
     }
 }
 
-/// Persistent state behind [`Checkbox`] — owns the [`WidgetStatesController`]
-/// shared with the [`InkWell`] this view builds. See [`Checkbox`]'s
+/// Persistent state behind [`Checkbox`] — owns the [`SelectionControl`]
+/// whose states are shared with the [`InkWell`] this view builds. See [`Checkbox`]'s
 /// "Composition" section for why `Selected` lives here while
 /// `Hovered`/`Focused`/`Pressed`/`Disabled` are `InkWell`'s to manage.
 pub struct CheckboxState {

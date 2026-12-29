@@ -2,7 +2,7 @@
 //!
 //! # Composition: same InkWell-sharing shape as `Checkbox`
 //!
-//! [`SwitchState`] owns one [`WidgetStatesController`] shared with the
+//! [`SwitchState`] owns one [`SelectionControl`], whose states it shares with the
 //! [`InkWell`] it builds — `InkWell` manages
 //! `Hovered`/`Focused`/`Pressed`/`Disabled`, `Switch` manages `Selected`
 //! (`Switch` has no tristate `null` to special-case, unlike `Checkbox`).
@@ -249,8 +249,8 @@ impl Switch {
     }
 }
 
-/// Persistent state behind [`Switch`] — owns the [`WidgetStatesController`]
-/// shared with the [`InkWell`] this view builds. See [`crate::checkbox::CheckboxState`]'s
+/// Persistent state behind [`Switch`] — owns the [`SelectionControl`]
+/// whose states are shared with the [`InkWell`] this view builds. See [`crate::checkbox::CheckboxState`]'s
 /// doc comment for why `Selected` lives here while
 /// `Hovered`/`Focused`/`Pressed`/`Disabled` are `InkWell`'s to manage.
 /// It also owns the animated toggle position (see [`Switch`]'s docs).

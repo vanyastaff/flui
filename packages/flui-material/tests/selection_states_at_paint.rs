@@ -181,8 +181,8 @@ pub fn a_radio_or_a_switch_changed_with_no_pointer_repaints() {
 /// A switch's thumb takes the colour its place between the two ends gives, and
 /// a hover during the toggle takes both hovered ends and leaves the motion.
 ///
-/// Red-check: join the position alone to the painter's `repaint`, or resolve one
-/// end for both, and the thumb's colour is not its place's.
+/// Red-check: resolve one end for both, or keep the switch from hearing its
+/// position, and the thumb's colour is not its place's.
 pub fn a_switch_hovered_during_a_toggle_blends_its_hovered_ends() {
     const RESTING: [Color; 2] = [Color::rgb(0, 100, 0), Color::rgb(200, 100, 0)];
     const HOVERING: [Color; 2] = [Color::rgb(0, 100, 80), Color::rgb(200, 100, 80)];
