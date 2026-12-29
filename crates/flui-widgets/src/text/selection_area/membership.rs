@@ -32,7 +32,7 @@ impl SelectionMembership {
     /// publishes its paragraph's id in `anchor` when it has one, and in an
     /// anchor of its own otherwise.
     pub(in crate::text) fn follow(
-        held: &mut Option<Self>,
+        held: &mut Option<Box<Self>>,
         anchor: Option<&SubtreeAnchor>,
         ctx: &dyn LifecycleContext,
     ) {
@@ -66,11 +66,11 @@ impl SelectionMembership {
             rebuild: RefCell::new(Some(ctx.rebuild_handle())),
         });
         registry.register(&entry);
-        *held = Some(Self {
+        *held = Some(Box::new(Self {
             entry,
             registry,
             color,
-        });
+        }));
     }
 
     /// Leaves the area. Its registry may be read while the text goes, so the
