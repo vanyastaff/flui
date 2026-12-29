@@ -255,8 +255,8 @@ pub fn hovering_a_field_in_error_repaints_its_label_without_building() {
 /// Red-check: the label stands in a scope of its own style alone.
 /// ```diff
 /// src/input_decorator.rs
-/// -                DefaultTextStyle::merge(ctx, &label_style, Text::new(label_text))
-/// +                DefaultTextStyle::new(label_style, Text::new(label_text))
+/// -                    DefaultTextStyle::merge(ctx, style, text)
+/// +                    DefaultTextStyle::new(style.clone(), text)
 /// ```
 /// Red-check: a build is held to be up to date whatever it composed with.
 /// ```diff
@@ -337,8 +337,8 @@ impl StatelessView for KeptField {
 /// Red-check: the label stands in a scope of its own style alone.
 /// ```diff
 /// src/input_decorator.rs
-/// -                DefaultTextStyle::merge(ctx, &label_style, Text::new(label_text))
-/// +                DefaultTextStyle::new(label_style, Text::new(label_text))
+/// -                    DefaultTextStyle::merge(ctx, style, text)
+/// +                    DefaultTextStyle::new(style.clone(), text)
 /// ```
 pub fn a_label_follows_a_new_text_style_around_its_field() {
     let mut theme = ThemeData::light();
