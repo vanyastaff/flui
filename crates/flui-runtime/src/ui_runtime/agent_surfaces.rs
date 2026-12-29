@@ -162,7 +162,6 @@ fn course_of(event: &PointerEvent) -> Option<(Course, Step)> {
             Course::Scroll,
             match scroll.phase? {
                 ScrollPhase::Began | ScrollPhase::MomentumBegan => Step::Begins,
-
                 ScrollPhase::Ended | ScrollPhase::Cancelled | ScrollPhase::MomentumEnded => {
                     Step::Ends
                 }
