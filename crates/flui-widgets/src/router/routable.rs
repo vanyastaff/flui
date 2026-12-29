@@ -51,7 +51,8 @@ use crate::navigator::ResultType;
 /// # Ok::<(), RouteParseError>(())
 /// ```
 pub trait Routable: Clone + PartialEq + 'static {
-    /// The location this value names.
+    /// The location this value names: the same one for as long as the value is the same, since a
+    /// router asks once and keeps the answer.
     fn to_path(&self) -> RoutePath;
 
     /// The value `path` names.

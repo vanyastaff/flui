@@ -191,6 +191,8 @@ thread_local! {
     // Run once by the next parse of an `EqRoute`.
     #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
     static ON_PARSE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    // How many times an `EqRoute` was asked for its path.
+    static PATHS_ASKED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// A route whose comparison and parse run test hooks: `go` compares the stack it
@@ -218,6 +220,7 @@ impl PartialEq for EqRoute {
 
 impl Routable for EqRoute {
     fn to_path(&self) -> RoutePath {
+        PATHS_ASKED.with(|asked| asked.set(asked.get() + 1));
         match self {
             Self::Home => RoutePath::root(),
             Self::Note(id) => RoutePath::root().join("note").join(id),
@@ -2385,4 +2388,66 @@ pub(crate) fn predictive_back_keeps_user_gesture_until_settle_clears_opaque_at_f
         vec![RouteB::Home, RouteB::Feed],
         "newly mounted Router B must keep its top route intact"
     );
+}
+
+/// Frames that go nowhere ask no route for its location, and an edit asks each route of the stack
+/// once.
+pub(crate) fn a_frame_that_goes_nowhere_prints_no_location() {
+    let asked = || PATHS_ASKED.with(Cell::get);
+    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
+    let window = host.primary_window();
+    let captured = Captured::default();
+    host.attach(&router(EqRoute::Home, &captured))
+        .expect("a fresh window");
+    settle(&mut host);
+    assert_eq!(host.navigate(window, push("/note/7")), Ok(()));
+    settle(&mut host);
+    assert_eq!(
+        host.window().system_navigation_state().stack,
+        ["/", "/note/7"]
+    );
+
+    let before = asked();
+    let frames = host.window().system_navigation_delivery_count();
+    settle(&mut host);
+    assert_eq!(asked(), before, "nothing moved");
+    assert_eq!(host.window().system_navigation_delivery_count(), frames);
+
+    let handle = captured.borrow().clone().expect("the Router built a page");
+    handle.push(EqRoute::Note(8)).expect("the router is idle");
+    settle(&mut host);
+    assert_eq!(
+        host.window().system_navigation_state().stack,
+        ["/", "/note/7", "/note/8"]
+    );
+    assert_eq!(asked(), before + 3, "each entry once");
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum SearchRoute {
+    #[route("/search")]
+    Search {
+        #[query]
+        q: Option<String>,
+    },
+}
+
+/// A query updated in place keeps its entry, and the window is told of the new location all the
+/// same.
+pub(crate) fn a_query_updated_in_place_is_published() {
+    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
+    let window = host.primary_window();
+    let captured: Captured<SearchRoute> = Captured::default();
+    host.attach(&router(SearchRoute::Search { q: None }, &captured))
+        .expect("a fresh window");
+    settle(&mut host);
+    for (location, stack) in [
+        ("/search?q=a", ["/search?q=a"]),
+        ("/search?q=b", ["/search?q=b"]),
+        ("/search", ["/search"]),
+    ] {
+        assert_eq!(host.navigate(window, go(location)), Ok(()));
+        settle(&mut host);
+        assert_eq!(host.window().system_navigation_state().stack, stack);
+    }
 }
