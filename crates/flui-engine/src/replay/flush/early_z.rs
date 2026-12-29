@@ -288,13 +288,14 @@ fn is_drawn_among_occluders(
         | DrawRun::Glyph(_)
         | DrawRun::PlacedGlyph(_)
         | DrawRun::GradientGlyph(_)
-        | DrawRun::ExternalImage(_) => true,
+        | DrawRun::ExternalImage(_)
+        | DrawRun::PathTiles(_)
+        | DrawRun::CachedImage(_) => true,
         DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
             segment
                 .gradient_spans(run)
                 .all(|(_, span)| span.mesh.is_none())
         }
-        DrawRun::PathTiles(_) | DrawRun::CachedImage(_) => true,
         DrawRun::Tess(_) | DrawRun::ResidentMesh(_) | DrawRun::ShaderFill(_) => false,
     }
 }

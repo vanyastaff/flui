@@ -240,6 +240,7 @@ impl ImageColoring {
 
 /// A blend of one colour with an image that comes to the image, or its alpha alone, times
 /// `factor`.
+#[derive(Clone, Copy)]
 struct Product {
     alpha_only: bool,
     factor: [f32; 4],
