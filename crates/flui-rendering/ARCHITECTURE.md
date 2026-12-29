@@ -81,7 +81,7 @@ including a phase transition. The `hit_test_matrix` retains coordinate behavior.
 
 A subtree returns semantic fragments together with a preceding-sibling barrier.
 Assembly clears earlier contributions in presentation order before applying
-reading-order keys. Transparent wrappers forward the barrier; a formed boundary
+the reading ranks. Transparent wrappers forward the barrier; a formed boundary
 consumes its descendant barriers and forwards only its own directive. Filtered
 callback captures remain in the assembly operation's existing custody until the
 phase ends. A subtree whose barrier is not what it was is assembled together with
@@ -89,17 +89,15 @@ its siblings. `a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary`
 checks published content, updates and stale platform action refusal through real
 widgets. See ADR-0226.
 
-### Reading-order keys are resolved before fragment folding
+### Siblings stand by their reading rank, then as declared
 
-Semantics assembly stably orders keyed sibling fragments by group name and
-finite numeric order before merging labels or forming explicit children.
-Unkeyed fragments follow keyed ones and retain their declarative order. Signed
-zeroes compare equally. A keyed subtree is always assembled with its siblings, in
-declarative order, so removing or equalizing keys cannot retain an
-obsolete sorted order. Non-finite keys reject the draft before identity
-reservation or publication. The widget consumer
-`semantics_sort_keys_reorder_published_siblings_after_local_updates` and rendering
-row `nonfinite_reading_order_is_refused_before_publication` pin these contracts.
+The walk puts what the children of a node contribute in the order of `RenderObject::reading_rank`,
+lowest first, and equal ranks by slot, after the barriers are resolved and before it merges labels or
+forms explicit children (ADR-0575). The rank compares the
+direct children of one parent, so a wrapper that forms no node cannot pass it on. A kept subtree
+stands only while its rank is the recorded one. `PipelineOwner::reading_place` walks up over the same
+ranks and slots, with semantics on or off, for Tab. The widget consumer
+`reading_ranks_reorder_published_siblings_after_local_updates` and `tests/reading_rank.rs` pin both.
 
 ### A wrapper of one passed-through child is its configuration
 

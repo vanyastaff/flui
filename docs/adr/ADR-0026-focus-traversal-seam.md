@@ -6,7 +6,7 @@
 - **Absorbs:** [retired ADR-0022](https://github.com/vanyastaff/flui/blob/aaecd27847a6338538f70e230a1aa01a018b0fd6/docs/adr/ADR-0022-focus-widget-seam.md), the Focus widget seam consolidated here.
 - **Revised:** 2026-12-24 (§4: a key whose action did nothing goes to the platform, not to an outer handler)
 - **Superseded in part by:** ADR-0079 (§4's `Actions(Shortcuts(child))` nesting rule)
-- **Superseded-by:** [ADR-0160](ADR-0160-focus-reading-order.md) (§2's required
+- **Superseded-by:** [ADR-0575](ADR-0575-tab-visits-the-controls-in-the-order-the-screen-is-read.md) (§2's required
   traversal-policy signature only; its sorted-list resolver remains in force)
 - **Superseded-by:** [ADR-0165](ADR-0165-focus-policy-groups-and-directional-traversal.md)
   (§2's scope-only resolver and §3's scope-only parent retry; groups and directional
@@ -60,13 +60,14 @@ Reference: Flutter `widgets/focus_scope.dart` (`Focus`, `FocusScope`, `_FocusSta
   scope the manager's active scope when the route becomes current, and on reveal
   (`did_pop_next`) restores the scope's remembered focused child, or unfocuses a field left on
   a covered route.
-- Traversal geometry is lazy: each `Focus` anchors its child and installs a `RectProvider` that
-  measures the anchor when traversal asks, cleared on dispose.
+- A node's position is lazy: each `Focus` anchors its child and installs a `FocusPosition` that answers
+  its rectangle and its reading place (ADR-0575 §4), measured
+  from the anchor when traversal asks, and is cleared on dispose.
 
 ### 2. The sorted list is the traversal primitive
 
 `FocusTraversalPolicy` originally required `sort_descendants`; its signature
-is superseded by [ADR-0160](ADR-0160-focus-reading-order.md).
+is superseded by [ADR-0575](ADR-0575-tab-visits-the-controls-in-the-order-the-screen-is-read.md) §6.
 `FocusScopeNode::sorted_traversal_order(cursor)`, with the cursor force-included even when it
 is `skip_traversal` or disabled, is the only traversal primitive. Next and previous are
 positional lookups; "at the edge" means the cursor is last or first. One pure resolver,

@@ -1,13 +1,14 @@
 # ADR-0160: Focus traversal uses scoped reading direction
 
-- **Status:** Accepted (2026-10-07)
+- **Status:** Superseded (2026-12-29)
 - **Date:** 2026-10-07
 - **Supersedes:** [ADR-0026](ADR-0026-focus-traversal-seam.md) §2's required
   traversal-policy signature only
 - **Related:** [ADR-0079](ADR-0079-keyboard-activation-and-focus-for-assistive-technology.md),
   [ADR-0127](ADR-0127-exceptional-path-retention.md)
 - **Superseded-by:** [ADR-0165](ADR-0165-focus-policy-groups-and-directional-traversal.md)
-  (scope-only traversal primitive; reading-order algorithm and policy signature remain)
+  for the scope-only traversal primitive;
+  [ADR-0575](ADR-0575-tab-visits-the-controls-in-the-order-the-screen-is-read.md) in full
 
 ## Decision
 

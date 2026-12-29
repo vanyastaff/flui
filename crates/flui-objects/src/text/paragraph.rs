@@ -567,6 +567,21 @@ impl RenderParagraph {
             .link_bounds(&self.shown_glyphs(size), link)
     }
 
+    /// Where link `link` is read among the paragraph's children: the slot of the child it is read
+    /// before, and its place among the texts read there, in a box of `shown`. Without a size, or
+    /// before layout, it is where the link stands with its whole text shown. `None` for an index
+    /// past the links that have a route.
+    #[must_use]
+    pub fn link_place(&self, link: usize, shown: Option<Size>) -> Option<(usize, usize)> {
+        let shown = shown
+            .filter(|_| self.painter.has_layout())
+            .map(|size| self.shown_glyphs(size));
+        let interaction = self.interaction();
+        interaction
+            .runs
+            .link_place(shown.as_ref(), interaction.link_routes.len(), link)
+    }
+
     /// Whether the paragraph publishes its links as accessible nodes of
     /// their own: some link has a route.
     fn routes_links(&self) -> bool {

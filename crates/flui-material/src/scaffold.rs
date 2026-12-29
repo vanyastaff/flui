@@ -15,7 +15,7 @@ use flui_sdk::view::handler::{ValueCallback, value_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{GlobalKey, RebuildHandle, impl_inherited_view};
 use flui_sdk::widgets::{
-    ConstrainedBox, CustomMultiChildLayout, Directionality, LayoutId, PreferredSizeView,
+    ConstrainedBox, CustomMultiChildLayout, Directionality, LayoutId, PreferredSizeView, Semantics,
 };
 
 use crate::horizontal_side::HorizontalSide;
@@ -41,6 +41,9 @@ const SLOT_BOTTOM_NAV: &str = "bottom_navigation_bar";
 const SLOT_DRAWER: &str = "drawer";
 /// The `end_drawer` slot id — see [`ScaffoldLayoutDelegate`].
 const SLOT_END_DRAWER: &str = "end_drawer";
+
+/// Where the app bar is read among the slots: first, though it is declared after the body.
+const APP_BAR_RANK: i32 = -1;
 
 /// The margin between a floating action button and the scaffold edge it
 /// floats near.
@@ -567,7 +570,10 @@ impl ViewState<Scaffold> for ScaffoldState {
             };
             children.push(LayoutId::new(
                 SLOT_APP_BAR,
-                ConstrainedBox::new(cap).child(app_bar.clone()),
+                // Painted over the body, so declared after it; read before it, as it is shown.
+                Semantics::new()
+                    .reading_rank(APP_BAR_RANK)
+                    .child(ConstrainedBox::new(cap).child(app_bar.clone())),
             ));
         }
 

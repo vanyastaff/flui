@@ -38,6 +38,7 @@ mod presented;
 mod query;
 #[cfg(any(test, feature = "testing"))]
 mod queues_for_testing;
+mod reading_place;
 mod reassemble;
 mod reclaim;
 mod relocation;
