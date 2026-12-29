@@ -20,8 +20,12 @@ use crate::{
     },
 };
 
-/// How far, in device pixels, a straight cell of a patch may stand from the curve it is for.
-const PLACE_TOLERANCE: f64 = 0.125;
+/// How far, in device pixels, the drawn outline may stand from the curve it is for.
+const OUTLINE_TOLERANCE: f64 = 0.125;
+
+/// How far, in device pixels, a place inside the outline may be off: nothing there shows it but the
+/// colour, which changes by less than [`COLOR_TOLERANCE`] on the way unless the patch is tiny.
+const PLACE_TOLERANCE: f64 = 0.5;
 
 /// How far a colour may be off, as its gradient encodes it: half a step of eight bits.
 const COLOR_TOLERANCE: f64 = 1.0 / 512.0;
@@ -384,11 +388,21 @@ impl Grid {
                     shade(c, c.ways[0], -a.ways[1]),
                     shade(d, -c.ways[0], -b.ways[1]),
                 ]);
-                let wanted = f64::max(
-                    bend(&places) * scale / PLACE_TOLERANCE,
-                    bend(&colors) / COLOR_TOLERANCE,
-                )
-                .sqrt();
+                let column_of = |at: usize| places.map(|row| row[at]);
+                let outline = [
+                    (row == 0, places[0]),
+                    (row + 2 == rows, places[3]),
+                    (column == 0, column_of(0)),
+                    (column + 2 == self.columns, column_of(3)),
+                ];
+                let outline = (outline.iter())
+                    .filter(|(outer, _)| *outer)
+                    .map(|(_, side)| side_bend(side, OUTLINE_TOLERANCE / scale))
+                    .fold(0.0, f64::max);
+                let wanted = (bend(&places) * scale / PLACE_TOLERANCE)
+                    .max(outline * scale / OUTLINE_TOLERANCE)
+                    .max(bend(&colors) / COLOR_TOLERANCE)
+                    .sqrt();
                 let cells = extent(&places) * scale / CELL_PIXELS;
                 steps = steps.max(wanted.min(cells));
             }
@@ -440,29 +454,68 @@ fn control_net<const N: usize>([a, b, c, d]: [Corner<N>; 4]) -> [[[f64; N]; 4]; 
     ]
 }
 
-/// How far the patch of `net` stands from two triangles over its corners, at most: a bound by its
-/// second derivatives, which `n` steps along each side divide by `n * n`.
+/// How far the patch of `net` stands from the two triangles over its corners, at most, to the second
+/// order: `n` steps along each side divide it by `n * n`.
+///
+/// Along a side of a triangle the patch bows by an eighth of its second derivative in that direction,
+/// and between the three sides by four thirds of the largest of these. The derivatives, across, down
+/// and along the diagonal of a cell, are written as cubic patches of their own, which their control
+/// points bound.
 fn bend<const N: usize>(net: &[[[f64; N]; 4]; 4]) -> f64 {
-    let length = |of: &dyn Fn(usize) -> f64| (0..N).map(|n| of(n) * of(n)).sum::<f64>().sqrt();
-    let (mut across, mut down, mut twist) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let mut most = 0.0_f64;
+    // The control points of `degree + 1` along an axis as those of a cubic: how much of the point
+    // before `at`, and of the one at it.
+    let raise = |degree: usize, at: usize| match degree {
+        // Of two points, the ends.
+        1 => [(0, (3 - at) as f64 / 3.0), (1, at as f64 / 3.0)],
+        _ => [
+            (at.saturating_sub(1), at as f64 / 3.0),
+            (at.min(2), (3 - at) as f64 / 3.0),
+        ],
+    };
     for i in 0..4 {
-        for j in 0..2 {
-            across = across.max(length(&|n| {
-                net[i][j][n] - 2.0 * net[i][j + 1][n] + net[i][j + 2][n]
-            }));
-            down = down.max(length(&|n| {
-                net[j][i][n] - 2.0 * net[j + 1][i][n] + net[j + 2][i][n]
-            }));
+        for j in 0..4 {
+            let (mut across, mut down, mut diagonal) = (0.0, 0.0, 0.0);
+            for n in 0..N {
+                let over = |row: usize, at: usize| {
+                    net[row][at][n] - 2.0 * net[row][at + 1][n] + net[row][at + 2][n]
+                };
+                let under = |at: usize, column: usize| {
+                    net[at][column][n] - 2.0 * net[at + 1][column][n] + net[at + 2][column][n]
+                };
+                let turn = |row: usize, column: usize| {
+                    net[row][column][n] - net[row + 1][column][n] - net[row][column + 1][n]
+                        + net[row + 1][column + 1][n]
+                };
+                let uu: f64 = (raise(1, j).iter().map(|&(at, share)| share * over(i, at))).sum();
+                let vv: f64 = (raise(1, i).iter().map(|&(at, share)| share * under(at, j))).sum();
+                let uv: f64 = (raise(2, i).iter())
+                    .flat_map(|&(row, of)| {
+                        raise(2, j).map(|(at, share)| of * share * turn(row, at))
+                    })
+                    .sum();
+                let (uu, vv, uv) = (6.0 * uu, 6.0 * vv, 9.0 * uv);
+                across += uu * uu;
+                down += vv * vv;
+                diagonal += (uu - 2.0 * uv + vv).powi(2);
+            }
+            most = most.max(across).max(down).max(diagonal);
         }
     }
-    for i in 0..3 {
-        for j in 0..3 {
-            twist = twist.max(length(&|n| {
-                net[i][j][n] - net[i + 1][j][n] - net[i][j + 1][n] + net[i + 1][j + 1][n]
-            }));
-        }
+    most.sqrt() / 6.0
+}
+
+/// How far the curve of `side` stands from the line between its ends, at most, to the second order;
+/// nothing where its handles stand on that line within `tolerance`, whatever they do along it.
+fn side_bend(side: &[[f64; 2]; 4], tolerance: f64) -> f64 {
+    let [from, near, far, to] = side.map(glam::DVec2::from);
+    let along = (to - from).normalize_or_zero();
+    let off = |handle: glam::DVec2| along.perp_dot(handle - from).abs();
+    if along != glam::DVec2::ZERO && off(near).max(off(far)) <= tolerance {
+        return 0.0;
     }
-    (6.0 * across + 18.0 * twist + 6.0 * down) / 8.0
+    let bends = [from - 2.0 * near + far, near - 2.0 * far + to];
+    6.0 / 8.0 * bends[0].length().max(bends[1].length())
 }
 
 /// The longer side of the box of `net`.

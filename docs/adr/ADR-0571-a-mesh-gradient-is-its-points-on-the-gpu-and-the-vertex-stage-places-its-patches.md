@@ -66,11 +66,12 @@ of one triangle strip with no vertex buffer; `gradient_patches.wgsl` reads the f
 evaluates the patch at the place the vertex number names. The weights are exactly zero and one at the
 ends, so two patches place the vertices of the side they share bit for bit alike.
 
-**§4 The steps.** The engine counts the steps a patch side takes from the second differences of its
-control points: a place within an eighth of a device pixel and a colour within half a step of eight
-bits, no cell under two pixels, at most 64. One count serves the draw, so patches agree along the side
-they share; a draw takes 2^20 vertices at most, so a mesh of thousands of patches takes fewer steps
-along each.
+**§4 The steps.** The engine counts the steps a patch side takes from the second derivatives of its
+patch across, down and along the diagonal the cells are cut by: a colour within half a step of eight
+bits, an outer side of the grid that bends within an eighth of a device pixel, and a place inside, which
+only the colour shows, within half a pixel. No cell is under two pixels, and a side takes at most 64. One
+count serves the draw, so patches agree along the side they share; a draw takes 2^20 vertices at most,
+so a mesh of thousands of patches takes fewer steps along each.
 
 **§5 The edge.** The vertices of the grid's outer sides are moved a pixel out along the normal. At a
 point of the grid the two patches beside it see different normals, so the engine works out one way, half
