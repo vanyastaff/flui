@@ -8,6 +8,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Size};
 use flui_objects::{RenderFlex, RenderParagraph};
 use flui_painting::testing::{bound_shape_cache, idle_text_bytes, text_context_lends};
 use flui_painting::typography::TextSpan;
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     PipelineOwner, TextContextHandle,
     constraints::BoxConstraints,
@@ -537,7 +538,7 @@ fn rejected_text_scale_recovers(scale: f64) {
     let text = ui_runtime_text();
     let (mut owner, labels) = mount(
         &text,
-        box_node(flui_objects::RenderPadding::all(5.0)).child(paragraph("measured")),
+        box_node(Mounted::new(flui_objects::RenderPadding::all(5.0))).child(paragraph("measured")),
     );
     let paragraph = labels.get("paragraph").expect("labelled");
     let root = owner.root_id().expect("mounted root");
@@ -737,11 +738,8 @@ fn page_resize_survives_text_failure(resize_cross_axis: bool) {
         ))
         .child(
             sliver_node(RenderSliverToBoxAdapter::new()).child(
-                box_node(RenderConstrainedBox::new(BoxConstraints::new(
-                    0.0,
-                    f64::INFINITY,
-                    1000.0,
-                    1000.0,
+                box_node(Mounted::new(RenderConstrainedBox::new(
+                    BoxConstraints::new(0.0, f64::INFINITY, 1000.0, 1000.0),
                 )))
                 .child(paragraph("measured")),
             ),
@@ -996,9 +994,9 @@ fn numeric_sizing_commits_every_measurement_before_reentrant_wake() {
         let text = ui_runtime_text();
         let spec = box_node(RenderFlex::column())
             .child(
-                box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                    180.0, 50.0,
-                ))))
+                box_node(Mounted::new(RenderConstrainedBox::new(
+                    BoxConstraints::tight(Size::new(180.0, 50.0)),
+                )))
                 .child(
                     box_node(RenderParagraph::new(
                         TextSpan::new("first paragraph"),
@@ -1008,9 +1006,9 @@ fn numeric_sizing_commits_every_measurement_before_reentrant_wake() {
                 ),
             )
             .child(
-                box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                    180.0, 50.0,
-                ))))
+                box_node(Mounted::new(RenderConstrainedBox::new(
+                    BoxConstraints::tight(Size::new(180.0, 50.0)),
+                )))
                 .child(
                     box_node(RenderParagraph::new(
                         TextSpan::new("second independent paragraph"),
@@ -1524,17 +1522,17 @@ fn text_failure_retains_independent_pending_layout() {
         &text,
         box_node(RenderFlex::column())
             .child(
-                box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                    100.0, 100.0,
-                ))))
+                box_node(Mounted::new(RenderConstrainedBox::new(
+                    BoxConstraints::tight(Size::new(100.0, 100.0)),
+                )))
                 .child(box_node(viewport(ScrollPosition::fixed(0.0))).child(
                     sliver_node(RenderSliverToBoxAdapter::new()).child(paragraph("first boundary")),
                 )),
             )
             .child(
-                box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                    100.0, 100.0,
-                ))))
+                box_node(Mounted::new(RenderConstrainedBox::new(
+                    BoxConstraints::tight(Size::new(100.0, 100.0)),
+                )))
                 .child(
                     box_node(viewport(position.clone())).child(
                         sliver_node(CorrectionTextSliver {
@@ -1664,11 +1662,8 @@ fn shrink_wrapped_page_resize_measures_the_mapped_position() {
         ))
         .child(
             sliver_node(RenderSliverToBoxAdapter::new()).child(
-                box_node(RenderConstrainedBox::new(BoxConstraints::new(
-                    0.0,
-                    f64::INFINITY,
-                    1000.0,
-                    1000.0,
+                box_node(Mounted::new(RenderConstrainedBox::new(
+                    BoxConstraints::new(0.0, f64::INFINITY, 1000.0, 1000.0),
                 )))
                 .label("page content")
                 .child(paragraph("page text")),

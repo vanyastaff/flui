@@ -225,6 +225,9 @@ fn a_popup_page_is_published_whole_past_the_window() {
         let (rect, node) = published(&run, name);
         assert_eq!((rect, node.config().is_hidden()), (PAGE, false), "{name}");
     }
+    for (name, on_popup) in [("page", true), ("popup", true), ("holder", false)] {
+        assert_eq!(run.owner().is_on_popup(run.id(name)), on_popup, "{name}");
+    }
     for name in ["route", "holder"] {
         assert!(!published(&run, name).1.clips_children(), "{name}");
     }
@@ -284,9 +287,9 @@ fn a_row_past_the_edge_is_hidden_again_when_its_popup_goes() {
         .child(page());
     // Of a fixed size, so a change of the stack's children lays out nothing above it.
     let inner = container("inner").child(
-        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-            40.0, 10.0,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(40.0, 10.0)),
+        )))
         .child(
             box_node(RenderStack::new().with_clip_behavior(Clip::None))
                 .label("stack")
@@ -475,8 +478,8 @@ fn a_page_hides_what_is_under_it() {
     };
     let older = box_node(RenderColoredBox::red(60.0, 60.0)).label("older");
     let newer = box_node(RenderStack::new())
-        .child(box_node(RenderConstrainedBox::new(BoxConstraints::tight(
-            Size::new(60.0, 60.0),
+        .child(box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(60.0, 60.0)),
         ))))
         .child(at(
             Point::ZERO,

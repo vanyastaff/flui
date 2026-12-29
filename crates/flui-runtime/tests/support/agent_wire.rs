@@ -294,9 +294,11 @@ pub(crate) fn client_bytes_are_answered_or_refused_in_whole_lines(
 
 /// What a client's bytes write where the window's handle goes. A handle is issued per
 /// conversation, so an input names the window by this and the conversation fills it in.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const WINDOW: &[u8] = b"$window";
 
 /// `written` with `window` in place of each [`WINDOW`].
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn naming(written: &[u8], window: &[u8]) -> Vec<u8> {
     let mut named = Vec::with_capacity(written.len());
     let mut rest = written;

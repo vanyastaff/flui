@@ -466,9 +466,9 @@ fn textured(ids: [u64; 3]) -> TreeNode {
     );
     ids.into_iter().fold(column, |column, id| {
         column.child(
-            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                8.0, 8.0,
-            ))))
+            box_node(Mounted::new(RenderConstrainedBox::new(
+                BoxConstraints::tight(Size::new(8.0, 8.0)),
+            )))
             .child(box_node(RenderTexture::new(
                 TextureId::new(id),
                 FilterQuality::None,

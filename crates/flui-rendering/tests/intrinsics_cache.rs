@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use flui_foundation::geometry::Size;
 use flui_foundation::{Leaf, Variable};
 use flui_objects::RenderConstrainedBox;
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     context::{BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext, BoxLayoutContext},
@@ -214,8 +215,8 @@ fn fixture() -> Fixture {
     let mid = owner
         .insert_child_render_object(
             root,
-            Box::new(RenderConstrainedBox::new(BoxConstraints::new(
-                0.0, 500.0, 0.0, 500.0,
+            Box::new(Mounted::new(RenderConstrainedBox::new(
+                BoxConstraints::new(0.0, 500.0, 0.0, 500.0),
             ))),
         )
         .expect("mid insert");
@@ -518,7 +519,7 @@ fn an_intrinsic_height_measures_a_child_dry_in_a_query_and_in_a_layout() {
 
     let (measured, dry_runs) = mount();
     let run = RenderTester::mount(
-        box_node(flui_objects::RenderIntrinsicHeight::default())
+        box_node(Mounted::new(flui_objects::RenderIntrinsicHeight::default()))
             .label("asks")
             .child(measured),
     )
@@ -682,7 +683,8 @@ fn a_child_that_fails_beneath_a_dry_question_of_a_layout_is_poisoned() {
         fails_width: true,
     };
     let loose = BoxConstraints::new(0.0, 100.0, 0.0, 100.0);
-    let asked = box_node(RenderConstrainedBox::new(loose)).child(box_node(leaf).label("leaf"));
+    let asked = box_node(Mounted::new(RenderConstrainedBox::new(loose)))
+        .child(box_node(leaf).label("leaf"));
     let measured = box_node(HeightOfADryChild).child(box_node(DryByWidth).child(asked));
     let mut run = RenderTester::mount(box_node(AsksInItsLayout { asks: true }).child(measured))
         .with_constraints(loose)

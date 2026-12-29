@@ -22,6 +22,7 @@ use flui_rendering::constraints::{
 use flui_rendering::context::{
     BoxLayoutContext, PaintContext, SliverHitTestContext, SliverLayoutContext,
 };
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::{BoxParentData, SliverPhysicalParentData};
 use flui_rendering::testing::{
     FrameRun, Probe, RenderTester, TreeNode, box_node, seam, sliver_node,
@@ -394,8 +395,8 @@ pub(super) fn degraded_child_run(
                 narrowed(
                     wrap(
                         sliver_node(RenderSliverToBoxAdapter::new()).child(
-                            box_node(RenderConstrainedBox::new(BoxConstraints::tight_for(
-                                width, height,
+                            box_node(Mounted::new(RenderConstrainedBox::new(
+                                BoxConstraints::tight_for(width, height),
                             )))
                             .child(
                                 box_node(RenderConstrainedOverflowBox::new(

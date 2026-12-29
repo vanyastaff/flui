@@ -6,6 +6,7 @@
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Offset, Size};
 
+use super::box_protocol::ChildStanding;
 use crate::{
     constraints::{BoxConstraints, Constraints, SliverConstraints, SliverGeometry},
     parent_data::ParentData,
@@ -316,9 +317,9 @@ pub(crate) struct ErasedSliverChildState {
     pub(crate) offset: Offset,
     /// The transform set by parent beside the offset.
     pub(crate) transform: StagedTransform,
-    /// Whether the parent laid this child out during this pass — see the box
-    /// protocol's `ErasedChildState::laid_out_this_pass`, which this mirrors.
-    pub(crate) laid_out_this_pass: bool,
+    /// Whether the parent shows this child: see the box
+    /// protocol's `ErasedChildState::standing`, which this mirrors.
+    pub(crate) standing: ChildStanding,
     /// Parent data, created on demand by the typed bridge.
     pub(crate) parent_data: Option<Box<dyn ParentData>>,
     /// The constraints of the last committed layout, set when `layout_child`
@@ -335,7 +336,7 @@ impl ErasedSliverChildState {
             geometry: None,
             offset: Offset::ZERO,
             transform: StagedTransform::Kept,
-            laid_out_this_pass: false,
+            standing: ChildStanding::Unmentioned,
             parent_data: None,
             served_constraints: None,
         }
@@ -404,7 +405,7 @@ impl ErasedLayoutContext<SliverProtocol> for DriverSliverLayoutContext<'_> {
         };
         let (geometry, served_constraints) = (self.layout_child)(child_id, constraints)?;
         if let Some(slot) = self.children.get_mut(index) {
-            slot.laid_out_this_pass = true;
+            slot.standing = ChildStanding::Shown;
             slot.geometry = Some(geometry);
             slot.served_constraints = served_constraints;
         }
@@ -417,7 +418,7 @@ impl ErasedLayoutContext<SliverProtocol> for DriverSliverLayoutContext<'_> {
 
     fn position_child(&mut self, index: usize, offset: Offset) {
         if let Some(slot) = self.children.get_mut(index) {
-            slot.laid_out_this_pass = true;
+            slot.standing = ChildStanding::Shown;
             slot.offset = offset;
             slot.transform = StagedTransform::Cleared;
         }
@@ -483,7 +484,7 @@ impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
         // marks the slot too: the child's last committed geometry is what paint shows.
         let size = (self.layout_box_child)(child_id, constraints)?;
         if let Some(slot) = self.children.get_mut(index) {
-            slot.laid_out_this_pass = true;
+            slot.standing = ChildStanding::Shown;
         }
         Ok(size)
     }
@@ -508,7 +509,7 @@ impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
         let Some(slot) = self.children.get_mut(index) else {
             return;
         };
-        slot.laid_out_this_pass = true;
+        slot.standing = ChildStanding::Shown;
         slot.offset = offset;
         // A child placed again in one pass writes over the matrix it staged first.
         if let StagedTransform::Staged(at) = slot.transform {

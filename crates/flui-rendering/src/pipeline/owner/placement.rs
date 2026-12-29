@@ -121,7 +121,7 @@ impl PipelineOwner {
     /// order painted every child; one that did lists the slots it drew, and leaves out a
     /// child it does not show (an `Offstage` child, an overlay entry an opaque one covers). Before a
     /// parent's first paint, every slot counts as drawn.
-    pub(super) fn last_paint_drew_slot(&self, parent_id: RenderId, slot: usize) -> bool {
+    pub(crate) fn last_paint_drew_slot(&self, parent_id: RenderId, slot: usize) -> bool {
         self.last_child_paint_orders
             .get(&parent_id)
             .is_none_or(|order| order.iter().any(|entry| entry.slot == slot))

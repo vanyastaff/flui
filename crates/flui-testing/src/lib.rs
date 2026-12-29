@@ -78,6 +78,7 @@
 //! # Ok::<(), ScriptError>(())
 //! ```
 
+#![deny(unsafe_code)]
 #![cfg_attr(
     test,
     allow(

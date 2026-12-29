@@ -35,7 +35,7 @@
 //!   for internal invariants, not caller misuse.
 //! - **Dry layout** — answering would require running the layout callback
 //!   speculatively, which might mutate the live render object tree. It
-//!   returns `Size::ZERO` with the same `tracing::error!`, and dry baselines
+//!   returns `Size::ZERO` with a `tracing::debug!`, and dry baselines
 //!   return `None`. It must NOT answer from the currently-built child: that
 //!   child was built for *different* constraints, so the answer would be
 //!   confidently wrong.
@@ -198,7 +198,8 @@ impl RenderBox for RenderLayoutBuilder {
         _constraints: BoxConstraints,
         _ctx: &mut BoxDryLayoutContext<'_>,
     ) -> flui_rendering::RenderResult<Size> {
-        tracing::error!(
+        // Asked across an axis whose own answer the parent has, this is no fault of the application.
+        tracing::debug!(
             "RenderLayoutBuilder does not support dry layout: computing it would require \
              running the layout callback speculatively, which would mutate the live element \
              and render trees. Returning Size::ZERO."
