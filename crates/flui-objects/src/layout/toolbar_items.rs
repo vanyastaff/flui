@@ -14,7 +14,9 @@
 //! laid out again in what the button leaves, so both stay on screen.
 //!
 //! Collapsed, the run and then the button (when items are left over) stand
-//! in a row in reading order, as tall as the tallest of them. Expanded, the
+//! in a row in reading order, as tall as the tallest of them, which the row caps at its own
+//! height where it has one (`with_row_height`): a button 48 tall in a column stands 44 tall in
+//! a row of 44. Expanded, the
 //! button and then the left-over items stand in a column, and in more
 //! columns beside it, in reading order, where the maximum height runs out,
 //! or in runs across the room, as a wrap would, when those columns are
@@ -123,6 +125,15 @@ fn row_len(widths: &[f64], button: f64, max: f64) -> usize {
         .min(widths.len())
 }
 
+/// The cap a row takes for `requested`: none where it is negative or not a number.
+fn usable_row_height(requested: f64) -> f64 {
+    if requested >= 0.0 {
+        requested
+    } else {
+        f64::INFINITY
+    }
+}
+
 /// What one layout decided: its size, where each shown child goes, how many
 /// items the row holds and whether the content overflows the size.
 struct Arrangement {
@@ -140,6 +151,8 @@ struct Arrangement {
 pub struct RenderToolbarItems {
     expanded: bool,
     text_direction: TextDirection,
+    /// The most height the row gives its children; the column gives them the toolbar's.
+    row_height: f64,
     split: ToolbarItemsSplit,
     /// The children the last layout counted.
     child_count: usize,
@@ -158,6 +171,7 @@ impl RenderToolbarItems {
         Self {
             expanded: false,
             text_direction: TextDirection::Ltr,
+            row_height: f64::INFINITY,
             split,
             child_count: 0,
             row_len: 0,
@@ -178,6 +192,25 @@ impl RenderToolbarItems {
     pub fn with_text_direction(mut self, text_direction: TextDirection) -> Self {
         self.text_direction = text_direction;
         self
+    }
+
+    /// Builder: the most height the row gives its children, which stand taller in the column and
+    /// in the runs. No cap where `row_height` is negative or not a number.
+    #[must_use]
+    pub fn with_row_height(mut self, row_height: f64) -> Self {
+        self.row_height = usable_row_height(row_height);
+        self
+    }
+
+    /// Sets the most height the row gives its children; see
+    /// [`with_row_height`](Self::with_row_height).
+    pub fn set_row_height(&mut self, row_height: f64) -> flui_rendering::RenderUpdateImpact {
+        let row_height = usable_row_height(row_height);
+        if self.row_height == row_height {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.row_height = row_height;
+        flui_rendering::RenderUpdateImpact::LAYOUT
     }
 
     /// Shows the left-over items in place of the row, or the row again.
@@ -261,10 +294,17 @@ impl RenderToolbarItems {
         }
         let items = Self::item_count(count);
         let max_width = constraints.max_width;
-        let loose = BoxConstraints::new(0.0, max_width, 0.0, constraints.max_height);
+        let row_height = constraints.max_height.min(self.row_height);
+        let in_row = BoxConstraints::new(0.0, max_width, 0.0, row_height);
+        // Expanded, the children are measured for the column, which has no cap of the row.
+        let measured = if self.expanded {
+            BoxConstraints::new(0.0, max_width, 0.0, constraints.max_height)
+        } else {
+            in_row
+        };
         let mut sizes = Vec::with_capacity(count);
         for i in 0..count {
-            sizes.push(layout(i, loose)?);
+            sizes.push(layout(i, measured)?);
         }
         let widths = sizes[..items]
             .iter()
@@ -289,15 +329,19 @@ impl RenderToolbarItems {
             return self.columns(constraints, &shown, &sizes, row_len, button_width, layout);
         }
 
+        // An expanded toolbar whose items all fit shows its row, as tall as a collapsed one.
+        if measured != in_row {
+            for (i, size) in sizes[..items].iter_mut().enumerate() {
+                *size = layout(i, in_row)?;
+            }
+        }
+
         if overflowing && widths[..row_len].iter().sum::<f64>() + button_width > max_width {
             // Only the first item is in the row and it is too wide beside
             // the button: it gives up the button's room, so the button
             // stays inside the toolbar and takes a touch.
             let room = (max_width - button_width).max(0.0);
-            sizes[0] = layout(
-                0,
-                BoxConstraints::new(0.0, room, 0.0, constraints.max_height),
-            )?;
+            sizes[0] = layout(0, BoxConstraints::new(0.0, room, 0.0, row_height))?;
         }
         let mut shown = (0..row_len).collect::<Vec<usize>>();
         if overflowing {
@@ -521,7 +565,7 @@ impl RenderToolbarItems {
         if overflowing {
             tallest = tallest.max(height_of(ctx, items)?);
         }
-        Ok(tallest)
+        Ok(tallest.min(self.row_height))
     }
 }
 
@@ -533,6 +577,7 @@ impl flui_foundation::inspect::Inspect for RenderToolbarItems {
     fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         out.field("expanded", &self.expanded);
         out.field("text_direction", &self.text_direction);
+        out.field("row_height", &self.row_height);
     }
 }
 

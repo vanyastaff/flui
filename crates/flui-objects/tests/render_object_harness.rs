@@ -12031,7 +12031,7 @@ fn harness_toolbar_items_hide_what_does_not_fit_behind_the_button() {
     assert_descendant_properties(
         &run.render_snapshot(),
         "RenderToolbarItems",
-        &["expanded", "text_direction"],
+        &["expanded", "text_direction", "row_height"],
     );
     assert_eq!(
         run.render_snapshot()
@@ -12042,6 +12042,62 @@ fn harness_toolbar_items_hide_what_does_not_fit_behind_the_button() {
         Ok(3),
         "how many items the layout put in the row is a fact of the node"
     );
+}
+
+/// The row's height caps its children, whatever they ask for; the column gives them all of it,
+/// and an expanded toolbar whose items all fit is still a row.
+fn harness_toolbar_items_a_row_is_capped_and_a_column_is_not() {
+    let asks = |label: &'static str, width: f64| {
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::new(width, f64::INFINITY, 48.0, f64::INFINITY),
+        )))
+        .label(label)
+    };
+    let tester = |row_height: f64, expanded: bool, max_width: f64| {
+        RenderTester::mount(
+            box_node(
+                RenderToolbarItems::new(ToolbarItemsSplit::new())
+                    .with_row_height(row_height)
+                    .with_expanded(expanded),
+            )
+            .child(asks("a", 30.0))
+            .child(asks("b", 30.0))
+            .child(asks("c", 30.0))
+            .child(asks("more", 10.0)),
+        )
+        .with_constraints(BoxConstraints::new(0.0, max_width, 0.0, 200.0))
+    };
+    // The cap, whether expanded, the room, and the height of the toolbar.
+    for (row_height, expanded, max_width, height) in [
+        (44.0, false, 70.0, 44.0),
+        (44.0, false, 200.0, 44.0),
+        (44.0, true, 70.0, 96.0),
+        (44.0, true, 200.0, 44.0),
+        (60.0, false, 70.0, 48.0),
+        (f64::INFINITY, false, 70.0, 48.0),
+        (f64::NAN, false, 70.0, 48.0),
+        (-1.0, false, 70.0, 48.0),
+        // The first item gives up the button's room, and keeps the row's height.
+        (44.0, false, 35.0, 44.0),
+    ] {
+        let mut run = tester(row_height, expanded, max_width).run_frame();
+        let case = format!("a row of {row_height}, expanded {expanded}, in {max_width}");
+        let root = run.root();
+        assert_eq!(run.box_geometry(root).height, height, "{case}");
+        let constraints = BoxConstraints::new(0.0, max_width, 0.0, 200.0);
+        assert_eq!(run.dry_layout(root, constraints).height, height, "{case}");
+        assert_eq!(run.max_intrinsic_height(root, max_width), height, "{case}");
+    }
+
+    let mut run = tester(f64::INFINITY, false, 70.0).run_frame();
+    let root = run.root();
+    flui_rendering::testing::update_render_object::<RenderToolbarItems>(
+        run.owner_mut(),
+        root,
+        |object| object.set_row_height(44.0),
+    );
+    run.pump();
+    assert_eq!(run.box_geometry(root).height, 44.0, "a new cap lays out");
 }
 
 /// Every command stays reachable: a first item too wide beside the button
@@ -20996,6 +21052,10 @@ fn family_multi_child() {
             (
                 "toolbar_items_keep_every_command_reachable",
                 harness_toolbar_items_keep_every_command_reachable,
+            ),
+            (
+                "toolbar_items_a_row_is_capped_and_a_column_is_not",
+                harness_toolbar_items_a_row_is_capped_and_a_column_is_not,
             ),
         ],
     );
