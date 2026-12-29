@@ -1,0 +1,480 @@
+//! What a painter makes of an interface's frames, on a device the test lends it.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use flui_embed::{
+    DeviceWatch, Drawn, EmbeddedPainter, EngineError, HostDevice, NextTurn, PaintError, testing,
+    wgpu,
+};
+use flui_foundation::GpuFault;
+use flui_foundation::geometry::Size;
+
+use crate::support::{Application, FRAME, Panel, SCALE};
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// A device of the application's, and its watch.
+#[derive(Clone)]
+struct Device {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    watch: DeviceWatch,
+}
+
+impl Device {
+    /// On no hardware: wgpu checks, refuses and loses calls on it as on any other.
+    fn checked() -> Self {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions::enabled(),
+                ..Default::default()
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        Self::on(instance).expect("the no-op adapter")
+    }
+
+    /// On what draws here. Without it the test is skipped, except in CI, which sets
+    /// `FLUI_REQUIRE_GPU`.
+    fn that_draws() -> Option<Self> {
+        let made = Self::on(wgpu::Instance::new(
+            wgpu::InstanceDescriptor::new_without_display_handle().with_env(),
+        ));
+        assert!(
+            made.is_some() || std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
+            "no adapter here"
+        );
+        made
+    }
+
+    fn on(instance: wgpu::Instance) -> Option<Self> {
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .ok()?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("the application's device");
+        let watch = DeviceWatch::install(
+            &device,
+            |error| panic!("an error of the application's: {error}"),
+            |_, _| {},
+        );
+        Some(Self {
+            instance,
+            adapter,
+            device,
+            queue,
+            watch,
+        })
+    }
+
+    fn lent(&self) -> HostDevice {
+        HostDevice::new(
+            self.instance.clone(),
+            self.adapter.clone(),
+            self.device.clone(),
+            self.queue.clone(),
+            self.watch.clone(),
+        )
+        // Nothing here is timed, and each test has a device of its own.
+        .warm_pipelines(false)
+    }
+
+    /// Has the next submission raise an error inside itself: wgpu runs the callbacks of finished
+    /// work there, and what they raise is the frame's.
+    fn fault_next_frame(&self) {
+        let _submitted = self.queue.submit(std::iter::empty());
+        let device = self.device.clone();
+        self.queue.on_submitted_work_done(move || {
+            let _refused = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("refused"),
+                size: 4,
+                usage: wgpu::BufferUsages::empty(),
+                mapped_at_creation: false,
+            });
+        });
+    }
+
+    fn lose(&self) {
+        self.device.destroy();
+        let _polled = self.device.poll(wgpu::PollType::Poll);
+    }
+}
+
+/// An application that draws the panel with a painter.
+struct Drawing {
+    app: Application,
+    panel: Panel,
+    device: Device,
+    painter: EmbeddedPainter,
+}
+
+impl Drawing {
+    fn on(device: Device) -> Self {
+        let panel = Panel::default();
+        let app = Application::new(panel.clone());
+        let painter = EmbeddedPainter::try_new(app.ui.link(), device.lent(), FORMAT)
+            .expect("a device the engine draws on");
+        Self {
+            app,
+            panel,
+            device,
+            painter,
+        }
+    }
+
+    /// Draws every frame until nothing is due, with no time passed, and gives what each did.
+    fn settle(&mut self) -> Vec<Drawn> {
+        let mut drawn = Vec::new();
+        for _ in 0..10 {
+            let turn = self.app.turn();
+            let Some(frame) = turn.frame else {
+                assert_ne!(turn.next, NextTurn::Now);
+                return drawn;
+            };
+            drawn.push(self.painter.draw(frame).expect("the frame is drawn"));
+        }
+        panic!("the interface did not come to rest in ten turns");
+    }
+
+    /// Whether the frame drawn last was drawn whole.
+    fn was_whole(&self) -> bool {
+        testing::counters(&self.painter)
+            .expect("a frame was drawn")
+            .region_passes
+            == 0
+    }
+
+    fn texture(&self) -> Option<wgpu::TextureView> {
+        self.painter.texture().cloned()
+    }
+}
+
+/// The first frame makes the texture, of the interface's size; one that moves a part of the
+/// interface draws that part alone, into the same texture.
+#[test]
+fn a_change_draws_its_damage_alone() {
+    let mut it = Drawing::on(Device::checked());
+    assert!(it.texture().is_none(), "nothing is drawn yet");
+    assert_eq!(it.settle(), [Drawn::New]);
+    assert!(it.was_whole());
+    let first = it.texture().expect("a texture");
+    assert_eq!(
+        (first.texture().width(), first.texture().height()),
+        (400, 300)
+    );
+
+    it.panel.toggle();
+    let mut moved = 0;
+    for _ in 0..4 {
+        let frame = it.app.turn_after(FRAME).frame.expect("the panel widens");
+        if it.painter.draw(frame).expect("the frame is drawn") == Drawn::New {
+            moved += 1;
+            assert!(!it.was_whole(), "the panel alone is drawn again");
+        }
+    }
+    assert!(moved >= 2, "the panel moved in {moved} of four frames");
+    assert_eq!(it.texture(), Some(first));
+}
+
+/// A frame the device refused leaves the texture lent, and the interface offers the picture again
+/// at once, which is drawn whole.
+#[test]
+fn a_fault_is_drawn_over_whole_and_the_texture_stays_lent() {
+    let mut it = Drawing::on(Device::checked());
+    it.settle();
+    let first = it.texture();
+    it.panel.toggle();
+    let _ = it.settle();
+    let frame = it.app.turn_after(FRAME).frame.expect("the panel widens");
+    it.device.fault_next_frame();
+    let answer = it.painter.draw(frame);
+    assert!(
+        matches!(answer, Err(PaintError::Fault(GpuFault::Validation))),
+        "{answer:?}"
+    );
+    assert_eq!(it.texture(), first);
+
+    let frame = it.app.turn().frame.expect("the picture is offered again");
+    assert_eq!(it.painter.draw(frame).expect("it is drawn"), Drawn::New);
+    assert!(it.was_whole());
+    assert_eq!(it.texture(), first);
+}
+
+/// The texture of the size before stands until a frame of the new one is drawn without a fault.
+#[test]
+fn a_resize_that_faults_keeps_the_old_texture() {
+    let mut it = Drawing::on(Device::checked());
+    it.settle();
+    let first = it.texture();
+    it.app
+        .ui
+        .resize(Size::new(500, 200), SCALE)
+        .expect("the size has an area");
+    let frame = it.app.turn().frame.expect("a frame of the new size");
+    assert_eq!(it.texture(), first);
+    it.device.fault_next_frame();
+    assert!(matches!(it.painter.draw(frame), Err(PaintError::Fault(_))));
+    assert_eq!(it.texture(), first);
+
+    it.settle();
+    let second = it.texture().expect("a texture");
+    assert_eq!(
+        (second.texture().width(), second.texture().height()),
+        (500, 200)
+    );
+}
+
+/// A size past the device's limit is refused by name and asked for no more; the next size is drawn.
+#[test]
+fn a_size_the_device_refuses_waits_for_another() {
+    let mut it = Drawing::on(Device::checked());
+    it.settle();
+    let first = it.texture();
+    let past =
+        i32::try_from(it.device.device.limits().max_texture_dimension_2d).expect("a side") + 1;
+    it.app
+        .ui
+        .resize(Size::new(past, 10), SCALE)
+        .expect("the size has an area");
+    let frame = it.app.turn().frame.expect("a frame of the new size");
+    let answer = it.painter.draw(frame);
+    assert!(
+        matches!(
+            answer,
+            Err(PaintError::Engine(EngineError::InvalidTargetSize { .. }))
+        ),
+        "{answer:?}"
+    );
+    let turn = it.app.turn_after(Duration::from_secs(5));
+    assert!(turn.frame.is_none(), "it would be refused again");
+    assert_eq!(turn.next, NextTurn::WhenWoken);
+    assert_eq!(it.texture(), first);
+
+    it.app
+        .ui
+        .resize(Size::new(200, 100), SCALE)
+        .expect("the size has an area");
+    assert_eq!(it.settle(), [Drawn::New]);
+    assert_eq!(it.texture().expect("a texture").texture().width(), 200);
+}
+
+/// What a painter owes the picture is drawn by an interface at rest, whole, with no time passed.
+#[test]
+fn what_a_frame_left_out_is_drawn_at_rest() {
+    let mut it = Drawing::on(Device::checked());
+    it.settle();
+    it.app.take_wakes();
+    testing::owe_picture(&it.painter);
+    assert_eq!(it.app.take_wakes(), 1);
+    assert_eq!(it.settle(), [Drawn::New]);
+    assert!(it.was_whole());
+}
+
+/// A painter made again holds nothing, so an interface at rest answers it with the whole picture.
+#[test]
+fn a_painter_made_again_draws_the_whole_interface() {
+    let mut it = Drawing::on(Device::checked());
+    it.settle();
+    it.app.take_wakes();
+    let link = it.app.ui.link();
+    assert_eq!(it.app.take_wakes(), 1);
+    it.painter = EmbeddedPainter::try_new(link, it.device.lent(), FORMAT).expect("the same device");
+    assert!(it.texture().is_none());
+    assert_eq!(it.settle(), [Drawn::New]);
+    assert!(it.was_whole());
+    assert!(it.texture().is_some());
+}
+
+/// A painter whose link is not the newest draws nothing, and the frame it was given goes to the
+/// one whose link is; nor does a painter draw another interface's frame.
+#[test]
+fn a_painter_with_an_older_link_draws_nothing() {
+    let mut it = Drawing::on(Device::checked());
+    it.settle();
+    let stood = it.texture();
+    let (older, newer) = (it.app.ui.link(), it.app.ui.link());
+    let refused = EmbeddedPainter::try_new(older, it.device.lent(), FORMAT);
+    assert!(matches!(refused, Err(PaintError::Unlinked)));
+
+    let mut painter = EmbeddedPainter::try_new(newer, it.device.lent(), FORMAT)
+        .expect("two painters on one device");
+    let frame = it.app.turn().frame.expect("the whole interface");
+    assert!(matches!(it.painter.draw(frame), Err(PaintError::Unlinked)));
+    assert_eq!(it.texture(), stood);
+    it.app.take_wakes();
+    testing::owe_picture(&it.painter);
+    assert_eq!(it.app.take_wakes(), 0, "an older painter is not heard");
+
+    let mut other = Application::new(Panel::default());
+    let foreign = other.turn().frame.expect("another interface");
+    assert!(matches!(painter.draw(foreign), Err(PaintError::Unlinked)));
+
+    it.painter = painter;
+    assert_eq!(it.settle(), [Drawn::New]);
+}
+
+/// Of two frames alive the older, drawn last, does not take the picture back.
+#[test]
+fn a_frame_older_than_the_picture_is_let_go() {
+    let mut it = Drawing::on(Device::checked());
+    it.settle();
+    it.panel.toggle();
+    let _ = it.settle();
+    let older = it.app.turn_after(FRAME).frame.expect("the panel widens");
+    let newer = it.app.turn_after(FRAME).frame.expect("it widens on");
+    assert_eq!(it.painter.draw(newer).expect("the newer"), Drawn::New);
+    assert_eq!(it.painter.draw(older).expect("the older"), Drawn::Same);
+    // The panel comes to rest all the same.
+    for _ in 0..20 {
+        let turn = it.app.turn_after(FRAME);
+        if let Some(frame) = turn.frame {
+            it.painter.draw(frame).expect("the frame is drawn");
+        }
+    }
+    assert_eq!(it.app.turn().next, NextTurn::WhenWoken);
+}
+
+/// The interface is drawn whole on the device that follows a lost one, at rest, and where the loss
+/// failed a frame whose retry waits for a time that stands still.
+#[test]
+fn a_replaced_device_redraws_an_interface_at_rest_with_its_time_stopped() {
+    let mut it = Drawing::on(Device::checked());
+    it.settle();
+    for failed_a_frame in [false, true] {
+        it.device.lose();
+        if failed_a_frame {
+            it.panel.toggle();
+            let frame = it.app.turn().frame.expect("the panel is built again");
+            assert!(matches!(
+                it.painter.draw(frame),
+                Err(PaintError::DeviceLost)
+            ));
+            let turn = it.app.turn();
+            assert!(turn.frame.is_none(), "the retry waits");
+            assert!(matches!(turn.next, NextTurn::At(_)), "{:?}", turn.next);
+        }
+        let refused = it.painter.replace_device(it.device.lent());
+        assert!(matches!(refused, Err(PaintError::DeviceLost)));
+
+        it.device = Device::checked();
+        it.painter
+            .replace_device(it.device.lent())
+            .expect("a device the engine draws on");
+        assert!(it.texture().is_none(), "nothing is drawn on it yet");
+        assert_eq!(it.settle().first(), Some(&Drawn::New));
+        assert!(it.texture().is_some());
+    }
+}
+
+/// A device whose error handler was replaced draws nothing, and says so.
+#[test]
+fn a_displaced_watch_is_named() {
+    let mut it = Drawing::on(Device::checked());
+    let frame = it.app.turn().frame.expect("the whole interface");
+    it.device.device.on_uncaptured_error(Arc::new(|_| {}));
+    let answer = it.painter.draw(frame);
+    assert!(
+        matches!(
+            answer,
+            Err(PaintError::Engine(EngineError::GpuErrorHandlerReplaced))
+        ),
+        "{answer:?}"
+    );
+}
+
+/// A format the engine does not draw in is refused when the painter is made.
+#[test]
+fn a_format_the_engine_does_not_draw_in_is_refused() {
+    let app = Application::new(Panel::default());
+    let refused = EmbeddedPainter::try_new(
+        app.ui.link(),
+        Device::checked().lent(),
+        wgpu::TextureFormat::R8Unorm,
+    );
+    assert!(matches!(
+        refused,
+        Err(PaintError::Engine(EngineError::InvalidRenderTarget { .. }))
+    ));
+}
+
+/// The panel lies over what the application drew, which shows wherever the interface draws nothing.
+#[test]
+fn an_interface_lies_over_what_the_application_drew() {
+    let Some(device) = Device::that_draws() else {
+        return;
+    };
+    let mut it = Drawing::on(device.clone());
+    it.settle();
+    let target = device.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("the application's"),
+        size: wgpu::Extent3d {
+            width: 400,
+            height: 300,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = device.device.create_command_encoder(&Default::default());
+    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..wgpu::RenderPassDescriptor::default()
+    }));
+    it.painter.composite(&mut encoder, &view, FORMAT);
+
+    // 400 pixels take 1600 bytes, and a row of the copy a multiple of 256.
+    const ROW: u32 = 1792;
+    let copied = device.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("the pixels"),
+        size: u64::from(ROW) * 300,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &copied,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(ROW),
+                rows_per_image: None,
+            },
+        },
+        target.size(),
+    );
+    device.queue.submit([encoder.finish()]);
+    copied.slice(..).map_async(wgpu::MapMode::Read, |mapped| {
+        mapped.expect("the pixels are mapped");
+    });
+    device
+        .device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the copy ends");
+    let pixels = copied.slice(..).get_mapped_range().expect("the pixels");
+    let pixel = |x: usize, y: usize| {
+        let at = y * ROW as usize + x * 4;
+        [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
+    };
+    assert_eq!(pixel(50, 50), [255, 0, 0, 255], "the panel");
+    assert_eq!(pixel(99, 99), [255, 0, 0, 255], "its last pixel");
+    assert_eq!(pixel(100, 50), [0, 0, 255, 255], "beside it");
+    assert_eq!(pixel(300, 200), [0, 0, 255, 255], "far from it");
+}

@@ -2127,6 +2127,7 @@ name = "flui-embed"
 version = "0.1.0-dev"
 dependencies = [
  "flui-embed",
+ "flui-engine",
  "flui-foundation",
  "flui-interaction",
  "flui-layer",
@@ -2139,10 +2140,12 @@ dependencies = [
  "flui-testing",
  "flui-view",
  "flui-widgets",
+ "pollster",
  "raw-window-handle",
  "smallvec",
  "static_assertions",
  "thiserror 2.0.21",
+ "tracing",
  "web-time",
 ]
 

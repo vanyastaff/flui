@@ -193,3 +193,47 @@ fn shared(updates: &TextureUpdates) -> TextureUpdates {
     same.retired.clone_from(&updates.retired);
     same
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use flui_painting::Image;
+
+    use super::*;
+
+    fn lent() -> LentTextures {
+        LentTextures {
+            registry: TextureRegistry::new(Arc::new(|| {})),
+            kept: CrossThreadMutex::default(),
+        }
+    }
+
+    fn image(side: u32) -> Image {
+        Image::solid_color(side, side, flui_painting::styling::Color::RED)
+    }
+
+    /// A painter made again is given the newest image of every texture still registered, and one
+    /// that has them what changed alone.
+    #[test]
+    fn a_painter_made_again_is_given_every_texture() {
+        let textures = lent();
+        let first = textures.registry.register().expect("an id");
+        let second = textures.registry.register().expect("an id");
+        first.submit_frame(image(1));
+        second.submit_frame(image(2));
+        assert_eq!(textures.take(true).frames.len(), 2);
+        assert!(textures.take(false).is_empty());
+
+        first.submit_frame(image(3));
+        let changed = textures.take(false);
+        assert_eq!(changed.changed().collect::<Vec<_>>(), [first.id()]);
+
+        let gone = second.id();
+        drop(second);
+        assert_eq!(textures.take(false).retired, [gone]);
+        let all = textures.take(true);
+        assert_eq!(all.changed().collect::<Vec<_>>(), [first.id()]);
+        assert_eq!(all.frames[0].1.width(), 3);
+    }
+}

@@ -114,6 +114,8 @@ pub struct EmbeddedPainter {
     /// Room for the footprint of the textures that changed.
     scratch: RedrawScratch,
     outcomes: Vec<flui_engine::executor::FrameOutcome>,
+    #[cfg(feature = "testing")]
+    counters: Option<flui_foundation::RasterCounters>,
 }
 
 /// The engine on one device, and what it holds there.
@@ -171,6 +173,8 @@ impl EmbeddedPainter {
             drawn: None,
             scratch: RedrawScratch::default(),
             outcomes: Vec::new(),
+            #[cfg(feature = "testing")]
+            counters: None,
         })
     }
 
@@ -279,6 +283,10 @@ impl EmbeddedPainter {
         let status = outcome.map_or(FrameStatus::Failed, |outcome| outcome.status);
         let (counters, fault) =
             outcome.map_or((None, None), |outcome| (outcome.counters, outcome.fault));
+        #[cfg(feature = "testing")]
+        {
+            self.counters = counters;
+        }
         let mut refused = None;
         match stage.sender.take_failure(stage.slot) {
             Some(SlotFailure::Refused(error)) => refused = Some(error),
@@ -326,6 +334,18 @@ impl EmbeddedPainter {
             settlement.counters(counters).fault(fault)
         });
         answer
+    }
+
+    /// What the engine did for the frame drawn last.
+    #[cfg(feature = "testing")]
+    pub(crate) fn counters(&self) -> Option<flui_foundation::RasterCounters> {
+        self.counters
+    }
+
+    /// Has the interface asked for the picture again, as for glyphs that found no room.
+    #[cfg(feature = "testing")]
+    pub(crate) fn owe_picture(&self) {
+        self.link.owe(PictureOwed::Again);
     }
 
     /// The interface's picture, in the format the painter was made with and the size of the frame

@@ -194,20 +194,20 @@ let mut painter = EmbeddedPainter::try_new(ui.link(), host_device, format)?;
 
 painter.draw(frame)?;              // submits on the application's queue
 let view = painter.texture();      // sampled by the application, premultiplied alpha
-painter.composite(&mut encoder, &target_view)?; // or blended over its target in one pass
+painter.composite(&mut encoder, &target_view, format); // or blended over its target in one pass
 ```
 
 `PaintLink` is `Send` and moved into the painter. `ui.link()` makes one each time it is called, and the
 interface listens to the newest, so it has one painter at a time and never waits for the last one:
 
-- A painter dropped with its interface alive, the render thread restarted or a screen closed, is
-  followed by `EmbeddedPainter::try_new(ui.link(), …)`. Between the two the interface's turns go on and
+- An application that dropped its painter, restarted its render thread or closed a screen, makes the
+  next with `EmbeddedPainter::try_new(ui.link(), …)`. Between the two the interface's turns go on and
   its frames settle by `Drop`.
 - A painter whose link is no longer the newest answers `draw` with `Unlinked`, and the frame settles
   undrawn.
-- A link that comes first, a painter dropped and a new device or format each tell the interface that
-  nothing stands of what it had shown. The interface answers with a whole frame at its next turn, at
-  rest and with its time stopped too, since no backoff applies to it.
+- A new link and a new device each tell the interface that nothing stands of what it had shown. The
+  interface answers with a whole frame at its next turn, at rest and with its time stopped too: a wait
+  that a failed frame left is over with what failed it.
 - What a drawn frame left out and the next may draw (`RedrawOwed`), and a fault a browser reports after
   the frame settled, travel the same way: the link says that a frame is owed and wakes. A window's
   executor does this for itself, and here no executor stands between.
