@@ -201,7 +201,7 @@ pub(crate) trait FrameSteps {
     /// an overlay turned on while the window is idle.
     fn inspect_overlays(&mut self) -> Result<()>;
 
-    /// Encodes the post-timestamp untallied debug-overlay pass onto `target`
+    /// Encodes the post-timestamp untallied debug-overlay pass onto `output`, of the size beside it
     /// (ADR-0459 §4). Any error is logged inside [`crate::blit::SurfaceBlitter`]
     /// and drops only the overlay.
     fn overlay(
@@ -209,7 +209,7 @@ pub(crate) trait FrameSteps {
         overlays: DebugOverlays,
         recorded_tint_phase: u8,
         damage: OverlayDamage<'_>,
-        target: FrameTarget<'_>,
+        output: (FrameOutput<'_>, (u32, u32)),
         encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> OverlayEncoded;
 
@@ -245,15 +245,24 @@ impl<S: FrameSteps> Drop for FrameCleanup<'_, S> {
 
 pub(crate) use crate::resources::glyph_atlas::FontSource;
 
-/// The texture a frame ends in: the surface's view and texture, and the
-/// working format and size its content renders in, which a retained frame's
-/// single retained image takes.
+/// Where a frame ends: the image it is shown by, and the working format and
+/// size its content renders in, which a retained frame's single retained
+/// image takes.
 #[derive(Clone, Copy)]
 pub(crate) struct FrameTarget<'a> {
-    pub(crate) view: &'a wgpu::TextureView,
-    pub(crate) texture: &'a wgpu::Texture,
+    /// `None` where the retained image is itself what is shown
+    /// ([`FrameProtocol::shown_itself`]): no frame is drawn past it, none is
+    /// copied out of it and no overlay is drawn.
+    pub(crate) output: Option<FrameOutput<'a>>,
     pub(crate) size: (u32, u32),
     pub(crate) format: wgpu::TextureFormat,
+}
+
+/// The image a frame is shown by, a surface's or an offscreen one.
+#[derive(Clone, Copy)]
+pub(crate) struct FrameOutput<'a> {
+    pub(crate) view: &'a wgpu::TextureView,
+    pub(crate) texture: &'a wgpu::Texture,
 }
 
 /// A presentation's damage and its retained target.
@@ -315,6 +324,22 @@ impl FrameProtocol {
             overlays: DebugOverlays::NONE,
             recorded_tint_phase: 0,
         }
+    }
+
+    /// A protocol whose retained image is itself what is shown
+    /// ([`Self::shown_image`]): its frames run against a [`FrameTarget`] with
+    /// no output, by the plan of a target that needs an intermediate.
+    pub(crate) fn shown_itself() -> Self {
+        Self {
+            retained: RetainedTarget::shown_itself(),
+            ..Self::new()
+        }
+    }
+
+    /// The image of a protocol that [is shown itself](Self::shown_itself);
+    /// `None` until a frame of it commits.
+    pub(crate) fn shown_image(&self) -> Option<&wgpu::TextureView> {
+        self.retained.shown()
     }
 
     /// Sets the post-composition debug overlays for this slot and owes a frame
@@ -418,7 +443,8 @@ impl FrameProtocol {
         self.retained.release();
     }
 
-    /// Invalidates and releases any retained target after a late browser
+    /// Invalidates the retained image, and lets it go unless it is itself what is shown
+    /// (`RetainedTarget::late_fault`), after a late browser
     /// WebGPU error-scope answer reports a fault for an already settled frame,
     /// settles its charge into `ledger` when present, and marks a full repaint
     /// owed (ADR-0460 §1, §3; ADR-0464 §2).
@@ -426,7 +452,7 @@ impl FrameProtocol {
         &mut self,
         ledger: Option<&mut crate::resources::memory::MemoryLedger>,
     ) {
-        self.retained.release();
+        self.retained.late_fault();
         if let Some(ledger) = ledger {
             self.retained.settle(ledger);
         }
@@ -673,8 +699,9 @@ impl FrameProtocol {
     /// The content pass's failure; [`Error::Gpu`]
     /// when the device refused the frame's work, read after its last submit
     /// and before anything commits (ADR-0460 §1): the frame is not
-    /// committed, and the retained target, where an object wgpu returned
-    /// invalid may live, is dropped.
+    /// committed, and the retained image, where an object wgpu returned
+    /// invalid may live, is dropped; one that is itself what is shown stays, and the next frame
+    /// draws it whole (ADR-0554 §5).
     pub(crate) fn run(
         &mut self,
         plan: FramePlan,
@@ -690,7 +717,9 @@ impl FrameProtocol {
         // validation, clearing `retained.valid` immediately before submission
         // and restoring it only after the error-scope verdict holds no fault
         // guarantees a half-written retained image is never presented again
-        // before a full redraw replaces it. No other submission may write a
+        // before a full redraw replaces it. An image that is itself what is shown
+        // may be seen as the fault left it until then (ADR-0554 §5). No other
+        // submission may write a
         // window's image inside this frame path: the one the glyph pages make
         // of a page's copies runs ahead of the frame's (ADR-0511 §3).
         let mut owed = self.damage.take_owed();
@@ -729,7 +758,7 @@ impl FrameProtocol {
                 ring.fault_submitted(*timed);
             }
             drop(drawn);
-            self.retained.release();
+            self.retained.fault();
             return Err(crate::error::Error::from(captured));
         }
         let ((mut recorded, wrote_retained, gpu, drawn_overlay, drew_recorded), _timed) = drawn?;
@@ -962,9 +991,8 @@ fn draw_frame(
     };
     let gpu = encoder.work();
 
-    let (drawn_overlay, drew_recorded) = if overlays.is_empty() {
-        (OverlayCover::None, false)
-    } else {
+    let output = target.output.filter(|_| !overlays.is_empty());
+    let (drawn_overlay, drew_recorded) = if let Some(output) = output {
         let overlay_phase = Phase::Overlay.span().entered();
         let overlay_started = web_time::Instant::now();
         let mut pass_overlays = active_overlays;
@@ -993,7 +1021,7 @@ fn draw_frame(
             pass_overlays,
             recorded_tint_phase,
             overlay_damage,
-            target,
+            (output, target.size),
             &mut encoder,
         );
         if let Some(permit) = encoded_overlay.permit {
@@ -1002,6 +1030,8 @@ fn draw_frame(
         measure.clock.since(Phase::Overlay, overlay_started);
         drop(overlay_phase);
         (encoded_overlay.cover, encoded_overlay.drew_recorded)
+    } else {
+        (OverlayCover::None, false)
     };
 
     let submit = Phase::Submit.span().entered();
@@ -1057,11 +1087,13 @@ fn encode_frame(
 
     if matches!(plan, FramePlan::RetainedOverlay) {
         let retained_texture = retained.texture().ok_or(Error::MissingRetainedSource)?;
-        let _phase = Phase::Blit.span().entered();
-        let blit_started = web_time::Instant::now();
         let mut permits = crate::device::domain::SubmissionPermits::new();
-        permits.push(steps.blit(retained_texture, target.texture, target.view, encoder)?);
-        clock.since(Phase::Blit, blit_started);
+        if let Some(output) = target.output {
+            let _phase = Phase::Blit.span().entered();
+            let blit_started = web_time::Instant::now();
+            permits.push(steps.blit(retained_texture, output.texture, output.view, encoder)?);
+            clock.since(Phase::Blit, blit_started);
+        }
         return Ok((RasterCounters::default(), false, permits));
     }
 
@@ -1098,9 +1130,13 @@ fn encode_frame(
             )?),
         ),
     };
-    let (view, texture, retained_permit) = match retained_target {
-        Some((view, texture, permit)) => (view, texture, Some(permit)),
-        None => (target.view, target.texture, None),
+    let (view, texture, retained_permit) = if let Some((view, texture, permit)) = retained_target {
+        (view, texture, Some(permit))
+    } else {
+        let output = target.output.ok_or(Error::InvalidRenderTarget {
+            reason: "a frame past the retained image needs an image to be shown by",
+        })?;
+        (output.view, output.texture, None)
     };
     let content_started = web_time::Instant::now();
     let recorded = steps.content(
@@ -1117,11 +1153,13 @@ fn encode_frame(
         .settle_into(clock, content_started.elapsed());
     let mut permits = crate::device::domain::SubmissionPermits::new();
     if let Some(permit) = retained_permit {
-        let _phase = Phase::Blit.span().entered();
-        let blit_started = web_time::Instant::now();
         permits.push(permit);
-        permits.push(steps.blit(texture, target.texture, target.view, encoder)?);
-        clock.since(Phase::Blit, blit_started);
+        if let Some(output) = target.output {
+            let _phase = Phase::Blit.span().entered();
+            let blit_started = web_time::Instant::now();
+            permits.push(steps.blit(texture, output.texture, output.view, encoder)?);
+            clock.since(Phase::Blit, blit_started);
+        }
     }
     Ok((recorded, wrote_retained, permits))
 }
