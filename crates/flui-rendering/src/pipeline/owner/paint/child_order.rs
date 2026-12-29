@@ -46,12 +46,22 @@ pub(super) struct PaintedChildren {
     plain: usize,
     /// Every child painted, once one left that order.
     listed: Option<ChildPaintOrder>,
+    /// An empty list for them.
+    room: ChildPaintOrder,
     /// The group opacity the fragment's open scopes amount to, one entry for each: a child
     /// painted inside one (a flow delegate's `paint_child_with_opacity`) is drawn at it.
     scopes: SmallVec<[f64; 4]>,
 }
 
 impl PaintedChildren {
+    /// No child painted yet, and `room`, an empty list, for those out of the plain order.
+    pub(super) fn with_room(room: ChildPaintOrder) -> Self {
+        Self {
+            room,
+            ..Self::default()
+        }
+    }
+
     /// Follows the fragment into `scope`.
     pub(super) fn open_scope(&mut self, scope: &FragmentScope) {
         self.scopes.push(match scope {
@@ -101,8 +111,8 @@ impl PaintedChildren {
             Some(listed) => listed.push(child),
             None if child.keeps_plain_order(self.plain) => self.plain += 1,
             None => {
-                let mut listed: ChildPaintOrder =
-                    (0..self.plain).map(PaintedChild::plain).collect();
+                let mut listed = std::mem::take(&mut self.room);
+                listed.extend((0..self.plain).map(PaintedChild::plain));
                 listed.push(child);
                 self.listed = Some(listed);
             }
@@ -130,11 +140,11 @@ impl PaintedChildren {
                 (!plain).then_some(listed)
             }
             None if self.plain == children => None,
-            None => Some(
-                (0..self.plain)
-                    .map(PaintedChild::plain)
-                    .collect::<ChildPaintOrder>(),
-            ),
+            None => {
+                let mut listed = self.room;
+                listed.extend((0..self.plain).map(PaintedChild::plain));
+                Some(listed)
+            }
         }
     }
 }

@@ -30,6 +30,7 @@ mod records;
 mod retire;
 mod scratch;
 mod settled_tracks;
+mod spilled;
 
 use child_blocks::{BlockLook, ChildBlocks};
 pub(super) use child_order::ChildPaintOrder;
@@ -295,13 +296,12 @@ impl PipelineOwner {
             // recorded before; one left clean keeps it. A node that left the
             // tree takes its entry with it.
             for (render_id, order) in work.child_paint_orders.drain(..) {
-                match order {
-                    Some(order) => {
-                        self.last_child_paint_orders.insert(render_id, order);
-                    }
-                    None => {
-                        self.last_child_paint_orders.remove(&render_id);
-                    }
+                let replaced = match order {
+                    Some(order) => self.last_child_paint_orders.insert(render_id, order),
+                    None => self.last_child_paint_orders.remove(&render_id),
+                };
+                if let Some(replaced) = replaced {
+                    work.order_lists.give_back(replaced);
                 }
             }
             // The paints the pass caught enter the poison table and their
@@ -841,7 +841,8 @@ impl PipelineOwner {
         }
         composer.work.own_effects = own_effects;
 
-        let mut painted_children = PaintedChildren::default();
+        let mut painted_children =
+            PaintedChildren::with_room(self.room_for_order(composer, node_id));
         // Which slots this paint painted, to tell a child painted again.
         let mut painted_slots = PaintedSlots::default();
         let mut reach = FragmentReach::new(cull, own);
@@ -1116,6 +1117,18 @@ impl PipelineOwner {
             painted.reach = Reach::Pinned;
         }
         composer.work.reach.keep(child_id, origin, painted)
+    }
+
+    /// Room for the list of children `node_id` paints, if its last one needed any on the heap.
+    fn room_for_order(
+        &self,
+        composer: &mut FragmentComposer<'_, '_, '_>,
+        node_id: RenderId,
+    ) -> ChildPaintOrder {
+        match self.last_child_paint_orders.get(&node_id) {
+            Some(last) if last.spilled() => composer.work.order_lists.take(),
+            _ => ChildPaintOrder::new(),
+        }
     }
 
     /// Keeps the children `node_id` painted, in the order they lie over each other and at the

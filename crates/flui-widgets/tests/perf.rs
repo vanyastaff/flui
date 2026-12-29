@@ -84,6 +84,9 @@ mod gradient_text;
 #[path = "perf/long_field.rs"]
 mod long_field;
 
+#[path = "perf/wheel_scroll.rs"]
+mod wheel_scroll;
+
 #[path = "perf/baseline.rs"]
 mod baseline;
 

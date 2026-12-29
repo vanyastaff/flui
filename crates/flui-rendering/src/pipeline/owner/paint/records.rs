@@ -260,11 +260,10 @@ impl PipelineOwner {
                     } else {
                         self.follower_boundaries.insert(id);
                     }
-                    if let Some(mut prev) = self.boundary_records.insert(id, record)
-                        && let (Some(slots), Some(scratch)) =
-                            (prev.effect_slots.take(), self.paint_scratch.as_mut())
+                    if let Some(replaced) = self.boundary_records.insert(id, record)
+                        && let Some(scratch) = self.paint_scratch.as_mut()
                     {
-                        scratch.composer.effect_slot_vecs.give_back(slots);
+                        scratch.composer.reuse(replaced);
                     }
                 }
                 Some(Refreshed::Patched { content, placed }) => {
@@ -275,11 +274,10 @@ impl PipelineOwner {
                 }
                 None => {
                     self.follower_boundaries.remove(&id);
-                    if let Some(mut prev) = self.boundary_records.remove(&id)
-                        && let (Some(slots), Some(scratch)) =
-                            (prev.effect_slots.take(), self.paint_scratch.as_mut())
+                    if let Some(gone) = self.boundary_records.remove(&id)
+                        && let Some(scratch) = self.paint_scratch.as_mut()
                     {
-                        scratch.composer.effect_slot_vecs.give_back(slots);
+                        scratch.composer.reuse(gone);
                     }
                 }
             }
