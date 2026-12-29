@@ -47,20 +47,19 @@ fn filter_matrix(straight: vec4<f32>, m: mat4x4<f32>, offset: vec4<f32>) -> vec4
     return vec4<f32>(value.rgb * value.a, value.a);
 }
 
-fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.04045 { return c / 12.92; }
-    return pow((c + 0.055) / 1.055, 2.4);
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let curve = pow((max(c, vec3<f32>(0.0)) + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(curve, c / 12.92, c <= vec3<f32>(0.04045));
 }
 
-fn linear_to_srgb(c: f32) -> f32 {
-    if c <= 0.0031308 { return 12.92 * c; }
-    return 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let curve = 1.055 * pow(max(c, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(curve, 12.92 * c, c <= vec3<f32>(0.0031308));
 }
 
 fn filter_gamma(straight: vec4<f32>, direction: u32) -> vec4<f32> {
     var rgb: vec3<f32>;
-    if direction == 0u { rgb = vec3<f32>(srgb_to_linear(straight.r), srgb_to_linear(straight.g), srgb_to_linear(straight.b)); }
-    else { rgb = vec3<f32>(linear_to_srgb(straight.r), linear_to_srgb(straight.g), linear_to_srgb(straight.b)); }
+    if direction == 0u { rgb = srgb_to_linear(straight.rgb); } else { rgb = linear_to_srgb(straight.rgb); }
     return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * straight.a, straight.a);
 }
 

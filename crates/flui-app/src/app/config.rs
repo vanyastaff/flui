@@ -970,9 +970,9 @@ impl AppConfig {
     /// `flui build` sets from `flui.toml`); on Android, iOS and the Web, whose
     /// roots already belong to this application alone, a fixed name stands
     /// in when there is no identifier. With neither, or where the platform
-    /// has no data root, widgets get no storage; the engine then keeps its
-    /// compiled pipelines in a directory it shares with every other FLUI
-    /// application that names none.
+    /// has no data root, widgets get no storage. A desktop application with
+    /// neither still has its compiled pipelines kept by the engine, in a
+    /// directory it shares with every other FLUI application that names none.
     ///
     /// The host has one storage, read from the configuration the run starts
     /// with: every window shares it, a window opened through `Windows`

@@ -168,7 +168,10 @@ fn blend_separable(mode: u32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
     switch mode {
         case BLEND_SCREEN: { return cb + cs - cb * cs; }
         // Overlay is HardLight with its arguments swapped.
-        case BLEND_OVERLAY: { return hard_light(cs, cb); }
+        case BLEND_OVERLAY, BLEND_HARD_LIGHT: {
+            let is_overlay = mode == BLEND_OVERLAY;
+            return hard_light(select(cb, cs, is_overlay), select(cs, cb, is_overlay));
+        }
         case BLEND_DARKEN: { return min(cb, cs); }
         case BLEND_LIGHTEN: { return max(cb, cs); }
         case BLEND_COLOR_DODGE: {
@@ -179,7 +182,6 @@ fn blend_separable(mode: u32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
             let burned = 1.0 - min((1.0 - cb) / max(cs, SMALLEST_DIVISOR), vec3<f32>(1.0));
             return select(select(burned, vec3<f32>(0.0), cs <= vec3<f32>(0.0)), vec3<f32>(1.0), cb >= vec3<f32>(1.0));
         }
-        case BLEND_HARD_LIGHT: { return hard_light(cb, cs); }
         case BLEND_SOFT_LIGHT: {
             let darker = cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
             let curve = select(sqrt(cb), ((16.0 * cb - 12.0) * cb + 4.0) * cb, cb <= vec3<f32>(0.25));
@@ -213,8 +215,8 @@ fn blend_non_separable(mode: u32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
 
 // ── Leaf helpers (ports of `color.rs`) ───────────────────────────────────────
 
-/// Below every difference of a color channel from 1.0 that is not zero, so a
-/// divisor held to it changes no quotient that is used.
+/// Below every channel, and every difference of one from 1.0, that an eight-bit color or a half
+/// float holds and that is not zero. A quotient over less is past 1.0 and held to it either way.
 const SMALLEST_DIVISOR: vec3<f32> = vec3<f32>(1.0e-30);
 
 /// W3C `HardLight(cb, cs)`: multiply for a dark source, screen for a light one.

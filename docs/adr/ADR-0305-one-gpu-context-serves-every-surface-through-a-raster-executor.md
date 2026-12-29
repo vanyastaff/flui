@@ -212,7 +212,8 @@ pub struct GpuContext {
   there is none. Its data lives in the application's machine-local storage under one name,
   `gpu-pipeline-cache` (`flui_engine::PIPELINE_CACHE`, `crates/flui-engine/src/pipelines/store.rs`). Desktop
   applications with neither an identifier nor a directory share one storage for it, `dev.flui.unnamed`, which no
-  widget reaches (`runner::host::install_host_storage`). It is loaded by
+  widget reaches (`runner::host::install_host_storage`); two of them on different adapters replace each other's
+  data. It is loaded by
   `GpuContext::load_pipeline_cache` before the first window attaches. That load is an
   `unsafe fn`: its caller promises that nothing but the engine writes the name, and `flui-app`
   keeps it so by refusing the name in the storage handle widgets get (`HostStorageProvider`). The stored value is an
