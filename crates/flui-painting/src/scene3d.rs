@@ -11,6 +11,7 @@
 //!   transforms with hardware `Depth32Float` Z-testing, order-independent
 //!   transparency, and optional [`FragmentShader`](crate::paint::FragmentShader)s.
 
+mod alpha;
 mod bvh;
 mod camera;
 mod environment_map;
@@ -23,6 +24,7 @@ mod scene;
 mod shown;
 mod surface;
 
+pub use alpha::AlphaMode;
 pub use bvh::{CardHit, MeshBvh, MeshHit, Ray3d, SceneHit};
 pub use camera::{Camera3d, Projection3d};
 pub use environment_map::EnvironmentMap;

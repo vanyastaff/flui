@@ -86,6 +86,7 @@ pub mod lazy;
 pub mod parent_data;
 pub mod pipeline;
 pub mod protocol;
+pub mod standing;
 // `objects` module removed: concrete render objects live in the `flui-objects`
 // crate (the flui-objects extraction). flui-rendering now exports
 // only engine primitives (traits, pipeline, protocol, contexts, arena).

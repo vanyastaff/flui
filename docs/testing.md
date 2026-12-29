@@ -1774,6 +1774,7 @@ none of FLUI's drawing:
 |------------------|------------|
 | The semantics tree | `flui drive window snapshot` |
 | The widget, render and layer trees, and the properties of a node | `flui drive inspect widget-tree`, `render-tree`, `layer-tree`, with `--json` for the properties |
+| Where an element stands: how far its content is off the centre, the gaps to its neighbours, and which padding, alignment or spacing did it | `flui drive layout explain`, `Tester::explain` and `Tester::explain_against` in a test |
 | The picture | `flui drive window screenshot -o shot.png` |
 | The code that led to a frame | `flui drive app trail` after the act, or an act's own answer, which holds it |
 | A click on the picture | `shown` of the render tree's nodes: of those whose `visible` holds the point, with nothing below them in the tree whose `visible` does, the one of the greatest `order` |
@@ -1788,7 +1789,9 @@ steps around the Command IR, and keeps recordings and an image between frames (A
 | Two captures: `Raster` equal, `Pixels` different, and `recompute` holds in both | the replay or a shader; across two adapters, the adapter. The full lane runs the readbacks on GL as well as Vulkan |
 | A frame's raster counts (`FrameReport::raster`) moved and its other counts did not | the engine's work for a frame; its pipelines built and recordings evicted are the context's work since the previous report |
 
-The `Raster` and `Pixels` seams wait for the renderer under test
+A capture holds `Pixels` at a window mounted with a renderer (`TestWindow::drawn_by`), a line a row
+of device pixels, so two images part at the topmost row that differs. The engine's renderer behind it
+and the `Raster` seam are not built yet
 ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
 
 **A failure on a device that the headless host does not show.** The device's input recording

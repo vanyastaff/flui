@@ -151,6 +151,9 @@ fn open(window: &TestWindow) -> HeadlessHost {
         }),
         window.registrations.clone(),
     );
+    if let Some(open) = window.renderer.clone() {
+        host.draw_with(open);
+    }
     // The mount pumps twice: a paint or destructor panic of its frames is raised by the test's first verb
     // ([`Headless::raise_contained_panic`]), not by the second pump.
     host.raise_contained_panics_elsewhere();
