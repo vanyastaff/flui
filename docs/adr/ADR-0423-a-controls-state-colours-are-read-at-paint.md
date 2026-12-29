@@ -179,7 +179,9 @@ Option 3.
    A control that paints this way reads the theme in its own state's build and adds no element for
    it; the states its `did_update_view` writes resolve in the build that follows.
    `IconButton` leaves its icon colour to the core, whose foreground it is.
-   `InputDecorator` resolves its decoration colours into its record on hover.
+   `InputDecorator` resolves its fill, its underline and the colour of its label into its record on
+   hover; the label reads its colour through a `DefaultTextStyle::merge` of its style over the
+   text style around the field.
 6. **What stays at build.** Padding, sizes, shape and the text style without its colour are read
    at build. `Disabled` is compared with them (semantics and the
    node's switches read it, ADR-0322 §2). The listener compares their resolved values with the
@@ -189,8 +191,8 @@ Option 3.
 7. **Order.** `ButtonStyleButton` first, then the FAB and `IconButton`, then checkbox, radio and
    switch, then the input decorator, each in its own change. `InkWell` still rebuilds once to
    attach its painter when an idle well shows a state and once to detach it at rest
-   ([gaps](../gaps.md), ADR-0322 bullet); the gap bullet names it and the families left until
-   the last one lands. A colour transition, when `ButtonStyle` gains its animation duration, eases
+   ([gaps](../gaps.md), ADR-0322 bullet).
+   A colour transition, when `ButtonStyle` gains its animation duration, eases
    the record in the owner, with no reader changed.
 
 ### Consequences

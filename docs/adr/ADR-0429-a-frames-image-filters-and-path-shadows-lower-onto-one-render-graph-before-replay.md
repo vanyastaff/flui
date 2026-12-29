@@ -6,6 +6,8 @@
 - **Revised:** 2026-12-25: a four-sample attachment and a depth are no target of the graph: the 3D scenes that had
   them left it for a plan of their own ([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md))
 - **Revised:** 2026-12-29: §1, the composite of a backdrop is drawn in the pass of the segment after it
+- **Revised:** 2026-12-29: §4, the composite of a layer is drawn there too, and layers that share no pixel share
+  a target
 - **Superseded-by:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the SSAA tile it counts among the pool paths and the targets the graph needs: the tile is deleted, and the multisample attachments are held by a cache of their own, outside the graph (ADR-0454 §3)
   - [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) for §1's owner of `FrameGraph` only: `replay::ReplayResources`, owned by `FramePainter` beside `GpuResources`, replaces `GpuResources` (ADR-0458 §3 M12)
@@ -87,7 +89,7 @@ the op's `stage` field (`FilterOp`, `PathShadowOp`, `PendingOpacityLayer`, `Adva
 |---|---|---|
 | Filter | the input (`Render2d`, clears), one `Filter` pass per target of each `ImageFilterPass` (`pass_target_sizes`: a blur's passes and a morphology's, one for a matrix, LUT or resample) | `Composite` reading the last target, writing the context's attachment |
 | Path shadow | the `R8Unorm` mask (`Render2d`), the blur across (`Filter`, `R8Unorm`), the blur down (`Filter`, frame format) | `Composite` reading the tile, writing the context's attachment |
-| Layer (`OpacityLayer`) | the content cut to the layer's bounds (`Render2d`, clears), one `Filter` pass per `LayerFilter` (`ColorMatrix`, `Mode`, gamma) | `Composite` reading the last texture, writing the context's attachment |
+| Layer (`OpacityLayer`) | the content cut to the bounds of the layers that share it (`Render2d`, clears), one `Filter` pass per `LayerFilter` (`ColorMatrix`, `Mode`, gamma) | `Composite` reading the last texture, writing the context's attachment; replay draws it in the pass of the segment that follows where that segment took the layer (§4) |
 | Advanced shape | the foreground cut to the shape's bounds (`Render2d`, clears) | `Composite` reading it, writing the context's attachment |
 | Backdrop | on the first read of a group in the attachment, for each run of a chain that serves the group (ADR-0230): the copy of the rect it samples (`Copy` of the attachment) and one `Filter` pass per target of each step of the chain (`pass_target_sizes`, ADR-0468) | `Composite` reading the last target of the run that serves the read, writing the context's attachment; replay draws it in the pass of the segment that follows where that segment took the pane (ADR-0230) |
 
@@ -141,6 +143,41 @@ replayed frame differs from the lowered one is a `BUG:` assertion. `ReplayResour
 frame graph's slots (`release_frame_graph`) to `GpuResources`' texture pool once the frame's replay
 returns, on every exit.
 
+### §4 Layers share a pass
+
+A layer composited over what is there costs a pass for its content and one for its composite, and the
+second ends the pass of the draws around it. Two rules take most of both away.
+
+**The segment after a layer draws its composite.** `FrameGraphBuilder::show_beneath` gives the segment
+the quads of the panes and the layers that end the items before it, and `RecordTarget::close` seals an
+empty segment behind two such items that no draw follows. Replay then draws the content of the layer
+in its turn and leaves the attachment alone. The layer keeps its texture until the segment draws, so
+the textures one segment waits for hold at most the pixels of the attachment, or one layer's. A layer
+keeps a composite pass of its own where that limit is spent, a mask cuts it, it is mixed by another
+mode than `SrcOver`, the segment's table of clips has no room for its shape, no segment follows it, it
+ends a rect of a partial frame, or its attachment is backed by a texture of another size.
+
+**Layers that share no pixel share a target.** `record::layer_share` runs once the frame is recorded:
+the content of a layer is added to that of an earlier one (`DrawSegment::append`), whose target then
+holds the regions of both, and each keeps its opacity and its clip in a quad of its own (`LayerQuad`).
+It joins the latest of the 32 items before it that is a layer near enough: the target over both holds
+no more pixels than the two and 131 072 more, the price of a pass. Nothing between the two may draw
+where the later one does or read the target. A layer is left alone that holds items besides one
+segment, has a filter, is cut by a mask, is mixed by another mode, holds a program that masks it (one
+that is refused clears its whole target, ADR-0467 §3), or draws past its bounds inside the
+attachment or the rect, where a target of its own cuts what a shared one would show in a neighbour.
+At most half as many layers of one target may be cut by a shape as a segment's table of clips holds; of
+two such full targets the segment draws one, and the other is composited by itself. The pattern that
+dithers a gradient starts at the corner of its target, so it lies differently in a shared one.
+
+A page of 24 cards that fade in is three passes with the one of the ground under them, in place of 49.
+
+Rejected: preparing each content by itself and drawing them all in one pass, which uploads and binds
+the arenas of every segment, where one segment has its runs joined
+([ADR-0488](ADR-0488-a-sealed-segment-draws-each-run-with-the-last-of-its-kind-when-it-meets-no-draw-between-them.md)); a target for each layer with only the composites
+joined, which keeps every texture bound at once; and joining while recording, since a part of the
+scene that faults is taken back by its place in the order.
+
 ### Consequences
 
 - Good, because a chain of input, Gaussian blur, dilation and colour matrix declares five textures
@@ -165,7 +202,7 @@ returns, on every exit.
   the same slots, and the shadow's passes stay inside its filter's input interval, compositing into
   that input.
 - `painter::tests::frame_graph::layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph`:
-  two sibling layers of one size, each over a nested gamma layer, bind the same slots; the nested
+  two sibling layers of one size, a draw between them and each over a nested gamma layer, bind the same slots; the nested
   layer composites into its parent's content inside that content's interval; the blend composite
   reads the advanced shape's foreground.
 - `painter::tests::frame_graph::backdrop_reads_lower_onto_one_aliased_graph`: a group's first read
@@ -181,6 +218,8 @@ returns, on every exit.
   reads is discarded; `graph::tests::a_transient_drawn_over_is_kept_and_loaded_not_cleared`.
 - `warm_frame_allocations` drives `testing::measure_warm_render_graph` through `FrameGraph::begin`,
   a nested path shadow, a three-stage chain, a layer with two filters and `finish`: no allocation.
+- `painter::tests::layer_share`: sixty frames of layers on and beside each other, with every kind of draw in
+  them, look as they do with a target and a pass for each; a page of 24 is one target and one segment.
 - `tests::path_shadow_readback`, the filter, colour-matrix, layer-blend and layer-effect readback
   suites and `tests::damage_readback` (grouped backdrops) read the moved encoders' pixels.
 

@@ -294,6 +294,12 @@ pub(crate) struct TexturedMeshVertex {
 }
 
 impl DrawSegment {
+    /// Whether a program masks what the target holds. One that is refused clears the target whole
+    /// (ADR-0467 §3), so no draw of another layer may be in it, nor go past the mask.
+    pub(crate) fn holds_a_mask(&self) -> bool {
+        self.shader_fills.iter().any(ShaderFill::is_mask)
+    }
+
     /// Appends a mesh in unit-square coordinates and returns the range of
     /// [`Self::gradient_mesh_indices`] that draws it, or `None` when the
     /// recording budget refused it (the refusal is recorded on the budget).

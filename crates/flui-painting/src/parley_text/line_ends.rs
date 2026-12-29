@@ -37,7 +37,7 @@ use parley::{GlyphRun, Layout};
 use smallvec::SmallVec;
 
 use super::cut::{Unit, units_of};
-use super::shape::{Unpainted, longest_line};
+use super::shape::{Hyphen, Unpainted, longest_line};
 use super::stable_widths::{StableWidths, is_wrapped};
 use crate::text_boundaries::{is_line_break, line_segmenter};
 
@@ -121,9 +121,12 @@ pub(super) fn lines_reach(
     width: f32,
     justified: bool,
 ) -> Reach {
+    let hyphen = |line: &Line<'_, Unpainted>| {
+        Hyphen::ending(line, text).map_or(0.0, |hyphen| hyphen.advance)
+    };
     let visible = |line: &Line<'_, Unpainted>| {
         let metrics = line.metrics();
-        metrics.advance - metrics.hanging_advance
+        metrics.advance - metrics.hanging_advance + hyphen(line)
     };
     let widest = layout
         .lines()
@@ -141,7 +144,7 @@ pub(super) fn lines_reach(
             continue;
         }
         let sum = if metrics.hanging_advance == 0.0 {
-            Some(metrics.advance)
+            Some(metrics.advance + hyphen(&line))
         } else if justified {
             None
         } else {

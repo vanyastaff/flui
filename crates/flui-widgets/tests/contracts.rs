@@ -1844,6 +1844,8 @@ fn animation_and_visibility() {
             ("live_color::text_that_names_no_colour_repaints_in_the_live_one", crate::live_color::text_that_names_no_colour_repaints_in_the_live_one),
             ("live_color::an_animated_style_carries_the_live_colour", crate::live_color::an_animated_style_carries_the_live_colour),
             ("live_color::a_replaced_colour_of_an_animated_style_does_not_animate", crate::live_color::a_replaced_colour_of_an_animated_style_does_not_animate),
+            ("live_color::a_merged_scope_keeps_what_its_style_leaves_unset", crate::live_color::a_merged_scope_keeps_what_its_style_leaves_unset),
+            ("live_color::a_merged_scope_follows_the_one_above", crate::live_color::a_merged_scope_follows_the_one_above),
             ("live_color::icons_that_name_no_colour_repaint_in_the_live_one", crate::live_color::icons_that_name_no_colour_repaint_in_the_live_one),
             ("symbol_effect::each_effect_peaks_where_its_timing_says", crate::symbol_effect::each_effect_peaks_where_its_timing_says),
             ("symbol_effect::a_one_shot_effect_plays_per_change_and_repeat", crate::symbol_effect::a_one_shot_effect_plays_per_change_and_repeat),
@@ -2213,6 +2215,7 @@ fn nested_scroll_channel_photo_in_pager() {
         &[
             ("interactive_viewer::photo_in_pager_hands_pan_remainder_to_pager", crate::interactive_viewer::photo_in_pager_hands_pan_remainder_to_pager as fn()),
             ("interactive_viewer::a_turned_photo_at_its_edge_frees_the_axis_it_cannot_pan", crate::interactive_viewer::a_turned_photo_at_its_edge_frees_the_axis_it_cannot_pan),
+            ("interactive_viewer::one_release_flings_a_viewer_and_its_page_on_an_axis_each", crate::interactive_viewer::one_release_flings_a_viewer_and_its_page_on_an_axis_each),
             ("interactive_viewer::photo_in_rtl_pager_turns_toward_the_reading_end", crate::interactive_viewer::photo_in_rtl_pager_turns_toward_the_reading_end),
             ("interactive_viewer::viewer_inertia_is_a_side_effect_of_the_releasing_sequence", crate::interactive_viewer::viewer_inertia_is_a_side_effect_of_the_releasing_sequence),
             ("interactive_viewer::viewer_release_failure_still_ends_the_sequence", crate::interactive_viewer::viewer_release_failure_still_ends_the_sequence),

@@ -705,7 +705,7 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
 }
 
 /// The box a measure of `painter` says it draws in.
-fn extent(measuring: &mut MeasuringCanvas, painter: &TextPainter) -> Rect<f64> {
+pub(crate) fn extent(measuring: &mut MeasuringCanvas, painter: &TextPainter) -> Rect<f64> {
     painter.paint(measuring.canvas(), Offset::ZERO);
     measuring
         .take()

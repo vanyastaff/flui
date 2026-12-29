@@ -27,15 +27,17 @@ use crate::{
     shaders::keys::PipelineKey,
 };
 
+mod append;
 mod clip_slots;
 mod external;
 mod filter;
 mod parted;
 mod shader_fills;
 pub(crate) mod shared_scissors;
+mod shared_target;
 mod silhouette;
 
-pub(crate) use external::{ExternalImage, ExternalSource, ShownBackdrop};
+pub(crate) use external::{Beneath, ExternalImage, ExternalSource, ShownBackdrop};
 pub(crate) use filter::{
     BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,
     ImageFilterSpec, LayerFilter, LayerFilterChain, MorphOp, ProgramFilterPass, ProjectivePass,
@@ -46,6 +48,7 @@ pub(crate) use shader_fills::{
     FillPass, MeshGradient, PlacedPath, ShaderFill, ShaderFillGeometry, ShaderFillPaint,
     TexturedMeshVertex,
 };
+pub(crate) use shared_target::{LayerQuad, OwnedQuad, SharedTarget};
 pub(crate) use silhouette::{Silhouette, TilePlacement};
 
 /// The stages an op was lowered to, in the frame graph that lowered it.
@@ -539,9 +542,9 @@ pub(crate) struct DrawSegment {
     /// Quads over textures made outside the segment. Texel contents remain live: writes into an
     /// application's allocation are visible at submission.
     pub(crate) external_images: crate::record::budget::BudgetVec<ExternalImage>,
-    /// How many of the last of them are panes of glass its first run draws beneath the others
+    /// How many of the last of them are panes of glass and layers its first run draws beneath the others
     /// ([`SealedSegment::show_beneath`]).
-    pub(crate) panes_beneath: usize,
+    pub(crate) shown_beneath: usize,
     /// Fills by image shaders and fragment programs.
     pub(crate) shader_fills: crate::record::budget::BudgetVec<ShaderFill>,
     /// The vertices of [`ShaderFillGeometry::TexturedMesh`].
@@ -601,6 +604,16 @@ pub(crate) struct SealedSegment(Box<DrawSegment>);
 impl SealedSegment {
     pub(crate) fn into_boxed(self) -> Box<DrawSegment> {
         self.0
+    }
+
+    /// [`DrawSegment::is_apart_from`].
+    pub(crate) fn is_apart_from(&mut self, pixels: PixelBox) -> bool {
+        self.0.is_apart_from(pixels)
+    }
+
+    /// [`DrawSegment::append`], once nothing is recorded into either any more.
+    pub(crate) fn append(&mut self, other: &Self) -> bool {
+        self.0.append(&other.0)
     }
 
     /// Has its draws read no clip that holds them whole, joins its runs and shares their scissors, which
@@ -961,7 +974,7 @@ impl DrawSegment {
             sweep_gradient_runs: crate::record::budget::BudgetVec::new(),
             cached_images: crate::record::budget::BudgetVec::new(),
             external_images: crate::record::budget::BudgetVec::new(),
-            panes_beneath: 0,
+            shown_beneath: 0,
             shader_fills: crate::record::budget::BudgetVec::new(),
             textured_mesh_vertices: crate::record::budget::BudgetVec::new(),
             textured_mesh_indices: crate::record::budget::BudgetVec::new(),
@@ -982,7 +995,7 @@ impl DrawSegment {
         self.budget = budget;
         self.takes_stripes = false;
         self.parted.clear();
-        self.panes_beneath = 0;
+        self.shown_beneath = 0;
         self.clip_table.clear();
         self.record_error = None;
         let b = &mut self.budget;
@@ -1024,7 +1037,7 @@ impl DrawSegment {
     pub(crate) fn clear_for_new_frame(&mut self) {
         self.takes_stripes = false;
         self.parted.clear();
-        self.panes_beneath = 0;
+        self.shown_beneath = 0;
         self.clip_table.clear();
         self.record_error = None;
         let retained = self.current_gradient_stops.clear_for_new_frame()
@@ -1765,6 +1778,10 @@ pub(crate) struct PendingOpacityLayer {
     /// attached to the composite's `TextureInstance` in `flush_opacity_layer`,
     /// so the clip's coverage multiplies the finished group exactly once.
     pub(crate) composite_clip: Option<GroupClip>,
+    /// Whether it is the last item of a rect of a partial frame, whose pass the next rect's is not.
+    pub(crate) ends_a_rect: bool,
+    /// The target it draws in, once the frame is recorded, of a layer that may draw with others.
+    pub(crate) shared: Option<SharedTarget>,
     /// The frame graph stages the lowering declared for the layer
     /// (ADR-0429); `None` until the frame that replays it lowers it.
     pub(crate) stage: Option<StageId>,
