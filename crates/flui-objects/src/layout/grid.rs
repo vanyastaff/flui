@@ -50,7 +50,7 @@ use flui_rendering::{
         BoxLayoutContext, PaintContext,
     },
     parent_data::ParentData,
-    traits::{RenderBox, TextBaseline},
+    traits::{ContentFit, RenderBox, TextBaseline},
 };
 
 use super::tracks::{self, INLINE_TRACKS, IntrinsicQuery, TrackExtents, TrackSize};
@@ -1147,6 +1147,10 @@ impl RenderBox for RenderGrid {
             self.hit_rows.clear();
         }
         result
+    }
+
+    fn content_fit(&self, _size: Size) -> ContentFit {
+        ContentFit::HoldsChildren
     }
 
     fn compute_dry_layout(

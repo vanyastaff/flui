@@ -13,7 +13,8 @@
   [ADR-0488](ADR-0488-a-sealed-segment-draws-each-run-with-the-last-of-its-kind-when-it-meets-no-draw-between-them.md)
   (how the runs of a segment are joined)
 - **Revised:** 2026-12-28 (§1: how a circle and an oval reach the instance, and which square corners
-  of a stroke are a band, and a fill bounded by both pairs of its sides)
+  of a stroke are a band, and a fill bounded by both pairs of its sides; §3: the solid part
+  of a rounded box)
 - **Sources:** `google/skia@main src/gpu/graphite/geom/BoundsManager.h` and
   `src/gpu/graphite/render/AnalyticRRectRenderStep.cpp`; `zed-industries/zed@gpui-0.2.0
   crates/gpui/src/scene.rs` (`BoundsTree`, `Quad`)
@@ -157,6 +158,14 @@ draw before the other, or past `MAX_REORDERED_RUNS` runs, the segment takes the 
 Shadows are a family whose depth rides in `ShadowInstance`'s second flag word (zero outside
 early-Z), drawn by `shadow_z` from the same shader.
 
+An opaque rounded box or circle that no slot may cut hides what lies beneath it as a rectangle
+does: its solid part, the box inset at each side by `r (1 - 1/√2)` of the longer corner there and
+taken in to whole pixels (`solid_part`, `replay/flush/early_z.rs`), joins the opaque rectangles one
+step of depth nearer than the box. So what stands under that part of a card, a dialog or a menu, its
+own shadow included, is not shaded, and of the box itself only what lies outside the part is. A part
+of which the scissor leaves under 1024 pixels is left out, since it hides less than its vertices cost,
+and so is that of the first box painted, which has nothing beneath it.
+
 A clipped run is admitted when its scissor or its slot is the clip
 ([ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)):
 its chain is rectangles on whole pixels its instances' scissors hold, with at most one rounded
@@ -202,6 +211,10 @@ fails the stroke.
   overlaps drawn in paint order, `a_family_batches_after_the_family_it_is_painted_over` a family
   whose batch moves after its first appearance, and `interleaved_families_apart_batch_once_each`
   counts one call per family.
+- `a_solid_part_hides_what_is_under_it_and_changes_no_pixel`
+  (`crates/flui-engine/src/painter/tests/solid_parts.rs`) reads a stack of boxes back from the
+  early-Z pass and from the ordered one, and holds the depth of each solid part between its box and
+  the next.
 - `concentric_borders_match_the_area_oracle` (`crates/flui-engine/src/tests/aa_oracle.rs`)
   compares concentric bands, circular corners, under a rotation and a non-uniform scale, against
   the 8x8 supersampled oracle.

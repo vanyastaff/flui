@@ -652,6 +652,7 @@ unexpected_cfgs = { level = "deny", check-cfg = [
     'cfg(fuzzing)',
     'cfg(flui_dev_reload)',
     'cfg(flui_dev_image)',
+    'cfg(kani)',
 ] }
 # unsafe_op_in_unsafe_fn: edition 2024 already warns; denying states that an
 # `unsafe fn` body is not itself an unsafe block, so each operation inside it

@@ -8,6 +8,7 @@ use std::rc::Rc;
 use flui_cupertino::{CupertinoNavigationBar, CupertinoPageScaffold};
 use flui_objects::RenderConstrainedBox;
 use flui_sdk::painting::styling::Color;
+use flui_sdk::rendering::layout::Mounted;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::SizedBox;
@@ -79,7 +80,7 @@ pub fn content_runs_under_a_translucent_bar_and_below_an_opaque_one() {
             TestWindow::new(WindowSpec::new(400, 600)),
         );
 
-        let boxes = t.frame().render_all::<RenderConstrainedBox>();
+        let boxes = t.frame().render_all::<Mounted<RenderConstrainedBox>>();
         let content = sized(&boxes, 60.0, 30.0)
             .rect()
             .unwrap_or_else(|| panic!("{name}: the content is laid out"));

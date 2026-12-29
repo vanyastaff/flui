@@ -342,7 +342,7 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
 
 ### Accessibility audit
 
-- **R38.** `audit.accessibility` is a driver method and a standard scenario. It checks:
+- **R38.** `audit.screen` is a driver method and a standard scenario. It checks:
   - every interactive node has a name; siblings do not share a name or identical bounds unless the
     app waives it (ATF's duplicate-text and duplicate-clickable-bounds checks);
   - focus order visits every focusable node once, in reading order (direction-aware), with no
@@ -403,13 +403,12 @@ of guessing from pixels.
   Tolerances are in logical pixels and default to 0.5. Every spatial assertion first requires the
   element to be visible (Galen's rule), and `to_be_within` has a `partly` mode. A failure reports
   the measured numbers ("label is 6.0 px right of centre").
-- **R41.** **`audit.layout`** lints a window without assertions written in advance. It reports:
+- **R41.** **`audit.screen`** lints a window without assertions written in advance. It reports:
   - text off centre in a control whose alignment is centre;
   - near-miss alignment: sibling edges, centres or baselines that differ by more than the tolerance
     (0.5 px, shared with R40) and by at most 4 px;
   - uneven gaps in a row or column whose other gaps are equal;
-  - overlap between siblings outside a stack or overlay;
-  - clipped, ellipsized or overflowing text;
+  - text clipped or left out with no ellipsis, and content past the box that holds it;
   - content outside the window or the safe area;
   - text contrast below WCAG 2.2 AA: 4.5, or 3 for large text. Large text is 24 logical px, or
     18.66 logical px bold (WCAG's 18 pt and 14 pt, with a logical px taken as a CSS px). The
@@ -427,7 +426,7 @@ of guessing from pixels.
   can waive a finding on a node by identifier and rule, with a reason.
 - **R41a.** **`audit.text_scale`** re-lays out a window at larger text scales (default 1.0, 1.5
   and 2.0, and the platform's largest accessibility size) and reports text that becomes clipped or
-  truncated, and overlap that appears. Apple's `dynamicType`/`textClipped` audits and Android's
+  left out, and content that no longer fits. Apple's `dynamicType`/`textClipped` audits and Android's
   font-scale checks sample a screen; FLUI does it with exact geometry at every scale.
 - **R41b.** The planted-defect fixtures of the layout rules are published as a **benchmark**: each
   defect with its corrected twin, plus a `cargo xtask` harness that runs FLUI's lint over them. Its

@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use flui_foundation::geometry::Size;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_objects::{RenderColoredBox, RenderPadding};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{constraints::BoxConstraints, pipeline::PipelineOwner};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -60,9 +61,9 @@ impl Subscriber for FormattingSubscriber {
 /// Allocations of eight relayouts of a warm three-deep tree under `dispatch`.
 fn relayout_allocations(dispatch: &Dispatch) -> u64 {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let root = owner.set_root_render_object(Box::new(RenderPadding::all(1.0)));
+    let root = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::all(1.0))));
     let middle = owner
-        .insert_child_render_object(root, Box::new(RenderPadding::all(1.0)))
+        .insert_child_render_object(root, Box::new(Mounted::new(RenderPadding::all(1.0))))
         .expect("padding attaches");
     owner
         .insert_child_render_object(middle, Box::new(RenderColoredBox::red(40.0, 40.0)))

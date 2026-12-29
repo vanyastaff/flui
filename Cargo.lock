@@ -2143,6 +2143,7 @@ dependencies = [
  "naga 31.0.1",
  "pollster",
  "proc-macro2",
+ "proptest",
  "raw-window-handle",
  "regex",
  "rustc-hash 2.1.5",

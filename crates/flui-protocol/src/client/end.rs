@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use super::{CallError, Connection};
-use crate::audit::{AuditParams, AuditRule};
-use crate::method::AuditAccessibility;
+use crate::audit::{AuditParams, AuditReport, AuditRule};
+use crate::method::AuditScreen;
 use crate::report::{Check, Outcome, UnpassedCheck};
 use crate::wait::{Condition, UnsettledCause, WaitEnd, WaitOutcome};
 
@@ -13,7 +13,7 @@ use crate::wait::{Condition, UnsettledCause, WaitEnd, WaitOutcome};
 pub const SETTLE_LIMIT: Duration = Duration::from_secs(5);
 
 /// The checks a test's end asks of its connection (ADR-0400 §7). The default asks them all, with
-/// the audit of [`AuditRule::Unnamed`].
+/// the audit of [`EndChecks::RULES`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EndChecks {
@@ -21,6 +21,9 @@ pub struct EndChecks {
     pub settle: bool,
     /// Audit the settled frame by these rules; none audits nothing.
     pub audit: Vec<AuditRule>,
+    /// The findings the test leaves on its screen on purpose: each rule is run, what it finds is
+    /// passed over, and one that finds nothing fails, so an expectation does not outlive its cause.
+    pub expected: Vec<ExpectedFinding>,
     /// Check that every value the test dropped was dropped.
     pub drop_ledger: bool,
     /// Check that nothing is left behind: no timer, ticker or background work, and once the root
@@ -30,11 +33,22 @@ pub struct EndChecks {
     pub left_behind: bool,
 }
 
+/// A finding a test leaves on its last frame on purpose ([`EndChecks::expected`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ExpectedFinding {
+    /// The rule that finds it.
+    pub rule: AuditRule,
+    /// Why the screen breaks the rule, for whoever reads the failure once it no longer does.
+    pub reason: String,
+}
+
 impl Default for EndChecks {
     fn default() -> Self {
         Self {
             settle: true,
-            audit: vec![AuditRule::Unnamed],
+            audit: Self::RULES.to_vec(),
+            expected: Vec::new(),
             drop_ledger: true,
             left_behind: true,
         }
@@ -42,12 +56,23 @@ impl Default for EndChecks {
 }
 
 impl EndChecks {
+    /// The rules every test's last frame is held to: a control has a name and can be reached, content
+    /// has its room, and a cut text says that it is cut. Each is a defect on any platform and in any
+    /// theme, so a test that leaves one on its screen on purpose says so ([`EndChecks::expect_finding`]).
+    pub const RULES: &'static [AuditRule] = &[
+        AuditRule::Unnamed,
+        AuditRule::ContentOverflow,
+        AuditRule::TextCut,
+        AuditRule::Unreachable,
+    ];
+
     /// No check: the connection only releases what it holds.
     #[must_use]
     pub const fn none() -> Self {
         Self {
             settle: false,
             audit: Vec::new(),
+            expected: Vec::new(),
             drop_ledger: false,
             left_behind: false,
         }
@@ -64,6 +89,16 @@ impl EndChecks {
     #[must_use]
     pub fn audit(mut self, rules: Vec<AuditRule>) -> Self {
         self.audit = rules;
+        self
+    }
+
+    /// Expecting `rule` to find something, for `reason` ([`Self::expected`]).
+    #[must_use]
+    pub fn expect_finding(mut self, rule: AuditRule, reason: impl Into<String>) -> Self {
+        self.expected.push(ExpectedFinding {
+            rule,
+            reason: reason.into(),
+        });
         self
     }
 
@@ -108,42 +143,82 @@ impl EndChecks {
         UnpassedCheck::try_from_check(check)
     }
 
-    /// Audit the window's frame by the rules asked for: each finding fails the `audit` check, and
-    /// a rule that cannot run is cannot-verify, never a pass. No rule asks nothing.
+    /// Audit the window's frame by the rules asked for and the ones expected to find something:
+    /// each finding of a rule not expected to fails the `audit` check, an expected one that is
+    /// missing fails its own, and a rule that cannot run is cannot-verify, never a pass. No rule
+    /// asks nothing.
     pub fn audited(&self, connection: &mut impl Connection) -> Vec<UnpassedCheck> {
-        if self.audit.is_empty() {
+        let mut rules = self.audit.clone();
+        for expected in &self.expected {
+            if !rules.contains(&expected.rule) {
+                rules.push(expected.rule);
+            }
+        }
+        if rules.is_empty() {
             return Vec::new();
         }
         let answered = connection.window().and_then(|window| {
             let mut params = AuditParams::new(window);
-            params.rules.clone_from(&self.audit);
-            connection.call::<AuditAccessibility>(params)
+            params.rules = rules;
+            connection.call::<AuditScreen>(params)
         });
-        let report = match answered {
-            Ok(report) => report,
+        match answered {
+            Ok(report) => self.judge_audit(&report),
             Err(error) => {
                 let check = Check::new("audit", Outcome::of_failure(&error));
-                return UnpassedCheck::try_from_check(check).into_iter().collect();
+                UnpassedCheck::try_from_check(check).into_iter().collect()
             }
-        };
+        }
+    }
+
+    /// The checks `report` leaves unpassed, as [`Self::audited`] says.
+    #[must_use]
+    pub fn judge_audit(&self, report: &AuditReport) -> Vec<UnpassedCheck> {
+        let failed = |name: String, reason: String| Check::new(name, Outcome::Failed { reason });
+        let is_expected = |rule| self.expected.iter().any(|expected| expected.rule == rule);
+        let unexpected: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|finding| !is_expected(finding.rule))
+            .collect();
         let mut unpassed = Vec::new();
-        if !report.findings.is_empty() {
-            let mut check = Check::new(
-                "audit",
-                Outcome::Failed {
-                    reason: format!(
-                        "{} element(s) break an accessibility rule",
-                        report.findings.len()
-                    ),
-                },
+        if !unexpected.is_empty() {
+            let check = failed(
+                "audit".to_owned(),
+                format!("{} element(s) break a rule of the screen", unexpected.len()),
             );
-            for finding in &report.findings {
-                check = check.evidence(format!(
+            let check = unexpected.iter().fold(check, |check, finding| {
+                check.evidence(format!(
                     "{:?} at {}: {}",
                     finding.rule, finding.node, finding.detail
-                ));
-            }
+                ))
+            });
             unpassed.extend(UnpassedCheck::try_from_check(check));
+        } else if report.truncated > 0 {
+            unpassed.push(UnpassedCheck::cannot_verify(
+                "audit".to_owned(),
+                format!(
+                    "{} finding(s) past the most a report lists may be of a rule nobody expects \
+                     to find something",
+                    report.truncated
+                ),
+                None,
+            ));
+        }
+        for expected in &self.expected {
+            let found = report
+                .findings
+                .iter()
+                .any(|finding| finding.rule == expected.rule);
+            if !found && report.truncated == 0 && report.checked.contains(&expected.rule) {
+                unpassed.extend(UnpassedCheck::try_from_check(failed(
+                    format!("audit {:?}", expected.rule),
+                    format!(
+                        "the test expects a finding (\"{}\"), and the screen breaks no such rule",
+                        expected.reason
+                    ),
+                )));
+            }
         }
         unpassed.extend(report.not_checked.iter().map(|skipped| {
             UnpassedCheck::cannot_verify(

@@ -320,7 +320,7 @@ pub(crate) fn boundaries_that_trade_places_out_of_view_stand_nowhere() {
     let mut strips = Strips::default();
     // As large whatever it holds, so nothing above it is laid out for what changes in it.
     let fixed = BoxConstraints::tight(Size::new(100.0, STRIP_HEIGHT));
-    let inner = box_node(RenderConstrainedBox::new(fixed))
+    let inner = box_node(Mounted::new(RenderConstrainedBox::new(fixed)))
         .child(boundary(list().label("in inner").child(strips.next())));
     // Deeper than `inner`, so it is served after it.
     let marked = boundary(list().child(list().child(strips.next())));

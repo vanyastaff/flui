@@ -16,11 +16,11 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 fn committed_transform_queries_reuse_ancestry_storage() {
     for depth in [1, 12, 100] {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let root = owner.set_root_render_object(Box::new(RenderPadding::all(1.0)));
+        let root = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::all(1.0))));
         let mut parent = root;
         for _ in 1..depth {
             parent = owner
-                .insert_child_render_object(parent, Box::new(RenderPadding::all(1.0)))
+                .insert_child_render_object(parent, Box::new(Mounted::new(RenderPadding::all(1.0))))
                 .expect("padding attaches");
         }
         let leaf = owner
@@ -106,7 +106,7 @@ fn warm_hit_tests_reuse_their_result_storage() {
         .insert_child_render_object(root, Box::new(RenderColoredBox::red(40.0, 40.0)))
         .expect("first flow child attaches");
     let padding = owner
-        .insert_child_render_object(root, Box::new(RenderPadding::all(1.0)))
+        .insert_child_render_object(root, Box::new(Mounted::new(RenderPadding::all(1.0))))
         .expect("padding attaches");
     let transform = owner
         .insert_child_render_object(
@@ -158,16 +158,16 @@ fn warm_hit_tests_reuse_their_result_storage() {
 #[test]
 fn a_warm_subtree_removal_allocates_nothing() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let root = owner.set_root_render_object(Box::new(RenderPadding::all(1.0)));
+    let root = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::all(1.0))));
     let mut removals = Vec::new();
     for _ in 0..3 {
         let item = owner
-            .insert_child_render_object(root, Box::new(RenderPadding::all(2.0)))
+            .insert_child_render_object(root, Box::new(Mounted::new(RenderPadding::all(2.0))))
             .expect("item attaches");
         let mut parent = item;
         for _ in 0..6 {
             parent = owner
-                .insert_child_render_object(parent, Box::new(RenderPadding::all(1.0)))
+                .insert_child_render_object(parent, Box::new(Mounted::new(RenderPadding::all(1.0))))
                 .expect("padding attaches");
         }
         owner
@@ -246,7 +246,7 @@ impl WideColumn {
         for _ in 0..rows {
             attach(column, Box::new(RenderColoredBox::red(4.0, 4.0)));
         }
-        let beside = attach(root, Box::new(RenderPadding::all(1.0)));
+        let beside = attach(root, Box::new(Mounted::new(RenderPadding::all(1.0))));
         attach(beside, Box::new(RenderColoredBox::red(4.0, 4.0)));
         owner.set_root_constraints(Some(BoxConstraints::loose(Size::new(400.0, 40_000.0))));
         owner.layout_pass().run_layout().expect("the tree lays out");

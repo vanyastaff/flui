@@ -33,7 +33,7 @@ gesture at a time (ADR-0410).
 `Tester::semantics_action` and
 `Tester::set_value` ask an element for an action by name, as assistive technology does, with no
 pointer and no key, and `Tester::audit` (`Settled::audit` on a settled frame) judges the frame
-shown by the accessibility rules it names: a finding, or a rule that did not run, fails it.
+shown by the rules of `audit.screen` it names: a finding, or a rule that did not run, fails it.
 `Tester::mount_in` takes a
 `TestWindow` built to a `scenario::WindowSpec` (size, scale, platform convention, safe area;
 `WindowSpec::phone()` and `desktop()` are documented screens), and a view laid out under other
@@ -1534,6 +1534,10 @@ the threads met in an order that fails (`Schedules::only(22)`): no thread can go
   the state in question passes as well. Then run it once with some ten thousand orders.
 
 The raster executor against its owner is explored in `crates/flui-engine/tests/raster_schedules.rs`.
+Beside the named races, `crates/flui-engine/tests/raster_model.rs` sends the executor random commands and
+checks what its owner reads against a model of the promise. The owner cannot see the thread's steps, so the
+model keeps every state the thread may be in, lets each of them step, and drops those a reading contradicts;
+a run fails when none is left. `proptest` cuts the commands down to the few that matter.
 
 ### Where random cases have to get
 
@@ -1960,6 +1964,7 @@ cargo deny --workspace --locked check advisories              # same job: RustSe
 cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native,flui/serde,flui/golden -E 'not (group(nested-cargo) | group(trybuild) | binary(perf) | binary_id(flui-engine) | binary_id(flui-engine::painter_warm_path_allocation) | binary_id(flui-engine::golden) | binary_id(flui::golden) | (binary_id(flui-engine::engine_it) & test(/^thin_shape_coverage::/)))' --partition count:1/2   # test job, workspace-1 (workspace-2 runs count:2/2); ci.yml has its flui-native, Wayland, GPU and link steps
 cargo nextest run -p flui -p flui-cli --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native,flui/serde -E 'group(nested-cargo)'   # test-nested: generated projects and facade consumers
 cargo test --workspace --locked --doc --no-fail-fast --features flui/testing,flui/material,flui/cupertino
+cargo kani -p flui-foundation                                 # weekly.yml: the proofs of the frame arena, two minutes; `cargo install --locked --version 0.69.0 kani-verifier && cargo kani setup` once
 cargo +nightly miri test -p flui-foundation --lib             # miri job: every unit test of the
 cargo +nightly miri test -p flui-log --lib                    # two base crates, and the render-node
 cargo +nightly miri test -p flui-rendering --lib storage::    # arena; ci.yml's `miri` job lists the rest
@@ -2080,7 +2085,7 @@ A scheduled `weekly.yml` workflow (Mondays, or manually via
 moves every dependency to its newest compatible version at least 3 days old
 (`.cargo/config.toml`): early warning for upstream semver breakage. It also runs clippy over the
 workspace in the release profile, which no pull request compiles, builds a created project for the
-desktop, tries [the breaks that tests name](#a-break-a-test-names), and checks the workspace on
+desktop, tries [the breaks that tests name](#a-break-a-test-names), proves the frame arena with Kani, and checks the workspace on
 nightly. It is not a merge gate: a red run on main keeps the
 "Weekly run is red" issue open until a green one, the nightly check apart, which is advisory. New RustSec
 advisories have a daily workflow of their own, `advisories.yml`: it runs the

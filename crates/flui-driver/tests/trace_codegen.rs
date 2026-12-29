@@ -459,7 +459,7 @@ fn codegen_asserts_every_check_that_held() {
             "unsatisfied",
         ),
         (
-            "audit.accessibility",
+            "audit.screen",
             json!({ "window": "w5" }),
             "verdict",
             "pass",
