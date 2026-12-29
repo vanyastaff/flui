@@ -20,6 +20,7 @@ use flui_platform::transfer::data::{
 };
 use flui_platform::{DragDropEvent, PlatformInput};
 use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::PointerButton;
 use flui_protocol::input::{
     ActionSequence, InputParams, InputSource, PointerAction, PointerDevice,
 };
@@ -259,7 +260,7 @@ fn agent_press(scene: &Scene, (window, lease): &(AgentWindow, WindowLease)) {
             pressure: None,
         },
         PointerAction::Down {
-            button: Default::default(),
+            button: PointerButton::Primary,
             pressure: None,
         },
     ];
