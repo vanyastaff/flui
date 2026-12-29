@@ -64,9 +64,9 @@ fn a_window_its_adapter_cannot_present_to_is_refused_at_attach() {
 /// names a shown present by its place in its chain (X11's Present extension)
 /// is matched by that count. DX12 reads DXGI's own in its place.
 ///
-/// Red-check: keep the count in `Acquire::reconfigure` and the second present
-/// of the first frame counts one; keep it in `WindowSlot::commit` and so
-/// does the frame after the resize; count no present and every frame says 0.
+/// Red-check: keep the count in `HeldChain::replaced_by` and the second present
+/// of the first frame counts one, and so does the frame after the resize; count
+/// no present and every frame says 0.
 #[cfg(not(windows))]
 #[test]
 fn each_swap_chain_counts_its_presents_from_none() {

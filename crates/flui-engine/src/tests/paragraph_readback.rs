@@ -62,6 +62,11 @@ fn the_engine_does_not_shape() {
         ("layers/routing.rs", include_str!("../layers/routing.rs")),
         ("painter/draw.rs", include_str!("../painter/draw.rs")),
         ("painter.rs", include_str!("../painter.rs")),
+        ("surface/acquire.rs", include_str!("../surface/acquire.rs")),
+        (
+            "surface/configuration.rs",
+            include_str!("../surface/configuration.rs"),
+        ),
         ("surface/slot.rs", include_str!("../surface/slot.rs")),
         (
             "surface/slot/draw.rs",

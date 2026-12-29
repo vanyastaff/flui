@@ -55,7 +55,7 @@ impl HeldChain {
 
     /// Whether a frame may draw straight into its textures: what reads back what lies
     /// beneath it copies from them.
-    pub(super) const fn can_be_copied_from(&self) -> bool {
+    const fn can_be_copied_from(&self) -> bool {
         self.config.usage.contains(wgpu::TextureUsages::COPY_SRC)
     }
 
@@ -212,7 +212,7 @@ pub(super) fn configure_falling(
 /// wgpu names the mode (`Requested present mode … is not in the list of
 /// supported present modes`). A lost, outdated or invalid surface answers
 /// another error, and so does a present, whatever mode the surface holds.
-pub(super) fn refuses_present_mode(error: &wgpu::Error) -> bool {
+fn refuses_present_mode(error: &wgpu::Error) -> bool {
     matches!(
         error,
         wgpu::Error::Validation { description, .. } if description.contains("present mode")
@@ -222,11 +222,7 @@ pub(super) fn refuses_present_mode(error: &wgpu::Error) -> bool {
 /// Drop the mode `config` holds, which the surface refused, and move `config`
 /// to the next mode of the slot's row. Both are moved before the warning,
 /// whose subscriber is code the slot does not own.
-pub(super) fn fall(
-    swap: &mut SwapChoice,
-    modes: &ModeOffer,
-    config: &mut wgpu::SurfaceConfiguration,
-) {
+fn fall(swap: &mut SwapChoice, modes: &ModeOffer, config: &mut wgpu::SurfaceConfiguration) {
     let refused = config.present_mode;
     let dropped = swap.refuse(refused);
     config.present_mode = swap.resolve(modes.pacing, &modes.offered);
@@ -352,7 +348,7 @@ pub(super) fn derive_surface_config(
 /// `PreMultiplied` there when offered, else `Opaque` when offered, else
 /// `Auto`. The engine writes premultiplied alpha, so `PostMultiplied` is never
 /// chosen, nor `Inherit`, which leaves alpha's meaning to the window system.
-pub(crate) fn alpha_mode(
+fn alpha_mode(
     offered: &[wgpu::CompositeAlphaMode],
     may_show_material: bool,
 ) -> wgpu::CompositeAlphaMode {

@@ -221,7 +221,7 @@ impl WindowSlot {
     /// A slot over `surface`, configured at `size` in 8-bit sRGB as if the
     /// adapter offered it: wgpu's no-op adapter reports no capabilities, so a
     /// test reaches the acquire path of a surface no GPU presents to, and
-    /// each acquire answers from `answers` (one [`ScriptedAcquire`] answers
+    /// each acquire answers from `answers` (one `ScriptedAcquire` answers
     /// them all).
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn configured_without_capabilities(

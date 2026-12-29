@@ -72,6 +72,9 @@ pub(crate) enum Acquired<F> {
 /// The present it follows gives back the image of its own frame, and the configure
 /// it makes answers that frame's episode. A frame that fails before its present
 /// drops it, which leaves what the surface's images owe it as it was.
+///
+/// The record it settles is the one its acquisition read, and no configure comes between
+/// the two.
 #[derive(Debug)]
 #[must_use = "a frame that presents settles what its acquisition left owed"]
 pub(crate) struct AfterPresent {
@@ -303,7 +306,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         let painter = &mut *self.painter;
 
         // The render target is always sampleable in this frame:
-        //   - Direct path (supports_copy_src=true, intermediate_active=false):
+        //   - Direct path (`HeldChain::can_be_copied_from`, intermediate_active=false):
         //     `render_texture` = `output.texture` which has COPY_SRC.
         //   - Retained path (intermediate_active=true): `render_texture` = the
         //     retained target, which has COPY_SRC|COPY_DST.
@@ -642,7 +645,7 @@ mod surface_acquisition_tests {
                 surface.calls.clear();
                 let answer = match acquire_surface_texture_with(&mut surface, &mut owed) {
                     // A frame that fails before its present drops what its
-                    // acquisition left owed, as `WindowSlot::present` does
+                    // acquisition left owed, as `WindowSlot::draw_and_present` does
                     // when its draw fails.
                     Ok(Acquired::Texture(texture, _)) if frame.fails_before_present => {
                         Answer::Unpresented(texture)

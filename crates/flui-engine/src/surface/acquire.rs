@@ -107,10 +107,9 @@ impl SurfaceAcquireBackend for Acquire<'_, '_> {
     }
 
     fn reconfigure(&mut self) {
-        // The chain that made them is gone once the configure starts.
-        self.chain.presents = 0;
         #[cfg(feature = "testing")]
         if self.doubles.is_surface_scripted {
+            self.chain.presents = 0;
             self.frame.surface_changed();
             return;
         }
