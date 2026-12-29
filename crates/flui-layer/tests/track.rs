@@ -576,7 +576,7 @@ pub(crate) fn sampling_a_track_allocates_nothing() {
 }
 
 /// A track scaled into another unit draws its motion times the factor at every time: a
-/// spring's settle time follows the rest distance it is given in the new unit, and a curve,
+/// spring's settle time follows the rest distance it is given in the new unit where that is the finer, and a curve,
 /// its carried velocity included, keeps its duration.
 pub(crate) fn a_scaled_track_draws_its_motion_in_the_new_unit() {
     let spring = Spring::try_with_damping_ratio(1.0, 400.0, 0.4).expect("a spring");
@@ -600,11 +600,14 @@ pub(crate) fn a_scaled_track_draws_its_motion_in_the_new_unit() {
             "{millis} ms"
         );
     }
-    // Half a pixel at 240 px a unit is far coarser than 1e-4 of a unit: the pixel track rests
-    // first, and within its own rest distance from then on.
-    assert!(pixels.settles_at() < fraction.settles_at());
-    let late = fraction.evaluate(pixels.settles_at()).value * 240.0;
-    assert!(late.abs() <= 0.25 * NEAR, "{late}");
+    // A quarter of a pixel at 240 px a unit is far coarser than 1e-4 of a unit, and a hundredth of
+    // one finer: the pixel track rests with the one it states, or later, never before it, so whoever
+    // is told that it settled knows it of both.
+    assert_eq!(pixels.settles_at(), fraction.settles_at());
+    let finer = fraction.try_scaled(240.0, 0.01).expect("scaled");
+    assert!(finer.settles_at() > fraction.settles_at());
+    let late = fraction.evaluate(finer.settles_at()).value * 240.0;
+    assert!(late.abs() <= 0.01 * NEAR, "{late}");
 
     let curve = CubicBezierTrack::try_continuing_from(
         CubicBezier::try_new(0.25, 0.1, 0.25, 1.0).expect("a curve"),
