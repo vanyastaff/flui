@@ -83,7 +83,10 @@ pub(super) fn lowered_onto(
     if painter.partial_rects.is_empty() {
         share_all(
             &mut items,
-            PixelBox::of_size(size),
+            crate::record::command_ir::Onto {
+                pixels: PixelBox::of_size(size),
+                sources: painter.blends,
+            },
             &mut painter.segment_pool,
         );
     } else {
@@ -91,7 +94,7 @@ pub(super) fn lowered_onto(
             .partial_rects
             .iter_mut()
             .map(PartialRectRun::shared_part);
-        share_targets(&mut items, rects, &mut painter.segment_pool);
+        share_targets(&mut items, rects, painter.blends, &mut painter.segment_pool);
     }
     lower_onto(size, &mut painter, &mut items);
     (painter, items)

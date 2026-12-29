@@ -4,7 +4,7 @@ use crate::{
     device::RenderTarget,
     error::{Error, Result},
     filters::advanced_blend::{AdvancedBlendOp, flush_advanced_layer},
-    pipelines::variants::{coverage_must_not_fold, needs_portable},
+    pipelines::variants::needs_portable,
     pixel_space::RootRect,
     record::{
         clip_chain::{ClipChain, ClipForm},
@@ -79,7 +79,11 @@ impl GpuReplay {
         let sources = BlendSources::of(ctx.device);
         let is_cut = matches!(form, ClipForm::Slot | ClipForm::Mask);
         let reads_destination = !sources.draws_in_place(mode)
+<<<<<<< r48
+            || (foreground_is_coverage && crate::shaders::keys::coverage_must_not_fold(mode))
+=======
             || (foreground_is_coverage && coverage_must_not_fold(mode))
+>>>>>>> origin/main
             || (is_cut
                 && chain.has_antialias()
                 && !never_clamps
