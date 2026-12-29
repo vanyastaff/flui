@@ -1810,9 +1810,10 @@ impl RevealMove {
 pub(super) struct PlaceOnWheel {
     /// The scroll offset at which the item is at the centre.
     centred_at: f64,
-    /// Whether the item stands inside the viewport from edge to edge at the live offset. A rectangle
-    /// a request brings may be older than the last move.
-    shows_whole: bool,
+    /// Whether the item stands inside the viewport from edge to edge, or at its centre, where the
+    /// wheel comes to rest if it stops now. A rectangle a request brings may be older than the last
+    /// move, and a wheel that stops goes on to its nearest item.
+    shows: bool,
 }
 
 /// Where a render object is in the viewport of a scroll view.
@@ -1984,8 +1985,14 @@ pub(super) fn place_in_viewport(
                 });
                 PlaceOnWheel {
                     centred_at: index as f64 * config.item_extent.get(),
-                    shows_whole: geometry.is_some_and(|geometry| {
-                        geometry.shows_whole(index, position.extents_snapshot().pixels)
+                    shows: geometry.is_some_and(|geometry| {
+                        let extents = position.extents_snapshot();
+                        let rest = extents
+                            .pixels
+                            .min(extents.max_scroll_extent)
+                            .max(extents.min_scroll_extent);
+                        let rest = geometry.settled(rest, f64::INFINITY);
+                        rest == geometry.offset_of(index) || geometry.shows_whole(index, rest)
                     }),
                 }
             });
@@ -2018,12 +2025,12 @@ fn place_of_target(
 }
 
 impl PlaceOnWheel {
-    /// Where to turn the wheel to show the item: nowhere where it shows whole, else to its centre.
+    /// Where to turn the wheel to show the item: nowhere where it shows, else to its centre.
     ///
     /// The hidden part of a rectangle is no measure of the way: near the edge of the cylinder an
     /// item turns further than it moves on the screen.
     fn hidden(self) -> Option<f64> {
-        (!self.shows_whole).then_some(self.centred_at)
+        (!self.shows).then_some(self.centred_at)
     }
 }
 

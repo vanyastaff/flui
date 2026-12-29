@@ -1150,3 +1150,24 @@ fn an_assistive_reveal_of_an_item_that_shows_stops_the_wheel() {
     ask(&mut laid, node, Action::ScrollIntoView, None);
     assert_eq!(controller.selected_item(), Some(10));
 }
+
+#[test]
+fn an_assistive_reveal_on_a_moving_wheel_leaves_its_item_in_sight() {
+    // A tenth of an item a millisecond: the item is on its way out over the edge, which it
+    // crosses between the third and the fourth item from the centre.
+    for moved in 30..44 {
+        let controller = ListWheelController::with_initial_item(10);
+        let mut laid = named_target(&controller, 10, false);
+        let tree = laid.a11y_tree().expect("semantics are on");
+        let node = tree.find_by_label(TARGET).expect("it is announced").id();
+        turn(&controller, 50);
+        laid.pump();
+        laid.pump_for(Duration::from_millis(moved));
+        ask(&mut laid, node, Action::ScrollIntoView, None);
+        let at = controller.selected_item().expect("a wheel is mounted");
+        assert!(
+            (10..=13).contains(&at),
+            "after {moved} ms it stands on {at}"
+        );
+    }
+}

@@ -3339,8 +3339,9 @@ order leaves the slot and its turn and moves `base`, so the wheel stands still. 
 in sight keep a state each, and announces it as its item in a set of `count`. Home and End ask
 `ScrollViewConfig::items`, which a looping wheel answers with the ends of its turn. The same items name
 the wheel's position for a platform (`RenderSemanticsAnnotations::with_scroll_items`). A reveal, by focus
-or by assistive technology, turns the wheel until the item that holds the target is in its middle, and
-moves nothing where that item shows whole at the live offset (`PlaceOnWheel` in `scrollable.rs`).
+or by assistive technology, turns the wheel until the item that holds the target is in its middle, unless
+that item shows where the wheel would rest now (`PlaceOnWheel` in `scrollable.rs`); assistive technology
+then only stops a wheel in motion.
 
 Rows: `a_wheel_keeps_its_item_when_its_extent_changes` (at rest, in a notch, a turn, a fling and a
 drag), `a_motion_goes_on_where_the_change_leaves_its_item_its_place`,
