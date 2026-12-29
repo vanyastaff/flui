@@ -37,7 +37,8 @@ pub(crate) fn place_layers(
         let joins = std::mem::replace(&mut follows_a_segment, is_segment) && is_segment;
         joins || matches!(item, DrawItem::OpacityLayer(_))
     });
-    if !has_work && !(follows_a_segment && tail.is_some()) {
+    let joins_the_tail = follows_a_segment && tail.is_some();
+    if !(has_work || joins_the_tail) {
         return held.end;
     }
     let after = items.split_off(held.end);

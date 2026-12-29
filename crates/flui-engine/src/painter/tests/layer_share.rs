@@ -486,3 +486,21 @@ fn draws_with_no_layer_between_them_are_one_segment() {
     });
     assert_eq!(items, ["segment with 0"]);
 }
+
+/// A group that fades without a target inside a card leaves the card's draws in one segment, so the
+/// card shares its target like others.
+#[test]
+fn cards_with_a_group_in_them_share_a_target() {
+    let items = items_of(|painter| {
+        for at in 0..6 {
+            let paint = Paint::fill(Color::BLACK).with_opacity(0.5);
+            painter.save_layer(Some(card(at)), &paint);
+            painter.draw_rect(card(at), &Paint::fill(Color::WHITE));
+            painter.save_layer(None, &paint);
+            label(painter, card(at).inflate(-8.0, -8.0));
+            painter.restore_layer();
+            painter.restore_layer();
+        }
+    });
+    assert_eq!(items, ["target of 6", "segment with 6"]);
+}

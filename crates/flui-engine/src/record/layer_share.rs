@@ -91,10 +91,11 @@ impl Sharing<'_> {
         tail: Option<&mut SealedSegment>,
         pixels: PixelBox,
     ) -> usize {
-        let end = share_in(items, held.clone(), pixels, self.pool);
-        for item in &mut items[held.start..end] {
+        // What lies inside a layer first: with nothing between its segments it is one, which may share.
+        for item in &mut items[held.clone()] {
             self.inside(item, pixels);
         }
+        let end = share_in(items, held.clone(), pixels, self.pool);
         let (pool, shown) = (&mut *self.pool, &mut self.shown);
         place_layers(items, held.start..end, tail, pixels, pool, shown)
     }
