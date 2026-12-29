@@ -9,6 +9,8 @@ enum Site {
     Home,
     #[nest("/tabs", branches)]
     Tabs(Nested<Tab>),
+    #[route("/other")]
+    Other,
 }
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -114,6 +116,7 @@ impl Opened {
             match route {
                 Site::Home => SizedBox::new(10.0, 10.0).boxed(),
                 Site::Tabs(_) => built.tabs(keeps),
+                Site::Other => built.hears("other".to_owned(), SizedBox::new(10.0, 10.0)),
             }
         })
         .guard(move |navigation| {
@@ -297,5 +300,27 @@ fn a_scope_of_a_slot_may_navigate_as_it_hears_and_a_panic_there_keeps_the_rest()
     assert_eq!(app.stack(), ["/", "/tabs/user/7"]);
     let heard = app.told_by(|router| assert_eq!(router.go("/"), Ok(())));
     assert_eq!(heard, ["user/7/", "user/7", "tabs"]);
+    app.t.finish();
+}
+
+/// Red-check: the slot's scopes wait for the next edit, and `Branches` drops
+/// them before it.
+/// ```diff
+/// src/router/placement.rs
+/// -         if failure.is_held() {
+/// +         if false {
+/// ```
+#[test]
+fn a_page_above_that_panics_as_it_leaves_keeps_nothing_from_a_slot() {
+    let mut app = Opened::on(&["/tabs/user/7", "/tabs/user/3", "/other"], true);
+    *app.left.does.borrow_mut() = Some(Box::new(|| panic!("a scope fails")));
+    let heard = app.told_by(|router| {
+        let went = catch_unwind(AssertUnwindSafe(|| router.go("/tabs/user/7")));
+        assert!(went.is_err(), "the panic of the scope is resumed");
+    });
+    assert_eq!(heard, ["other", "user/3/", "user/3"]);
+    app.settle();
+    app.go("/");
+    assert_eq!(app.left.heard.take(), ["user/7/", "user/7", "tabs"]);
     app.t.finish();
 }

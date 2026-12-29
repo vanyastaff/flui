@@ -633,10 +633,21 @@ impl<R: Routable> RouterShared<R> {
     pub(super) fn sync(&self, prepared: &mut PreparedPages) -> Result<(), super::RouterError> {
         self.navigator()?;
         let placed = self.fall_behind();
-        self.sync_outer_with(prepared);
-        for run in placed {
-            self.sync_run_with(run, prepared);
+        let mut failure = FirstPanic::new();
+        failure.contain(|| {
+            self.sync_outer_with(prepared);
+            for &run in &placed {
+                self.sync_run_with(run, prepared);
+            }
+        });
+        if failure.is_held() {
+            // The next edit ends this sync, but `Branches` may be built before
+            // that, and a slot that left takes its scopes with it then.
+            for &run in &placed {
+                failure.contain(|| self.tell_slots(run));
+            }
         }
+        failure.resume();
         Ok(())
     }
 
