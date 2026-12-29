@@ -607,6 +607,7 @@ fn text_editing() {
             ("text::a_press_spanning_a_rebuild_opens_the_link_it_began_on", crate::text::a_press_spanning_a_rebuild_opens_the_link_it_began_on),
             ("text::unmounting_a_linked_paragraph_releases_its_links", crate::text::unmounting_a_linked_paragraph_releases_its_links),
             ("text::an_agent_taps_each_link_of_a_wrapped_paragraph", crate::text::an_agent_taps_each_link_of_a_wrapped_paragraph),
+            ("text::a_text_and_its_paragraph_share_one_string", crate::text::a_text_and_its_paragraph_share_one_string),
             ("text::an_agent_taps_a_link_beside_a_textless_label", crate::text::an_agent_taps_a_link_beside_a_textless_label),
         ],
     );

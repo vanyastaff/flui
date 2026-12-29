@@ -93,6 +93,7 @@ by_partial_eq!(
     flui_painting::typography::FontFamilyName,
     flui_painting::typography::FontStyle,
     flui_painting::typography::FontWeight,
+    flui_painting::typography::SharedText,
     flui_painting::typography::TextAlign,
     flui_painting::typography::TextDecoration,
     flui_painting::typography::TextStyle,

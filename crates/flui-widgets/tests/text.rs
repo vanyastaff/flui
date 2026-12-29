@@ -1835,3 +1835,22 @@ pub(crate) fn an_agent_taps_a_link_beside_a_textless_label() {
     assert_eq!(*opened.borrow(), ["app://terms", "app://terms"]);
     t.finish();
 }
+
+/// The string an application gives a [`Text`] is the one its paragraph reads, with no copy on
+/// the way.
+pub(crate) fn a_text_and_its_paragraph_share_one_string() {
+    use std::sync::Arc;
+
+    use flui_painting::typography::SharedText;
+
+    let given: Arc<str> = Arc::from("Delivered");
+    let t = Tester::mount(loose_space(1000.0, Text::new(Arc::clone(&given))));
+    let shown = t
+        .frame()
+        .read_all::<RenderParagraph, SharedText>(|paragraph| paragraph.plain_text());
+    let [(_, shown)] = shown.as_slice() else {
+        panic!("one paragraph is shown: {shown:?}");
+    };
+    assert!(Arc::ptr_eq(shown.as_arc(), &given), "{shown:?}");
+    t.finish();
+}

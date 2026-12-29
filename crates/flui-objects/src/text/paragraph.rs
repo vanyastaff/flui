@@ -40,8 +40,8 @@ use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{
-    InlineSpan, LineMetrics, PlaceholderSpan, TextAffinity, TextAlign, TextBox, TextOverflow,
-    TextPosition, TextSpan,
+    InlineSpan, LineMetrics, PlaceholderSpan, SharedText, TextAffinity, TextAlign, TextBox,
+    TextOverflow, TextPosition, TextSpan,
 };
 use flui_painting::{
     Canvas, Invalidation, PaintValue, TextConstraints, TextPainter, paint::Paint,
@@ -99,7 +99,7 @@ pub struct RenderParagraph {
     live_color: LiveColor,
     /// What [`plain_text`](Self::plain_text) answers, once asked since the
     /// text last changed.
-    plain_text: OnceCell<Rc<str>>,
+    plain_text: OnceCell<SharedText>,
     /// The inline children the committed layout placed on its lines.
     inline_parts: InlineParts,
 }
@@ -158,17 +158,17 @@ impl RenderParagraph {
     }
 
     /// The text of its spans in order, which every byte offset into this
-    /// paragraph counts in. Built at the first read after the text changed
+    /// paragraph counts in: the text of the one span where it has one. Read once after the text changed
     /// and shared from then on.
     #[must_use]
-    pub fn plain_text(&self) -> Rc<str> {
-        Rc::clone(self.plain_text.get_or_init(|| {
-            Rc::from(
+    pub fn plain_text(&self) -> SharedText {
+        self.plain_text
+            .get_or_init(|| {
                 self.painter
                     .text()
-                    .map_or_default(InlineSpan::to_plain_text),
-            )
-        }))
+                    .map_or_default(InlineSpan::to_plain_text)
+            })
+            .clone()
     }
 
     /// Routes the text's links (builder form): one route per link, in
@@ -958,7 +958,7 @@ impl Inspect for RenderParagraph {
 /// A laid-out paragraph as its box shows it.
 struct ShownText<'a> {
     painter: &'a TextPainter,
-    text: Rc<str>,
+    text: SharedText,
     lines: Vec<LineMetrics>,
     within: Option<Rect>,
 }

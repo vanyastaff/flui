@@ -106,6 +106,7 @@ mod render_tree {
                     .painter()
                     .text()
                     .map_or_default(flui::painting::typography::InlineSpan::to_plain_text)
+                    .to_string()
             })
             .expect("one paragraph shows the count")
     }

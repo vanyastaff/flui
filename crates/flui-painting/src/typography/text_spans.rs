@@ -52,14 +52,15 @@ impl InlineSpan {
         }
     }
 
-    /// Returns the plain text content.
+    /// The text of its spans in order, a placeholder as its one character: the span's own shared
+    /// text where it has no children, and a new one otherwise.
     #[must_use]
     #[inline]
-    pub fn to_plain_text(&self) -> String {
+    pub fn to_plain_text(&self) -> SharedText {
         match self {
             Self::Text(span) => span.to_plain_text(),
             // The object replacement character stands for the placeholder.
-            Self::Placeholder(_) => PlaceholderSpan::TEXT.to_owned(),
+            Self::Placeholder(_) => PlaceholderSpan::shared_text().clone(),
         }
     }
 
@@ -586,12 +587,16 @@ impl TextSpan {
         self.link().is_some() && has_unlinked_content(self)
     }
 
-    /// Returns the plain text content of this span and all children.
+    /// The text of this span and all its children in order: its own shared text where it has no
+    /// children, and a new one otherwise.
     #[must_use]
-    pub fn to_plain_text(&self) -> String {
+    pub fn to_plain_text(&self) -> SharedText {
+        if self.children.is_empty() {
+            return self.text.clone().unwrap_or_default();
+        }
         let mut result = self.text().unwrap_or_default().to_owned();
         result.extend(DocumentOrder::beneath(self).map(plain_piece));
-        result
+        result.into()
     }
 
     /// Visits this text span and the text spans beneath it; a placeholder has no
