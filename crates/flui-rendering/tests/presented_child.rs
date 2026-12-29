@@ -122,9 +122,10 @@ fn a_move_has_no_layer() {
     assert!(!is_hit(&run, 55.0, 25.0) && is_hit(&run, 15.0, 25.0));
 }
 
-/// A child shown nowhere, or through a matrix that leaves no area of it, is not drawn and not hit.
+/// A child shown nowhere, or through a matrix that leaves no area of it, is not drawn, not hit and
+/// not described.
 #[test]
-fn a_child_shown_nowhere_is_not_hit() {
+fn a_child_shown_nowhere_reaches_nobody() {
     let flat = Presented::through(Matrix4::scaling(0.0, 1.0, 1.0));
     let not_a_number = Presented::through(Matrix4::scaling(f64::NAN, 1.0, 1.0));
     for (name, seen) in [
@@ -149,6 +150,18 @@ type Read = (Option<Rect>, bool, bool);
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Notes(Rc<Cell<Option<Read>>>);
 
+/// How a body ends once it has placed the child.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum End {
+    #[default]
+    Well,
+    Fails,
+    Panics,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Body(Rc<Cell<End>>);
+
 /// 50 by 50, with its child at (`left`, 0): writes down what a paint reads of it.
 #[derive(Debug, RenderConfig)]
 struct Watches {
@@ -156,6 +169,8 @@ struct Watches {
     left: f64,
     #[affects(none)]
     read: Notes,
+    #[affects(none)]
+    body: Body,
 }
 
 impl Inspect for Watches {
@@ -182,7 +197,11 @@ impl BoxLayout for Watches {
                 .layout(room.loosen())?
                 .place(Offset::new(self.left, 0.0));
         }
-        Ok(Size::new(50.0, 50.0))
+        match self.body.0.get() {
+            End::Well => Ok(Size::new(50.0, 50.0)),
+            End::Fails => Err(RenderError::contract_violation("Watches", "told to")),
+            End::Panics => panic!("told to"),
+        }
     }
 }
 
@@ -213,11 +232,16 @@ impl RenderBox for Fails {
     }
 }
 
-fn watches(left: f64, read: &Notes) -> TreeNode {
+fn watches_with(left: f64, read: &Notes, body: &Body) -> TreeNode {
     box_node(Mounted::new(Watches {
         left,
         read: read.clone(),
+        body: body.clone(),
     }))
+}
+
+fn watches(left: f64, read: &Notes) -> TreeNode {
+    watches_with(left, read, &Body::default())
 }
 
 fn read_of(run: &FrameRun, read: &Notes) -> Read {
@@ -276,6 +300,34 @@ fn a_failed_layout_makes_the_place_unknown() {
         run.owner_mut().mark_needs_layout(root);
         let _ = run.try_pump();
         let (_, sound, overflows) = read_of(&run, &read);
-        assert_eq!((sound, overflows), (is_sound, !is_sound), "failing: {failing}");
+        assert_eq!(
+            (sound, overflows),
+            (is_sound, !is_sound),
+            "failing: {failing}"
+        );
+    }
+}
+
+/// The same where the body of the box itself ends badly, after it placed the child.
+#[test]
+fn a_body_that_ends_badly_makes_the_place_unknown() {
+    let read = Notes::default();
+    let body = Body::default();
+    let mut run = RenderTester::mount(
+        watches_with(5.0, &read, &body).child(box_node(RenderColoredBox::red(20.0, 20.0))),
+    )
+    .with_constraints(BoxConstraints::tight(Size::new(50.0, 50.0)))
+    .run_frame();
+    for (end, is_sound) in [
+        (End::Fails, false),
+        (End::Well, true),
+        (End::Panics, false),
+        (End::Well, true),
+    ] {
+        body.0.set(end);
+        let root = run.root();
+        run.owner_mut().mark_needs_layout(root);
+        let _ = run.try_pump();
+        assert_eq!(read_of(&run, &read).1, is_sound, "{end:?}");
     }
 }

@@ -2207,7 +2207,7 @@ restoration.
 At the node hook the walk inverts `hit_test_transform` once: the inverse goes
 onto the result (`HitTestResult::with_inverse_transform`) and maps the
 position, so the node's `hit_test` receives its position in the transformed
-space. `RenderTransform`, `RenderContainer`, `RenderRotatedBox` and
+space. `RenderTransform`, `RenderContainer` and
 `RenderAnimatedTransform` hit-test that position directly and invert nothing;
 an animated transform reads its sample once per visit, in `hit_test_transform`.
 

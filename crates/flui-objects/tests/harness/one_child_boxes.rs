@@ -2,12 +2,13 @@
 //! their configuration marks, whose line they answer, and what a box that overflows does with a
 //! child that decides nothing of its size.
 
+use super::{annotated, announced_labels, labelled};
 use flui_foundation::Leaf;
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_objects::{
     OverflowBoxFit, RenderBaseline, RenderColoredBox, RenderConstrainedOverflowBox,
-    RenderFittedBox, RenderRotatedBox,
+    RenderFittedBox, RenderRotatedBox, RenderSemanticsAnnotations,
 };
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
@@ -17,7 +18,10 @@ use flui_rendering::context::{
 };
 use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::BoxParentData;
-use flui_rendering::testing::{BoxQueryRun, Probe, RenderTester, TreeNode, box_node};
+use flui_rendering::testing::BoxQueryRun;
+use flui_rendering::testing::{
+    FrameRun, Probe, RenderTester, TreeNode, box_node, update_render_object,
+};
 use flui_rendering::traits::{RenderBox, TextBaseline};
 use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact};
 
@@ -253,4 +257,45 @@ fn a_box_that_fills_its_room_does_not_ask_its_child() {
         .with_constraints(open_below)
         .run_layout();
     assert_eq!(run.box_geometry(run.root()), Size::new(50.0, 20.0));
+}
+
+/// A turned box without a child has nothing to turn, so no layer, at its first frame and after a
+/// change that could move one.
+#[test]
+fn a_turned_box_without_a_child_has_no_layer() {
+    let mut run =
+        RenderTester::mount(box_node(Mounted::new(RenderRotatedBox::new(1))).label("turned"))
+            .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
+            .run_frame();
+    let turned = |run: &FrameRun| {
+        let layers = run.structure();
+        layers.iter().any(|layer| layer.contains("Transform"))
+    };
+    assert!(!turned(&run));
+    let id = run.id("turned");
+    update_render_object::<Mounted<RenderRotatedBox>>(run.owner_mut(), id, |node| {
+        node.update(&mut RenderRotatedBox::new(3))
+    });
+    run.pump();
+    assert!(!turned(&run));
+    assert!(run.is_clean());
+}
+
+/// A child fitted into a box without width is neither seen nor announced.
+#[test]
+fn a_child_fitted_into_nothing_is_not_announced() {
+    let announced = |width: f64| {
+        let child = annotated(
+            RenderSemanticsAnnotations::from_configuration(labelled("fitted")).with_container(true),
+        )
+        .child(box_node(RenderColoredBox::red(20.0, 10.0)));
+        let run =
+            RenderTester::mount(box_node(Mounted::new(RenderFittedBox::default())).child(child))
+                .with_constraints(BoxConstraints::tight(Size::new(width, 50.0)))
+                .with_semantics_enabled()
+                .run_frame();
+        announced_labels(&run)
+    };
+    assert_eq!(announced(40.0), ["fitted"]);
+    assert_eq!(announced(0.0), Vec::<String>::new());
 }

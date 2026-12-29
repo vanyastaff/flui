@@ -281,7 +281,7 @@ impl<T> Hooks<T> {
     }
 
     /// The matrix a box shows its child through, or `None` where it shows nothing of it: such a
-    /// child is neither painted nor hit, and so is one whose matrix leaves no area of it. One
+    /// child is neither painted, hit nor described, and so is one whose matrix leaves no area of it. One
     /// answer moves all four: the picture, by a layer of its own or, for a plain move, without
     /// one; the hits, unless [`Presented::hits_follow`] says otherwise; and the coordinates that
     /// semantics and [`PipelineOwner::transform_to`](crate::pipeline::PipelineOwner::transform_to)

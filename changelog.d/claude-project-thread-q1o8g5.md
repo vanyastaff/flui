@@ -156,6 +156,11 @@
   is asked for, so a box can forward one kind and place the other.
 - **`flui-objects`**: a box turned by no quarter, or by a whole turn, and a `RenderFittedBox` that
   only moves its child paint without a layer of their own.
+- **`flui-objects`**: a `RenderRotatedBox` is hit inside its size alone, as a padding is: a child that
+  shows itself elsewhere is out of its reach there. A child fitted into a box without an area is not
+  announced to assistive technology, as it is not seen.
+- **`flui-testing`**: `has_visual_overflow` of a widget test answers for a `FittedBox` and an
+  `UnconstrainedBox` whether the box cuts a child, so `false` where it clips nothing.
 
 ### Fixed
 
@@ -264,7 +269,9 @@
 - **`flui-objects`**: `RenderCenter`, in place of which stands `RenderAlign::new(Alignment::CENTER)`,
   with `with_width_factor` and `with_height_factor`.
 - **`flui-objects`**: the setters of the fifteen boxes of one child that are configurations now, and
-  `has_visual_overflow` of `RenderConstraintsTransformBox` and `RenderFittedBox`.
+  `has_visual_overflow` of `RenderConstraintsTransformBox` and `RenderFittedBox`, and `scale_factors`,
+  `align_offset`, `source_offset` and `effective_transform` of the latter.
+- **`flui-testing`**: `fitted_box_transform` of a widget test, which nothing read.
 - **`flui-objects`**: `RenderLimitedBox::DEFAULT_MAX_WIDTH` and `DEFAULT_MAX_HEIGHT`, which were `None`.
 - **`flui-rendering`**: `context::DryBaselineChildRequest` and `context::DryBaselineChildResponse`: a dry
   baseline asks its child by `DryLayoutChildRequest`.

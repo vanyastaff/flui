@@ -18108,19 +18108,13 @@ fn harness_theater_skips_leading_children_in_layout_paint_and_hit_test() {
 //
 // `PipelineOwner::transform_to` composes one
 // `RenderObject::apply_paint_transform` per level. The default body is the paint
-// pipeline's own composition — `paint_effects(size).transform` then a
-// translation by the child's committed offset — so `RenderRotatedBox` needs
-// **no override**: its transform is reported entirely through `paint_effects`,
-// and the default feeds it. `RenderTransform` and `RenderFittedBox` DO override
-// `apply_paint_transform`, for two different reasons: `RenderTransform` leaves
-// `paint_effects().transform` at `None` for a pure translation (its no-layer
-// fast path applies the offset in `paint`), so the mapping must carry the
-// matrix in both branches; `RenderFittedBox` opens its transform layer inside
-// `paint` (so its clip can sit outside it) and reports none through
-// `paint_effects` at all. `RenderFractionalTranslation` and
-// `RenderFlow` also need one, because their paint bypasses the committed offset
-// altogether (`paint_child_at` / a per-child transform scope). These tests pin
-// all four overriding shapes plus the one default-composition case.
+// pipeline's own composition: `paint_effects(size).transform`, then a translation
+// by the child's committed offset. A configuration with a `present` hook
+// (`RenderRotatedBox`, `RenderFittedBox`, `RenderFractionalTranslation`) answers
+// from the hook, in `Mounted`: a plain move has no layer, so the mapping must carry
+// the matrix there too. `RenderTransform` overrides for the same reason, and
+// `RenderFlow` because its paint bypasses the committed offset altogether (a
+// per-child transform scope). These tests pin each of the shapes.
 
 /// Nesting the two override cases inside a transforming ancestor: the walk must
 /// compose every level, outermost first.

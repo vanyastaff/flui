@@ -281,9 +281,10 @@ macro_rules! answers_of_both_protocols {
         }
 
         fn visits_child_for_semantics(&self, child_slot: usize, size: Size) -> bool {
-            T::HOOKS
-                .visits
-                .is_none_or(|visits| visits(&self.shown(size), child_slot))
+            !matches!(self.seen(size), Seen::Nowhere)
+                && T::HOOKS
+                    .visits
+                    .is_none_or(|visits| visits(&self.shown(size), child_slot))
         }
 
         fn describe_semantics_configuration(&self, semantics: &mut SemanticsConfiguration) {
