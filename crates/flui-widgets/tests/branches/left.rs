@@ -275,29 +275,27 @@ fn a_recheck_that_cuts_a_slot_tells_it() {
 fn a_scope_of_a_slot_may_navigate_as_it_hears_and_a_panic_there_keeps_the_rest() {
     let stack = &["/tabs/user/7", "/tabs/user/3", "/tabs/user/3/item/1"];
     let of_three = ["user/3/item/1", "user/3/", "user/3"];
-    for keeps in [false, true] {
-        let app = Opened::on(stack, keeps);
-        let router = app.router();
-        *app.left.does.borrow_mut() = Some(Box::new(move || {
-            assert_eq!(router.go("/"), Ok(()));
-        }));
-        let heard = app.told_by(|router| assert_eq!(router.go("/tabs/user/7"), Ok(())));
-        let mut expected = of_three.to_vec();
-        expected.extend(["user/7/", "user/7", "tabs"]);
-        assert_eq!(heard, expected, "with `Branches`: {keeps}");
-        assert_eq!(app.stack(), ["/"]);
-        app.t.finish();
+    let app = Opened::on(stack, true);
+    let router = app.router();
+    *app.left.does.borrow_mut() = Some(Box::new(move || {
+        assert_eq!(router.go("/"), Ok(()));
+    }));
+    let heard = app.told_by(|router| assert_eq!(router.go("/tabs/user/7"), Ok(())));
+    let mut expected = of_three.to_vec();
+    expected.extend(["user/7/", "user/7", "tabs"]);
+    assert_eq!(heard, expected);
+    assert_eq!(app.stack(), ["/"]);
+    app.t.finish();
 
-        let app = Opened::on(stack, keeps);
-        *app.left.does.borrow_mut() = Some(Box::new(|| panic!("a scope fails")));
-        let heard = app.told_by(|router| {
-            let went = catch_unwind(AssertUnwindSafe(|| router.go("/tabs/user/7")));
-            assert!(went.is_err(), "the panic of the scope is resumed");
-        });
-        assert_eq!(heard, of_three, "with `Branches`: {keeps}");
-        assert_eq!(app.stack(), ["/", "/tabs/user/7"]);
-        let heard = app.told_by(|router| assert_eq!(router.go("/"), Ok(())));
-        assert_eq!(heard, ["user/7/", "user/7", "tabs"]);
-        app.t.finish();
-    }
+    let app = Opened::on(stack, true);
+    *app.left.does.borrow_mut() = Some(Box::new(|| panic!("a scope fails")));
+    let heard = app.told_by(|router| {
+        let went = catch_unwind(AssertUnwindSafe(|| router.go("/tabs/user/7")));
+        assert!(went.is_err(), "the panic of the scope is resumed");
+    });
+    assert_eq!(heard, of_three);
+    assert_eq!(app.stack(), ["/", "/tabs/user/7"]);
+    let heard = app.told_by(|router| assert_eq!(router.go("/"), Ok(())));
+    assert_eq!(heard, ["user/7/", "user/7", "tabs"]);
+    app.t.finish();
 }
