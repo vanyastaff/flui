@@ -18,6 +18,51 @@ use crate::{
     },
 };
 
+/// The attachment a backdrop read copies from and writes into.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Attachment {
+    /// Its first pixel in root space.
+    pub(crate) origin: AttachmentOrigin,
+    /// The viewport drawn into it, in pixels.
+    pub(crate) size: (u32, u32),
+    /// The texels of its texture, `None` when it cannot back a copy. During a
+    /// resize the acquired image can still have the preceding extent.
+    pub(crate) backing: Option<(u32, u32)>,
+    /// The most texels a side of a texture of the device.
+    pub(crate) max_extent: u32,
+}
+
+impl Attachment {
+    fn over(self, size: (u32, u32)) -> Rect<f64> {
+        let (left, top) = (self.origin.x as f64, self.origin.y as f64);
+        Rect::from_xywh(left, top, f64::from(size.0), f64::from(size.1))
+    }
+
+    fn viewport(self) -> Rect<f64> {
+        self.over(self.size)
+    }
+
+    /// The root pixels that both the viewport and the texture hold, `None`
+    /// when no copy can read them: a copy never stretches what it reads
+    /// through the painter's newer viewport.
+    fn pixels(self) -> Option<Rect<f64>> {
+        let (width, height) = self.backing?;
+        Some(self.over((self.size.0.min(width), self.size.1.min(height))))
+    }
+}
+
+/// The part of an attachment's `pixels` a copy for `op` may read, `None`
+/// where there is none. A layer's children draw into it unclipped, and the
+/// scene's cull skips a node its composite clip hides: past that clip the
+/// filter reads transparency, as past the attachment.
+fn readable(op: &BackdropOp, pixels: Rect<f64>) -> Option<Rect<f64>> {
+    match op.layer_clip_bounds {
+        Some(bound) => pixels.intersect(&bound),
+        None => Some(pixels),
+    }
+    .filter(|rect| !rect.is_empty())
+}
+
 /// What a backdrop read does on its attachment.
 pub(crate) enum Plan {
     /// The read writes nothing and captures no backdrop.
@@ -31,10 +76,6 @@ pub(crate) enum Plan {
 /// Where a backdrop read captures and writes, in root pixels.
 #[derive(Clone, Debug)]
 pub(crate) struct Geometry {
-    /// The attachment pixels a copy may read.
-    readable: Rect<f64>,
-    root: AttachmentOrigin,
-    max_extent: u32,
     /// What the read writes; `None` when it only captures its group's
     /// backdrop.
     pub(crate) draw: Option<Draw>,
@@ -85,23 +126,9 @@ impl CopyRead {
 }
 
 impl Geometry {
-    /// Plans `op` on an attachment of `viewport_size` at `origin`, whose
-    /// texture is `backing` texels (`None` when it cannot back a copy), on a
-    /// device whose textures are at most `max_extent` texels on a side.
-    pub(crate) fn plan(
-        op: &BackdropOp,
-        origin: AttachmentOrigin,
-        viewport_size: (u32, u32),
-        backing: Option<(u32, u32)>,
-        max_extent: u32,
-    ) -> Result<Plan> {
-        let (root_x, root_y) = (origin.x as f64, origin.y as f64);
-        let viewport = Rect::from_xywh(
-            root_x,
-            root_y,
-            f64::from(viewport_size.0),
-            f64::from(viewport_size.1),
-        );
+    /// Plans `op` on `attachment`.
+    pub(crate) fn plan(op: &BackdropOp, attachment: Attachment) -> Result<Plan> {
+        let viewport = attachment.viewport();
         let Some(mut output) = op
             .output_bounds
             .intersect(&viewport)
@@ -131,52 +158,36 @@ impl Geometry {
             };
             output = cropped;
         }
-        let Some(attachment_size) = backing else {
+        let Some(pixels) = attachment.pixels() else {
             return Ok(Plan::Unbacked);
         };
-        // During resize the acquired image can still have the preceding extent.
-        // Copy and output use attachment texels; never stretch their correspondence
-        // through the painter's newer viewport uniform.
-        let extent = (
-            viewport_size.0.min(attachment_size.0),
-            viewport_size.1.min(attachment_size.1),
-        );
-        let attachment = Rect::from_xywh(root_x, root_y, f64::from(extent.0), f64::from(extent.1));
-        // A layer's children draw into it unclipped, and the scene's cull
-        // skips a node its composite clip hides: past that clip the filter
-        // reads transparency, as past the attachment.
-        let Some(readable) = (match op.layer_clip_bounds {
-            Some(bound) => attachment.intersect(&bound),
-            None => Some(attachment),
-        })
-        .filter(|rect| !rect.is_empty()) else {
+        let Some(readable) = readable(op, pixels) else {
             return Ok(Plan::Skip);
         };
-        // A grouped filter reads the backdrop its group captured on this
-        // surface; the first member that gets here captures the whole
-        // readable attachment, whether or not it then writes. A partial frame
-        // captures where a full one does because the damage closure keeps
-        // every member of a group it meets inside one rect (ADR-0230).
-        let draw = Self::draw(&op.chain, output, readable, origin, max_extent)?;
-        Ok(Plan::Planned(Self {
-            readable,
-            root: origin,
-            max_extent,
-            draw,
-        }))
+        // A group captures its backdrop where the first member that gets here stands, whether or
+        // not it then writes. A partial frame captures where a full one does because the damage
+        // closure keeps every member of a group it meets inside one rect (ADR-0230).
+        let draw = Self::draw(&op.chain, output, readable, attachment)?;
+        Ok(Plan::Planned(Self { draw }))
     }
 
-    /// What `chain` draws over `output` on the attachment this read was planned on; `None` where
-    /// it draws nothing or has no plan there.
-    pub(crate) fn drawn_over(&self, chain: &[ImageFilterPass], output: Rect<f64>) -> Option<Draw> {
-        let drawn = Self::draw(chain, output, self.readable, self.root, self.max_extent);
-        drawn.ok().flatten()
+    /// What the chain of `op` draws over `output`, which holds what `op` writes; `None` where it
+    /// has no plan there, or one that a texture of the device cuts short.
+    pub(crate) fn drawn_over(
+        op: &BackdropOp,
+        output: Rect<f64>,
+        attachment: Attachment,
+    ) -> Option<Draw> {
+        let readable = readable(op, attachment.pixels()?)?;
+        let draw = Self::draw(&op.chain, output, readable, attachment).ok()??;
+        let frames = draw.steps.iter().flat_map(|step| [step.input, step.output]);
+        let is_whole = |frame: FilterFrame| frame.dim.0.max(frame.dim.1) < attachment.max_extent;
+        (frames.chain([draw.copy]).all(is_whole)).then_some(draw)
     }
 
     /// The copy, steps and output of `chain` past its capture point:
     /// `output` already cut to the attachment, the clips and the scissor,
-    /// `readable` the attachment pixels a copy may read, `root` the
-    /// attachment origin.
+    /// `readable` the pixels of `attachment` a copy may read.
     ///
     /// The chain is walked back from the output through each step's
     /// `required_input` to the rect the copy reads, cut to `readable`: past
@@ -187,9 +198,13 @@ impl Geometry {
         chain: &[ImageFilterPass],
         output: Rect<f64>,
         readable: Rect<f64>,
-        root: AttachmentOrigin,
-        max_extent: u32,
+        attachment: Attachment,
     ) -> Result<Option<Draw>> {
+        let Attachment {
+            origin: root,
+            max_extent,
+            ..
+        } = attachment;
         let Some(output) = output.intersect(&readable).filter(|rect| !rect.is_empty()) else {
             return Ok(None);
         };
@@ -537,7 +552,7 @@ mod tests {
 
     use flui_painting::paint::{ColorMatrix, TileMode};
 
-    use super::{BlurTerminal, Draw, Geometry, Plan, Result};
+    use super::{Attachment, BlurTerminal, Draw, Geometry, Plan, Result};
     use crate::{
         pixel_space::AttachmentOrigin,
         record::{
@@ -555,9 +570,13 @@ mod tests {
         }
     }
 
-    /// The plan of `chain` over a whole attachment of `size`, on a device
-    /// whose textures hold `max_extent` pixels a side.
-    fn plan(chain: &[ImageFilterPass], size: (u32, u32), max_extent: u32) -> Result<Plan> {
+    /// A chain of `chain` over a whole attachment of `size`, and that
+    /// attachment on a device whose textures hold `max_extent` pixels a side.
+    fn read(
+        chain: &[ImageFilterPass],
+        size: (u32, u32),
+        max_extent: u32,
+    ) -> (BackdropOp, Attachment) {
         let op = BackdropOp {
             clip: GroupClip {
                 chain: ClipChain::default(),
@@ -571,13 +590,34 @@ mod tests {
             region_pass: 0,
             stage: None,
         };
-        Geometry::plan(
-            &op,
-            AttachmentOrigin::new(0, 0),
+        let attachment = Attachment {
+            origin: AttachmentOrigin::ROOT,
             size,
-            Some(size),
+            backing: Some(size),
             max_extent,
-        )
+        };
+        (op, attachment)
+    }
+
+    /// The plan of [`read`].
+    fn plan(chain: &[ImageFilterPass], size: (u32, u32), max_extent: u32) -> Result<Plan> {
+        let (op, attachment) = read(chain, size, max_extent);
+        Geometry::plan(&op, attachment)
+    }
+
+    /// Two panes at the ends of a wide surface share no frame that a texture
+    /// of the device cuts short: the second blur would read transparency
+    /// where the first one's frame ends. A device that holds it whole plans it.
+    #[test]
+    fn a_shared_frame_the_device_cuts_short_is_no_plan() {
+        let chain = [blur(1.0, TileMode::Clamp), blur(100.0, TileMode::Decal)];
+        let across = Rect::from_xywh(0.0, 400.0, 3840.0, 100.0);
+        let drawn_over = |max_extent| {
+            let (op, attachment) = read(&chain, (3840, 1000), max_extent);
+            Geometry::drawn_over(&op, across, attachment)
+        };
+        assert!(drawn_over(4096).is_none());
+        assert!(drawn_over(8192).is_some());
     }
 
     /// The draw [`plan`] gives a chain that draws.

@@ -47,9 +47,8 @@ impl ReplayResources {
         &self.frame_graph
     }
 
-    /// [`FrameGraph::note_filtered`] on the frame's graph.
-    pub(crate) fn note_filtered(&mut self, run: u32, texels: crate::record::blur_plan::Texels) {
-        self.frame_graph.note_filtered(run, texels);
+    pub(crate) fn frame_graph_mut(&mut self) -> &mut FrameGraph {
+        &mut self.frame_graph
     }
 
     /// Lowers `items` onto the frame graph and binds its transients from

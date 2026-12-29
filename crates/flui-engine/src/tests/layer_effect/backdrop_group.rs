@@ -4,13 +4,13 @@ use super::*;
 
 const PAGE: (u32, u32) = (320, 240);
 
-/// Panes 8 pixels apart in three rows, one past the page's edge, each with a mark inside.
+/// Panes 8 pixels apart in three rows, the first at the page's edges, each with a mark inside.
 fn panes() -> Vec<Rect<f64>> {
     let at = |index: i32| (f64::from(index % 3), f64::from(index / 3));
     (0..9)
         .map(|index| {
             let (column, row) = at(index);
-            Rect::from_xywh(17.0 + column * 105.0, 9.0 + row * 71.0, 97.0, 63.0)
+            Rect::from_xywh(3.0 + column * 105.0, 0.0 + row * 71.0, 97.0, 63.0)
         })
         .collect()
 }
@@ -47,8 +47,16 @@ pub(super) fn a_pane_shows_what_it_shows_alone(renderer: &HeadlessRenderer) {
             .expect("the page draws")
     };
     let panes = panes();
-    for sigma in [1.0, 5.0, 14.0] {
-        let filter = ImageFilter::blur(FilterLength::new(sigma));
+    let modes = [
+        TileMode::Decal,
+        TileMode::Clamp,
+        TileMode::Mirror,
+        TileMode::Repeat,
+    ];
+    let blurs = [1.0, 5.0, 14.0].map(|sigma| (sigma, TileMode::Decal));
+    for (sigma, mode) in blurs.into_iter().chain(modes.map(|mode| (9.0, mode))) {
+        let length = FilterLength::new(sigma);
+        let filter = ImageFilter::blur_with_tile_mode(length, length, mode);
         let together = render(&page(&panes, &filter));
         for (index, pane) in panes.iter().enumerate() {
             let alone = render(&page(&[*pane], &filter));
@@ -63,7 +71,7 @@ pub(super) fn a_pane_shows_what_it_shows_alone(renderer: &HeadlessRenderer) {
             }
             assert!(
                 furthest <= 1,
-                "sigma {sigma}: pane {index} is {furthest} of 255 off what it shows alone"
+                "{mode:?} of sigma {sigma}: pane {index} is {furthest} of 255 off what it shows alone"
             );
         }
     }

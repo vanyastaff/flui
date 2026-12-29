@@ -6,85 +6,113 @@
 //! between them: a row of cards shares, a bar at the top and one at the bottom do not.
 
 use flui_foundation::geometry::Rect;
+use flui_painting::paint::TileMode;
 
 use crate::record::{
-    backdrop_plan::Draw,
+    backdrop_plan::{Attachment, Draw, Geometry},
     command_ir::{BackdropOp, ImageFilterPass},
 };
 
 /// The pixels a chain reads in the time its passes take to start: what a run spared is worth
-/// beside the pixels it would have read.
+/// beside the pixels between two boxes.
 const STARTING_PIXELS: f64 = 131_072.0;
 
-/// The runs a filter is held against, the latest first: what bounds a group of any size.
+/// The runs a filter is held against, the latest first: what bounds the work of a group whose
+/// filters lie too far apart to share.
 const HELD_AGAINST: usize = 32;
 
-/// A run of a chain over the boxes of one or more filters.
+/// The runs of a group being planned.
+#[derive(Debug, Default)]
+pub(crate) struct SharedRuns {
+    /// The runs that draw, in the order they were added.
+    live: Vec<SharedRun>,
+    /// For each filter added, the filter whose run took its own's place, itself while none has.
+    serves: Vec<usize>,
+    /// Where each filter's run stands among the frame's, once [`Self::settle`] placed it.
+    places: Vec<u32>,
+}
+
+/// A run of a chain over the boxes of one filter or of several.
 #[derive(Debug)]
 pub(crate) struct SharedRun {
+    /// The filter it was added for.
+    pub(crate) filter: usize,
     /// The item whose chain it runs.
     pub(crate) item: usize,
     pub(crate) draw: Draw,
-    /// Where it stands among the frame's runs once the group is lowered.
-    pub(crate) place: u32,
-    /// The run that took this one's place, itself while none has.
-    serves: usize,
 }
 
-/// Adds a run of `items[item]`'s chain that draws `draw` and joins it with the runs it is cheaper
-/// together with. `redrawn` plans one of `item`'s chain over another output, `None` where it has
-/// no plan.
-pub(crate) fn add<'a>(
-    runs: &mut Vec<SharedRun>,
-    item: usize,
-    draw: Draw,
-    op_of: impl Fn(usize) -> &'a BackdropOp,
-    redrawn: impl Fn(&BackdropOp, Rect<f64>) -> Option<Draw>,
-) {
-    let mut added = runs.len();
-    runs.push(SharedRun {
-        item,
-        draw,
-        place: 0,
-        serves: added,
-    });
-    if !op_of(item).chain.iter().all(is_the_same_in_every_frame) {
-        return;
-    }
-    // A run that grew may now be worth joining with one that the last filter was too far from:
-    // the last card of a row closes it, and the row joins the one above.
-    'grown: loop {
-        let live = (0..runs.len())
-            .rev()
-            .filter(|&at| at != added && runs[at].serves == at)
-            .take(HELD_AGAINST);
-        for other in live {
-            let (one, two) = (&runs[added], &runs[other]);
-            let (op, held) = (op_of(one.item), op_of(two.item));
-            if op.layer_clip_bounds != held.layer_clip_bounds
-                || !is_cheaper_together(&one.draw, &two.draw)
-                || op.chain != held.chain
-            {
-                continue;
-            }
-            let output = one.draw.output.union(&two.draw.output);
-            if let Some(draw) = redrawn(held, output) {
-                runs[other].draw = draw;
-                runs[added].serves = other;
-                added = other;
-                continue 'grown;
+impl SharedRuns {
+    /// Adds a run of the chain of `op_of(item)`, which draws `draw` on `attachment`, joins
+    /// it with the runs it is cheaper together with, and answers the filter it was added for.
+    pub(crate) fn add<'a>(
+        &mut self,
+        item: usize,
+        draw: Draw,
+        attachment: Attachment,
+        op_of: impl Fn(usize) -> &'a BackdropOp,
+    ) -> usize {
+        let filter = self.serves.len();
+        self.serves.push(filter);
+        self.places.push(0);
+        let mut added = SharedRun { filter, item, draw };
+        let op = op_of(item);
+        if op.chain.iter().all(is_the_same_in_every_frame) {
+            // A run that grew may now be worth joining with one that the last filter was too far
+            // from: the last card of a row closes it, and the row joins the one above.
+            while let Some((at, draw)) = self.joined(&added, op, attachment, &op_of) {
+                let other = self.live.remove(at);
+                self.serves[added.filter] = other.filter;
+                added = SharedRun { draw, ..other };
             }
         }
-        return;
+        self.live.push(added);
+        filter
     }
-}
 
-/// The run that serves what `runs[at]` was added for.
-pub(crate) fn serving(runs: &[SharedRun], mut at: usize) -> usize {
-    while runs[at].serves != at {
-        at = runs[at].serves;
+    /// The live run `added` is cheaper together with and what the two draw.
+    fn joined<'a>(
+        &self,
+        added: &SharedRun,
+        op: &BackdropOp,
+        attachment: Attachment,
+        op_of: impl Fn(usize) -> &'a BackdropOp,
+    ) -> Option<(usize, Draw)> {
+        let held = self.live.iter().enumerate().rev().take(HELD_AGAINST);
+        held.filter(|(_, other)| is_cheaper_together(&added.draw, &other.draw))
+            .filter(|(_, other)| {
+                let held = op_of(other.item);
+                op.layer_clip_bounds == held.layer_clip_bounds && op.chain == held.chain
+            })
+            .find_map(|(at, other)| {
+                let output = added.draw.output.union(&other.draw.output);
+                Some((at, Geometry::drawn_over(op, output, attachment)?))
+            })
     }
-    at
+
+    /// Hands each run that draws to `place`, which stands the first at `first` among the frame's
+    /// and each next one after it.
+    pub(crate) fn settle(&mut self, first: u32, mut place: impl FnMut(SharedRun)) {
+        for (run, at) in self.live.drain(..).zip(first..) {
+            self.places[run.filter] = at;
+            place(run);
+        }
+    }
+
+    /// Where the run that serves `filter` stands among the frame's.
+    pub(crate) fn place(&self, mut filter: usize) -> u32 {
+        while self.serves[filter] != filter {
+            filter = self.serves[filter];
+        }
+        self.places[filter]
+    }
+
+    /// Forgets the group.
+    pub(crate) fn clear(&mut self) {
+        self.live.clear();
+        self.serves.clear();
+        self.places.clear();
+    }
 }
 
 fn is_cheaper_together(one: &Draw, two: &Draw) -> bool {
@@ -96,13 +124,16 @@ fn is_cheaper_together(one: &Draw, two: &Draw) -> bool {
     area(one.union(&two)) <= area(one) + area(two) + STARTING_PIXELS
 }
 
-/// Whether what `pass` draws at a pixel is the same whatever frame it draws: a program reads the
-/// box of its content, and a resample the texels of a frame laid where its own demand starts. A
-/// new pass kind says here which it is.
+/// Whether what `pass` draws at a pixel is the same whatever frame it draws. A repeated backdrop
+/// has the period of what the frame reads, a program reads the box of its content, and a resample
+/// the texels of a frame laid where its own demand starts. A new pass kind says here which it is.
 fn is_the_same_in_every_frame(pass: &ImageFilterPass) -> bool {
     match pass {
-        ImageFilterPass::Blur { .. }
-        | ImageFilterPass::Morph { .. }
+        ImageFilterPass::Blur { tile_mode, .. } => match tile_mode {
+            TileMode::Clamp | TileMode::Decal | TileMode::Mirror => true,
+            TileMode::Repeat => false,
+        },
+        ImageFilterPass::Morph { .. }
         | ImageFilterPass::ColorMatrix(_)
         | ImageFilterPass::Lut(_) => true,
         ImageFilterPass::Program(_)

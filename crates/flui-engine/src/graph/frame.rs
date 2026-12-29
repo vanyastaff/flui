@@ -37,7 +37,7 @@ use crate::{
     pixel_space::AttachmentOrigin,
     record::{
         backdrop_plan as backdrop,
-        backdrop_share::{self, SharedRun},
+        backdrop_share::SharedRuns,
         blur_plan::{BlurPlan, MAX_PASSES, Texels},
         command_ir::{
             AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, FilterOp, ImageFilterPass,
@@ -117,6 +117,19 @@ struct LowerContext {
     backing: Option<(u32, u32)>,
 }
 
+impl LowerContext {
+    /// What its backdrop reads copy from, on a device whose textures are at
+    /// most `max_extent` texels on a side.
+    fn for_backdrops(self, max_extent: u32) -> backdrop::Attachment {
+        backdrop::Attachment {
+            origin: self.origin,
+            size: self.size,
+            backing: self.backing,
+            max_extent,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum StagePlan {
     Filter {
@@ -159,6 +172,15 @@ pub(crate) struct ShownBackdrop {
     pub(crate) output: Rect<f64>,
 }
 
+/// A read of the group being lowered.
+#[derive(Clone, Copy, Debug)]
+struct GroupMember {
+    item: usize,
+    /// The filter it was added to the group's runs as and what it writes, when
+    /// it writes.
+    shows: Option<(usize, Rect<f64>)>,
+}
+
 /// One copy of a backdrop and a run of a filter chain over it, which one
 /// read or several of a group show parts of.
 #[derive(Clone, Debug)]
@@ -170,13 +192,14 @@ pub(crate) struct BackdropRun {
     /// The frame's steps the chain writes, in order.
     effect: Range<u32>,
     /// The texels the last of them holds, once replay encoded it.
-    holds: Option<Texels>,
+    pub(crate) holds: Option<Texels>,
 }
 
 /// The frame's render graph, its lowering plans and its bound textures.
 ///
 /// Every `Vec` keeps its capacity across frames, so lowering, compiling and
-/// materializing a warm frame allocate nothing.
+/// materializing a warm frame allocate nothing, but for a copy of a backdrop chain that holds a
+/// program or several steps.
 #[derive(Default, Debug)]
 pub(crate) struct FrameGraph {
     graph: RenderGraph,
@@ -190,10 +213,9 @@ pub(crate) struct FrameGraph {
     max_extent: u32,
     /// The runs of the frame's backdrop chains.
     backdrops: Vec<BackdropRun>,
-    /// The runs of the group being lowered, and its reads: each an item, the
-    /// run added for it and what it writes. Empty between groups.
-    runs: Vec<SharedRun>,
-    members: Vec<(usize, Option<(usize, Rect<f64>)>)>,
+    /// The runs of the group being lowered and its reads. Empty between groups.
+    runs: SharedRuns,
+    members: Vec<GroupMember>,
 }
 
 impl FrameGraph {
@@ -255,8 +277,9 @@ impl FrameGraph {
         Ok(())
     }
 
-    /// Gives back every bound texture.
+    /// Gives back every bound texture and what the backdrop chains hold.
     pub(crate) fn release(&mut self) {
+        self.backdrops.clear();
         self.bindings.release();
     }
 
@@ -372,7 +395,19 @@ impl FrameGraph {
         (makes.clone(), *shows)
     }
 
+    /// Lends the frame's runs of backdrop chains to replay, which gives them back by
+    /// [`Self::return_backdrops`].
+    pub(crate) fn lend_backdrops(&mut self) -> Vec<BackdropRun> {
+        std::mem::take(&mut self.backdrops)
+    }
+
+    /// Takes back the runs [`Self::lend_backdrops`] lent, each with what it holds.
+    pub(crate) fn return_backdrops(&mut self, runs: Vec<BackdropRun>) {
+        self.backdrops = runs;
+    }
+
     /// The frame's run `run` of a backdrop chain.
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn backdrop_run(&self, run: u32) -> &BackdropRun {
         &self.backdrops[run as usize]
     }
@@ -384,11 +419,6 @@ impl FrameGraph {
             run.copy,
             &self.steps[run.effect.start as usize..run.effect.end as usize],
         )
-    }
-
-    /// Notes that the last texture of the run `run` holds `texels`.
-    pub(crate) fn note_filtered(&mut self, run: u32, texels: Texels) {
-        self.backdrops[run as usize].holds = Some(texels);
     }
 
     /// The last texture of the run `run` and the texels it holds, `None`
@@ -541,17 +571,7 @@ impl FrameGraphBuilder<'_> {
     fn capture(&mut self, items: &mut [DrawItem], first: usize, context: LowerContext) {
         let mut runs = std::mem::take(&mut self.frame.runs);
         let mut members = std::mem::take(&mut self.frame.members);
-        let max_extent = self.frame.max_extent;
-        let planned = |op: &BackdropOp| match backdrop::Geometry::plan(
-            op,
-            context.origin,
-            context.size,
-            context.backing,
-            max_extent,
-        ) {
-            Ok(backdrop::Plan::Planned(geometry)) => Some(geometry),
-            Ok(backdrop::Plan::Skip | backdrop::Plan::Unbacked) | Err(_) => None,
-        };
+        let attachment = context.for_backdrops(self.frame.max_extent);
         let op_of = |at: usize| {
             backdrop_op(items, at).expect("BUG: a run is added for a backdrop read alone")
         };
@@ -568,39 +588,34 @@ impl FrameGraphBuilder<'_> {
             }) else {
                 continue;
             };
-            let Some(mut geometry) = planned(op) else {
+            let Ok(backdrop::Plan::Planned(geometry)) = backdrop::Geometry::plan(op, attachment)
+            else {
                 if at == first {
                     break;
                 }
                 continue;
             };
-            let shows = geometry.draw.take().map(|draw| {
-                let output = draw.output;
-                let run = runs.len();
-                backdrop_share::add(&mut runs, at, draw, op_of, |op, output| {
-                    geometry.drawn_over(&op.chain, output)
-                });
-                (run, output)
+            members.push(GroupMember {
+                item: at,
+                shows: geometry.draw.map(|draw| {
+                    let output = draw.output;
+                    (runs.add(at, draw, attachment, op_of), output)
+                }),
             });
-            members.push((at, shows));
         }
-        let made = self.frame.backdrops.len();
-        for at in 0..runs.len() {
-            if backdrop_share::serving(&runs, at) == at {
-                runs[at].place = self.frame.backdrops.len() as u32;
-                let run = &runs[at];
-                self.run(&op_of(run.item).chain, &run.draw, context.attachment);
-            }
-        }
-        let mut makes = made as u32..self.frame.backdrops.len() as u32;
-        for (at, shows) in members.drain(..) {
-            let shows = shows.map(|(run, output)| ShownBackdrop {
-                run: runs[backdrop_share::serving(&runs, run)].place,
+        let made = self.frame.backdrops.len() as u32;
+        runs.settle(made, |run| {
+            self.run(&op_of(run.item).chain, run.draw, context.attachment);
+        });
+        let mut makes = made..self.frame.backdrops.len() as u32;
+        for GroupMember { item, shows } in members.drain(..) {
+            let shows = shows.map(|(filter, output)| ShownBackdrop {
+                run: runs.place(filter),
                 output,
             });
             let makes = std::mem::replace(&mut makes, 0..0);
             let stage = self.push_plan(StagePlan::Backdrop { makes, shows });
-            if let DrawItem::Backdrop(op) = &mut items[at] {
+            if let DrawItem::Backdrop(op) = &mut items[item] {
                 op.stage = Some(stage);
             }
         }
@@ -611,7 +626,7 @@ impl FrameGraphBuilder<'_> {
 
     /// Declares the copy of what `draw` reads of `attachment` and the targets
     /// of the steps of `chain` over it.
-    fn run(&mut self, chain: &[ImageFilterPass], draw: &backdrop::Draw, attachment: TextureHandle) {
+    fn run(&mut self, chain: &[ImageFilterPass], draw: backdrop::Draw, attachment: TextureHandle) {
         let texture = self.transient("Backdrop Copy", draw.copy.dim, self.format());
         let pass = self
             .frame
@@ -631,7 +646,7 @@ impl FrameGraphBuilder<'_> {
         }
         self.frame.backdrops.push(BackdropRun {
             chain: chain.iter().cloned().collect(),
-            draw: draw.clone(),
+            draw,
             copy: Step { pass, texture },
             effect: first..self.frame.steps.len() as u32,
             holds: None,

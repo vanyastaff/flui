@@ -3,7 +3,7 @@
 - **Status:** Accepted (2026-10-17)
 - **Date:** 2026-10-17
 - **Revised:** 2026-12-29: the reads of a group are lowered together: they copy only what they read, with
-  no snapshot of the whole surface, and share a run of their filter where that reads less.
+  no snapshot of the whole surface, and share a run of their filter where that costs less.
 - **Related:** ADR-0115 (image source regions)
 
 ## Context
@@ -34,8 +34,14 @@ Operations that run one chain under one clip of the enclosing layers share one r
 that holds them both, wherever the box reads at most 131 072 pixels more than the two apart
 (`record::backdrop_share`). A blur's texels are counted from the root's origin (ADR-0506 §3), so a
 pane shows what a run of its own would give it, within the rounding of a texture coordinate. A page
-of cards takes one run; a bar at the top and one at the bottom take one each. A program, which reads
-the box of its content, and a resample keep a run each.
+of cards takes one run; a bar at the top and one at the bottom take one each. A run of its own keeps
+whatever is not the same in every frame: a blur that repeats its backdrop, whose period is what the
+frame reads, a program, which reads the box of its content, and a resample. So does a pane whose
+shared frame a texture of the device would cut short.
+
+The cost: every run of a group is filtered where its backdrop is captured, so the last texture of
+each lives until its panes are drawn. Panes that share none, large and one over another, hold an
+output each at once.
 
 Rejected: one run over the whole group whatever its shape, which blurs the page between two bars;
 and a snapshot of the attachment for the group, a copy of every pixel of it that each pane then
@@ -72,7 +78,7 @@ one pass per rect, and compare it with a full frame;
 members as one rect;
 `damage_under_one_backdrop_group_member_takes_every_member` pins the closure.
 `a_pane_shows_what_it_shows_alone`, a row of the same family, holds nine panes of one group against
-each alone, and `panes_of_a_group_share_a_run_where_that_reads_less` which of them share.
+each alone, and `panes_of_a_group_share_a_run_where_that_costs_less` which of them share.
 `harness_backdrop_filter_carries_its_group_to_the_layer`
 pins the render object, and
 `backdrop_filters_in_one_group_share_a_stable_identity` pins the widgets,

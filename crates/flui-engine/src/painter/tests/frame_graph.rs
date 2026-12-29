@@ -617,7 +617,7 @@ fn runs_of_panes(boxes: &[Rect], sigma: impl Fn(usize) -> f64) -> Vec<u32> {
 /// bottom take one each, since a blur of the page between them costs more; and panes that blur
 /// otherwise never share.
 #[test]
-fn panes_of_a_group_share_a_run_where_that_reads_less() {
+fn panes_of_a_group_share_a_run_where_that_costs_less() {
     let cards: Vec<Rect> = (0..24)
         .map(|at| {
             let (column, row) = (f64::from(at % 6), f64::from(at / 6));

@@ -10,7 +10,7 @@ use crate::{
         frame::{BackdropRun, pass_target_sizes},
     },
     record::{
-        backdrop_plan::{Geometry, Plan},
+        backdrop_plan::{Attachment, Geometry, Plan},
         blur_plan::{MAX_PASSES, Texels},
         command_ir::BackdropOp,
     },
@@ -57,8 +57,12 @@ impl GpuReplay {
         };
         let backing = backing?;
         let (makes, shows) = ctx.replay_resources.frame_graph().backdrop(stage);
-        for run in makes {
-            self.filter_backdrop(run, ctx, backing)?;
+        if !makes.is_empty() {
+            let mut runs = ctx.replay_resources.frame_graph_mut().lend_backdrops();
+            for run in &mut runs[makes.start as usize..makes.end as usize] {
+                run.holds = self.filter_backdrop(run, ctx, backing)?;
+            }
+            (ctx.replay_resources.frame_graph_mut()).return_backdrops(runs);
         }
         let Some(shown) = shows else {
             return Ok(());
@@ -100,31 +104,31 @@ impl GpuReplay {
         backing: Result<&wgpu::Texture>,
     ) -> Result<()> {
         let size = |texture: &&wgpu::Texture| (texture.width(), texture.height());
-        match Geometry::plan(
-            op,
-            self.attachment_origin,
-            ctx.viewport_size,
-            backing.as_ref().ok().map(size),
-            ctx.device.limits().max_texture_dimension_2d,
-        )? {
+        let attachment = Attachment {
+            origin: self.attachment_origin,
+            size: ctx.viewport_size,
+            backing: backing.as_ref().ok().map(size),
+            max_extent: ctx.device.limits().max_texture_dimension_2d,
+        };
+        match Geometry::plan(op, attachment)? {
             Plan::Skip => Ok(()),
             Plan::Unbacked => backing.map(|_| ()),
             Plan::Planned(_) => unreachable!("BUG: the frame lowering stages what it can plan"),
         }
     }
 
-    /// Copies what the frame's run `run` of a backdrop chain reads of
-    /// `backing` and encodes the steps of its chain.
+    /// Copies what `run` reads of `backing`, encodes the steps of its chain and
+    /// answers the texels the last of them holds, `None` where it failed closed.
     fn filter_backdrop(
         &self,
-        run: u32,
+        run: &BackdropRun,
         ctx: &mut ReplayContext<'_>,
         backing: &wgpu::Texture,
-    ) -> Result<()> {
+    ) -> Result<Option<Texels>> {
         let max_extent = ctx.device.limits().max_texture_dimension_2d;
         let graph = ctx.replay_resources.frame_graph();
-        let BackdropRun { chain, draw, .. } = graph.backdrop_run(run).clone();
-        let (copy, effect) = graph.backdrop_steps(graph.backdrop_run(run));
+        let BackdropRun { chain, draw, .. } = run;
+        let (copy, effect) = graph.backdrop_steps(run);
         let source = graph.target(copy);
         let targets: SmallVec<[PassTarget; MAX_PASSES]> =
             effect.iter().map(|&step| graph.target(step)).collect();
@@ -199,14 +203,13 @@ impl GpuReplay {
                     viewport_bind_group: &self.viewport_bind_group,
                 },
             ) else {
-                return Ok(());
+                return Ok(None);
             };
             held = written;
             if let Some(last) = targets.last() {
                 current = last.clone();
             }
         }
-        ctx.replay_resources.note_filtered(run, held);
-        Ok(())
+        Ok(Some(held))
     }
 }
