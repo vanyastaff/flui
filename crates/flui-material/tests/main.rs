@@ -909,6 +909,10 @@ fn overlay_contracts() {
             "drawer::a drawer swiped out focuses its field and then the page",
             drawer::a_drawer_swiped_out_focuses_its_field_and_then_the_page,
         ),
+        (
+            "drawer::a closed drawer takes no focus after a listener that panics",
+            drawer::a_closed_drawer_takes_no_focus_after_a_listener_that_panics,
+        ),
         ("drawer::drawer_settling_uses_the_captured_fling_profile", drawer::drawer_settling_uses_the_captured_fling_profile),
         ("drawer::open_drawer_settling_uses_the_captured_fling_profile", drawer::open_drawer_settling_uses_the_captured_fling_profile),
         ("drawer::a_drawer_release_keeps_finger_speed", drawer::a_drawer_release_keeps_finger_speed),

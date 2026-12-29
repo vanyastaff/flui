@@ -31,6 +31,7 @@ use flui_protocol::locator::Locator;
 use flui_protocol::wire;
 use flui_rendering::layout::Mounted;
 use flui_sdk::animation::Vsync;
+use flui_sdk::interaction::FocusNode;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
@@ -38,7 +39,7 @@ use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Column, GestureDetector, SizedBox, Text, TextEditingController, WidgetsApp,
+    Column, Focus, GestureDetector, SizedBox, Text, TextEditingController, WidgetsApp,
 };
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::{Pointer, tap_at};
@@ -1636,4 +1637,46 @@ pub fn a_drawer_swiped_out_focuses_its_field_and_then_the_page() {
     t.settle();
     t.expect(&find::button("Delete"), matcher::focused());
     t.finish();
+}
+
+/// A listener that panics as the focus leaves a drawer that closes leaves no panel Tab goes into.
+pub fn a_closed_drawer_takes_no_focus_after_a_listener_that_panics() {
+    let slot: Rc<RefCell<Option<DrawerHandle>>> = Rc::new(RefCell::new(None));
+    let probe = HandleProbe {
+        slot: Rc::clone(&slot),
+    };
+    let item = TextButton::new(Text::new("Inbox")).on_pressed(|_ctx| {});
+    let opener = FocusNode::with_debug_label("opener");
+    let page = Scaffold::new()
+        .drawer(Drawer::new().child(item))
+        .drawer_edge_drag_width(400.0)
+        .body(Focus::new(probe).focus_node(Rc::clone(&opener)));
+    let mut t = mount(WidgetsApp::new(light(page)), 400, 800);
+    let handle = slot.borrow().clone().expect("the page built");
+    let _ = opener.request_focus();
+    stroke(&mut t, (5.0, 400.0), &[30.0, 395.0]);
+    t.settle();
+    t.expect(&find::button("Inbox"), matcher::focused());
+
+    let watched = Rc::downgrade(&opener);
+    let defect = opener.subscribe(move || {
+        let has_it = watched
+            .upgrade()
+            .is_some_and(|node| node.has_primary_focus());
+        assert!(!has_it, "the application's defect");
+    });
+    let closed =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.press_keys(&["Escape"])));
+    assert!(closed.is_err(), "the panic goes on");
+    assert!(!handle.is_drawer_open());
+    assert!(opener.has_primary_focus());
+    drop(defect);
+    // The panel is still sliding out.
+    for button in [MENU, END_MENU] {
+        t.press_keys(&["Tab"]);
+        t.expect(&find::button(button), matcher::focused());
+    }
+    t.press_keys(&["Tab"]);
+    assert!(opener.has_primary_focus(), "round, and not into the panel");
+    t.finish_unchecked("the listener's panic went through a step");
 }

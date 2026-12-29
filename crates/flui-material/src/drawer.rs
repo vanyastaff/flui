@@ -24,13 +24,13 @@
 //! carries no `Send` (ADR-0323).
 
 use std::cell::{Cell, RefCell};
-use std::mem::DropGuard;
 use std::rc::Rc;
 
 use std::time::Duration;
 
 use flui_sdk::animation::Animatable;
 use flui_sdk::animation::{Animation, AnimationController, DrivenController, Tween};
+use flui_sdk::foundation::panic::FirstPanic;
 use flui_sdk::foundation::{CreationSite, TextDirection};
 use flui_sdk::geometry::Radius;
 use flui_sdk::interaction::GestureEndReason;
@@ -746,9 +746,11 @@ impl DrawerControllerCore {
     /// crosses the middle reports and leaves the focus: it may cross it again.
     fn settled(&self, opened: bool) {
         self.reported_open.set(opened);
-        // After the application heard, and also if it panics.
-        let _focus = DropGuard::new((), |()| self.focus.follow(self.reported_open.get()));
-        self.notify_open_changed(opened);
+        let mut failure = FirstPanic::new();
+        failure.contain(|| self.notify_open_changed(opened));
+        // The callback may have sent the drawer the other way.
+        failure.contain(|| self.focus.follow(self.reported_open.get()));
+        failure.resume();
     }
 
     /// Fires `on_open_changed` immediately — the first firing path,
@@ -860,11 +862,11 @@ impl ViewState<DrawerController> for DrawerControllerState {
             return;
         }
         if new_view.is_open != old_view.is_open {
-            self.core.focus.follow(new_view.is_open);
             let _ = self
                 .core
                 .controller
                 .set_value(if new_view.is_open { 1.0 } else { 0.0 });
+            self.core.focus.follow(new_view.is_open);
         }
     }
 

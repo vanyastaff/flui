@@ -2,9 +2,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
-use std::mem::DropGuard;
 use std::rc::{Rc, Weak};
 
+use flui_sdk::foundation::panic::FirstPanic;
 use flui_sdk::interaction::{FocusNode, FocusRequestOutcome, FocusScopeNode};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{ActionOutcome, Actions, CallbackAction, DismissIntent, FocusScope};
@@ -44,34 +44,41 @@ impl DrawerFocus {
             let before = (self.primary)().as_ref().map(Rc::downgrade);
             self.before.replace(before);
             node.set_can_request_focus(true);
-            self.scope.set_provisional_first_focus();
+            if self.is_open.get() {
+                self.scope.set_provisional_first_focus();
+            }
             return;
         }
         let before = self.before.take();
-        // Also after a listener that panics. One that opened the drawer again keeps it.
+        // One that a listener opened again keeps the focus.
         let close = || {
             if !self.is_open.get() {
                 node.set_can_request_focus(false);
             }
         };
-        let closed = DropGuard::new((), |()| close());
-        // A focus the application moved out of the drawer stays where it is.
-        if node.has_focus()
-            && let Some(before) = before
-        {
+        // A listener that panics leaves no closed drawer that takes the focus.
+        let mut failure = FirstPanic::new();
+        failure.contain(|| {
+            // A focus the application moved out of the drawer stays where it is.
+            if !node.has_focus() {
+                return;
+            }
+            let Some(before) = before else { return };
             let given_back = before.upgrade().is_some_and(|before| {
                 before.is_attached() && before.request_focus() == FocusRequestOutcome::Focused
             });
-            if !given_back {
-                close();
-                if !self.is_open.get()
-                    && let Some(page) = node.enclosing_scope()
-                {
-                    page.set_first_focus();
-                }
+            if given_back {
+                return;
             }
-        }
-        drop(closed);
+            close();
+            if !self.is_open.get()
+                && let Some(page) = node.enclosing_scope()
+            {
+                page.set_first_focus();
+            }
+        });
+        failure.contain(close);
+        failure.resume();
     }
 
     /// `panel` with the focus of the drawer inside it. Escape runs `dismiss`, if there is one.
