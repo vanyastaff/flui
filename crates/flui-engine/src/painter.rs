@@ -1427,7 +1427,10 @@ impl FramePainter {
             painter: self,
             open: Some(open),
         };
-        guard.painter.state.concat(&map.to_texels, map.motion);
+        guard
+            .painter
+            .state
+            .enter_offscreen(&map.to_texels, map.is_resampled);
         guard.painter.validate_current_transform();
         if !background.is_transparent() {
             guard

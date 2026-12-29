@@ -2194,6 +2194,13 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
         1,
         "the child is painted under one mesh surface"
     );
+    let zoom = tree.iter().find_map(|(_, node)| match node.layer() {
+        Layer::MeshSurface(layer) => Some(layer.zoom()),
+        _ => None,
+    });
+    let shown = cube_scene().surface_zoom(0, surface, Size::new(200.0, 200.0));
+    assert_eq!(zoom, Some(shown), "at the size the camera shows it");
+    assert!(shown[1] > 1.0, "a square face is higher than the child");
     assert_eq!(
         run.draw_list()
             .count(|op| matches!(op, DrawOp::Rect { .. })),

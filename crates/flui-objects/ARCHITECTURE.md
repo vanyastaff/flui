@@ -1697,7 +1697,8 @@ viewport the paint does (ADR-0436 §2). Pinned by
 
 Each child is the live surface of one instance's material (ADR-0438 §4). The child at an index is laid
 out tight at the size of the `SurfaceBinding` at that index, painted inside
-`PaintContext::with_mesh_surface` under the `MeshSurfaceId` the view minted for the binding, and the
+`PaintContext::with_mesh_surface` under the `MeshSurfaceId` the view minted for the binding, at the zoom the
+camera shows it (`Scene3d::surface_zoom`, ADR-0568), and the
 scene shown binds that id as a `SurfaceContent::Layer` on the instance, so the children's subtrees are
 recorded before the scene that samples them. A hit meets the meshes nearest first and enters the child of each, until one is hit, at the
 hit's `surface_2d_point` (`uv` times the binding's size) through the map of the plane hit

@@ -76,6 +76,8 @@ parley = { workspace = true }
 lru = { workspace = true }
 # Hash tables keyed by ids the process mints (fonts, glyphs, textures).
 rustc-hash = { workspace = true }
+# Vectors of the projection in `scene3d::shown`; no public item names them.
+glam = { workspace = true }
 # The canvas paint pool, inline for the few paints one recording holds.
 smallvec = { workspace = true }
 
