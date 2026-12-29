@@ -2263,7 +2263,6 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
         matches!(visited[..], [(_, [false, false, true])]),
         "{visited:?}"
     );
-    assert_eq!(visited, [2]);
     let placed = run
         .owner()
         .transform_to(run.id("shown"), run.root())
