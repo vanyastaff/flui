@@ -1,7 +1,7 @@
 //! The clips a render node imposes on the semantics of its children, which children it presents to
 //! the semantics tree, and whether the clips above a subtree still leave the same of it.
 
-use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Axis, Matrix4, Offset, Point, Rect, Size};
 
 use crate::storage::RenderNode;
 use crate::traits::SemanticsClip;
@@ -134,18 +134,18 @@ impl SemanticsClips {
         let paint = intersect_clips(self.paint, local_paint);
         let semantics = match local_semantics {
             Some(SemanticsClip::Bounds(replacement)) => Some(replacement),
-            Some(SemanticsClip::ScrollCache(_)) => self.semantics,
+            Some(SemanticsClip::ScrollCache { .. }) => self.semantics,
             // Without an inherited bound the local paint clip makes none.
             None => self
                 .semantics
                 .and_then(|inherited| intersect_clips(Some(inherited), local_paint)),
         };
         let cache = match local_semantics {
-            Some(SemanticsClip::ScrollCache(bounds)) => Some(bounds),
+            Some(SemanticsClip::ScrollCache { bounds, .. }) => Some(bounds),
             Some(SemanticsClip::Bounds(_)) => None,
             None => intersect_clips(self.cache, local_paint),
         };
-        let occlusion = if matches!(local_semantics, Some(SemanticsClip::ScrollCache(_))) {
+        let occlusion = if matches!(local_semantics, Some(SemanticsClip::ScrollCache { .. })) {
             self.occlusion
         } else {
             intersect_clips(self.occlusion, local_paint)
@@ -252,7 +252,7 @@ impl Reach {
         slot_paint: Option<&Rect<f64>>,
         slot_semantics: Option<&SemanticsClip>,
     ) {
-        let under_cache = matches!(slot_semantics, Some(SemanticsClip::ScrollCache(_)));
+        let under_cache = matches!(slot_semantics, Some(SemanticsClip::ScrollCache { .. }));
         match slot_paint {
             Some(clip) => {
                 self.held.add(clip);
@@ -417,9 +417,27 @@ pub(super) fn child_clips_of(
             SemanticsClip::Bounds(rect) => {
                 SemanticsClip::Bounds(transformed_rect(transform, rect).unwrap_or(Rect::ZERO))
             }
-            SemanticsClip::ScrollCache(rect) => {
-                SemanticsClip::ScrollCache(transformed_rect(transform, rect).unwrap_or(Rect::ZERO))
-            }
+            SemanticsClip::ScrollCache { bounds, along } => SemanticsClip::ScrollCache {
+                bounds: transformed_rect(transform, bounds).unwrap_or(Rect::ZERO),
+                along: axis_through(transform, along),
+            },
         }),
     )
+}
+
+/// The axis of the root a line along `axis` runs closer to once `transform` has turned it.
+fn axis_through(transform: Matrix4, axis: Axis) -> Axis {
+    let (x0, y0) = transform.transform_point(0.0, 0.0);
+    let (x1, y1) = match axis {
+        Axis::Horizontal => transform.transform_point(1.0, 0.0),
+        Axis::Vertical => transform.transform_point(0.0, 1.0),
+    };
+    let (across, down) = ((x1 - x0).abs(), (y1 - y0).abs());
+    if across > down {
+        Axis::Horizontal
+    } else if down > across {
+        Axis::Vertical
+    } else {
+        axis
+    }
 }

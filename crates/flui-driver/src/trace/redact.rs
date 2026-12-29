@@ -194,24 +194,29 @@ pub(crate) fn leave_out_files(method: &str, params: &mut Value) {
 
 /// `answer` with the digest of each file in the place of its bytes.
 fn without_files(answer: &Value) -> Value {
-    let read = DialogAnswer::deserialize(answer).and_then(|read| {
-        let written = serde_json::to_value(&read)?;
-        Ok((read, written))
-    });
-    let Ok((read, mut written)) = read else {
+    let Ok(mut read) = DialogAnswer::deserialize(answer) else {
         return mark();
     };
-    let (given, at) = match &read {
-        DialogAnswer::Files(files) => (files, "/files"),
-        DialogAnswer::Folder(folder) => (&folder.files, "/folder/files"),
-        _ => return written,
+    let (given, at) = match &mut read {
+        DialogAnswer::Files(files) => (files.as_mut_slice(), "/files"),
+        DialogAnswer::Folder(folder) => (folder.files.as_mut_slice(), "/folder/files"),
+        _ => (&mut [][..], ""),
+    };
+    let digests: Vec<Value> = (given.iter_mut())
+        .map(|file| {
+            let contents = std::mem::take(&mut file.contents);
+            json!({
+                "bytes": contents.len(),
+                "sha256": super::writer::sha256_hex(contents.as_slice()),
+            })
+        })
+        .collect();
+    let Ok(mut written) = serde_json::to_value(&read) else {
+        return mark();
     };
     let places = written.pointer_mut(at).and_then(Value::as_array_mut);
-    for (place, file) in places.into_iter().flatten().zip(given) {
-        place["contents"] = json!({
-            "bytes": file.contents.len(),
-            "sha256": super::writer::sha256_hex(file.contents.as_slice()),
-        });
+    for (place, digest) in places.into_iter().flatten().zip(digests) {
+        place["contents"] = digest;
     }
     written
 }
