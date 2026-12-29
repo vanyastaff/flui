@@ -107,7 +107,7 @@ pub use owner::{
     SemanticsDiagnostic, SemanticsOwner, SemanticsUpdateCallback, TextRunsWithheld, TreeDefect,
     report_diagnostic,
 };
-pub use properties::{HeadingLevel, SemanticsSortKey};
+pub use properties::HeadingLevel;
 pub use reading_order::reading_order;
 pub use regions::{
     InterleavedRegion, SemanticsIdentityExhausted, SemanticsIdentitySource, SemanticsRegion,

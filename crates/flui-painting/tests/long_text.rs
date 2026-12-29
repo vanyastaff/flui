@@ -9,7 +9,8 @@ use flui_foundation::{TextDirection, TextScaleProfile, TextSize, TextSizeRequest
 use flui_painting::styling::{Color, Shadow};
 use flui_painting::testing::{text_context_lends, text_context_rebreaks, text_context_shapings};
 use flui_painting::typography::{
-    FontWeight, TextAlign, TextBaseline, TextDecoration, TextPosition, TextSpan, TextStyle,
+    FontWeight, TextAlign, TextBaseline, TextDecoration, TextLanguage, TextPosition, TextSpan,
+    TextStyle,
 };
 use flui_painting::{
     Canvas, DisplayList, DrawOp, FontCollection, Invalidation, LongTextPainter, MeasuringCanvas,
@@ -31,6 +32,7 @@ struct Setting {
     /// The least and the most width.
     widths: (f64, f64),
     weight: i32,
+    language: Option<TextLanguage>,
     sizing: TextSizing,
 }
 
@@ -42,6 +44,7 @@ impl Setting {
             direction: TextDirection::Ltr,
             widths: (width, width),
             weight: 0,
+            language: None,
             sizing: TextSizing::fixed(),
         }
     }
@@ -65,6 +68,7 @@ fn as_one(text: &str, setting: &Setting, context: &mut TextContext) -> TextPaint
         .with_text_direction(setting.direction)
         .with_text_sizing(Some(setting.sizing.clone()));
     painter.set_font_weight_adjustment(setting.weight);
+    let _ = painter.set_language(setting.language);
     painter
         .layout(context, setting.widths.0, setting.widths.1)
         .expect("lays out");
@@ -77,6 +81,7 @@ fn in_blocks(text: &str, setting: &Setting) -> LongTextPainter {
     let _ = painter.set_text_align(setting.align);
     let _ = painter.set_text_sizing(Some(setting.sizing.clone()));
     let _ = painter.set_font_weight_adjustment(setting.weight);
+    let _ = painter.set_language(setting.language);
     painter
 }
 
@@ -895,6 +900,12 @@ pub(crate) fn a_setting_that_shapes_lays_every_block_out() {
         Invalidation::Layout
     );
     assert_eq!(lay_out_again(&mut blocks, &setting), count, "a direction");
+    setting.language = "ro".parse::<TextLanguage>().ok();
+    assert!(setting.language.is_some());
+    assert_eq!(blocks.set_language(setting.language), Invalidation::Layout);
+    assert_eq!(blocks.language(), setting.language);
+    assert_eq!(lay_out_again(&mut blocks, &setting), count, "a language");
+    assert_eq!(blocks.set_language(setting.language), Invalidation::None);
 
     for width in [120.0, 320.4, 120.0] {
         setting.widths = (width, width);

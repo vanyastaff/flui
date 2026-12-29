@@ -32,7 +32,7 @@ use super::handle::{RouterError, RouterHandle};
 use super::level::{LevelHost, RootLevel, RouteValue};
 use super::opening::{OpenedEntry, Opening, OpeningRoute};
 use super::parked::Parked;
-use super::placement::{EntryPage, Follows, OWN_TYPE, StartedRuns, entry_page};
+use super::placement::{EntryPage, Follows, OWN_TYPE, PagesInside, StartedRuns, entry_page};
 use super::restore::Restore;
 use super::routable::Routable;
 use super::run::{EntryKey, EntryRoute, Keys, RunKey, RunPath, RunRecord, Shown};
@@ -605,6 +605,7 @@ impl<R: Routable> RouterState<R> {
             pages: RefCell::new(FxHashMap::default()),
             parked: RefCell::new(Vec::new()),
             runs: RefCell::new(FxHashMap::default()),
+            left_inside: RefCell::new(Vec::new()),
             results: RefCell::new(Vec::new()),
             keys: Keys::default(),
             page: Terminal::new(Rc::new(RefCell::new(Rc::clone(&router.page)))),
@@ -966,6 +967,10 @@ pub(super) struct RouterShared<R: Routable> {
     /// The runs the stack and the parked entries hold, each with the `Outlet`
     /// registered for it.
     pub(super) runs: RefCell<FxHashMap<RunKey, RunRecord>>,
+    /// The pages inside each shell an edit took every entry from, until an
+    /// edit after the shell has left: their scopes hear it with those of the
+    /// shell. Weak, as an `Outlet` owns its navigator.
+    pub(super) left_inside: RefCell<Vec<(RouteId, PagesInside)>>,
     /// The result each entry pushed for one owns, completed once the entry
     /// has left the stack and is not parked.
     pub(super) results: RefCell<Vec<(EntryKey, Box<dyn AwaitedResult>)>>,
@@ -1637,7 +1642,7 @@ impl<R: Routable> RouterShared<R> {
                 first.contain(|| navigator.rebuild_pages());
             }
         }
-        let runs = self.prune();
+        let runs = self.prune(&[]);
         // The shell of a slot is built from its bottom entry.
         for run in within {
             if self.places_slots(run) {

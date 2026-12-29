@@ -12,8 +12,8 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::{FocusNodeId, TextDirection};
 use flui_interaction::events::CursorIcon;
 use flui_interaction::pointer::PointerTarget;
 use flui_painting::TextPainter;
@@ -39,6 +39,7 @@ pub struct TextLinkRoute {
     key: TextLinkKey,
     pointer: PointerTarget,
     activation: SemanticsActionRoute,
+    focus_node: Option<FocusNodeId>,
 }
 
 /// A link's identity across rebuilds, chosen by whoever routes it.
@@ -58,7 +59,15 @@ impl TextLinkRoute {
             key,
             pointer,
             activation,
+            focus_node: None,
         }
+    }
+
+    /// Name the node of the focus tree the link is focused through.
+    #[must_use]
+    pub fn with_focus_node(mut self, node: FocusNodeId) -> Self {
+        self.focus_node = Some(node);
+        self
     }
 
     /// The link's identity across rebuilds.
@@ -83,6 +92,7 @@ impl TextLinkRoute {
     /// semantics stay valid.
     pub(super) fn same_registration(&self, other: &Self) -> bool {
         self.key == other.key
+            && self.focus_node == other.focus_node
             && self.pointer == other.pointer
             && self.activation.target() == other.activation.target()
             && self.activation.handler().is(other.activation.handler())
@@ -410,6 +420,37 @@ impl SpanRuns {
             .collect()
     }
 
+    /// Where link `link` is read: the slot of the inline child its stretch is read before, and the
+    /// stretch among all of the text. It is the stretch that has the link's node, so the two agree
+    /// on a link inside a link and on one that begins with an inline child. With nothing `shown`,
+    /// the whole text is taken to be. `None` for a link without a route or a text.
+    ///
+    /// Only the link's own stretches are measured.
+    pub(super) fn link_place(
+        &self,
+        shown: Option<&ShownGlyphs<'_>>,
+        routes: usize,
+        link: usize,
+    ) -> Option<(usize, usize)> {
+        let (_, nth, before_child) = self
+            .cut(false)
+            .enumerate()
+            .filter(|(_, runs)| link < routes && runs[0].link == Some(link))
+            .map(|(nth, runs)| {
+                let range = range_of(runs);
+                let is_shown =
+                    range.is_empty() || shown.is_none_or(|shown| !shown.boxes(&range).is_empty());
+                let says = runs.iter().any(|run| speaks(&run.label));
+                (
+                    StretchReading::of(is_shown, says),
+                    nth,
+                    runs[0].before_child,
+                )
+            })
+            .min()?;
+        Some((before_child, nth))
+    }
+
     /// The bounds of link `link`'s shown glyphs in the committed layout; `None`
     /// when none is shown.
     pub(super) fn link_bounds(&self, shown: &ShownGlyphs<'_>, link: usize) -> Option<Rect<f64>> {
@@ -523,6 +564,9 @@ impl SpanRuns {
                 let handler = route.activation().handler();
                 config.set_role(SemanticsRole::Link);
                 config.set_focusable(true);
+                if let Some(node) = route.focus_node {
+                    config.set_focus_node(node);
+                }
                 config.set_focused(focused == Some(link));
                 config.add_action(SemanticsAction::Click, handler.clone());
                 config.add_action(SemanticsAction::Focus, handler.clone());
@@ -548,18 +592,21 @@ impl SpanRuns {
 
     /// The text cut where its reading is: at each edge of a link and after each inline child, and
     /// while it is `hosting` runs at each edge of an accessibility override outside a link too.
-    /// `routes` is how many of the links have one.
-    fn stretches(&self, shown: &ShownGlyphs<'_>, routes: usize, hosting: bool) -> Vec<Stretch> {
-        let same = |first: &SpanRun, next: &SpanRun| {
+    fn cut(&self, hosting: bool) -> impl Iterator<Item = &[SpanRun]> {
+        self.runs.chunk_by(move |first, next| {
             next.link == first.link
                 && next.before_child == first.before_child
                 && (!hosting || first.link.is_some() || next.overridden == first.overridden)
-        };
-        self.runs
-            .chunk_by(same)
+        })
+    }
+
+    /// Each stretch of the text [`cut`](Self::cut) where its reading is, measured where it is of
+    /// one of the first `routes` links, which are those with a route.
+    fn stretches(&self, shown: &ShownGlyphs<'_>, routes: usize, hosting: bool) -> Vec<Stretch> {
+        self.cut(hosting)
             .map(|runs| {
-                let (first, last) = (&runs[0], &runs[runs.len() - 1]);
-                let range = first.range.start..last.range.end;
+                let first = &runs[0];
+                let range = range_of(runs);
                 let link = first.link.filter(|&link| link < routes);
                 let boxes = link.map(|_| shown.boxes(&range));
                 Stretch {
@@ -593,8 +640,6 @@ struct Stretch {
 
 /// Which of the stretches a link is cut into are the link to assistive technology.
 struct LinkStretches {
-    /// Whether a stretch of each link is shown that says something.
-    named: Vec<bool>,
     /// The stretch that has each link's own key, by how it is read and its place, so the link keeps
     /// its node while its other stretches come and go.
     keyed: Vec<(StretchReading, usize)>,
@@ -603,45 +648,49 @@ struct LinkStretches {
 impl LinkStretches {
     /// Those of a text cut into `stretches`, `links` of whose links have a route.
     fn of(stretches: &[Stretch], links: usize) -> Self {
-        let mut own = Self {
-            named: vec![false; links],
-            keyed: vec![(StretchReading::Silent, usize::MAX); links],
-        };
-        for stretch in stretches {
-            if let Some(link) = stretch.link {
-                own.named[link] |= stretch.found.is_some() && speaks(&stretch.label);
-            }
-        }
+        let mut keyed = vec![(StretchReading::HiddenSilent, usize::MAX); links];
         for (index, stretch) in stretches.iter().enumerate() {
             let Some(link) = stretch.link else { continue };
-            let reading = if stretch.found.is_some() && own.stands_for(link, &stretch.label) {
-                StretchReading::Link
-            } else if speaks(&stretch.label) {
-                StretchReading::Text
-            } else {
-                StretchReading::Silent
-            };
-            own.keyed[link] = own.keyed[link].min((reading, index));
+            let reading = StretchReading::of(stretch.found.is_some(), speaks(&stretch.label));
+            keyed[link] = keyed[link].min((reading, index));
         }
-        own
+        Self { keyed }
     }
 
     /// Whether a stretch of `link` that says `label` is the link where it is shown: one with
     /// nothing to say is not beside one with words, as an avatar beside a name.
     fn stands_for(&self, link: usize, label: &str) -> bool {
-        speaks(label) || !self.named[link]
+        speaks(label) || self.keyed[link].0 != StretchReading::ShownWords
     }
 }
 
-/// How a stretch of a link is read, the one that stands for the link first.
+/// How a stretch of a link is read, the one that has the link's node first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum StretchReading {
     /// It is a link to assistive technology.
-    Link,
+    ShownWords,
+    /// It is a link too, unless another stretch of it has words that are shown.
+    ShownSilent,
     /// It is read as text.
-    Text,
+    HiddenWords,
     /// It says nothing.
-    Silent,
+    HiddenSilent,
+}
+
+impl StretchReading {
+    fn of(is_shown: bool, says: bool) -> Self {
+        match (is_shown, says) {
+            (true, true) => Self::ShownWords,
+            (true, false) => Self::ShownSilent,
+            (false, true) => Self::HiddenWords,
+            (false, false) => Self::HiddenSilent,
+        }
+    }
+}
+
+/// The bytes of a stretch of `runs`.
+fn range_of(runs: &[SpanRun]) -> Range<usize> {
+    runs[0].range.start..runs[runs.len() - 1].range.end
 }
 
 /// Whether a label says anything.

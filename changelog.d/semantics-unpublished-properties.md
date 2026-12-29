@@ -17,8 +17,7 @@
 
 - **`flui-semantics`**: label, value, hint, tooltip, placeholder, keyboard shortcut, language,
   URL, role description and custom-action labels take `impl AsRef<str>` and read back as
-  `&str`, so `smol_str` no longer appears in the public API. `SemanticsSortKey` keeps its fields
-  private behind `order()` and `name()`; `SemanticsSortKey::named` takes `impl AsRef<str>`.
+  `&str`, so `smol_str` no longer appears in the public API.
   `TextRunParts::new` takes `impl AsRef<str>`, and the run's text is read through `TextRun::text`.
 - **`flui-widgets`**: `Semantics::{label, value, hint}` and `SliverSemantics::label` take
   `impl AsRef<str>`.

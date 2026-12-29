@@ -1612,7 +1612,7 @@ fn a_blurred_line_takes_its_sigma_per_axis() {
 /// still the box's convolution with a Gaussian of 4 local units each way: a
 /// texel an edge crosses holds the share of it the box covers.
 ///
-/// Red-check: swap the axes of `tile.texel` in `render_path_shadow`'s span,
+/// Red-check: swap the axes of `tile.texel` in `MaskPlace`,
 /// or blur an axis with the other's radius or sigma, and the blur is wrong
 /// across.
 #[test]

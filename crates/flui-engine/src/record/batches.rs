@@ -45,6 +45,7 @@ use crate::{
     record::path_cache::PathCache,
     record::ramps::Ramps,
     record::run_order::RunOrder,
+    record::shadow_sheet::SheetTile,
     record::spatial::IsolatedSurface,
     record::state_stack::GpuStateStack,
     record::tessellator::Tessellator,
@@ -104,8 +105,10 @@ pub(crate) struct SegmentPool {
     )>,
     /// The scratch of [`Self::join_runs`].
     run_order: RunOrder,
-    /// The items that [`super::layer_share`] and [`super::layer_place`] put in another order, while they do.
+    /// The items that [`super::layer_share`] and [`super::content_place`] put in another order, while they do.
     pub(crate) moved: Vec<DrawItem>,
+    /// The tiles of the path shadows [`super::content_place`] is putting in one sheet.
+    pub(crate) shadow_tiles: Vec<SheetTile>,
 }
 
 impl SegmentPool {
@@ -115,6 +118,7 @@ impl SegmentPool {
             path_shadow_buffers: Vec::with_capacity(4),
             run_order: RunOrder::default(),
             moved: Vec::new(),
+            shadow_tiles: Vec::new(),
         }
     }
 
@@ -124,6 +128,7 @@ impl SegmentPool {
         self.path_shadow_buffers.clear();
         self.path_shadow_buffers.shrink_to_fit();
         self.run_order.release();
+        self.shadow_tiles = Vec::new();
         self.moved = Vec::new();
     }
 

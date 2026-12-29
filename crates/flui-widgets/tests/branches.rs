@@ -38,6 +38,8 @@ use flui_widgets::{
 mod focus;
 #[path = "branches/kept.rs"]
 mod kept;
+#[path = "branches/left.rs"]
+mod left;
 #[path = "branches/restored.rs"]
 mod restored;
 #[path = "branches/run_starts.rs"]

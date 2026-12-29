@@ -3,7 +3,8 @@
 - **Status:** Implemented (2026-10-30)
 - **Date:** 2026-10-30
 - **Revised:** 2026-12-23 (§1: a script is asked about with its letters where its Unicode block begins with something
-  else; §3: fontconfig ranks for a script the faces that draw it, not all of the host's)
+  else; §3: fontconfig ranks for a script the faces that draw it, not all of the host's); 2026-12-29 (§4: a text's
+  language picks the faces of its Han characters ahead of the answer, ADR-0574)
 - **Supersedes:** [ADR-0092](ADR-0092-per-realm-text-over-parley.md) §7 only for its clause that
   FLUI's tables are the whole fallback order: the platform's answer now comes first, and the
   tables follow it.
@@ -193,8 +194,11 @@ the next request is served. Where the feed ran on the owner thread (wasm32, or n
 start), the order stays with the owner and each request is served there.
 
 The collection is the app's one, so the order follows the host's first preferred locale, not a
-locale a window or a paragraph resolves. A per-paragraph locale in the fallback key is the
-follow-up ([Locale edge](../gaps.md#locale-edge-layout-direction-per-app-language-system-fonts-and-fallback)).
+locale a window or a paragraph resolves. A text in a language with Han faces of its own tries those
+of FLUI's table ahead of that order
+([ADR-0574](ADR-0574-a-text-names-its-language-and-the-language-picks-its-glyph-forms-and-its-han-faces.md) §3);
+the host is not asked in a second language
+([Locale edge](../gaps.md#locale-edge-layout-direction-per-app-language-system-fonts-and-fallback)).
 
 ### §5 Tests stay deterministic
 

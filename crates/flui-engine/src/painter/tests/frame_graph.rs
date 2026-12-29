@@ -167,9 +167,13 @@ fn a_frame_lowers_every_filter_and_shadow_onto_one_aliased_graph() {
         DrawItem::Filter(first),
         DrawItem::Filter(second),
         DrawItem::Filter(third),
+        DrawItem::Segment(_),
     ] = items.as_slice()
     else {
-        panic!("three filters recorded, got {} items", items.len());
+        panic!(
+            "three filters and a segment that shows them, got {} items",
+            items.len()
+        );
     };
     assert_eq!(
         first.fb_dim, second.fb_dim,
@@ -193,10 +197,13 @@ fn a_frame_lowers_every_filter_and_shadow_onto_one_aliased_graph() {
         6,
         "input, two blur, two morphology and one matrix step"
     );
-    assert_eq!(
-        slots_of(first),
-        slots_of(second),
-        "the second sibling draws into the first one's slots"
+    let mut beside = slots_of(second);
+    beside.sort_unstable();
+    beside.dedup();
+    let new = beside.iter().filter(|slot| !slots_of(first).contains(slot));
+    assert!(
+        new.count() <= 1,
+        "the second sibling draws into the first one's slots, but for the texture held for the segment"
     );
 
     let shadow = third
@@ -208,9 +215,10 @@ fn a_frame_lowers_every_filter_and_shadow_onto_one_aliased_graph() {
         })
         .expect("the star's shadow is drawn inside the third filter");
     let (third_input, _) = frame.filter(third.stage);
-    let (_, [mask, across, down]) = frame
-        .path_shadow(shadow.stage, (third.fb_origin, third.fb_dim))
-        .expect("the shadow shows inside the filter's frame");
+    let (_, [sheet]) = frame.path_shadows(shadow.stage, (third.fb_origin, third.fb_dim)) else {
+        panic!("the shadow shows inside the filter's frame");
+    };
+    let [mask, across, down] = sheet.steps;
     let input = interval(schedule, third_input.texture());
     for step in [mask, across, down] {
         let nested = interval(schedule, step.texture());
@@ -227,7 +235,7 @@ fn a_frame_lowers_every_filter_and_shadow_onto_one_aliased_graph() {
                 u32::try_from(index).expect("BUG: a test frame has few passes"),
             ))
         })
-        .find(|pass| pass.reads.contains(&down.texture()))
+        .find(|pass| graph.reads_of(pass).contains(&down.texture()))
         .expect("a composite pass reads the shadow's tile");
     assert!(
         composite
@@ -250,9 +258,11 @@ fn assert_stored_only_for_later_readers(graph: &crate::graph::RenderGraph) -> us
             let TextureBacking::Transient(_) = textures[attachment.target.0 as usize].kind else {
                 continue;
             };
-            let read_later = schedule.passes[position + 1..]
-                .iter()
-                .any(|later| graph.pass(later.id).reads.contains(&attachment.target));
+            let read_later = schedule.passes[position + 1..].iter().any(|later| {
+                graph
+                    .reads_of(graph.pass(later.id))
+                    .contains(&attachment.target)
+            });
             let expected = if read_later {
                 wgpu::StoreOp::Store
             } else {
@@ -293,12 +303,13 @@ fn an_intermediate_is_stored_only_for_a_later_reader() {
 /// filter's input, a blur, a dilation and a colour matrix) declares five
 /// textures of its frame's size and binds two of them, and one of the few
 /// rows the blur's pass down reads, for less than half of the declared bytes;
-/// a second chain of that size beside it binds nothing more, and a filter
+/// a second chain of that size beside it binds one more, since a segment shows
+/// what both make, and a filter
 /// over a path shadow after them binds less than it declares.
 #[test]
 fn whole_frame_aliasing_binds_under_half_of_a_chains_declared_bytes() {
     let (mut one, items) = lowered(|painter| chained_rect(painter, 16.0));
-    let [DrawItem::Filter(filter)] = items.as_slice() else {
+    let [DrawItem::Filter(filter), DrawItem::Segment(_)] = items.as_slice() else {
         panic!("one filter recorded");
     };
     let frame = 4 * u64::from(filter.fb_dim.0) * u64::from(filter.fb_dim.1);
@@ -325,8 +336,9 @@ fn whole_frame_aliasing_binds_under_half_of_a_chains_declared_bytes() {
     eprintln!("two chains: {two_declared} bytes declared, {two_bound} bytes bound");
     assert_eq!(two_declared, 2 * declared);
     assert_eq!(
-        two_bound, bound,
-        "the second chain draws into the first one's slots"
+        two_bound,
+        bound + frame,
+        "the second chain draws into the first one's slots, but for the texture held for the segment"
     );
     two.release_frame_graph_for_test();
 
@@ -429,7 +441,7 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
                     u32::try_from(index).expect("BUG: a test frame has few passes"),
                 ))
             })
-            .find(|pass| pass.reads.contains(&texture))
+            .find(|pass| graph.reads_of(pass).contains(&texture))
             .expect("a composite reads the stage's last texture")
     };
     assert!(
@@ -604,7 +616,7 @@ fn backdrop_reads_lower_onto_one_aliased_graph() {
             })
             .expect("a pass writes the copy");
         assert_eq!(pass.kind, crate::graph::PassKind::Copy);
-        let [read] = pass.reads.as_slice() else {
+        let [read] = graph.reads_of(pass) else {
             panic!("a copy reads one texture");
         };
         *read
@@ -626,7 +638,7 @@ fn runs_beneath(segment: &DrawSegment) -> Vec<u32> {
         .iter()
         .filter_map(|image| match image.texture {
             ExternalSource::Backdrop(shown) => Some(shown.run),
-            ExternalSource::Application(..) | ExternalSource::Layer(..) => None,
+            ExternalSource::Application(..) | ExternalSource::Content(..) => None,
         });
     shown.collect()
 }
@@ -738,7 +750,7 @@ fn texture_bytes(graph: &crate::graph::RenderGraph, texture: TextureHandle) -> u
 #[test]
 fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
     let (mut alone, alone_items) = lowered(|painter| chained_rect(painter, 24.0));
-    let [DrawItem::Filter(alone_filter)] = alone_items.as_slice() else {
+    let [DrawItem::Filter(alone_filter), DrawItem::Segment(_)] = alone_items.as_slice() else {
         panic!("one filter recorded");
     };
     let (_, filter_bound) = transient_bytes(alone.replay_resources.frame_graph().graph());
@@ -790,10 +802,8 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
     );
 
     let (content, _) = frame.layer(layer.stage);
-    let (_, Some(shown)) = frame.backdrop(backdrop.stage.expect("a lowered read")) else {
-        panic!("the backdrop writes");
-    };
-    let (copy, effect) = frame.backdrop_steps(frame.backdrop_run(shown.run));
+    let (runs, _) = frame.backdrop(backdrop.stage.expect("a lowered read"));
+    let (copy, effect) = frame.backdrop_steps(frame.backdrop_run(runs.start));
     let backdrop_bytes = std::iter::once(copy)
         .chain(effect.iter().copied())
         .map(|step| texture_bytes(graph, step.texture()))

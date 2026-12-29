@@ -228,6 +228,7 @@ pub mod diagnostics;
 // Dependency-inverted tree observation (ADR-0040) + the typed rebuild
 // causes its events carry.
 pub mod observe;
+mod reading_place;
 mod rebuild_reason;
 
 // Reactive programming - change notification and observables
@@ -284,11 +285,12 @@ pub use raster_counters::{
     EngineMemory, GpuWork, LayerFault, LeftOut, MemoryHolderKind, RasterCounters,
 };
 pub use raster_phases::{PhaseTime, RasterPhases};
+pub use reading_place::ReadingPlace;
 pub use rebuild_reason::{RebuildReason, RebuildReasons};
 pub use retired::{Retired, RetiredMark};
 pub use sequence::{
-    AtomicIdMint, DragSessionId, FrameCallbackId, IdExhausted, IdMint, InputSequenceId, ListenerId,
-    MintedId, PopupId, PressId,
+    AtomicIdMint, DragSessionId, FocusNodeId, FrameCallbackId, IdExhausted, IdMint,
+    InputSequenceId, ListenerId, MintedId, PopupId, PressId,
 };
 pub use short_sort::ShortSort;
 pub use slot_table::{SlotIndex, SlotKey, SlotSet};

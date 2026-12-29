@@ -624,6 +624,13 @@ impl CountedPass<'_> {
             .set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
     }
 
+    /// Maps clip space onto the square of `side` texels at `origin`, over the
+    /// whole depth range: one tile of an atlas.
+    pub(crate) fn set_viewport_tile(&mut self, origin: (u32, u32), side: u32) {
+        let (left, top, side) = (origin.0 as f32, origin.1 as f32, side as f32);
+        self.pass.set_viewport(left, top, side, side, 0.0, 1.0);
+    }
+
     /// [`Self::set_viewport`] with every draw at `depth`, whatever its shader says: how a draw
     /// whose instances hold no depth takes its place among the occluders of the pass.
     pub(crate) fn set_viewport_at(&mut self, (width, height): (u32, u32), depth: f32) {

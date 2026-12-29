@@ -334,8 +334,12 @@ impl UiRuntime {
         )
     }
 
+    /// [`Self::for_test_with_window`] on `clock`.
     #[cfg(any(test, feature = "testing"))]
-    fn for_test_on(window: Rc<dyn flui_platform::PlatformWindow>, clock: ClockSource) -> Self {
+    pub(crate) fn for_test_on(
+        window: Rc<dyn flui_platform::PlatformWindow>,
+        clock: ClockSource,
+    ) -> Self {
         let identity = crate::runtime_services::next_identity();
         // The no-op `wake` still must set THIS SAME `needs_redraw` flag —
         // in production the two are the same fact through AppRuntime's
@@ -420,6 +424,17 @@ impl UiRuntime {
                     );
                 })),
             );
+        }
+    }
+
+    /// Has the next patch of `presentation`'s scene lose what it publishes over nodes the scene
+    /// holds: the window then shows stale nodes under a tree that is not
+    /// (`SceneOwner::plant_stale_nodes`), which a comparison with the scene painted whole must
+    /// name (ADR-0406 §3). An unknown presentation is left alone.
+    #[cfg(feature = "testing")]
+    pub fn plant_stale_scene_for_test(&self, presentation: flui_foundation::PresentationId) {
+        if let Some(state) = self.presentations.get(presentation) {
+            state.scene.plant_stale_scene();
         }
     }
 

@@ -131,6 +131,7 @@ pub struct Hooks<T: Render> {
     pub(super) only_drawn: Option<fn(&T, usize) -> bool>,
     pub(super) semantics: Option<fn(&T, &mut SemanticsConfiguration)>,
     pub(super) excludes_semantics: Option<fn(&T) -> bool>,
+    pub(super) reading_rank: Option<fn(&T) -> i32>,
     pub(super) identity: Option<fn(&T) -> Option<&SubtreeAnchor>>,
 }
 
@@ -161,6 +162,7 @@ impl<T: Render> Hooks<T> {
         only_drawn: None,
         semantics: None,
         excludes_semantics: None,
+        reading_rank: None,
         identity: None,
     };
 
@@ -518,6 +520,15 @@ impl<T: Render> Hooks<T> {
         self
     }
 
+    /// Where the node is read among its siblings, a lower rank first
+    /// ([`RenderObject::reading_rank`](crate::traits::RenderObject::reading_rank)). A field that
+    /// changes the answer marks the semantics. Without the hook, `0`.
+    #[must_use]
+    pub const fn reading_rank(mut self, hook: fn(&T) -> i32) -> Self {
+        self.reading_rank = Some(hook);
+        self
+    }
+
     /// Where the node names itself while it is mounted. An update that brings another anchor
     /// moves the name there, so a field that holds one marks nothing. Without the hook, or while
     /// it answers `None`, nobody outside the tree learns which node it is.
@@ -573,6 +584,7 @@ impl<T: Render> fmt::Debug for Hooks<T> {
             .field("only_drawn", &self.only_drawn.is_some())
             .field("semantics", &self.semantics.is_some())
             .field("excludes_semantics", &self.excludes_semantics.is_some())
+            .field("reading_rank", &self.reading_rank.is_some())
             .field("identity", &self.identity.is_some())
             .finish()
     }

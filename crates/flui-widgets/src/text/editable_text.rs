@@ -23,7 +23,7 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::events::PointerId;
 use flui_interaction::focus::{
-    FocusAttachment, FocusManager, FocusNode, FocusNodeRegistration, KeyEventHandler, RectProvider,
+    FocusAttachment, FocusManager, FocusNode, FocusNodeRegistration, FocusPosition, KeyEventHandler,
 };
 use flui_interaction::pointer::PressProbe;
 use flui_interaction::text_input::{ClientToken, ClipboardHandle, TextInputHandle};
@@ -758,14 +758,14 @@ pub struct EditableTextState {
     focus_attachment: Rc<RefCell<Option<Rc<FocusAttachment>>>>,
     /// Geometry provider retained so a replacement external node receives the
     /// same live render-anchor measurement.
-    rect_provider: Option<RectProvider>,
+    position: Option<Rc<dyn FocusPosition>>,
     /// Generation-checked ownership of the geometry source installed by this
     /// mounted field.
-    rect_provider_registration: Option<FocusNodeRegistration>,
+    position_registration: Option<FocusNodeRegistration>,
     /// Generation-checked ownership of this field's key handler.
     key_handler_registration: Option<FocusNodeRegistration>,
-    /// Publishes the field's `RenderId` while mounted, so the node's rect
-    /// provider can measure it for reading-order traversal.
+    /// Publishes the field's `RenderId` while mounted, so the node's position
+    /// can answer its rectangle and its reading place.
     anchor: flui_objects::SubtreeAnchor,
     /// Publishes the `RenderId` of exactly the `EditableTextRenderView` —
     /// the inner anchor (ADR-0030), wrapped directly around it in
@@ -984,8 +984,8 @@ impl StatefulView for EditableText {
             accepts_semantics_actions: Rc::new(Cell::new(self.enabled)),
             focus_manager: ctx.focus_manager(),
             focus_attachment: Rc::new(RefCell::new(None)),
-            rect_provider: None,
-            rect_provider_registration: None,
+            position: None,
+            position_registration: None,
             key_handler_registration: None,
             anchor: flui_objects::SubtreeAnchor::new(),
             inner_anchor: flui_objects::SubtreeAnchor::new(),

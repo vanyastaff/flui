@@ -431,15 +431,13 @@ pub(crate) fn a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary() {
     }
 }
 
-pub(crate) fn semantics_sort_keys_reorder_published_siblings_after_local_updates() {
-    use flui_semantics::{SemanticsConfiguration, SemanticsSortKey};
+pub(crate) fn reading_ranks_reorder_published_siblings_after_local_updates() {
     use flui_widgets::Row;
 
-    let item = |label: &str, order: f64| {
-        let mut config = SemanticsConfiguration::new();
-        config.set_label(label);
-        config.set_sort_key(SemanticsSortKey::new(order));
-        Semantics::from_configuration(config)
+    let item = |label: &str, rank: i32| {
+        Semantics::new()
+            .label(label)
+            .reading_rank(rank)
             .container(true)
             .child(SizedBox::new(20.0, 20.0))
     };
@@ -448,14 +446,14 @@ pub(crate) fn semantics_sort_keys_reorder_published_siblings_after_local_updates
             .container(true)
             .child(Row::new((item("A", a), item("B", b))))
     };
-    let mut laid = lay_out(content(2.0, 1.0), loose(100.0));
+    let mut laid = lay_out(content(2, 1), loose(100.0));
     laid.enable_semantics();
     laid.tick();
     for (a, b, expected) in [
-        (2.0, 1.0, ["B", "A"]),
-        (0.0, 1.0, ["A", "B"]),
-        (3.0, 1.0, ["B", "A"]),
-        (1.0, 1.0, ["A", "B"]),
+        (2, 1, ["B", "A"]),
+        (0, 1, ["A", "B"]),
+        (3, 1, ["B", "A"]),
+        (1, 1, ["A", "B"]),
     ] {
         laid.pump_widget(content(a, b));
         let tree = laid.a11y_tree().expect("semantics enabled");

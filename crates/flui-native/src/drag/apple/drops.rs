@@ -12,16 +12,17 @@ use flui_platform::transfer::data::{
 };
 use rustc_hash::FxHashMap;
 
-use crate::clipboard::apple::media_type_of;
-use crate::drag::offers::{OfferTable, format_of, offered_types};
+use crate::drag::offers::OfferTable;
 
 /// The formats a drag whose pasteboard names `types` offers, in the source's order, each once. A
 /// type that is neither an identifier the pasteboard table knows nor a media type is left out: the
 /// names AppKit keeps for older applications beside the identifiers, and a source's private ones.
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn offered<'a>(types: impl IntoIterator<Item = &'a str>) -> Vec<TransferFormat> {
     let mut offered: Vec<TransferFormat> = Vec::new();
-    for name in offered_types(types) {
-        if let Some(format) = format_of(&media_type_of(name))
+    for name in crate::drag::offers::offered_types(types) {
+        if let Some(format) =
+            crate::drag::offers::format_of(&crate::clipboard::apple::media_type_of(name))
             && !offered.contains(&format)
         {
             offered.push(format);
@@ -55,7 +56,7 @@ pub(super) struct Drops<V, D> {
     table: OfferTable,
     /// The answer each live offer's target last cached.
     feedback: FxHashMap<DataTransferId, DropFeedback>,
-    /// The system has one drag at a time.
+    /// One drag at a time: macOS has no more, and on an iPad, which may, the last to enter.
     hover: Option<Hover<V>>,
     dropped: FxHashMap<DataTransferId, (D, Arc<[RepresentationDescriptor]>)>,
 }
@@ -136,13 +137,20 @@ impl<V: Clone + PartialEq, D> Drops<V, D> {
         Some((hover.over, DragDropEvent::Exited { id: hover.id }))
     }
 
-    /// `performDragOperation:` of the view `over`: the event it delivers and whether the drop is
+    /// The formats offered of the drag over `over`.
+    #[cfg(target_os = "ios")]
+    pub(super) fn formats(&self, over: &V) -> Option<Vec<TransferFormat>> {
+        let hover = self.hover.as_ref().filter(|hover| hover.over == *over)?;
+        Some(hover.formats.iter().map(|one| one.format.clone()).collect())
+    }
+
+    /// `performDragOperation:` of the view `over`: the event it delivers, `Dropped` where the drop is
     /// taken, to be read from `data` until the target concludes it; `None` where no drag is over
     /// the view.
-    pub(super) fn perform(&mut self, over: &V, at: At, data: D) -> Option<(Event<V>, bool)> {
+    pub(super) fn perform(&mut self, over: &V, at: At, data: D) -> Option<Event<V>> {
         self.hover.as_mut().filter(|hover| hover.over == *over)?.at = at;
         let Some(action) = self.answer(over) else {
-            return self.leave(|_| true).map(|exited| (exited, false));
+            return self.leave(|_| true);
         };
         let hover = self.hover.take()?;
         self.dropped.insert(hover.id, (data, hover.formats));
@@ -151,7 +159,7 @@ impl<V: Clone + PartialEq, D> Drops<V, D> {
             action,
             position: Some(at.position),
         };
-        Some(((hover.over, dropped), true))
+        Some((hover.over, dropped))
     }
 
     /// What representation `index` of `id` is read from.
