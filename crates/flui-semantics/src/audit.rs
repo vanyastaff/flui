@@ -422,7 +422,8 @@ fn scrolls(node: &NodeRef<'_>) -> bool {
 }
 
 /// Whether `node`, a slider, stands for a scroll view's position. That of a view that loops has no end
-/// to publish, so it is told by the view it is in.
+/// to publish, so it is told by the view it is in: a slider an application puts straight under a role
+/// `ScrollView` of its own is taken for one.
 fn stands_for_a_scroll(node: &NodeRef<'_>) -> bool {
     scrolls(node)
         || node

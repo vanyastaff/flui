@@ -109,7 +109,7 @@ matrix, because a constructor cannot check them:
 
 - the menu opens on right-click, on long-press built as `Sequenced` (ADR-0208) whose duration is
   at least the OS accessibility floor (`SystemPreferences`, ADR-0172), and on the platform menu
-  key where the preset declares one (Menu, Shift+F10, Control+Enter on macOS); where none exists, the
+  key where the preset declares one (Menu, Shift+F10, Control+Enter on Apple platforms); where none exists, the
   focus-revealed control is the keyboard and AT path;
 - the row, in focus traversal, publishes `ShowContextMenu` and one `CustomAction` per item, and
   each item is its own `Intent`;
