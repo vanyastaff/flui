@@ -20,6 +20,7 @@ use web_time::Instant;
 
 use flui_foundation::PresentationId;
 use flui_foundation::panic::FirstPanic;
+use flui_interaction::ids::InputSurface;
 use flui_platform::PlatformInput;
 use flui_protocol::session::ClientRole;
 use flui_protocol::wait::SettleScope;
@@ -150,6 +151,7 @@ pub(crate) trait AgentSide {
         &self,
         ui_runtime: &UiRuntime,
         presentation: &PresentationState,
+        surface: InputSurface,
         input: &PlatformInput,
         injected: bool,
     ) -> u64;
@@ -328,10 +330,11 @@ impl AgentSide for AgentOwnerSide {
         &self,
         ui_runtime: &UiRuntime,
         presentation: &PresentationState,
+        surface: InputSurface,
         input: &PlatformInput,
         injected: bool,
     ) -> u64 {
-        ui_runtime.journal_input(presentation, input, injected)
+        ui_runtime.journal_input(presentation, surface, input, injected)
     }
 
     fn journal_failure(

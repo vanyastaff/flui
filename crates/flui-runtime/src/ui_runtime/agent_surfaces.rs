@@ -3,104 +3,180 @@
 //! An agent aims at points of the window's content, a popup's page past the edge among them, and a
 //! system reports a pointer to the surface under it, in that surface's coordinates. So injected
 //! input is sent where the system would have: to the popup whose page is shown at its point, and a
-//! contact to the surface it began on until it ends.
+//! contact or a gesture to the surface it began on until it ends.
 
 use flui_foundation::PopupId;
 use flui_foundation::geometry::Offset;
 use flui_interaction::events::PointerEventExt;
 use flui_interaction::ids::{InputSurface, PointerId};
 use flui_platform::PlatformInput;
-use flui_platform::input::pointer::{PointerEvent, PointerKind, PointerSignal};
+use flui_platform::input::pointer::{
+    PanZoomPhase, PointerEvent, PointerKind, PointerSignal, ScrollPhase,
+};
 use smallvec::SmallVec;
 
-/// How many pointers are remembered. One that hovers is forgotten for a newer one, and is then not told
-/// that it left.
-const POINTERS: usize = 16;
+/// The popup a pointer is on; `None` for the window itself.
+type On = Option<PopupId>;
 
-/// A popup and the corner of its page in the window; `None` for the window itself.
-type On = Option<(PopupId, Offset)>;
-
-/// Where the pointers of a window's agent are: those in a contact, and those that hover.
+/// Where the pointers of a window's agent are.
 #[derive(Debug, Default)]
 pub(super) struct AgentSurfaces {
-    pointers: SmallVec<[Place; 1]>,
+    /// The contacts and gestures under way, and the corner the popup's page had last: a page that
+    /// left the tree has none. What a lease holds bounds them.
+    begun: SmallVec<[Begun; 1]>,
+    /// The surface the agent's cursor is on, once it was somewhere. The agent is one device, and
+    /// its mice and pens one cursor, as a system's are.
+    cursor: Option<On>,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Place {
+struct Begun {
     pointer: PointerId,
+    course: Course,
     on: On,
-    /// Its contact is down: it stays on the surface wherever it moves.
-    pressed: bool,
+    corner: Offset,
+}
+
+/// What of a pointer goes on from event to event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Course {
+    Contact,
+    Scroll,
+    PanZoom,
+}
+
+/// Where an event is in its [`Course`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Begins,
+    GoesOn,
+    Ends,
+}
+
+/// Which surface an event is for.
+pub(super) enum Aim {
+    /// The one shown at a point of the window.
+    At(Offset),
+    /// This one, whose page had its corner at the point last.
+    On(On, Offset),
 }
 
 /// An input and the surface that reports it.
 pub(super) type Reported = (InputSurface, PlatformInput);
 
 impl AgentSurfaces {
-    /// `input`, aimed at a point of the window, as the surfaces of the window report it:
-    /// `popup_at` answers the popup shown at a point and the corner of its page. A pointer that
-    /// goes from one surface to another leaves the first.
+    /// Which surface `event` is for: the one its contact or gesture began on, else the one at its
+    /// point, else the one the cursor is on.
+    pub(super) fn aim(&self, event: &PointerEvent) -> Aim {
+        if let Some((course, step)) = course_of(event)
+            && step != Step::Begins
+            && let Some(at) = self.position(event, course)
+        {
+            let begun = self.begun[at];
+            return Aim::On(begun.on, begun.corner);
+        }
+        match event.position() {
+            Some(position) => Aim::At(position),
+            None => Aim::On(self.cursor.flatten(), Offset::ZERO),
+        }
+    }
+
+    /// `event`, aimed at a point of the window, as the window's surfaces report it, where `on` is
+    /// the popup [`aim`](Self::aim) led to and the corner of its page. A cursor that goes from one
+    /// surface to another leaves the first.
     pub(super) fn report(
         &mut self,
-        input: PlatformInput,
-        popup_at: impl FnOnce(Offset) -> On,
+        event: &PointerEvent,
+        on: Option<(PopupId, Offset)>,
     ) -> SmallVec<[Reported; 2]> {
         let mut reported = SmallVec::new();
-        let PlatformInput::Pointer(event) = &input else {
-            reported.push((InputSurface::Window, input));
-            return reported;
-        };
-        let Some(source) = event.pointer_source() else {
-            reported.push((InputSurface::Window, input));
-            return reported;
-        };
-        let at = self.pointers.iter().position(|at| at.pointer == source.id);
-        let before = at.map(|at| self.pointers.remove(at));
-        let on = match (before, event.position()) {
-            (Some(before), _) if before.pressed => before.on,
-            (_, Some(position)) => popup_at(position),
-            (before, None) => before.and_then(|before| before.on),
-        };
-        let surface = |on: On| {
-            on.map_or(InputSurface::Window, |(popup, _)| {
-                InputSurface::Popup(popup)
-            })
-        };
-        if let Some(left) = before.map(|before| surface(before.on))
-            && left != surface(on)
-            && let Some(time) = event.time()
-        {
-            let leave = PointerEvent::Leave(PointerSignal::new(source, time));
-            reported.push((left, PlatformInput::Pointer(leave)));
-        }
-        let pressed = match event {
-            PointerEvent::Down(_) => true,
-            PointerEvent::Up(_) | PointerEvent::Cancel(_) => false,
-            _ => before.is_some_and(|before| before.pressed),
-        };
-        // A finger that is lifted is nowhere; a mouse or a pen hovers on.
-        let gone = matches!(event, PointerEvent::Leave(_) | PointerEvent::Cancel(_))
-            || (matches!(event, PointerEvent::Up(_)) && source.kind == PointerKind::Touch);
-        if pressed || !gone {
-            if self.pointers.len() == POINTERS {
-                let hovers = self.pointers.iter().position(|at| !at.pressed);
-                self.pointers.remove(hovers.unwrap_or(0));
+        let popup = on.map(|(popup, _)| popup);
+        if let (Some((course, step)), Some(pointer)) = (course_of(event), event.pointer_id()) {
+            let at = self.position(event, course);
+            let began = at.map(|at| self.begun.remove(at)).is_some();
+            if step == Step::Begins || (step == Step::GoesOn && began) {
+                self.begun.push(Begun {
+                    pointer,
+                    course,
+                    on: popup,
+                    corner: on.map_or(Offset::ZERO, |(_, corner)| corner),
+                });
             }
-            self.pointers.push(Place {
-                pointer: source.id,
-                on,
-                pressed,
-            });
         }
-        reported.push(match on {
-            None => (InputSurface::Window, input),
-            Some((popup, corner)) => match event.relative_to(corner) {
-                Some(event) => (InputSurface::Popup(popup), PlatformInput::Pointer(event)),
-                // A point with no value on the popup's surface has none in the window either.
-                None => return reported,
-            },
-        });
+        if let Some(source) = event.pointer_source()
+            && moves_cursor(event)
+            && source.kind != PointerKind::Touch
+        {
+            let before = self.cursor.replace(popup);
+            if let (Some(before), Some(time)) = (before, event.time())
+                && before != popup
+            {
+                let leave = PointerEvent::Leave(PointerSignal::new(source, time));
+                reported.push((surface_of(before), PlatformInput::Pointer(leave)));
+            }
+        }
+        if matches!(event, PointerEvent::Leave(_)) {
+            self.cursor = None;
+        }
+        let event = match on {
+            None => Some(event.clone()),
+            // No agent's point is so far that it has none on the page.
+            Some((_, corner)) => event.relative_to(corner),
+        };
+        reported.extend(event.map(|event| (surface_of(popup), PlatformInput::Pointer(event))));
         reported
     }
+
+    fn position(&self, event: &PointerEvent, course: Course) -> Option<usize> {
+        let pointer = event.pointer_id()?;
+        self.begun
+            .iter()
+            .position(|begun| (begun.pointer, begun.course) == (pointer, course))
+    }
+}
+
+fn surface_of(on: On) -> InputSurface {
+    on.map_or(InputSurface::Window, InputSurface::Popup)
+}
+
+/// Whether `event` says where the cursor is. A wheel turns what is under a point and moves nothing
+/// there, and a cancel takes back a press and not the cursor.
+fn moves_cursor(event: &PointerEvent) -> bool {
+    matches!(
+        event,
+        PointerEvent::Enter(_)
+            | PointerEvent::Move(_)
+            | PointerEvent::Down(_)
+            | PointerEvent::ButtonChange(_)
+            | PointerEvent::Up(_)
+    )
+}
+
+/// What of its pointer `event` belongs to; `None` for one that is whole.
+fn course_of(event: &PointerEvent) -> Option<(Course, Step)> {
+    Some(match event {
+        PointerEvent::Down(_) => (Course::Contact, Step::Begins),
+        PointerEvent::Move(_) | PointerEvent::ButtonChange(_) => (Course::Contact, Step::GoesOn),
+        PointerEvent::Up(_) | PointerEvent::Cancel(_) => (Course::Contact, Step::Ends),
+        PointerEvent::Scroll(scroll) => (
+            Course::Scroll,
+            match scroll.phase? {
+                ScrollPhase::Began | ScrollPhase::MomentumBegan => Step::Begins,
+
+                ScrollPhase::Ended | ScrollPhase::Cancelled | ScrollPhase::MomentumEnded => {
+                    Step::Ends
+                }
+                _ => Step::GoesOn,
+            },
+        ),
+        PointerEvent::PanZoom(gesture) => (
+            Course::PanZoom,
+            match gesture.phase {
+                PanZoomPhase::Start => Step::Begins,
+                PanZoomPhase::End | PanZoomPhase::Cancelled => Step::Ends,
+                _ => Step::GoesOn,
+            },
+        ),
+        _ => return None,
+    })
 }

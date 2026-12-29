@@ -631,7 +631,13 @@ impl UiRuntime {
         origin: InputOrigin,
     ) -> Applied {
         let journalled_before = self.agent_side.get().map_or(0, |agent| {
-            agent.journal_input(self, presentation, &input, origin == InputOrigin::Agent)
+            agent.journal_input(
+                self,
+                presentation,
+                target.surface,
+                &input,
+                origin == InputOrigin::Agent,
+            )
         });
         self.route_platform_input(target, presentation, input, recording, journalled_before)
     }

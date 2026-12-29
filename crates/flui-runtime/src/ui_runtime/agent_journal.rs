@@ -13,7 +13,9 @@
 
 use std::collections::VecDeque;
 
+use flui_foundation::geometry::Offset;
 use flui_interaction::events::PointerEventExt;
+use flui_interaction::ids::InputSurface;
 use flui_platform::input::keyboard::{ImeComposition, Key, KeyEvent, KeyPress, KeyState};
 use flui_platform::input::pointer::{ButtonChange, PointerEvent, PointerKind};
 use flui_platform::{EventTime, ImeEvent, PlatformInput};
@@ -276,13 +278,20 @@ fn pointer_step(event: &PointerEvent, now: &impl Fn() -> EventTime) -> Option<St
 
 impl UiRuntime {
     /// Journals `input`, routed to `state`, once an agent has been handed the window, and sends
-    /// each entry to the window's subscribers. Answers how far the journal had come before.
+    /// each entry to the window's subscribers. A point `surface`, a popup, reports is written where it is
+    /// in the window, so that an agent finds there what it aimed at. Answers how far the journal had
+    /// come before.
     pub(super) fn journal_input(
         &self,
         state: &PresentationState,
+        surface: InputSurface,
         input: &PlatformInput,
         injected: bool,
     ) -> u64 {
+        let corner = match surface {
+            InputSurface::Popup(popup) => state.pipeline().with(|tree| tree.popup_corner(popup)),
+            InputSurface::Window | InputSurface::Embedded(_) => Some(Offset::ZERO),
+        };
         let (before, entries) = {
             let mut slot = state.dev_agent.borrow_mut();
             let Some(slot) = slot.as_mut() else {
@@ -294,7 +303,13 @@ impl UiRuntime {
             });
             let entries = steps
                 .into_iter()
-                .map(|step| slot.journal.note(step, injected))
+                .map(|mut step| {
+                    step.at = step
+                        .at
+                        .zip(corner)
+                        .map(|(at, corner)| LogicalPoint::new(at.x + corner.dx, at.y + corner.dy));
+                    slot.journal.note(step, injected)
+                })
                 .collect::<Vec<JournalEntry>>();
             (before, entries)
         };

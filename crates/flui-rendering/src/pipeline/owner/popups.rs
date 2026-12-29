@@ -67,11 +67,18 @@ impl PipelineOwner {
     }
 
     /// The newest popup whose page is shown at `position`, a point of the window's content or past its
-    /// edge, and the corner of the page there.
+    /// edge.
     #[must_use]
-    pub fn popup_at(&self, position: Offset) -> Option<(PopupId, Offset)> {
-        let (page, corner) = self.page_at(position)?;
-        Some((self.render_tree.get(page)?.popup()?, corner))
+    pub fn popup_at(&self, position: Offset) -> Option<PopupId> {
+        let (page, _) = self.page_at(position)?;
+        self.render_tree.get(page)?.popup()
+    }
+
+    /// Where the corner of the page of `popup` is in the window now; `None` while it has no page there.
+    #[must_use]
+    pub fn popup_corner(&self, popup: PopupId) -> Option<Offset> {
+        let pages = self.popup_roots().filter(|page| page.popup == popup);
+        self.surface_corner(pages.last()?.node)
     }
 
     /// Hit-tests what is shown at `position`, a point of the window's content or past its edge: the
