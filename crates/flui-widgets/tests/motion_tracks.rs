@@ -707,6 +707,9 @@ impl CustomPainter for LampPainter {
         self.0.color.borrow().draw(ctx, |canvas, color| {
             canvas.draw_rect(whole, &Paint::fill(color));
         });
+        if self.0.color.borrow().value().is_transparent() {
+            ctx.canvas().draw_rect(whole, &Paint::fill(Color::RED));
+        }
     }
 
     fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
@@ -850,4 +853,14 @@ pub(crate) fn a_painters_colour_moves_with_no_frame_of_the_tree() {
     assert!(lamp.paints.get() > 2, "each frame of it");
     t.settle();
     assert!((shown(&mut t).0 - 1.0).abs() < 1e-3);
+
+    // Ink that rests transparent ends the painter's transform as any other: the square drawn after
+    // it stands where the ink would.
+    lamp.go(
+        Color::TRANSPARENT,
+        SharedCurve::new(Untold(curves::LINEAR)),
+        HALF,
+    );
+    t.settle();
+    assert_eq!(shown(&mut t), (light(Color::RED), false));
 }

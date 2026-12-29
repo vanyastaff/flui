@@ -172,7 +172,8 @@ and `RenderAnimatedBackdropBlur::with_track` the one of the glass it paints (`Pa
 it is stated and settled by a paint of the boundary. `RenderAnimatedClip::with_track` states the one of the sides
 and corners of its clip (`PaintClip`), and `RenderContainer::set_color_track` the one of its background, a fragment scope too
 (`PaintContext::with_tint`). A painter states the one of a colour it draws in
-(`CustomPaintContext::draw_in_moving_color`): it is told when its tracks rest (`CustomPainter::motion_settled`) and called to
+(`CustomPaintContext::draw_in_moving_color`), and those of a drawing's transform and alpha, recorded once as it
+stands at rest inside a clip that stands (`CustomPaintContext::draw_in_motion`, an `InkMotion`): it is told when its tracks rest (`CustomPainter::motion_settled`) and called to
 paint again, so it runs at the start and at the end of the motion. A hit meets the shape at rest, whatever its time: the event's time moves what a track carries, and a
 clip carries nothing.
 
