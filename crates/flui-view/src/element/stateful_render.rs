@@ -7,8 +7,8 @@ use flui_foundation::panic::FirstPanic;
 use super::{
     arity::ElementArity,
     behavior::{
-        ElementBehavior, armed_state_hook, contained_state_hook, first_state, make_build_ctx,
-        publish_provided,
+        ElementBehavior, armed_state_hook, contained_state_hook, make_build_ctx, publish_provided,
+        start_state,
     },
     behavior_commons::{build_or_recover_begun, finish_child_views, should_build_with_trace},
     generic::ElementCore,
@@ -115,23 +115,27 @@ where
         owner: &mut crate::ElementOwner<'_>,
     ) -> crate::view::ChildViews {
         // The context borrows the tree and the sink, not `owner` or `self`.
-        let ctx_choice = make_build_ctx(core, owner);
+        let ctx_choice = make_build_ctx(core.state(), owner);
         let ctx = ctx_choice.as_ctx();
 
         // Before the `should_build` guard, so a mounted element creates and
         // initializes its state exactly once even when it is clean.
         if self.state.is_none() {
             let lifecycle_ctx = ctx_choice.as_lifecycle_ctx();
-            let view = core.view();
-            let state = first_state(core, owner, "initializing StatefulRenderElement", || {
-                let mut state = view.create_state(lifecycle_ctx);
-                state.init_state(lifecycle_ctx);
-                state
-            });
-            self.state = Some(state);
+            let (view, slot) = (core.view(), &mut self.state);
+            start_state(
+                core.building(),
+                owner,
+                "initializing StatefulRenderElement",
+                &mut || {
+                    let mut state = view.create_state(lifecycle_ctx);
+                    state.init_state(lifecycle_ctx);
+                    *slot = Some(state);
+                },
+            );
         }
 
-        if !should_build_with_trace(core, "StatefulRenderBehavior") {
+        if !should_build_with_trace(core.state(), "StatefulRenderBehavior") {
             return crate::view::ChildViews::none();
         }
 
@@ -157,18 +161,21 @@ where
             }
         }
 
-        // One handle on the shared view serves `provide` and `children`, taken before
-        // the reactive phase is armed: between the two hooks nothing the
+        // Both hooks borrow the element's view: between them nothing the
         // author wrote runs, so the phase `publish_provided` arms is always
         // handed to `build_or_recover_begun`. The children mount under what is
         // published here.
-        let view = std::rc::Rc::clone(core.shared_view());
-        publish_provided(&mut self.publication, core, owner, |values| {
-            state.provide(&view, ctx, values);
-        });
-        let children = build_or_recover_begun(core, owner, "StatefulRenderElement", move || {
-            state.children(&view, ctx)
-        });
+        let view = core.view();
+        publish_provided(
+            &mut self.publication,
+            core.building(),
+            owner,
+            &mut |values| state.provide(view, ctx, values),
+        );
+        let children =
+            build_or_recover_begun(core.building(), owner, "StatefulRenderElement", &mut || {
+                state.children(view, ctx)
+            });
         finish_child_views(core.state(), "StatefulRenderBehavior");
         children
     }
@@ -200,11 +207,11 @@ where
             return;
         };
         armed_state_hook(
-            core,
+            core.building(),
             owner,
             LifecycleHook::Activate,
             "activating StatefulRenderElement",
-            || state.activate(),
+            &mut || state.activate(),
         );
     }
 
@@ -241,18 +248,18 @@ where
         core: &ElementCore<V, A>,
         owner: &mut crate::ElementOwner<'_>,
     ) {
-        let ctx_choice = make_build_ctx(core, owner);
+        let ctx_choice = make_build_ctx(core.state(), owner);
         // A build whose state did not start may have read what changed; there
         // is no state to tell.
         let Some(state) = self.state.as_mut() else {
             return;
         };
         armed_state_hook(
-            core,
+            core.building(),
             owner,
             LifecycleHook::DidChangeDependencies,
             "notifying StatefulRenderElement dependency change",
-            || state.did_change_dependencies(ctx_choice.as_lifecycle_ctx()),
+            &mut || state.did_change_dependencies(ctx_choice.as_lifecycle_ctx()),
         );
     }
 }

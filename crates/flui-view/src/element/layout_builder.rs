@@ -323,7 +323,7 @@ impl ElementBehavior<LayoutBuilder, Variable> for LayoutBuilderBehavior {
         core: &mut ElementCore<LayoutBuilder, Variable>,
         owner: &mut ElementOwner<'_>,
     ) -> crate::view::ChildViews {
-        if !should_build_with_trace(core, "LayoutBuilderBehavior") {
+        if !should_build_with_trace(core.state(), "LayoutBuilderBehavior") {
             return crate::view::ChildViews::none();
         }
         if self.inner.render_id.is_none() {
@@ -343,13 +343,14 @@ impl ElementBehavior<LayoutBuilder, Variable> for LayoutBuilderBehavior {
             return crate::view::ChildViews::none();
         };
 
-        let ctx_choice = make_build_ctx(core, owner);
+        let ctx_choice = make_build_ctx(core.state(), owner);
         let ctx = ctx_choice.as_ctx();
-        let view = std::rc::Rc::clone(core.shared_view());
-        let child_view = build_or_recover(core, owner, "LayoutBuilderElement", move || {
-            (view.builder)(ctx, constraints)
-        });
-        single_child_views(core, child_view, "LayoutBuilderBehavior")
+        let view = core.view();
+        let child_view =
+            build_or_recover(core.building(), owner, "LayoutBuilderElement", &mut || {
+                (view.builder)(ctx, constraints)
+            });
+        single_child_views(core.state(), child_view, "LayoutBuilderBehavior")
     }
 
     /// Unregister before the render object is disposed.

@@ -22,7 +22,7 @@ use flui_rendering::{
 
 use super::{
     arity::ElementArity,
-    generic::{CoreState, ElementCore},
+    generic::{Building, CoreState, ElementCore},
 };
 use crate::{
     RenderObjectContext, RenderView,
@@ -63,7 +63,7 @@ pub(crate) fn create<V, A, R, P>(
     slot: &mut Option<RenderId>,
     core: &ElementCore<V, A>,
     owner: &mut crate::ElementOwner<'_>,
-    create: impl FnOnce(&RenderObjectContext<'_>) -> R,
+    create: impl Fn(&RenderObjectContext<'_>) -> R,
 ) -> Result<(), FirstPanic>
 where
     V: Clone + 'static,
@@ -72,27 +72,35 @@ where
     P: Protocol,
     flui_rendering::storage::RenderNode: From<Box<dyn RenderObjectTrait<P>>>,
 {
-    let Some(pipeline_owner) = core.pipeline_owner() else {
+    create_boxed(slot, core.building(), owner, &|ctx| Box::new(create(ctx)))
+}
+
+/// The part of [`create`] that names neither the view nor the render object,
+/// compiled once per protocol (ADR-0405).
+#[inline(never)]
+fn create_boxed<P>(
+    slot: &mut Option<RenderId>,
+    element: Building<'_>,
+    owner: &mut crate::ElementOwner<'_>,
+    create: &dyn Fn(&RenderObjectContext<'_>) -> Box<dyn RenderObjectTrait<P>>,
+) -> Result<(), FirstPanic>
+where
+    P: Protocol,
+    flui_rendering::storage::RenderNode: From<Box<dyn RenderObjectTrait<P>>>,
+{
+    let core = element.core;
+    let Some(pipeline_owner) = core.pipeline_owner.as_ref() else {
         created_without_pipeline_owner();
         return Ok(());
     };
-    let ctx = context(core.state(), owner);
+    let ctx = context(core, owner);
     let tree = owner.build_view.map(|handle| handle.tree);
     let lane = owner.interaction_dispatch.as_ref();
     let registered = lane.and_then(InteractionDispatchHandle::target_mark);
     let mut caught = FirstPanic::new();
     let mut wake = FirstPanic::new();
-    let inserted = caught.contain(|| {
-        let render_object: Box<dyn RenderObjectTrait<P>> = Box::new(create(&ctx));
-        insert(
-            slot,
-            core.state(),
-            tree,
-            pipeline_owner,
-            render_object,
-            &mut wake,
-        )
-    });
+    let inserted =
+        caught.contain(|| insert(slot, core, tree, pipeline_owner, create(&ctx), &mut wake));
     let Some(place) = inserted else {
         if wake.is_held() {
             return Err(wake);
@@ -101,16 +109,16 @@ where
             withdraw_targets(lane, registered);
         }
         stage_hook_panic(
-            core.state(),
+            core,
             owner,
-            TypeId::of::<V>(),
+            element.view_type,
             LifecycleHook::Mount,
             "creating the render object of RenderElement",
             &caught,
         );
         return Err(caught);
     };
-    take_parent_data(*slot, core.state(), tree, place, wake)
+    take_parent_data(*slot, core, tree, place, wake)
 }
 
 /// Withdraws what a failed creation or update registered in the
@@ -484,16 +492,48 @@ pub(crate) fn unmount<V, A, R>(
     core: &ElementCore<V, A>,
     owner: &mut crate::ElementOwner<'_>,
     behavior_name: &'static str,
-    release: impl FnOnce(&RenderObjectContext<'_>, &mut R),
+    release: impl Fn(&RenderObjectContext<'_>, &mut R),
 ) where
     V: Clone + 'static,
     A: ElementArity,
     R: 'static,
 {
+    unmount_any(
+        slot,
+        core.building(),
+        owner,
+        behavior_name,
+        TypeId::of::<R>(),
+        &|ctx, render_object| {
+            let render_object = render_object
+                .downcast_mut()
+                .expect("BUG: the checkout compared the render object's type with R's");
+            release(ctx, render_object);
+        },
+    );
+}
+
+/// The part of [`unmount`] that names neither the view nor the render object,
+/// compiled once (ADR-0405).
+///
+/// The removal runs the render object's `detach` and destructor. A panic of
+/// one is recorded like the hook's, once the render object is out of the tree:
+/// raised from here, it would leave the element half unmounted, a child of its
+/// parent with no render object behind its id.
+#[inline(never)]
+fn unmount_any(
+    slot: &mut Option<RenderId>,
+    element: Building<'_>,
+    owner: &mut crate::ElementOwner<'_>,
+    behavior_name: &'static str,
+    object_type: TypeId,
+    release: &dyn Fn(&RenderObjectContext<'_>, &mut dyn Any),
+) {
+    let Building { core, view_type } = element;
     // The unmount hook runs contained; the element still unmounts.
     let mut caught = FirstPanic::new();
     if let Some(render_id) = *slot
-        && let Some(pipeline_owner) = core.pipeline_owner()
+        && let Some(pipeline_owner) = core.pipeline_owner.as_ref()
     {
         let ctx = RenderObjectContext::new(
             owner.interaction_dispatch.as_ref(),
@@ -502,37 +542,12 @@ pub(crate) fn unmount<V, A, R>(
         );
         // The node is removed below; releasing it schedules no work and runs
         // with no pipeline borrow held.
-        let _ = pipeline_owner.update_render_object::<R>(render_id, |render_object| {
-            let _ = caught.contain(|| release(&ctx, render_object));
-            RenderUpdateImpact::NONE
-        });
+        let _ =
+            pipeline_owner.update_render_object_any(render_id, object_type, &mut |render_object| {
+                let _ = caught.contain(|| release(&ctx, render_object));
+                RenderUpdateImpact::NONE
+            });
     }
-    finish_unmount(
-        slot,
-        core.state(),
-        owner,
-        behavior_name,
-        TypeId::of::<V>(),
-        caught,
-    );
-}
-
-/// The view-independent half of [`unmount`]: records a panic of `release`,
-/// then removes the render object whether or not it panicked.
-///
-/// The removal runs the render object's `detach` and destructor. A panic of
-/// one is recorded like the hook's, once the render object is out of the tree:
-/// raised from here, it would leave the element half unmounted, a child of its
-/// parent with no render object behind its id.
-#[inline(never)]
-fn finish_unmount(
-    slot: &mut Option<RenderId>,
-    core: &CoreState,
-    owner: &mut crate::ElementOwner<'_>,
-    behavior_name: &'static str,
-    view_type: TypeId,
-    caught: FirstPanic,
-) {
     let mut record = |caught: FirstPanic, context: &'static str| {
         owner.record_hook_panic(
             core.self_id,
