@@ -522,6 +522,57 @@ fn a_lost_host_device_is_replaced_by_the_application_alone() {
     assert_eq!(application.errors(), 0, "its errors are the engine's still");
 }
 
+/// A standing slot (ADR-0554 §5) larger than the next device takes is named as the device is
+/// replaced, and draws once it has a size the device does take.
+///
+/// Red-check: answer `Ok(true)` of a standing slot in `GpuContext`'s rebuild.
+#[test]
+fn a_standing_slot_past_the_next_devices_limit_is_named() {
+    use flui_foundation::geometry::DeviceSize;
+
+    use crate::executor::{SlotConfig, SlotTarget};
+
+    let made = Made::new();
+    let watch = Application::default().installs(&made.device);
+    let mut context = GpuContext::try_on_host_device(made.lent(&watch)).expect("a context");
+    let slot = SlotMint::default().mint().expect("a slot");
+    context
+        .attach(
+            slot,
+            SlotTarget::Standing {
+                size: DeviceSize::new(4096, 16),
+                format: wgpu::TextureFormat::Rgba8Unorm,
+            },
+            SlotConfig::default(),
+        )
+        .expect("attached");
+    made.lose();
+
+    let next = Made::with_limits(wgpu::Limits {
+        max_texture_dimension_2d: 2048,
+        ..wgpu::Limits::default()
+    });
+    let watch = Application::default().installs(&next.device);
+    let refused = context
+        .replace_host_device(next.lent(&watch))
+        .expect("the next device");
+    assert!(
+        matches!(refused[..], [(of, Error::InvalidTargetSize { .. })] if of == slot),
+        "{refused:?}"
+    );
+    assert!(context.standing_image(slot).is_none());
+    RasterBackend::resize(&mut context, slot, DeviceSize::new(16, 16)).expect("a size it takes");
+    let drawn = context.render(
+        slot,
+        super::tests::drawn_frame(),
+        &filled(Color::GREEN),
+        flui_layer::DamageRegion::Unchanged,
+        flui_layer::TrackTime::REST,
+    );
+    drawn.expect("a frame on the next device");
+    assert!(context.standing_image(slot).is_some());
+}
+
 /// A device that lacks what the engine draws with is refused by name.
 #[test]
 fn a_device_below_the_engines_limits_is_refused_by_name() {

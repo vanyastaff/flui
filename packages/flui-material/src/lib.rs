@@ -23,6 +23,7 @@
 //! let _themed = Theme::new(ThemeData::dark(), SizedBox::shrink());
 //! ```
 
+#![deny(unsafe_code)]
 #![cfg_attr(
     test,
     allow(

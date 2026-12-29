@@ -26,12 +26,13 @@ use flui_platform::input::pointer::{
     PointerButtons, PointerMove, PointerPosition, PointerSample, PointerSource,
 };
 use flui_platform::popup::{PopupArea, PopupDismissal, PopupEvent, PopupShow, WorkAreas};
-use flui_platform::{EventTime, PlatformInput, WindowExtent, WindowMode};
+use flui_platform::{EventTime, PlatformInput, TargetPlatform, WindowExtent, WindowMode};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 use flui_testing::widgets::SharedSignal;
+use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, WindowHandle};
 use flui_widgets::{
@@ -230,7 +231,9 @@ fn alt_on_a_cyrillic_layout_opens_the_latin_title() {
     let bar = MenuBar::new(SizedBox::new(10.0, 10.0))
         .file([command("Export")])
         .menu("Окно", [command("Copy"), command("Cut")]);
-    let mut t = open(Directionality::new(TextDirection::Ltr, bar), Some(screen()));
+    let page = Directionality::new(TextDirection::Ltr, bar);
+    let app = PlatformConvention::new(TargetPlatform::Linux, WidgetsApp::new(page));
+    let mut t = mount(app, Some(screen()));
     // The key of F types "а", and that of J "о".
     let lines = [(Code::KeyF, "а"), (Code::KeyJ, "о")].map(|(code, typed)| {
         let event = KeyEventBuilder::new(code)

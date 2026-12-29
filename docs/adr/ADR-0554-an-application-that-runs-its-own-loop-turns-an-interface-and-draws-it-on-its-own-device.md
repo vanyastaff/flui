@@ -215,9 +215,10 @@ interface listens to the newest, so it has one painter at a time and never waits
 
 An interface at rest draws nothing: the application samples what is there. The texture is cleared to
 transparent, so it stands over a scene as an overlay or on a surface inside it. A small change draws
-its damage alone. That needs a retained image, which only a window's slot has: an offscreen slot today
-draws every frame whole (`FramePlan::Direct`), so the slot of an embedded interface runs the window
-slot's retained plan, and the retained image is itself what the painter lends, with no blit after it.
+its damage alone. That needs a retained image, which an offscreen slot has not: it draws every frame
+whole (`FramePlan::Direct`). So an embedded interface has a slot of its own kind,
+`SlotTarget::Standing`. It runs the window slot's retained plan, and the retained image is itself what
+the painter lends, with no blit after it.
 
 `draw` submits on its own. Work the application submits after it sees the new pixels, and work
 submitted before does not, which is the order of the calls. A resized interface gets a new texture
@@ -225,10 +226,16 @@ with the first frame of the new size that is drawn without a fault; until then `
 one, so the painter keeps both while it draws.
 
 **After a fault** `texture()` is still the image the frame was drawn into, and what the fault left in it
-may show until the next frame, which draws it whole. A window never shows such an image, because it
-presents a copy of the retained one (ADR-0464), and lets the retained one go. The painter lends the
-retained one itself: a copy would double the memory of every interface to hide what a fault, already a
-defect or an exhausted device, shows for one frame.
+may show until the next frame, which draws it whole. A fault of the first frame of a new size leaves the
+old one, and takes the new one with it. A window never shows such an image, because it presents a copy of
+the retained one (ADR-0464), and lets the retained one go. The painter lends the retained one itself: a
+copy would double the memory of every interface to hide what a fault, already a defect or an exhausted
+device, shows for one frame. A browser tells of a fault only after the frame settled. The old image has
+gone by then, so what the fault left is what shows, and the next frame is drawn into another image, since
+the fault may name this one itself.
+
+A hidden interface keeps its texture, also when the system is short of memory: the application may still
+sample it. The application frees it by dropping the painter.
 
 ### 6. A borrowed device keeps its owner's handlers, and the engine hears through them
 

@@ -296,6 +296,10 @@ this one path (ADR-0151 §9).
   admitted against `popups`; a page with no area or a place that is not finite is refused at
   admission. A window ignores a `PopupShow` whose `PopupGeneration` is no newer than the one
   its popup shows, and a hidden or minimized window keeps no request for later. A popup is no snapshot fact.
+- **A window has menus in the bar of its system (ADR-0557 §3, §8, §9).** `WindowCommand::MenuBar` is the
+  picture of all of them, admitted against `menu_bar`; `WindowHandler::menu_bar` hears that they were
+  opened and what was chosen, and `is_menu_entry_enabled` answers inside the system's question. The places
+  (`BarPlace`) say where a menu stands among the system's own, never its order. It is no snapshot fact.
 - **A window is opened with its handler (ADR-0254 §4).** `WindowHandler` has
   one required method per obligation (`input`, `popup_input`, `state_changed`,
   `frame_requested`, `close_requested`, `closed`, `surface_changed`) and no

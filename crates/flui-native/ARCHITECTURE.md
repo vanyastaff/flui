@@ -5580,6 +5580,27 @@ that places popups itself shares (`window::popups`).
   window is then hidden and given no owner, so that it outlives its window, and stays until the
   process ends.
 
+### The menu bar of macOS is drawn from values, for the last key window
+
+`owner::apple::standard_menus` holds the menus every application has, `owner::apple::joined_menus` how the
+entries of a window join them and whose window it is (`BarOwner`), both without AppKit and tested on every
+host; `owner::apple::macos::menu_bar` turns the result into `NSMenu`s (ADR-0535, ADR-0557 §7 to §12).
+
+- **The bar is the loop's.** `LoopOwnership` installs it and takes it away, and a process that has a main
+  menu keeps it. Each window tells it what it has and that it became key or closed.
+- **It is drawn in the default mode of the run loop** (`performSelector:withObject:afterDelay:`), in which
+  no menu is open, and a menu that did not change keeps its `NSMenu`.
+- **What is on the screen counts** until it is drawn anew: a question and a choice go to the window whose
+  menus were drawn last, though another came to the front (`BarOwner::drawn`).
+- **AppKit asks as it opens a menu or looks for a key.** `menuNeedsUpdate:` comes first and tells the
+  window, once while the user goes from menu to menu, which then remembers where the user works and what
+  the entries mean; `validateMenuItem:` asks the window about each entry;
+  `chooseEntry:` queues the choice behind what the handler does. A question while a method of the handler
+  runs is answered no: the handler cannot be entered again.
+- **A key is offered to the bar only when the content left it** (`key_route`), and an entry of the
+  application is off then unless the user gave it a key of their own, so no command runs twice and what
+  the content left on purpose stays left.
+
 ### A popup of an AppKit window is a panel that never becomes key
 
 `window::apple::macos::popups` holds what ADR-0536 §3, §5, §6 and §9 ask of this host, and

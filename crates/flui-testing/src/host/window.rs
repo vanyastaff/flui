@@ -96,6 +96,8 @@ pub struct HeadlessWindow {
     pub(super) popup_area: RefCell<flui_platform::popup::PopupArea>,
     /// The popups on the window's simulated screen.
     pub(super) popups: RefCell<flui_platform::popup::ShownPopups>,
+    /// The menus the window has in the system's menu bar ([`Self::menu_bar`]).
+    menu_bar: RefCell<Option<flui_platform::menu::MenuBarPicture>>,
     /// How the window is named to a portal, when it plays an exported
     /// Wayland window ([`HeadlessWindow::with_portal_export`]).
     pub(super) portal_exports: Option<HeadlessPortalExports>,
@@ -251,6 +253,10 @@ impl HeadlessWindow {
                 self.popups.borrow_mut().take(command, on_screen);
                 return Ok(());
             }
+            flui_platform::WindowCommand::MenuBar(picture) => {
+                self.menu_bar.replace(picture.map(|picture| *picture));
+                return Ok(());
+            }
             other => {
                 return Err(flui_platform::ApplyError::failed(format!(
                     "the headless window does not carry out {other:?}"
@@ -381,6 +387,7 @@ impl HeadlessWindow {
             closed: Cell::new(false),
             popup_area: RefCell::default(),
             popups: RefCell::default(),
+            menu_bar: RefCell::default(),
             portal_exports: None,
             fails_cursor_images: false,
             close_request_handler: None,
@@ -604,6 +611,27 @@ impl HeadlessWindow {
     #[must_use]
     pub fn popups(&self) -> Vec<flui_platform::popup::PopupShow> {
         self.popups.borrow().as_slice().to_vec()
+    }
+
+    /// Play a system with a menu bar of its own, as macOS has (ADR-0557 §3):
+    /// the window's capabilities say so. The menus it was given are
+    /// [`Self::menu_bar`], and [`HeadlessHost::menu_bar_opened`],
+    /// [`HeadlessHost::is_menu_entry_enabled`] and
+    /// [`HeadlessHost::choose_menu_entry`] are the user in them. Without it the
+    /// window's menus stay inside.
+    #[must_use]
+    pub fn with_menu_bar(mut self) -> Self {
+        let mut parts = self.capabilities.into_parts();
+        parts.menu_bar = flui_platform::WindowCapability::Native;
+        self.capabilities = Self::publish(parts);
+        self
+    }
+
+    /// The menus the simulated system shows in its bar for the window, or
+    /// `None` where it shows its standard ones alone.
+    #[must_use]
+    pub fn menu_bar(&self) -> Option<flui_platform::menu::MenuBarPicture> {
+        self.menu_bar.borrow().clone()
     }
 
     /// Play a platform that shows no application's cursor image (a Wayland

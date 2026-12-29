@@ -636,7 +636,7 @@ pub(super) struct LoopOwnership {
     control: Arc<LoopControl>,
     previous_policy: NSApplicationActivationPolicy,
     _key_up: Option<KeyUpRoute>,
-    _menu_bar: Option<super::menu_bar::MenuBar>,
+    _menu_bar: Option<super::menu_bar::Hold>,
     main: MainThreadMarker,
 }
 
@@ -693,6 +693,7 @@ impl LoopOwnership {
     pub(super) fn acquire(
         app: &NSApplication,
         control: Arc<LoopControl>,
+        menu_bar: &Rc<super::menu_bar::MenuBar>,
         main: MainThreadMarker,
     ) -> Result<Self, PlatformError> {
         if app.isRunning() || app.delegate().is_some() {
@@ -712,7 +713,7 @@ impl LoopOwnership {
             control,
             previous_policy,
             _key_up: KeyUpRoute::install(),
-            _menu_bar: super::menu_bar::MenuBar::install(app, main),
+            _menu_bar: menu_bar.install(app, main),
             main,
         })
     }

@@ -19,7 +19,7 @@
 ### Removed
 
 - **`flui-rendering`**: `CustomPaintContext::new`. A render object that delegates to a painter calls
-  `CustomPaintContext::paint_with(ctx, painter)`.
+  `CustomPaintContext::paint_with(ctx, painter, settled)`.
 
 ### Fixed
 
