@@ -58,7 +58,7 @@ is rejected, so the seam had no accepted record. What `main` holds:
 | The host keeps the instance in `Arc<Mutex<Slot>>`, lends it out of the slot for each call and catches each call's panic by hand | `crates/flui-app/src/app/hot_reload.rs` (`DevReload`, `lend`, `disable`) |
 | Hosts called different methods when this record was accepted: desktop and iOS `attach`, `poll` and `detach`; Android only `scene_frame`; the web none. A worker hook did nothing on Android, a scene hook nothing elsewhere ([ADR-0391](ADR-0391-every-native-host-drives-the-scene-frame.md) has every native host ask the scene hook) | the trait's module table; `runner/desktop.rs`, `runner/ios.rs`, `runner/main_window.rs`, `runner/android.rs` |
 | `flui-app` has no edge to `flui-hot-reload` under any feature | `FACTS` in `tools/xtask/src/workspace/reach.rs` |
-| `flui-hot-reload` is an official package (`tier-kind = "official"`) under `packages/`, implementing both hooks behind its `host-hook` feature | `packages/flui-hot-reload/Cargo.toml`, `src/hook.rs` |
+| `flui-hot-reload` is an official package (`tier-kind = "official"`), implementing both hooks behind its `host-hook` feature | `crates/flui-hot-reload/Cargo.toml`, `src/hook.rs` |
 | Nine manifest exceptions are debt of the dlopen path: in `flui-hot-reload` two `reach-exceptions` and six `globals`; in `flui-view` one `globals` (`REGISTRY_STACK`, `ManuallyDrop` for a hot-reload `cdylib`) | the manifests' `[package.metadata.flui]` |
 
 What is the contract of the reload seam, independent of the tool behind it, and where do the dlopen
@@ -226,7 +226,7 @@ user code:
 
 §6. **The reload tool is an official package on `flui-sdk` alone.**
 
-- `flui-hot-reload` lives under `packages/`. Its normal dependencies are `flui-sdk` and the contract
+- `flui-hot-reload` is an official package. Its normal dependencies are `flui-sdk` and the contract
   crates (ADR-0088 §2), with no `edge-exceptions`, and it implements §1 and §3 through
   `flui_sdk::view::dev_reload`.
 - The items of the plugin ABI that its `app-plugin` half names are Evolving items of
@@ -304,7 +304,7 @@ user code:
   `a_panicking_attach_leaves_the_loop_without_reload` (ADR-0393 §3 replaced
   `each_reload_event_maps_to_the_ui_runtime_tier` with the record's tests); the runner's
   `main_window_reload_hook_stays_attached_across_failed_reopens_and_detaches_with_loop`. The
-  package's (`packages/flui-hot-reload/src/hook/tests.rs`):
+  package's (`crates/flui-hot-reload/src/hook/tests.rs`):
   `an_artifact_change_wakes_the_host`, `dropping_a_watcher_joins_its_thread`,
   `scene_frame_without_a_loaded_plugin_draws_nothing` and `scene_frame_reset_recovery_matrix`.
   `flui-view`'s `a_wake_clone_calls_the_same_host_request`.

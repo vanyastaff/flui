@@ -236,14 +236,14 @@ impl ParagraphLayout {
             .map(|label| alone(label, self.line_start(label.line.advance)));
         set.chain(label).map(move |stands| {
             let hyphen = match (stands.cut, &stands.line) {
-                (None, KeptLine::Set(line)) => Hyphen::ending(line, &self.shaping.text),
+                (None, KeptLine::Set(line)) => Hyphen::ending(line, self.shaping.hyphenated()),
                 _ => None,
             };
             let (start, width, hang) = match (stands.cut, &stands.line) {
                 (Some(cut), _) => (self.start_of(cut), cut.shown, cut.hang),
                 (None, KeptLine::Set(line)) => (
                     stands.line.origin().0,
-                    Self::visible_line_width(line, &self.shaping.text),
+                    Self::visible_line_width(line, self.shaping.hyphenated()),
                     line.metrics().hanging_advance,
                 ),
                 (None, KeptLine::Label { label, start }) => (*start, label.advances(), 0.0),

@@ -61,6 +61,7 @@ mod unbound_generics {
                 max_lines: None,
                 wrap: true,
                 overflow: crate::typography::TextOverflow::Visible,
+                hyphens: crate::typography::Hyphens::Manual,
                 max_height: None,
             })
             .expect("valid fixture shapes")
@@ -345,6 +346,7 @@ fn a_source_that_panics_is_skipped_and_the_collection_stays_usable() {
             max_lines: None,
             wrap: true,
             overflow: TextOverflow::Visible,
+            hyphens: crate::typography::Hyphens::Manual,
             max_height: None,
         })
         .expect("valid fixture shapes")
@@ -664,6 +666,7 @@ fn a_host_file_of_two_bolds_and_a_bold_italic_join_no_bundled_family() {
                 max_lines: None,
                 wrap: true,
                 overflow: TextOverflow::Visible,
+                hyphens: crate::typography::Hyphens::Manual,
                 max_height: None,
             })
             .expect("valid fixture shapes")
@@ -754,6 +757,7 @@ fn a_host_face_joins_a_bundled_family_with_a_weight_it_lacks() {
                 max_lines: None,
                 wrap: true,
                 overflow: TextOverflow::Visible,
+                hyphens: crate::typography::Hyphens::Manual,
                 max_height: None,
             })
             .expect("valid fixture shapes");
@@ -1070,6 +1074,7 @@ mod family_resolution {
                 max_lines: None,
                 wrap: true,
                 overflow: crate::typography::TextOverflow::Visible,
+                hyphens: crate::typography::Hyphens::Manual,
                 max_height: None,
             })
             .expect("valid fixture shapes")

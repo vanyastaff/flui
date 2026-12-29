@@ -100,14 +100,14 @@ impl Fixture {
         );
         let reload_deps = reload_dep.map_or_else(String::new, |spec| format!("dep = {spec}\n"));
         write(
-            "flui/packages/flui-hot-reload/Cargo.toml",
+            "flui/crates/flui-hot-reload/Cargo.toml",
             &format!(
                 "[package]\nname = \"flui-hot-reload\"\nversion = \"0.2.0\"\nedition = \"2024\"\n\n\
                  [features]\nhost-hook = []\n\n[dependencies]\n{reload_deps}"
             ),
         );
         write(
-            "flui/packages/flui-hot-reload/src/lib.rs",
+            "flui/crates/flui-hot-reload/src/lib.rs",
             "pub struct ImageReloadHook;\n\
              impl ImageReloadHook {\n\
              pub fn new(_manifest: impl Into<std::path::PathBuf>) -> Self { Self }\n}\n",
@@ -154,7 +154,7 @@ fn the_dylib_holds_every_dependency_of_the_reloadable_crates() {
     assert_eq!(held, ["dep", "flui", "leaf"]);
     assert_eq!(
         plan.reload,
-        Source::Path(fixture.root.join("flui/packages/flui-hot-reload"))
+        Source::Path(fixture.root.join("flui/crates/flui-hot-reload"))
     );
 }
 

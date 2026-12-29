@@ -867,7 +867,7 @@ fn the_dylib_of_every_official_package_fits_a_windows_dll() {
         1,
         "the counter names the facade's features once"
     );
-    let devtools = repo_root().join("packages/flui-devtools");
+    let devtools = repo_root().join("crates/flui-devtools");
     let every_package = written
         .replacen(
             facade_features,

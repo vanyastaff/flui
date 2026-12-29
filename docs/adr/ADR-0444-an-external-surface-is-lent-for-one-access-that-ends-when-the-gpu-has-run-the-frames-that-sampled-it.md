@@ -245,7 +245,7 @@ producer rather than masking the refusal behind the lost device's earlier `Sampl
 
 ### §7. The imports
 
-Each import is one function of `crates/flui-engine/src/resources/external_textures/import.rs`,
+Each import is one module of `crates/flui-engine/src/resources/external_textures/import/`,
 `unsafe` under its own `#[expect(unsafe_code, reason = "…")]`, written against `wgpu::hal` and the
 types it re-exports: the engine's manifest gains no OS binding, as its read of DXGI frame
 statistics has none (`surface::present`).
@@ -345,7 +345,7 @@ that supersedes the bullet.
 - Bad, because Linux DMA-BUF, Apple `IOSurface` and Android `AHardwareBuffer` have not yet sampled
   a real producer buffer on physical hardware: lavapipe lacks `VK_EXT_image_drm_format_modifier`,
   and macOS, iOS and Android device runs are owed.
-- Bad, because the engine holds platform `unsafe` import sites under `external_textures/import.rs`.
+- Bad, because the engine holds platform `unsafe` import sites under `external_textures/import/`.
 - Neutral, because the deferred pipeline list grows by one entry and one pipeline.
 
 ### Confirmation

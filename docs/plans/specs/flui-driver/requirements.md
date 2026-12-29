@@ -62,7 +62,7 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
 
 - **Three stacks.** `tools/desktop-mcp` drives any Windows app from outside: UIA, xcap, enigo,
   24 MCP tools, ADR-0080's errors. macOS is partial and Linux unsupported. The devtools agent
-  (`packages/flui-devtools/src/agent`, ADR-0095 §3) serves one app's semantics from inside it
+  (`crates/flui-devtools/src/agent`, ADR-0095 §3) serves one app's semantics from inside it
   (`windows`, `read`, `act`, `motion` over NDJSON on a named pipe or Unix socket). The xtask device
   drivers are a third stack: `plan.rs`, `uia.rs`, `windows_input.rs`, and on the integration branch
   `android_input.rs`, `bidi.rs` and `web_input.rs`. On top of those come Python and Swift under

@@ -20,6 +20,7 @@
 //! The scrollable's pixels are that offset; its orientation is the opposite
 //! of the scroll convention, because the content follows the finger.
 
+use flui_foundation::ShortSort as _;
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::{Rc, Weak};
@@ -198,7 +199,7 @@ impl<K: Copy + Eq + 'static> DraggableAnchorsBuilder<K> {
         if entries.is_empty() {
             return Err(AnchorsError::Empty);
         }
-        entries.sort_by(|(_, a), (_, b)| a.total_cmp(b));
+        entries.sort_short_by(|(_, a), (_, b)| a.total_cmp(b));
         let snap = AnchorSnap::try_new(entries.iter().map(|&(_, offset)| offset))
             .expect("BUG: the anchors were checked non-empty and finite above");
         Ok(DraggableAnchors {

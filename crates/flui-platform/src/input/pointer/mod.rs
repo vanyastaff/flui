@@ -68,6 +68,7 @@ mod value;
 
 use core::marker::PhantomData;
 use core::num::{NonZeroU8, NonZeroU64, TryFromIntError};
+use flui_foundation::ShortSort as _;
 
 pub use buttons::{InvalidButtonNumber, PointerButton, PointerButtons};
 pub use pan_zoom::{PanZoomEvent, PanZoomPhase, PanZoomTransform, SmartZoomEvent};
@@ -680,7 +681,7 @@ impl PointerMove {
         samples.extend_from_slice(&self.coalesced);
         if !ordered {
             samples.retain(|sample| sample.time <= self.current.time && *sample != self.current);
-            samples.sort_by_key(|sample| sample.time);
+            samples.sort_short_by_key(|sample| sample.time);
         }
         keep_latest(&mut samples, Self::COALESCED_HISTORY_LIMIT);
         self.coalesced = samples;
@@ -737,7 +738,7 @@ impl PointerMove {
     pub fn with_coalesced(self, mut samples: Vec<PointerSample>) -> Self {
         let current = self.current;
         samples.retain(|sample| sample.time <= current.time && *sample != current);
-        samples.sort_by_key(|sample| sample.time);
+        samples.sort_short_by_key(|sample| sample.time);
         Self {
             coalesced: samples,
             ..self
@@ -750,7 +751,7 @@ impl PointerMove {
     pub fn with_predicted(self, mut samples: Vec<PointerSample>) -> Self {
         let current = self.current;
         samples.retain(|sample| sample.time >= current.time && *sample != current);
-        samples.sort_by_key(|sample| sample.time);
+        samples.sort_short_by_key(|sample| sample.time);
         Self {
             predicted: samples,
             ..self

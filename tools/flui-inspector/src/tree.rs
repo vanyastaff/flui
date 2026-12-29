@@ -480,11 +480,11 @@ fn is_own(node: &InspectNode) -> bool {
 ///
 /// The compiler writes a workspace's own files relative to it, and those of a dependency it fetched
 /// with their full path. FLUI's checkout is the one workspace whose own files are the framework's
-/// too, and there they are its crates and packages.
+/// too, and there they are its crates.
 fn is_of_the_application(site: &str) -> bool {
     let is_full = site.starts_with(['/', '\\']) || site.as_bytes().get(1) == Some(&b':');
     let mut parts = site.split(['/', '\\']);
-    let is_framework = matches!(parts.next(), Some("crates" | "packages"))
+    let is_framework = matches!(parts.next(), Some("crates"))
         && parts.next().is_some_and(|name| name.starts_with("flui-"));
     !is_full && !is_framework
 }

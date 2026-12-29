@@ -42,6 +42,7 @@
 //! refused rather than taken for the whole.
 
 use flui_foundation::RenderId;
+use flui_foundation::ShortSort as _;
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::input::gestures;
 use flui_protocol::method::{self, Method};
@@ -440,7 +441,7 @@ impl ScrollSearch {
             })
             .filter(|(way, turn, _)| turn.direction == way.direction && turn.extent >= 1.0)
             .collect();
-        turns.sort_by(|(.., one), (.., other)| other.total_cmp(one));
+        turns.sort_short_by(|(.., one), (.., other)| other.total_cmp(one));
         for (way, turn, _) in turns {
             if let Some(turn) = turned_where_it_moves(ctx, scrollable, way, turn, bounds)? {
                 return Ok(Some(turn));
