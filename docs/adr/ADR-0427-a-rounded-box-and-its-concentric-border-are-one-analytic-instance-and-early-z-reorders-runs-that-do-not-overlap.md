@@ -13,7 +13,8 @@
   [ADR-0488](ADR-0488-a-sealed-segment-draws-each-run-with-the-last-of-its-kind-when-it-meets-no-draw-between-them.md)
   (how the runs of a segment are joined)
 - **Revised:** 2026-12-28 (§1: how a circle and an oval reach the instance, and which square corners
-  of a stroke are a band, and a fill bounded by both pairs of its sides)
+  of a stroke are a band, and a fill bounded by both pairs of its sides; §3: the solid part
+  of a rounded box)
 - **Sources:** `google/skia@main src/gpu/graphite/geom/BoundsManager.h` and
   `src/gpu/graphite/render/AnalyticRRectRenderStep.cpp`; `zed-industries/zed@gpui-0.2.0
   crates/gpui/src/scene.rs` (`BoundsTree`, `Quad`)
@@ -156,6 +157,13 @@ topological order of those edges, ties broken by first appearance. When two fami
 draw before the other, or past `MAX_REORDERED_RUNS` runs, the segment takes the ordered path.
 Shadows are a family whose depth rides in `ShadowInstance`'s second flag word (zero outside
 early-Z), drawn by `shadow_z` from the same shader.
+
+An opaque rounded box or circle that no slot may cut hides what lies beneath it as a rectangle
+does: its solid part, the box inset at each side by `r (1 - 1/√2)` of the longer corner there and
+taken in to whole pixels (`solid_part`, `replay/flush/early_z.rs`), joins the opaque rectangles one
+step of depth nearer than the box. So the box itself is asked for its edge alone, and what a card,
+a dialog or a menu covers, its own shadow included, is not shaded. A part under 1024 pixels is left
+out: it hides less than its vertices cost.
 
 A clipped run is admitted when its scissor or its slot is the clip
 ([ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)):

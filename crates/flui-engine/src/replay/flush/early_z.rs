@@ -725,6 +725,102 @@ mod tests {
         assert!(failed.is_empty(), "{failed:?}");
     }
 
+    /// An upright opaque box in device pixels.
+    fn upright_box(bounds: [f32; 4], corner_radii: [f32; 4]) -> RectInstance {
+        RectInstance {
+            bounds,
+            color: [0.5, 0.5, 0.5, 1.0],
+            corner_radii,
+            transform: [1.0, 0.0, 0.0, 1.0],
+            transform_translate: [0.0; 2],
+            clip_id: 0,
+            shape_flags: 0,
+            stroke_width: 0.0,
+        }
+    }
+
+    /// Every pixel of a solid part lies half a pixel or more inside the box's sides and arcs, so
+    /// its coverage is whole, wherever the box stands on the grid; and the part is not needlessly
+    /// small: at a corner of one radius it leaves out under a pixel past the square in the arc.
+    ///
+    /// Red-check: halve `CORNER`, and a pixel past an arc is in the part.
+    #[test]
+    fn a_solid_part_holds_whole_pixels_alone() {
+        let radii = [
+            [0.0; 4],
+            [16.0; 4],
+            [40.0; 4],
+            [3.0, 24.0, 0.0, 11.5],
+            [30.0, 0.0, 7.0, 0.0],
+        ];
+        for corners in radii {
+            for offset in [0.0, 0.3, 0.5, 0.9] {
+                let (x, y, width, height) = (10.0 + offset, 20.0 + offset, 80.4, 80.0);
+                let bounds = [x, y, width, height].map(|side| side as f32);
+                let inst = upright_box(bounds, corners);
+                let part = solid_part(&inst).expect("an opaque box of 80 by 80 hides something");
+                let [left, top, across, down] = part.map(f64::from);
+                assert!(
+                    part.iter().all(|side| side.fract() == 0.0),
+                    "{corners:?} at {offset}: whole pixels, {part:?}"
+                );
+                let longest = f64::from(corners.iter().copied().fold(0.0, f32::max));
+                assert!(
+                    across.min(down) >= 80.0 - 2.0 * (longest * 0.293 + 1.0),
+                    "{corners:?} at {offset}: {part:?}"
+                );
+                let ends = |start: f64, length: f64| [start + 0.5, start + length - 0.5];
+                for (column, pixel_x) in ends(left, across).into_iter().enumerate() {
+                    for (row, pixel_y) in ends(top, down).into_iter().enumerate() {
+                        // Past the sides, then past the arc about the corner nearest the pixel.
+                        let to_side = [
+                            pixel_x - x,
+                            pixel_y - y,
+                            x + width - pixel_x,
+                            y + height - pixel_y,
+                        ];
+                        let radius = f64::from(corners[[[0, 3], [1, 2]][column][row]]);
+                        let within = [to_side[column * 2], to_side[row * 2 + 1]];
+                        let past = within.map(|within| (radius - within).max(0.0));
+                        let to_arc = if past[0] > 0.0 && past[1] > 0.0 {
+                            radius - past[0].hypot(past[1])
+                        } else {
+                            f64::MAX
+                        };
+                        let inside = to_side.into_iter().fold(to_arc, f64::min);
+                        assert!(
+                            inside >= 0.5 - 1e-4,
+                            "{corners:?} at {offset}: ({pixel_x}, {pixel_y}) is {inside} inside"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A box that lets anything through, or may be cut, hides nothing.
+    #[test]
+    fn a_box_that_shows_what_is_under_it_has_no_solid_part() {
+        let opaque = upright_box([0.0, 0.0, 80.0, 80.0], [8.0; 4]);
+        assert!(solid_part(&opaque).is_some());
+        let mut translucent = opaque;
+        translucent.color[3] = 0.99;
+        let mut band = opaque;
+        band.stroke_width = 2.0;
+        let mut cut = opaque;
+        cut.clip_id = 1;
+        let mut small = opaque;
+        small.bounds = [0.0, 0.0, 34.0, 34.0];
+        for (name, inst) in [
+            ("translucent", translucent),
+            ("a band", band),
+            ("under a clip", cut),
+            ("small", small),
+        ] {
+            assert_eq!(solid_part(&inst), None, "{name}");
+        }
+    }
+
     /// A page survives its lane, and a silhouette's silhouette is itself:
     /// the uncorrected bit is set, never added again.
     #[test]
