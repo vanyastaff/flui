@@ -14,13 +14,15 @@ use crate::context::FragmentRecorder;
 use super::{
     ChildPaintOrder,
     caught::CaughtPaints,
+    child_order::PaintedChild,
     composer::BoundaryBuild,
     effect_layers::EffectSlots,
     kept_chunks::ChunkIndex,
     layer_updates::LayerPatch,
     reach::ReachCache,
-    records::{Orphan, Placed, Refreshed},
+    records::{BoundaryRecord, Orphan, Placed, Refreshed},
     retire::Retiring,
+    spilled::SpilledPool,
 };
 
 /// The collections a paint pass fills and empties, kept by the owner across
@@ -139,7 +141,7 @@ impl EffectSlotPool {
 
 /// The most entries a collection [`PaintScratch`] keeps between passes may
 /// have room for.
-const KEPT_CAPACITY: usize = 1024;
+pub(super) const KEPT_CAPACITY: usize = 1024;
 
 /// The bytes of command values a pass keeps room for between passes: a
 /// paragraph of a few thousand glyphs is compared without allocating.
@@ -291,6 +293,10 @@ pub(super) struct ComposerScratch {
     /// empty between nodes.
     pub(super) own_effects: Vec<Effect>,
     pub(super) effect_slot_vecs: EffectSlotPool,
+    /// The rooms of replaced lists of the boundaries a content slots.
+    pub(super) child_lists: SpilledPool<(RenderId, SceneNodeId), 4>,
+    /// The rooms of replaced child paint orders.
+    pub(super) order_lists: SpilledPool<PaintedChild, 4>,
     /// The words of [`PaintedSlots`](super::kept_chunks::PaintedSlots) of the nodes on the path being painted
     /// that needed them, each after its ancestors': empty between passes.
     pub(super) painted_slots: Vec<u64>,
@@ -344,6 +350,16 @@ impl Default for PassRecorder {
 }
 
 impl ComposerScratch {
+    /// Takes the lists of `record`, which another replaced or nothing shows any longer, for the
+    /// next records.
+    pub(super) fn reuse_lists(&mut self, record: &mut BoundaryRecord) {
+        if let Some(slots) = record.effect_slots.take() {
+            self.effect_slot_vecs.give_back(slots);
+        }
+        self.child_lists
+            .give_back(std::mem::take(&mut record.children));
+    }
+
     /// Gives back what room past twice the length of the runs that recur `emptied` holds, before
     /// it goes from one run to the next: the canvas and the open runs hand their buffers round, so
     /// one very long run would leave its room with them for good.
