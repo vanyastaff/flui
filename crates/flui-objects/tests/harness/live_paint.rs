@@ -4,11 +4,13 @@
 
 use std::rc::Rc;
 
-use flui_objects::{RenderColoredBox, RenderDecoratedBox};
+use flui_foundation::TextDirection;
+use flui_objects::{RenderColoredBox, RenderDecoratedBox, RenderParagraph};
 use flui_painting::styling::{
     Border, BorderSide, BorderStyle, BoxDecoration, Color, FillAndBorder,
 };
-use flui_painting::{DrawOp, PaintRecord, PaintSource, PaintValue, RecordField};
+use flui_painting::typography::TextSpan;
+use flui_painting::{DrawOp, LiveValue, PaintRecord, PaintSource, PaintValue, RecordField};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{FrameRun, RenderTester, TreeNode, box_node, update_render_object};
@@ -186,4 +188,73 @@ pub(super) fn harness_decorated_box_swapped_live_value_follows_the_new_source() 
     assert_eq!(second.listeners(), 0);
     run.pump();
     assert_eq!(drawn(&run, green, Color::BLACK), (1, 1));
+}
+
+/// The colour the paragraph of `run` is drawn in.
+fn text_color(run: &FrameRun) -> Option<Color> {
+    run.draw_list()
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::Paragraph { fill, .. } => fill.color(),
+            _ => None,
+        })
+}
+
+/// A paragraph whose root names no fill is drawn in the colour its source holds, repaints at each
+/// change with one subscription, and lays nothing out for it. One mounted without a source is given
+/// one later, and `None` ends the subscription.
+///
+/// Red-check: subscribe only what the paragraph has when it is mounted, and the source given later
+/// is not listened to.
+/// ```diff
+/// src/text/paragraph.rs
+/// -                live.attach(node.clone(), &mut failure);
+/// +                let _ = node;
+/// ```
+pub(super) fn harness_paragraph_live_root_color_repaints_without_layout() {
+    let (blue, green) = (Color::rgb(0, 0, 255), Color::rgb(0, 255, 0));
+    let source = one_value(blue);
+    let PaintValue::Live(color) = live(&source) else {
+        panic!("a source's value is live")
+    };
+    let mut run = RenderTester::mount(box_node(RenderParagraph::new(
+        TextSpan::new("label"),
+        TextDirection::Ltr,
+    )))
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let root = run.root();
+    assert_eq!(text_color(&run), Some(Color::BLACK));
+
+    let give = |run: &mut FrameRun, color: Option<LiveValue<Color>>| {
+        let mut impact = RenderUpdateImpact::NONE;
+        update_render_object::<RenderParagraph>(run.owner_mut(), root, |node| {
+            impact = node.set_root_color(color);
+            impact
+        });
+        run.pump();
+        impact
+    };
+    let before = run.owner().counters();
+    assert_eq!(
+        give(&mut run, Some(color.clone())),
+        RenderUpdateImpact::PAINT
+    );
+    assert_eq!(source.listeners(), 1);
+    assert_eq!(text_color(&run), Some(blue));
+    assert!(give(&mut run, Some(color)).is_none(), "the same source");
+    assert_eq!(source.listeners(), 1);
+
+    assert!(set(&source, green));
+    run.pump();
+    assert_eq!(text_color(&run), Some(green));
+    assert_eq!(
+        run.owner().counters().nodes_laid_out,
+        before.nodes_laid_out,
+        "a colour lays nothing out"
+    );
+
+    assert_eq!(give(&mut run, None), RenderUpdateImpact::PAINT);
+    assert_eq!(source.listeners(), 0);
+    assert_eq!(text_color(&run), Some(Color::BLACK));
 }

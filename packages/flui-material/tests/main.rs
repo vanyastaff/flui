@@ -195,6 +195,10 @@ fn action_component_contracts() {
             button_states_at_paint::hovering_and_pressing_a_button_repaints_without_building,
         ),
         (
+            "button_states_at_paint::a foreground that varies with the state is read at paint",
+            button_states_at_paint::a_foreground_that_varies_with_the_state_is_read_at_paint,
+        ),
+        (
             "button_states_at_paint::a state that changes the padding rebuilds the button",
             button_states_at_paint::a_state_that_changes_the_padding_rebuilds_the_button,
         ),

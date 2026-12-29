@@ -562,6 +562,10 @@ fn text_fill_contract() {
                 tf::a_gradient_that_cannot_be_drawn_paints_its_flat_colour,
             ),
             ("fills_are_interpolated", tf::fills_are_interpolated),
+            (
+                "a_root_without_a_fill_is_painted_in_the_colour_given_at_paint",
+                tf::a_root_without_a_fill_is_painted_in_the_colour_given_at_paint,
+            ),
             ("a_long_text_is_one_box", tf::a_long_text_is_one_box),
             (
                 "a_long_text_is_filled_from_its_top_however_far_down",

@@ -15,6 +15,7 @@ use flui_rendering::layout::Mounted;
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::typography::{TextSpan, TextStyle};
 use flui_sdk::widgets::{
     SizedBox, Text, WidgetState, WidgetStateProperty, WidgetStates, WidgetStatesController,
 };
@@ -432,4 +433,76 @@ pub fn a_button_removed_while_pressed_resolves_nothing_as_it_goes() {
         );
         t.finish();
     }
+}
+
+/// The colours a button's label is drawn in: the paragraph's own, then those of the spans that
+/// name one.
+fn label_colors(t: &mut Tester) -> Vec<Color> {
+    let commands = t.frame().draw_list();
+    let mut colors = Vec::new();
+    for command in commands.iter() {
+        let DrawOp::Paragraph {
+            paragraph, fill, ..
+        } = &command.op
+        else {
+            continue;
+        };
+        colors.extend(fill.color());
+        let spans = paragraph.runs().filter_map(|run| run.fill()?.color());
+        colors.extend(spans);
+    }
+    colors
+}
+
+/// A foreground that varies with the state is read by the label at paint: a hover and a press draw
+/// it in the state's colour and build nothing of the button. A span that names the idle foreground
+/// keeps it. A style with another foreground is drawn at once, and a label that names its colour in that.
+///
+/// Red-check: fold the foreground into the label's text style, and the hover builds the button.
+/// ```diff
+/// src/button_style_button.rs
+/// -            || self.has_foreground != build.has_foreground
+/// +            || build.has_foreground
+/// ```
+pub fn a_foreground_that_varies_with_the_state_is_read_at_paint() {
+    let (attach, _) = well_painter_builds();
+    let label = |style: ButtonStyle| {
+        let kept = TextStyle::new().with_color(IDLE);
+        let text = TextSpan::new("Save ").with_child(TextSpan::styled("all", kept));
+        Theme::new(
+            ThemeData::light(),
+            ElevatedButton::new(Text::rich(text))
+                .on_pressed(|_ctx| {})
+                .style(style),
+        )
+    };
+    let foreground = |color: WidgetStateProperty<Option<Color>>| ButtonStyle {
+        foreground_color: Some(color),
+        ..ButtonStyle::default()
+    };
+    let by_state =
+        WidgetStateProperty::resolve_with(|states: &WidgetStates| Some(by_state(states)));
+    let mut t = Tester::mount_in(label(foreground(by_state)), window());
+    assert_eq!(label_colors(&mut t), [IDLE, IDLE]);
+    let mouse = HeldPointer::mouse();
+
+    let hovered = builds(&mut t, |t| mouse.move_to(t, ON));
+    assert_eq!(label_colors(&mut t), [HOVERED, IDLE]);
+    assert_eq!(hovered, attach, "a hover builds the well's attach alone");
+    let pressed = builds(&mut t, |t| mouse.press(t, ON));
+    assert_eq!(label_colors(&mut t), [PRESSED, IDLE]);
+    assert_eq!(pressed, 0, "a press builds nothing");
+    mouse.release(&mut t);
+
+    let green = Color::rgb(0, 120, 0);
+    t.replace_root(label(foreground(WidgetStateProperty::all(Some(green)))));
+    assert_eq!(label_colors(&mut t), [green, IDLE]);
+    let violet = Color::rgb(120, 0, 120);
+    let styled = TextStyle::new().with_color(violet);
+    t.replace_root(Theme::new(
+        ThemeData::light(),
+        ElevatedButton::new(Text::new("Save").style(styled)).on_pressed(|_ctx| {}),
+    ));
+    assert_eq!(label_colors(&mut t), [violet], "a label's own colour stays");
+    t.finish();
 }

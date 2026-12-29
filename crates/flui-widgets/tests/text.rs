@@ -1834,3 +1834,58 @@ pub(crate) fn an_agent_taps_a_link_beside_a_textless_label() {
     assert_eq!(*opened.borrow(), ["app://terms", "app://terms"]);
     t.finish();
 }
+
+/// The colours the paragraphs of the window are drawn in, in paint order.
+fn drawn_colors(t: &mut Tester) -> Vec<flui_painting::styling::Color> {
+    use flui_painting::DrawOp;
+    let commands = t.frame().draw_list();
+    let colors = commands.iter().filter_map(|command| match &command.op {
+        DrawOp::Paragraph { fill, .. } => fill.color(),
+        _ => None,
+    });
+    colors.collect()
+}
+
+/// A live ambient colour is what the runs that name none are drawn in, followed with no build; a
+/// run that names one, and one under another `DefaultTextStyle`, is drawn in its own; an animated
+/// style carries it.
+///
+/// Red-check: keep the live colour under a nested `DefaultTextStyle`, take it where the run names
+/// a fill, or leave it out of the animated style's steps.
+/// ```diff
+/// src/text/animated_default_text_style.rs
+/// -                styled = styled.live_color(color.clone());
+/// +                let _ = color;
+/// ```
+pub(crate) fn a_live_ambient_colour_is_read_at_paint() {
+    use flui_painting::styling::Color;
+    use flui_painting::{PaintRecord, PaintValue, RecordField};
+    use flui_widgets::{AnimatedDefaultTextStyle, Column};
+
+    let (red, blue, green) = (Color::RED, Color::BLUE, Color::GREEN);
+    let source = PaintRecord::source((blue,), ());
+    let live = || PaintValue::live(Rc::clone(&source), RecordField::<0>);
+    let own = TextStyle::default().with_color(red);
+    let mut t = Tester::mount(
+        DefaultTextStyle::new(
+            TextStyle::default().with_color(Color::WHITE),
+            Column::new((
+                Text::new("ambient"),
+                Text::new("own").style(own.clone()),
+                DefaultTextStyle::new(own.clone(), Text::new("nested")),
+                AnimatedDefaultTextStyle::new(own, Text::new("animated")).live_color(live()),
+            )),
+        )
+        .live_color(live()),
+    );
+    assert_eq!(drawn_colors(&mut t), [blue, red, red, blue]);
+    assert_eq!(source.listener_count(), 2);
+
+    source.replace_record((green,));
+    source.notify();
+    t.pump();
+    let report = t.frame().report().expect("a frame ran").build.builds_run;
+    assert_eq!(report, 0, "a change of the colour builds nothing");
+    assert_eq!(drawn_colors(&mut t), [green, red, red, green]);
+    t.finish();
+}

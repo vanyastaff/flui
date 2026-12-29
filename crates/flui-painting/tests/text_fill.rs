@@ -862,3 +862,48 @@ pub(crate) fn a_long_text_is_filled_from_its_top_however_far_down() {
         assert!(blocks > 0, "{shown:?} shows a block");
     }
 }
+
+/// A text whose root names no fill is painted in the colour a paint gives it, another at the next
+/// paint with the same paragraph; a span that names a fill keeps it, the default black among
+/// them, and a root that names one is painted in it.
+///
+/// Red-check: take the default colour for the paragraph's again, and the black span is painted in
+/// the colour given.
+/// ```diff
+/// src/parley_text/glyph_fills.rs
+/// -            None | Some(TextFill::Gradient(_)) => None,
+/// +            None => Some(Color::BLACK),
+/// +            Some(TextFill::Gradient(_)) => None,
+/// ```
+pub(crate) fn a_root_without_a_fill_is_painted_in_the_colour_given_at_paint() {
+    let mut context = TextContext::new(&FontCollection::new());
+    let named =
+        |text: &str, color: Color| TextSpan::new(text).with_style(style().with_color(color));
+    let text = TextSpan::styled("one ", style())
+        .with_child(named("two ", Color::BLACK))
+        .with_child(named("three", Color::RED));
+    let unfilled = laid_out(painter(text), &mut context, 400.0);
+    let painted_in = |painter: &TextPainter, color: Color| {
+        let list = record(|canvas| painter.paint_with_root_color(canvas, Offset::ZERO, color));
+        list.iter()
+            .find_map(|command| match &command.op {
+                DrawOp::Paragraph {
+                    paragraph, fill, ..
+                } => Some((Arc::clone(paragraph), fill.color())),
+                _ => None,
+            })
+            .expect("a laid-out painter records its paragraph")
+    };
+    let (first, blue) = painted_in(&unfilled, Color::BLUE);
+    let (second, green) = painted_in(&unfilled, Color::GREEN);
+    assert_eq!([blue, green], [Some(Color::BLUE), Some(Color::GREEN)]);
+    assert!(Arc::ptr_eq(&first, &second), "no glyph is collected again");
+    let own: Vec<Option<Color>> = first
+        .runs()
+        .map(|run| run.fill().and_then(GlyphFill::color))
+        .collect();
+    assert_eq!(own, [None, Some(Color::BLACK), Some(Color::RED)]);
+
+    let filled = laid_out(painter(named("four", Color::RED)), &mut context, 400.0);
+    assert_eq!(painted_in(&filled, Color::BLUE).1, Some(Color::RED));
+}

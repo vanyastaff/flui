@@ -74,7 +74,11 @@ impl RenderDecoratedBox {
                 self.decoration = self.decoration.set_color(Some(fill)).set_border(border);
                 self.fill_and_border = None;
             }
-            PaintValue::Live(live) => self.fill_and_border = Some(Watched::new(live)),
+            PaintValue::Live(live) => {
+                // Not painted, so not told apart at an update.
+                self.decoration = self.decoration.set_color(None).set_border(None);
+                self.fill_and_border = Some(Watched::new(live));
+            }
         }
         self
     }
