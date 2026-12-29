@@ -3332,6 +3332,13 @@ the end of a motion is told. While there are no items the run keeps the one aske
 the last one told. A controller drives the wheel given it last, and the one before when that one leaves:
 in a rebuild that moves it, the wheel it leaves may let go before or after the other takes it.
 
+A looping wheel is the same wheel over 2^31 slots, begun beside slot 2^30 (`WheelRun`'s `Items::Loop`).
+A slot shows item `(slot - base) mod count` in turn `(slot - base) div count`. A change of the count or the
+order leaves the slot and its turn and moves `base`, so the wheel stands still. The sliver counts slots;
+`scroll/list_wheel/copies.rs` builds a slot's item, keys it by its turn and its own key, so that two copies
+in sight keep a state each, and announces it as its item in a set of `count`. Home and End ask
+`ScrollViewConfig::ends`, which a looping wheel answers with the ends of its turn.
+
 Rows: `a_wheel_keeps_its_item_when_its_extent_changes` (at rest, in a notch, a turn, a fling and a
 drag), `a_motion_goes_on_where_the_change_leaves_its_item_its_place`,
 `a_wheel_whose_items_arrive_late_stands_on_its_initial_item`,
@@ -4481,13 +4488,6 @@ before that flush: it finds the page gone and lets its entry go. An unmounted
 navigator completes each still pending after the
 history borrow is released, each contained so that a panicking waker or observer
 leaves the rest to complete. Completion does not pop a route: a pop
-
-A looping wheel is the same wheel over 2^31 slots, begun beside slot 2^30 (`WheelRun`'s `Items::Loop`).
-A slot shows item `(slot - base) mod count` in turn `(slot - base) div count`. A change of the count or the
-order leaves the slot and its turn and moves `base`, so the wheel stands still. The sliver counts slots;
-`scroll/list_wheel/copies.rs` builds a slot's item, keys it by its turn and its own key, so that two copies
-in sight keep a state each, and announces it as its item in a set of `count`. Home and End ask
-`ScrollViewConfig::ends`, which a looping wheel answers with the ends of its turn.
 through a handle that outlived the navigator still runs the route's `did_pop`,
 so local history severs what it owes, and a value it carries comes back as
 undelivered.

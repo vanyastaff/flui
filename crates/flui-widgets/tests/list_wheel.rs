@@ -180,13 +180,16 @@ enum During {
 
 #[test]
 fn a_wheel_keeps_its_item_when_its_extent_changes() {
-    for during in [
+    for (during, looping) in [
         During::Rest,
         During::Notch,
         During::Turn,
         During::Fling,
         During::Drag,
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|during| [(during, false), (during, true)])
+    {
         // The last items too: their offsets lie past the range of the old extent.
         let start = if matches!(during, During::Fling) {
             10
@@ -194,7 +197,7 @@ fn a_wheel_keeps_its_item_when_its_extent_changes() {
             98
         };
         let controller = ListWheelController::with_initial_item(start);
-        let mut t = mount(wheel(&controller, 100, ITEM));
+        let mut t = mount(wheel(&controller, 100, ITEM).looping(looping));
         let finger = HeldPointer::touch();
         let expected = match during {
             During::Rest => Some(98),
@@ -222,7 +225,7 @@ fn a_wheel_keeps_its_item_when_its_extent_changes() {
         };
         let before = controller.selected_item().expect("it has items");
         let off = off_centre(&mut t, before);
-        show(&mut t, wheel(&controller, 100, 40.0));
+        show(&mut t, wheel(&controller, 100, 40.0).looping(looping));
         let after = controller.selected_item().expect("it has items");
         match during {
             During::Fling => {
@@ -245,7 +248,10 @@ fn a_wheel_keeps_its_item_when_its_extent_changes() {
         t.pump_for(LONG);
         let rested = controller.selected_item().expect("it has items");
         if !matches!(during, During::Drag) {
-            assert_eq!(rested, after, "{during:?}: nothing moves it on");
+            assert_eq!(
+                rested, after,
+                "{during:?}, looping {looping}: nothing moves it on"
+            );
         }
         rests_on(&mut t, &controller, rested);
         t.finish();
@@ -254,19 +260,22 @@ fn a_wheel_keeps_its_item_when_its_extent_changes() {
 
 #[test]
 fn a_motion_goes_on_where_the_change_leaves_its_item_its_place() {
-    let controller = ListWheelController::with_initial_item(10);
-    let mut t = mount(wheel(&controller, 100, ITEM));
-    turn(&controller, 20);
-    t.pump_for(Duration::from_millis(100));
-    let midway = controller.selected_item().expect("it has items");
-    show(&mut t, wheel(&controller, 200, ITEM));
-    assert!(
-        (midway..20).contains(&controller.selected_item().expect("it has items")),
-        "it is still on its way"
-    );
-    t.pump_for(LONG);
-    rests_on(&mut t, &controller, 20);
-    t.finish();
+    for looping in [false, true] {
+        let controller = ListWheelController::with_initial_item(10);
+        let view = |count| wheel(&controller, count, ITEM).looping(looping);
+        let mut t = mount(view(100));
+        turn(&controller, 20);
+        t.pump_for(Duration::from_millis(100));
+        let midway = controller.selected_item().expect("it has items");
+        show(&mut t, view(200));
+        assert!(
+            (midway..20).contains(&controller.selected_item().expect("it has items")),
+            "it is still on its way, looping {looping}"
+        );
+        t.pump_for(LONG);
+        rests_on(&mut t, &controller, 20);
+        t.finish();
+    }
 }
 
 #[test]
@@ -940,4 +949,24 @@ fn a_looping_wheel_of_three_items_announces_each_copy_as_its_item() {
         announced[item] += 1;
     }
     assert!(announced.iter().all(|&copies| copies >= 2), "{announced:?}");
+}
+
+#[test]
+fn home_in_a_notch_past_the_seam_goes_to_the_turn_the_notch_goes_to() {
+    let controller = ListWheelController::with_initial_item(59);
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&told);
+    let mut t = mount(
+        wheel(&controller, 60, ITEM)
+            .looping(true)
+            .autofocus(true)
+            .on_selected_item_changed(move |_ctx, item| heard.borrow_mut().push(item)),
+    );
+    t.pump();
+    t.perform(&notch());
+    t.perform(&key("Home"));
+    t.pump_for(LONG);
+    stands_on_copy(&mut t, &controller, 0);
+    assert_eq!(*told.borrow(), [0], "one item on, not 59 back");
+    t.finish();
 }

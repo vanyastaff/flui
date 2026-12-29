@@ -166,6 +166,10 @@ impl ListWheelScrollView {
     ///
     /// A move to an item goes to its nearest copy, and Home and End go to the first and the last
     /// item of the turn the wheel is in. An item asked for past the last one is counted round.
+    ///
+    /// Each copy of an item has a state of its own, so an item under a `GlobalKey`, which names
+    /// one element, belongs on a wheel that shows it once. Through a new order an item keeps its
+    /// state while it stays on its side of the seam between the last item and the first.
     #[must_use]
     pub fn looping(mut self, looping: bool) -> Self {
         self.is_looping = looping;
