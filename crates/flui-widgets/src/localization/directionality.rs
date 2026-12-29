@@ -38,6 +38,14 @@ pub struct Reading {
     language: Option<TextLanguage>,
 }
 
+impl Reading {
+    /// The direction the node provides to descendants.
+    #[must_use]
+    pub fn direction(&self) -> TextDirection {
+        self.direction
+    }
+}
+
 impl Directionality {
     /// Wrap `child` in a `Directionality` that provides `direction` to all
     /// descendants.
@@ -132,7 +140,7 @@ impl Directionality {
 impl std::fmt::Debug for Directionality {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Directionality")
-            .field("direction", &self.reading.direction)
+            .field("direction", &self.reading.direction())
             .finish_non_exhaustive()
     }
 }

@@ -146,7 +146,8 @@ struct DirectionProbe {
 
 impl DirectionProbe {
     fn read(&self, hook: Hook, ctx: &flui_view::RenderObjectContext<'_>) {
-        let direction = ctx.depend_on::<Directionality, _>(|d| *flui_view::InheritedView::data(d));
+        let direction =
+            ctx.depend_on::<Directionality, _>(|d| flui_view::InheritedView::data(d).direction());
         self.log.borrow_mut().push((hook, direction));
         assert!(
             !(self.fail.get() && direction == Some(TextDirection::Rtl)),
