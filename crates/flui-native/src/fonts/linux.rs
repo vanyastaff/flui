@@ -530,7 +530,8 @@ impl Drop for Fontconfig {
 /// Chinese tag's script subtag picks a region of that script when its own
 /// region is of the other one: `zh-Hans-TW` is `zh-cn`, `zh-Hant-CN` is
 /// `zh-tw` (the script wins, as in `fallback_tables::Han::of`), and a bare
-/// script takes its main region (`zh-Hans` is `zh-cn`).
+/// script takes its main region (`zh-Hans` is `zh-cn`). Cantonese is spelled as the Chinese of its
+/// place, Hong Kong where it names none.
 fn fontconfig_language(locale: &str) -> CString {
     let tag = locale
         .split(['.', '@'])
@@ -545,13 +546,18 @@ fn fontconfig_language(locale: &str) -> CString {
         .iter()
         .copied()
         .find(|subtag| subtag.len() == 2 && subtag.chars().all(|c| c.is_ascii_alphabetic()));
+    // It knows Cantonese by its places alone.
+    let cantonese = language == "yue";
+    let language = if cantonese { "zh" } else { language };
     if language == "zh" {
         const TRADITIONAL: [&str; 3] = ["tw", "hk", "mo"];
         let traditional_region = region.is_some_and(|region| TRADITIONAL.contains(&region));
         if rest.contains(&"hans") && (traditional_region || region.is_none()) {
             region = Some("cn");
         } else if rest.contains(&"hant") && !traditional_region {
-            region = Some("tw");
+            region = Some(if cantonese { "hk" } else { "tw" });
+        } else if cantonese && region.is_none() {
+            region = Some("hk");
         }
     }
     let spelled = match region {
@@ -584,6 +590,13 @@ mod tests {
             ("zh-Hans-SG", "zh-sg"),
             ("zh-HK", "zh-hk"),
             ("zh", "zh"),
+            ("yue", "zh-hk"),
+            ("yue-Hant", "zh-hk"),
+            ("yue-Hans", "zh-cn"),
+            ("yue-CN", "zh-cn"),
+            ("yue-Hant-CN", "zh-hk"),
+            ("yue-TW", "zh-tw"),
+            ("yue_MO.UTF-8", "zh-mo"),
             ("sr-Latn", "sr"),
             ("", "und"),
         ] {
