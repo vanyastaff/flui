@@ -30,8 +30,8 @@ use crate::{
         damage::FramePlan,
         painter_reports::{PainterReports, SlotFrame, SlotReport},
         protocol::{
-            FontSource, FrameMeasure, FrameProtocol, FrameSteps, FrameTarget, RasterCounters,
-            inspect_scene_overlay_marks, record_frame_content,
+            FontSource, FrameMeasure, FrameOutput, FrameProtocol, FrameSteps, FrameTarget,
+            RasterCounters, inspect_scene_overlay_marks, record_frame_content,
         },
         region_cost::RegionShape,
     },
@@ -670,8 +670,10 @@ impl RetainedCapture {
             plan,
             &self.domain,
             FrameTarget {
-                view: &self.surface_view,
-                texture: &self.surface,
+                output: Some(FrameOutput {
+                    view: &self.surface_view,
+                    texture: &self.surface,
+                }),
                 size: self.size,
                 format: CAPTURE_FORMAT,
             },
@@ -861,14 +863,14 @@ impl FrameSteps for CaptureFrame<'_> {
         overlays: DebugOverlays,
         recorded_tint_phase: u8,
         damage: OverlayDamage<'_>,
-        target: FrameTarget<'_>,
+        (output, size): (FrameOutput<'_>, (u32, u32)),
         encoder: &mut FrameEncoder,
     ) -> OverlayEncoded {
         encode_frame_overlays(
             (self.painter, self.offscreen, OutputEncoding::Identity),
             (overlays, recorded_tint_phase),
             damage,
-            (target.view, target.texture.format(), target.size),
+            (output.view, output.texture.format(), size),
             encoder,
         )
     }

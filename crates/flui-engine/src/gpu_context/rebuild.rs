@@ -15,7 +15,7 @@ use crate::{
     executor::SlotId,
     frame::painter_reports::PainterReports,
     gpu_context::{
-        GpuContext, offscreen_texture, pipeline_warmup::WarmUpExtent, slot_device,
+        GpuContext, extent_within, offscreen_texture, pipeline_warmup::WarmUpExtent, slot_device,
         slots::ContextSlot,
     },
 };
@@ -115,7 +115,7 @@ impl GpuContext {
             .iter()
             .find_map(|(_, record)| match &record.target {
                 ContextSlot::Window(window) => window.surface(),
-                ContextSlot::Offscreen(_) => None,
+                ContextSlot::Offscreen(_) | ContextSlot::Standing(_) => None,
             });
         let adapter = block_on(self.recipe.adapter(&self.instance, compatible))?;
         #[cfg(not(target_arch = "wasm32"))]
@@ -317,6 +317,10 @@ impl GpuContext {
                     entry.texture = made.as_ref().ok().cloned();
                     entry.last_frame = None;
                     made.map(|_| true)
+                }
+                // Its next frame makes the image, where the device takes one of its size.
+                ContextSlot::Standing(entry) => {
+                    extent_within(max_dim, entry.target_format().1).map(|_| true)
                 }
                 ContextSlot::Window(window) => {
                     window.rebuild(&gpu).map(|()| window.surface().is_some())
