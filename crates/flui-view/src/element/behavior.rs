@@ -12,7 +12,8 @@ use flui_foundation::{Listenable, RenderId};
 
 use super::{
     arity::ElementArity,
-    generic::{CoreState, ElementCore},
+    component_build::{BuildHooks, StateHooks, build_stateful, build_stateless},
+    generic::{Building, CoreState, ElementCore},
     provided::{Provided, Publication},
 };
 use crate::{
@@ -87,25 +88,22 @@ fn mark_lifecycle_records(owner: &crate::ElementOwner<'_>, start: Option<usize>)
 /// lifecycle reads. A panic is staged against the element through the armed
 /// lifecycle handoff, so the seam that called in substitutes the element
 /// (ADR-0287), and then resumes.
-pub(super) fn armed_state_hook<V, A>(
-    core: &ElementCore<V, A>,
+pub(super) fn armed_state_hook(
+    element: Building<'_>,
     owner: &mut crate::ElementOwner<'_>,
     hook: LifecycleHook,
     context: &'static str,
-    run: impl FnOnce(),
-) where
-    V: Clone + 'static,
-    A: ElementArity,
-{
+    run: &mut dyn FnMut(),
+) {
     let sink_start = lifecycle_sink_len(owner);
     let mut caught = FirstPanic::new();
     caught.contain(run);
     mark_lifecycle_records(owner, sink_start);
     if caught.is_held() {
         armed_hook_failed(
-            core.state(),
+            element.core,
             owner,
-            TypeId::of::<V>(),
+            element.view_type,
             hook,
             context,
             caught,
@@ -130,40 +128,50 @@ fn armed_hook_failed(
 }
 
 /// Creates and initializes a state at its element's first build:
-/// `create_and_init` runs `create_state` and then `init_state`.
+/// `create_and_init` runs `create_state`, then `init_state`, and keeps the
+/// state where its behavior holds it.
 ///
 /// A panic in either is recorded as an `init_state` panic and resumed. The
 /// half-made state unwinds out of `create_and_init` and is dropped there and
 /// the signals it created are released: before a state exists its element owns
 /// no other slot, so a retry starts from nothing. What it read stays unmarked,
 /// as a read of the build, and the next build forgets it.
-pub(super) fn first_state<V, A, S>(
-    core: &ElementCore<V, A>,
+pub(super) fn start_state(
+    element: Building<'_>,
     owner: &mut crate::ElementOwner<'_>,
     context: &'static str,
-    create_and_init: impl FnOnce() -> S,
-) -> S
-where
-    V: Clone + 'static,
-    A: ElementArity,
-{
+    create_and_init: &mut dyn FnMut(),
+) {
     let sink_start = lifecycle_sink_len(owner);
     let mut caught = FirstPanic::new();
-    if let Some(state) = caught.contain(create_and_init) {
-        mark_lifecycle_records(owner, sink_start);
-        return state;
+    caught.contain(create_and_init);
+    if caught.is_held() {
+        start_failed(element, owner, context, caught);
     }
+    mark_lifecycle_records(owner, sink_start);
+}
+
+/// The failure half of [`start_state`]: records the panic, releases what the
+/// half-made state created and resumes the panic.
+#[inline(never)]
+#[cold]
+fn start_failed(
+    element: Building<'_>,
+    owner: &mut crate::ElementOwner<'_>,
+    context: &'static str,
+    mut caught: FirstPanic,
+) -> ! {
     owner.record_armed_lifecycle_panic(
-        core.self_id(),
-        core.creation_site(),
-        TypeId::of::<V>(),
+        element.core.self_id,
+        element.core.site,
+        element.view_type,
         LifecycleHook::InitState,
         &caught,
         context,
     );
     // A released value's destructor panic is discarded behind the
     // initialization panic, which stays the first.
-    if let Some(element) = core.self_id() {
+    if let Some(element) = element.core.self_id {
         caught.contain(|| owner.release_reactive(element));
     }
     caught
@@ -225,24 +233,19 @@ fn record_contained_hook(
 /// a signal it writes is refused, as in `build` (ADR-0074). The phase stays
 /// armed for the `build_or_recover_begun` that follows, and is disarmed here
 /// when the hook fails.
-pub(super) fn publish_provided<V, A>(
+pub(super) fn publish_provided(
     publication: &mut Publication,
-    core: &ElementCore<V, A>,
+    element: Building<'_>,
     owner: &mut crate::ElementOwner<'_>,
-    provide: impl FnOnce(&mut Provided<'_>),
-) where
-    V: Clone + 'static,
-    A: ElementArity,
-{
-    super::behavior_commons::begin_reactive_build(core, owner);
+    provide: &mut dyn FnMut(&mut Provided<'_>),
+) {
+    super::behavior_commons::begin_reactive_build(element.core, owner);
     let mut caught = FirstPanic::new();
-    caught.contain(|| publication.publish(core.self_id(), owner, provide));
+    caught.contain(|| publication.publish(element.core.self_id, owner, provide));
     if caught.is_held() {
-        provide_failed(core.state(), owner, TypeId::of::<V>(), caught);
+        provide_failed(element.core, owner, element.view_type, caught);
     }
 }
-
-/// The failure half of [`publish_provided`], compiled once: disarms the build
 /// phase, records the hook's panic and resumes it.
 #[inline(never)]
 #[cold]
@@ -274,19 +277,7 @@ fn provide_failed(
 /// tree/sink references (lifetime `'a`, tied to the data — not to this `&`
 /// borrow of `owner`) out cleanly; the returned `LiveBuildContextChoice<'a>` does not
 /// keep `owner` borrowed, so the caller can still pass `owner` on mutably.
-pub(crate) fn make_build_ctx<'a, V, A>(
-    core: &ElementCore<V, A>,
-    owner: &crate::ElementOwner<'a>,
-) -> LiveBuildContextChoice<'a>
-where
-    V: Clone + 'static,
-    A: ElementArity,
-{
-    live_build_ctx(core.state(), owner)
-}
-
-/// The view-independent body of [`make_build_ctx`].
-fn live_build_ctx<'a>(
+pub(super) fn make_build_ctx<'a>(
     core: &CoreState,
     owner: &crate::ElementOwner<'a>,
 ) -> LiveBuildContextChoice<'a> {
@@ -775,46 +766,25 @@ where
         core: &mut ElementCore<V, A>,
         owner: &mut crate::ElementOwner<'_>,
     ) -> crate::view::ChildViews {
-        if !super::behavior_commons::should_build_with_trace(core, "StatelessBehavior") {
-            return crate::view::ChildViews::none();
-        }
-        // Live tree-backed context inside a `build_scope` drain. Held
-        // in a local so the `&dyn BuildContext` outlives the `catch_unwind`
-        // closure below; it borrows the tree/sink, not `owner`, so the
-        // mutable `owner` reborrow for `build_or_recover` is still free.
-        let ctx_choice = make_build_ctx(core, owner);
-        let ctx = ctx_choice.as_ctx();
-        // One handle on the shared view serves `provide` and `build`, taken before the
-        // reactive phase is armed: between the two hooks nothing the author
-        // wrote runs (no `Clone`, no `Drop`), so the phase `publish_provided`
-        // arms is always handed to `build_or_recover_begun`. The children
-        // this build returns mount under what is published here.
-        let view = std::rc::Rc::clone(core.shared_view());
-        publish_provided(&mut self.publication, core, owner, |values| {
-            view.provide(ctx, values);
-        });
-        // The user `build()` is wrapped in `catch_unwind`: a panicking
-        // build is caught and substituted with the registered
-        // `ErrorView`. The catch covers ONLY the build expression — the
-        // `view` borrow is moved into the closure so nothing of `core`
-        // is mutated under the catch.
-        let child_view = super::behavior_commons::build_or_recover_begun(
-            core,
+        build_stateless(
+            core.building(),
+            &mut self.publication,
             owner,
-            "StatelessElement",
-            move || {
-                // `view.build(ctx)` returns `impl IntoView` that may
-                // capture closure-local borrows of `view`/`ctx` (Rust 2024
-                // RPITIT default). We consume the opaque value through
-                // `IntoView::into_view()` inside the closure body — the
-                // resulting `<R as IntoView>::View` is `'static`, and
-                // erasing it produces an owned `BoxedView` with no
-                // escaping borrows for `catch_unwind` to return.
-                let opaque = view.build(ctx);
-                BoxedView::new(IntoView::into_view(opaque))
-            },
-        );
-        super::behavior_commons::single_child_views(core, child_view, "StatelessBehavior")
+            &StatelessHooks(core.view()),
+        )
+    }
+}
+
+/// What a [`StatelessView`]'s author wrote, for the shared build.
+struct StatelessHooks<'a, V>(&'a V);
+
+impl<V: StatelessView> BuildHooks for StatelessHooks<'_, V> {
+    fn provide(&self, ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+        self.0.provide(ctx, values);
+    }
+
+    fn build(&self, ctx: &dyn BuildContext) -> BoxedView {
+        BoxedView::new(IntoView::into_view(self.0.build(ctx)))
     }
 }
 
@@ -1035,75 +1005,16 @@ where
         core: &mut ElementCore<V, A>,
         owner: &mut crate::ElementOwner<'_>,
     ) -> crate::view::ChildViews {
-        // Live tree-backed context inside a `build_scope` drain. One
-        // context serves both the first-build `init_state` and the `build`
-        // below; it borrows the tree/sink, not `owner`/`self`, so the later
-        // mutable reborrows stay free.
-        let ctx_choice = make_build_ctx(core, owner);
-        let ctx = ctx_choice.as_ctx();
-
-        // Create and initialize the state on first build — must run before
-        // the `should_build` guard so a freshly-mounted `StatefulView` calls
-        // `create_state` and `init_state` exactly once even if the element is
-        // clean. Both run from the element's current view, so an update that
-        // reached the element before this build is already in the state.
-        if self.state.is_none() {
-            let lifecycle_ctx = ctx_choice.as_lifecycle_ctx();
-            let view = core.view();
-            let state = first_state(core, owner, "initializing StatefulElement", || {
-                let mut state = view.create_state(lifecycle_ctx);
-                state.init_state(lifecycle_ctx);
-                state
-            });
-            self.state = Some(state);
-        }
-
-        if !super::behavior_commons::should_build_with_trace(core, "StatefulBehavior") {
-            return crate::view::ChildViews::none();
-        }
-        if self.apply_pending {
-            let state = self.initialized_state();
-            armed_state_hook(
-                core,
-                owner,
-                LifecycleHook::ApplyView,
-                "applying the view to StatefulElement",
-                || state.apply_view(core.view(), ctx_choice.as_ctx()),
-            );
-            self.apply_pending = false;
-        }
-        // One handle on the shared view serves `provide` and `build`, taken before the
-        // reactive phase is armed: between the two hooks nothing the author
-        // wrote runs (no `Clone`, no `Drop`), so the phase `publish_provided`
-        // arms is always handed to `build_or_recover_begun`. The children
-        // this build returns mount under what is published here.
-        let view = std::rc::Rc::clone(core.shared_view());
-        let state = self
-            .state
-            .as_ref()
-            .expect("BUG: an initialized StatefulElement holds the state its first build created");
-        publish_provided(&mut self.publication, core, owner, |values| {
-            state.provide(&view, ctx, values);
-        });
-        // The user `ViewState::build` is wrapped in `catch_unwind`: a
-        // panicking build is caught and substituted with the registered
-        // `ErrorView`. The catch covers ONLY the build expression — the
-        // `view` borrow is moved into the closure (cloned) and `state` is
-        // captured by reference, independent of `core`.
-        let child_view = super::behavior_commons::build_or_recover_begun(
-            core,
+        build_stateful(
+            core.building(),
+            &mut self.publication,
+            &mut self.apply_pending,
             owner,
-            "StatefulElement",
-            move || {
-                // See `StatelessBehavior::build_into_views` for the
-                // RPITIT-capture rationale — consume the opaque
-                // `impl IntoView` inside the closure body to erase an owned
-                // `BoxedView` for the `catch_unwind` return.
-                let opaque = state.build(&view, ctx);
-                BoxedView::new(IntoView::into_view(opaque))
+            &mut StatefulHooks {
+                view: core.view(),
+                state: &mut self.state,
             },
-        );
-        super::behavior_commons::single_child_views(core, child_view, "StatefulBehavior")
+        )
     }
 
     /// Run `ViewState::dispose` under a containment catch so a user panic
@@ -1186,11 +1097,11 @@ where
         }
         let state = self.initialized_state();
         armed_state_hook(
-            core,
+            core.building(),
             owner,
             LifecycleHook::Activate,
             "activating StatefulElement",
-            || state.activate(),
+            &mut || state.activate(),
         );
     }
 
@@ -1270,14 +1181,54 @@ where
         let Some(state) = self.state.as_mut() else {
             return;
         };
-        let ctx_choice = make_build_ctx(core, owner);
+        let ctx_choice = make_build_ctx(core.state(), owner);
         armed_state_hook(
-            core,
+            core.building(),
             owner,
             LifecycleHook::DidChangeDependencies,
             "notifying StatefulElement dependency change",
-            || state.did_change_dependencies(ctx_choice.as_lifecycle_ctx()),
+            &mut || state.did_change_dependencies(ctx_choice.as_lifecycle_ctx()),
         );
+    }
+}
+
+/// What a [`StatefulView`]'s author wrote, for the shared build.
+struct StatefulHooks<'a, V: StatefulView> {
+    view: &'a V,
+    state: &'a mut Option<V::State>,
+}
+
+impl<V: StatefulView> StatefulHooks<'_, V> {
+    const STARTED: &'static str =
+        "BUG: an initialized StatefulElement holds the state its first build created";
+}
+
+impl<V: StatefulView> BuildHooks for StatefulHooks<'_, V> {
+    fn provide(&self, ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+        let state = self.state.as_ref().expect(Self::STARTED);
+        state.provide(self.view, ctx, values);
+    }
+
+    fn build(&self, ctx: &dyn BuildContext) -> BoxedView {
+        let state = self.state.as_ref().expect(Self::STARTED);
+        BoxedView::new(IntoView::into_view(state.build(self.view, ctx)))
+    }
+}
+
+impl<V: StatefulView> StateHooks for StatefulHooks<'_, V> {
+    fn is_started(&self) -> bool {
+        self.state.is_some()
+    }
+
+    fn start(&mut self, ctx: &dyn LifecycleContext) {
+        let mut state = self.view.create_state(ctx);
+        state.init_state(ctx);
+        *self.state = Some(state);
+    }
+
+    fn apply_view(&mut self, ctx: &dyn BuildContext) {
+        let state = self.state.as_mut().expect(Self::STARTED);
+        state.apply_view(self.view, ctx);
     }
 }
 
