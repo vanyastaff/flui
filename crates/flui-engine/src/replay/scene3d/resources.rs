@@ -681,6 +681,67 @@ mod tests {
         assert_eq!(ledger.measure(&mut [&mut resources]).transient, 0);
     }
 
+    /// The ledger's order drops the environment map unused the longest, its bytes and the kept
+    /// group that names it, and leaves the one drawn since; a map drawn again is uploaded once.
+    ///
+    /// Red-check: drop `forget_scene_groups` from `evict_cached` and a group outlives the map it
+    /// names; answer the newest map from `drop_oldest` and the wrong one goes.
+    #[test]
+    fn the_environment_map_unused_the_longest_is_evicted_with_its_group() {
+        let Some((device, queue)) =
+            crate::tests::support::try_test_device_and_queue("Scene3d environment eviction")
+        else {
+            return;
+        };
+        let mut resources = Scene3dResources::new(&device);
+        let pipelines = crate::replay::scene3d::Scene3dPipelines::try_new(
+            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
+            wgpu::TextureFormat::Rgba8Unorm,
+        )
+        .expect("the test device draws 3D");
+        let map = |level: u8| {
+            let pixel = flui_painting::paint::Image::from_rgba8(1, 1, vec![level, 0, 0, 255]);
+            EnvironmentMap::try_from_equirect(&pixel).expect("a pixel is a panorama")
+        };
+        let (old, new) = (map(1), map(2));
+        let bytes = 4 * old.texels().len() as u64;
+        let mut ledger = crate::resources::memory::MemoryLedger::default();
+
+        ledger.advance_tick();
+        resources.begin_draw(ledger.tick());
+        let shadow = resources.ensure_shadow_map(&device);
+        let dfg = resources.ensure_fallbacks(&device, &queue).dfg.clone();
+        let environment = resources.ensure_environment(&device, &queue, &old);
+        let region = resources.frame_data.write(&device, &queue, &[0; 1024]);
+        let binding = SceneBinding {
+            buffer: region.buffer,
+            shadow,
+            environment,
+        };
+        let layouts = super::super::bindings::GroupLayouts {
+            pipelines: &pipelines,
+            samplers: &resources.samplers,
+        };
+        let _ = resources
+            .bind_groups
+            .scene(&device, &layouts, &binding, &dfg);
+
+        ledger.advance_tick();
+        resources.begin_draw(ledger.tick());
+        let kept = resources.ensure_environment(&device, &queue, &new);
+        let _ = resources.take_texture_creations();
+        assert_eq!(resources.environments.bytes(), 2 * bytes);
+
+        let freed = resources.evict_oldest(MemoryClass::Cache, ledger.tick(), u64::MAX);
+        assert_eq!(freed.bytes, bytes, "the map this draw uses stays");
+        assert_eq!(resources.environments.bytes(), bytes);
+        assert_eq!(resources.bind_groups.held_groups(), (false, 0, false));
+        assert_eq!(resources.ensure_environment(&device, &queue, &new), kept);
+        assert_eq!(resources.take_texture_creations(), 0);
+        let _ = resources.ensure_environment(&device, &queue, &old);
+        assert_eq!(resources.take_texture_creations(), 1);
+    }
+
     /// A frame buffer replaced by a larger one takes the kept groups over
     /// the old one along at the next scene, the shadow group included, so
     /// the old buffer is freed once the frame that used it has run.

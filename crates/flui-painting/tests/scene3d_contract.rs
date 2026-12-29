@@ -9,9 +9,9 @@ use flui_painting::{
     Canvas,
     paint::Paint,
     scene3d::{
-        Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, GlbError,
-        MAX_SURFACE_DEPTH, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d, RadianceSh9, Ray3d,
-        Scene3d, SpotLight3d, SurfacePicture, Vertex3d,
+        Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, EnvironmentMap,
+        GlbError, MAX_SURFACE_DEPTH, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d,
+        RadianceSh9, Ray3d, Scene3d, SpotLight3d, SurfacePicture, Vertex3d,
     },
     styling::Color,
 };
@@ -551,6 +551,14 @@ pub fn content_hash_follows_equality_and_every_builder() {
             .with_lights(vec![light])
             .with_instance(instance(&mesh, change(material())))
     };
+    // One radiance, so the scenes differ in what they reflect alone.
+    let reflecting = |halves: [u8; 8]| {
+        let map = EnvironmentMap::try_from_equirect(&Image::from_rgba8(2, 1, halves.to_vec()))
+            .expect("two pixels are a panorama");
+        let mut light = EnvironmentLight3d::from_map(map, 0.75);
+        light.radiance = EnvironmentLight3d::default().radiance;
+        light
+    };
     let mut variants = vec![
         (
             "camera eye",
@@ -615,6 +623,18 @@ pub fn content_hash_follows_equality_and_every_builder() {
             first
                 .clone()
                 .with_environment(EnvironmentLight3d::new([1.0; 3], [0.0; 3], 0.5)),
+        ),
+        (
+            "environment reflection",
+            first
+                .clone()
+                .with_environment(reflecting([255, 0, 0, 255, 0, 0, 255, 255])),
+        ),
+        (
+            "environment reflection turned round",
+            first
+                .clone()
+                .with_environment(reflecting([0, 0, 255, 255, 255, 0, 0, 255])),
         ),
         (
             "base colour",

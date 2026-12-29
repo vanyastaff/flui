@@ -3,9 +3,10 @@
 
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{
+    paint::Image,
     scene3d::{
-        Camera3d, EnvironmentLight3d, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d,
-        RadianceSh9, Scene3d, SpotLight3d,
+        Camera3d, EnvironmentLight3d, EnvironmentMap, Mesh3d, MeshInstance3d, PbrMaterial,
+        PointLight3d, RadianceSh9, Scene3d, SpotLight3d,
     },
     styling::Color,
 };
@@ -253,6 +254,78 @@ fn spherical_harmonic_radiance_lights_each_face_by_its_normal() {
             "the face toward {sign}X: {got:?} against {want}"
         );
     }
+}
+
+/// A smooth metal mirrors its surroundings: under a map that is red toward `+X`, green toward
+/// `+Y`, blue behind the camera and nothing elsewhere, each pixel shows the channels its reflected
+/// ray meets, times the light's intensity and the DFG terms, with a sharp edge between them. The
+/// roughest metal shows the same three without an edge.
+///
+/// Red-check: read `n` in place of `r_dir` in `pbr.wgsl` and no edge crosses the quad; leave the
+/// intensity out and every channel is too bright; read level zero at every roughness and the rough
+/// metal has the smooth one's edge; swap the first two faces in `upload` and left and right swap.
+#[test]
+fn a_smooth_metal_mirrors_the_environment_map_and_a_rough_one_blurs_it() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let intensity = 0.5;
+    let light = EnvironmentLight3d::from_map(three_sided_room(), intensity);
+    let shown = |roughness: f32| {
+        let scene = unlit(front_orthographic())
+            .with_environment(light.clone())
+            .with_instance(MeshInstance3d::new(
+                Mesh3d::quad(3.4, 2.2),
+                PbrMaterial::from_color(Color::WHITE, roughness).metallic(1.0),
+                Matrix4::IDENTITY,
+            ));
+        render_160x100(&renderer, scene)
+    };
+    let smooth = shown(0.04);
+    for x in [10, 40, 70, 74, 85, 89, 120, 150] {
+        for y in [10, 44, 55, 90] {
+            let view = normalize(sub(EYE, world_at(x, y)));
+            let [scale, bias] = sample_dfg(view[2], 0.04);
+            let lit = shaded_channel(intensity * (scale + bias));
+            // The quad faces the camera, so the ray leaves it as the view came, mirrored.
+            let ray = [-view[0], -view[1], view[2]];
+            let got = pixel_at(&smooth, 160, x, y);
+            for channel in 0..3 {
+                let want = if ray[channel] > 0.0 { lit } else { 0.0 };
+                assert!(
+                    (f32::from(got[channel]) - want).abs() <= 3.0,
+                    "channel {channel} at ({x}, {y}): {got:?} against {want}"
+                );
+            }
+        }
+    }
+    let rough = shown(1.0);
+    let red = |x: u32| i32::from(pixel_at(&rough, 160, x, 50)[0]);
+    assert!(
+        red(150) > red(10) + 20 && (red(85) - red(74)).abs() <= 8 && red(10) > 20,
+        "a rough metal shows no edge: {} {} {} {}",
+        red(10),
+        red(74),
+        red(85),
+        red(150)
+    );
+}
+
+/// The map whose radiance is one in red toward `+X`, in green toward `+Y` and in blue toward `+Z`.
+fn three_sided_room() -> EnvironmentMap {
+    let (width, height) = (256_u32, 128_u32);
+    let mut pixels = Vec::new();
+    for row in 0..height {
+        for column in 0..width {
+            // The centre column looks along `-Z` and the ones to its right toward `+X`.
+            let right = column >= width / 2;
+            let behind = !(width / 4..width * 3 / 4).contains(&column);
+            pixels.extend([right, row < height / 2, behind].map(|lit| u8::from(lit) * 255));
+            pixels.push(255);
+        }
+    }
+    EnvironmentMap::try_from_equirect(&Image::from_rgba8(width, height, pixels))
+        .expect("a panorama filters")
 }
 
 /// A thousand instances of one quad on a 40 by 25 grid, alternate cells

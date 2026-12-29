@@ -338,6 +338,3 @@ fn content_hash(face: u32, texels: &[u32], radiance: &RadianceSh9) -> u64 {
     }
     hasher.finish()
 }
-
-#[cfg(test)]
-mod tests;
