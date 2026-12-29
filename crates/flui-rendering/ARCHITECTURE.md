@@ -1609,9 +1609,15 @@ window's coordinates. A clip that stays put cuts, as the window's edge does. A v
 held to what it is so far, and the viewport's own extent is followed from there. The clip a sliver puts on
 its children is the edge of a pinned header or of the viewport, so it goes with the scroll position
 along that axis. A popup has a surface of its own, and nothing above it cuts.
-A viewport is taken to bring any part of its content into all of its length: a pinned header's height and
-content no scroll position reaches are not taken off, so the audit may pass a target there
-([#4939](https://github.com/vanyastaff/flui/issues/4939)).
+A viewport is taken to bring any part of its content into its length, less what the headers pinned
+before the target keep covered. Content no scroll position reaches is not taken off, so the audit may
+pass a target there.
+
+What is pinned before a node has one source, which a reveal reads too: `PipelineOwner::pinned_before`
+asks the parent (`RenderObject::pinned_before_child`), which names the children laid out before it or
+the extent of a sticky row, and each such child says in `SliverGeometry::pinned_extent` what it keeps
+covered once its end has passed. A sliver of another crate that pins itself or its children answers the
+same two questions, and no reader matches on its type.
 
 **Why.** The published rects are cut to what shows now, by every clip alike, so a row of which 4 px show
 reads as one 4 px high. Keeping a third rect a node, or marking which clip cut it, would be paid at each

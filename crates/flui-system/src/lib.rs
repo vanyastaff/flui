@@ -23,6 +23,8 @@
 //! - **The OS**: [`os::Os`], what the system is.
 //! - **Secrets**: [`secrets::Secrets`], tokens and passwords the system keeps
 //!   for the application under the user's key.
+//! - **Spelling**: the system's spell checker, behind the handle every text field takes from the
+//!   contract crate ([`flui_platform::text::spelling::Spelling`]).
 //!
 //! An application registers [`SystemPlugin`]; a scenario registers
 //! `testing::ScriptedSystem` instead (feature `testing`).
@@ -64,6 +66,8 @@ pub mod sandbox;
 pub mod secrets;
 pub mod share;
 pub mod shortcuts;
+#[cfg(any(not(target_arch = "wasm32"), test, feature = "testing"))]
+mod spelling;
 pub mod status_icon;
 mod stored_name;
 pub mod taskbar;
@@ -160,5 +164,6 @@ fn platform_providers() -> providers::Providers {
         secrets: Refused(NotYetOnThisHost),
         notifications: Refused(NotYetOnThisHost),
         status_icons: Refused(NotYetOnThisHost),
+        spelling: Refused(NotYetOnThisHost),
     }
 }

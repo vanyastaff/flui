@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use flui_foundation::ValueKey;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::scene3d::{
@@ -16,7 +17,10 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
-use flui_widgets::{ColoredBox, GestureDetector, Positioned, Scene3dView, SizedBox, Stack};
+use flui_view::prelude::*;
+use flui_widgets::{
+    ColoredBox, GestureDetector, LayoutBuilder, Positioned, Scene3dView, SizedBox, Stack,
+};
 
 /// A sphere to the left (instance 0) and a unit cube in the middle (instance 1), seen from four
 /// units in front, lit by a point light: the corners of a square viewport show neither.
@@ -215,5 +219,232 @@ fn a_tap_on_a_button_drawn_on_a_mesh_reaches_the_button() {
     click(&mut t, 8.0, 8.0);
     assert_eq!(picks.borrow().len(), 1, "the background picks nothing");
     assert_eq!(presses.get(), 1, "the background reaches no button");
+    t.finish();
+}
+
+/// Two cards that cross at the middle of the view, turned either way about its upright axis:
+/// each is the nearer one on its own side.
+fn crossed_cards() -> Scene3d {
+    let card = |turn: f64| {
+        MeshInstance3d::new(
+            Mesh3d::quad(2.0, 1.0),
+            PbrMaterial::from_color(Color::WHITE, 0.5),
+            Matrix4::rotation_y(turn),
+        )
+    };
+    Scene3d::new(Camera3d::perspective(
+        [0.0, 0.0, 4.0],
+        [0.0, 0.0, 0.0],
+        std::f64::consts::FRAC_PI_4,
+    ))
+    .with_instance(card(0.6))
+    .with_instance(card(-0.6))
+}
+
+/// A card that counts its own taps in its state and reports the count.
+#[derive(Clone, StatefulView)]
+struct Counter {
+    report: Rc<Cell<u32>>,
+}
+
+struct CounterState {
+    taps: Rc<Cell<u32>>,
+}
+
+impl StatefulView for Counter {
+    type State = CounterState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> CounterState {
+        CounterState {
+            taps: Rc::default(),
+        }
+    }
+}
+
+impl ViewState<Counter> for CounterState {
+    fn build(&self, view: &Counter, _ctx: &dyn BuildContext) -> impl IntoView {
+        let (taps, report) = (Rc::clone(&self.taps), Rc::clone(&view.report));
+        GestureDetector::new()
+            .behavior(HitTestBehavior::Opaque)
+            .on_tap(move |_ctx| {
+                taps.set(taps.get() + 1);
+                report.set(taps.get());
+            })
+            .child(SizedBox::expand())
+    }
+}
+
+/// The crossed cards, each with a [`Counter`]. A tap beside them takes the counter of the first
+/// card away.
+#[derive(Clone, StatefulView)]
+struct Cards {
+    reports: [Rc<Cell<u32>>; 2],
+}
+
+struct CardsState {
+    first: Signal<bool>,
+}
+
+impl StatefulView for Cards {
+    type State = CardsState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> CardsState {
+        CardsState {
+            first: ctx.signal(true),
+        }
+    }
+}
+
+impl ViewState<Cards> for CardsState {
+    fn build(&self, view: &Cards, ctx: &dyn BuildContext) -> impl IntoView {
+        let first = self.first;
+        let card = |instance: usize| Counter {
+            report: Rc::clone(&view.reports[instance]),
+        };
+        let mut scene = Scene3dView::new(crossed_cards());
+        if first.get(ctx) {
+            scene = scene.surface(0, SURFACE, card(0));
+        }
+        Stack::new((
+            GestureDetector::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_tap(move |ctx| first.set(ctx, false))
+                .child(SizedBox::expand()),
+            scene.surface(1, SURFACE, card(1)),
+        ))
+    }
+}
+
+/// Each of two crossed cards takes the taps on the side where it is the nearer, and a card's
+/// state stays its own when the surface given before it is left out (ADR-0438 §4).
+#[test]
+fn a_tap_enters_the_nearer_of_two_crossed_cards_and_each_keeps_its_state() {
+    let reports: [Rc<Cell<u32>>; 2] = Default::default();
+    let counts = || [reports[0].get(), reports[1].get()];
+    let mut t = Tester::mount(Constrain::tight(Size::new(400.0, 400.0)).child(Cards {
+        reports: reports.clone(),
+    }));
+    // The card turned by a positive angle has its left side towards the camera.
+    click(&mut t, 150.0, 200.0);
+    click(&mut t, 150.0, 200.0);
+    assert_eq!(counts(), [2, 0], "the first card is nearer on the left");
+    click(&mut t, 250.0, 200.0);
+    assert_eq!(counts(), [2, 1], "the second is nearer on the right");
+
+    click(&mut t, 8.0, 8.0);
+    click(&mut t, 150.0, 200.0);
+    assert_eq!(counts(), [2, 1], "the first card shows no child any more");
+    click(&mut t, 250.0, 200.0);
+    assert_eq!(
+        counts(),
+        [2, 2],
+        "the second card's state is the one it had"
+    );
+    t.finish();
+}
+
+/// A [`Counter`] with a key.
+#[derive(Clone, StatelessView)]
+struct Keyed {
+    #[view(key)]
+    key: ValueKey<&'static str>,
+    counter: Counter,
+}
+
+impl StatelessView for Keyed {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.counter.clone()
+    }
+}
+
+/// Two keyed counters on the crossed cards, which change cards on a tap beside them.
+#[derive(Clone, StatefulView)]
+struct Exchanged {
+    reports: [Rc<Cell<u32>>; 2],
+}
+
+struct ExchangedState {
+    exchanged: Signal<bool>,
+}
+
+impl StatefulView for Exchanged {
+    type State = ExchangedState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> ExchangedState {
+        ExchangedState {
+            exchanged: ctx.signal(false),
+        }
+    }
+}
+
+impl ViewState<Exchanged> for ExchangedState {
+    fn build(&self, view: &Exchanged, ctx: &dyn BuildContext) -> impl IntoView {
+        let exchanged = self.exchanged;
+        let counter = |key: &'static str, index: usize| Keyed {
+            key: ValueKey::new(key),
+            counter: Counter {
+                report: Rc::clone(&view.reports[index]),
+            },
+        };
+        let (a, b) = if exchanged.get(ctx) { (1, 0) } else { (0, 1) };
+        Stack::new((
+            GestureDetector::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_tap(move |ctx| exchanged.set(ctx, true))
+                .child(SizedBox::expand()),
+            Scene3dView::new(crossed_cards())
+                .surface(a, SURFACE, counter("a", 0))
+                .surface(b, SURFACE, counter("b", 1)),
+        ))
+    }
+}
+
+/// A child with a key goes to another card with its state, where the children keep
+/// their order and their sizes and the cards they are bound to change.
+#[test]
+fn a_child_with_a_key_takes_its_state_to_another_card() {
+    let reports: [Rc<Cell<u32>>; 2] = Default::default();
+    let counts = || [reports[0].get(), reports[1].get()];
+    let mut t = Tester::mount(Constrain::tight(Size::new(400.0, 400.0)).child(Exchanged {
+        reports: reports.clone(),
+    }));
+    click(&mut t, 150.0, 200.0);
+    click(&mut t, 150.0, 200.0);
+    click(&mut t, 250.0, 200.0);
+    assert_eq!(counts(), [2, 1]);
+
+    click(&mut t, 8.0, 8.0);
+    click(&mut t, 250.0, 200.0);
+    assert_eq!(
+        counts(),
+        [3, 1],
+        "the first child is on the card at the right"
+    );
+    click(&mut t, 150.0, 200.0);
+    assert_eq!(counts(), [3, 2], "the second is on the card at the left");
+    t.finish();
+}
+
+/// The second child given for an instance is the one mounted.
+#[test]
+fn a_second_child_for_an_instance_replaces_the_first() {
+    let built = Rc::new(Cell::new([false; 2]));
+    let child = |index: usize| {
+        let built = Rc::clone(&built);
+        LayoutBuilder::new(move |_ctx, _constraints| {
+            let mut seen = built.get();
+            seen[index] = true;
+            built.set(seen);
+            SizedBox::expand()
+        })
+    };
+    let t = Tester::mount(
+        Constrain::tight(Size::new(400.0, 400.0)).child(
+            Scene3dView::new(surface_scene())
+                .surface(0, SURFACE, child(0))
+                .surface(0, SURFACE, child(1)),
+        ),
+    );
+    assert_eq!(built.get(), [false, true]);
     t.finish();
 }

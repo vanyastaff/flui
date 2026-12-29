@@ -389,9 +389,15 @@ the one a child node stores are read alike. A footprint of an entry of the conte
 but for what an effect a patch only composites again holds, which is folded once for both versions. Under
 a chain that is known content too far from the clip for one pixel to touch both is cut away, by a pixel's
 reach along each axis of the clip's space; a blur is in the content by then, as far as the renderer takes
-it on the surface, and a cut spends it; and a perspective bounds no reach and keeps the whole clip. A
+it on the surface, and a cut spends it. What is under a perspective is drawn flat, in the pixels of the
+space around the layer, and shown through its camera (ADR-0437 §2), so the chain is read in two parts:
+maps, clips, kernels and turned pixels inside the camera land in the flat picture, and the box of what they
+make, grown by the pixel its own grid can stand off the one around it and by the one a sample reads, is
+taken to the box of its projected corners. What stands behind the camera lands nowhere, and what crosses its plane has no bound but the clips outside
+the layer. A
 node's stored bound, which the cull and the footprint of a placed or slotted node read, keeps the strip
-however far the content is, and keeps whole a clip that cuts a blur or that a motion track turns. A
+however far the content is, and keeps whole a clip that cuts a blur or that a motion track turns. It has no
+bound across a camera, since how far the flat pixels show follows from the maps above the node. A
 follower's map counts as it resolves. A chain takes
 each transform as the renderer does, by what it makes of the plane: two turns out of the plane, one
 inside the other, flatten one after another and do not add up as their product would (ADR-0437). A

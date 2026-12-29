@@ -1,11 +1,12 @@
 //! [`PaintedControl`]: the states of a control and what it paints for them, for
-//! a control whose build reads no state (ADR-0423 §5).
+//! a control that reads its state colours at paint (ADR-0423 §5).
 //!
-//! The control writes `Selected` and `Disabled`, and the `InkWell` it builds
-//! writes `Hovered`, `Pressed` and the focus states on the same controller.
-//! What a family adds is how its painted values resolve ([`PaintedStyle`]).
-//! What draws it reads them from the source at paint and repaints for it, so a
-//! hover or a press repaints and builds nothing. The well resolves its overlay
+//! The control writes `Selected` and `Disabled`, and what it builds (an
+//! `InkWell`, or the pointer region of a field) writes the pointer's and the
+//! focus states on the same controller. What a family adds is how its values
+//! resolve ([`PaintedStyle`]). What draws it reads them from the source at
+//! paint and repaints for it, so a hover or a press repaints, and builds
+//! nothing unless a value the build reads moved. A well resolves its overlay
 //! itself.
 
 use std::cell::RefCell;
@@ -23,13 +24,19 @@ pub(crate) trait PaintedStyle: 'static {
     /// What is read at paint.
     type Painted: Copy + PartialEq + 'static;
 
+    /// What the build reads of the same resolution; `()` for a control whose
+    /// build reads no state. A state change that moves it builds the control
+    /// again (ADR-0423 §6).
+    type Composed: Clone + Default + PartialEq + 'static;
+
     /// What the source holds until the first build commits, before the
     /// render object that reads it is created.
     const UNRESOLVED: Self::Painted;
 
-    /// The painted values for the controller's `states`. The theme's resolvers,
-    /// which are application code, run in it.
-    fn resolve(&self, states: WidgetStates) -> Self::Painted;
+    /// The painted values for the controller's `states`, and what the build
+    /// reads of them. The theme's resolvers, which are application code, run
+    /// in it.
+    fn resolve(&self, states: WidgetStates) -> (Self::Painted, Self::Composed);
 }
 
 /// The style of the last build, `None` before the first.
@@ -41,23 +48,22 @@ pub(crate) type ControlSource<C> = StateSource<LastStyle<C>>;
 
 impl<C: PaintedStyle> StateStyle for LastStyle<C> {
     type Painted = C::Painted;
-    type Build = ();
-    type Built = ();
+    type Build = C::Composed;
+    type Built = C::Composed;
 
-    fn resolve(&self, states: &WidgetStates) -> (C::Painted, ()) {
-        let style = self.0.borrow();
-        (
-            style
-                .as_ref()
-                .map_or(C::UNRESOLVED, |style| style.resolve(*states)),
-            (),
+    fn resolve(&self, states: &WidgetStates) -> (C::Painted, C::Composed) {
+        self.0.borrow().as_ref().map_or_else(
+            || (C::UNRESOLVED, C::Composed::default()),
+            |style| style.resolve(*states),
         )
     }
 
-    fn record_build(&self, _previous: Option<()>, (): &()) {}
+    fn record_build(&self, _previous: Option<C::Composed>, build: &C::Composed) -> C::Composed {
+        build.clone()
+    }
 
-    fn needs_build((): &(), (): &()) -> bool {
-        false
+    fn needs_build(built: &C::Composed, build: &C::Composed) -> bool {
+        built != build
     }
 }
 
@@ -109,10 +115,11 @@ impl<C: PaintedStyle> PaintedControl<C> {
     ///
     /// The replaced style drops last: a theme's resolvers hold application
     /// values, whose `Drop` runs with the new values committed.
-    pub(crate) fn compose(&self, style: C) {
+    pub(crate) fn compose(&self, style: C) -> C::Composed {
         let replaced = self.source.style.0.replace(Some(style));
-        self.source.compose(&self.states);
+        let composed = self.source.compose(&self.states);
         drop(replaced);
+        composed
     }
 
     /// The controller the control's well shares.

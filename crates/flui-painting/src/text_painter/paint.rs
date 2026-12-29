@@ -9,11 +9,12 @@ use crate::typography::{
 };
 use flui_foundation::geometry::{Offset, Rect};
 
-use super::decoration::{self, Drawn, Fills, Pass, Ruled};
+use super::decoration::{self, Fills, Pass, Ruled};
 use super::footprint::Footprint;
 use super::{TextLayoutCache, TextPainter, built_once};
 use crate::canvas::Canvas;
-use crate::display_list::PlacedFills;
+use crate::display_list::{PlacedFills, UNFILLED};
+use crate::styling::Color;
 use crate::text_layout::drawn_fill;
 
 impl TextPainter {
@@ -203,7 +204,20 @@ impl TextPainter {
     /// Panics if [`layout`](super::TextPainter::layout) has not been
     /// called.
     pub fn paint(&self, canvas: &mut Canvas, offset: Offset<f64>) {
-        self.paint_with_decorations(canvas, offset, &[]);
+        self.paint_in(canvas, offset, UNFILLED, &[]);
+    }
+
+    /// Paints the text as [`paint`](Self::paint) does, with `color` in place
+    /// of black where its root and a span name no fill: a colour read at
+    /// paint, for which nothing is shaped (ADR-0423 §4). A root or a span that
+    /// names a fill keeps it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](super::TextPainter::layout) has not been
+    /// called.
+    pub fn paint_with_root_color(&self, canvas: &mut Canvas, offset: Offset<f64>, color: Color) {
+        self.paint_in(canvas, offset, color, &[]);
     }
 
     /// Paints the text as [`paint`](Self::paint) does, and draws each
@@ -212,20 +226,33 @@ impl TextPainter {
     /// fill of the glyphs it runs along unless it names a colour, and in the
     /// same order (ADR-0310 §5). An input method's composing region is drawn
     /// this way. A range's decoration is drawn beside any its span already
-    /// has, and along an ellipsis that stands for some of the range.
+    /// has, and along an ellipsis that stands for some of the range. The
+    /// ranges are in the order of the text and apart from each other.
     ///
     /// # Panics
     ///
     /// Panics if [`layout`](super::TextPainter::layout) has not been
     /// called.
-    #[expect(
-        clippy::expect_used,
-        reason = "documented precondition: `layout()` has run and the text is set"
-    )]
     pub fn paint_with_decorations(
         &self,
         canvas: &mut Canvas,
         offset: Offset<f64>,
+        ranges: &[(Range<usize>, TextDecoration)],
+    ) {
+        self.paint_in(canvas, offset, UNFILLED, ranges);
+    }
+
+    /// Paints the text, in `unfilled` where it names no fill, with the
+    /// decorations of `ranges` besides its own.
+    #[expect(
+        clippy::expect_used,
+        reason = "documented precondition: `layout()` has run and the text is set"
+    )]
+    fn paint_in(
+        &self,
+        canvas: &mut Canvas,
+        offset: Offset<f64>,
+        unfilled: Color,
         ranges: &[(Range<usize>, TextDecoration)],
     ) {
         // Check `text` first: it is the *root-cause* precondition.
@@ -242,23 +269,16 @@ impl TextPainter {
             .as_ref()
             .expect("BUG: TextPainter::layout() must be called before paint() — it reads the cached layout that layout() populates");
 
-        let fill = drawn_fill(text.style(), || cache.layout.box_of_text());
+        let fill = drawn_fill(text.style(), unfilled, || cache.layout.box_of_text());
         let mut stretches = std::borrow::Cow::Borrowed(&[][..]);
         if let Some(decor) = &cache.decor {
             decor.paint_backgrounds(canvas, &cache.layout, offset);
             decor.paint_shadows(canvas, &cache.layout, offset);
             stretches = decor.decorated(&cache.layout, &cache.fills, &fill);
         }
-        for (range, decoration) in ranges {
-            if range.is_empty() || decoration.is_none() {
-                continue;
-            }
-            stretches
-                .to_mut()
-                .extend(Ruled::along(&cache.layout, &|site| {
-                    let drawn = Drawn::of(*decoration, site.span, &cache.fills, &fill);
-                    drawn.filter(|_| site.is_in(range))
-                }));
+        let ranged = Ruled::along_ranges(&cache.layout, 0, ranges, &cache.fills, fill.color());
+        if !ranged.is_empty() {
+            stretches.to_mut().extend(ranged);
         }
         let spans = if stretches.iter().any(Ruled::takes_a_spans_gradient) {
             cache.fills.placed(&cache.layout)

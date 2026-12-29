@@ -9,8 +9,8 @@ use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::Alignment;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    BoundPress, IconTheme, IconThemeData, Intent, Press, SymbolEffect, WidgetState,
-    WidgetStateProperty, WidgetStates,
+    BoundPress, IconThemeData, Intent, Press, SymbolEffect, WidgetState, WidgetStateProperty,
+    WidgetStates,
 };
 use flui_sdk::{
     geometry::{EdgeInsets, Size},
@@ -19,7 +19,7 @@ use flui_sdk::{
 
 use crate::ThemeData;
 use crate::button_style::ButtonStyle;
-use crate::button_style_button::{ButtonStyleButtonCore, DefaultStyle, resolve_property};
+use crate::button_style_button::{ButtonStyleButtonCore, DefaultStyle};
 use crate::color_scheme::ColorScheme;
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::shape::MaterialShape;
@@ -76,63 +76,15 @@ pub(crate) const ICON_BUTTON_ICON_SIZE: f64 = 24.0;
 /// - `fixed_size`/`side` — unset, matching Flutter's own "// No default
 ///   fixedSize" comment and null `side` getter.
 ///
-/// # Icon color and size: threaded through `IconTheme`, not `ButtonStyle`
+/// # Icon color and size
 ///
-/// Flutter's M3 path folds `iconSize` into `ButtonStyle.iconSize` (a
-/// slot [`ButtonStyle`] does not carry — a named crate-wide omission, see
-/// [`ButtonStyle`]'s docs) and `foregroundColor` into `ButtonStyle.iconColor`
-/// (ditto), then `IconTheme.merge`s `iconColor ?? resolvedForegroundColor`
-/// around the child (`button_style_button.dart`'s `_ButtonStyleState.build`).
-/// Neither slot exists yet, so this type wraps `icon` in an [`IconTheme`]
-/// *before* handing it to `ButtonStyleButtonCore` — the same technique
-/// [`crate::app_bar::AppBar`] already uses to color its own icon/title
-/// content.
-///
-/// **Not an approximation of the resolved color — a real coalesce.** A
-/// naive port would hardcode `default_style`'s own foreground table here,
-/// silently dropping a caller's `.style(ButtonStyle { foreground_color: ...
-/// })` override (it would still reach `ButtonStyleButtonCore`'s
-/// `DefaultTextStyle`, but an `Icon` child reads `IconTheme`, not
-/// `DefaultTextStyle` — so the override would visibly do nothing to the
-/// icon). Instead, `build` resolves `self.style`'s `foreground_color`
-/// against `default_style`'s own, through the identical widget-then-default
-/// coalesce `crate::button_style_button::resolve_property` performs inside
-/// `ButtonStyleButtonCore` — both tiers are already in hand at `build` time,
-/// so no extra plumbing is needed to get the SAME answer
-/// `ButtonStyleButtonCore` would fold into `DefaultTextStyle`, just also fed
-/// into the icon's `IconTheme`.
-///
-/// The coalesce is resolved against a states set built from `disabled` and
-/// `selected` only (never a live, hover/press/focus-tracking one): standard
-/// `IconButton`'s `foreground_color` — whether the caller's override or the
-/// default table — depends only on `disabled`/`selected`, both of which come
-/// from the view, so that static snapshot is sufficient here.
-/// A caller whose override varies `foreground_color` by `Pressed`/`Hovered`/
-/// `Focused` would see that live variation reach `ButtonStyleButtonCore`'s
-/// `DefaultTextStyle` (for a `Text` child) but NOT this icon's `IconTheme`,
-/// which only re-resolves on `IconButton`'s own rebuilds — a named
-/// divergence, not silently dropped. `icon_size` is always the M3 default
-/// (`24.0`); no per-call override exists yet (`IconButton::icon_size` is a
-/// natural, additive follow-up).
-///
-/// **This divergence extends verbatim to the theme tier
-/// (`icon_button_theme`).** `theme_style`'s `foreground_color` is folded
-/// into the SAME `resolve_property` call as `self.style`'s, against the
-/// SAME static `disabled`-only snapshot — so a
-/// `Theme.icon_button_theme.style.foreground_color` that varies by
-/// `Pressed`/`Hovered`/`Focused` behaves identically to a state-varying
-/// widget-level override: the live variation reaches
-/// `ButtonStyleButtonCore`'s own `DefaultTextStyle`/`InkWell` (which DO hold
-/// a live, hover/press/focus-tracking `WidgetStatesController` — see
-/// `crate::button_style_button`'s docs) but this icon's `IconTheme` only
-/// ever sees the `disabled`/`selected` snapshot, never a live
-/// `Pressed`/`Hovered`/`Focused` re-resolution. Fixing this for real means
-/// sharing `ButtonStyleButtonCoreState`'s own `WidgetStatesController` with
-/// this icon color resolution — that controller is private to
-/// `button_style_button.rs` and created inside `ButtonStyleButtonCore`'s
-/// `create_state`, one layer below where `IconButton::build` runs, so there
-/// is no live states seam to read from at this call site today. A named
-/// divergence, not silently dropped, same as the widget-tier case above.
+/// Flutter folds `iconSize` and `iconColor` into `ButtonStyle` and merges them
+/// into the `IconTheme` around the child. [`ButtonStyle`] has neither slot: the
+/// core gives every icon in a button the resolved `foreground_color`, read at
+/// paint, so a foreground that varies by `Hovered`, `Pressed` or `Selected`
+/// repaints the icon whichever tier names it (ADR-0423 §4). This type adds the
+/// size, always the M3 default (`24.0`); an `IconButton::icon_size` is a
+/// natural, additive follow-up.
 ///
 /// # Toggle
 ///
@@ -290,42 +242,12 @@ impl IconButton {
             .as_ref()
             .and_then(|t| t.style.clone());
 
-        // A static enabled-or-disabled snapshot — see [`IconButton`]'s
-        // "Icon color and size" section for why that's sufficient for
-        // `foreground_color` specifically, and where it stops being exact.
-        let mut states = WidgetStates::NONE;
-        if press.is_none() {
-            states = states.with_state(WidgetState::Disabled);
-        }
-        if self.is_selected() {
-            states = states.with_state(WidgetState::Selected);
-        }
-
-        // The SAME widget-then-theme-then-default coalesce
-        // `ButtonStyleButtonCore` performs internally (`resolve_property`)
-        // — computed here too so a caller's `.style(ButtonStyle {
-        // foreground_color: .. })` override, OR a theme-configured
-        // `icon_button_theme`, reaches the icon's `IconTheme`, not just
-        // `DefaultTextStyle`. The default tier is the table's own
-        // `foreground_color`, read without building the table.
-        let icon_color = resolve_property(
-            &states,
-            self.style
-                .as_ref()
-                .and_then(|style| style.foreground_color.as_ref()),
-            theme_style
-                .as_ref()
-                .and_then(|style| style.foreground_color.as_ref()),
-            None,
-        )
-        .unwrap_or_else(|| default_foreground(&theme.color_scheme, &states));
-
-        let mut icon_theme = IconThemeData::default()
-            .color(icon_color)
-            .size(ICON_BUTTON_ICON_SIZE);
+        // The core gives the icon the button's foreground, read at paint; these
+        // fields are the icon's own.
+        let mut icons = IconThemeData::default().size(ICON_BUTTON_ICON_SIZE);
         let icon = match &self.selected_icon {
             Some(selected_icon) => {
-                icon_theme = icon_theme.symbol_effect(SymbolEffect::replace());
+                icons = icons.symbol_effect(SymbolEffect::replace());
                 if self.is_selected() {
                     selected_icon.clone()
                 } else {
@@ -334,14 +256,11 @@ impl IconButton {
             }
             None => self.icon.clone(),
         };
-        let themed_icon = IconTheme::new(icon_theme, icon);
-
-        let mut core = ButtonStyleButtonCore::new(
-            DefaultStyle::new(Rc::clone(&theme), default_style),
-            themed_icon.boxed(),
-        )
-        .style(self.style.clone())
-        .selected(self.selected);
+        let mut core =
+            ButtonStyleButtonCore::new(DefaultStyle::new(Rc::clone(&theme), default_style), icon)
+                .style(self.style.clone())
+                .selected(self.selected)
+                .icons(icons);
         if let Some(theme_style) = theme_style {
             core = core.theme_style(Rc::new(theme_style));
         }
@@ -351,9 +270,8 @@ impl IconButton {
     }
 }
 
-/// The default table's `foreground_color` for `states`: the one source both
-/// the table and the icon colour [`IconButton::build`] resolves read, so the
-/// build need not compute the whole table to colour its icon.
+/// The default table's `foreground_color` for `states`, which both
+/// the table and its tests read.
 fn default_foreground(colors: &ColorScheme, states: &WidgetStates) -> Color {
     if states.contains_state(WidgetState::Disabled) {
         colors.on_surface.with_opacity(0.38)

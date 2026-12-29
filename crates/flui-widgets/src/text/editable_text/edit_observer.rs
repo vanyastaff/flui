@@ -28,7 +28,7 @@ pub(in crate::text) struct EditObserver {
 }
 
 impl EditObserver {
-    pub(super) fn around<R>(&self, edit: impl FnOnce() -> R) -> R {
+    pub(in crate::text) fn around<R>(&self, edit: impl FnOnce() -> R) -> R {
         // The callback this edit is owed to is the one installed when it is
         // accepted: the edit notifies the controller's listeners, which may
         // rebuild the field and remove or replace `on_changed` before the

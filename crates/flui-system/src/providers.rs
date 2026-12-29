@@ -10,6 +10,7 @@ use flui_platform::capability::{
     Capability, CapabilityProvider, CapabilityRegistrar, ProviderContext,
 };
 use flui_platform::launch::LauncherCapability;
+use flui_platform::text::spelling::SpellingCapability;
 use flui_platform::{Unsupported, UnsupportedReason};
 
 use crate::autostart::AutostartCapability;
@@ -77,6 +78,7 @@ pub(crate) struct Providers {
     pub(crate) secrets: Provision<SecretCapability>,
     pub(crate) notifications: Provision<NotificationCapability>,
     pub(crate) status_icons: Provision<StatusIconCapability>,
+    pub(crate) spelling: Provision<SpellingCapability>,
 }
 
 impl Providers {
@@ -98,6 +100,7 @@ impl Providers {
             secrets,
             notifications,
             status_icons,
+            spelling,
         } = self;
         launcher.register(registrar);
         file_dialogs.register(registrar);
@@ -113,5 +116,6 @@ impl Providers {
         secrets.register(registrar);
         notifications.register(registrar);
         status_icons.register(registrar);
+        spelling.register(registrar);
     }
 }

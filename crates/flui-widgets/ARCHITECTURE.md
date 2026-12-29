@@ -3333,13 +3333,28 @@ the end of a motion is told. While there are no items the run keeps the one aske
 the last one told. A controller drives the wheel given it last, and the one before when that one leaves:
 in a rebuild that moves it, the wheel it leaves may let go before or after the other takes it.
 
+A looping wheel is the same wheel over 2^31 slots, begun beside slot 2^30 (`WheelRun`'s `Items::Loop`).
+A slot shows item `(slot - base) mod count` in turn `(slot - base) div count`. A change of the count or the
+order leaves the slot and its turn and moves `base`, so the wheel stands still. The sliver counts slots;
+`scroll/list_wheel/copies.rs` builds a slot's item, keys it by its turn and its own key, so that two copies
+in sight keep a state each, and announces it as its item in a set of `count`. Home and End ask
+`ScrollViewConfig::items`, which a looping wheel answers with the ends of its turn. The same items name
+the wheel's position for a platform (`RenderSemanticsAnnotations::with_scroll_items`). A reveal, by focus
+or by assistive technology, turns the wheel until the item that holds the target is in its middle, unless
+that item shows where the wheel would rest now (`PlaceOnWheel` in `scrollable.rs`); assistive technology
+then only stops a wheel in motion.
+
 Rows: `a_wheel_keeps_its_item_when_its_extent_changes` (at rest, in a notch, a turn, a fling and a
 drag), `a_motion_goes_on_where_the_change_leaves_its_item_its_place`,
 `a_wheel_whose_items_arrive_late_stands_on_its_initial_item`,
 `a_wheel_follows_its_items_key_when_the_order_changes`,
 `a_wheel_reports_its_selected_item_once_per_change`,
 `a_selected_item_the_data_loses_before_the_frame_is_not_told`,
-`a_controller_moved_to_another_mounted_wheel_drives_that_one`; in `flui-rendering`,
+`a_controller_moved_to_another_mounted_wheel_drives_that_one`,
+`a_looping_wheel_keeps_its_item_when_its_extent_count_or_loop_changes`,
+`a_looping_wheel_of_three_items_keeps_a_state_for_each_copy`,
+`an_assistive_reveal_centres_a_cut_off_wheel_item`, `focus_on_a_cut_off_wheel_item_centres_it`,
+`a_wheel_publishes_its_item_and_a_looping_one_no_pixel_position`; in `flui-rendering`,
 `an_offset_said_anew_is_published_and_heard_only_as_an_extent`.
 
 ### `PageView` reports page changes after the frame, in order

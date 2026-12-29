@@ -211,10 +211,14 @@ fn terminal_hit_test(_: Offset<f64>) -> DownHit {
     unreachable!("BUG: terminal Cancel never hit-tests")
 }
 
-/// A wheel or pan-zoom source: native hardware when reported, else the contact.
+/// What a scroll, a pinch or a swipe comes from: the device where it is reported, else the pointer.
+/// Two events of one source belong to one sequence whatever pointer each names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum SignalSource {
+#[non_exhaustive]
+pub enum SignalSource {
+    /// The device the platform reported.
     Device(DeviceId),
+    /// The pointer, of a platform that names no device.
     Pointer(PointerId),
 }
 
@@ -848,6 +852,15 @@ impl GestureBinding {
             .arena()
             .is_motion_latched(|pointer| self.contacts.contains(pointer))
             || self.pan_zooms.any_claimed()
+    }
+
+    /// Whether `scroll` on `surface` goes on with a sequence something already took: that gets it
+    /// though the pointer has left it since. For a host that shows the surface over content of its
+    /// own, which scrolls too.
+    #[must_use]
+    pub fn is_scroll_claimed(&self, surface: InputSurface, scroll: &ScrollEvent) -> bool {
+        let now = crate::events::interaction_now(self.clock.as_ref());
+        self.scrolls.is_claimed(surface, scroll, now)
     }
 
     /// The paths a hit test of this presentation walks into.

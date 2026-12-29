@@ -78,6 +78,23 @@ pub(super) enum ContactOutcome {
 }
 
 impl GestureBinding {
+    /// Whether `scroll` met something on `path` that could take the sequence it begins or goes on
+    /// with: a scroll target, or a recognizer a touchpad's pan drags. For a host that asks of a
+    /// scroll it has not delivered yet. A target that has nowhere to go counts too: only its own
+    /// answer to the delivered scroll says so.
+    #[must_use]
+    pub fn could_claim_scroll(scroll: &ScrollEvent, path: &HitTestResult) -> bool {
+        path.entries_with_scroll_targets().next().is_some()
+            || (opens_contact(scroll)
+                && path.path().iter().any(|entry| {
+                    entry.pointer_target.as_ref().is_some_and(|target| {
+                        target
+                            .lane_handle()
+                            .is_ok_and(|handle| handle.feeds_scroll_contacts(target))
+                    })
+                }))
+    }
+
     /// Open, move or end the contact of the scroll sequence `event` belongs to.
     pub(super) fn drive_scroll_contact(
         &self,

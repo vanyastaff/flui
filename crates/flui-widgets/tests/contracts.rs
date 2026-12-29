@@ -152,6 +152,7 @@ fn drag_and_drop() {
         "drag_and_drop",
         &[
             ("drag_and_drop::a_drag_drops_on_the_target_that_accepted_its_last_move", crate::drag_and_drop::a_drag_drops_on_the_target_that_accepted_its_last_move as fn()),
+            ("drag_and_drop::the_feedback_shows_over_a_popup", crate::drag_and_drop::the_feedback_shows_over_a_popup as fn()),
             ("drag_and_drop::a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it", crate::drag_and_drop::a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it),
             ("drag_and_drop::a_drag_the_os_takes_at_its_start_shows_no_feedback_in_the_window", crate::drag_and_drop::a_drag_the_os_takes_at_its_start_shows_no_feedback_in_the_window),
             ("drag_and_drop::escape_cancels_a_drag_in_its_window", crate::drag_and_drop::escape_cancels_a_drag_in_its_window),
@@ -378,6 +379,68 @@ fn undo_and_redo() {
             (
                 "editable_text_history::a_field_disabled_by_the_commit_keeps_it",
                 crate::editable_text_history::a_field_disabled_by_the_commit_keeps_it,
+            ),
+        ],
+    );
+}
+
+/// The spelling of a text field: which are checked, what they ask, which words they mark.
+#[test]
+fn spelling_of_a_field() {
+    run_cases(
+        "spelling_of_a_field",
+        &[
+            (
+                "editable_text_spelling::a_word_is_marked_once_it_is_written",
+                crate::editable_text_spelling::a_word_is_marked_once_it_is_written as fn(),
+            ),
+            (
+                "editable_text_spelling::an_edit_asks_about_its_line_alone",
+                crate::editable_text_spelling::an_edit_asks_about_its_line_alone,
+            ),
+            (
+                "editable_text_spelling::an_answer_finds_its_words_in_the_text_as_it_is_now",
+                crate::editable_text_spelling::an_answer_finds_its_words_in_the_text_as_it_is_now,
+            ),
+            (
+                "editable_text_spelling::only_a_field_the_user_writes_words_in_is_checked",
+                crate::editable_text_spelling::only_a_field_the_user_writes_words_in_is_checked,
+            ),
+            (
+                "editable_text_spelling::a_field_edited_again_waits_for_no_old_answer",
+                crate::editable_text_spelling::a_field_edited_again_waits_for_no_old_answer,
+            ),
+            (
+                "editable_text_spelling::a_text_that_was_hidden_is_never_checked",
+                crate::editable_text_spelling::a_text_that_was_hidden_is_never_checked,
+            ),
+            (
+                "editable_text_spelling::a_checker_that_never_answers_is_asked_again",
+                crate::editable_text_spelling::a_checker_that_never_answers_is_asked_again,
+            ),
+            (
+                "editable_text_spelling::a_menu_that_waited_opens_for_the_press_that_asked_for_it",
+                crate::editable_text_spelling::a_menu_that_waited_opens_for_the_press_that_asked_for_it,
+            ),
+            (
+                "editable_text_spelling::another_controller_is_checked_as_it_comes",
+                crate::editable_text_spelling::another_controller_is_checked_as_it_comes,
+            ),
+            (
+                "editable_text_spelling::a_word_that_is_learned_is_marked_no_more",
+                crate::editable_text_spelling::a_word_that_is_learned_is_marked_no_more,
+            ),
+            (
+                "editable_text_spelling::a_spelling_chosen_in_the_menu_replaces_the_word",
+                crate::editable_text_spelling::a_spelling_chosen_in_the_menu_replaces_the_word,
+            ),
+            (
+                "editable_text_spelling::the_menu_teaches_or_ignores_the_word",
+                crate::editable_text_spelling::the_menu_teaches_or_ignores_the_word,
+            ),
+            (
+                "editable_text_spelling::a_menu_waits_for_the_spellings_a_moment",
+                crate::editable_text_spelling::a_menu_waits_for_the_spellings_a_moment,
             ),
         ],
     );
@@ -1770,6 +1833,10 @@ fn animation_and_visibility() {
             ("animated_icon::reduced_motion_shows_the_target_frame", crate::animated_icon::reduced_motion_shows_the_target_frame),
             ("animated_icon::the_label_lives_on_the_icon", crate::animated_icon::the_label_lives_on_the_icon),
             ("animated_icon::icon_mirrors_under_rtl", crate::animated_icon::icon_mirrors_under_rtl),
+            ("live_color::text_that_names_no_colour_repaints_in_the_live_one", crate::live_color::text_that_names_no_colour_repaints_in_the_live_one),
+            ("live_color::an_animated_style_carries_the_live_colour", crate::live_color::an_animated_style_carries_the_live_colour),
+            ("live_color::a_replaced_colour_of_an_animated_style_does_not_animate", crate::live_color::a_replaced_colour_of_an_animated_style_does_not_animate),
+            ("live_color::icons_that_name_no_colour_repaint_in_the_live_one", crate::live_color::icons_that_name_no_colour_repaint_in_the_live_one),
             ("symbol_effect::each_effect_peaks_where_its_timing_says", crate::symbol_effect::each_effect_peaks_where_its_timing_says),
             ("symbol_effect::a_one_shot_effect_plays_per_change_and_repeat", crate::symbol_effect::a_one_shot_effect_plays_per_change_and_repeat),
             ("symbol_effect::a_repeating_effect_finishes_its_cycle_when_turned_off", crate::symbol_effect::a_repeating_effect_finishes_its_cycle_when_turned_off),

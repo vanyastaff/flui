@@ -155,6 +155,7 @@ mod appkit {
                 Ok::<_, Unsupported>(Os::new(AppleOs::new("macOS", version.components()), ctx))
             }),
             notifications: crate::apple::notifications::provision(links),
+            spelling: Provision::provided(crate::spelling::macos::provide),
             status_icons: Provision::provided(|ctx: &ProviderContext<'_>| {
                 let mtm = main_thread::<StatusIconCapability>()?;
                 Ok::<_, Unsupported>(StatusIcons::new(

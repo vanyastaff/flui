@@ -237,6 +237,18 @@ impl RenderNode {
         }
     }
 
+    /// What this node's render object keeps painted over the leading edge once the child in
+    /// `child_slot` is scrolled to it.
+    pub(crate) fn pinned_before_child(
+        &self,
+        child_slot: usize,
+        parent_data: Option<&dyn crate::parent_data::ParentData>,
+    ) -> crate::traits::PinnedBefore {
+        with_entry!(self, entry => {
+            entry.render_object().pinned_before_child(child_slot, parent_data)
+        })
+    }
+
     /// Returns a reference to the Box entry, if this is a Box node.
     #[inline]
     pub fn as_box(&self) -> Option<&RenderEntry<BoxProtocol>> {

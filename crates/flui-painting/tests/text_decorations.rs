@@ -380,6 +380,14 @@ pub(crate) fn a_decoration_takes_its_glyphs_colour_unless_it_names_one() {
             "glyphs {glyphs:?}, {decoration:?}"
         );
     }
+    let underlined = decorated(TextDecoration::UNDERLINE);
+    let painter = painter_of(&fonts, middle_span(underlined));
+    for (glyphs, wanted) in [(Color::RED, 1), (Color::TRANSPARENT, 0), (Color::BLUE, 1)] {
+        let mut canvas = Canvas::new();
+        painter.paint_with_root_color(&mut canvas, Offset::ZERO, glyphs);
+        let list = canvas.finish();
+        assert_eq!(bars(&list).len(), wanted, "glyphs painted in {glyphs:?}");
+    }
 }
 
 /// A colour-only change repaints a decoration that takes its glyphs' colour
@@ -451,6 +459,22 @@ pub(crate) fn adjacent_spans_with_one_decoration_draw_one_line() {
             "a second span in {second:?}: {lines:?}"
         );
     }
+    // Of a colour given at paint too, whichever the lines were first found for.
+    let named = TextSpan::styled("ab", decorated(TextDecoration::UNDERLINE))
+        .with_child(TextSpan::styled("cd", style().with_color(Color::RED)));
+    for first in [Color::RED, Color::BLUE] {
+        let painter = painter_of(&fonts, named.clone());
+        for glyphs in [first, Color::RED, Color::BLUE, Color::RED] {
+            let mut canvas = Canvas::new();
+            painter.paint_with_root_color(&mut canvas, Offset::ZERO, glyphs);
+            let wanted = if glyphs == Color::RED { 1 } else { 2 };
+            assert_eq!(
+                bars(&canvas.finish()).len(),
+                wanted,
+                "{first:?}, {glyphs:?}"
+            );
+        }
+    }
 }
 
 /// A decoration drawn over a byte range is the decoration a span over those
@@ -470,6 +494,21 @@ pub(crate) fn a_range_decoration_is_the_spans_decoration() {
         drawn(&list),
         drawn(&record(&spanned, at)),
         "a range's underline is a span's"
+    );
+    let wavy = TextDecoration::UNDERLINE.with_style(TextDecorationStyle::Wavy);
+    let two = TextSpan::styled("", style())
+        .with_child(TextSpan::styled("ab", decorated(wavy)))
+        .with_child(TextSpan::new("c"))
+        .with_child(TextSpan::styled("de", decorated(TextDecoration::UNDERLINE)))
+        .with_child(TextSpan::new("f"));
+    assert_eq!(
+        drawn(&ranged(&[
+            (0..2, wavy),
+            (2..2, TextDecoration::UNDERLINE),
+            (3..5, TextDecoration::UNDERLINE)
+        ])),
+        drawn(&record(&painter_of(&fonts, two), at)),
+        "each of several ranges has its own decoration"
     );
     for ranges in [
         vec![(2..2, TextDecoration::UNDERLINE)],
