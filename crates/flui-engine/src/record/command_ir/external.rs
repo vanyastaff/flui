@@ -14,6 +14,7 @@ use crate::{
         clip_slot::ClipSlot,
         ink::PixelBox,
         instancing::TextureInstance,
+        lens::PaneLens,
         stage_geometry::ShadowTile,
         texel_read::TexelRead,
     },
@@ -47,6 +48,9 @@ pub(crate) struct ShownBackdrop {
     pub(crate) run: u32,
     /// The root pixels the read writes, whole ones, so four samples cover them as one does.
     pub(crate) output: Rect<f64>,
+    /// The root pixels a pane of glass may read, wherever its clips cut it; `None` of one that shows
+    /// each pixel where it is.
+    pub(crate) reads: Option<Rect<f64>>,
 }
 
 /// A layer, a filter or a path shadow whose quads a segment draws, by its number among those of its frame
@@ -111,6 +115,7 @@ impl SealedSegment {
                 output: shown.output,
                 tint: [1.0; 4],
                 clip: slot.map(|slot| (slot, chain)),
+                lens: op.lens.as_ref(),
                 scissor: op.scissor,
             };
             if !segment.push_quad(quad, &mut run) {
@@ -223,6 +228,7 @@ struct Quad<'a> {
     /// Premultiplied, what the texture is multiplied by.
     tint: [f32; 4],
     clip: Option<(ClipSlot, &'a ClipChain)>,
+    lens: Option<&'a PaneLens>,
     scissor: ScissorRect,
 }
 
@@ -243,6 +249,7 @@ impl DrawSegment {
                     output: placed.output,
                     tint: placed.tint,
                     clip: (placed.clip.as_ref()).map(|(slot, chain)| (*slot, chain)),
+                    lens: None,
                     scissor: None,
                 };
                 // Each in a run of its own, which has one clip until runs are joined.
@@ -282,12 +289,19 @@ impl DrawSegment {
         else {
             return false;
         };
+        // Replay knows the texels once the texture is made.
+        let mut instance = TextureInstance::new(quad.output, [0.0; 4], quad.tint)
+            .with_read(TexelRead::WHOLE.blended(BlendMode::SrcOver))
+            .with_clip_id(clip);
+        if let Some(lens) = quad.lens {
+            let Some(shape) = self.clip_table.intern(lens.shape) else {
+                return false;
+            };
+            instance = lens.on(instance, shape);
+        }
         self.external_images.push_unbounded(ExternalImage {
             texture: quad.texture,
-            // Replay knows the texels once the texture is made.
-            instance: TextureInstance::new(quad.output, [0.0; 4], quad.tint)
-                .with_read(TexelRead::WHOLE.blended(BlendMode::SrcOver))
-                .with_clip_id(clip),
+            instance,
             scissor: quad.scissor,
         });
         run.kind = DrawRun::ExternalImage(run.kind.range().start..self.external_images.len());

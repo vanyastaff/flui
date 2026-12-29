@@ -44,15 +44,30 @@ pub(super) struct ShownImage {
     texture: TextureHandle,
     /// The root pixels it holds.
     holds: TexelMap,
+    /// Whether a pane of glass bends what it shows, which reads between the texels.
+    is_bent: bool,
 }
 
-/// A texture, and whether it is read between its texels: tiles of either kind may lie in one.
+/// A texture, and whether it is read between its texels: tiles of either kind may lie in one, and a
+/// pane that bends its backdrop beside one that does not.
 pub(super) type MadeKey = (TextureHandle, bool);
 
 impl ShownImage {
     fn key(&self) -> MadeKey {
-        (self.texture, self.holds.is_reduced())
+        // A blur that ends a chain leaves its last doubling to this read, and the tile of a wide
+        // shadow is coarser than the pixels.
+        (self.texture, self.is_bent || self.holds.is_reduced())
     }
+}
+
+/// The pipeline a quad that shows a texture made outside its segment is drawn by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuadShader {
+    Texels(TexelRoute),
+    /// The two planes of a Y'CbCr image.
+    Yuv,
+    /// A pane of glass over its backdrop.
+    Lens,
 }
 
 /// An open pass, and what the runs drawn in it read beside it.
@@ -79,6 +94,8 @@ pub(crate) struct TextureBatchDraw<'a> {
     pub range: Option<&'a ImageRangeBinding>,
     pub sampling: wgpu::FilterMode,
     pub scissor: ScissorRect,
+    /// Whether the quads are panes of glass that bend what they show (`record::lens`).
+    pub bends: bool,
 }
 
 /// What an image's texture binds through: the bind group of the atlas page of
@@ -571,6 +588,7 @@ impl GpuReplay {
                             range: range.as_ref(),
                             sampling: wgpu::FilterMode::Linear,
                             scissor: active_scissor,
+                            bends: false,
                         },
                         active_filter,
                         clip_table_binding,
@@ -604,6 +622,7 @@ impl GpuReplay {
                         range: range.as_ref(),
                         sampling: wgpu::FilterMode::Linear,
                         scissor: active_scissor,
+                        bends: false,
                     },
                     active_filter,
                     clip_table_binding,
@@ -622,6 +641,7 @@ impl GpuReplay {
                     range: range.as_ref(),
                     sampling: wgpu::FilterMode::Linear,
                     scissor: active_scissor,
+                    bends: false,
                 },
                 active_filter,
                 clip_table_binding,
@@ -665,19 +685,26 @@ impl GpuReplay {
         self.shown_images.clear();
         for image in draws {
             let graph = replay_resources.frame_graph();
-            let shown = graph.shown(&image.texture);
-            let shown = shown.map(|(step, holds)| {
+            let is_bent =
+                matches!(&image.texture, ExternalSource::Backdrop(shown) if shown.reads.is_some());
+            let shown = graph.shown(&image.texture).map(|(step, holds)| {
                 let texture = step.texture();
-                (step, ShownImage { texture, holds })
+                (
+                    step,
+                    ShownImage {
+                        texture,
+                        holds,
+                        is_bent,
+                    },
+                )
             });
             self.shown_images.push(shown.map(|(_, image)| image));
             let ExternalSource::Application(lease, sampling) = &image.texture else {
                 if let Some((step, shown_image)) = shown
                     && let Err(place) = self.place_of_binding(shown_image)
                 {
-                    // A blur that ends a chain leaves its last doubling to this read, and the tile of
-                    // a wide shadow is coarser than the pixels.
-                    let sampler = if shown_image.holds.is_reduced() {
+                    let (_, between_texels) = shown_image.key();
+                    let sampler = if between_texels {
                         &self.linear_sampler
                     } else {
                         &self.nearest_sampler
@@ -797,6 +824,12 @@ impl GpuReplay {
                 && let Some(shown) = shown
             {
                 instance.src_uv = shown.holds.uv(*output);
+                if let ExternalSource::Backdrop(ShownBackdrop {
+                    reads: Some(reads), ..
+                }) = &image.texture
+                {
+                    instance.near = shown.holds.middles_of(*reads);
+                }
             }
             let _ = self.texture_batch.add(instance);
         }
@@ -838,25 +871,32 @@ impl GpuReplay {
             pipelines,
             ..
         } = open;
-        // How the texels of the image at a place are read (`None` for the two planes of a Y'CbCr
-        // image), and through what; `None` for one that shows nothing.
+        // How the texels of the image at a place are read, and through what; `None` for one that shows
+        // nothing.
         let read_through = |at: usize| match &segment.external_images[at].texture {
             ExternalSource::Application(lease, sampling) => {
                 let key = (lease.allocation_key(), *sampling);
                 let captured = self.external_bindings.get(&key);
                 let captured = captured.expect("BUG: external binding was inserted");
-                let is_whole = lease.chroma().is_none();
-                let route = is_whole.then(|| lease.descriptor().alpha.route());
-                Some((route, &captured.binding))
+                let shader = match lease.chroma() {
+                    None => QuadShader::Texels(lease.descriptor().alpha.route()),
+                    Some(_) => QuadShader::Yuv,
+                };
+                Some((shader, &captured.binding))
             }
             ExternalSource::Backdrop(_) | ExternalSource::Content(..) => {
                 let shown = self.shown_images[at]?;
                 let place = self.place_of_binding(shown).ok()?;
-                Some((Some(TexelRoute::Sampled), &self.made_bindings[place].1))
+                let shader = if shown.is_bent {
+                    QuadShader::Lens
+                } else {
+                    QuadShader::Texels(TexelRoute::Sampled)
+                };
+                Some((shader, &self.made_bindings[place].1))
             }
         };
         let (vp_w, vp_h) = *size;
-        let mut active_route: Option<Option<TexelRoute>> = None;
+        let mut active_shader = None;
         let mut active_binding: Option<&wgpu::BindGroup> = None;
         let mut active_scissor: Option<TexelRect> = None;
 
@@ -876,11 +916,11 @@ impl GpuReplay {
             }
 
             let clamped = scissor_texels(*scissor, (vp_w, vp_h), self.attachment_origin);
-            if let (Some(rect), Some((route, binding))) = (clamped, read) {
-                if active_route != Some(route) {
+            if let (Some(rect), Some((shader, binding))) = (clamped, read) {
+                if active_shader != Some(shader) {
                     let (samples, depth_use) = (render_pass.samples(), render_pass.depth_use());
-                    render_pass.set_pipeline(match route {
-                        Some(route) => pipelines.texture_composite(
+                    render_pass.set_pipeline(match shader {
+                        QuadShader::Texels(route) => pipelines.texture_composite(
                             device,
                             TextureCompositeKey {
                                 blend: BlendKey::Fixed(BlendMode::SrcOver),
@@ -889,9 +929,10 @@ impl GpuReplay {
                                 depth_use,
                             },
                         ),
-                        None => pipelines.external_yuv(device, samples, depth_use),
+                        QuadShader::Yuv => pipelines.external_yuv(device, samples, depth_use),
+                        QuadShader::Lens => pipelines.lens(device, samples, depth_use),
                     });
-                    active_route = Some(route);
+                    active_shader = Some(shader);
                 }
                 if active_binding != Some(binding) {
                     render_pass.set_bind_group(1, binding, &[]);
@@ -962,6 +1003,7 @@ impl GpuReplay {
             range,
             sampling,
             scissor,
+            bends,
         } = draw;
         let ReplayContext {
             viewport_size,
@@ -1016,7 +1058,9 @@ impl GpuReplay {
                 self.texture_batch.as_bytes(),
             )
             .clone();
-        let pipeline = if filter_binding.is_some() {
+        let pipeline = if bends {
+            pipelines.lens(device, composite.samples, composite.depth_use)
+        } else if filter_binding.is_some() {
             pipelines.filtered_texture_composite(device, blend, route)
         } else {
             pipelines.texture_composite(device, composite)

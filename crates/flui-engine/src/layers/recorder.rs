@@ -360,6 +360,7 @@ impl Recorder<'_, '_> {
                     &filter,
                     layer.blend_mode(),
                     layer.group(),
+                    layer.lens(),
                 ) {
                     Ok(drawn) => {
                         kernels = drawn;

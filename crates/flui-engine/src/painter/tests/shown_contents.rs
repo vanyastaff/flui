@@ -14,7 +14,8 @@ use flui_foundation::geometry::{Point, RRect, Vec2};
 use flui_layer::BackdropGroupKey;
 use flui_painting::{
     paint::{
-        BlendMode, BlurStyle, Clip, FilterLength, ImageFilter, MaskFilter, Paint, Path, TileMode,
+        BlendMode, BlurStyle, Clip, FilterLength, GlassLens, ImageFilter, MaskFilter, Paint, Path,
+        TileMode,
     },
     styling::Color,
 };
@@ -68,6 +69,7 @@ fn contents_shown_by_a_segment_look_as_on_their_own() {
     let mut stage = Stage::new(SIZE);
     let (mut own_passes, mut shown_passes) = (0, 0);
     for seed in 1..=60 {
+        let has_lens = std::cell::Cell::new(false);
         let draw = |painter: &mut FramePainter| {
             let mut random = Numbers::new(seed);
             let group = BackdropGroupKey::new();
@@ -114,8 +116,18 @@ fn contents_shown_by_a_segment_look_as_on_their_own() {
                     }),
                     _ => {
                         let blur = ImageFilter::blur(FilterLength::new(3.0));
+                        let is_bent = random.below(2) == 0;
+                        has_lens.set(has_lens.get() || is_bent);
+                        let lens =
+                            is_bent.then(|| GlassLens::new(6.0).depth(FilterLength::new(5.0)));
                         painter
-                            .record_backdrop_filter(area, &blur, BlendMode::SrcOver, Some(&group))
+                            .record_backdrop_filter(
+                                area,
+                                &blur,
+                                BlendMode::SrcOver,
+                                Some(&group),
+                                lens.as_ref(),
+                            )
                             .expect("the backdrop records");
                     }
                 }
@@ -126,7 +138,10 @@ fn contents_shown_by_a_segment_look_as_on_their_own() {
         let own = frame(&mut stage, true, draw);
         let shown = frame(&mut stage, false, draw);
         let worst = farthest(&own.pixels, &shown.pixels);
-        assert!(worst.0 <= 1, "seed {seed}: {worst:?} levels off, x, y");
+        // The rim of a lens squeezes its backdrop, and with it what the two quads round apart in the
+        // place they read.
+        let near = if has_lens.get() { 2 } else { 1 };
+        assert!(worst.0 <= near, "seed {seed}: {worst:?} levels off, x, y");
         assert!(
             shown.work.render_passes <= own.work.render_passes,
             "seed {seed}"

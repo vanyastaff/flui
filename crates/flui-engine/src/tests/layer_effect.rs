@@ -1477,7 +1477,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
             );
             painter.begin_frame().expect("begin resized backdrop");
             painter
-                .record_backdrop_filter(bounds, filter, mode, None)
+                .record_backdrop_filter(bounds, filter, mode, None, None)
                 .expect("record resized backdrop");
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
@@ -1566,7 +1566,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
         }
         painter.begin_frame().expect("begin view-only refusal");
         painter
-            .record_backdrop_filter(output, filter, mode, None)
+            .record_backdrop_filter(output, filter, mode, None, None)
             .expect("record refusal");
         let texture = target();
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());

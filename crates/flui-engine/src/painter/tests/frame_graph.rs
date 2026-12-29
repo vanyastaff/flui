@@ -559,6 +559,7 @@ fn grouped_backdrop(
             &flui_painting::paint::ImageFilter::blur(flui_painting::paint::FilterLength::new(3.0)),
             BlendMode::SrcOver,
             Some(group),
+            None,
         )
         .expect("the backdrop records");
 }
@@ -662,7 +663,7 @@ fn runs_of_panes(boxes: &[Rect], filter: impl Fn(usize) -> ImageFilter) -> Vec<u
     let (mut painter, items) = lowered_onto((1920, 1080), |painter| {
         for (at, &pane) in boxes.iter().enumerate() {
             painter
-                .record_backdrop_filter(pane, &filter(at), BlendMode::SrcOver, Some(&group))
+                .record_backdrop_filter(pane, &filter(at), BlendMode::SrcOver, Some(&group), None)
                 .expect("the backdrop records");
         }
     });
@@ -767,6 +768,7 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
                     3.0,
                 )),
                 BlendMode::SrcOver,
+                None,
                 None,
             )
             .expect("the backdrop records");

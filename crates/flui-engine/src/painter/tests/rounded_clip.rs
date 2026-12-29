@@ -1213,7 +1213,7 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
             BACKDROP,
             Box::new(|painter, card| {
                 painter
-                    .record_backdrop_filter(card, &redden, BlendMode::SrcOver, None)
+                    .record_backdrop_filter(card, &redden, BlendMode::SrcOver, None, None)
                     .expect("the backdrop records");
             }),
         ),
@@ -1445,7 +1445,7 @@ fn a_group_cut_by_a_clip_keeps_its_content_in_place() {
         }),
         ("a backdrop", &pattern, &|painter| {
             painter
-                .record_backdrop_filter(PANEL, &blur, BlendMode::SrcOver, None)
+                .record_backdrop_filter(PANEL, &blur, BlendMode::SrcOver, None, None)
                 .expect("the backdrop records");
         }),
         ("a path's shadow", nothing, &|painter| {

@@ -194,9 +194,9 @@ struct ShadowLayout {
 #[derive(Clone, Copy, Debug)]
 struct GroupMember {
     item: usize,
-    /// The filter it was added to the group's runs as and what it writes, when
-    /// it writes.
-    shows: Option<(usize, Rect<f64>)>,
+    /// The filter it was added to the group's runs as, what it writes, when it writes, and what a
+    /// pane of glass reads.
+    shows: Option<(usize, Rect<f64>, Option<Rect<f64>>)>,
 }
 
 /// One copy of a backdrop and a run of a filter chain over it, which one
@@ -777,9 +777,10 @@ impl FrameGraphBuilder<'_> {
             };
             members.push(GroupMember {
                 item: at,
-                shows: geometry.draw.map(|draw| {
-                    let output = draw.output;
-                    (runs.add(at, draw, attachment, op_of), output)
+                shows: geometry.draw.and_then(|draw| {
+                    let reads = op.lens.is_some().then_some(draw.output);
+                    let output = draw.output.intersect(&geometry.shown)?;
+                    Some((runs.add(at, draw, attachment, op_of), output, reads))
                 }),
             });
         }
@@ -789,9 +790,10 @@ impl FrameGraphBuilder<'_> {
         });
         let mut makes = made..self.frame.backdrops.len() as u32;
         for GroupMember { item, shows } in members.drain(..) {
-            let shows = shows.map(|(filter, output)| ShownBackdrop {
+            let shows = shows.map(|(filter, output, reads)| ShownBackdrop {
                 run: runs.place(filter),
                 output: pixels_centred_in(output),
+                reads,
             });
             let makes = std::mem::replace(&mut makes, 0..0);
             let stage = self.push_plan(StagePlan::Backdrop { makes, shows });
