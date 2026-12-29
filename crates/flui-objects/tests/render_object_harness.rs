@@ -271,7 +271,7 @@ use flui_interaction::pointer::{
 };
 use flui_interaction::pointer::{InteractionLane, PathClipTarget};
 use flui_interaction::pointer::{MouseTracker, PointerMotionKind};
-use flui_layer::{LayerLink, LeaderClip};
+use flui_layer::{Layer, LayerLink, LeaderClip};
 use flui_objects::TrackSize;
 use flui_objects::*;
 use flui_painting::{Alignment, BoxFit, BoxShape, ImagePlacement};
@@ -5306,7 +5306,12 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
             "the settled track stated again"
         );
 
-        assert_eq!(change(&mut run, state(&moved(5.0, 12.0))), layer);
+        let elsewhere = change(&mut run, state(&moved(5.0, 12.0)));
+        assert_eq!(elsewhere, layer | Impact::SEMANTICS);
+        assert!(
+            !run.hit(20.0, 20.0).contains(&child),
+            "a hit meets the side at rest"
+        );
         assert_eq!(
             change::<S>(&mut run, |node| settled_at(node, TrackTime::REST)),
             Impact::NONE,
@@ -5327,7 +5332,8 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
             Some(Rect::from_xywh(0.0, 0.0, 40.0, 18.0)),
             "semantics hide what the shape at rest cuts off"
         );
-        assert_eq!(change(&mut run, state(&None)), layer);
+        assert_eq!(change(&mut run, state(&None)), layer | Impact::SEMANTICS);
+        assert!(run.hit(20.0, 20.0).contains(&child));
         assert_eq!(shapes(&run, TrackTime::REST), [card(5.0)]);
 
         for (lower, radius, impact) in [(5.0, 9.0, layer), (8.0, 9.0, layer | Impact::SEMANTICS)] {
@@ -5343,6 +5349,81 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
     }
     check(RenderAnimatedClipRRect::new, clip_rrects_at);
     check(RenderAnimatedClipRSuperellipse::new, clip_superellipses_at);
+}
+
+/// The colour of a container follows a track in its place until it rests, through two paints, one
+/// that states it and one that takes it off; without a colour there is nothing to draw it on.
+fn harness_container_states_the_track_of_its_colour() {
+    use flui_layer::{ColorTrack, CubicBezier, CubicBezierTrack, Layer, TrackTime};
+    use flui_rendering::RenderUpdateImpact as Impact;
+
+    fn change(run: &mut FrameRun, of: impl Fn(&mut RenderContainer) -> Impact) -> Impact {
+        let id = run.id("container");
+        let impact = Cell::new(Impact::NONE);
+        update_render_object::<RenderContainer>(run.owner_mut(), id, |node| {
+            impact.set(of(node));
+            impact.get()
+        });
+        run.pump();
+        impact.get()
+    }
+    let start = TrackTime::from_nanos(2_000_000_000);
+    let whole = Duration::from_millis(100);
+    let dims = |from: f64| {
+        let way = |from, to| {
+            CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, from, to)
+                .expect("a track")
+                .into()
+        };
+        ColorTrack::new([way(from, 0.0), way(0.0, 0.0), way(0.0, 0.0), way(1.0, 1.0)])
+    };
+    let mut run = RenderTester::mount(
+        box_node(RenderFlex::row()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
+                box_node(RenderContainer::new().with_color(Color::BLACK))
+                    .label("container")
+                    .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
+            ),
+        ),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let tints = |run: &FrameRun| {
+        let tree = run.layer_tree().expect("a painted frame");
+        (tree.iter())
+            .filter_map(|(_, node)| match node.layer() {
+                Layer::ColorFilter(filter) => filter.track().cloned(),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tints(&run), []);
+    let state = |track: Option<ColorTrack>| {
+        move |node: &mut RenderContainer| node.set_color_track(track.clone())
+    };
+    assert_eq!(change(&mut run, state(Some(dims(1.0)))), Impact::PAINT);
+    assert_eq!(tints(&run), [dims(1.0)]);
+    assert_eq!(change(&mut run, state(Some(dims(1.0)))), Impact::NONE);
+    assert_eq!(change(&mut run, |node| node.set_color(None)), Impact::PAINT);
+    assert_eq!(tints(&run), [], "no colour, no ink");
+    assert_eq!(change(&mut run, state(Some(dims(0.5)))), Impact::NONE);
+    let _ = change(&mut run, |node| node.set_color(Some(Color::BLACK)));
+    assert_eq!(tints(&run), [dims(0.5)]);
+
+    let half = start.saturating_add(whole / 2);
+    assert_eq!(run.owner_mut().settle_tracks(half), 0, "on its way");
+    assert_eq!(
+        run.owner_mut().settle_tracks(start.saturating_add(whole)),
+        1
+    );
+    run.pump();
+    assert_eq!(tints(&run), [], "the colour alone");
+    assert_eq!(
+        change(&mut run, state(Some(dims(0.5)))),
+        Impact::NONE,
+        "the settled track stated again"
+    );
+    assert_eq!(change(&mut run, state(None)), Impact::NONE);
 }
 
 /// Glass follows its animation, or a track in its place until it rests, through paints of its
@@ -9546,6 +9627,78 @@ fn harness_follower_layer_hit_tests_where_its_offset_content_paints() {
     assert_eq!(run.hit_first(35.0, 5.0), Some(run.id("follower_child")));
     assert_eq!(run.hit_first(15.0, 5.0), None);
 }
+
+/// A mounted follower of a name takes the link of the newest leader that claims it: a claim that is
+/// made or dropped marks it for paint, with no change of its configuration.
+///
+/// Fails where the claims do not mark the follower, an older claim does not come back, or a follower
+/// given another name listens to the one before.
+fn harness_follower_layer_follows_the_newest_claim() {
+    let claims = LinkClaims::new();
+    let follower = Mounted::new(RenderFollowerLayer::of_claims(claims.clone()));
+    let mut run = RenderTester::mount(box_node(follower).label("follower"))
+        .with_size(Size::new(300.0, 300.0))
+        .run_frame();
+    let followed = |run: &FrameRun| {
+        let tree = run.layer_tree().expect("the follower is painted");
+        tree.iter().find_map(|(_, node)| match node.layer() {
+            Layer::Follower(follower) => Some(follower.link()),
+            _ => None,
+        })
+    };
+    let vacant = followed(&run);
+    let older = claims.claim();
+    run.pump();
+    assert_eq!(followed(&run), Some(older.link()));
+    let newer = claims.claim();
+    run.pump();
+    assert_eq!(followed(&run), Some(newer.link()));
+    drop(newer);
+    run.pump();
+    assert_eq!(followed(&run), Some(older.link()), "the older stands");
+    drop(older);
+    run.pump();
+    assert_eq!(followed(&run), vacant, "nothing claims the name");
+
+    // Given another name, it hears of the leaders of that one.
+    let renamed = LinkClaims::new();
+    let id = run.id("follower");
+    let mut next = RenderFollowerLayer::of_claims(renamed.clone());
+    update_render_object::<Mounted<RenderFollowerLayer>>(run.owner_mut(), id, |follower| {
+        follower.update(&mut next)
+    });
+    run.pump();
+    let first = renamed.claim();
+    run.pump();
+    assert_eq!(followed(&run), Some(first.link()), "the other name");
+}
+
+/// A listener that panics when a name is claimed leaves it to the claim before, and the panic
+/// reaches the one that claims.
+///
+/// Fails where the refused claim stands, or tells the listener again while the panic unwinds, which
+/// aborts.
+fn harness_follower_layer_a_claim_a_listener_refuses_does_not_stand() {
+    let claims = LinkClaims::new();
+    let older = claims.claim();
+    let heard = Rc::new(Cell::new(0));
+    let listening = claims.listen(Rc::new({
+        let heard = Rc::clone(&heard);
+        move || {
+            heard.set(heard.get() + 1);
+            panic!("the listener refuses");
+        }
+    }));
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(claims.claim())));
+    assert!(refused.is_err(), "the panic reaches the caller");
+    assert_eq!(heard.get(), 1, "told once");
+    assert_eq!(claims.followed(), older.link());
+
+    drop(listening);
+    let newer = claims.claim();
+    assert_eq!(claims.followed(), newer.link(), "the next claim stands");
+}
+
 /// Under `LeaderClip::Hide` a follower whose leader is scrolled out of the
 /// clip around it takes no hit, and takes hits again once the leader is
 /// back inside; `Escape` keeps it wherever the leader is.
@@ -19305,6 +19458,14 @@ fn family_layer_links() {
                 harness_follower_layer_hit_tests_under_a_scaled_leader,
             ),
             (
+                "follower_layer_follows_the_newest_claim",
+                harness_follower_layer_follows_the_newest_claim,
+            ),
+            (
+                "follower_layer_a_claim_a_listener_refuses_does_not_stand",
+                harness_follower_layer_a_claim_a_listener_refuses_does_not_stand,
+            ),
+            (
                 "follower_layer_hides_with_a_clipped_leader",
                 harness_follower_layer_hides_with_a_clipped_leader,
             ),
@@ -19425,6 +19586,10 @@ fn family_semantics() {
             (
                 "animated_backdrop_blur_states_its_sample_and_its_track",
                 harness_animated_backdrop_blur_states_its_sample_and_its_track,
+            ),
+            (
+                "container_states_the_track_of_its_colour",
+                harness_container_states_the_track_of_its_colour,
             ),
             (
                 "animated_clip_states_its_sample_and_its_track",

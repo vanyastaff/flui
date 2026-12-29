@@ -1757,7 +1757,7 @@ watches it: `PipelineCell::watch_leader(link, lane) -> LeaderWatch`, a `Listenab
 `geometry() -> Option<LeaderGeometry>`. The watches live in a registry the cell and the owner
 share, so registering never checks the owner out, and an owner replaced through `with_mut` takes
 the cell's registry. After a paint's patch is applied, the owner reads the leaders the patch may have moved
-(`flui_layer::WatchedLeaders`, below) from the applied `SceneVersion`: `leader_size(link)`, and `leader_placement(link)`, which walks the
+(`flui_layer::WatchedLeaders`, below) from the applied `SceneVersion`: `leader(link)`, its layer with the size and the parts, and `leader_placement(link)`, which walks the
 leader's chain to the scene root once for a transform and a clip in the surface's device pixels.
 The leader's corner under that transform is its origin; `leader_origin(link)` walks the chain again
 only where the placement is refused, since a clip with no rect leaves the origin readable. A watch

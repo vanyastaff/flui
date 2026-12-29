@@ -646,3 +646,39 @@ pub fn a_field_of_many_lines_stands_tall_and_takes_breaks() {
         t.finish();
     }
 }
+
+/// An anchor given to a `TextField` marks its text: the place that is reported stands where the
+/// field inside the decoration draws the word.
+pub fn a_text_field_anchors_its_text() {
+    use flui_sdk::widgets::{AnchoredText, TextAnchor, TextAnchorObserver};
+
+    let word = TextAnchor::new();
+    let told = Rc::new(std::cell::RefCell::new(None));
+    let field = TextField::new(TextEditingController::with_text("alpha beta"))
+        .decoration(labelled())
+        .anchor(&word, AnchoredText::Range(6..10));
+    let hears = Rc::clone(&told);
+    let page = TextAnchorObserver::new(
+        &word,
+        move |_ctx, place| *hears.borrow_mut() = place,
+        Theme::new(ThemeData::light(), field),
+    );
+    let mut t = Tester::mount_in(page, window(300, 100));
+    let place = told.borrow().clone().expect("the word has a place");
+    let to_window = place.to_window.expect("nothing hides it");
+    let place = to_window.transform_rect(&place.bounds);
+    let fields = t
+        .frame()
+        .read_all::<RenderEditable, Rect>(|field| field.boxes_for_range(6..10)[0].rect);
+    let (geometry, drawn) = &fields[0];
+    let drawn = geometry
+        .to_window
+        .expect("it is placed")
+        .transform_rect(drawn);
+    assert!(
+        (place.left() - drawn.left()).abs() < 0.01
+            && (place.bottom() - drawn.bottom()).abs() < 0.01,
+        "{place:?}, not {drawn:?}"
+    );
+    t.finish();
+}

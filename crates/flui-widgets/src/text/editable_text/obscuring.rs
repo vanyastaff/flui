@@ -48,9 +48,10 @@ pub(super) const DEFAULT_OBSCURING_CHARACTER: char = '\u{2022}';
 /// controller can produce.
 ///
 /// Every offset in `offsets` sits at a grapheme boundary (the controller only
-/// ever produces those), so "clusters strictly before it" is the count that
-/// maps. Average and worst case O(clusters × offsets); `offsets` is three
-/// entries at its largest, so this is the single walk the mask needs either
+/// ever produces those, and an anchored place is floored to one), so "clusters
+/// strictly before it" is the count that maps. Average and worst case
+/// O(clusters × offsets); `offsets` is the caret, the selection and the few
+/// places the field anchors, so this is the single walk the mask needs either
 /// way.
 pub(in crate::text) fn obscure(text: &str, offsets: &mut [usize], mask: char) -> String {
     let mask_len = mask.len_utf8();

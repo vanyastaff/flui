@@ -31,11 +31,20 @@ const PATH_MAX_HALF_BOX: f32 = 0.5;
 const PATH_UPRIGHT: f32 = 1e-3;
 
 // The parts of the first word of a vertex's pieces (`FIRST_BITS`, `RIGHT`, `BOTTOM`,
-// `EVEN_ODD`).
+// `EVEN_ODD`, `HARD`).
 const PATH_FIRST_BITS: u32 = 0x0fffffffu;
 const PATH_RIGHT_SHIFT: u32 = 28u;
 const PATH_BOTTOM_SHIFT: u32 = 29u;
 const PATH_EVEN_ODD: u32 = 0x40000000u;
+const PATH_HARD: u32 = 0x80000000u;
+
+// How much narrower than the pixel's box the one a tile of whole pixels is asked at is: 1/64 of a
+// pixel. It is wider than the 1/256 of a pixel a rasterizer places a tile's corners to, so the
+// tiles along a side answer alike.
+const PATH_POINT: f32 = 0.015625;
+
+// Where that box stands from the pixel's centre, in halves of the box: its slope is irrational.
+const PATH_TIE: vec2<f32> = vec2<f32>(2.0, 0.618034);
 
 // Where the corner of a tile a vertex is lies in the tile's reach.
 fn pathCornerInReach(pieces: vec2<u32>) -> vec2<f32> {
@@ -48,11 +57,12 @@ fn pathCornerInReach(pieces: vec2<u32>) -> vec2<f32> {
 
 // Half the box of a device pixel along the tiles' x and y, in tile units, under the linear
 // part `[m00, m10, m01, m11]` of the transform from tile space to device pixels: the rows of
-// its inverse.
-fn pathHalfBox(linear: vec4<f32>) -> vec2<f32> {
+// its inverse. A tile of whole pixels is given a box small enough to stand for a point.
+fn pathHalfBox(linear: vec4<f32>, pieces: vec2<u32>) -> vec2<f32> {
     let det = abs(linear.x * linear.w - linear.z * linear.y);
     let reach = vec2<f32>(length(linear.wz), length(linear.yx)) / det;
-    return min(0.5 * reach, vec2<f32>(PATH_MAX_HALF_BOX));
+    let half_box = min(0.5 * reach, vec2<f32>(PATH_MAX_HALF_BOX));
+    return select(half_box, half_box * PATH_POINT, (pieces.x & PATH_HARD) != 0u);
 }
 
 // The share of the unit square to the right of the piece from `start` to `end`
@@ -95,9 +105,15 @@ fn pathCoverage(in_reach: vec2<f32>, half_box: vec2<f32>, pieces: vec2<u32>) -> 
     // beside a contour the two boxes differ, by up to a fifth of the
     // pixel once resolved (ADR-0512 §4). The tile
     // that holds the centre gives its own samples the pixel's box.
-    let at = clamp(in_reach, vec2<f32>(PATH_REACH), vec2<f32>(PATH_REACH + PATH_TILE));
-    // The pixel's box becomes the unit square.
-    let corner = at - half_box;
+    //
+    // A tile of whole pixels answers for the point of such a pixel itself, which its reach holds.
+    let is_hard = (pieces.x & PATH_HARD) != 0u;
+    let nearest = clamp(in_reach, vec2<f32>(PATH_REACH), vec2<f32>(PATH_REACH + PATH_TILE));
+    // The pixel's box becomes the unit square. A point's is right of the centre and a little below
+    // it, on no line through two centres: of two fills that meet along such a line one has the
+    // pixel, as a rasterizer breaks a tie.
+    let point = in_reach + PATH_TIE * half_box;
+    let corner = select(nearest - half_box, point - half_box, is_hard);
     let scale = 0.5 / half_box;
     let first = pieces.x & PATH_FIRST_BITS;
     var area = f32(i32(pieces.y) >> 16u);
@@ -106,9 +122,10 @@ fn pathCoverage(in_reach: vec2<f32>, half_box: vec2<f32>, pieces: vec2<u32>) -> 
         let segment = textureLoad(path_sheet, texel, 0);
         area += pathPieceArea((segment.xy - corner) * scale, (segment.zw - corner) * scale);
     }
-    return select(
+    let share = select(
         min(abs(area), 1.0),
         abs(area - 2.0 * round(0.5 * area)),
         (pieces.x & PATH_EVEN_ODD) != 0u,
     );
+    return select(share, step(0.5, share), is_hard);
 }

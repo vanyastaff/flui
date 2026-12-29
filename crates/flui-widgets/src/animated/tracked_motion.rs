@@ -1,19 +1,21 @@
 //! The motion of an implicit widget whose value the raster side can draw by itself: stated once
 //! as a motion track (ADR-0439 §2) where it can be, run on the UI thread where it cannot.
 
+use std::cell::Cell;
 use std::time::Duration;
 
-use flui_animation::__runtime::{Reversal, Turn, Underway};
+use flui_animation::__runtime::{Reversal, Turn, Underway, stage_turn};
 use flui_animation::{
-    AnimatedValueView, AnimationVector, MotionSpec, MotionValue, SharedCurve, SpringDescription,
-    Vsync,
+    AnimatedValueView, AnimationError, AnimationVector, MotionSpec, MotionUpdate, MotionValue,
+    SharedCurve, SpringDescription, Vsync, VsyncUpdate,
 };
 use flui_foundation::geometry::{Corners, Edges};
 use flui_layer::{
-    ClipMotion, CubicBezier, CubicBezierTrack, MotionTrack, Spring, SpringTrack, TrackError,
-    TrackSample, TrackTime,
+    ClipMotion, ColorTrack, CubicBezier, CubicBezierTrack, MotionTrack, Spring, SpringTrack,
+    TrackError, TrackSample, TrackTime,
 };
 use flui_objects::{InsetClip, TranslationFraction};
+use flui_painting::styling::Color;
 use flui_scheduler::ClockSource;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::LifecycleContext;
@@ -87,9 +89,27 @@ impl TrackedValue for InsetClip {
     }
 }
 
+impl TrackedValue for Color {
+    type Track = ColorTrack;
+
+    /// The vector of a colour is what a [`ColorTrack`] takes: premultiplied Oklab.
+    fn lay(
+        mut lay: impl FnMut(usize) -> Result<MotionTrack, TrackError>,
+    ) -> Result<Self::Track, TrackError> {
+        Ok(ColorTrack::new([lay(0)?, lay(1)?, lay(2)?, lay(3)?]))
+    }
+
+    fn read(track: &Self::Track, mut each: impl FnMut(usize, &MotionTrack)) {
+        for (component, track) in track.components().iter().enumerate() {
+            each(component, track);
+        }
+    }
+}
+
 /// The owner of one implicitly animated value, for a widget over
 /// `RenderAnimatedTransform`, `RenderAnimatedOpacity`, `RenderAnimatedBlur`,
-/// `RenderAnimatedBackdropBlur` or `RenderAnimatedClip`.
+/// `RenderAnimatedBackdropBlur` or `RenderAnimatedClip`, and for the colour of a
+/// `RenderContainer`.
 ///
 /// A new target is stated as a track, with the animation held at that target, when its motion
 /// has a closed form the raster side evaluates (a spring, a [`Cubic`](flui_animation::Cubic)
@@ -115,6 +135,20 @@ struct TrackedRun<T: TrackedValue> {
     motion: MotionSpec,
     start: TrackTime,
     reversal: Reversal<T::Vector>,
+}
+
+/// What takes the place of a run, a track or none where the animation runs, once the update that
+/// stages it is admitted.
+#[must_use = "the run stays as it was until this is committed"]
+pub(crate) struct StagedRun<'owners, T: TrackedValue> {
+    slot: &'owners mut Option<TrackedRun<T>>,
+    next: Option<TrackedRun<T>>,
+}
+
+impl<T: TrackedValue> StagedRun<'_, T> {
+    pub(crate) fn commit(self) {
+        *self.slot = self.next;
+    }
 }
 
 impl<T: TrackedValue> TrackedRun<T> {
@@ -160,9 +194,15 @@ impl<T: TrackedValue> TrackedMotion<T> {
         motion: &MotionSpec,
         ctx: &dyn LifecycleContext,
     ) -> Self {
+        let animation = ImplicitMotion::new(label, initial, fallback, motion);
+        Self::over(animation, clock_of(ctx))
+    }
+
+    /// `animation`, whose runs may be stated on `clock` ([`clock_of`]).
+    pub(crate) fn over(animation: ImplicitMotion<T>, clock: Option<ClockSource>) -> Self {
         Self {
-            animation: ImplicitMotion::new(label, initial, fallback, motion),
-            clock: ctx.timer().map(|timer| timer.clock().clone()),
+            animation,
+            clock,
             vsync: None,
             run: None,
         }
@@ -170,8 +210,24 @@ impl<T: TrackedValue> TrackedMotion<T> {
 
     /// Follow the ambient clock: call from `init_state` and `did_change_dependencies`.
     pub(crate) fn bind(&mut self, ctx: &dyn LifecycleContext) {
-        self.animation.bind(ctx);
-        self.vsync = VsyncScope::maybe_of(ctx);
+        self.bind_to(VsyncScope::maybe_of(ctx));
+    }
+
+    /// Follow `vsync`, the ambient clock of the widget.
+    pub(crate) fn bind_to(&mut self, vsync: Option<Vsync>) {
+        self.animation.bind_to(vsync.as_ref());
+        self.vsync = vsync;
+    }
+
+    /// Stages what [`bind`](Self::bind) does in an `update` of several values, which all follow
+    /// `vsync` before the first of its callbacks runs.
+    pub(crate) fn stage_binding<'owners>(
+        &'owners mut self,
+        update: &mut VsyncUpdate<'owners>,
+        vsync: Option<Vsync>,
+    ) {
+        update.rebind(self.animation.owner_mut(), vsync.as_ref());
+        self.vsync = vsync;
     }
 
     /// The value shown now.
@@ -203,30 +259,60 @@ impl<T: TrackedValue> TrackedMotion<T> {
     /// the animation or the animation from a track ([`Underway::turn`]); the second shows the
     /// value it starts from for one frame more, since an idle animation starts with the next.
     pub(crate) fn retarget(&mut self, target: T, motion: &MotionSpec) -> bool {
+        let label = self.animation.label();
+        let staged = Cell::new(None);
+        let result = MotionUpdate::run_with(
+            |update| {
+                staged.set(self.stage(update, target, motion)?);
+                Ok(())
+            },
+            || {
+                if let Some(staged) = staged.take() {
+                    staged.commit();
+                }
+            },
+        );
+        if let Err(error) = &result {
+            tracing::warn!(%error, label, "implicit motion refused; retaining the published run");
+        }
+        result.is_ok()
+    }
+
+    /// Stages what [`retarget`](Self::retarget) does in an `update` of several values, which
+    /// commits what is answered once it is admitted; `None` where the run stays as it is.
+    ///
+    /// # Errors
+    /// Where the animation refuses the motion, and with it the update.
+    pub(crate) fn stage<'owners>(
+        &'owners mut self,
+        update: &mut MotionUpdate<'owners>,
+        target: T,
+        motion: &MotionSpec,
+    ) -> Result<Option<StagedRun<'owners, T>>, AnimationError> {
         let now = self.now();
         let goal = target.to_vector();
-        let Some(turn) = self.underway(now).turn(goal, motion) else {
-            return self.run.is_some() || self.animation.retarget(target, motion);
-        };
-        if let Some(run) = self.lay(turn, goal, motion, now) {
-            if !self.animation.snap(target) {
-                return false;
-            }
-            self.run = Some(run);
-            return true;
+        let turn = self.underway(now).turn(goal, motion);
+        let next = turn.and_then(|turn| self.lay(turn, goal, motion, now));
+        let owner = self.animation.owner_mut();
+        match (turn, &self.run) {
+            (None, Some(_)) => return Ok(None),
+            _ if next.is_some() => update.snap_to(owner, target)?,
+            (Some(turn), Some(_)) => stage_turn(update, owner, turn, target, motion.clone())?,
+            (_, None) => update.retarget(owner, target, motion.clone())?,
         }
-        if self.run.is_none() {
-            return self.animation.retarget(target, motion);
-        }
-        let admitted = self.animation.take_turn(turn, target, motion);
-        if admitted {
-            self.run = None;
-        }
-        admitted
+        Ok(Some(StagedRun {
+            slot: &mut self.run,
+            next,
+        }))
     }
 
     pub(crate) fn dispose(&mut self) {
         self.animation.dispose();
+    }
+
+    /// Stages [`dispose`](Self::dispose) in an `update` of several values.
+    pub(crate) fn stage_disposal<'owners>(&'owners mut self, update: &mut MotionUpdate<'owners>) {
+        update.dispose(self.animation.owner_mut());
     }
 
     fn now(&self) -> TrackTime {
@@ -287,6 +373,12 @@ impl<T: TrackedValue> TrackedMotion<T> {
             }
         }
     }
+}
+
+/// The UI runtime's clock, whose epoch a track's times count from; `None` in a tree bound to no
+/// runtime.
+pub(crate) fn clock_of(ctx: &dyn LifecycleContext) -> Option<ClockSource> {
+    ctx.timer().map(|timer| timer.clock().clone())
 }
 
 /// A motion the raster side evaluates.

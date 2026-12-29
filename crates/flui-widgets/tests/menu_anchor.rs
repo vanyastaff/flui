@@ -695,3 +695,24 @@ fn a_menu_closed_as_it_opens_does_not_stay_after_a_panic() {
     assert_eq!(shown, 0);
     t.finish_unchecked("the application's own panic is in the log");
 }
+
+/// A menu closes as the user goes to another window, and the focus is where it
+/// was as they come back.
+///
+/// Red-check: leave the menu's page without a word of its window.
+#[test]
+fn a_menu_closes_as_the_user_leaves_the_window() {
+    let mut live = Scene::new().mount();
+    live.t.press_keys(&["Tab", "Enter"]);
+    live.settle();
+    assert!(live.menu().is_some());
+    live.t.platform().set_window_focused(false);
+    live.settle();
+    assert!(live.menu().is_none());
+    live.t.platform().set_window_focused(true);
+    live.t.press_keys(&["Enter"]);
+    live.settle();
+    assert!(live.menu().is_some(), "the button has the focus again");
+    live.t.press_keys(&["Escape"]);
+    live.t.finish();
+}

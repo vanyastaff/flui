@@ -594,7 +594,7 @@ leader watches and follower hit-test placement read the applied version. The run
 `PipelineOwner::scene_applied`, which reads off it each follower's transform for hit-testing and
 input regions (`SceneVersion::follower_transform`, the resolution the engine draws by) and the
 geometry of the watched leaders the patch may have moved (`WatchedLeaders`, which compares the
-version with the one before it; `leader_size`, `leader_origin`, and `leader_placement`, the map
+version with the one before it; `leader`, `leader_origin`, and `leader_placement`, the map
 onto the surface and the clips on its chain); the runtime then probes the overlay
 style (`SceneVersion::find_annotation`) and collects the input regions. A device-pixel-ratio
 change re-records every chunk,

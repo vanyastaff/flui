@@ -1,6 +1,7 @@
 //! Text widgets: display and editing over `flui-objects`' `RenderParagraph`
 //! and `RenderEditable`.
 
+mod anchor;
 mod animated_default_text_style;
 mod default_text_style;
 mod edit_history;
@@ -20,6 +21,9 @@ mod editable_text;
 mod text_field;
 mod text_store;
 
+pub use anchor::{
+    TextAnchor, TextAnchorGeometry, TextAnchorObserver, TextAnchorObserverState, TextFollower,
+};
 pub use animated_default_text_style::AnimatedDefaultTextStyle;
 pub use controller::TextEditingController;
 pub(crate) use default_text_style::AmbientText;
@@ -31,7 +35,8 @@ pub use editing_text::{
     EditRangeError, EditingPlaceholder, EditingSegment, EditingSnapshot, EditingText,
     InsertPlaceholderError, PlaceholderContent, PlaceholderHandle, PlaceholderId,
 };
-pub use flui_objects::FieldLines;
+pub use flui_layer::{LeaderPart, LeaderParts};
+pub use flui_objects::{AnchoredText, FieldLines};
 pub use inline_content::{InlineContent, InlineContentBuilder};
 pub use linked_text::LinkedText;
 pub use rich_text::RichText;

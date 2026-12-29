@@ -404,7 +404,7 @@ fn a_blur_style_mixes_with_the_exact_coverage() {
 /// A paint without anti-aliasing keeps the mask of whole pixels: under a blur too narrow to reach
 /// a neighbour each pixel is the star or is not.
 ///
-/// Red-check: ask `DrawBatcher::cast_silhouette` for tiles whatever the paint says.
+/// Red-check: leave the tiles of a paint without anti-aliasing smooth in `PathCache::tiles`.
 #[test]
 fn a_blurred_path_without_anti_aliasing_is_cut_from_whole_pixels() {
     if crate::tests::support::renderer_or_skip().is_none() {
