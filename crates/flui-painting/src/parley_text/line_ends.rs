@@ -479,6 +479,12 @@ impl LineEnds {
         size_of::<Self>() + characters * size_of::<f32>() + units + places * size_of::<End>()
     }
 
+    /// How many lines the text has in a box wide enough: hard breaks alone end them.
+    pub(super) fn hard_breaks(&self) -> usize {
+        let hard = |end: &&End| end.last == Last::Break;
+        self.ends.iter().filter(hard).count()
+    }
+
     /// The lines in a box `width` wide, or `None` where sums do not tell them;
     /// the first `limit` are kept.
     pub(super) fn lines_at(&self, width: f32, limit: usize) -> Option<Lines> {

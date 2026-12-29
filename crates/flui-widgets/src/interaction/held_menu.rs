@@ -14,7 +14,7 @@ type CloseMenu = Rc<dyn Fn()>;
 /// as the hold, and the drag succeeds it, by a move of the contact or by the platform's lift.
 ///
 /// A move closes the menu as it hands the contact over. A lift leaves it open, since the finger
-/// may come up in place, and the drag closes it once the item leaves (ADR-0577).
+/// may come up in place, and the drag closes it once the item leaves (ADR-0586).
 pub(crate) struct HeldMenu {
     branch: SequencedBranch,
     /// The press whose hold opened the menu last, and how to close that menu.

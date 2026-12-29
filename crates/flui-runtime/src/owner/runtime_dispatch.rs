@@ -114,6 +114,13 @@ pub(super) enum RuntimeWork {
         flui_foundation::PopupId,
         flui_platform::popup::PopupEvent,
     ),
+    /// What became of a native view of the presentation's window
+    /// (`UiRuntime::handle_native_view`).
+    NativeView(
+        PresentationAddress,
+        flui_foundation::NativeViewId,
+        flui_platform::native_view::NativeViewEvent,
+    ),
     /// What the user did in the system's menu bar (`UiRuntime::handle_menu_bar`).
     MenuBar(PresentationAddress, flui_platform::menu::MenuBarEvent),
     /// Whether an entry of the window's menus in that bar can be chosen, for as
@@ -169,6 +176,7 @@ impl RuntimeWork {
             | Self::SystemLocation(address, _)
             | Self::BackGesture(address, _)
             | Self::Popup(address, ..)
+            | Self::NativeView(address, ..)
             | Self::MenuBar(address, _)
             | Self::MenuEntry(address, ..)
             | Self::Lift(address, ..)
@@ -249,6 +257,7 @@ impl RuntimeWork {
             | Self::SystemLocation(address, _)
             | Self::BackGesture(address, _)
             | Self::Popup(address, ..)
+            | Self::NativeView(address, ..)
             | Self::MenuBar(address, _)
             | Self::MenuEntry(address, ..)
             | Self::Lift(address, ..)
@@ -282,6 +291,7 @@ impl RuntimeWork {
             | Self::SystemLocation(address, _)
             | Self::BackGesture(address, _)
             | Self::Popup(address, ..)
+            | Self::NativeView(address, ..)
             | Self::MenuBar(address, _)
             | Self::MenuEntry(address, ..)
             | Self::Lift(address, ..)
@@ -415,6 +425,9 @@ impl RuntimeWork {
             }
             Self::Popup(address, id, event) => {
                 runtime.handle_popup(address.presentation_id, id, event);
+            }
+            Self::NativeView(address, id, event) => {
+                runtime.handle_native_view(address.presentation_id, id, event);
             }
             Self::MenuBar(address, event) => {
                 runtime.handle_menu_bar(address.presentation_id, event);

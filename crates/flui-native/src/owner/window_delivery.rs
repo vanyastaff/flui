@@ -21,12 +21,14 @@ use std::rc::{self, Rc};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+use flui_foundation::NativeViewId;
 use flui_foundation::panic::catch;
 use static_assertions::assert_not_impl_any;
 
 use flui_platform::input::capabilities::{InputCapabilities, PointerKindSet};
 use flui_platform::input::pointer::PointerEvent;
 use flui_platform::menu::{MenuBarEvent, MenuEntryId};
+use flui_platform::native_view::NativeViewEvent;
 use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
@@ -240,6 +242,11 @@ enum Delivery {
     )]
     BackGesture(flui_platform::BackGestureEvent),
     Popup(flui_foundation::PopupId, PopupEvent),
+    #[cfg_attr(
+        not(any(target_arch = "wasm32", test)),
+        expect(dead_code, reason = "constructed by the browser host on wasm32")
+    )]
+    NativeView(NativeViewId, NativeViewEvent),
     MenuBar(MenuBarEvent),
     /// A deferred [`WindowDelivery::clear`]: queued instead of run inline
     /// when the window's FIFO is already draining (a close issued from inside
@@ -1005,6 +1012,9 @@ impl WindowDelivery {
             Delivery::Popup(id, event) => {
                 call(&self.handler(), |handler| handler.popup(id, event)).or_resume(());
             }
+            Delivery::NativeView(id, event) => {
+                call(&self.handler(), |handler| handler.native_view(id, event)).or_resume(());
+            }
             Delivery::MenuBar(event) => {
                 call(&self.handler(), |handler| handler.menu_bar(event)).or_resume(());
             }
@@ -1259,6 +1269,15 @@ impl WindowDelivery {
         self.drain(Delivery::Popup(id, event));
     }
 
+    /// Deliver what became of native view `id` of the window (ADR-0577 §5).
+    #[cfg_attr(
+        not(any(target_arch = "wasm32", test)),
+        expect(dead_code, reason = "called by the browser host on wasm32")
+    )]
+    pub(crate) fn dispatch_native_view(&self, id: NativeViewId, event: NativeViewEvent) {
+        self.drain(Delivery::NativeView(id, event));
+    }
+
     /// Deliver what the user did in the system's menu bar with the window's
     /// menus (ADR-0557 §9).
     pub(crate) fn dispatch_menu_bar(&self, event: MenuBarEvent) {
@@ -1279,7 +1298,7 @@ impl WindowDelivery {
     }
 
     /// The request of the drag that leaves with `press`, which the platform lifts
-    /// (ADR-0577 §1): none while a method of the handler runs, which this is asked
+    /// (ADR-0586 §1): none while a method of the handler runs, which this is asked
     /// from inside of then.
     pub(crate) fn lift(
         &self,

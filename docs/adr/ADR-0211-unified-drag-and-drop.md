@@ -63,7 +63,7 @@ at the drop, and winit 0.31 has no outgoing DnD on X11
    `DragDropEvent` is for OS sessions only.
 
    > On iOS the decision of item 11 is made as UIKit lifts the press and not at the start:
-   > [ADR-0577](ADR-0577-a-drag-leaves-its-window-on-ios-when-uikit-lifts-the-press-it-is-on.md) (Proposed)
+   > [ADR-0586](ADR-0586-a-drag-leaves-its-window-on-ios-when-uikit-lifts-the-press-it-is-on.md) (Proposed)
    > replaces that part, and the code already follows it.
 
    **Other windows of the runtime.** Where the backend places its windows on one desktop
@@ -149,7 +149,7 @@ at the drop, and winit 0.31 has no outgoing DnD on X11
    widget, not DnD.
 
    > On iOS the decision is made as UIKit lifts the press and not at the start:
-   > [ADR-0577](ADR-0577-a-drag-leaves-its-window-on-ios-when-uikit-lifts-the-press-it-is-on.md) (Proposed)
+   > [ADR-0586](ADR-0586-a-drag-leaves-its-window-on-ios-when-uikit-lifts-the-press-it-is-on.md) (Proposed)
    > replaces that part, and the code already follows it.
 10. **Native originating event.** Pointer assembly in `flui-native` keeps the native event that
     began each contact, because the OS start calls need it (AppKit's dragging-session event,
@@ -169,7 +169,7 @@ at the drop, and winit 0.31 has no outgoing DnD on X11
     to it) and the session stays in-window; incoming drags work. The drop action is read at the
     drop, never assumed from hover, so X11's late action fits.
 
-    > [ADR-0577](ADR-0577-a-drag-leaves-its-window-on-ios-when-uikit-lifts-the-press-it-is-on.md) (Proposed)
+    > [ADR-0586](ADR-0586-a-drag-leaves-its-window-on-ios-when-uikit-lifts-the-press-it-is-on.md) (Proposed)
     > replaces what this item says of iOS: the drag of a press leaves its window when UIKit lifts that press,
     > which may be after the session started. The code already follows it.
 12. **Flag sets.** `TransferActions` becomes a `bitflags` 2 type in `flui-platform` with the

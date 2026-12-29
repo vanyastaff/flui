@@ -231,6 +231,8 @@ final class FluiClip {
 
     private static byte[] drain(AssetFileDescriptor file, Read running, long limit, long[] read) {
         InputStream stream = null;
+        // An array holds no more, whatever the caller would take.
+        limit = Math.min(limit, Integer.MAX_VALUE - 8);
         try {
             // The size the provider states is asked first: one past the limit
             // is refused before a byte is read. The read below still stops at

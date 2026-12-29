@@ -1,5 +1,5 @@
 //! A drag on a platform that recognises the drag gesture itself, as UIKit does
-//! (ADR-0577): the lift of a press starts the draggable's drag, whatever its
+//! (ADR-0586): the lift of a press starts the draggable's drag, whatever its
 //! trigger and whatever menu shares the press.
 
 use std::cell::RefCell;

@@ -5,8 +5,10 @@ use std::cell::OnceCell;
 use std::num::NonZeroU32;
 
 use flui_layer::{
-    LayerTree, Lineage, ScenePublication, SceneVersion, TextureRegistry, TextureUpdates,
+    LayerTree, Lineage, ScenePublication, SceneVersion, ShownViews, TextureRegistry,
+    TextureUpdates, TrackTime,
 };
+use flui_platform::native_view::NativeViewPlacement;
 use flui_runtime::sink::{FrameSink, SubmitVerdict};
 
 /// The frame sink of a [`HeadlessHost`](super::HeadlessHost): a surface of fixed size that
@@ -54,6 +56,9 @@ pub struct HeadlessSink {
     /// The fault of the frame submitted last, until the UI runtime takes it
     /// ([`FrameSink::take_gpu_fault`]).
     gpu_fault: Option<flui_foundation::GpuFault>,
+    /// Where the native views stand in the frames presented since the host placed them
+    /// ([`HeadlessHost::place_native_views`](super::HeadlessHost::place_native_views)).
+    pub(super) native_views: super::native_views::FramesNativeViews,
 }
 
 /// Why a [`HeadlessSink`] leaves a frame unshown, as a real surface does:
@@ -142,7 +147,30 @@ impl HeadlessSink {
             cadence: None,
             settled: None,
             gpu_fault: None,
+            native_views: Vec::new(),
         }
+    }
+
+    /// Notes where `publication`'s native views stand at its own frame's time, as the scene has
+    /// them: no pixels are drawn here that they would be fitted to.
+    fn note_native_views(&mut self, publication: &ScenePublication) {
+        let mut views = ShownViews::default();
+        if publication.scene.holds_native_views() {
+            let at = publication
+                .cadence
+                .map_or(TrackTime::REST, |cadence| cadence.anchor());
+            publication.scene.native_views(at, &mut views);
+        }
+        let placed = views.views().iter().map(|drawn| {
+            NativeViewPlacement::new(
+                drawn.view,
+                drawn.dst.size(),
+                drawn.from_view(),
+                drawn.visible,
+            )
+        });
+        let lineage = publication.scene.id().lineage();
+        self.native_views.push((lineage, placed.collect()));
     }
 
     /// Replaces the registries a publication takes its texture updates from
@@ -275,6 +303,7 @@ impl FrameSink for HeadlessSink {
             self.unclaimed = Some(lineage);
         }
         self.cadence = publication.cadence;
+        self.note_native_views(&publication);
         self.last = Some((publication.scene, OnceCell::new()));
         self.submits = self.submits.saturating_add(1);
         if self.presented.len() == PRESENTED_KEPT {

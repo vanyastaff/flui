@@ -2,6 +2,9 @@
 
 - **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-16
+- **Superseded-by:** [ADR-0577](ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md) §3 for §3 in
+  part: a window that holds a native view takes `PreMultiplied` too, and the mode is chosen again as
+  the first view comes and the last one goes
 - **Related:** [ADR-0256](ADR-0256-surface-colour-is-requested-and-converted-at-presentation.md)
   (the surface's configuration per window),
   [ADR-0341](ADR-0341-an-admitted-command-is-bound-to-a-publication-of-the-windows-capabilities.md)

@@ -1129,7 +1129,7 @@ fn as_published(capabilities: WindowCapabilities) -> WindowCapabilities {
 fn opens(admitted: AdmittedCommand, capabilities: &WindowCapabilities) -> Result<(), ()> {
     match admitted.against(capabilities) {
         Ok(_) => Ok(()),
-        Err(ApplyError::Superseded { .. }) => Err(()),
+        Err(ApplyError::Superseded) => Err(()),
         Err(other) => panic!("`against` answers only Superseded, not {other:?}"),
     }
 }
@@ -1315,9 +1315,9 @@ fn a_successor_a_caller_computes_opens_nothing() {
 
 /// A token opens only under the publication it was admitted against: the
 /// same publication lets the command through; the window's next one answers
-/// `Superseded` and gives the command back, even for a command the new
-/// capabilities still honour; admitting it again against the new
-/// capabilities either opens or is refused by `admit`.
+/// `Superseded`, even for a command the new capabilities still honour;
+/// admitting its clone against the new capabilities either opens or is
+/// refused by `admit`.
 fn a_token_opens_only_under_the_capabilities_it_was_admitted_against() {
     let published = base_state().with_capabilities(as_published(WindowCapabilities::ALL));
     let title = WindowCommand::SetTitle("t".into());
@@ -1344,9 +1344,7 @@ fn a_token_opens_only_under_the_capabilities_it_was_admitted_against() {
         .expect("admitted before the change");
     assert_eq!(
         stale.against(&revised.capabilities),
-        Err(ApplyError::Superseded {
-            command: title.clone()
-        }),
+        Err(ApplyError::Superseded),
         "a title is still honoured, but it was checked against other capabilities"
     );
     assert_eq!(

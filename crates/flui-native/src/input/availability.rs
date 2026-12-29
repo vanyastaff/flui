@@ -126,6 +126,7 @@ pub const fn web(gesture_events: bool) -> InputCapabilities {
         .pen(Native)
         .trackpad_gestures(if gesture_events { Native } else { Emulated })
         .outgoing_drag(Native)
+        .native_views(Native)
         .build()
 }
 
@@ -212,7 +213,7 @@ pub const DESKTOP_DRAG_START: flui_platform::transfer::drag::OsDragStart =
     flui_platform::transfer::drag::OsDragStart::OnLeavingWindow;
 
 /// When an OS drag session can start on iOS and iPadOS: as UIKit lifts the press, through
-/// `UIDragInteraction` (ADR-0577 §1).
+/// `UIDragInteraction` (ADR-0586 §1).
 pub const IOS_DRAG_START: flui_platform::transfer::drag::OsDragStart =
     flui_platform::transfer::drag::OsDragStart::AtLift;
 

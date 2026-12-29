@@ -9,6 +9,7 @@
 use flui_foundation::geometry::{DeviceCoord, Point, Rect};
 
 use super::GpuStateStack;
+use crate::record::ctm::Ctm;
 
 /// A rectangle on the grid, which only a `Direct` grid yields. `device` is its image, on pixel
 /// boundaries; `local` is the rectangle the drawing transform maps onto `device`.
@@ -52,6 +53,35 @@ pub(crate) enum NotSnapped {
 /// refuses as thin.
 const THIN_SLACK: f64 = 1.0 / 1_048_576.0;
 
+/// The image of `rect` under `ctm` with each edge on its device boundary, and the scale of each
+/// axis, by the rule and with the refusals of [`GpuStateStack::fit_edges`]: for a reader that
+/// tells where a rectangle is drawn and draws none.
+pub(crate) fn device_edges(
+    ctm: &Ctm,
+    rect: Rect<f64>,
+) -> Result<([f64; 2], Rect<f64>), NotSnapped> {
+    let Some(frame) = ctm.pixel_frame() else {
+        return Err(NotSnapped::Grid);
+    };
+    if !rect.is_finite() {
+        return Err(NotSnapped::Grid);
+    }
+    let [sx, sy] = frame.scale();
+    if sx * rect.width() < 1.0 - THIN_SLACK || sy * rect.height() < 1.0 - THIN_SLACK {
+        return Err(NotSnapped::Thin);
+    }
+    let device = Rect::from_ltrb(
+        frame.fit(0, rect.left()),
+        frame.fit(1, rect.top()),
+        frame.fit(0, rect.right()),
+        frame.fit(1, rect.bottom()),
+    );
+    if device.width() < 1.0 || device.height() < 1.0 {
+        return Err(NotSnapped::Thin);
+    }
+    Ok((frame.scale(), device))
+}
+
 impl GpuStateStack {
     /// `rect` with each edge on its device boundary (ADR-0425 §1): the nearest boundary, ties
     /// within `TIE_REACH` below a half upward, edges and not sizes, so rectangles that abut
@@ -59,26 +89,8 @@ impl GpuStateStack {
     /// that is not finite, `Err(Thin)` when an axis covers less than one device pixel, by more
     /// than [`THIN_SLACK`].
     pub(crate) fn fit_edges(&self, rect: Rect<f64>) -> Result<Fitted, NotSnapped> {
-        let Some(frame) = self.ctm.pixel_frame() else {
-            return Err(NotSnapped::Grid);
-        };
-        if !rect.is_finite() {
-            return Err(NotSnapped::Grid);
-        }
-        let [sx, sy] = frame.scale();
-        if sx * rect.width() < 1.0 - THIN_SLACK || sy * rect.height() < 1.0 - THIN_SLACK {
-            return Err(NotSnapped::Thin);
-        }
-        let device = Rect::from_ltrb(
-            frame.fit(0, rect.left()),
-            frame.fit(1, rect.top()),
-            frame.fit(0, rect.right()),
-            frame.fit(1, rect.bottom()),
-        );
-        if device.width() < 1.0 || device.height() < 1.0 {
-            return Err(NotSnapped::Thin);
-        }
-        Ok(self.fitted(frame.scale(), device))
+        let (scale, device) = device_edges(&self.ctm, rect)?;
+        Ok(self.fitted(scale, device))
     }
 
     /// A ring or a stroke's ink: every edge of both rectangles as content (ADR-0425 §4), so

@@ -9,7 +9,7 @@
 //! moves, escalates to the operating system's drag when the pointer leaves the
 //! window and the drag may reach beyond it, shows on a mouse's cursor what a
 //! drop would do, and is cancelled by Escape. On iOS the drag leaves its window when the system lifts
-//! the item under the finger, whichever recognises the press first (ADR-0577).
+//! the item under the finger, whichever recognises the press first (ADR-0586).
 //!
 //! The drag's keyboard and assistive alternative is the clipboard's: the
 //! platform's cut and copy keys ([`CopySelectionTextIntent`]) with the row

@@ -8,9 +8,10 @@
 //! [`WindowState`](crate::WindowState) snapshot when
 //! [`state_changed`](WindowHandler::state_changed) says it moved.
 
-use flui_foundation::{PopupId, PressId};
+use flui_foundation::{NativeViewId, PopupId, PressId};
 
 use crate::menu::{MenuBarEvent, MenuEntryId};
+use crate::native_view::NativeViewEvent;
 use crate::popup::{PopupEvent, PopupSurfaceChange};
 use crate::transfer::drag::OsDragRequest;
 use crate::{DispatchEventResult, FrameRequest, PlatformInput};
@@ -204,6 +205,12 @@ pub trait WindowHandler {
     /// call and so never queued: the answer is `None` while the application runs a
     /// handler, and while the window's pointer input waits for a frame.
     fn lift(&self, press: PressId) -> Option<OsDragRequest>;
+
+    /// Native view `id` of this window was made, is seen or not, or says something
+    /// ([`WindowCommand::NativeView`](crate::WindowCommand::NativeView), ADR-0577 §5).
+    ///
+    /// Delivered in the window's causal FIFO, so it may come after the view was unmounted.
+    fn native_view(&self, id: NativeViewId, event: NativeViewEvent);
 
     /// Popup `id` of this window has a surface to be drawn on, or is about to lose it
     /// (ADR-0536 §5).

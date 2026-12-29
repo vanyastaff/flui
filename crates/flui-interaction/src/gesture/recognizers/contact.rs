@@ -80,7 +80,7 @@ impl ArenaMembership {
         self
     }
 
-    /// Say what a platform's lift of a contact means to the member (ADR-0577 §2).
+    /// Say what a platform's lift of a contact means to the member (ADR-0586 §2).
     #[must_use]
     pub(crate) fn with_lift(mut self, lift: LiftRole) -> Self {
         self.lift = lift;

@@ -153,10 +153,21 @@ struct Tracked {
     paced: bool,
 }
 
-/// Everything a window can do on some platform but having the system's menu bar.
+/// Everything a window of this host can do but having the system's menu bar.
 fn without_a_menu_bar() -> WindowCapabilities {
     let mut parts = WindowCapabilities::ALL.into_parts();
     parts.menu_bar = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    without_native_views(parts.into_capabilities())
+}
+
+/// `capabilities` without the system's views inside the window, whatever a caller asked for: this
+/// host has nothing to place under a frame. The headless window of `flui-testing` plays them.
+fn without_native_views(capabilities: WindowCapabilities) -> WindowCapabilities {
+    if !capabilities.native_views().is_available() {
+        return capabilities;
+    }
+    let mut parts = capabilities.into_parts();
+    parts.native_views = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
     parts.into_capabilities()
 }
 
@@ -348,11 +359,12 @@ impl<H: Host<Loop = HeadlessLoop, Window = HeadlessHostWindow>> HostPlatform<H> 
     /// `capabilities`, to test a caller against a host that cannot do
     /// everything. The default is [`WindowCapabilities::ALL`] but for a menu bar
     /// of the system, so that an application's menus stand in the window, where
-    /// whoever drives it finds them. A command whose
+    /// whoever drives it finds them. Native views are the one thing no window of
+    /// this host has, whatever `capabilities` say. A command whose
     /// capability is `false` is refused as unsupported and changes nothing.
     #[must_use]
     pub fn with_window_capabilities(self, capabilities: WindowCapabilities) -> Self {
-        self.window_shared().tracked.borrow_mut().capabilities = capabilities;
+        self.window_shared().tracked.borrow_mut().capabilities = without_native_views(capabilities);
         self
     }
 
@@ -1834,7 +1846,7 @@ impl HeadlessHostWindow {
             if state.closed {
                 return;
             }
-            state.capabilities = capabilities;
+            state.capabilities = without_native_views(capabilities);
             if !capabilities.popups().is_available() {
                 state.popups.leave();
             }
@@ -2376,6 +2388,12 @@ mod owner_tests {
         fn location_requested(&self, _: String) {}
         fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
 
+        fn native_view(
+            &self,
+            _: flui_foundation::NativeViewId,
+            _: flui_platform::native_view::NativeViewEvent,
+        ) {
+        }
         fn menu_bar(&self, _: flui_platform::menu::MenuBarEvent) {}
         fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
             false

@@ -372,6 +372,12 @@ impl WindowInstall {
                 RuntimeTask::Event(RuntimeEvent::Popup(id, event)),
             );
         });
+        WindowRoutes::of(&*window).route_native_view(move |id, event| {
+            let _ = dispatch_platform_ui_runtime(
+                dispatcher,
+                RuntimeTask::Event(RuntimeEvent::NativeView(id, event)),
+            );
+        });
         WindowRoutes::of(&*window).route_menu_bar(
             move |event| {
                 let _ = dispatch_platform_ui_runtime(

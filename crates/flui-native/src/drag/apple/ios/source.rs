@@ -1,5 +1,5 @@
 //! A drag that leaves a window: the delegate of its `UIDragInteraction`, which UIKit asks for the
-//! items of a press it lifts, and what serves their data (ADR-0577 §4).
+//! items of a press it lifts, and what serves their data (ADR-0586 §4).
 
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;

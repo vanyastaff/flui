@@ -1,4 +1,4 @@
-# ADR-0577: A drag leaves its window on iOS when UIKit lifts the press it is on
+# ADR-0586: A drag leaves its window on iOS when UIKit lifts the press it is on
 
 - **Status:** Proposed (2026-12-29)
 - **Date:** 2026-12-29

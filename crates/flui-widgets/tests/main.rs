@@ -248,6 +248,7 @@ mod modal_barrier;
 mod modal_route;
 #[path = "motion.rs"]
 mod motion;
+mod native_view;
 #[path = "navigator.rs"]
 mod navigator;
 #[expect(

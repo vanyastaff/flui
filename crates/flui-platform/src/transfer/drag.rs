@@ -239,7 +239,7 @@ impl DragSessionKey {
     }
 }
 
-/// When a backend can start an OS drag session (ADR-0211 §11, ADR-0577 §1).
+/// When a backend can start an OS drag session (ADR-0211 §11, ADR-0586 §1).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[expect(
     clippy::exhaustive_enums,

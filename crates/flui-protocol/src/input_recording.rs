@@ -1309,6 +1309,9 @@ pub struct Capabilities {
     /// First-click regions: where the host delivers the click that activates a window.
     #[cfg_attr(feature = "serde", serde(default))]
     pub first_click: Availability,
+    /// The parts of native views.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub native_views: Availability,
     /// Outgoing drags.
     pub outgoing_drag: Availability,
     /// The pointer kinds present.

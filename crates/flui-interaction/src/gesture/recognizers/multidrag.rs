@@ -164,7 +164,7 @@ impl MultiDragGestureRecognizerBuilder {
         finish_containment(failure, std::thread::panicking());
         self
     }
-    /// Answer a platform that lifts the contacts of its own drag gesture (ADR-0577): what this
+    /// Answer a platform that lifts the contacts of its own drag gesture (ADR-0586): what this
     /// makes ready starts in place of [`on_start`](Self::on_start), with no movement delivered
     /// first. Without it a contact is never given to the platform.
     #[must_use]

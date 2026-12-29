@@ -1,4 +1,4 @@
-//! The contact a platform lifts goes to a drag (ADR-0577 §2).
+//! The contact a platform lifts goes to a drag (ADR-0586 §2).
 //!
 //! A platform that recognises the drag gesture itself asks for the drag of a
 //! press before, during or after FLUI's own recognition of it. The arena names

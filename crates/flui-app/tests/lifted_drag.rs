@@ -1,5 +1,5 @@
 //! A platform that starts drags itself reaches the drag of a running application's window
-//! (ADR-0577 §1).
+//! (ADR-0586 §1).
 
 use std::cell::RefCell;
 use std::rc::Rc;

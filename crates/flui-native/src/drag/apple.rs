@@ -30,7 +30,7 @@
 //!
 //! A drag of the application's own starts there when UIKit lifts the press it is on: the delegate of the
 //! window's `UIDragInteraction` is asked for its items and answers with the request the window has for the
-//! press nearest to the place (ADR-0577). A window of the application knows the drag by its session's local
+//! press nearest to the place (ADR-0586). A window of the application knows the drag by its session's local
 //! context, so there too its data comes from the source, a move is permitted, and the source hears of the
 //! end once the target has the data. A target in another application is served as it loads an item, which
 //! it may do after the session ended.

@@ -59,6 +59,7 @@ impl DrawCommand<'_> {
             | DrawOp::ImageNineSlice { .. }
             | DrawOp::ImageFiltered { .. }
             | DrawOp::Texture { .. }
+            | DrawOp::NativeView { .. }
             | DrawOp::Vertices { .. }
             | DrawOp::MeshGradient { .. }
             | DrawOp::Atlas { .. }

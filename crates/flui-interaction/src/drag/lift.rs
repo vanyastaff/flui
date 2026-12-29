@@ -1,4 +1,4 @@
-//! The drag a platform lifts (ADR-0577): a platform that recognises the drag
+//! The drag a platform lifts (ADR-0586): a platform that recognises the drag
 //! gesture itself asks for the drag of a press, and is answered in the call.
 
 use std::rc::Rc;

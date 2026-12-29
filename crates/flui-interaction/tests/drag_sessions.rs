@@ -6904,7 +6904,7 @@ fn drag_owner_post_drop_quiescence_stop_coverage_and_hit_metadata_containment() 
     });
 }
 
-// --- the platform lifts a press (ADR-0577) -------------------------------------------------------
+// --- the platform lifts a press (ADR-0586) -------------------------------------------------------
 
 /// A window whose system recognises the drag gesture itself.
 fn lifting() -> Rc<dyn PlatformWindow> {

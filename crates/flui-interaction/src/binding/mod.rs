@@ -1640,7 +1640,7 @@ impl GestureBinding {
         });
     }
 
-    /// Give the contact of `press` to the drag a platform's lift of it starts (ADR-0577 §2):
+    /// Give the contact of `press` to the drag a platform's lift of it starts (ADR-0586 §2):
     /// the drag that succeeds a hold on it, or else an immediate drag that no long press
     /// waits beside. Returns whether one took it; otherwise the contact goes on as it was.
     pub(crate) fn lift(&self, press: flui_foundation::PressId) -> bool {

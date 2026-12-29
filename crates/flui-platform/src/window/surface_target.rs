@@ -13,6 +13,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use super::layers::SurfaceLayers;
 use super::swap_chain::NewSwapChain;
+use crate::native_view::{NativeViewLayer, NativeViewsOfFrame};
 
 /// The surface of one window, as the thread that presents its frames holds
 /// it.
@@ -129,6 +130,29 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
     fn layers(&self) -> Option<Box<dyn SurfaceLayers>> {
         None
     }
+
+    /// What the window does with the native views it holds; `None`, the default, while it holds
+    /// none and on a host that never does (ADR-0577 §3). The thread that presents asks before
+    /// each frame it draws, and has the surface carry alpha as long as the answer is `Some`.
+    /// A target that wraps another passes it on.
+    fn native_view_layer(&self) -> Option<NativeViewLayer> {
+        None
+    }
+
+    /// The native views of the frame that is about to be drawn, told by the thread that presents
+    /// before it takes the frame's swap chain image, only while
+    /// [`native_view_layer`](Self::native_view_layer) answers `Some`.
+    ///
+    /// The host moves nothing yet unless it can do so in one step with the present:
+    /// [`native_views_settled`](Self::native_views_settled) follows, once for each call of this. A
+    /// target that wraps another passes both on.
+    fn native_views_of_frame(&self, _frame: NativeViewsOfFrame<'_>) {}
+
+    /// The frame [`native_views_of_frame`](Self::native_views_of_frame) told of was `presented`:
+    /// its views stand where it said from now on. Otherwise it is not seen, and they stay where the
+    /// frame before had them. Called on the same thread, right after the present, and after
+    /// [`SurfaceLayers::show`] where the present made a layer seen.
+    fn native_views_settled(&self, _presented: bool) {}
 
     /// `frame` of the window is on its way to a present another thread makes:
     /// the app runner calls it on the window's thread, right before it hands

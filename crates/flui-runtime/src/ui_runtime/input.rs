@@ -1007,7 +1007,7 @@ impl UiRuntime {
     }
 
     /// The platform's own gesture for dragging completed on `press` in `presentation_id`'s
-    /// window (ADR-0577): the request of the drag that leaves with it, or `None`, which leaves
+    /// window (ADR-0586): the request of the drag that leaves with it, or `None`, which leaves
     /// the press as it was.
     ///
     /// The motion of the press that waits for a frame is delivered first, so a scroll it

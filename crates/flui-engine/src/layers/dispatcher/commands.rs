@@ -391,6 +391,18 @@ impl LayerDispatcher<'_> {
         });
     }
 
+    /// Record the hole a native view shows through.
+    pub(crate) fn render_native_view(
+        &mut self,
+        view: flui_foundation::NativeViewId,
+        dst: Rect<f64>,
+        transform: &Matrix4,
+    ) {
+        self.with_transform(transform, |painter| {
+            painter.draw_native_view(view, dst, transform);
+        });
+    }
+
     /// Record a shadow for a path.
     pub(crate) fn render_shadow(
         &mut self,

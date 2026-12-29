@@ -86,7 +86,7 @@ pub struct HeadlessWindow {
     /// The commands the window honours, published once for what the window plays
     /// ([`HeadlessWindow::published_capabilities`]): what its commands are
     /// admitted against and opened under.
-    capabilities: flui_platform::WindowCapabilities,
+    pub(super) capabilities: flui_platform::WindowCapabilities,
     /// The frame and mode the window was set to and the close requests it received,
     /// through its `WindowHandle` or a command applied to it.
     pub(super) chrome: RefCell<KitChrome>,
@@ -98,6 +98,7 @@ pub struct HeadlessWindow {
     pub(super) popups: RefCell<flui_platform::popup::ShownPopups>,
     /// The menus the window has in the system's menu bar ([`Self::menu_bar`]).
     menu_bar: RefCell<Option<flui_platform::menu::MenuBarPicture>>,
+    pub(super) native_views: super::native_views::HeadlessNativeViews,
     /// How the window is named to a portal, when it plays an exported
     /// Wayland window ([`HeadlessWindow::with_portal_export`]).
     pub(super) portal_exports: Option<HeadlessPortalExports>,
@@ -220,7 +221,9 @@ impl HeadlessWindow {
     }
 
     /// `parts` as a new publication.
-    fn publish(parts: flui_platform::CapabilityParts) -> flui_platform::WindowCapabilities {
+    pub(super) fn publish(
+        parts: flui_platform::CapabilityParts,
+    ) -> flui_platform::WindowCapabilities {
         parts
             .into_capabilities()
             .publish()
@@ -264,6 +267,10 @@ impl HeadlessWindow {
             }
             flui_platform::WindowCommand::MenuBar(picture) => {
                 self.menu_bar.replace(picture.map(|picture| *picture));
+                return Ok(());
+            }
+            flui_platform::WindowCommand::NativeView(command) => {
+                self.take_native_view(command);
                 return Ok(());
             }
             other => {
@@ -413,6 +420,7 @@ impl HeadlessWindow {
             popup_area: RefCell::default(),
             popups: RefCell::default(),
             menu_bar: RefCell::default(),
+            native_views: super::native_views::HeadlessNativeViews::default(),
             portal_exports: None,
             fails_cursor_images: false,
             close_request_handler: None,

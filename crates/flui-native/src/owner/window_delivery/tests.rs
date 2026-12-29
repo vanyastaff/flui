@@ -21,6 +21,7 @@ use flui_platform::input::pointer::{
     CancelReason, PenTool, PointerCancel, PointerEvent, PointerId, PointerKind, PointerSignal,
     PointerSource,
 };
+use flui_platform::native_view::NativeViewEvent;
 use flui_platform::transfer::data::{
     RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
 };
@@ -406,6 +407,27 @@ fn the_last_capabilities_heard_are_the_current_ones() {
     assert_eq!(told.last(), Some(&delivery.input_capabilities()));
 }
 
+/// What became of a native view waits for the method that runs, and a closed window hears of none.
+fn a_native_views_report_waits_for_the_running_method() {
+    let (delivery, handler) = window();
+    let view = flui_foundation::IdMint::new().next().expect("a fresh mint");
+    let host = Rc::downgrade(&delivery);
+    handler.react_to_input(move |event| {
+        if matches!(event, PlatformInput::Ime(_)) {
+            let delivery = host.upgrade().expect("live delivery");
+            delivery.dispatch_native_view(view, NativeViewEvent::Ready);
+        }
+        DispatchEventResult::default()
+    });
+    delivery.dispatch_input(ime());
+    let ready = HandlerCall::NativeView(view, NativeViewEvent::Ready);
+    assert_eq!(handler.take_calls(), [snapshot(), input(), ready]);
+    delivery.dispatch_close();
+    handler.take_calls();
+    delivery.dispatch_native_view(view, NativeViewEvent::Placed);
+    assert_eq!(handler.take_calls(), []);
+}
+
 /// What a host does to what the handler holds waits for the method that runs, and is heard after it;
 /// outside of one, and once the window closed, it runs at once.
 fn the_work_of_a_host_waits_for_the_running_method() {
@@ -770,6 +792,12 @@ fn a_failed_frame_counts_and_does_not_unwind() {
         fn location_requested(&self, _: String) {}
         fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
 
+        fn native_view(
+            &self,
+            _: flui_foundation::NativeViewId,
+            _: flui_platform::native_view::NativeViewEvent,
+        ) {
+        }
         fn menu_bar(&self, _: flui_platform::menu::MenuBarEvent) {}
         fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
             false
@@ -1016,6 +1044,12 @@ fn the_run_hook_follows_each_run_whatever_it_delivered() {
         fn location_requested(&self, _: String) {}
         fn back_gesture(&self, _: flui_platform::BackGestureEvent) {}
 
+        fn native_view(
+            &self,
+            _: flui_foundation::NativeViewId,
+            _: flui_platform::native_view::NativeViewEvent,
+        ) {
+        }
         fn menu_bar(&self, _: flui_platform::menu::MenuBarEvent) {}
         fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
             false
@@ -1243,6 +1277,10 @@ fn window_handler_obligation_table() {
         (
             "the work of a host waits for the running method",
             the_work_of_a_host_waits_for_the_running_method,
+        ),
+        (
+            "a native view's report waits for the running method",
+            a_native_views_report_waits_for_the_running_method,
         ),
         (
             "a delivery raised inside a method waits for it",
