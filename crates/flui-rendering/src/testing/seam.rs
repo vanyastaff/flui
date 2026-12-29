@@ -181,7 +181,10 @@ fn write_spatial(record: &mut Record<'_>, depth: usize, spatial: &SpatialPlaceme
             record.line(depth, format_args!("{:?}", scene.camera()));
             record.line(depth, format_args!("clear {:?}", scene.clear_color()));
             let light = scene.environment();
-            let reflection = light.reflection.as_ref().map(|map| map.content_hash());
+            let reflection = light
+                .reflection
+                .as_ref()
+                .map(flui_painting::scene3d::EnvironmentMap::content_hash);
             record.line(
                 depth,
                 format_args!(
