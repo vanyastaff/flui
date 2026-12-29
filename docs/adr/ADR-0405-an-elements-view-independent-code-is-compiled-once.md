@@ -2,7 +2,7 @@
 
 - **Status:** Proposed (2026-11-27)
 - **Date:** 2026-11-27
-- **Revised:** 2026-12-29, a build, a creation and an unmount hand the author's hooks to one shared body through a vtable, where each view type kept its own copy of the steps between the hooks
+- **Revised:** 2026-12-29 (a build, a creation and an unmount hand the author's hooks to one shared body through a vtable, where each view type kept its own copy of the steps between the hooks)
 - **Related:** [ADR-0245](ADR-0245-a-view-handed-back-unchanged-is-not-built-again.md) (an element
   holds the `Rc<V>` its view came in), [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md)
   (the panic containment the moved halves keep), [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md)
