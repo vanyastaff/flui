@@ -341,7 +341,8 @@ const PAGE: Point<f64> = Point::new(780.0, 100.0);
 /// The name of the target a drop landed on, and where in it.
 type Landed = (&'static str, Offset<f64>);
 
-/// A window of 800 by 600, held for the drag to ask its size, with a target at its corner and one under the page of a popup that reaches past
+/// A window of 800 by 600, held for the drag to ask its size, with a target at its corner and one
+/// under the page of a popup that reaches past
 /// its edge and holds a draggable and a target of its own.
 struct Board {
     _window: Rc<dyn PlatformWindow>,
