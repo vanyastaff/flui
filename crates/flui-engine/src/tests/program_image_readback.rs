@@ -222,9 +222,11 @@ fn a_program_names_the_steps_of_its_own_coordinate() {
     );
     let image = Image::from_rgba8(62, 62, texels(62));
     let shader = || {
-        ImageShader::from_image(image.clone(), TileMode::Repeat, TileMode::Mirror)
+        ImageShader::from_image(image.clone(), TileMode::Mirror, TileMode::Mirror)
             .with_filter_quality(FilterQuality::High)
     };
+    // Mirrored, since `uv` ends with the square, half a pixel before the smooth edge of a turned one:
+    // a repeated image would show its other side there.
     // Minified between two levels, and magnified, where the cubic reads.
     for times in [2.6, 0.2] {
         let scale = SIDE / (62.0 * times);
