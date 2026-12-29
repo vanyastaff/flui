@@ -24,8 +24,7 @@ use flui_widgets::{
     Padding, RepaintBoundary, Semantics, SizedBox, Text,
 };
 
-/// The seams a capture of a mounted window holds, its semantics on, until the engine and the
-/// renderer have a record.
+/// The seams a capture of a window mounted without a renderer holds, its semantics on.
 const HELD: [Seam; 6] = [
     Seam::Build,
     Seam::Configuration,
