@@ -3,7 +3,7 @@
 //!
 //! A `Vec` that doubles holds, just past a doubling, as much empty room as it holds values, and
 //! while it doubles it holds both copies: a tree of seventy thousand elements stood in room for
-//! 131 072. Pages keep the empty room below one page and copy nothing past the first; an index
+//! 131 072. Pages keep the empty room within one page and copy nothing past the first; an index
 //! costs one load more.
 
 #![expect(
@@ -30,8 +30,9 @@ const fn split(index: usize) -> (usize, usize) {
 /// The first page grows as a `Vec` does, so a small one pays for what it holds; each later page is
 /// asked for whole.
 pub struct PagedVec<T> {
-    /// Every page but the last is full, none but the first is empty, and together they hold `len` values: an
-    /// index below `len` names a page and a place in it. A `Drop` that panics leaves that so.
+    /// Every page but the last is full, none but the first is empty, and together they hold `len`
+    /// values: an index below `len` names a page and a place in it. A `Drop` that panics leaves
+    /// that so.
     pages: Vec<Vec<T>>,
     /// The values of all pages together.
     len: usize,

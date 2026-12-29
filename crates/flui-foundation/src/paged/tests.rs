@@ -55,7 +55,8 @@ proptest! {
             }
             prop_assert_eq!(paged.len(), plain.len());
             prop_assert_eq!(paged.is_empty(), plain.is_empty());
-            prop_assert!(paged.capacity() <= plain.len() + PAGE);
+            // A whole page is empty only where all of them are: `pop` keeps the first.
+            prop_assert!(paged.capacity() < plain.len() + PAGE + usize::from(plain.is_empty()));
             prop_assert!(paged.iter().eq(plain.iter()));
             prop_assert!(paged.iter().rev().eq(plain.iter().rev()));
             for at in [0, amount, PAGE - 1, PAGE, plain.len().saturating_sub(1), plain.len()] {

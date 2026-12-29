@@ -25,8 +25,8 @@ use crate::panic::FirstPanic;
 /// ```
 #[derive(Debug)]
 pub struct Retired<T> {
-    /// In pages: a removal of thousands asks for the room of what it removes and copies nothing, and a
-    /// page is given back as soon as it is empty, past the first.
+    /// In pages: the room of a removal of thousands grows by what it removes, and a page is given
+    /// back as soon as it is empty, past the first.
     values: PagedVec<T>,
     /// Where the values begin that were added since the last [`end_pass`](Self::end_pass).
     pass: usize,
@@ -99,10 +99,10 @@ impl<T> Retired<T> {
     pub fn end_pass(&mut self, late: RetiredMark) {
         // A mark of an earlier pass counts all of this one.
         let group = self.values.len().saturating_sub(late.0.max(self.pass));
-        if group > 0 {
+        let (start, end) = (self.pass, self.values.len());
+        if group > 0 && group < end - start {
             // The last `group` values trade places with the ones before them: all reversed, then
             // each part put back in its order.
-            let (start, end) = (self.pass, self.values.len());
             self.reverse(start, end);
             self.reverse(start, start + group);
             self.reverse(start + group, end);
