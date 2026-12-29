@@ -1087,13 +1087,13 @@ fn encode_frame(
 
     if matches!(plan, FramePlan::RetainedOverlay) {
         let retained_texture = retained.texture().ok_or(Error::MissingRetainedSource)?;
-        let _phase = Phase::Blit.span().entered();
-        let blit_started = web_time::Instant::now();
         let mut permits = crate::device::domain::SubmissionPermits::new();
         if let Some(output) = target.output {
+            let _phase = Phase::Blit.span().entered();
+            let blit_started = web_time::Instant::now();
             permits.push(steps.blit(retained_texture, output.texture, output.view, encoder)?);
+            clock.since(Phase::Blit, blit_started);
         }
-        clock.since(Phase::Blit, blit_started);
         return Ok((RasterCounters::default(), false, permits));
     }
 
@@ -1153,13 +1153,13 @@ fn encode_frame(
         .settle_into(clock, content_started.elapsed());
     let mut permits = crate::device::domain::SubmissionPermits::new();
     if let Some(permit) = retained_permit {
-        let _phase = Phase::Blit.span().entered();
-        let blit_started = web_time::Instant::now();
         permits.push(permit);
         if let Some(output) = target.output {
+            let _phase = Phase::Blit.span().entered();
+            let blit_started = web_time::Instant::now();
             permits.push(steps.blit(texture, output.texture, output.view, encoder)?);
+            clock.since(Phase::Blit, blit_started);
         }
-        clock.since(Phase::Blit, blit_started);
     }
     Ok((recorded, wrote_retained, permits))
 }
