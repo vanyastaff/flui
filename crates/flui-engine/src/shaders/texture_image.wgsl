@@ -25,6 +25,8 @@ const READ_RANGED: u32 = 1024u;
 const READ_MODE_SHIFT: u32 = 11u;
 // The draw takes the alpha of its image alone.
 const READ_ALPHA_ONLY: u32 = 1048576u;
+// `READ_OPAQUE`, `READ_RANGED` and `READ_ALPHA_ONLY`.
+const READ_RARELY: u32 = 1050112u;
 // The share of the level after `READ_LEVEL_MASK`'s, in 1/2048.
 const READ_SHARE_SHIFT: u32 = 21u;
 
@@ -114,14 +116,17 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
         }
         color = color / f32(points.count);
     }
-    if ((in.read & READ_OPAQUE) != 0u) {
-        color.a = 1.0;
-    }
-    if ((in.read & READ_RANGED) != 0u) {
-        color = ranged(in, points, color);
-    }
-    if ((in.read & READ_ALPHA_ONLY) != 0u) {
-        color = vec4<f32>(clamp(color.a, 0.0, 1.0));
+    // One test for what few images ask for: each of its own costs every pixel of the rest.
+    if ((in.read & READ_RARELY) != 0u) {
+        if ((in.read & READ_OPAQUE) != 0u) {
+            color.a = 1.0;
+        }
+        if ((in.read & READ_RANGED) != 0u) {
+            color = ranged(in, points, color);
+        }
+        if ((in.read & READ_ALPHA_ONLY) != 0u) {
+            color = vec4<f32>(clamp(color.a, 0.0, 1.0));
+        }
     }
     return filterSampledImage(color) * in.tint;
 }

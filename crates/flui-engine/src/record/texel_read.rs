@@ -376,6 +376,7 @@ mod tests {
             ("READ_MODE_SHIFT", READ_MODE_SHIFT),
             ("READ_SIDES_SHIFT", READ_SIDES_SHIFT),
             ("READ_ALPHA_ONLY", READ_ALPHA_ONLY),
+            ("READ_RARELY", READ_OPAQUE | READ_RANGED | READ_ALPHA_ONLY),
             ("READ_SHARE_SHIFT", READ_SHARE_SHIFT),
             ("KERNEL_BILINEAR", 0),
             ("KERNEL_NEAREST", KERNEL_NEAREST),
