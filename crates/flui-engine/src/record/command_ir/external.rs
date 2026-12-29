@@ -51,8 +51,8 @@ impl SealedSegment {
         if panes > 0 {
             segment.runs.rotate_left(1);
             let (runs, images) = (segment.runs.len(), segment.external_images.len());
-            segment.runs.truncate(&mut segment.budget, runs - 1);
-            (segment.external_images).truncate(&mut segment.budget, images - panes);
+            segment.runs.truncate_unbounded(runs - 1);
+            segment.external_images.truncate_unbounded(images - panes);
         }
     }
 
@@ -79,7 +79,7 @@ impl SealedSegment {
                 instance,
                 scissor: op.scissor,
             };
-            (segment.external_images).push(&mut segment.budget, image);
+            segment.external_images.push_unbounded(image);
             let run = run.get_or_insert_with(|| RecordedRun {
                 kind: DrawRun::ExternalImage(first..first),
                 clip: ClipChain::default(),
@@ -88,7 +88,8 @@ impl SealedSegment {
                 form: ClipForm::Scissor,
             });
             run.reach_further(Some(ink));
-            // One that is cut smoothly speaks for them all.
+            // Replay reads the clip of each quad. The run tells that one of them is cut smoothly, by
+            // the first such.
             if form == ClipForm::Slot && !run.is_cut_smoothly() {
                 (run.form, run.clip) = (form, op.clip.chain.clone());
             }
@@ -99,7 +100,7 @@ impl SealedSegment {
         };
         segment.external_images[first..].reverse();
         run.kind = DrawRun::ExternalImage(first..first + panes);
-        segment.runs.push(&mut segment.budget, run);
+        segment.runs.push_unbounded(run);
         segment.runs.rotate_right(1);
         segment.panes_beneath = panes;
         panes

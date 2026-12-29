@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     record::{
+        budget::RecordingBudget,
         clip_table::MAX_SEGMENT_CLIPS,
         command_ir::{DrawItem, RecordError},
     },
@@ -329,4 +330,23 @@ fn a_turned_pane_is_no_softer_beside_a_mesh() {
     assert!(beneath.work.render_passes < own.work.render_passes);
     let worst = farthest(&own.pixels, &beneath.pixels);
     assert!(worst.0 <= 1, "{worst:?} levels off, x, y");
+}
+
+/// A segment whose recording may hold no more still draws the panes beneath it, which were charged as
+/// they were recorded: here the empty one that ends a layer.
+#[test]
+fn a_segment_with_no_budget_left_draws_its_panes() {
+    let (mut painter, items) = lowered_onto(WINDOW, |painter| {
+        painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
+        pane(painter, card(0), &BackdropGroupKey::new());
+        painter.current_segment.budget = RecordingBudget::new(0, 0);
+        painter.restore_layer();
+    });
+    painter.release_frame_graph_for_test();
+    let [DrawItem::OpacityLayer(layer)] = &items[..] else {
+        panic!("one layer is recorded");
+    };
+    let last = &layer.final_segment;
+    assert_eq!((last.runs.len(), last.external_images.len()), (1, 1));
+    assert!(last.recording_result().is_ok(), "the frame is not refused");
 }
