@@ -469,7 +469,7 @@ impl GpuReplay {
                     blend: blend_of(first),
                     route: first.route,
                     samples: render_pass.samples(),
-                    stroke_depth: render_pass.stroke_depth(),
+                    depth_use: render_pass.depth_use(),
                 };
                 if active_composite != Some(composite) {
                     render_pass.set_pipeline(pipelines.texture_composite(device, composite));
@@ -802,8 +802,7 @@ impl GpuReplay {
             if let Some(rect) = clamped {
                 let route = route_of(lease);
                 if active_route != Some(route) {
-                    let (samples, stroke_depth) =
-                        (render_pass.samples(), render_pass.stroke_depth());
+                    let (samples, depth_use) = (render_pass.samples(), render_pass.depth_use());
                     render_pass.set_pipeline(match route {
                         Some(route) => pipelines.texture_composite(
                             device,
@@ -811,10 +810,10 @@ impl GpuReplay {
                                 blend: BlendKey::Fixed(BlendMode::SrcOver),
                                 route,
                                 samples,
-                                stroke_depth,
+                                depth_use,
                             },
                         ),
-                        None => pipelines.external_yuv(device, samples, stroke_depth),
+                        None => pipelines.external_yuv(device, samples, depth_use),
                     });
                     active_route = Some(route);
                 }
@@ -921,7 +920,7 @@ impl GpuReplay {
             blend,
             route,
             samples: crate::device::samples::Samples::One,
-            stroke_depth: crate::device::samples::StrokeDepth::Absent,
+            depth_use: crate::device::samples::DepthUse::Absent,
         };
 
         let sampler = match sampling {

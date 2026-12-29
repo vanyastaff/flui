@@ -3,6 +3,7 @@
 //! a screen that only looks like one of these is spared.
 
 use flui_foundation::geometry::Axis;
+use flui_foundation::{IdMint, PopupId};
 use flui_objects::TrackSize;
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
@@ -10,13 +11,17 @@ use flui_painting::typography::TextOverflow;
 use flui_protocol::audit::AuditRule::{self, ContentOverflow, TargetSize, TextCut, Unreachable};
 use flui_protocol::client::{Connection as _, EndChecks};
 use flui_testing::scenario::{TestError, TestWindow, Tester, WindowSpec};
+use flui_view::Child;
 use flui_view::prelude::*;
 use flui_widgets::{
-    Align, ClipRect, Column, CustomScrollView, Expanded, Grid, Offstage, Opacity, OverflowBar,
-    OverflowBox, PinnedHeaderSliver, Positioned, RawButton, RotatedBox, Row, ScrollController,
-    ScrollView as _, SingleChildScrollView, SizedBox, SliverClipRect, SliverConstrainedCrossAxis,
-    SliverMainAxisGroup, SliverToBoxAdapter, Stack, Table, TableRow, Text, UnconstrainedBox, Wrap,
+    Align, ClipRect, Column, CustomScrollView, Expanded, Grid, ListView, Offstage, Opacity,
+    OverflowBar, OverflowBox, PinnedHeaderSliver, Positioned, RawButton, RotatedBox, Row,
+    ScrollController, ScrollView as _, SingleChildScrollView, SizedBox, SliverClipRect,
+    SliverConstrainedCrossAxis, SliverMainAxisGroup, SliverToBoxAdapter, Stack, StickyRows, Table,
+    TableRow, Text, UnconstrainedBox, Wrap,
 };
+
+use crate::popups::Page;
 
 /// A named button of `width` × `height`.
 fn button(name: &'static str, width: f64, height: f64) -> BoxedView {
@@ -438,6 +443,9 @@ fn a_target_is_judged_by_the_size_scrolling_gives_it() {
     let roomy = || button("Roomy", 100.0, 48.0);
     let small = || button("Small", 100.0, 20.0);
     let (down, across) = (Axis::Vertical, Axis::Horizontal);
+    let popup = IdMint::<PopupId>::new().next().expect("an id");
+    let past_the_window =
+        |child: BoxedView| Stack::new((Positioned::new(child).left(500.0).top(5.0),)).boxed();
     let cases: Vec<Case> = vec![
         (
             "a row of which a list shows 4 px",
@@ -476,6 +484,33 @@ fn a_target_is_judged_by_the_size_scrolling_gives_it() {
             "a small row of which a pinned header leaves 4 px",
             scrolled_slivers(16.0, vec![header(), sliver(small())]),
             Some("is 100 × 20 logical px, under"),
+        ),
+        (
+            "a row for which a tall pinned header leaves 30 px of the list",
+            scrolled_slivers(
+                0.0,
+                vec![
+                    PinnedHeaderSliver::new(SizedBox::new(100.0, 170.0)).boxed(),
+                    sliver(roomy()),
+                ],
+            ),
+            Some("is 100 × 30 logical px, clipped from its 100 × 48 bounds"),
+        ),
+        (
+            "a row for which the tall sticky row of its section leaves 30 px of the list",
+            SizedBox::new(100.0, 200.0)
+                .child(
+                    ListView::builder(20, 100.0, move |index| {
+                        Some(match index {
+                            0 => SizedBox::new(100.0, 170.0).boxed(),
+                            1 => button("Roomy", 100.0, 48.0),
+                            _ => SizedBox::new(100.0, 100.0).boxed(),
+                        })
+                    })
+                    .sticky_rows(StickyRows::try_new([0]).expect("one header")),
+                )
+                .boxed(),
+            Some("is 100 × 30 logical px, clipped from its 100 × 48 bounds"),
         ),
         (
             "a row of which the header of its group leaves 4 px",
@@ -562,6 +597,33 @@ fn a_target_is_judged_by_the_size_scrolling_gives_it() {
                 first_of_a_list(clipped((100.0, 20.0), 100.0, 48.0, roomy())),
             ),
             Some("is 100 × 20 logical px, clipped from its 100 × 48 bounds"),
+        ),
+        (
+            "a small button on a popup wholly past the window",
+            past_the_window(
+                Page {
+                    popup,
+                    child: Child::some(small()),
+                }
+                .boxed(),
+            ),
+            Some("is 100 × 20 logical px, under"),
+        ),
+        (
+            "a roomy button on a popup wholly past the window",
+            past_the_window(
+                Page {
+                    popup,
+                    child: Child::some(roomy()),
+                }
+                .boxed(),
+            ),
+            None,
+        ),
+        (
+            "a small button wholly past the window, on no popup",
+            past_the_window(small()),
+            None,
         ),
         (
             "a button the window cuts",

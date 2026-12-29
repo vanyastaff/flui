@@ -411,6 +411,33 @@ pub fn security_and_validator_hardening() {
     assert!(hit.world_normal[2] > 0.9);
 }
 
+/// A ray answers every instance it meets once, the nearest first whatever their order in the
+/// scene, and the nearest alone is `raycast`'s; one beside the ray or behind its face is no hit.
+pub fn a_ray_answers_every_instance_nearest_first() {
+    let quad =
+        |transform| MeshInstance3d::new(Mesh3d::quad(1.0, 1.0), PbrMaterial::default(), transform);
+    let scene = Scene3d::new(Camera3d::perspective(
+        [0.0, 0.0, 4.0],
+        [0.0, 0.0, 0.0],
+        45.0_f64.to_radians(),
+    ))
+    .with_instance(quad(Matrix4::translation(0.0, 0.0, -1.0)))
+    .with_instance(quad(Matrix4::translation(0.0, 0.0, 1.0)))
+    .with_instance(quad(Matrix4::translation(3.0, 0.0, 0.0)))
+    .with_instance(quad(Matrix4::rotation_y(std::f64::consts::PI)))
+    .with_instance(quad(Matrix4::IDENTITY));
+    let viewport = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+    let middle = Point::new(50.0, 50.0);
+    let hits = scene.raycast_all(middle, viewport);
+    let order: Vec<usize> = hits.iter().map(|hit| hit.instance_index).collect();
+    assert_eq!(order, [1, 4, 0]);
+    assert_eq!(scene.raycast(middle, viewport), hits.first().copied());
+    assert_eq!(
+        scene.raycast_all(Point::new(1.0, 1.0), viewport),
+        Vec::new()
+    );
+}
+
 /// A scene's punctual lights and environment radiance reach its equality and
 /// its display list's fingerprint, field by field, so a retained frame never
 /// shows the lighting of the scene before; an invalid light makes the scene

@@ -28,6 +28,7 @@ mod paint;
 mod paint_panic;
 mod paint_poison;
 mod pass;
+mod pinned;
 mod placement;
 mod poison;
 mod popups;

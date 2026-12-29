@@ -5,6 +5,7 @@ use flui_painting::paint::BlendMode;
 
 use super::FramePainter;
 
+mod among_occluders;
 mod band_route;
 mod blend_in_place;
 mod box_parts;

@@ -5,6 +5,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_painting::paint::ImageFilter;
 use smallvec::SmallVec;
 
+use super::camera::{Camera, FLAT_GRID};
 use super::followers::Unresolved;
 use super::reach::{Reach, mapped, translated};
 use crate::damage::sweep::Sweep;
@@ -112,6 +113,35 @@ impl<'v> Links<'v> {
     pub(super) fn push_resolved(&mut self, map: Matrix4) {
         self.steps.push(Link::Resolved(self.resolved.len()));
         self.resolved.push(map);
+    }
+
+    /// Whether a step of it has a perspective.
+    pub(super) fn has_camera(&self) -> bool {
+        self.steps.iter().any(|link| {
+            matches!(self.map(link), Some(Map::Matrix(layer)) if layer.has_perspective_row())
+        })
+    }
+
+    /// Takes `ctm`, the map from the space around `link`, a step of this chain, to the surface, and
+    /// `carried`, the device pixels its moving translations carry, into the space inside it.
+    ///
+    /// A step with a perspective leaves the map as it is and answers its camera: what is inside is
+    /// drawn flat in the pixels around it, on a grid of its own ([`FLAT_GRID`]).
+    pub(super) fn enter(
+        &self,
+        link: &Link<'v>,
+        ctm: &mut Matrix4,
+        carried: &mut f64,
+    ) -> Option<Camera> {
+        match self.map(link)? {
+            Map::Matrix(layer) if layer.has_perspective_row() => {
+                let around = std::mem::replace(carried, FLAT_GRID);
+                return Some(Camera::of(ctm, &layer, around));
+            }
+            map => map.after(ctm),
+        }
+        *carried += link.carried();
+        None
     }
 
     /// The map `link`, a step of this chain, applies; `None` for a step that
@@ -224,7 +254,7 @@ pub(super) fn layer_links<'v>(
                 }
             }
         }
-        (Layer::Follower(_), Some(Ok(transform))) => out.push_resolved(transform),
+        (Layer::Follower(_), Some(Ok(transform))) => out.push_resolved(transform.flattened()),
         (Layer::Follower(_), _) => out.push(Link::Hidden),
         _ => {
             let offset = layer.local_translation();
@@ -291,8 +321,8 @@ mod tests {
         AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
         ClipSuperellipseLayer, ColorFilterLayer, EffectReach, FollowerLayer, GroupComposite,
         ImageFilterLayer, LayerLink, LeaderLayer, MeshSurfaceLayer, OffsetLayer, OpacityLayer,
-        PictureLayer, PopupLayer, ShaderMaskLayer, Spring, SpringTrack, TrackSample, TrackTime,
-        TransformTrack,
+        OverPopupsLayer, PictureLayer, PopupLayer, ShaderMaskLayer, Spring, SpringTrack,
+        TrackSample, TrackTime, TransformTrack,
     };
 
     const BOX: Rect<f64> = Rect {
@@ -320,6 +350,7 @@ mod tests {
             Layer::AnnotatedRegion(_) => 14,
             Layer::MeshSurface(_) => 15,
             Layer::Popup(_) => 16,
+            Layer::OverPopups(_) => 17,
         }
     }
 
@@ -462,6 +493,7 @@ mod tests {
             Layer::from(AnnotatedRegionLayer::new(BOX, Arc::new(1_u8))),
             Layer::from(MeshSurfaceLayer::new(MeshSurfaceId::mint(), BOX, BOX)),
             Layer::from(PopupLayer::new(IdMint::new().next().expect("an id"), BOX)),
+            Layer::from(OverPopupsLayer),
         ];
         layers.extend(
             filters()
@@ -476,7 +508,7 @@ mod tests {
     /// kind of layer, stage of a filter and tile mode.
     #[test]
     fn effect_reach_is_the_coarse_form_of_each_layers_links() {
-        let mut kinds = [false; 17];
+        let mut kinds = [false; 18];
         for layer in layers() {
             kinds[kind(&layer)] = true;
             let answers: &[_] = match layer {
@@ -501,9 +533,14 @@ mod tests {
                                 widest
                             }
                         });
+                // The links are of the window, and it shows its ink on a popup too.
+                let widest = match layer {
+                    Layer::OverPopups(_) => EffectReach::Moved,
+                    _ => widest,
+                };
                 assert_eq!(layer.effect_reach(), widest, "{layer:?}");
             }
         }
-        assert_eq!(kinds, [true; 17], "a kind of layer has no row");
+        assert_eq!(kinds, [true; 18], "a kind of layer has no row");
     }
 }

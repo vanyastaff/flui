@@ -549,3 +549,19 @@ fn a_frame_moves_the_tracks_to_its_own_time() {
     let _ = runtime.pump(&mut frame, &mut sink);
     assert_eq!(sink.0.len(), 1, "a frame ahead of the clock");
 }
+
+/// What a runtime will not dispatch it does not take: the application the window stands over goes
+/// on with it.
+#[test]
+fn a_runtime_that_hears_no_pointer_takes_none() {
+    let (host, mut sink) = (
+        ManualClock::new(),
+        Cadences(Vec::new(), TracksDrawn::OnCadence),
+    );
+    let runtime = Slid::default().sliding(&host, &mut sink);
+    let address = runtime.presentation_id();
+    let press = make_down_event(Offset::new(10.0, 10.0), PointerKind::Mouse).expect("finite");
+    assert!(runtime.takes_pointer_event(address, &press));
+    runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Detached);
+    assert!(!runtime.takes_pointer_event(address, &press));
+}

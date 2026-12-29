@@ -33,8 +33,8 @@
 //! are already narrowed to what shows. Judging the part a scrollable shows is
 //! the defect Flutter's tracker records for its `MinimumTapTargetGuideline`,
 //! which fails a row partly scrolled under a pinned app bar
-//! (flutter/flutter#144121). An element the window does not show at all is not
-//! judged.
+//! (flutter/flutter#144121). An element that nothing shows now, neither the window
+//! nor the popup it is on, is not judged.
 //!
 //! The slider that stands for a scroll view's position is no target: it covers
 //! the whole view, assistive technology sets its value, and a pointer in it
@@ -68,7 +68,8 @@ use flui_protocol::{
 };
 
 use crate::agent::{
-    AgentFilter, Placement, Published, WireReadError, element_id, shown_bounds, wire_node,
+    AgentFilter, Placement, Published, WireReadError, element_id, shown_bounds, shown_by_clips,
+    wire_node,
 };
 use crate::owner::SemanticsOwner;
 
@@ -162,13 +163,15 @@ impl SemanticsOwner {
         })
     }
 
-    /// Every interactive element the window shows of which a pointer reaches
+    /// Every interactive element the window or a popup shows of which a pointer reaches
     /// less than `minimum` on either axis, in tree order (module docs).
     ///
     /// `revealed` answers how much of a rect in the window's coordinates, which
     /// this render object or a region of it takes up, a pointer reaches once it
     /// is scrolled into view: `PipelineOwner::revealed_size` in
-    /// `flui-rendering`. What it answers `None` for is not judged.
+    /// `flui-rendering`. What it answers `None` for is not judged. `popup_of` answers
+    /// the popup an element stands on, which shows past the window and past the popup it
+    /// was opened from: `PipelineOwner::popup_of`.
     ///
     /// # Errors
     ///
@@ -178,6 +181,7 @@ impl SemanticsOwner {
         minimum: MinimumTarget,
         placement: Placement,
         revealed: impl Fn(RenderId, Rect<f64>) -> Option<Size>,
+        popup_of: impl Fn(ElementId) -> Option<RenderId>,
     ) -> Result<Vec<AuditFinding>, WireReadError> {
         let filter = AgentFilter::of(self);
         let published_ratio = self.device_pixel_ratio();
@@ -200,12 +204,22 @@ impl SemanticsOwner {
                 if !is_target(&node, &wire) {
                     continue;
                 }
-                // The window shows none of it, and it is not judged; one on a popup out there is
-                // passed over too (https://github.com/vanyastaff/flui/issues/4939).
-                if shown_bounds(state, &node, published_ratio).is_none() {
+                // Nothing shows any of it now, and it is not judged. A popup shows past the window,
+                // so there only the clips on that popup hide it.
+                let shown = if let Some(popup) = popup_of(id) {
+                    shown_by_clips(&node, published_ratio, |clip| {
+                        element_id(clip).and_then(&popup_of) == Some(popup)
+                    })
+                } else {
+                    shown_bounds(state, &node, published_ratio)
+                };
+                if shown.is_none() {
                     continue;
                 }
-                let Some((bounds, Size { width, height })) = reached(id) else {
+                // One laid out with no size is what `audit_unreachable` finds.
+                let Some((bounds, Size { width, height })) =
+                    reached(id).filter(|(bounds, _)| !bounds.is_empty())
+                else {
                     continue;
                 };
                 if minimum.admits(width, height)

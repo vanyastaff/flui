@@ -72,7 +72,8 @@ private `classify_pass` in `crates/flui-view/src/owner/layout_builder.rs`, retur
 `PassOutcome { Settled, Advanced, Charged }`.
 
 A pass that rebuilt and serviced nothing settles the fixpoint, unless it left a layout mark on a node
-not marked since the last pass that built or serviced something: that is progress too
+not marked since the last pass that built or serviced something, or an animation that may ask for a
+layout ticked for the first time since then: that is progress too
 ([ADR-0538](ADR-0538-a-tables-rows-are-lazy-children-of-its-page-and-its-columns-share-one-measured-content.md)
 §3, `PipelineCell::note_layout_marks`). Left for the frame's own layout, which runs after the last
 build, the mark would have a `LayoutBuilder` below the node paint what it built for the old

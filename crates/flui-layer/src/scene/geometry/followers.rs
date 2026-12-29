@@ -7,6 +7,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use smallvec::SmallVec;
 
 use super::Geometry;
+use super::camera::projected;
 use super::links::{Link, Links};
 use super::reach::{Reach, mapped};
 use crate::layer::Layer;
@@ -347,7 +348,7 @@ impl<'v> Geometry<'v> {
     /// Whether the entry at `inner` lies in the scope of the effect at
     /// `outer`, in its own content or in a boundary a slot of that scope
     /// names.
-    fn is_inside(self, inner: Address, outer: Address) -> bool {
+    pub(crate) fn is_inside(self, inner: Address, outer: Address) -> bool {
         let (mut node, mut entry) = (inner.node, inner.entry);
         loop {
             if node == outer.node {
@@ -372,32 +373,10 @@ fn clip_on_surface(ctm: &Matrix4, clip: Rect<f64>) -> Option<Rect<f64>> {
         Reach::Rect(rect) => return Some(rect),
         Reach::Nothing => return Some(Rect::ZERO),
         Reach::NonFinite => return None,
-        // `mapped` bounds no projective map: project the corners here.
+        // `mapped` bounds no projective map.
         Reach::Unbounded => {}
     }
-    let m = &ctm.m;
-    let mut covering: Option<Rect<f64>> = None;
-    for (x, y) in [
-        (clip.left(), clip.top()),
-        (clip.right(), clip.top()),
-        (clip.left(), clip.bottom()),
-        (clip.right(), clip.bottom()),
-    ] {
-        let w = m[3] * x + m[7] * y + m[15];
-        if !(w.is_finite() && w > 0.0) {
-            return None;
-        }
-        let (px, py) = (
-            (m[0] * x + m[4] * y + m[12]) / w,
-            (m[1] * x + m[5] * y + m[13]) / w,
-        );
-        if !(px.is_finite() && py.is_finite()) {
-            return None;
-        }
-        let corner = Rect::from_ltrb(px, py, px, py);
-        covering = Some(covering.map_or(corner, |covering| covering.union(&corner)));
-    }
-    let covering = covering?;
+    let covering = projected(ctm, clip)?;
     Some(if covering.width() > 0.0 && covering.height() > 0.0 {
         covering
     } else {

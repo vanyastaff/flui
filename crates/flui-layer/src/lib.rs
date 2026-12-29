@@ -111,7 +111,8 @@ pub use layer::{
     ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect, EffectReach,
     FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerClip, LayerFilter, LeaderClip,
     LeaderLayer, LeaderPart, LeaderParts, MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer,
-    PictureLayer, PopupLayer, RoundedShape, SemanticLabel, ShaderMaskLayer, TransformLayer,
+    OverPopupsLayer, PictureLayer, PopupLayer, RoundedShape, SemanticLabel, ShaderMaskLayer,
+    TransformLayer,
 };
 pub use link::LayerLink;
 #[cfg(feature = "testing")]

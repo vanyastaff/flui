@@ -62,18 +62,18 @@ mod text;
 
 // --- flat re-exports (layout) ---
 pub use layout::{
-    AlignMotion, AnimatedSizeState, ColumnContent, CrossAxisAlignment, FitAxes, FlexDirection,
-    GridParentData, MAX_GRID_TRACKS, MainAxisAlignment, MainAxisSize, OverflowBarAlignment,
-    OverflowBoxFit, PositionedSpec, StackFit, TrackSize, TranslationFraction, VerticalDirection,
-    WrapAlignment, WrapCrossAlignment,
+    AnimatedSizeState, ColumnContent, CrossAxisAlignment, FitAxes, FlexDirection, GridParentData,
+    MAX_GRID_TRACKS, MainAxisAlignment, MainAxisSize, OverflowBarAlignment, OverflowBoxFit,
+    PositionedSpec, StackFit, TrackSize, TranslationFraction, VerticalDirection, WrapAlignment,
+    WrapCrossAlignment,
 };
 pub use layout::{
     AspectRatioFactor, BuildDuringLayoutCell, FractionFactor, HeaderShrink, HeaderShrinkCell,
     LayoutConstraintsCell, RenderAlign, RenderAnimatedAlign, RenderAnimatedInset,
-    RenderAnimatedSize, RenderAspectRatio, RenderBaseline, RenderConstrainedBox,
-    RenderConstrainedOverflowBox, RenderConstraintsTransformBox, RenderContainer,
-    RenderCustomMultiChildLayoutBox, RenderCustomSingleChildLayoutBox, RenderFirstThatFits,
-    RenderFittedBox, RenderFlex, RenderFlow, RenderFractionalTranslation,
+    RenderAnimatedSize, RenderAnimatedSizeFactor, RenderAspectRatio, RenderBaseline,
+    RenderConstrainedBox, RenderConstrainedOverflowBox, RenderConstraintsTransformBox,
+    RenderContainer, RenderCustomMultiChildLayoutBox, RenderCustomSingleChildLayoutBox,
+    RenderFirstThatFits, RenderFittedBox, RenderFlex, RenderFlow, RenderFractionalTranslation,
     RenderFractionallySizedBox, RenderGrid, RenderIndexedStack, RenderIntrinsicHeight,
     RenderIntrinsicWidth, RenderLayoutBuilder, RenderLimitedBox, RenderListBody, RenderOverflowBar,
     RenderPadding, RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderStack,
@@ -95,10 +95,10 @@ pub use proxy::{
     RenderClip, RenderClipOval, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse,
     RenderClipRect, RenderColorFiltered, RenderColoredBox, RenderCustomPaint, RenderDecoratedBox,
     RenderErrorBox, RenderFollowerLayer, RenderIgnoreBaseline, RenderImageFiltered,
-    RenderLeaderLayer, RenderMask, RenderOpacity, RenderPaintAnchor, RenderPhysicalModel,
-    RenderPhysicalShape, RenderPopup, RenderRepaintBoundary, RenderSemanticsAnnotations,
-    RenderShaderMask, RenderShimmerMask, RenderSkeleton, RenderSubtreeAnchor, RenderVisibility,
-    TransformMotion, ValueTrack,
+    RenderLeaderLayer, RenderMask, RenderOpacity, RenderOverPopups, RenderPaintAnchor,
+    RenderPhysicalModel, RenderPhysicalShape, RenderPopup, RenderRepaintBoundary,
+    RenderSemanticsAnnotations, RenderShaderMask, RenderShimmerMask, RenderSkeleton,
+    RenderSubtreeAnchor, RenderVisibility, TransformMotion, ValueTrack,
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,

@@ -154,7 +154,8 @@ impl Room {
         })
     }
 
-    /// The room left inside `by`. No bound falls below 0.
+    /// The room left inside `by`: larger where a distance is negative. No bound falls below 0, and one
+    /// that is finite stays so.
     #[must_use]
     pub fn deflate(self, by: EdgeInsets) -> Self {
         Self {
@@ -352,7 +353,15 @@ impl Span {
     }
 
     fn less(self, by: f64) -> Self {
-        self.with_bounds(self.lower() - by, (self.upper() - by).max(0.0))
+        // An open side stays open, and one with an end keeps one.
+        let less = |bound: f64| {
+            if bound.is_finite() {
+                (bound - by).clamp(0.0, f64::MAX)
+            } else {
+                bound
+            }
+        };
+        self.with_bounds(less(self.lower()), less(self.upper()))
     }
 
     fn within(self, least: f64, most: f64) -> Self {

@@ -53,10 +53,12 @@
 
 mod fit;
 
+use flui_foundation::RenderId;
 use flui_interaction::events::PointerKind;
 use flui_protocol::audit::{AuditFinding, AuditParams, AuditReport, AuditRule};
 use flui_protocol::method;
 use flui_protocol::tree::{ElementId, ElementRef, ReadQuery, WindowId};
+use flui_rendering::PipelineOwner;
 use flui_rendering::audit::{ContrastOutcome, ContrastReading, TextContrast};
 use flui_semantics::{MinimumTarget, Placement, SemanticsOwner, WireReadError};
 use rustc_hash::FxHashMap;
@@ -170,9 +172,12 @@ fn run(
             (Some(minimum), pointer) => {
                 let read = state.pipeline().with(|pipeline| {
                     semantics_outcome(pipeline.semantics_owner().map(|owner| {
-                        owner.audit_target_size(minimum, placement, |id, rect| {
-                            pipeline.revealed_size(id, rect)
-                        })
+                        owner.audit_target_size(
+                            minimum,
+                            placement,
+                            |id, rect| pipeline.revealed_size(id, rect),
+                            |element| popup_of(pipeline, owner, element),
+                        )
                     }))
                 });
                 match read {
@@ -222,12 +227,21 @@ fn unreachable(state: &PresentationState, placement: Placement) -> RuleOutcome {
     state.pipeline().with(|pipeline| {
         semantics_outcome(pipeline.semantics_owner().map(|owner| {
             owner.audit_unreachable(placement, |element| {
-                owner
-                    .render_object_of(element)
-                    .is_some_and(|id| pipeline.is_on_popup(id))
+                popup_of(pipeline, owner, element).is_some()
             })
         }))
     })
+}
+
+/// The popup `element` stands on, which only the render tree says.
+fn popup_of(
+    pipeline: &PipelineOwner,
+    owner: &SemanticsOwner,
+    element: ElementId,
+) -> Option<RenderId> {
+    owner
+        .render_object_of(element)
+        .and_then(|id| pipeline.popup_of(id))
 }
 
 /// Why a semantics rule did not run before the first committed tree.

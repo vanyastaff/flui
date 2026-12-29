@@ -13,6 +13,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 
 #[path = "annotations.rs"]
 mod annotations;
+#[path = "camera_damage.rs"]
+mod camera_damage;
 #[path = "clipped_ink.rs"]
 mod clipped_ink;
 #[path = "composite.rs"]
@@ -584,6 +586,22 @@ fn scene_patch_damage() {
                 popup_changes::a_page_changes_as_a_recording_leaves_its_effect,
             ),
             (
+                "what_is_over_the_popups_is_on_the_pages_it_meets",
+                popup_changes::what_is_over_the_popups_is_on_the_pages_it_meets,
+            ),
+            (
+                "what_is_over_a_popup_is_in_the_order_of_the_window",
+                popup_changes::what_is_over_a_popup_is_in_the_order_of_the_window,
+            ),
+            (
+                "a_page_under_a_scale_is_whole_for_what_is_over_it",
+                popup_changes::a_page_under_a_scale_is_whole_for_what_is_over_it,
+            ),
+            (
+                "what_moves_over_a_popup_moves_its_page",
+                popup_changes::what_moves_over_a_popup_moves_its_page,
+            ),
+            (
                 "a_texture_draws_the_page_it_is_on",
                 popup_changes::a_texture_draws_the_page_it_is_on,
             ),
@@ -628,8 +646,8 @@ fn scene_patch_damage() {
                 d::a_clip_in_a_nodes_own_content_under_a_scale_below_1_keeps_the_pixel_it_shares,
             ),
             (
-                "a_clip_under_a_perspective_keeps_the_whole_clip",
-                d::a_clip_under_a_perspective_keeps_the_whole_clip,
+                "a_node_with_a_perspective_is_entered_by_every_cull",
+                d::a_node_with_a_perspective_is_entered_by_every_cull,
             ),
             (
                 "a_layer_over_a_turned_clip_damages_the_pixels_beside_what_it_shows",
@@ -1053,6 +1071,45 @@ fn sampling_a_track_allocates_nothing() {
     track::sampling_a_track_allocates_nothing();
 }
 
+/// A change under a perspective damages the box the camera shows it in (ADR-0437).
+#[test]
+fn camera_damage() {
+    use camera_damage as d;
+    run_rows(
+        "camera_damage",
+        &[
+            (
+                "a_change_under_a_camera_damages_where_it_is_shown",
+                d::a_change_under_a_camera_damages_where_it_is_shown,
+            ),
+            (
+                "a_card_that_turns_damages_both_its_places",
+                d::a_card_that_turns_damages_both_its_places,
+            ),
+            (
+                "a_clip_and_a_blur_under_a_camera_are_read_flat",
+                d::a_clip_and_a_blur_under_a_camera_are_read_flat,
+            ),
+            (
+                "a_card_behind_the_camera_damages_nothing",
+                d::a_card_behind_the_camera_damages_nothing,
+            ),
+            (
+                "ink_just_past_a_clip_under_a_camera_is_damaged",
+                d::ink_just_past_a_clip_under_a_camera_is_damaged,
+            ),
+            (
+                "a_card_flipped_by_half_a_turn_is_seen_through_a_camera",
+                d::a_card_flipped_by_half_a_turn_is_seen_through_a_camera,
+            ),
+            (
+                "a_follower_through_a_camera_damages_where_it_is_shown",
+                d::a_follower_through_a_camera_damages_where_it_is_shown,
+            ),
+        ],
+    );
+}
+
 /// A tick damages where its tracks had each layer and where they have it, and the bounds a
 /// version stores hold at every tick (ADR-0530).
 #[test]
@@ -1094,8 +1151,8 @@ fn track_damage() {
                 d::a_follower_stands_where_its_leader_stops,
             ),
             (
-                "a_slide_under_a_perspective_damages_the_window",
-                d::a_slide_under_a_perspective_damages_the_window,
+                "a_slide_under_a_perspective_damages_where_it_is_shown",
+                d::a_slide_under_a_perspective_damages_where_it_is_shown,
             ),
             (
                 "a_bound_holds_a_turn_and_a_scale_at_every_time",

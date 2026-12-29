@@ -45,6 +45,7 @@ mod hooks;
 mod mounted;
 mod node;
 mod room;
+mod sampling;
 mod shown;
 mod tracked;
 mod watched;
@@ -60,6 +61,7 @@ pub use hit::{Hit, Targets};
 pub use hooks::{Boundary, Hooks, Line};
 pub use mounted::{Mounted, Render};
 pub use room::{End, Limit, Room};
+pub use sampling::Sampling;
 pub use shown::{Presented, Shown};
 #[doc(hidden)]
 pub use tracked::{Judged, at_each_change};

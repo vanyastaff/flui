@@ -129,6 +129,8 @@ mod services {
             // must stay secret stays on the server, behind an `HttpOnly` cookie.
             status_icons: Provision::Refused(flui_platform::UnsupportedReason::NotOnThisPlatform),
             secrets: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+            // A browser marks the words of its own editors, and tells a page none of it.
+            spelling: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         }
     }
 }

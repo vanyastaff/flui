@@ -68,7 +68,7 @@ use flui_rendering::{
     parent_data::SliverMultiBoxAdaptorParentData,
     pipeline::LocalRenderInvalidationHandle,
     protocol::ChildLayout,
-    traits::RenderSliver,
+    traits::{PinnedBefore, RenderSliver},
     virtualization::Virtualizer,
 };
 
@@ -481,7 +481,10 @@ impl RenderSliverVariedExtentList {
         // Nothing fails past this point: what the walk moved the point leaves on the geometry.
         self.settlement.close();
         Ok((
-            geometry.with_max_scroll_obstruction(stuck.obstruction),
+            geometry
+                .with_max_scroll_obstruction(stuck.obstruction)
+                // The stuck header leaves with its section.
+                .with_pinned_extent(0.0),
             pass,
         ))
     }
@@ -510,6 +513,16 @@ impl Inspect for RenderSliverVariedExtentList {
 impl RenderSliver for RenderSliverVariedExtentList {
     type Arity = Variable;
     type ParentData = SliverMultiBoxAdaptorParentData;
+
+    fn pinned_before_child(
+        &self,
+        _child_slot: usize,
+        parent_data: Option<&SliverMultiBoxAdaptorParentData>,
+    ) -> PinnedBefore {
+        parent_data.map_or(PinnedBefore::Nothing, |data| {
+            PinnedBefore::Extent(self.obstruction_before_item(data.index))
+        })
+    }
 
     /// What the last layout shows, the number of children it shows, whether its scroll extent
     /// is exact (every item answered), and the correction a layout that did not return left

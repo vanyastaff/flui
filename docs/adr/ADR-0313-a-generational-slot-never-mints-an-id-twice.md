@@ -2,7 +2,13 @@
 
 - **Status:** Accepted (2026-11-04)
 - **Date:** 2026-11-04
-- **Superseded-by:** [ADR-0320](ADR-0320-packed-keys-reserve-their-top-bit-and-synthetic-semantics-ids-set-it.md) for §1's range of a generation (`u32` up to `u32::MAX`) and its "minted only by the ledger" entry; §1's checked step, §2 and §3 remain in force
+- **Superseded-by:** [ADR-0320](ADR-0320-packed-keys-reserve-their-top-bit-and-synthetic-semantics-ids-set-it.md) for §1's range of a generation (`u32` up to `u32::MAX`) and its "minted only by the ledger" entry; §1's checked step remains in force
+- **Superseded-by:** [ADR-0565](ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
+  for §2's `GenSlots` as the one ledger and a slot's first and last value, for the row of the
+  render tree's slab in §3, and for §1's `Generation` as the upper half of a sealed key: a sealed
+  arena keeps a `SealedGenSlots` that mints from its lease's floor and closes a slot at
+  `Count::LAST`, and a resolve compares seal and count. `GenSlots` with its `Release`, the peek
+  and the commit, and the other rows of §3, remain in force
 - **Related:** [ADR-0207](ADR-0207-host-input-boundary-and-timeline.md) §4 (the counter ids'
   issuance stays `flui_foundation`, the `IdMint` family); [ADR-0209](ADR-0209-nested-scroll-connection.md)
   (the input sequence's id and the mint contract it rests on);

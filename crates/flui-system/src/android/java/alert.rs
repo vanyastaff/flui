@@ -124,7 +124,7 @@ impl Java {
             }
             let heard = Arc::new(heard);
             let by_listener = Arc::clone(&heard);
-            let listener = CallbackSlot::new(move |_, method, which| {
+            let listener = CallbackSlot::new(move |_, method, which, _| {
                 if let Some(event) = event_of(method, which) {
                     by_listener(event);
                 }

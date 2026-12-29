@@ -198,9 +198,9 @@ pub use tree::{RECONCILE_TARGET, ReconcileEvent, ReconcileEventKind};
 #[doc(hidden)]
 pub use view::equal as __equal;
 pub use view::{
-    AnimatedView, BoxedElement, BoxedView, ChildViews, ConfiguredView, ElementBase, ElementDepth,
-    ErrorView, ErrorViewBuilder, FieldMask, FieldSet, FrameworkError, InheritedData, InheritedView,
-    IntoElement, IntoView, Memo, ParentDataConfig, ParentDataView, ProxyView, RenderObjectContext,
+    AnimatedView, BoxedView, ChildViews, ConfiguredView, ElementBase, ElementDepth, ErrorView,
+    ErrorViewBuilder, FieldMask, FieldSet, FrameworkError, InheritedData, InheritedView, IntoView,
+    Memo, ParentDataConfig, ParentDataView, ProxyView, RenderObjectContext,
     RenderObjectContextError, RenderUpdate, RenderView, RenderViewState, StatefulRenderView,
     StatefulView, StatelessView, View, ViewExt, ViewState, ViewValue,
 };

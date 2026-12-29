@@ -254,6 +254,9 @@ impl GpuMipmapGenerator {
             ..
         } = pending;
         let mip_level_count = *mip_level_count;
+        if mip_level_count <= 1 {
+            return;
+        }
         let views: Vec<wgpu::TextureView> = (0..mip_level_count)
             .map(|mip| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
