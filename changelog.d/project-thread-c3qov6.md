@@ -8,3 +8,5 @@
 
 - **`flui-painting`**: the tangent `PathMeasure` gives where a cubic's control point stands on its
   end is exact, no longer the direction a ten-thousandth of the curve away.
+- **`flui-engine`**: a curve of a stroke is split into enough even pieces (lyon 1.0.20), so the edge of
+  a dash on a sharp bend is up to a tenth of a pixel's coverage nearer to its true shape.
