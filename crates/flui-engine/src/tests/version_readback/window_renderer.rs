@@ -620,7 +620,9 @@ fn a_raster_record_tells_what_each_draw_reads() {
         record(&|canvas| {
             canvas.draw_path(
                 &path,
-                &Paint::fill(Color::WHITE).with_shader(shader.clone()),
+                &Paint::fill(Color::WHITE)
+                    .with_shared_edges(true)
+                    .with_shader(shader.clone()),
             )
         })
     };
