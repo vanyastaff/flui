@@ -152,7 +152,13 @@ standard deviation follows a `MotionTrack`: `filter_at(at)` is the blur drawn th
 which every reader of a bound takes, the strongest of the motion. The track of a rounded clip layer, by arcs or by a
 superellipse, is a `ClipTrack`: a box, and a `ClipMotion` that holds a `MotionTrack` for the inset of each side and the
 radius of each corner; `clip_rrect_at(at)` is the shape drawn then and `clip_rrect()` the one at rest. One progress between
-two shapes would be an eighth of the memory, and lose the speed of a side as a run is turned midway to a third shape. There is no
+two shapes would be an eighth of the memory, and lose the speed of a side as a run is turned midway to a third shape. The track
+of a colour filter layer is a `ColorTrack`, a `MotionTrack` for each component of a colour in premultiplied Oklab, the space a
+colour is animated in: `ColorFilterLayer::tint(track)` gives all it draws the colour of the time in place of its own
+(`BlendMode::SrcIn`), so ink recorded once in opaque white, a fill, letters or an icon, changes its colour with no paint. The
+engine puts the colour into the instances of boxes and letters it draws, with no target of its own where their ink does not touch
+or the colour is opaque (`try_elide_opacity_segment`), so a tick is then the ordinary draw in another colour, to the pixel. Other ink
+takes a target and the filter's pass, its letters weighed by the contrast of the colour they are to get. There is no
 side table of animations keyed by node: the track is content of the scene version, published and
 retired with it, and a patch that replaces the layer replaces the track.
 
@@ -164,7 +170,8 @@ the motion of an alpha in the same way (`PaintEffects::fade`). `RenderAnimatedBl
 the one of a blur (`PaintFilter::image`),
 and `RenderAnimatedBackdropBlur::with_track` the one of the glass it paints (`PaintContext::with_backdrop_filter`), a fragment scope, so
 it is stated and settled by a paint of the boundary. `RenderAnimatedClip::with_track` states the one of the sides
-and corners of its clip (`PaintClip`). A hit meets the shape at rest, whatever its time: the event's time moves what a track carries, and a
+and corners of its clip (`PaintClip`), and `RenderContainer::set_color_track` the one of its background, a fragment scope too
+(`PaintContext::with_tint`). A hit meets the shape at rest, whatever its time: the event's time moves what a track carries, and a
 clip carries nothing.
 
 A widget states a run as a track only where the track is that run: its motion has a closed form of

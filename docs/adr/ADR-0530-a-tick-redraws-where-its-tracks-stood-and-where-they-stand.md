@@ -53,8 +53,8 @@ alone knows what its retained image shows.
 
 `SceneVersion::track_damage(from, to, surface, scratch)` visits the version's tracked nodes, an index
 each patch maintains. A transform whose `sample` differs at the two times adds its subtree's bounds
-at `from` and at `to`; an opacity whose `composite_at` differs, and an image filter whose
-`filter_at` differs, adds its subtree's bounds at `to`, the filter's within the reach of the strongest blur of its motion; a
+at `from` and at `to`; an opacity whose `composite_at` differs, a colour filter whose
+`color_filter_at` differs, and an image filter whose `filter_at` differs, adds its subtree's bounds at `to`, the image filter's within the reach of the strongest blur of its motion; a
 backdrop filter whose `filter_at` differs adds its box; a rounded clip whose shape differs adds a strip along the way
 of each side that moved, as deep as its corners, and a box for each other corner whose radius differs, since all else it holds
 shows as it did, or the box around both shapes where a round corner is under two device pixels, the radii leave less than a pixel of a side

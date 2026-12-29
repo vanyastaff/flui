@@ -68,9 +68,8 @@ impl LayerDispatcher<'_> {
                 }
             }
             Layer::ColorFilter(layer) => {
-                if !layer.color_filter().is_identity() {
-                    // `color_filter()` returns `ColorFilter` by value (Copy).
-                    let filter = layer.color_filter();
+                let filter = layer.color_filter_at(self.track_time());
+                if !filter.is_identity() {
                     self.push_color_filter(&filter);
                 }
             }
@@ -153,7 +152,7 @@ impl LayerDispatcher<'_> {
                 }
             }
             Layer::ColorFilter(layer) => {
-                if !layer.color_filter().is_identity() {
+                if !layer.color_filter_at(self.track_time()).is_identity() {
                     self.pop_color_filter();
                 }
             }

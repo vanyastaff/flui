@@ -6,7 +6,7 @@ use std::rc::Rc;
 use flui_animation::Animation;
 use flui_foundation::geometry::{EdgeInsets, Point, RRect, RSuperellipse, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
-use flui_layer::{ClipMotion, ClipTrack, LayerClip, RoundedShape, inset_shape};
+use flui_layer::{ClipMotion, ClipTrack, LayerClip, RoundedShape, TrackTime, inset_shape};
 use flui_painting::paint::Clip;
 use flui_rendering::{
     RenderUpdateImpact,
@@ -77,13 +77,16 @@ pub struct RenderAnimatedClip<S: AnimatedClipShape> {
     shape: PhantomData<S>,
 }
 
-/// The layer, and the semantics where a side comes to rest elsewhere: what it cuts off is hidden from
-/// assistive technology too.
+/// The layer, and the semantics where a side comes to rest elsewhere, by the track or by the value: what
+/// it cuts off is hidden from assistive technology too.
 fn shown_change(
     shown: Reading<'_, InsetClip, ClipMotion>,
     next: Reading<'_, InsetClip, ClipMotion>,
 ) -> RenderUpdateImpact {
-    if shown.value.insets == next.value.insets {
+    let resting = |of: Reading<'_, InsetClip, ClipMotion>| {
+        (of.track).map_or(of.value.insets, |track| track.at(TrackTime::REST).0)
+    };
+    if resting(shown) == resting(next) {
         RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
     } else {
         RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS

@@ -49,6 +49,7 @@ use std::sync::Arc;
 
 use flui_foundation::Single;
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Matrix4, Offset, Point, Rect, Size};
+use flui_layer::{ColorTrack, TrackTime};
 use flui_painting::Alignment;
 use flui_painting::styling::BoxDecoration;
 use flui_painting::styling::Color;
@@ -98,6 +99,8 @@ pub struct RenderContainer {
     padding: Option<EdgeInsets>,
     margin: EdgeInsets,
     color: Option<Color>,
+    /// The track that draws the colour's way to `color`, and whether it has been drawn to its end.
+    color_track: Option<(ColorTrack, bool)>,
     /// Shared with the `flui_widgets::Container` view that set it through
     /// [`set_shared_decoration`](Self::set_shared_decoration): the element keeps that view, so
     /// the decoration is held once, not once in the view and again here.
@@ -254,6 +257,33 @@ impl RenderContainer {
         }
         self.color = color;
         RenderUpdateImpact::PAINT
+    }
+
+    /// States the whole motion of the background colour, drawn in place of [`color`](Self::color)
+    /// until it settles, and only where that is set: the caller sets the colour the track rests at
+    /// (ADR-0439 §2). The raster side then draws the motion with no frame from this tree and no
+    /// paint of the container. The same track stated again after it settled is not drawn again.
+    pub fn set_color_track(&mut self, track: Option<ColorTrack>) -> RenderUpdateImpact {
+        if self.color_track.as_ref().map(|(track, _)| track) == track.as_ref() {
+            return RenderUpdateImpact::NONE;
+        }
+        let drawn = self.drawn_color_track().is_some();
+        self.color_track = track.map(|track| (track, false));
+        if drawn || self.drawn_color_track().is_some() {
+            RenderUpdateImpact::PAINT
+        } else {
+            RenderUpdateImpact::NONE
+        }
+    }
+
+    /// The track the background is drawn by: `None` without one or without a colour, and once the
+    /// raster side drew it settled.
+    #[must_use]
+    pub fn drawn_color_track(&self) -> Option<&ColorTrack> {
+        match &self.color_track {
+            Some((track, false)) if self.color.is_some() => Some(track),
+            _ => None,
+        }
     }
 
     /// Sets the decoration painted behind the child.
@@ -770,10 +800,27 @@ impl RenderBox for RenderContainer {
             paint_decoration(ctx, decoration, rect, DecorationPaintOptions::default());
         }
         if let Some(color) = self.color {
-            ctx.draw_within(rect, |canvas| canvas.draw_rect(rect, &Paint::fill(color)));
+            let fill = |ctx: &mut PaintContext<'_, Single>, color| {
+                ctx.draw_within(rect, |canvas| canvas.draw_rect(rect, &Paint::fill(color)));
+            };
+            match self.drawn_color_track() {
+                Some(track) => ctx.with_tint(track.clone(), |ctx| fill(ctx, Color::WHITE)),
+                None => fill(ctx, color),
+            }
         }
         if self.has_child {
             ctx.paint_child_at(self.child_offset + shift);
+        }
+    }
+
+    /// The colour is drawn as set again.
+    fn track_settled(&mut self, at: TrackTime) -> RenderUpdateImpact {
+        match &mut self.color_track {
+            Some((track, settled @ false)) if track.settles_at() <= at => {
+                *settled = true;
+                RenderUpdateImpact::PAINT
+            }
+            _ => RenderUpdateImpact::NONE,
         }
     }
 

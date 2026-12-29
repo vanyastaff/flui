@@ -15,6 +15,7 @@ use flui_animation::{
     BouncingScrollSimulation, FrictionSimulation, Simulation, SimulationBounds, SimulationError,
     SimulationParameter, SpeedLimit, SpringDescription, SpringSimulation, SpringType, Tolerance,
 };
+use flui_foundation::testing::goals::Goals;
 use proptest::prelude::*;
 use std::f64::consts::{PI, TAU};
 use std::time::Duration;
@@ -1105,23 +1106,27 @@ fn any_magnitude() -> impl Strategy<Value = f64> {
     })
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
-
-    #[test]
-    fn every_built_spring_is_finite_and_rests(
-        mass in log_uniform(1e-300, 1e300),
-        stiffness in log_uniform(1e-300, 1e300),
-        damping in log_uniform(1e-300, 1e300),
+#[test]
+fn every_built_spring_is_finite_and_rests() {
+    let goals = Goals::new();
+    let ran = goals.must("a spring ran");
+    let refused = goals.must("a spring was refused");
+    let coefficient = || log_uniform(1e-300, 1e300);
+    proptest!(ProptestConfig::with_cases(512), |(
+        mass in coefficient(),
+        stiffness in coefficient(),
+        damping in coefficient(),
         start in any_magnitude(),
         end in any_magnitude(),
         velocity in any_magnitude(),
-    ) {
-        let Ok(spring) = SpringDescription::try_new(mass, stiffness, damping) else {
-            return Ok(());
-        };
-        if let Ok(sim) = SpringSimulation::try_new(spring, start, end, velocity, Tolerance::DEFAULT) {
-            assert_finite_and_resting("property", &sim);
+    )| {
+        let simulation = SpringDescription::try_new(mass, stiffness, damping).ok().and_then(|spring| {
+            SpringSimulation::try_new(spring, start, end, velocity, Tolerance::DEFAULT).ok()
+        });
+        ran.reach_if(simulation.is_some());
+        refused.reach_if(simulation.is_none());
+        if let Some(simulation) = simulation {
+            assert_finite_and_resting("property", &simulation);
         }
-    }
+    });
 }
