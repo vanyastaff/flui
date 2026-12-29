@@ -22,7 +22,6 @@ path = "tests/main.rs"
 [dependencies]
 flui-embed = { path = "../../crates/flui-embed", features = ["wgpu-31"] }
 flui-foundation = { workspace = true }
-flui-interaction = { workspace = true }
 flui-objects = { workspace = true }
 flui-painting = { workspace = true }
 flui-platform = { workspace = true }

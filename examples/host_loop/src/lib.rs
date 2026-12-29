@@ -7,15 +7,19 @@
 mod cube;
 mod panel;
 
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use flui_embed::{
     DeviceWatch, EmbedError, EmbedOptions, EmbeddedPainter, EmbeddedUi, HostDevice, NextTurn,
     PaintError, wgpu,
 };
-use flui_foundation::geometry::{DevicePixelRatio, Offset, Size};
-use flui_interaction::events::{PointerEvent, PointerKind, make_down_event, make_up_event};
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Size};
 use flui_platform::PlatformInput;
+use flui_platform::input::pointer::{
+    PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerPosition,
+    PointerPress, PointerRelease, PointerRole, PointerSample, PointerSource,
+};
 use web_time::Instant;
 
 use cube::Cube;
@@ -23,6 +27,9 @@ use panel::{Controls, Panel};
 
 /// The format the viewer draws in.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// The one pointer this viewer has.
+const MOUSE: PointerId = PointerId::new(NonZeroU64::MIN);
 
 /// How far the cube turns in a second, in radians.
 const TURNS_BY: f32 = 0.8;
@@ -212,16 +219,18 @@ impl Viewer {
     /// A press of the primary button, or its end, at `at` in the viewer's pixels, which happened at
     /// `when`. The loop steps next without a wait.
     pub fn press(&mut self, down: bool, at: Offset<f64>, when: Instant) {
-        let make = if down { make_down_event } else { make_up_event };
-        let Ok(mut event) = make(at, PointerKind::Mouse) else {
+        // A place that is no number is no place of the interface's.
+        let Ok(position) = PointerPosition::try_new(Point::new(at.dx, at.dy)) else {
             return;
         };
-        let time = self.ui.event_time(when);
-        match &mut event {
-            PointerEvent::Down(press) => press.sample.time = time,
-            PointerEvent::Up(release) => release.sample.time = time,
-            _ => {}
-        }
+        let sample = PointerSample::new(self.ui.event_time(when), position);
+        let mouse = PointerSource::new(MOUSE, PointerKind::Mouse).with_role(PointerRole::Primary);
+        let (button, others) = (PointerButton::PRIMARY, PointerButtons::NONE);
+        let event = if down {
+            PointerEvent::Down(PointerPress::new(mouse, button, others, sample))
+        } else {
+            PointerEvent::Up(PointerRelease::new(mouse, button, others, sample))
+        };
         let _ = self.ui.input(PlatformInput::Pointer(event));
     }
 
