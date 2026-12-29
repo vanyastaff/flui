@@ -719,8 +719,9 @@ fn an_image_in_memory_is_charged_its_encoded_bytes() {
 
 The first line is the file, from the root of the test's package. The lines without a sign and those
 with `-` stand exactly once in it, whatever their indentation; a line around them tells two like
-places apart. A comment may hold several diffs, each tried alone. The function under the comment is
-a test, or a case that a test of the package runs from its table.
+places apart. A line `@@` starts another place of the same file, broken together with the first: two
+guards that give one answer fall only together. A comment may hold several diffs, each tried alone.
+The function under the comment is a test, or a case that a test of the package runs from its table.
 
 ```bash
 cargo run -p red-checks                      # each break; fails when a test does not notice its own
