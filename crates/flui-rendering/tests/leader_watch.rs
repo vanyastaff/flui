@@ -413,11 +413,11 @@ impl Drop for DropProbe {
 /// the applied scene (the drop finds the pipeline borrowed).
 /// ```diff
 /// src/pipeline/owner/cell.rs
-/// -        if let Some(applied) = self.with_mut(|owner| owner.scene_applied(version)) {
+/// -        if let Some(applied) = self.with_mut(|owner| owner.scene_applied(scene)) {
 /// -            applied.announce();
 /// -        }
 /// +        self.with_mut(|owner| {
-/// +            if let Some(applied) = owner.scene_applied(version) {
+/// +            if let Some(applied) = owner.scene_applied(scene) {
 /// +                applied.announce();
 /// +            }
 /// +        });
