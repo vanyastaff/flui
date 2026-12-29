@@ -1,14 +1,16 @@
-//! [`DecoratedSliver`]: paints a [`BoxDecoration`] behind or in front of a sliver, over
+//! [`DecoratedSliver`]: paints a [`BoxDecoration`](flui_painting::styling::BoxDecoration) behind or in front of a sliver, over
 //! everything the sliver can paint.
 
 use flui_foundation::CreationSite;
 use flui_objects::{DecorationPosition, RenderDecoratedSliver};
-use flui_painting::styling::BoxDecoration;
+use flui_painting::styling::{BoxDecoration, DecorationGeometry};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::SliverProtocol;
-use flui_view::{Child, IntoView, RenderView};
+use flui_view::{Child, IntoView, RenderObjectContext, RenderView};
 
-/// Paints a [`BoxDecoration`] (colour, gradient, border, shadow, image) behind a **sliver**
+use crate::Directionality;
+
+/// Paints a [`BoxDecoration`](flui_painting::styling::BoxDecoration) (colour, gradient, border, shadow, image) behind a **sliver**
 /// child, over everything the sliver can paint, scrolled off or not.
 ///
 /// The decoration scrolls with the content and covers items a lazy list has not built, so its
@@ -20,7 +22,7 @@ use flui_view::{Child, IntoView, RenderView};
 /// and paints nothing.
 #[derive(Clone, Debug)]
 pub struct DecoratedSliver {
-    decoration: BoxDecoration,
+    decoration: DecorationGeometry,
     position: DecorationPosition,
     child: Child,
     site: CreationSite,
@@ -29,9 +31,9 @@ pub struct DecoratedSliver {
 impl DecoratedSliver {
     /// Paints `decoration` behind the sliver [`child`](Self::child).
     #[track_caller]
-    pub fn new(decoration: BoxDecoration) -> Self {
+    pub fn new(decoration: impl Into<DecorationGeometry>) -> Self {
         Self {
-            decoration,
+            decoration: decoration.into(),
             position: DecorationPosition::Background,
             child: Child::empty(),
             site: CreationSite::here(),
@@ -53,23 +55,28 @@ impl DecoratedSliver {
     }
 }
 
+impl DecoratedSliver {
+    /// The decoration in the direction around the sliver.
+    fn resolved(&self, ctx: &RenderObjectContext<'_>) -> BoxDecoration {
+        let decoration = self.decoration.clone();
+        decoration.resolve_with(|| Directionality::of_render_object(ctx))
+    }
+}
+
 impl RenderView for DecoratedSliver {
     type Protocol = SliverProtocol;
     type RenderObject = RenderDecoratedSliver;
 
-    fn create_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        RenderDecoratedSliver::new(self.decoration.clone()).with_position(self.position)
+    fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
+        RenderDecoratedSliver::new(self.resolved(ctx)).with_position(self.position)
     }
 
     fn update_render_object(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
+        ctx: &RenderObjectContext<'_>,
         render: &mut Self::RenderObject,
     ) -> RenderUpdateImpact {
-        render.set_decoration(self.decoration.clone()) | render.set_position(self.position)
+        render.set_decoration(self.resolved(ctx)) | render.set_position(self.position)
     }
 
     flui_view::single_child_view_children!();

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use flui_foundation::ViewKey;
 use flui_foundation::geometry::Radius;
 use flui_objects::{ColumnContent, RenderTable, TrackSize};
-use flui_painting::styling::{BorderSide, BoxDecoration, TableBorder};
+use flui_painting::styling::{BorderSide, DecorationGeometry, TableBorder};
 use flui_painting::typography::TextBaseline;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
@@ -36,7 +36,7 @@ pub(super) struct Columns {
 pub(super) struct RowOfTable {
     columns: Columns,
     key: Option<Box<dyn ViewKey>>,
-    decoration: Option<BoxDecoration>,
+    decoration: Option<DecorationGeometry>,
     cells: Vec<BoxedView>,
     border: Option<RowBorder>,
     /// The row's place among the rows of the table, the header included, counted from one.
@@ -79,6 +79,9 @@ impl RowOfTable {
         ctx: &RenderObjectContext<'_>,
     ) -> RenderUpdateImpact {
         let sizes = self.columns.sizes.iter().cloned().enumerate();
+        let direction = Directionality::of_render_object(ctx);
+        let decoration = self.decoration.clone();
+        let decoration = decoration.map(|decoration| decoration.resolve_with(|| direction));
         table.set_column_count(self.columns.sizes.len())
             | table.set_column_widths(sizes.collect())
             | table.set_default_vertical_alignment(self.columns.vertical_alignment)
@@ -86,8 +89,8 @@ impl RowOfTable {
             | table.set_border(self.border.as_ref().map(|border| border.outer))
             | table.set_line_above(self.border.as_ref().is_some_and(|border| border.line_above))
             | table.set_line_below(self.border.as_ref().is_some_and(|border| border.line_below))
-            | table.set_row_decorations(vec![self.decoration.clone()])
-            | table.set_text_direction(Directionality::of_render_object(ctx))
+            | table.set_row_decorations(vec![decoration])
+            | table.set_text_direction(direction)
             | table.set_shared_content(Some(Rc::clone(&self.columns.content)))
             | table.set_row_index(self.row_index)
     }

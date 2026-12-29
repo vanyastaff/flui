@@ -8,12 +8,40 @@ use flui_foundation::geometry::{EdgeInsets, Matrix4};
 use flui_layer::ColorTrack;
 use flui_objects::RenderContainer;
 use flui_painting::Alignment;
-use flui_painting::styling::BoxDecoration;
-use flui_painting::styling::Color;
+use flui_painting::styling::{BoxDecoration, Color, DecorationGeometry, Logical};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::traits::Motion;
 use flui_view::{Child, IntoView, RenderView, impl_render_view};
+
+use crate::Directionality;
+
+/// A decoration of a container, by the frame it is in.
+#[derive(Clone, Debug)]
+enum SharedDecoration {
+    Physical(Arc<BoxDecoration>),
+    Logical(Arc<BoxDecoration<f64, Logical>>),
+}
+
+impl SharedDecoration {
+    fn new(decoration: DecorationGeometry) -> Self {
+        match decoration {
+            DecorationGeometry::Physical(decoration) => Self::Physical(Arc::new(decoration)),
+            DecorationGeometry::Logical(decoration) => Self::Logical(Arc::new(decoration)),
+        }
+    }
+
+    /// The decoration in the direction around the container, which only one that follows it reads.
+    fn resolved(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Arc<BoxDecoration> {
+        match self {
+            Self::Physical(decoration) => Arc::clone(decoration),
+            Self::Logical(decoration) => {
+                let direction = Directionality::of_render_object(ctx);
+                Arc::new(BoxDecoration::clone(decoration).resolve(direction))
+            }
+        }
+    }
+}
 
 /// A convenience widget that composes common painting, positioning, and sizing
 /// behaviour around a single child.
@@ -82,9 +110,9 @@ pub struct Container {
     padding: Option<EdgeInsets>,
     color: Option<Color>,
     color_track: Option<ColorTrack>,
-    /// Shared with the [`RenderContainer`] it configures, so a mounted container holds its
+    /// A physical one is shared with the [`RenderContainer`] it configures, so a mounted container holds its
     /// decoration once.
-    decoration: Option<Arc<BoxDecoration>>,
+    decoration: Option<SharedDecoration>,
     width: Option<f64>,
     height: Option<f64>,
     constraints: Option<BoxConstraints>,
@@ -152,8 +180,8 @@ impl Container {
 
     /// Paint a [`BoxDecoration`] behind the child.
     #[must_use]
-    pub fn decoration(mut self, decoration: BoxDecoration) -> Self {
-        self.decoration = Some(Arc::new(decoration));
+    pub fn decoration(mut self, decoration: impl Into<DecorationGeometry>) -> Self {
+        self.decoration = Some(SharedDecoration::new(decoration.into()));
         self
     }
 
@@ -243,17 +271,18 @@ impl RenderView for Container {
     type Protocol = BoxProtocol;
     type RenderObject = RenderContainer;
 
-    fn create_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
+        let decoration = self
+            .decoration
+            .as_ref()
+            .map(|decoration| decoration.resolved(ctx));
         let mut render_object = RenderContainer::new();
         let _ = render_object.set_alignment(self.alignment);
         let _ = render_object.set_padding(self.padding);
         let _ = render_object.set_margin(self.margin.unwrap_or_default());
         let _ = render_object.set_color(self.color);
         let _ = render_object.set_color_track(self.color_track.clone());
-        let _ = render_object.set_shared_decoration(self.decoration.clone());
+        let _ = render_object.set_shared_decoration(decoration);
         let _ = render_object.set_additional_constraints(self.effective_constraints());
         let _ = render_object.set_transform(self.transform.as_deref().copied());
         let _ = render_object.set_transform_motion(self.transform_motion);
@@ -262,16 +291,20 @@ impl RenderView for Container {
 
     fn update_render_object(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
+        ctx: &flui_view::RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
+        let decoration = self
+            .decoration
+            .as_ref()
+            .map(|decoration| decoration.resolved(ctx));
         let mut impact = flui_rendering::RenderUpdateImpact::NONE;
         impact |= render_object.set_alignment(self.alignment);
         impact |= render_object.set_padding(self.padding);
         impact |= render_object.set_margin(self.margin.unwrap_or_default());
         impact |= render_object.set_color(self.color);
         impact |= render_object.set_color_track(self.color_track.clone());
-        impact |= render_object.set_shared_decoration(self.decoration.clone());
+        impact |= render_object.set_shared_decoration(decoration);
         impact |= render_object.set_additional_constraints(self.effective_constraints());
         impact |= render_object.set_transform(self.transform.as_deref().copied());
         impact |= render_object.set_transform_motion(self.transform_motion);

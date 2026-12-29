@@ -15,7 +15,7 @@
 use std::rc::Rc;
 
 use flui_sdk::foundation::{CreationSite, ViewKey};
-use flui_sdk::painting::styling::{BoxDecoration, Color};
+use flui_sdk::painting::styling::{Color, DecorationGeometry};
 use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::rendering::TableCellVerticalAlignment;
 use flui_sdk::rendering::objects::TrackSize;
@@ -388,8 +388,8 @@ impl DataTable {
 
     /// Overrides the table's background/border decoration.
     #[must_use]
-    pub fn decoration(mut self, decoration: BoxDecoration) -> Self {
-        self.style.decoration = Some(decoration);
+    pub fn decoration(mut self, decoration: impl Into<DecorationGeometry>) -> Self {
+        self.style.decoration = Some(decoration.into());
         self
     }
 

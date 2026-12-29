@@ -3,13 +3,15 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use flui_sdk::foundation::{CreationSite, ViewKey};
+use flui_sdk::foundation::{CreationSite, TextDirection, ViewKey};
 use flui_sdk::painting::styling::BoxDecoration;
 use flui_sdk::rendering::TableCellVerticalAlignment;
 use flui_sdk::view::EventOutcome;
 use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{DecoratedSliver, RowExtent, SliverTable, SliverTableController};
+use flui_sdk::widgets::{
+    DecoratedSliver, Directionality, RowExtent, SliverTable, SliverTableController,
+};
 
 use super::table_look::{
     DEFAULT_DATA_ROW_HEIGHT, ResolvedDataTableStyle, SelectAll, TableLook, TableOptions,
@@ -237,10 +239,10 @@ impl StatelessView for SliverDataTable {
         ));
         let style = &look.style;
         // The rows pass under the heading, so its colour lies over that of the table and the page.
-        let fill = style.decoration.as_ref();
-        let fill = fill
-            .filter(|fill| fill.gradient.is_none())
-            .and_then(|fill| fill.color);
+        let decoration = style.decoration.clone().unwrap_or_default();
+        let decoration =
+            decoration.resolve_with(|| Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr));
+        let fill = decoration.color.filter(|_| decoration.gradient.is_none());
         let surface = Theme::of(ctx).color_scheme.surface;
         let heading = [fill, style.heading_row_color]
             .into_iter()
@@ -285,7 +287,6 @@ impl StatelessView for SliverDataTable {
             .iter()
             .fold(table, |table, configure| configure(table));
         // The two are there without a decoration too: one that comes or goes keeps the rows.
-        let decoration = style.decoration.clone().unwrap_or_default();
         let (behind, border) = around_the_heading(decoration);
         DecoratedSliver::new(border)
             .foreground()

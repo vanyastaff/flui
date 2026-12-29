@@ -279,3 +279,11 @@ impl From<BoxDecoration<f64, Logical>> for DecorationGeometry {
         Self::Logical(decoration)
     }
 }
+
+impl Default for DecorationGeometry {
+    /// A decoration of nothing.
+    #[inline]
+    fn default() -> Self {
+        Self::Physical(BoxDecoration::new())
+    }
+}

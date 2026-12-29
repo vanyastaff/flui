@@ -6,13 +6,13 @@
 )]
 use std::collections::HashMap;
 
-use flui_foundation::ViewKey;
+use flui_foundation::{TextDirection, ViewKey};
 use flui_objects::RenderTable;
 
 use crate::{Directionality, SizedBox};
 use flui_foundation::CreationSite;
 use flui_objects::TrackSize;
-use flui_painting::styling::{BoxDecoration, TableBorder};
+use flui_painting::styling::{BoxDecoration, DecorationGeometry, TableBorder};
 use flui_painting::typography::TextBaseline;
 use flui_rendering::parent_data::TableCellParentData;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
@@ -30,7 +30,7 @@ use flui_view::{
 /// debug-asserts every other row matches it.
 #[derive(Clone)]
 pub struct TableRow {
-    decoration: Option<BoxDecoration>,
+    decoration: Option<DecorationGeometry>,
     cells: Vec<BoxedView>,
     key: Option<Box<dyn ViewKey>>,
 }
@@ -78,15 +78,15 @@ impl TableRow {
 
     /// Builder: paint `decoration` behind this row's cells.
     #[must_use]
-    pub fn decoration(mut self, decoration: BoxDecoration) -> Self {
-        self.decoration = Some(decoration);
+    pub fn decoration(mut self, decoration: impl Into<DecorationGeometry>) -> Self {
+        self.decoration = Some(decoration.into());
         self
     }
 
     /// What the row carries besides its cells.
     pub(crate) fn into_key_and_decoration(
         self,
-    ) -> (Option<Box<dyn ViewKey>>, Option<BoxDecoration>) {
+    ) -> (Option<Box<dyn ViewKey>>, Option<DecorationGeometry>) {
         (self.key, self.decoration)
     }
 }
@@ -319,8 +319,9 @@ impl Table {
 
     /// One [`Option<BoxDecoration>`] per row, in row order — the shape
     /// `RenderTable::row_decorations` expects.
-    fn row_decorations(&self) -> Vec<Option<BoxDecoration>> {
-        self.rows.iter().map(|row| row.decoration.clone()).collect()
+    fn row_decorations(&self, direction: TextDirection) -> Vec<Option<BoxDecoration>> {
+        let resolved = |row: &TableRow| Some(row.decoration.clone()?.resolve_with(|| direction));
+        self.rows.iter().map(resolved).collect()
     }
 }
 
@@ -425,14 +426,15 @@ impl RenderView for Table {
                 .all(|row| row.cells.len() == self.column_count()),
             "every Table row must have the same number of cells as the first row",
         );
+        let direction = Directionality::of_render_object(ctx);
         RenderTable::new(self.column_count())
             .with_column_widths(self.column_widths.clone())
             .with_default_column_width(self.default_column_width.clone())
             .with_default_vertical_alignment(self.default_vertical_alignment)
             .with_text_baseline(self.text_baseline)
             .with_border(self.border)
-            .with_row_decorations(self.row_decorations())
-            .with_text_direction(Directionality::of_render_object(ctx))
+            .with_row_decorations(self.row_decorations(direction))
+            .with_text_direction(direction)
     }
 
     fn update_render_object(
@@ -443,14 +445,15 @@ impl RenderView for Table {
         // No shape check here: `Table::new` squared the rows up, so the grid
         // this hands the render object always divides evenly.
         let mut impact = flui_rendering::RenderUpdateImpact::NONE;
+        let direction = Directionality::of_render_object(ctx);
         impact |= render_object.set_column_count(self.column_count());
         impact |= render_object.set_column_widths(self.column_widths.clone());
         impact |= render_object.set_default_column_width(self.default_column_width.clone());
         impact |= render_object.set_default_vertical_alignment(self.default_vertical_alignment);
         impact |= render_object.set_text_baseline(self.text_baseline);
         impact |= render_object.set_border(self.border);
-        impact |= render_object.set_row_decorations(self.row_decorations());
-        impact |= render_object.set_text_direction(Directionality::of_render_object(ctx));
+        impact |= render_object.set_row_decorations(self.row_decorations(direction));
+        impact |= render_object.set_text_direction(direction);
         impact
     }
 
