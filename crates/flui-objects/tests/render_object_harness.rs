@@ -48,7 +48,7 @@
 //! | `RenderClipRect` | `harness_clip_rect_*` | yes | — | — | yes | — |
 //! | `RenderClipRRect` | `harness_clip_rrect_*` | yes | — | — | yes | — |
 //! | `RenderTexture` | `harness_texture_*` | yes | yes | yes | yes | another texture repaints |
-//! | `RenderScene3dView` | `harness_scene3d_view_*` | yes | yes | yes | yes | another scene repaints, hit only on a mesh, a bound child entered at its surface point |
+//! | `RenderScene3dView` | `harness_scene3d_view_*` | yes | yes | yes | yes | another scene repaints, hit only on a mesh, a bound child entered at its surface point, the nearest of several |
 //! | `RenderAnnotatedRegion` | `harness_annotated_region_*` | yes | yes | yes | yes | scene lookup |
 //! | `RenderClipRSuperellipse` | `harness_clip_rsuperellipse_*` | yes | yes | yes | yes | drawn-curve hit test |
 //! | `RenderClipOval` | `harness_clip_oval_*` | yes | — | — | yes | — |
@@ -2254,6 +2254,88 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
     assert!(
         surface_texture(&childless).is_none(),
         "a binding with no child leaves the cube's own texture"
+    );
+}
+
+/// A scene view with several children lays each out at its binding's size, paints each under a
+/// mesh surface of its own, and a hit enters the child of the nearest mesh alone. Of two
+/// bindings that name one instance the later is shown and hit, and a child without a binding
+/// is neither.
+fn harness_scene3d_view_enters_the_child_of_the_nearest_mesh() {
+    use flui_layer::Layer;
+    use flui_painting::scene3d::{Mesh3d, MeshInstance3d, PbrMaterial};
+    use flui_painting::styling::Color;
+
+    // Instance 1 stands before the left of the cube, which is instance 0.
+    let scene = cube_scene().with_instance(MeshInstance3d::new(
+        Mesh3d::quad(0.5, 2.0),
+        PbrMaterial::from_color(Color::RED, 0.5),
+        Matrix4::translation(-0.25, 0.0, 1.0),
+    ));
+    let sizes = [
+        Size::new(10.0, 20.0),
+        Size::new(120.0, 60.0),
+        Size::new(30.0, 90.0),
+    ];
+    let run = RenderTester::mount(
+        box_node(RenderScene3dView::new(scene).surfaces(&[
+            SurfaceBinding::new(1, sizes[0]),
+            SurfaceBinding::new(0, sizes[1]),
+            SurfaceBinding::new(1, sizes[2]),
+        ]))
+        .child(box_node(RenderColoredBox::red(1.0, 1.0)))
+        .child(box_node(RenderColoredBox::red(1.0, 1.0)))
+        .child(box_node(RenderColoredBox::red(1.0, 1.0)))
+        .child(box_node(RenderColoredBox::red(1.0, 1.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+
+    let entered = |x: f64, y: f64| -> Vec<Size> {
+        run.hit(x, y)
+            .into_iter()
+            .filter(|id| *id != run.root())
+            .map(|id| run.box_geometry(id))
+            .collect()
+    };
+    assert_eq!(
+        entered(80.0, 100.0),
+        [sizes[2]],
+        "the quad is before the cube, and the later of its two children is shown"
+    );
+    assert_eq!(
+        entered(120.0, 100.0),
+        [sizes[1]],
+        "the cube beside the quad"
+    );
+    let tree = run.layer_tree().expect("a painted frame");
+    assert_eq!(
+        tree.iter()
+            .filter(|(_, node)| matches!(node.layer(), Layer::MeshSurface(_)))
+            .count(),
+        3,
+        "a surface for each binding, and none for the child without one"
+    );
+
+    let mut view = RenderScene3dView::new(cube_scene()).surfaces(&[
+        SurfaceBinding::new(0, sizes[0]),
+        SurfaceBinding::new(1, sizes[0]),
+    ]);
+    assert_eq!(
+        view.set_surfaces(&[
+            SurfaceBinding::new(1, sizes[0]),
+            SurfaceBinding::new(0, sizes[0])
+        ]),
+        flui_rendering::RenderUpdateImpact::PAINT,
+        "children that change places keep their layout"
+    );
+    assert_eq!(
+        view.set_surfaces(&[SurfaceBinding::new(1, sizes[0])]),
+        flui_rendering::RenderUpdateImpact::LAYOUT
+    );
+    assert_eq!(
+        view.set_surfaces(&[SurfaceBinding::new(1, sizes[0])]),
+        flui_rendering::RenderUpdateImpact::NONE
     );
 }
 
@@ -19201,6 +19283,10 @@ fn family_text_and_image() {
             (
                 "scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface",
                 harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface,
+            ),
+            (
+                "scene3d_view_enters_the_child_of_the_nearest_mesh",
+                harness_scene3d_view_enters_the_child_of_the_nearest_mesh,
             ),
             (
                 "image_placement_slices_and_repeats_in_logical_units",
