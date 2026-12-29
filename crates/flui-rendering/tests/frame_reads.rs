@@ -16,11 +16,11 @@ fn found(count: RenderObjectCount) -> usize {
 /// A padding of 10 over a row of two swatches, the second under another padding of 5.
 fn two_swatches() -> RenderTester {
     RenderTester::mount(
-        box_node(RenderPadding::all(10.0)).child(
+        box_node(Mounted::new(RenderPadding::all(10.0))).child(
             box_node(flui_objects::RenderFlex::row())
                 .child(box_node(RenderColoredBox::red(50.0, 40.0)).label("first"))
                 .child(
-                    box_node(RenderPadding::all(5.0))
+                    box_node(Mounted::new(RenderPadding::all(5.0)))
                         .label("inner")
                         .child(box_node(RenderColoredBox::red(20.0, 30.0)).label("second")),
                 ),
@@ -81,7 +81,8 @@ fn every_render_object_of_a_type_is_read_in_tree_order_and_placed_in_the_root() 
         ]
     );
 
-    let paddings = run.read_all::<RenderPadding, f64>(|padding| padding.padding().left);
+    let paddings = run
+        .read_all::<Mounted<RenderPadding>, f64>(|padding| padding.configuration().padding().left);
     assert_eq!(
         paddings
             .iter()
@@ -104,7 +105,10 @@ fn a_read_at_a_node_selects_at_and_under_it() {
         "one swatch stands under the inner padding"
     );
     assert_eq!(
-        run.read::<RenderPadding, f64>(inner, |padding| padding.padding().top)
+        run.read::<Mounted<RenderPadding>, f64>(inner, |padding| padding
+            .configuration()
+            .padding()
+            .top)
             .map_err(found),
         Ok(5.0),
         "the node itself is read, not the padding above it"
@@ -116,7 +120,10 @@ fn a_read_at_a_node_selects_at_and_under_it() {
         Err(2)
     );
     assert_eq!(
-        run.read::<RenderPadding, f64>(run.id("second"), |padding| padding.padding().top)
+        run.read::<Mounted<RenderPadding>, f64>(run.id("second"), |padding| padding
+            .configuration()
+            .padding()
+            .top)
             .map_err(found),
         Err(0),
         "a node's ancestors are not under it"
@@ -150,7 +157,7 @@ fn a_frames_draw_list_places_each_command_in_the_root_and_selects_by_painter() {
 
 #[test]
 fn a_frame_that_paints_nothing_has_an_empty_draw_list() {
-    let run = RenderTester::mount(box_node(RenderPadding::all(10.0)))
+    let run = RenderTester::mount(box_node(Mounted::new(RenderPadding::all(10.0))))
         .with_size(Size::new(40.0, 40.0))
         .run_frame();
 

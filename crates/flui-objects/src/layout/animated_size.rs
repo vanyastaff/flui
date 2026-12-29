@@ -886,6 +886,7 @@ mod tests {
     use super::*;
     use crate::RenderConstrainedBox;
     use flui_animation::{MotionSpec, SharedCurve, Vsync, curves};
+    use flui_rendering::layout::Mounted;
     use flui_rendering::testing::{RenderReads, RenderTester, box_node};
     use std::time::Duration;
 
@@ -904,15 +905,18 @@ mod tests {
                 Alignment::CENTER,
                 Clip::HardEdge,
             ))
-            .child(box_node(RenderConstrainedBox::new(BoxConstraints::tight(
-                Size::new(50.0, 50.0),
+            .child(box_node(Mounted::new(RenderConstrainedBox::new(
+                BoxConstraints::tight(Size::new(50.0, 50.0)),
             )))),
         )
         .with_constraints(loose)
         .run_layout();
 
         let animated = run.only::<RenderAnimatedSize>().expect("one").render;
-        let child = run.only::<RenderConstrainedBox>().expect("one").render;
+        let child = run
+            .only::<Mounted<RenderConstrainedBox>>()
+            .expect("one")
+            .render;
         assert_eq!(run.owner().box_size(animated), Some(Size::new(50.0, 50.0)));
         assert_eq!(
             run.read::<RenderAnimatedSize, _>(animated, RenderAnimatedSize::state)
@@ -921,8 +925,10 @@ mod tests {
         );
 
         // Grow the child to 100x100 while motion has Duration::ZERO.
-        run.update::<RenderConstrainedBox>(child, |c| {
-            let _ = c.set_additional_constraints(BoxConstraints::tight(Size::new(100.0, 100.0)));
+        run.update::<Mounted<RenderConstrainedBox>>(child, |c| {
+            let _ = c.update(&mut RenderConstrainedBox::new(BoxConstraints::tight(
+                Size::new(100.0, 100.0),
+            )));
         });
         let dry = run
             .owner_mut()
@@ -953,8 +959,10 @@ mod tests {
             curve: SharedCurve::new(curves::LINEAR),
         };
         let _ = motion.set_motion(timed);
-        run.update::<RenderConstrainedBox>(child, |c| {
-            let _ = c.set_additional_constraints(BoxConstraints::tight(Size::new(180.0, 180.0)));
+        run.update::<Mounted<RenderConstrainedBox>>(child, |c| {
+            let _ = c.update(&mut RenderConstrainedBox::new(BoxConstraints::tight(
+                Size::new(180.0, 180.0),
+            )));
         });
         run.relayout();
         assert_eq!(

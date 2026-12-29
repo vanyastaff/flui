@@ -24,6 +24,7 @@
 
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderConstrainedBox, RenderPadding};
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_widgets::prelude::{BuildContext, IntoView, StatelessView};
@@ -54,11 +55,14 @@ pub(crate) fn a_replaced_root_render_object_is_laid_out_in_the_frame_it_is_mount
     // render object is the window's render root, which the window lays out at its own size.
     let window = Size::new(800.0, 600.0);
     let mut t = Tester::mount(Swapper { wrapped: true });
-    let padding = t.frame().only::<RenderPadding>().expect("the wrapped form");
+    let padding = t
+        .frame()
+        .only::<Mounted<RenderPadding>>()
+        .expect("the wrapped form");
     assert_eq!(padding.size, Some(window), "the padding is the render root");
     let inner = t
         .frame()
-        .only::<RenderConstrainedBox>()
+        .only::<Mounted<RenderConstrainedBox>>()
         .expect("the wrapped form holds one box");
     assert_eq!(
         inner.size,
@@ -69,12 +73,12 @@ pub(crate) fn a_replaced_root_render_object_is_laid_out_in_the_frame_it_is_mount
     t.replace_root(Swapper { wrapped: false });
 
     assert!(
-        t.frame().render_all::<RenderPadding>().is_empty(),
+        t.frame().render_all::<Mounted<RenderPadding>>().is_empty(),
         "the bare form replaced the padding"
     );
     let bare = t
         .frame()
-        .only::<RenderConstrainedBox>()
+        .only::<Mounted<RenderConstrainedBox>>()
         .expect("the bare form is one box");
     assert_eq!(
         bare.size,
@@ -93,7 +97,7 @@ pub(crate) fn a_replaced_child_render_object_is_laid_out_in_the_frame_it_is_moun
     let view = |wrapped| Constrain::loose(Size::new(1000.0, 1000.0)).child(Swapper { wrapped });
     let parent_size = |t: &mut Tester| {
         t.frame()
-            .render_all::<RenderConstrainedBox>()
+            .render_all::<Mounted<RenderConstrainedBox>>()
             .first()
             .and_then(|fixture| fixture.size)
     };

@@ -1353,7 +1353,10 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                     fill(ctx, white);
                     write_black(ctx);
                 },
-                box_node(RenderPadding::new(EdgeInsets::only_left(200.0))).child(
+                box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                    200.0,
+                ))))
+                .child(
                     box_node(Mounted::new(RenderBlendGroup::new(BlendMode::Multiply)))
                         .child(leaf(move |ctx| fill(ctx, white))),
                 ),
@@ -1390,7 +1393,10 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
             "a backdrop filter clear of the text",
             around(
                 move |ctx| fill(ctx, white),
-                box_node(RenderPadding::new(EdgeInsets::only_left(200.0))).child(
+                box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                    200.0,
+                ))))
+                .child(
                     box_node(Mounted::new(RenderBackdropFilter::new(ImageFilter::blur(
                         FilterLength::new(4.0),
                     ))))
@@ -1409,7 +1415,10 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                         &Paint::fill(Color::WHITE),
                     );
                 },
-                box_node(RenderPadding::new(EdgeInsets::only_left(100.0))).child(leaf(write_black)),
+                box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                    100.0,
+                ))))
+                .child(leaf(write_black)),
                 nothing,
             ),
             Expect::Meets(4.5),
@@ -1423,7 +1432,10 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                         &Paint::fill(Color::WHITE),
                     );
                 },
-                box_node(RenderPadding::new(EdgeInsets::only_left(100.0))).child(
+                box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
+                    100.0,
+                ))))
+                .child(
                     box_node(Mounted::new(RenderLeaderLayer::new(link))).child(leaf(write_black)),
                 ),
                 nothing,

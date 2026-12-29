@@ -16,6 +16,7 @@ use flui_objects::{
 };
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::frame::subtree;
 use flui_rendering::testing::{
     FrameRun, Probe, RenderGeometry, RenderTester, TreeNode, box_node, seam,
@@ -251,7 +252,7 @@ fn page(
     let (position, writer) = ScrollPosition::with_writer(scroll);
     let column = box_node(RenderFlex::column())
         .child(box_node(RenderColoredBox::red(10.0, ABOVE)))
-        .child(box_node(RenderConstrainedBox::new(constraints)).child(tree))
+        .child(box_node(Mounted::new(RenderConstrainedBox::new(constraints))).child(tree))
         .child(box_node(RenderColoredBox::red(10.0, ABOVE)));
     let viewport = RenderSingleChildViewport::with_offset(AxisDirection::TopToBottom, position);
     let run = RenderTester::mount(box_node(viewport).child(column))

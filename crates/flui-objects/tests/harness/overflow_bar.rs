@@ -12,9 +12,11 @@ use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_foundation::{Leaf, TextDirection};
 use flui_objects::{
-    CrossAxisAlignment, MainAxisAlignment, OverflowBarAlignment, RenderCenter, RenderColoredBox,
+    CrossAxisAlignment, MainAxisAlignment, OverflowBarAlignment, RenderAlign, RenderColoredBox,
     RenderFlex, RenderOverflowBar, VerticalDirection,
 };
+use flui_painting::Alignment;
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     RenderError, RenderResult, RenderUpdateImpact,
     constraints::BoxConstraints,
@@ -696,11 +698,10 @@ pub(super) fn harness_overflow_bar_reports_its_highest_baseline() {
     let constraints = BoxConstraints::tight(Size::new(200.0, 100.0));
     let mut run = lay_out(
         box_node(RenderOverflowBar::new()).child(
-            box_node(RenderCenter::new().with_height_factor(1.0)).child(with_baseline(
-                30.0,
-                20.0,
-                Some(15.0),
-            )),
+            box_node(Mounted::new(
+                RenderAlign::new(Alignment::CENTER).with_height_factor(1.0),
+            ))
+            .child(with_baseline(30.0, 20.0, Some(15.0))),
         ),
         constraints,
     );

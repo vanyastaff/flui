@@ -108,6 +108,11 @@ impl ViewState<Editor> for EditorState {
     }
 }
 
+/// The editor in the height its window would give it: the page under a bar fills what is left.
+fn window(styled: bool) -> BoxedView {
+    SizedBox::height(140.0).child(Editor { styled }).boxed()
+}
+
 pub(super) const PAGE: Page = Page {
     slug: "menu-bar",
     title: "MenuBar",
@@ -116,11 +121,11 @@ pub(super) const PAGE: Page = Page {
     stories: &[
         Story {
             name: "Opens by a press, F10 or a key, and leaves Ctrl+Z to a focused field",
-            build: || Editor { styled: false }.boxed(),
+            build: || window(false),
         },
         Story {
             name: "A styled strip",
-            build: || Editor { styled: true }.boxed(),
+            build: || window(true),
         },
     ],
 };
