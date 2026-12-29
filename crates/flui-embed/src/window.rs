@@ -73,6 +73,10 @@ impl EmbeddedWindow {
         self.changed(self.visible.replace(visible) != visible)
     }
 
+    pub(crate) fn is_visible(&self) -> bool {
+        self.visible.get()
+    }
+
     /// Takes whether the interface has the keyboard, and answers whether that changed.
     pub(crate) fn set_focused(&self, focused: bool) -> bool {
         self.changed(self.focused.replace(focused) != focused)

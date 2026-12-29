@@ -101,7 +101,7 @@
 | RC25 | `RenderTwoAxisViewport`, the uniform-cell layout, `TwoAxisScrollView`, one contact on two owners | R16 | `flui-objects`, `flui-view`, `flui-widgets` | RC24, RC43, RC45 | | not started |
 | RC26 | ADR: a sliver states a per-child paint transform, the list wheel is a sliver, and a notch is the snap policy's step | R15, R25 | `docs/adr`, `docs/gaps.md` | RC23 | with RC31 | done: ADR-0544 accepted 2026-12-28 |
 | RC27 | `WheelGeometry`, `RenderSliverWheel`; the record's opacity | R15 | `flui-objects`, `flui-view` | RC31, RC43 | | done |
-| RC28 | `ListWheelScrollView`, `WheelSnap`, `SnapPolicy::step` and the packet table in the scrollable, the looping wheel | R15 | `flui-widgets`, `flui-objects`, `flui-rendering`, `flui-native` | RC27 | | in progress: the snap step, the quiet settle, the coast, and `ListWheelScrollView` without its loop are built, the perf scenario and the readback with them |
+| RC28 | `ListWheelScrollView`, `WheelSnap`, `SnapPolicy::step` and the packet table in the scrollable, the looping wheel | R15 | `flui-widgets`, `flui-objects`, `flui-rendering`, `flui-native` | RC27 | | done; the runs under "Owed on devices" are left, Android's as a note of `platform-parity.toml` |
 | RC29 | ADR: a native view is a scene node the host places | R17 | `docs/adr`, `docs/gaps.md` | owner decision | with RC30 | not started |
 | RC30 | Native views, broken into tasks when RC29 is accepted | R17 | set by RC29 | RC29 | yes | not started |
 | RC31 | The sliver per-child transform seam: `place_child_under`, one step from parent to child for every reader, a twice-painted child walked once | R15, R25 | `flui-rendering` | RC26 | yes | done |

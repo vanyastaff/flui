@@ -3,7 +3,7 @@ use flui::painting::scene3d::{
     Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d, Scene3d,
 };
 use flui::prelude::*;
-use flui::widgets::{Center, ColoredBox, GestureDetector, Padding};
+use flui::widgets::{Center, ColoredBox, DragSlot, GestureDetector, Padding};
 
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
@@ -115,10 +115,117 @@ impl ViewState<Surface> for SurfaceState {
     }
 }
 
+/// The turn that takes a quad facing the camera to each side of a cube, in degrees about X and Y.
+const FACES: [(f64, f64); 6] = [
+    (0.0, 0.0),
+    (0.0, 90.0),
+    (0.0, 180.0),
+    (0.0, 270.0),
+    (-90.0, 0.0),
+    (90.0, 0.0),
+];
+
+/// A cube of six quads, instance 0 to 5 in the order of [`FACES`], turned by `turn` radians about
+/// its upright axis and tipped towards the camera.
+fn cube_of_cards(turn: f64) -> Scene3d {
+    let scene = Scene3d::new(Camera3d::perspective(
+        [0.0, 0.0, 5.0],
+        [0.0, 0.0, 0.0],
+        std::f64::consts::FRAC_PI_4,
+    ))
+    .punctual_light(PointLight3d::new([1.5, 2.0, 5.0], [1.0, 1.0, 1.0], 90.0));
+    let cube = Matrix4::rotation_x(0.45) * Matrix4::rotation_y(turn);
+    FACES.iter().fold(scene, |scene, (x, y)| {
+        scene.with_instance(MeshInstance3d::new(
+            Mesh3d::quad(1.8, 1.8),
+            PbrMaterial::from_color(Color::WHITE, 0.6),
+            cube * Matrix4::rotation_x(x.to_radians())
+                * Matrix4::rotation_y(y.to_radians())
+                * Matrix4::translation(0.0, 0.0, 0.9),
+        ))
+    })
+}
+
+/// A face of the cube: a counter of its own, which keeps its count as the cube turns.
+#[derive(Clone, StatefulView)]
+struct Face {
+    index: usize,
+}
+
+struct FaceState {
+    count: Signal<u32>,
+}
+
+impl StatefulView for Face {
+    type State = FaceState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        FaceState {
+            count: ctx.signal(0),
+        }
+    }
+}
+
+impl ViewState<Face> for FaceState {
+    fn build(&self, view: &Face, ctx: &dyn BuildContext) -> impl IntoView {
+        let count = self.count;
+        let ground = if view.index.is_multiple_of(2) {
+            swatch::SUBJECT
+        } else {
+            swatch::OTHER
+        };
+        GestureDetector::new()
+            .on_tap(move |ctx| count.update(ctx, |count| *count += 1))
+            .child(
+                ColoredBox::new(ground).child(Center::new().child(Text::new(format!(
+                    "Face {}: {}",
+                    view.index + 1,
+                    count.get(ctx)
+                )))),
+            )
+    }
+}
+
+/// The cube of cards, turned by a horizontal drag.
+#[derive(Clone, StatefulView)]
+struct CubeOfCards;
+
+struct CubeOfCardsState {
+    turn: Signal<f64>,
+}
+
+impl StatefulView for CubeOfCards {
+    type State = CubeOfCardsState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        CubeOfCardsState {
+            turn: ctx.signal(0.6),
+        }
+    }
+}
+
+impl ViewState<CubeOfCards> for CubeOfCardsState {
+    fn build(&self, _view: &CubeOfCards, ctx: &dyn BuildContext) -> impl IntoView {
+        let turn = self.turn;
+        let cube = Scene3dView::new(cube_of_cards(turn.get(ctx)));
+        let cube = (0..FACES.len()).fold(cube, |cube, index| {
+            cube.surface(index, Size::new(120.0, 120.0), Face { index })
+        });
+        stage::ground(
+            260.0,
+            GestureDetector::new()
+                .drag(DragSlot::horizontal().on_update(move |ctx, details| {
+                    turn.update(ctx, |turn| *turn += details.delta.dx * 0.01)
+                }))
+                .child(cube),
+        )
+    }
+}
+
 pub(super) const PAGE: Page = Page {
     slug: "scene3d-view",
     title: "Scene3dView",
-    summary: "Paints a lit 3D scene over its box, reports the mesh a tap lands on, and shows a live child on a mesh.",
+    summary: "Paints a lit 3D scene over its box, reports the mesh a tap lands on, and shows live children on its meshes.",
     shows: SHOWS,
     stories: &[
         Story {
@@ -132,6 +239,10 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "A counter drawn on the cube's faces",
             build: || Surface.boxed(),
+        },
+        Story {
+            name: "A cube of six live cards, turned by a drag",
+            build: || CubeOfCards.boxed(),
         },
     ],
 };
