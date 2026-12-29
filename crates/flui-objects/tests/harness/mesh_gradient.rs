@@ -98,7 +98,7 @@ pub(super) fn harness_animated_mesh_gradient_states_its_mesh_and_its_track() {
                 .expect("a track"),
         )
         .expect("one grid");
-    let source = Rc::new(ConstantAnimation::new(moved.clone()));
+    let source = Rc::new(ConstantAnimation::new(moved));
     let stated = |track| RenderAnimatedMeshGradient::new(source.clone(), even()).with_track(track);
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderRepaintBoundary)).child(
@@ -122,7 +122,7 @@ pub(super) fn harness_animated_mesh_gradient_states_its_mesh_and_its_track() {
     assert_eq!(run.box_geometry(mesh), Size::new(40.0, 30.0));
     assert!(run.hit(20.0, 15.0).contains(&mesh));
     assert!(!run.hit(41.0, 15.0).contains(&mesh));
-    assert_eq!(layers(&run), [track.clone()]);
+    assert_eq!(layers(&run), std::slice::from_ref(&track));
     // Cut at the box, which bounds what any mesh of the track shows.
     let cut = |run: &FrameRun| {
         let mut kinds = drawn(run).0;
