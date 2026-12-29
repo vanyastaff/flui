@@ -18,7 +18,8 @@ use flui_interaction::events::CursorIcon;
 use flui_interaction::pointer::PointerTarget;
 use flui_painting::TextPainter;
 use flui_painting::typography::{
-    InlineSpan, PlaceholderSize, PlaceholderSpan, TextAffinity, TextBox,
+    InlineSpan, PlaceholderSize, PlaceholderSpan, TextAffinity, TextBox, TextLanguage, TextSpan,
+    TextStyle,
 };
 use flui_semantics::{
     InterleavedRegion, SemanticsAction, SemanticsConfiguration, SemanticsRegion,
@@ -181,7 +182,7 @@ impl ShownGlyphs<'_> {
     }
 }
 
-/// A stretch of a paragraph's text whose spans share one link and one cursor, and that no inline
+/// A stretch of a paragraph's text whose spans share one link, one cursor and one language, and that no inline
 /// child stands inside: one ends with the character of its placeholder.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct SpanRun {
@@ -191,6 +192,9 @@ pub(super) struct SpanRun {
     pub(super) link: Option<usize>,
     /// The cursor of the innermost span that sets one.
     pub(super) cursor: Option<CursorIcon>,
+    /// The language a span states for the run, and for signs alone that of the words before them,
+    /// or after where none are.
+    language: Option<TextLanguage>,
     /// The span whose accessibility override replaces the run's text, by
     /// its index among the spans that set one, in document order; `None`
     /// for text read as written.
@@ -203,7 +207,15 @@ pub(super) struct SpanRun {
     label: String,
 }
 
-/// A paragraph's text, cut where its link or its cursor changes and after each measured
+/// What a span takes from the spans around it.
+#[derive(Clone, Copy, Default)]
+struct Inherited {
+    link: Option<usize>,
+    cursor: Option<CursorIcon>,
+    language: Option<TextLanguage>,
+}
+
+/// A paragraph's text, cut where its link, its cursor or its language changes and after each measured
 /// placeholder.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct SpanRuns {
@@ -216,7 +228,8 @@ pub(super) struct SpanRuns {
 }
 
 impl SpanRuns {
-    /// Those of a text without a link, a cursor, an accessibility override or an inline child.
+    /// Those of a text without a link, a cursor, an accessibility override, an inline child or a
+    /// language of a span in it.
     pub(super) const NONE: Self = Self {
         runs: Vec::new(),
         link_count: 0,
@@ -226,7 +239,8 @@ impl SpanRuns {
     };
 
     /// The runs of `text`, which a paragraph shapes as its plain text; none
-    /// when no span sets a link, a cursor or an accessibility override and none is measured, as
+    /// when no span sets a link, a cursor or an accessibility override, none in it names a language and
+    /// none is measured, as
     /// for most text.
     pub(super) fn of(text: &InlineSpan) -> Self {
         fn interactive(span: &InlineSpan) -> bool {
@@ -235,7 +249,11 @@ impl SpanRuns {
                     span.link().is_some()
                         || span.mouse_cursor().is_some()
                         || span.semantics_label().is_some()
-                        || span.children.iter().any(interactive)
+                        || span.children.iter().any(|child| {
+                            interactive(child)
+                                || matches!(child, InlineSpan::Text(child)
+                                    if stated_language(child).is_some())
+                        })
                 }
                 InlineSpan::Placeholder(placeholder) => {
                     placeholder.size == PlaceholderSize::Measured
@@ -244,25 +262,25 @@ impl SpanRuns {
         }
         let mut runs = Self::NONE;
         if interactive(text) {
-            runs.walk(text, None, None, &mut 0);
+            runs.walk(text, Inherited::default(), &mut 0);
+            runs.settle_languages();
         }
         runs
     }
 
-    fn walk(
-        &mut self,
-        span: &InlineSpan,
-        link: Option<usize>,
-        cursor: Option<CursorIcon>,
-        offset: &mut usize,
-    ) {
+    fn walk(&mut self, span: &InlineSpan, above: Inherited, offset: &mut usize) {
+        let Inherited {
+            link,
+            cursor,
+            language,
+        } = above;
         let start = *offset;
         let span = match span {
             InlineSpan::Text(span) => span,
             InlineSpan::Placeholder(placeholder) => {
                 // One position, which the link and the cursor of its span cover.
                 *offset += PlaceholderSpan::TEXT.len();
-                self.push(start..*offset, link, cursor, None, "");
+                self.push(start..*offset, above, None, "");
                 if placeholder.size == PlaceholderSize::Measured {
                     self.measured += 1;
                 }
@@ -292,28 +310,27 @@ impl SpanRuns {
             self.override_count - 1
         });
         *offset += text.len();
-        self.push(start..*offset, link, cursor, overridden, label);
+        let here = Inherited {
+            link,
+            cursor,
+            language: stated_language(span).or(language),
+        };
+        self.push(start..*offset, here, overridden, label);
         for child in &span.children {
-            self.walk(child, link, cursor, offset);
+            self.walk(child, here, offset);
         }
     }
 
-    fn push(
-        &mut self,
-        range: Range<usize>,
-        link: Option<usize>,
-        cursor: Option<CursorIcon>,
-        overridden: Option<usize>,
-        label: &str,
-    ) {
+    fn push(&mut self, range: Range<usize>, of: Inherited, overridden: Option<usize>, label: &str) {
         if range.is_empty() && label.is_empty() {
             return;
         }
         let before_child = self.measured;
         match self.runs.last_mut() {
             Some(last)
-                if last.link == link
-                    && last.cursor == cursor
+                if last.link == of.link
+                    && last.cursor == of.cursor
+                    && last.language == of.language
                     && last.overridden == overridden
                     && last.before_child == before_child =>
             {
@@ -322,13 +339,43 @@ impl SpanRuns {
             }
             _ => self.runs.push(SpanRun {
                 range,
-                link,
-                cursor,
+                link: of.link,
+                cursor: of.cursor,
+                language: of.language,
                 overridden,
                 before_child,
                 label: label.to_owned(),
             }),
         }
+    }
+
+    /// Gives signs that stand alone the language of the words before them, or after where none are,
+    /// so the full stop behind a phrase is no stretch of its own.
+    fn settle_languages(&mut self) {
+        let first = self.runs.iter().find(|run| has_words(&run.label));
+        let mut language = first.and_then(|run| run.language);
+        for run in &mut self.runs {
+            if has_words(&run.label) {
+                language = run.language;
+            } else {
+                run.language = language;
+            }
+        }
+    }
+
+    /// The language all the text's words state, where they state one.
+    pub(super) fn one_language(&self) -> Option<TextLanguage> {
+        one_language(&self.runs)
+    }
+
+    /// Whether one part of the text is read in another language than another part.
+    pub(super) fn is_in_several_languages(&self, cuts: Cuts) -> bool {
+        let mut read = self
+            .cut(cuts)
+            .filter(|runs| runs.iter().any(|run| has_words(&run.label)))
+            .map(|runs| one_language(runs).filter(|&language| Some(language) != cuts.ambient));
+        read.next()
+            .is_some_and(|first| read.any(|language| language != first))
     }
 
     /// How many inline children the text embeds.
@@ -351,16 +398,17 @@ impl SpanRuns {
         self.has_cursor
     }
 
-    /// The bytes where the text enters or leaves a link or an overridden
+    /// The bytes where the text turns to another language, enters or leaves a link or an overridden
     /// span or an inline child ends, in order: where a selectable paragraph's runs are cut, so
     /// each region holds its own.
-    pub(super) fn region_edges(&self) -> Vec<usize> {
+    pub(super) fn region_edges(&self, cuts: Cuts) -> Vec<usize> {
         self.runs
             .windows(2)
             .filter(|pair| {
                 pair[0].link != pair[1].link
                     || pair[0].overridden != pair[1].overridden
                     || pair[0].before_child != pair[1].before_child
+                    || cuts.turns(&pair[0], &pair[1])
             })
             .map(|pair| pair[1].range.start)
             .collect()
@@ -432,8 +480,14 @@ impl SpanRuns {
         routes: usize,
         link: usize,
     ) -> Option<(usize, usize)> {
+        let cuts = Cuts {
+            hosting: false,
+            routes,
+            // A change of language moves no link to another place among the stretches.
+            ambient: None,
+        };
         let (_, nth, before_child) = self
-            .cut(false)
+            .cut(cuts)
             .enumerate()
             .filter(|(_, runs)| link < routes && runs[0].link == Some(link))
             .map(|(nth, runs)| {
@@ -473,7 +527,8 @@ impl SpanRuns {
     /// link into stretches, those that say something stand for it, as long as one of them is
     /// shown; where none is, each shown stretch does. The first that stands for the link has the
     /// router's key, and where none does the first that says something. A
-    /// stretch that `max_lines` leaves out with no ellipsis for it publishes
+    /// stretch that `max_lines` leaves out with no ellipsis for it, and that no change of language
+    /// alone cuts from one that is read, publishes
     /// nothing, as it paints nothing. A stretch that is only a semantics label
     /// (a textless span's) has no glyphs of its own: it is bounded by the
     /// paragraph, `bounds`, so it is still read in its place. A stretch ends with an inline
@@ -483,12 +538,13 @@ impl SpanRuns {
     /// `run_ranges`, and each region holds the runs in its bytes ([`host_runs`]);
     /// each span whose accessibility override replaces its text is then a
     /// region of its own outside a link, hidden when the override silences it.
+    /// So is each stretch in another language than the ambient one, which it names (ADR-0590 §2).
     pub(super) fn semantics_regions(
         &self,
         shown: &ShownGlyphs<'_>,
         routes: &[TextLinkRoute],
         focused: Option<usize>,
-        direction: Option<TextDirection>,
+        ambient: Ambient,
         bounds: Rect<f64>,
         run_ranges: &[Range<usize>],
     ) -> Vec<InterleavedRegion> {
@@ -498,7 +554,14 @@ impl SpanRuns {
         // Hosting runs, each overridden span outside a link is a region of
         // its own: its override is its reading, its runs its authored text.
         let hosting = !run_ranges.is_empty();
-        let stretches = self.stretches(shown, routes.len(), hosting);
+        let cuts = Cuts {
+            hosting,
+            routes: routes.len(),
+            ambient: ambient.language,
+        };
+        // Whether the stretch before is shown, or goes on from one that is.
+        let mut is_shown = false;
+        let stretches = self.stretches(shown, cuts);
         let links = LinkStretches::of(&stretches, routes.len());
         for (index, stretch) in stretches.into_iter().enumerate() {
             let Stretch {
@@ -506,6 +569,8 @@ impl SpanRuns {
                 label,
                 before_child,
                 overridden,
+                language,
+                goes_on,
                 link,
                 found,
             } = stretch;
@@ -541,9 +606,15 @@ impl SpanRuns {
                 .reduce(|glyphs, rect| glyphs.union(&rect));
             let rect = match glyphs {
                 Some(glyphs) => glyphs,
-                None if range.is_empty() => bounds,
-                None => continue,
+                // A change of language takes no word from a stretch that is read, so a label in parts
+                // leaves out none, as one read whole does not.
+                None if range.is_empty() || (goes_on && is_shown) => bounds,
+                None => {
+                    is_shown = false;
+                    continue;
+                }
             };
+            is_shown = true;
             // A silenced span reads as nothing; hosting runs, it still holds
             // its characters, hidden, so a selection across it covers them. A stretch that only
             // holds placeholders is in sight: hosting runs, it is a region with no label.
@@ -557,7 +628,10 @@ impl SpanRuns {
             } else if !label.is_empty() {
                 config.set_label(label);
             }
-            if let Some(direction) = direction {
+            if let Some(language) = language {
+                config.set_words_language(language.to_string());
+            }
+            if let Some(direction) = ambient.direction {
                 config.set_text_direction(direction);
             }
             if let Some((link, route)) = routed {
@@ -590,29 +664,31 @@ impl SpanRuns {
         regions
     }
 
-    /// The text cut where its reading is: at each edge of a link and after each inline child, and
-    /// while it is `hosting` runs at each edge of an accessibility override outside a link too.
-    fn cut(&self, hosting: bool) -> impl Iterator<Item = &[SpanRun]> {
-        self.runs.chunk_by(move |first, next| {
-            next.link == first.link
-                && next.before_child == first.before_child
-                && (!hosting || first.link.is_some() || next.overridden == first.overridden)
-        })
+    /// The text cut where its reading is: at each edge of a link with a route and after each inline
+    /// child, outside such a link where its words turn to another language or back, and
+    /// while its regions hold runs at each edge of an accessibility override outside one too.
+    fn cut(&self, cuts: Cuts) -> impl Iterator<Item = &[SpanRun]> {
+        self.runs
+            .chunk_by(move |run, next| !cuts.between(run, next))
     }
 
     /// Each stretch of the text [`cut`](Self::cut) where its reading is, measured where it is of
-    /// one of the first `routes` links, which are those with a route.
-    fn stretches(&self, shown: &ShownGlyphs<'_>, routes: usize, hosting: bool) -> Vec<Stretch> {
-        self.cut(hosting)
+    /// a link with a route.
+    fn stretches(&self, shown: &ShownGlyphs<'_>, cuts: Cuts) -> Vec<Stretch> {
+        let mut before: Option<&SpanRun> = None;
+        self.cut(cuts)
             .map(|runs| {
                 let first = &runs[0];
+                let last = before.replace(&runs[runs.len() - 1]);
                 let range = range_of(runs);
-                let link = first.link.filter(|&link| link < routes);
+                let link = cuts.link(first);
                 let boxes = link.map(|_| shown.boxes(&range));
                 Stretch {
                     label: runs.iter().map(|run| run.label.as_str()).collect(),
                     before_child: first.before_child,
                     overridden: first.overridden.is_some(),
+                    language: one_language(runs),
+                    goes_on: last.is_some_and(|last| !cuts.leaves(last, first)),
                     link,
                     found: boxes.filter(|boxes| range.is_empty() || !boxes.is_empty()),
                     range,
@@ -620,6 +696,15 @@ impl SpanRuns {
             })
             .collect()
     }
+}
+
+/// What a paragraph's regions take from the paragraph.
+#[derive(Clone, Copy)]
+pub(super) struct Ambient {
+    /// The paragraph's direction.
+    pub(super) direction: Option<TextDirection>,
+    /// The language around the paragraph, which its regions need not name.
+    pub(super) language: Option<TextLanguage>,
 }
 
 /// A stretch of a paragraph's text that is read as one.
@@ -631,6 +716,10 @@ struct Stretch {
     before_child: usize,
     /// Whether its first span's accessibility override replaces the span's text.
     overridden: bool,
+    /// The language of its words, where all of them state one.
+    language: Option<TextLanguage>,
+    /// Whether only a change of language cuts it from the stretch before.
+    goes_on: bool,
     /// The link it is of, where that has a route.
     link: Option<usize>,
     /// The boxes such a link's stretch is found by, and `None` where none of it is shown. A stretch
@@ -686,6 +775,68 @@ impl StretchReading {
             (false, false) => Self::HiddenSilent,
         }
     }
+}
+
+/// Where a text is cut for its reading.
+#[derive(Clone, Copy)]
+pub(super) struct Cuts {
+    /// Whether the regions hold runs, so each accessibility override outside a link has its own.
+    pub(super) hosting: bool,
+    /// How many of the first links have a route. Any other is read as the text it is.
+    pub(super) routes: usize,
+    /// The language around the text.
+    pub(super) ambient: Option<TextLanguage>,
+}
+
+impl Cuts {
+    /// The link of `run`, where that has a route.
+    fn link(&self, run: &SpanRun) -> Option<usize> {
+        run.link.filter(|&link| link < self.routes)
+    }
+
+    /// Whether `next` is no part of what `run`, right before it, is of: another link, another
+    /// inline child's side, another override.
+    fn leaves(&self, run: &SpanRun, next: &SpanRun) -> bool {
+        self.link(run) != self.link(next)
+            || run.before_child != next.before_child
+            || (self.hosting && self.link(run).is_none() && run.overridden != next.overridden)
+    }
+
+    /// Whether the words turn to another language at `next`, right behind `run`. A link is read
+    /// whole: it is one stop, and has one language or none.
+    fn turns(&self, run: &SpanRun, next: &SpanRun) -> bool {
+        let spoken = |run: &SpanRun| {
+            run.language
+                .filter(|&language| Some(language) != self.ambient)
+        };
+        let in_one_link = self.link(run).is_some() && self.link(run) == self.link(next);
+        !in_one_link && spoken(run) != spoken(next)
+    }
+
+    fn between(&self, run: &SpanRun, next: &SpanRun) -> bool {
+        self.leaves(run, next) || self.turns(run, next)
+    }
+}
+
+/// The language the words of `runs` state, where all of them state one. One that is stated is kept
+/// where the text's surroundings are in it too: a node above may be in another.
+fn one_language(runs: &[SpanRun]) -> Option<TextLanguage> {
+    let mut stated = runs
+        .iter()
+        .filter(|run| has_words(&run.label))
+        .map(|run| run.language);
+    let first = stated.next()?;
+    stated.all(|language| language == first).then_some(first)?
+}
+
+/// Whether `label` holds a word: signs alone are in no language.
+pub(super) fn has_words(label: &str) -> bool {
+    label.chars().any(char::is_alphanumeric)
+}
+
+/// The language `span` states for itself and what is in it.
+fn stated_language(span: &TextSpan) -> Option<TextLanguage> {
+    span.style.as_ref().and_then(TextStyle::language)
 }
 
 /// The bytes of a stretch of `runs`.
