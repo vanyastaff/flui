@@ -131,8 +131,8 @@ The application is a stranger to the server. A tap may delete a document or send
 client that asks a person before a destructive call would otherwise let it through unasked. A read
 has neither hint, so a session that only looks around is not interrupted.
 
-A row that needs an authority reaches past the application the server was started for, and is no
-tool of it (ADR-0421 §9).
+A row that needs an authority reaches past the application the server was started for, and is a tool
+only where the person granted it (ADR-0421 §9).
 
 ### Consequences
 

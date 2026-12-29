@@ -29,11 +29,16 @@ pub(super) struct MaterialBinding {
     pub(super) normal: wgpu::TextureView,
 }
 
+/// How many times longer than wide a pixel of a face may be on its texture and still be read at the
+/// level of its width. A device without anisotropic reads takes the level of its length.
+const MATERIAL_ANISOTROPY: u16 = 8;
+
 /// The samplers of the scenes' groups, which live as long as the painter.
 pub(super) struct SceneSamplers {
     /// Compares against the shadow map.
     shadow: wgpu::Sampler,
-    /// Trilinear and repeating: a material's textures.
+    /// Trilinear, repeating and anisotropic: a material's textures, on faces that turn from the
+    /// camera.
     material: wgpu::Sampler,
     /// Bilinear and clamped to the edge: the DFG table.
     dfg: wgpu::Sampler,
@@ -58,6 +63,7 @@ impl SceneSamplers {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                anisotropy_clamp: MATERIAL_ANISOTROPY,
                 ..Default::default()
             }),
             dfg: device.create_sampler(&wgpu::SamplerDescriptor {

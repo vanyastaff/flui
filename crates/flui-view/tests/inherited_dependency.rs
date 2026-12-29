@@ -867,6 +867,16 @@ mod did_change_dependencies_on_inherited_update {
 ///
 /// Red-check: request the frame while the provider notifies (the provider
 /// is replaced by an error view and the dependent mounts again).
+/// ```diff
+/// src/owner/element_owner.rs
+/// -            FrameWake::AfterPass(owed) => **owed |= newly_queued,
+/// +            FrameWake::AfterPass(owed) => {
+/// +                **owed |= newly_queued;
+/// +                if let Some(request_frame) = self.external_request_frame {
+/// +                    request_frame();
+/// +                }
+/// +            }
+/// ```
 pub(crate) fn a_failing_frame_request_while_a_provider_notifies_keeps_its_subtree() {
     use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};

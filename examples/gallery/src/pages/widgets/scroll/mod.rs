@@ -3,6 +3,7 @@
 use crate::page::{Family, Page};
 
 mod decorated_sliver;
+mod list_wheel_scroll_view;
 mod scroll_listener;
 mod sliver_clip;
 mod sliver_floating_header;
@@ -18,6 +19,7 @@ pub(super) const FAMILY: Family = Family {
 
 const PAGES: &[&Page] = &[
     &scroll_listener::PAGE,
+    &list_wheel_scroll_view::PAGE,
     &sliver_varied_extent_list::PAGE,
     &sliver_table::PAGE,
     &tree_sliver::PAGE,
