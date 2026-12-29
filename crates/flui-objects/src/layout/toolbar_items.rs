@@ -4,7 +4,7 @@
 //! # Layout
 //!
 //! Every child but the last is an item; the last is the overflow button.
-//! All children are laid out once a frame, loosely, at their own width under
+//! All children are laid out loosely, at their own width under
 //! the incoming maximum. The row takes the longest leading run of items
 //! that fits the maximum width; when not every item fits, the button's width
 //! is held back so the run and the button fit together (`leading_run`, the
