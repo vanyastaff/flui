@@ -6653,20 +6653,6 @@ fn tick_to(
 /// same in this shape.
 const PATCH_REPAINTS: u64 = 1;
 
-/// Moves the run of `controller` to `millis` after its start, pumps one frame and returns `(nodes
-/// painted, structure)`.
-fn clock_to(
-    run: &mut FrameRun,
-    controller: &AnimationController,
-    millis: u64,
-) -> (u64, Vec<&'static str>) {
-    let before = run.owner().counters().nodes_painted;
-    controller.tick_at(Duration::from_millis(millis));
-    run.pump();
-    let painted = run.owner().counters().nodes_painted - before;
-    (painted, run.structure())
-}
-
 fn harness_animated_transform_tick_dirty_marking() {
     let controller = ticking_controller(100, 1.0);
     let mut run = animated_scale(&controller);
@@ -6727,13 +6713,12 @@ fn harness_animated_transform_tick_dirty_marking() {
     )
     .with_constraints(loose(200.0))
     .run_frame();
-    slide.forward().expect("no build is running");
-    let (crossing, structure) = clock_to(&mut run, &slide, 25);
+    let (crossing, structure) = tick_to(&mut run, &slide, 0.25);
     assert!(structure.contains(&"Transform"), "{structure:?}");
-    let (patched, _) = clock_to(&mut run, &slide, 50);
+    let (patched, _) = tick_to(&mut run, &slide, 0.5);
     assert!(
         patched <= PATCH_REPAINTS && patched < crossing,
-        "a moving translation patches its layer: {patched} painted, {crossing} on the crossing"
+        "a translation set with no run patches its layer: {patched} painted, {crossing} on the crossing"
     );
 }
 
@@ -6794,8 +6779,7 @@ fn harness_animated_transform_translates_by_logical_pixels() {
     .with_constraints(loose(200.0))
     .run_frame();
     assert!(run.hit(20.0, 20.0).contains(&run.id("child")), "at rest");
-    controller.forward().expect("no build is running");
-    let (crossing, structure) = clock_to(&mut run, &controller, 50);
+    let (crossing, structure) = tick_to(&mut run, &controller, 0.5);
     assert!(structure.contains(&"Transform"), "{structure:?}");
     assert!(
         run.hit(35.0, 20.0).contains(&run.id("child"))
@@ -6809,10 +6793,10 @@ fn harness_animated_transform_translates_by_logical_pixels() {
         Some((30.0, 5.0)),
         "the offset is logical pixels, not a fraction of the 40 px child"
     );
-    let (patched, _) = clock_to(&mut run, &controller, 75);
+    let (patched, _) = tick_to(&mut run, &controller, 1.0);
     assert!(
         patched <= PATCH_REPAINTS && patched < crossing,
-        "a moving translation patches its layer: {patched} painted, {crossing} on the crossing"
+        "a translation set with no run patches its layer: {patched} painted, {crossing} on the crossing"
     );
 }
 

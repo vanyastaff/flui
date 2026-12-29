@@ -3232,7 +3232,7 @@ focused the scrollable. At either end the intent is disabled and a key bubbles o
 row builds its drag with the crate-private `AnchoredDrag::inside`, without a slider or
 alternatives, since the row's own alternatives perform its outcomes. The matrix row is
 `anchored_drag_with_anchor_controls` in `gesture_alternatives`. The child is translated by a
-`RenderAnimatedTransform<Shifting>` that follows the offset in logical pixels, so a move paints and
+`RenderAnimatedTransform<Shifting>` that follows the offset in logical pixels, so a move patches a transform layer and
 rebuilds nothing; the child sits in an opaque `Listener` and the scrollable defers
 hit-testing to it, so the drag is hit where the child is painted and the strip a drag
 uncovers reaches what lies under the drag. `offset_listenable` is the position's own

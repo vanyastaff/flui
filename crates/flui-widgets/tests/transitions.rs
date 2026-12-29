@@ -37,6 +37,7 @@ use flui_painting::{Alignment, DrawOp};
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
+use flui_rendering::traits::Motion;
 use flui_testing::fixture::Constrain;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::Tester;
@@ -754,7 +755,7 @@ pub(crate) fn swapping_the_animation_keeps_the_render_object() {
     );
 }
 
-/// A slide is drawn in a layer while a run holds its animation, and stands as a plain move once none
+/// The layer of a slide says it is under way while a run holds the animation, and at rest once none
 /// does: also a run that is stopped where it is, which brings no new value.
 ///
 /// Red-check: read a value that no run holds as one under way.
@@ -763,23 +764,28 @@ pub(crate) fn swapping_the_animation_keeps_the_render_object() {
 /// -        let motion = Motion::when(source.is_animating());
 /// +        let motion = Motion::when(source.is_animating() || true);
 /// ```
-pub(crate) fn a_slide_that_stops_where_it_is_gives_its_layer_up() {
+pub(crate) fn a_slide_that_stops_where_it_is_states_it() {
     let c = controller();
     let slide = SlideTransition::new(fraction(&c, TranslationFraction::new(1.0, 0.0)));
     let mut t = Tester::mount(loosely(slide.child(child_box())));
-    let layers = |t: &mut Tester| t.frame().transforms().len();
     c.forward().expect("no build is running");
     c.tick_at(Duration::ZERO);
     c.tick_at(Duration::from_millis(150));
     t.pump();
-    assert_eq!(layers(&mut t), 1, "under way");
+    assert_eq!(
+        crate::transform_motion::stated_motions(&mut t),
+        [Motion::Moving]
+    );
     let half = matrix(&mut t, 0);
     assert_matrix(half, slide_by(0.5, 0.0), "half-way");
 
     c.stop().expect("no build is running");
     let report = frame(&mut t);
     assert_no_rebuild(&report, "a stop");
-    assert_eq!(layers(&mut t), 0, "at rest");
+    assert_eq!(
+        crate::transform_motion::stated_motions(&mut t),
+        [Motion::AtRest]
+    );
     assert_eq!(matrix(&mut t, 0), half, "where it stopped");
 }
 

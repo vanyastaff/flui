@@ -82,8 +82,8 @@ fn view_change(shown: &ShownThrough, next: &ShownThrough) -> RenderUpdateImpact 
         || shown.alignment != next.alignment
         || shown.origin != next.origin;
     transform_change(
-        Some(shown.about_corner()),
-        Some(next.about_corner()),
+        Some(shown.about_corner().into()),
+        Some(next.about_corner().into()),
         is_moved,
     )
 }
@@ -93,12 +93,12 @@ fn view_change(shown: &ShownThrough, next: &ShownThrough) -> RenderUpdateImpact 
 /// one that comes or goes, and a move without a layer, are a paint. Semantics and coordinates follow
 /// the place alone.
 pub(crate) fn transform_change(
-    shown: Option<PaintTransform>,
-    next: Option<PaintTransform>,
+    shown: Option<Pose>,
+    next: Option<Pose>,
     is_moved: bool,
 ) -> RenderUpdateImpact {
-    let has_layer = |through: Option<PaintTransform>| through.is_some_and(|it| it.needs_layer());
-    let motion = |through: Option<PaintTransform>| through.map(|it| it.motion());
+    let has_layer = |through: Option<Pose>| through.is_some_and(|it| it.needs_layer());
+    let motion = |through: Option<Pose>| through.map(|it| it.transform().motion());
     let picture = match (has_layer(shown), has_layer(next)) {
         (true, true) if is_moved || motion(shown) != motion(next) => {
             RenderUpdateImpact::COMPOSITED_LAYER_UPDATE

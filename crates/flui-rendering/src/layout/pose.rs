@@ -16,6 +16,7 @@ pub struct Pose {
     transform: PaintTransform,
     track: Option<TransformTrack>,
     hits_follow: bool,
+    keeps_layer: bool,
 }
 
 impl From<PaintTransform> for Pose {
@@ -24,6 +25,7 @@ impl From<PaintTransform> for Pose {
             transform,
             track: None,
             hits_follow: true,
+            keeps_layer: false,
         }
     }
 }
@@ -47,6 +49,30 @@ impl Pose {
         self
     }
 
+    /// The same with a layer for a plain move at rest too, for a box that is moved again and again by
+    /// one that states no run, as a gesture that sets the value of an animation does: each move then
+    /// patches the layer, where one without it is a paint. The identity has none still.
+    #[must_use]
+    pub const fn keeps_layer(mut self) -> Self {
+        self.keeps_layer = true;
+        self
+    }
+
+    /// Whether the box is drawn in a layer of its own. A change of the pose between two that have one
+    /// is a change of that layer; one that brings the layer or takes it away is a change of paint.
+    #[must_use]
+    pub fn needs_layer(&self) -> bool {
+        self.track.is_some()
+            || self.transform.needs_layer()
+            || self.keeps_layer && PaintTransform::moving(*self.transform.matrix()).needs_layer()
+    }
+
+    /// The matrix the box rests under, and whether it is under way.
+    #[must_use]
+    pub const fn transform(&self) -> &PaintTransform {
+        &self.transform
+    }
+
     /// Whether nothing of the box can be seen. A track that rests at nothing still shows it on
     /// its way there.
     pub(super) fn is_collapsed(&self) -> bool {
@@ -58,7 +84,7 @@ impl Pose {
         if let Some(track) = self.track {
             effects.track = Some(Arc::new(track));
             effects
-        } else if self.transform.needs_layer() {
+        } else if self.needs_layer() {
             effects.with_transform(self.transform)
         } else {
             effects
@@ -67,9 +93,10 @@ impl Pose {
 
     /// The move the box is drawn by without a layer.
     pub(super) fn own_move(&self) -> Option<Offset> {
-        match self.track {
-            Some(_) => None,
-            None => self.transform.move_without_layer(),
+        if self.needs_layer() {
+            None
+        } else {
+            self.transform.move_without_layer()
         }
     }
 

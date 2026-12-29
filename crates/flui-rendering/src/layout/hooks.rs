@@ -376,12 +376,13 @@ impl<T: Render> Hooks<T> {
     /// [`Pose::hits_follow`], and drawn on its way by a track with [`Pose::drawn_by`].
     /// [`present`](Self::present) moves the child alone.
     ///
-    /// A plain move at rest is painted without a layer, and any other matrix by one, as a track is,
+    /// A plain move at rest is painted without a layer unless [`Pose::keeps_layer`] asks for one, and any
+    /// other matrix by one, as a track is,
     /// inside those of [`effects`](Self::effects): the opacity and the filter are outside the
     /// matrix. While the node has no child and no [`paint`](Self::paint) hook the pipeline leaves
     /// that layer out too. A field that changes the matrix or its motion marks the layer where one is
     /// there before and after
-    /// ([`PaintTransform::needs_layer`](crate::traits::PaintTransform::needs_layer)) and a paint
+    /// ([`Pose::needs_layer`]) and a paint
     /// otherwise, and one that changes the matrix marks the semantics too. A field knows no size: an
     /// update of a layer the node turns out not to have is served by a paint.
     ///

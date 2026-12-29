@@ -803,8 +803,10 @@ crate's tests for a type that keeps a record without running the shared row.
 while a run or a gesture holds it, `AtRest` otherwise. `PaintTransform::needs_layer`
 (`crates/flui-rendering/src/traits/paint_effects.rs`) is the one owner of the fork between a layer
 and a plain move, which `RenderObject::own_move` reports to the paint walk: the hook `transform` of
-`RenderTransform`, `RenderAnimatedTransform` and `RenderContainer` (ADR-0521 §6) answers through it, and
-a child shown by a `present` hook is at rest and follows the same rule. A translation at rest is a child offset,
+`RenderTransform` and `RenderContainer` (ADR-0521 §6) answers through it, and
+`RenderAnimatedTransform` keeps a layer for a translation at rest too (`Pose::keeps_layer`), since a drag that sets
+the value of its animation states no run. A child shown by a `present`
+hook is at rest and follows the same rule. A translation at rest is a child offset,
 with no layer, so a static `Transform.translate` costs nothing. A moving
 translation keeps a layer, because without one each frame repaints the moved
 subtree. Neither a collapsed matrix nor the identity is ever a layer.
@@ -822,7 +824,7 @@ rest.
 
 **Choice:** `RenderAnimatedTransform` holds its source's value and `is_animating()` as one reading, taken
 before the frame that shows it. A tick that stays on one side of the fork is a composited-layer update,
-and so is a change of the motion alone under a scale or a turn. What a change marks is told from the
+and so is a change of the motion alone. What a change marks is told from the
 value over a box of one by one: where the size of the node decides otherwise, as for a slide of a node
 without a width or a product that overflows, the update finds no layer to patch and paints
 (`harness_an_animated_transform_that_loses_its_layer_is_repainted`). A reading that is not

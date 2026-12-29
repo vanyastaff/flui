@@ -18,7 +18,7 @@
   `FragmentOp::PushTransform` take a `PaintTransform` in place of a `Matrix4`.
 - **`flui-layer`**, **`flui-engine`**: `LayerBuilder::push_transform` takes a
   `TransformLayer`, and the engine's state stack takes `&TransformLayer`.
-- **`flui-objects`**: `RenderTransform`, `RenderAnimatedTransform` and `RenderContainer` paint a translation as a child
+- **`flui-objects`**: `RenderTransform` and `RenderContainer` paint a translation as a child
   offset only at rest: a moving translation keeps its layer, so a frame of the run patches it in
   place. A changed `RenderTransform::with_motion` or `RenderContainer::with_transform_motion` marks a
   composited-layer update, or a paint where the layer comes or goes.

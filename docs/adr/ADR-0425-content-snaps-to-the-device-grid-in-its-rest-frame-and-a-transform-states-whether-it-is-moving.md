@@ -322,9 +322,8 @@ rest. `PartialEq` on the layer compares the motion with the matrix. `OffsetLayer
 
 **The sample holds the motion.** `RenderAnimatedTransform` holds one reading of its animation,
 `InMotion`: the value, and `is_animating()` read right after it (`Tracked`, ADR-0521 §6). What a change
-marks is asked of the pair: a change of the motion alone on a layered scale or turn
-is a composited-layer update, as a change of the matrix is; on a translation it brings the layer or
-takes it away, a paint; and on the identity it marks
+marks is asked of the pair: a change of the motion alone on a layered value
+is a composited-layer update, as a change of the matrix is, and on the identity it marks
 nothing, since there is no layer. A value that is not finite keeps the last finite value
 and still takes the motion read with it, so a run that ends on such a value
 comes to rest. Paint, `paint_effects` and hit testing read the cached pair: no
@@ -361,11 +360,12 @@ impl Transform { pub fn motion(self, motion: Motion) -> Self; }
 impl Container { pub fn transform_motion(self, motion: Motion) -> Self; }
 ```
 
-The hook `transform` of a configuration asks it, for `RenderTransform`, `RenderAnimatedTransform` and
-`RenderContainer`; what `RenderFittedBox` shows is always at rest. A move without a
+The hook `transform` of a configuration asks it, for `RenderTransform` and `RenderContainer`.
+`RenderAnimatedTransform` keeps a layer for a translation at rest too (`Pose::keeps_layer`): a gesture that writes
+its animation states no run, and each of its frames patches that layer in place of painting the boundary
+around it. What `RenderFittedBox` shows is always at rest. A move without a
 layer is the node's own place: `RenderObject::own_move` reports it and the paint walk adds it, so the
-picture and the coordinates read one answer. A gesture that writes a slide's controller leaves the slide
-at rest, so each of its frames paints the boundary around it until the owner of the gesture states the hold.
+picture and the coordinates read one answer.
 A change of the matrix or the motion compares the answer before and after: a layer on both
 sides is a composited-layer update, a crossing is a paint. A moving translation therefore
 reaches the engine as a `moving` layer, and a rebuilt `Transform` or `Container` that says it
@@ -761,8 +761,9 @@ Each line follows what a reading of `RenderAnimatedTransform` marks and the upda
   end.
 - **End off the identity.** The run's last notification carries `at_rest` (§2). One changed
   effect, one damage, and the chunks under the layer are recorded under the settled key.
-  Under a scale or a turn no render object paints; a translation that comes to rest gives its layer
-  up, which is a paint of its boundary.
+  Under `RenderAnimatedTransform` no render object paints; a `RenderTransform` or
+  `RenderContainer` whose translation comes to rest gives its layer up, which is a paint of its
+  boundary.
 - **End on the identity.** The layer disappears, which is a paint of the enclosing
   boundary, as a run that crosses the identity midway pays twice today.
 - **How far an edge moves at an end.** Not at all on the identity: the last moving frames and

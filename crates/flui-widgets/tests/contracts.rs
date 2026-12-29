@@ -1992,8 +1992,8 @@ fn transitions_follow_the_painted_transform() {
                 crate::transitions::swapping_the_decoration_keeps_the_render_object,
             ),
             (
-                "a_slide_that_stops_gives_its_layer_up",
-                crate::transitions::a_slide_that_stops_where_it_is_gives_its_layer_up,
+                "a_slide_that_stops_states_it",
+                crate::transitions::a_slide_that_stops_where_it_is_states_it,
             ),
             (
                 "a_reading_that_panics_leaves_the_transition",

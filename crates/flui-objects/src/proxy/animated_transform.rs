@@ -278,10 +278,10 @@ impl Moves for Shifting {
 ///
 /// The value and whether a run holds the animation are one reading ([`InMotion`]). A new value
 /// reaches the frame as an update of the layer the node pushes, and the child is not painted again.
-/// A child that stands where it lies has no layer, one shown by a plain move has one only while a run
-/// is under way (ADR-0425 §2), and one scaled to nothing is not painted: a change between these
-/// takes a paint. A value that is not finite is not taken, and one whose matrix is not finite over
-/// the size of the child shows nothing of it.
+/// A child that stands where it lies has no layer. One shown by a plain move has one at rest too, since
+/// a drag sets the value anew each frame with no run (ADR-0425 §2). One scaled to nothing is not
+/// painted. A change between these takes a paint. A value that is not finite is not taken, and one
+/// whose matrix is not finite over the size of the child shows nothing of it.
 ///
 /// The whole motion can be stated at once with [`with_track`](Self::with_track) (ADR-0439 §2): the
 /// raster side then draws it with no frame from this tree, and a hit test finds the child where it is
@@ -347,7 +347,8 @@ fn change<M: Movement>(
     let is_moved = place(shown) != place(next);
     let stands = |reading: Reading<'_, InMotion<M::Value>, M::Track>| {
         let InMotion { value, motion } = *reading.value;
-        PaintTransform::new(M::default().matrix(value, Size::new(1.0, 1.0)), motion)
+        let matrix = M::default().matrix(value, Size::new(1.0, 1.0));
+        Pose::from(PaintTransform::new(matrix, motion)).keeps_layer()
     };
     if shown.track.is_none() && next.track.is_none() {
         return transform_change(Some(stands(shown)), Some(stands(next)), is_moved);
@@ -425,6 +426,7 @@ impl<M: Movement> RenderAnimatedTransform<M> {
             self.movement.matrix(value, size),
             motion,
         ))
+        .keeps_layer()
         .drawn_by(track)
         .hits_follow(self.transform_hit_tests)
     }

@@ -13,7 +13,7 @@ use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_rende
 /// Animates its child's position by a fraction of the child's own size, as a
 /// [`TranslationFraction`] read off an [`Animation`].
 ///
-/// Backed by `RenderAnimatedTransform`, which listens to `position` itself: while a run holds it, a
+/// Backed by `RenderAnimatedTransform`, which listens to `position` itself: a
 /// tick patches the node's transform layer without rebuilding the element
 /// tree or repainting the child.
 ///

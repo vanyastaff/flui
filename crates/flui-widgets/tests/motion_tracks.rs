@@ -345,11 +345,6 @@ pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
                         // At rest on the identity no node has a layer.
                         transforms = vec![Matrix4::IDENTITY; 3];
                     }
-                    if transforms.len() == 2 {
-                        // The slide is inside the others, and at rest a plain move, of no layer.
-                        let along = if refresh < 4 { 1.0 } else { then } * SIDE;
-                        transforms.push(Matrix4::translation(along, -0.5 * along, 0.0));
-                    }
                     let frame = t.frame();
                     let (alphas, sigmas) = (frame.opacities(), sigmas(&frame.image_filters()));
                     shown.push((tracks(&mut t), transforms, alphas, sigmas));
