@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use flui_protocol::method::{Hold, Leaves, MethodRow, ServedBy, Tier};
+use flui_protocol::method::{
+    Authority, Hold, Leaves, Method as _, MethodRow, ServedBy, SessionClose, Tier,
+};
 use flui_protocol::session::ClientRole;
 
 use crate::rows::{ROWS, Row};
@@ -24,6 +26,9 @@ pub struct Grant {
     pub only: Vec<String>,
     /// The tools to leave out.
     pub except: Vec<String>,
+    /// What the tools may reach beside the app the server was started for. A tool that needs one is
+    /// listed only with it, and the connection refuses a call that needs one left out.
+    pub authorities: Vec<Authority>,
     /// List only what an observer may call, and never take the driver's seat.
     pub read_only: bool,
     /// How long a connection that had no call and holds nothing is kept; `None` keeps it, and a
@@ -41,6 +46,7 @@ impl Default for Grant {
             tiers: Vec::new(),
             only: Vec::new(),
             except: Vec::new(),
+            authorities: Vec::new(),
             read_only: false,
             idle_timeout: Some(IDLE_TIMEOUT),
             traces: None,
@@ -64,12 +70,13 @@ impl Grant {
             .collect()
     }
 
-    /// Checks the names in [`Self::only`] and [`Self::except`].
+    /// Checks the names in [`Self::only`] and [`Self::except`], and that each of [`Self::authorities`]
+    /// is for a tool.
     ///
     /// # Errors
     ///
-    /// The first that names no tool, and one of [`Self::only`] that the tiers do not grant, with
-    /// what would list it.
+    /// The first that names no tool, one of [`Self::only`] that the tiers or the authorities do not
+    /// grant, with what would list it, and an authority no listed tool needs, with the tools that do.
     pub fn check(&self) -> Result<(), String> {
         for name in self.only.iter().chain(&self.except) {
             let row = tool(name).ok_or_else(|| format!("no tool is named `{name}`"))?;
@@ -85,9 +92,38 @@ impl Grant {
                     row.tier.name()
                 ));
             }
+            if let Some(needed) = row.needs.filter(|_| !self.allows(row)) {
+                return Err(format!(
+                    "`{name}` needs the authority `{}`, which is not granted",
+                    needed.name()
+                ));
+            }
             if self.read_only && !ClientRole::Observer.may_call(row.effect) {
                 return Err(format!(
                     "`{name}` changes the app, which a read-only server does not"
+                ));
+            }
+        }
+        for authority in &self.authorities {
+            let needs_it = |row: &MethodRow| row.needs == Some(*authority);
+            if !self.listed().iter().any(|row| needs_it(row.method())) {
+                let which = |row: &MethodRow| {
+                    let name = row.tool_name();
+                    if self.grants(row.tier) {
+                        format!("`{name}`, which the server was told to leave out")
+                    } else {
+                        format!("`{name}` of the `{}` group", row.tier.name())
+                    }
+                };
+                let tools: Vec<String> = served().filter(|row| needs_it(row)).map(which).collect();
+                return Err(format!(
+                    "the authority `{}` is granted, and no listed tool needs it: {}",
+                    authority.name(),
+                    if tools.is_empty() {
+                        "this server has none that does".to_owned()
+                    } else {
+                        format!("it is for {}", tools.join(", "))
+                    }
                 ));
             }
         }
@@ -98,10 +134,16 @@ impl Grant {
         tier == Tier::Core || self.tiers.contains(&tier)
     }
 
+    fn allows(&self, row: &MethodRow) -> bool {
+        row.needs
+            .is_none_or(|needed| self.authorities.contains(&needed))
+    }
+
     fn lists(&self, row: &MethodRow) -> bool {
         let name = row.tool_name();
         unserved(row).is_none()
             && self.grants(row.tier)
+            && self.allows(row)
             && (self.only.is_empty() || self.only.contains(&name))
             && !self.except.contains(&name)
             && (!self.read_only || ClientRole::Observer.may_call(row.effect))
@@ -112,15 +154,29 @@ impl Grant {
 /// serves.
 #[must_use]
 pub fn groups() -> Vec<Tier> {
-    let has_a_tool = |tier: &Tier| {
-        ROWS.iter()
-            .any(|row| row.method().tier == *tier && unserved(row.method()).is_none())
-    };
+    let has_a_tool = |tier: &Tier| served().any(|row| row.tier == *tier);
     Tier::ALL
         .iter()
         .copied()
         .filter(|tier| *tier != Tier::Core && has_a_tool(tier))
         .collect()
+}
+
+/// The authorities a person can grant: each that a tool the server serves needs.
+#[must_use]
+pub fn authorities() -> Vec<Authority> {
+    Authority::ALL
+        .iter()
+        .copied()
+        .filter(|authority| served().any(|row| row.needs == Some(*authority)))
+        .collect()
+}
+
+/// The methods some grant lists.
+fn served() -> impl Iterator<Item = &'static MethodRow> {
+    ROWS.iter()
+        .map(Row::method)
+        .filter(|row| unserved(row).is_none())
 }
 
 /// The method the tool `name` is of.
@@ -140,12 +196,14 @@ fn unserved(row: &MethodRow) -> Option<&'static str> {
         }
         _ => {}
     }
-    if row.needs.is_some() {
-        return Some("it reaches past the app the server was started for");
-    }
     match row.served_by {
         ServedBy::Agent | ServedBy::Supervisor => None,
         ServedBy::Driver if crate::compose::composes(row.name) => None,
+        // The server's own: it ends the connections it keeps.
+        ServedBy::Driver if row.name == SessionClose::NAME => None,
+        ServedBy::Driver if row.needs.is_some() => {
+            Some("it reaches past the app the server was started for")
+        }
         ServedBy::Driver => Some("the driver does not compose it yet"),
         _ => Some("it needs an OS lane"),
     }

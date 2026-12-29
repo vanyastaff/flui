@@ -147,8 +147,8 @@ of the tier `control`; the refusal of §3 names `window.dialog`, so a model that
   question of the next. A replay of a trace pairs it as it pairs a window.
 - `Hold` gains `dialog`, a field of `DriverHolds`: an observer cannot hold it, and `Client::answers` reads the
   lease table, so there is no flag beside it. `set_answerer` is `Sets`.
-- `Authority` gains `files`. A column of the row holds it, as it holds `launch` and `attach`: a front end that was
-  not granted it does not list the row, and one that has no grant of authorities yet lists none that needs one.
+- `Authority` gains `files`. A column of the row holds it, as it holds `launch` and `attach`: `flui mcp` lists the row
+  only under `--allow files`, and a session it was not granted to refuses the call before it is sent (ADR-0421 §9).
   `flui drive` holds it, since a person typed the path.
 - The events `window.dialog_opened` and `window.dialog_closed` carry the handle, the second while the window that closes still has readers. A wait has a condition on the
   state, `{"dialog": true}` or `false`, read as the wait arrives, so a question asked before it is not missed. A

@@ -719,8 +719,9 @@ fn an_image_in_memory_is_charged_its_encoded_bytes() {
 
 The first line is the file, from the root of the test's package. The lines without a sign and those
 with `-` stand exactly once in it, whatever their indentation; a line around them tells two like
-places apart. A comment may hold several diffs, each tried alone. The function under the comment is
-a test, or a case that a test of the package runs from its table.
+places apart. A line `@@` starts another place of the same file, broken together with the first: two
+guards that give one answer fall only together. A comment may hold several diffs, each tried alone.
+The function under the comment is a test, or a case that a test of the package runs from its table.
 
 ```bash
 cargo run -p red-checks                      # each break; fails when a test does not notice its own
@@ -730,7 +731,8 @@ cargo run -p red-checks -- --list            # name them and run none
 
 The breaks are applied in a worktree under `target/red-checks`, with a build directory of its own
 that stays for the next run, so the checkout is never broken. It holds the uncommitted changes of
-tracked files too. A break of a small crate takes about six seconds. The `red-checks` job of
+tracked files too. Each break builds, incrementally, only the binary that holds its test: about six
+seconds in a small crate, thirteen in `flui-rendering`. The `red-checks` job of
 `weekly.yml` runs them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
 alone, which builds nothing: code that moved away from a break fails it, and the same change writes
 what breaks the test now.
