@@ -1312,15 +1312,10 @@ fn an_edit_under_a_middle_outlet_taken_off_shows_when_it_is_back() {
     }
 }
 
-/// What a pop of the top entry asks of the heap, the edit alone, in a stack
-/// whose top entry is `depth` runs deep.
-fn pop_allocations(depth: usize) -> u64 {
-    // `deep` adds one level with each entry up to the photos' grid.
-    let stack = deep()[..=depth].to_vec();
-    let top = stack[depth].clone();
-    let mut app = App::open(stack);
+/// What a pop of `top`, pushed over `stack`, asks of the heap, the edit alone.
+fn pop_allocations(stack: &[AppRoute], top: AppRoute) -> u64 {
+    let mut app = App::open(stack.to_vec());
     let router = handle(&app.seen.app);
-    // A second page beside the first, so that the pop takes no shell.
     assert_eq!(router.push(top), Ok(()));
     app.settle();
     let (counts, popped) = HeapCounts::during(|| router.pop());
@@ -1340,7 +1335,13 @@ fn pop_allocations(depth: usize) -> u64 {
 #[test]
 fn perf_a_pop_asks_the_same_of_the_heap_at_every_depth() {
     assert!(CountingAllocator::is_installed());
-    let pops = [1, 2, 3].map(pop_allocations);
+    let photo = shop(1, item(7, photos(PhotoRoute::Photo { id: 3 })));
+    // Each goes from beside the entry below it, so no shell goes with it.
+    let pops = [
+        pop_allocations(&deep()[..2], shop(1, ShopRoute::Cart)),
+        pop_allocations(&deep()[..3], shop(1, item(7, ItemRoute::Reviews))),
+        pop_allocations(&deep()[..4], photo),
+    ];
     assert_ne!(pops[0], 0);
-    assert_eq!(pops, [pops[0]; 3], "by depth");
+    assert_eq!(pops, [pops[0]; 3], "at depths 1, 2 and 3");
 }
