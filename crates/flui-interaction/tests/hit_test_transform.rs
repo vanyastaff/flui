@@ -397,7 +397,7 @@ fn a_release_past_the_horizon_of_a_target_cancels_its_contact() {
             past,
         ));
         for event in [
-            PointerEvent::Move(PointerMove::new(pointer, PointerButtons::PRIMARY, past)),
+            PointerEvent::Move(PointerMove::new(pointer, PointerButtons::NONE, past)),
             up.clone(),
         ] {
             handle
