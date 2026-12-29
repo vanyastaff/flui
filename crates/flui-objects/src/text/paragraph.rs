@@ -104,8 +104,8 @@ pub struct RenderParagraph {
     inline_parts: InlineParts,
 }
 
-// A page holds one for every text on it.
-const _: () = assert!(size_of::<RenderParagraph>() <= 400);
+// A page holds one for every text on it. `plain_text` holds a short text whole.
+const _: () = assert!(size_of::<RenderParagraph>() <= 408);
 
 impl RenderParagraph {
     /// Creates a paragraph for `text` laid out in `direction`.
