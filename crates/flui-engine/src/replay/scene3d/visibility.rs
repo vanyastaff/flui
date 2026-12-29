@@ -30,7 +30,7 @@ pub(super) fn surfaces_seen(
     if count == 0 {
         return seen;
     }
-    let view_projection = scene.camera().projection_matrix(aspect) * scene.camera().view_matrix();
+    let view_projection = scene.camera().view_projection_matrix(aspect);
     for (instance, surface) in scene.instances().iter().zip(instance_surfaces) {
         let Some(seen) = surface.and_then(|surface| seen.get_mut(usize::from(surface))) else {
             continue;
