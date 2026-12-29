@@ -402,6 +402,10 @@ pub mod rendering {
         pub use flui_objects::StackFit;
         pub use flui_objects::TrackSize;
         pub use flui_objects::{RenderPhysicalModel, SurfaceOutline, TranslationFraction};
+        pub use flui_objects::{
+            WheelDiameterRatio, WheelItemExtent, WheelMagnification, WheelOffAxisFraction,
+            WheelOpacity, WheelParameterError, WheelPerspective, WheelShape, WheelSqueeze,
+        };
     }
 }
 
