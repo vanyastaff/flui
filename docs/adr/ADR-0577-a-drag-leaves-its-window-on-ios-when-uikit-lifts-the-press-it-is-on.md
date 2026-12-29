@@ -142,7 +142,8 @@ item left its place as the drag began.
 - A drop that a window of the application accepted is told by the session's `localContext`, and its conclusion alone is
   what the source hears: `didEndWithOperation:` may come before the target has its data. For another application the
   source hears the operation of `didEndWithOperation:`, a move as a copy: UIKit says so before the target has the
-  data, and a source deletes the original of a move (ADR-0312 §4). A drop over a window of the application that no
+  data, and a source deletes the original of a move (ADR-0312 §4). A drag that permits a move alone
+  therefore ends cancelled there. A drop over a window of the application that no
   target took is told as cancelled, whatever the operation is.
 - The picture is a snapshot of the window's view within `bounds`, taken in the call and
   so before any frame draws the drag. It shows what covers the item then: an open menu, or the stand-in of a drag that
@@ -161,8 +162,10 @@ item left its place as the drag began.
   lifted it, as it does for every OS session.
 
 What Apple's documentation does not say, and a device has to show: whether UIKit takes the touch away at the lift
-or at the begin (nothing here depends on it), that a lift that never begins always returns its animation (the finger's release ends it otherwise), and that a
-snapshot of a Metal-backed view shows its content.
+or at the begin; that a lift that never begins always returns its animation; whether it asks for a second session
+while another lift of the window rests; and that a snapshot of a Metal-backed view shows its content. If the
+animation did not return, the finger's release ends the lift, and where UIKit had taken the touch, the next
+question or the window's end does. A second question ends a lift that rests.
 
 ### Confirmation
 

@@ -7067,7 +7067,7 @@ fn a_source_that_panics_at_the_lift_ends_its_drag() {
 /// The start the arena makes panics once its drag is ready for the platform: the platform is
 /// given nothing, the drag ends cancelled, and the next press is lifted.
 ///
-/// Red-check: resume the panic without dropping the request, and the drag runs on.
+/// Red-check: answer the request though the arena panicked.
 #[test]
 fn a_start_that_panics_in_the_arena_ends_its_drag() {
     in_lane(|f| {

@@ -309,7 +309,8 @@ impl OwnDrag {
         tell(told);
     }
 
-    /// The drag ends with nothing more to come: its source hears that it was cancelled, unless it heard of
+    /// The drag ends with nothing more to come: its source hears that it was cancelled, or how a target of the
+    /// application that has its data took it, unless it heard of
     /// its end already.
     pub(super) fn abandon(&self) {
         let told = self.ending.borrow_mut().abandoned();

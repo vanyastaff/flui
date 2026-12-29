@@ -346,7 +346,8 @@ fn picture_of(
     let (left, top) = (bounds.left(), bounds.top());
     let (width, height) = (bounds.width(), bounds.height());
     // A container out of its window, as after the application closed it, is refused by an exception.
-    if width <= 0.0 || height <= 0.0 || !bounds.is_finite() || view.window().is_none() {
+    let sized = width > 0.0 && height > 0.0 && width.is_finite() && height.is_finite();
+    if !sized || !bounds.is_finite() || view.window().is_none() {
         return None;
     }
     let frame = CGRect::new(CGPoint::new(left, top), CGSize::new(width, height));

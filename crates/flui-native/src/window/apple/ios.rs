@@ -1277,11 +1277,13 @@ impl FluiView {
                     PlatformInput::Pointer(PointerEvent::Up(up)) => up.press(),
                     _ => None,
                 };
-                let result = self.delivery().dispatch_input(event);
-                any |= result.default_prevented;
+                let mut failure = flui_foundation::panic::FirstPanic::new();
+                let result = failure.contain(|| self.delivery().dispatch_input(event));
+                any |= result.is_some_and(|result| result.default_prevented);
                 if let (Some(press), Some(released)) = (up, self.ivars().released.get()) {
-                    released(press);
+                    failure.contain(|| released(press));
                 }
+                failure.resume();
             }
         }
         if any {
