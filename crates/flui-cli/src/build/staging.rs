@@ -39,6 +39,22 @@ const TOOL_DEADLINE: Duration = Duration::from_secs(300);
 /// digits of its build and the file name of its output.
 const SCRATCH_PREFIX: &str = ".flui-stage-";
 
+/// A file in `parent` with the permissions a file made there gets, which a
+/// file renamed over an output keeps: a temporary file is its owner's alone.
+pub(crate) fn staged_file(parent: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o666))
+            .tempfile_in(parent)
+    }
+    #[cfg(not(unix))]
+    {
+        tempfile::NamedTempFile::new_in(parent)
+    }
+}
+
 /// The hex digits that tell one build's scratch from another's.
 const BUILD_DIGITS: usize = 16;
 

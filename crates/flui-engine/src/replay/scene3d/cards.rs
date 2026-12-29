@@ -168,7 +168,9 @@ fn picture_of(
 ) -> CardPicture {
     let drawn = (draw.surface).and_then(|index| pictures.get(usize::from(index))?.as_ref());
     let image = match &card.content {
-        SurfaceContent::Image(image) if drawn.is_none() => load_color_texture(resources, image),
+        SurfaceContent::Image(image) if drawn.is_none() => {
+            load_color_texture(resources, image, true)
+        }
         _ => None,
     };
     let sdr_range = || resources.texture_cache().sdr_range().clone();

@@ -489,6 +489,7 @@ fn what_the_user_sees_takes_the_press_and_the_keyboard() {
     let _ = stop.request_focus();
     page.settle();
     assert_eq!(page.view.take_calls(), [], "nobody would see what it types");
+    assert!(!page.view.is_read(), "nor hear it read");
     is_blurred.set(false);
     page.rebuild();
     assert_eq!(page.view.take_calls(), [Focused(FocusSide::Start)]);
@@ -497,6 +498,52 @@ fn what_the_user_sees_takes_the_press_and_the_keyboard() {
     is_blurred.set(true);
     page.rebuild();
     assert!(!page.view.has_keyboard() && stop.has_primary_focus());
+    page.t.finish();
+}
+
+/// A screen reader finds a view where the page's semantics have it: under what only takes the
+/// presses, and neither under a dialog nor in what the page keeps from readers.
+#[test]
+fn a_view_is_read_where_the_semantics_have_it() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Around {
+        Nothing,
+        PressesTaken,
+        Dialog,
+        KeptFromReaders,
+    }
+    use Around::{Dialog, KeptFromReaders, Nothing, PressesTaken};
+
+    let around = Rc::new(Cell::new(Nothing));
+    let given = Rc::clone(&around);
+    let mut page = Page::open(move |shown| {
+        let around = given.get();
+        let shown = ExcludeSemantics::new()
+            .excluding(around == KeptFromReaders)
+            .child(shown);
+        let over = AbsorbPointer::new()
+            .absorbing(matches!(around, PressesTaken | Dialog))
+            .child(SizedBox::expand());
+        let over = BlockSemantics::new().blocking(around == Dialog).child(over);
+        Stack::new((shown, over)).boxed()
+    });
+    page.ready();
+    for (now, is_read) in [
+        (Nothing, true),
+        (PressesTaken, true),
+        (Dialog, false),
+        (PressesTaken, true),
+        (KeptFromReaders, false),
+        (Nothing, true),
+    ] {
+        around.set(now);
+        page.rebuild();
+        // A look of the test's own has the page publish its semantics.
+        let _ = page.placeholders();
+        page.settle();
+        assert_eq!(page.view.is_read(), is_read, "{now:?}");
+        assert!(page.placed().is_some(), "in sight all the same");
+    }
     page.t.finish();
 }
 

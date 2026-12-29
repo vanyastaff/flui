@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use flui_driver::explore::Exploration;
 use flui_protocol::perf::{BuildCause, PerfReport, ViewCost};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+use super::against::{Against, Earlier, Now};
 
 /// The refresh period frames are judged against where a span names none, in milliseconds: 60 Hz.
 const ASSUMED_PERIOD_MS: f64 = 1000.0 / 60.0;
@@ -38,7 +40,7 @@ const A_DEFECT_COSTS: u8 = 5;
 const BUILDS_WORTH_A_LINE: u64 = 3;
 
 /// The lines each list shows; `--json` holds them all.
-const SHOWN: usize = 8;
+pub(super) const SHOWN: usize = 8;
 /// The characters shown of why a rule was not checked.
 const REASON_SHOWN: usize = 72;
 /// The views shown by their build time.
@@ -90,8 +92,73 @@ pub(super) struct Defect {
     pub(super) elements: u32,
 }
 
+/// Defects told by their rule and their wording without its measures, so that a control that moved, or
+/// a counter whose text changed, is the defect it was in an earlier check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct DefectKind {
+    /// The rule broken.
+    pub(super) rule: String,
+    /// What is wrong, as the first finding of the kind worded it.
+    pub(super) detail: String,
+    /// The most elements one audit showed it on.
+    pub(super) elements: u32,
+}
+
+impl DefectKind {
+    /// Whether `other` is of the same kind.
+    pub(super) fn is_like(&self, other: &Self) -> bool {
+        self.rule == other.rule && without_measures(&self.detail) == without_measures(&other.detail)
+    }
+}
+
+/// `detail` without what a control's place and size change: `#` stands for each number, its sign and its
+/// fraction included, and for each colour, `…` for the sides a content stands past, and that a target is
+/// clipped is left out. The texts a finding quotes stay, since they say which control it is.
+pub(super) fn without_measures(detail: &str) -> String {
+    // The words of `audit.screen`, which nothing but the finding's text carries.
+    let mut detail = detail.to_owned();
+    if let Some(from) = detail.find(", clipped from its ")
+        && let Some(lasts) = detail[from..].find(" bounds")
+    {
+        detail.replace_range(from..from + lasts + " bounds".len(), "");
+    }
+    const PAST: &str = " standing up to ";
+    if let Some(from) = detail.find(PAST)
+        && let Some(lasts) = detail[from..].find(" edge, child ")
+    {
+        detail.replace_range(from + PAST.len()..from + lasts, "…");
+    }
+    let mut plain = String::with_capacity(detail.len());
+    let mut rest = detail.chars().peekable();
+    while let Some(c) = rest.next() {
+        if c == '#' && rest.clone().take(6).filter(char::is_ascii_hexdigit).count() == 6 {
+            plain.push('#');
+            rest.nth(5);
+            continue;
+        }
+        let is_a_sign = c == '-'
+            && !plain.ends_with(char::is_alphanumeric)
+            && rest.peek().is_some_and(char::is_ascii_digit);
+        if !c.is_ascii_digit() && !is_a_sign {
+            plain.push(c);
+            continue;
+        }
+        plain.push('#');
+        loop {
+            while rest.next_if(char::is_ascii_digit).is_some() {}
+            // A point ends a sentence where no digit follows it.
+            let mut ahead = rest.clone();
+            if ahead.next() != Some('.') || !ahead.next().is_some_and(|c| c.is_ascii_digit()) {
+                break;
+            }
+            rest.next();
+        }
+    }
+    plain
+}
+
 /// What became of the audits of the screens.
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Audits {
     /// The audits the app answered.
     pub(super) answered: u32,
@@ -103,8 +170,16 @@ pub(super) struct Audits {
     pub(super) not_checked: BTreeMap<String, Unchecked>,
 }
 
+impl Audits {
+    /// Whether some audit ran `rule`.
+    pub(super) fn ran(&self, rule: &str) -> bool {
+        let skipped = self.not_checked.get(rule).map_or(0, |rule| rule.audits);
+        skipped < self.answered
+    }
+}
+
 /// A rule that did not run in some audit.
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Unchecked {
     /// How many of the audits did not run it.
     pub(super) audits: u32,
@@ -113,7 +188,7 @@ pub(super) struct Unchecked {
 }
 
 /// The frames of a run.
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Frames {
     /// The frames presented in the measured spans.
     count: u64,
@@ -177,8 +252,11 @@ impl Frames {
 
     /// The time frames ran late for each second measured, in milliseconds; `None` where no frame was
     /// measured.
-    fn late_a_second(&self) -> Option<f64> {
-        (self.count > 0 && self.measured_s > 0.0).then_some(self.late_ms / self.measured_s)
+    pub(super) fn late_a_second(&self) -> Option<f64> {
+        (self.count > 0 && self.measured_s > 0.0)
+            .then_some(self.late_ms / self.measured_s)
+            // A kept report may hold any two numbers.
+            .filter(|late| late.is_finite())
     }
 
     /// The frame time 95 of 100 frames stayed under, where the spans kept every frame.
@@ -249,7 +327,7 @@ fn speed_points(late: f64) -> u8 {
 }
 
 /// `count` of a thing, with its plural where there are several.
-fn counted(count: u64, one: &str, many: &str) -> String {
+pub(super) fn counted(count: u64, one: &str, many: &str) -> String {
     if count == 1 {
         format!("1 {one}")
     } else {
@@ -405,6 +483,7 @@ pub(super) struct Shown {
     pub(super) slow: Vec<SlowStep>,
     pub(super) views: Vec<ViewCost>,
     pub(super) defects: Vec<Defect>,
+    pub(super) defect_kinds: Vec<DefectKind>,
     pub(super) audits: Audits,
 }
 
@@ -424,6 +503,8 @@ pub(super) struct CouldSkip {
 /// What a check found, the heaviest first in each list.
 #[derive(Debug, Serialize)]
 pub(super) struct Report<'a> {
+    /// The package of the binary or example checked.
+    package: &'a str,
     /// The binary or example checked.
     app: &'a str,
     pub(super) score: Score,
@@ -440,14 +521,18 @@ pub(super) struct Report<'a> {
     /// The application's views that built because their parent did and were never skipped.
     could_skip: Vec<CouldSkip>,
     defects: Vec<Defect>,
+    /// The defects as a later check is held against them.
+    defect_kinds: Vec<DefectKind>,
+    /// What is new since the report the check was held against.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    against: Option<Against>,
 }
 
 impl<'a> Report<'a> {
-    /// The report of `exploration` over `app`, whose own crates are named `own`: its package and the
-    /// target checked.
+    /// The report of `exploration` over `app`, the target of `package` that was checked.
     pub(super) fn new(
         app: &'a str,
-        own: &[&str],
+        package: &'a str,
         repeat: String,
         lasted: Duration,
         exploration: &'a Exploration,
@@ -458,6 +543,7 @@ impl<'a> Report<'a> {
             mut slow,
             mut views,
             mut defects,
+            defect_kinds,
             audits,
         } = shown;
         slow.sort_by(|left, right| right.late_ms.total_cmp(&left.late_ms));
@@ -467,10 +553,11 @@ impl<'a> Report<'a> {
         });
         let mut could_skip: Vec<_> = views
             .iter()
-            .filter_map(|view| could_skip(view, own))
+            .filter_map(|view| could_skip(view, &[package, app]))
             .collect();
         could_skip.sort_by_key(|view| std::cmp::Reverse(view.builds));
         Self {
+            package,
             app,
             score: Score::of(exploration.found.len(), &frames, &audits, defects.len()),
             repeat,
@@ -482,7 +569,28 @@ impl<'a> Report<'a> {
             views,
             could_skip,
             defects,
+            defect_kinds,
+            against: None,
         }
+    }
+
+    /// Says too what is new since `earlier`.
+    pub(super) fn hold_against(&mut self, earlier: &Earlier) {
+        self.against = Some(Against::of(
+            earlier,
+            &Now {
+                repeat: &self.repeat,
+                frames: &self.frames,
+                audits: &self.audits,
+                exploration: self.exploration,
+                defect_kinds: &self.defect_kinds,
+            },
+        ));
+    }
+
+    /// What is new since the check this one was held against.
+    pub(super) fn against(&self) -> Option<&Against> {
+        self.against.as_ref()
     }
 }
 
@@ -540,7 +648,7 @@ fn at(created_at: Option<&str>) -> String {
 }
 
 /// The lines of a list that are not shown.
-fn rest(f: &mut fmt::Formatter<'_>, all: usize) -> fmt::Result {
+pub(super) fn rest(f: &mut fmt::Formatter<'_>, all: usize) -> fmt::Result {
     match all.saturating_sub(SHOWN) {
         0 => Ok(()),
         more => writeln!(f, "  and {more} more, all of them with --json"),
@@ -670,6 +778,9 @@ impl fmt::Display for Report<'_> {
         // What the exploration says of itself under FAILURES holds these two.
         if let (Some(why), true) = (&explored.cut_short, explored.is_clean()) {
             writeln!(f, "\nThe check ended early: {why}")?;
+        }
+        if let Some(against) = &self.against {
+            against.fmt(f)?;
         }
         self.slow_steps(f)?;
         self.views(f)?;
@@ -934,6 +1045,48 @@ pub(super) mod tests {
         assert_eq!(told(&view("fluid::Wave", parent, 9, Some("enum"))), Some(9));
     }
 
+    /// A kind of defect is told as `audit.screen` words it, whatever the control's place, size and
+    /// colour; what a finding quotes tells two controls apart.
+    #[test]
+    fn a_kind_of_defect_is_told_without_its_measures() {
+        let target = "under the platform's 24 px minimum target";
+        let content = "its content does not fit: a Row of 90 × 20 px made at src/shop.rs:14 holds 3 \
+                       child(ren) standing up to";
+        for (one, other) in [
+            (
+                format!("this button's hit region is 62.92 × 16.8 logical px, {target}"),
+                format!(
+                    "this button's hit region is 40 × 8 logical px, clipped from its 40 × 16.8 \
+                     bounds, {target}"
+                ),
+            ),
+            (
+                "the text \"Total\" shows #888888 on #ffffff, a contrast of 3.54:1".to_owned(),
+                "the text \"Total\" shows #7a7a7a on #fff0ff, a contrast of 4.2:1".to_owned(),
+            ),
+            (
+                format!("{content} 4 px past its right edge, child 1 (from 0) the first of them"),
+                format!(
+                    "{content} 9.5 px past its right edge and 2 px past its bottom edge, child 0 \
+                     (from 0) the first of them"
+                ),
+            ),
+            (
+                "at (-5, 3), under 24.".to_owned(),
+                "at (5, 3.5), under 9.".to_owned(),
+            ),
+        ] {
+            assert_eq!(without_measures(&one), without_measures(&other), "{one}");
+        }
+        for (one, other) in [
+            ("the text \"Total\" shows", "the text \"Name\" shows"),
+            ("this button has no name", "this link has no name"),
+            ("made at src/shop.rs:14", "made at src/cart.rs:14"),
+        ] {
+            assert_ne!(without_measures(one), without_measures(other), "{one}");
+        }
+    }
+
     /// The report a person reads: every list with its heaviest line first, and the command that takes
     /// the steps again.
     #[test]
@@ -984,6 +1137,7 @@ pub(super) mod tests {
                 steps: 4,
                 elements: 3,
             }],
+            defect_kinds: Vec::new(),
             audits: Audits {
                 answered: 6,
                 ..Audits::default()
@@ -991,7 +1145,7 @@ pub(super) mod tests {
         };
         let report = Report::new(
             "shop",
-            &["shop"],
+            "shop",
             "flui check --seed 7 --steps 12 --for 45s".to_owned(),
             Duration::from_secs(9),
             &exploration,
