@@ -3879,6 +3879,27 @@
         }
       ]
     },
+    "ExplainParams": {
+      "properties": {
+        "element": {
+          "$ref": "#/$defs/ElementRef"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ElementRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "element"
+      ],
+      "type": "object"
+    },
     "ExploreParams": {
       "properties": {
         "avoid": {
@@ -4350,6 +4371,45 @@
         }
       ]
     },
+    "Gap": {
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ElementRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ElementRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "parts": {
+          "items": {
+            "$ref": "#/$defs/GapPart"
+          },
+          "type": "array"
+        },
+        "size": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "size",
+        "parts"
+      ],
+      "type": "object"
+    },
     "GapEvent": {
       "properties": {
         "missed": {
@@ -4360,6 +4420,22 @@
       },
       "required": [
         "missed"
+      ],
+      "type": "object"
+    },
+    "GapPart": {
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/LayoutPart"
+        },
+        "size": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "by",
+        "size"
       ],
       "type": "object"
     },
@@ -6751,6 +6827,85 @@
       },
       "required": [
         "target"
+      ],
+      "type": "object"
+    },
+    "LayoutPart": {
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "made_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceLocation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "node": {
+          "$ref": "#/$defs/InspectHandle"
+        },
+        "set": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "LayoutReading": {
+      "properties": {
+        "column": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Spacing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "element": {
+          "$ref": "#/$defs/ElementRef"
+        },
+        "frame": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "placed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Placed"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rect": {
+          "$ref": "#/$defs/LogicalRect"
+        },
+        "row": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Spacing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "frame",
+        "element",
+        "rect"
       ],
       "type": "object"
     },
@@ -9662,6 +9817,56 @@
       ],
       "type": "object"
     },
+    "Placed": {
+      "properties": {
+        "against": {
+          "$ref": "#/$defs/LayoutPart"
+        },
+        "around": {
+          "$ref": "#/$defs/LogicalRect"
+        },
+        "content": {
+          "$ref": "#/$defs/LayoutPart"
+        },
+        "down": {
+          "format": "double",
+          "type": "number"
+        },
+        "insets": {
+          "$ref": "#/$defs/LogicalInsets"
+        },
+        "letters_below": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "rect": {
+          "$ref": "#/$defs/LogicalRect"
+        },
+        "right": {
+          "format": "double",
+          "type": "number"
+        },
+        "shifts": {
+          "items": {
+            "$ref": "#/$defs/Shift"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "content",
+        "rect",
+        "against",
+        "around",
+        "insets",
+        "right",
+        "down"
+      ],
+      "type": "object"
+    },
     "Placement": {
       "properties": {
         "focused": {
@@ -11222,12 +11427,6 @@
             "null"
           ]
         },
-        "numeric_region": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "region": {
           "type": [
             "string",
@@ -12617,6 +12816,27 @@
       ],
       "type": "object"
     },
+    "Shift": {
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/LayoutPart"
+        },
+        "down": {
+          "format": "double",
+          "type": "number"
+        },
+        "right": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "by",
+        "right",
+        "down"
+      ],
+      "type": "object"
+    },
     "ShownFrameId": {
       "properties": {
         "epoch": {
@@ -12849,6 +13069,37 @@
         "file",
         "line",
         "column"
+      ],
+      "type": "object"
+    },
+    "Spacing": {
+      "properties": {
+        "at": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gaps": {
+          "items": {
+            "$ref": "#/$defs/Gap"
+          },
+          "type": "array"
+        },
+        "parent": {
+          "$ref": "#/$defs/LayoutPart"
+        },
+        "usual": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "parent",
+        "gaps",
+        "at"
       ],
       "type": "object"
     },
@@ -18248,6 +18499,18 @@
       },
       "served_by": "agent",
       "tier": "inspect"
+    },
+    "layout.explain": {
+      "effect": "read_only",
+      "leaves": "nothing",
+      "output": {
+        "$ref": "#/$defs/LayoutReading"
+      },
+      "params": {
+        "$ref": "#/$defs/ExplainParams"
+      },
+      "served_by": "agent",
+      "tier": "layout"
     },
     "overlay.set_debug_overlays": {
       "effect": "annotates",

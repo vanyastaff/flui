@@ -172,7 +172,6 @@ mod tests {
         for (shader, text, complete) in [
             ("blend_math.wgsl", shaders::BLEND_MATH, true),
             ("ADVANCED_BLEND", shaders::ADVANCED_BLEND, true),
-            ("MODE", shaders::MODE, true),
             (
                 "TEXTURE_SAMPLED_FILTERED.folded",
                 shaders::TEXTURE_SAMPLED_FILTERED.folded,

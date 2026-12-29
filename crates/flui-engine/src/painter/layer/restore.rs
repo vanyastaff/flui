@@ -252,6 +252,7 @@ impl FramePainter {
             bounds: boxes.bounds,
             content: boxes.content,
             blend: composite.group.blend(),
+            coloring: None,
             filters,
             composite_clip: composite.clip,
             half: composite.half,

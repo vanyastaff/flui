@@ -53,7 +53,7 @@
 //! The module only reads a frame the pipeline already produced: it changes no layout, paint,
 //! layer or phase.
 
-mod backdrop;
+pub(crate) mod backdrop;
 mod content_fit;
 
 use std::fmt;
@@ -214,7 +214,7 @@ impl PipelineOwner {
     }
 
     /// The render objects that contribute a node to the committed semantics tree.
-    fn nodes_with_semantics(&self) -> SlotSet<RenderId> {
+    pub(crate) fn nodes_with_semantics(&self) -> SlotSet<RenderId> {
         let mut with_nodes = SlotSet::new();
         let nodes = self
             .semantics_owner()

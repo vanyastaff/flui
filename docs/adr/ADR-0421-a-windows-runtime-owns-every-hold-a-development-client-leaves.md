@@ -995,7 +995,8 @@ pub struct Grant {
   the other way, and gives none of these.
   - The answer comes once the app serves its first connection, with the windows it shows, or says why
     it does not: a build that fails answers `platform` with the compiler's errors, the first 8 KiB of
-    them, and leaves nothing running, so the model mends the source and asks again. An app that builds
+    them, or the last 20 lines of what it wrote where no line is an error,
+    and leaves nothing running, so the model mends the source and asks again. An app that builds
     and ends as it starts answers how its process ended and the last lines it wrote. One whose process
     runs, or is on a device, has two minutes.
   - It replaces no app. One that answers, a person's or this server's, is `busy`, `retry` `never`. So is
