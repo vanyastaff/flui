@@ -160,7 +160,7 @@ pub(crate) fn resolve_property<T: Clone + Default>(
 
 /// Resolves every field of one [`ButtonStyle`] against `styles` for
 /// `states`, tier-by-tier — the per-property expansion of
-/// [`resolve_property`] used by `ButtonStyleSource::resolve`.
+/// [`resolve_property`] used by `StateStyle::resolve`.
 macro_rules! resolve_field {
     ($states:expr, $widget:expr, $theme:expr, $default:expr, $field:ident) => {
         resolve_property(
@@ -753,7 +753,7 @@ fn effective_constraints(
 /// Builds the live [`WidgetStateProperty`] handed to the inner `InkWell` —
 /// see the module docs on why `overlay_color` is not baked to a single
 /// value like every other property. It resolves through all three cascade
-/// tiers (widget/theme/default), as `ButtonStyleSource::resolve`'s
+/// tiers (widget/theme/default), as `StateStyle::resolve`'s
 /// own per-property resolution does, so a theme-configured `overlay_color`
 /// reaches the live property too. It holds only the tiers' overlay
 /// properties, and a single tier's is handed on as it is.
@@ -895,8 +895,7 @@ mod tests {
         build_now(&constant, &controller);
         assert!(
             constant
-                .built
-                .borrow()
+                .last_built()
                 .as_ref()
                 .is_some_and(|built| built.layout.is_none()),
             "a constant layout is not kept"
@@ -924,8 +923,7 @@ mod tests {
         build_now(&passing, &controller);
         assert!(
             passing
-                .built
-                .borrow()
+                .last_built()
                 .as_ref()
                 .is_some_and(|built| built.layout.is_some()),
             "the theme's padding varies, behind a widget tier that sets none"

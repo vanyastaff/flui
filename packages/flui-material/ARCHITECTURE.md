@@ -483,7 +483,7 @@ publication; a `ListTile` title keeps `body_large`/`on_surface`).
 `ButtonStyleButtonCore`'s state and its controller's listener share one `ButtonStyleSource`, the
 one allocation the button makes for its painted state: a `flui_painting::PaintSource` (a
 `flui_foundation::Hosted` value) whose `PaintRecord` holds the background and the elevation as one
-`Cell` record beside a `ButtonStyleOwner` (the style tiers with the computed default style inline,
+`Cell` record beside a `StyleOwner` (the style tiers with the computed default style inline,
 the build fields of the last build as the listener compares them, and the mark of a running
 resolve), with the source's listener list in the same allocation. The source is the `Listenable`
 the `Material` surface's `RenderPhysicalModel` subscribes to, once for both values, so the
@@ -501,8 +501,12 @@ After the first hover, a hover and a press allocate nothing on this path, the co
 listener and the mounted surface's relay included
 (`a_hover_and_press_after_the_first_allocate_nothing`, counted by the lib test binary's
 `CountingAllocator` around each state change). This is the first step of ADR-0423:
-§4 adds the label's foreground to the record and §5 returns the source from a painter's
-`repaint`, each with its first reader.
+§4 adds the label's foreground to the record.
+The resolve, its commit and the listener are `src/state_source.rs`'s, generic over the family's
+`StateStyle`. `Checkbox` is the second family: its painter reads the fill, the mark's colour and
+the outline from its source and returns the source from `repaint`. Its state reads the theme in
+`build`, so it adds no element, and `did_update_view` writes the states under
+`FollowStates::before_build`, so that no resolver sees the old theme with the new view's states.
 One function resolves every painted and build field of the style against the controller's states
 into locals, and only a whole resolve is committed; it runs in the controller's listener and in
 `build`, which follows every change of the view or of a dependency. Each holds the source's

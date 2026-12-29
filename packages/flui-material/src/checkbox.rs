@@ -445,19 +445,19 @@ impl StatefulView for Checkbox {
 
 impl ViewState<Checkbox> for CheckboxState {
     fn did_update_view(&mut self, old_view: &Checkbox, new_view: &Checkbox) {
-        // Seeded before this build reads it, from the switch the well is
-        // given; the well's node writes the same value (ADR-0322 §3).
-        if old_view.is_interactive() != new_view.is_interactive() {
-            self.states
-                .update(WidgetState::Disabled, !new_view.is_interactive());
-        }
-        // On a value change, this crate has no animation to drive, so this resyncs
-        // `Selected` directly. Never called from `build` —
-        // same care `InkWellState::did_update_view` takes.
-        if old_view.mode.value() != new_view.mode.value() {
-            self.states
-                .update(WidgetState::Selected, new_view.mode.is_selected());
-        }
+        // The states are written before the build reads them, `Disabled` from the
+        // switch the well is given, whose node writes the same value (ADR-0322
+        // §3). They resolve in that build, which reads the new view and theme.
+        self.source.before_build(|| {
+            if old_view.is_interactive() != new_view.is_interactive() {
+                self.states
+                    .update(WidgetState::Disabled, !new_view.is_interactive());
+            }
+            if old_view.mode.value() != new_view.mode.value() {
+                self.states
+                    .update(WidgetState::Selected, new_view.mode.is_selected());
+            }
+        });
     }
 
     fn build(&self, view: &Checkbox, ctx: &dyn BuildContext) -> impl IntoView {
@@ -470,15 +470,16 @@ impl ViewState<Checkbox> for CheckboxState {
 
         // Every change of the view or of the theme builds, so the build is
         // where the painted record takes new colours. The replaced ones drop
-        // after the borrow ends: a theme's resolvers hold application values.
+        // last: a theme's resolvers hold application values, whose `Drop` runs
+        // with the new colours committed.
         let replaced = self.source.style.replace(Some(CheckboxColors {
             active_color: view.active_color,
             check_color: view.check_color,
             is_error: view.is_error,
             theme,
         }));
-        drop(replaced);
         self.source.compose(&self.states);
+        drop(replaced);
 
         let is_error = view.is_error;
         let overlay_color = WidgetStateProperty::resolve_with(move |live_states: &WidgetStates| {

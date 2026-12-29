@@ -8,9 +8,12 @@
 //! [`FollowStates`]'s, the same for every family.
 //!
 //! The style resolves whole into locals, in the controller's listener and in
-//! `build`, and only a whole resolution is committed. The listener schedules
-//! a rebuild only when a field the build reads resolved otherwise than at the
-//! last build, when a resolver panicked, or when the states moved under it.
+//! `build`, and only a whole resolution is committed. The listener asks for a
+//! rebuild when a field the build reads resolved otherwise than at the last
+//! build or no build is recorded, when a resolver panicked, when the states
+//! moved under it, and when a control disposing wrote them. States that
+//! `did_update_view` writes are left to the build that follows
+//! ([`FollowStates::before_build`]).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -66,12 +69,20 @@ pub(crate) struct StyleOwner<S: StateStyle> {
     /// The build fields the last build composed with, as the listener
     /// compares them; `None` before the first build and after a build that
     /// failed to commit its resolution.
-    pub(crate) built: RefCell<Option<S::Built>>,
+    built: RefCell<Option<S::Built>>,
     /// Whether a resolve and its commit are running, held by a
     /// [`Resolving`]: the listener a resolver or a reader of the painted
     /// record runs by writing the controller finds it set and returns
     /// [`Followed::Busy`].
     resolving: Cell<bool>,
+}
+
+#[cfg(test)]
+impl<S: StateStyle> StyleOwner<S> {
+    /// The build fields the last build recorded.
+    pub(crate) fn last_built(&self) -> std::cell::Ref<'_, Option<S::Built>> {
+        self.built.borrow()
+    }
 }
 
 /// What a control's state, its controller's listener and its render objects
@@ -95,7 +106,7 @@ pub(crate) fn state_source<S: StateStyle>(unresolved: S::Painted, style: S) -> R
 
 /// The one resolve of a [`StateSource`] that is running; clears the mark when
 /// it drops, on unwind included.
-pub(crate) struct Resolving<'a>(&'a Cell<bool>);
+struct Resolving<'a>(&'a Cell<bool>);
 
 impl Drop for Resolving<'_> {
     fn drop(&mut self) {
@@ -104,7 +115,7 @@ impl Drop for Resolving<'_> {
 }
 
 /// A style resolved against one set of states.
-pub(crate) struct Resolved<S: StateStyle> {
+struct Resolved<S: StateStyle> {
     /// The states it was resolved for.
     states: WidgetStates,
     painted: S::Painted,
@@ -114,12 +125,10 @@ pub(crate) struct Resolved<S: StateStyle> {
 /// How a control's state and its controller's listener resolve the style
 /// into the [`StateSource`] they share.
 pub(crate) trait FollowStates<S: StateStyle> {
-    /// Marks a resolve as running, or `None` when one already is.
-    fn begin(&self) -> Option<Resolving<'_>>;
-    /// Stores `painted`, then notifies its readers once when a field changed.
-    fn commit(&self, painted: S::Painted, failure: &mut FirstPanic);
-    /// Resolves against the controller's states until they hold still.
-    fn resolve_current(&self, controller: &WidgetStatesController) -> (Resolved<S>, bool);
+    /// Runs `write`, the state writes of a `did_update_view`, with no
+    /// resolve: the build that follows resolves the states it leaves, against
+    /// what that build reads. The listener it runs finds the source busy.
+    fn before_build(&self, write: impl FnOnce());
     /// The controller's listener.
     fn follow_states(
         &self,
@@ -130,7 +139,17 @@ pub(crate) trait FollowStates<S: StateStyle> {
     fn compose(&self, controller: &WidgetStatesController) -> S::Build;
 }
 
-impl<S: StateStyle> FollowStates<S> for StateSource<S> {
+/// The steps [`FollowStates`] is made of, which a family does not reach.
+trait ResolveSteps<S: StateStyle> {
+    /// Marks a resolve as running, or `None` when one already is.
+    fn begin(&self) -> Option<Resolving<'_>>;
+    /// Stores `painted`, then notifies its readers once when a field changed.
+    fn commit(&self, painted: S::Painted, failure: &mut FirstPanic);
+    /// Resolves against the controller's states until they hold still.
+    fn resolve_current(&self, controller: &WidgetStatesController) -> (Resolved<S>, bool);
+}
+
+impl<S: StateStyle> ResolveSteps<S> for StateSource<S> {
     fn begin(&self) -> Option<Resolving<'_>> {
         (!self.resolving.replace(true)).then(|| Resolving(&self.resolving))
     }
@@ -174,6 +193,15 @@ impl<S: StateStyle> FollowStates<S> for StateSource<S> {
             states = now;
             round += 1;
         }
+    }
+}
+
+impl<S: StateStyle> FollowStates<S> for StateSource<S> {
+    fn before_build(&self, write: impl FnOnce()) {
+        let _resolving = self
+            .begin()
+            .expect("BUG: a view is never updated inside its controller's listener");
+        write();
     }
 
     /// The controller's listener: resolves the style for its states,

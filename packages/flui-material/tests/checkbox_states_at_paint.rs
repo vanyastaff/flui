@@ -13,7 +13,7 @@ use flui_objects::RenderErrorBox;
 use flui_protocol::geometry::LogicalPoint;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::{BorderSide, BorderStyle, Color};
-use flui_sdk::widgets::{Semantics, WidgetState, WidgetStateProperty, WidgetStates};
+use flui_sdk::widgets::{Semantics, SizedBox, WidgetState, WidgetStateProperty, WidgetStates};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
 
 use crate::button_states_at_paint::{builds, well_painter_builds};
@@ -102,6 +102,82 @@ pub fn hovering_and_pressing_a_checkbox_repaints_without_building() {
         (attach, 0, 0, 0, detach),
         "only the well's attach and detach of its painter build"
     );
+    t.finish();
+}
+
+/// The fill, the mark and the outline are each painted with their own colour of
+/// the theme.
+pub fn a_checkbox_paints_each_colour_of_its_theme() {
+    let (fill, mark) = (Color::rgb(10, 20, 30), Color::rgb(40, 50, 60));
+    let mut theme = ThemeData::light();
+    theme.checkbox_theme = Some(CheckboxThemeData {
+        fill_color: Some(WidgetStateProperty::all(Some(fill))),
+        check_color: Some(WidgetStateProperty::all(Some(mark))),
+        side: Some(WidgetStateProperty::all(Some(BorderSide::new(
+            IDLE,
+            2.0,
+            BorderStyle::Solid,
+        )))),
+        ..CheckboxThemeData::default()
+    });
+    let checked = Checkbox::new(true).on_changed(|_ctx, _next| {});
+    let mut t = mount(Theme::new(
+        theme,
+        Semantics::new().label("Agree").child(checked),
+    ));
+    assert_eq!(outlines(&mut t), [IDLE]);
+    let commands = t.frame().draw_list();
+    let drawn = |wanted: fn(&DrawOp) -> Option<Color>, color| {
+        commands.count(|op| wanted(op) == Some(color))
+    };
+    let boxed = |op: &DrawOp| match op {
+        DrawOp::RRect { paint, .. } => Some(paint.color),
+        _ => None,
+    };
+    let stroked = |op: &DrawOp| match op {
+        DrawOp::Path { paint, .. } => Some(paint.color),
+        _ => None,
+    };
+    assert_eq!((drawn(boxed, fill), drawn(stroked, mark)), (1, 1));
+    t.finish();
+}
+
+/// A theme that changes together with the value and the handler resolves the
+/// new states against the new theme alone.
+///
+/// Red-check: write the states outside `before_build`, and the old theme's
+/// resolver runs for a selection it never showed.
+pub fn a_replaced_theme_never_resolves_the_states_of_the_new_view() {
+    let resolves = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&resolves);
+    let mut t = mount(themed(unchecked(), move |_| {
+        counted.set(counted.get() + 1);
+        IDLE
+    }));
+    resolves.set(0);
+    t.replace_root(themed(Checkbox::new(true), |_| HOVERED));
+    t.pump();
+    assert_eq!(resolves.get(), 0, "the replaced theme is not asked again");
+    assert_eq!(outlines(&mut t), [HOVERED]);
+    t.finish();
+}
+
+/// A checkbox removed with the pointer down on it runs no resolver as it goes.
+pub fn a_checkbox_removed_while_pressed_resolves_nothing() {
+    let resolves = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&resolves);
+    let mut t = mount(themed(unchecked(), move |states| {
+        counted.set(counted.get() + 1);
+        by_state(states)
+    }));
+    let mouse = HeldPointer::mouse();
+    mouse.move_to(&mut t, ON);
+    mouse.press(&mut t, ON);
+    assert_eq!(outlines(&mut t), [PRESSED]);
+    resolves.set(0);
+    t.replace_root(SizedBox::new(48.0, 48.0));
+    t.pump();
+    assert_eq!(resolves.get(), 0);
     t.finish();
 }
 

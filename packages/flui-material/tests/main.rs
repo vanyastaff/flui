@@ -220,6 +220,18 @@ fn action_component_contracts() {
             checkbox_states_at_paint::a_checkbox_resolver_that_panics_on_hover_reaches_the_error_view,
         ),
         (
+            "checkbox_states_at_paint::a checkbox paints each colour of its theme",
+            checkbox_states_at_paint::a_checkbox_paints_each_colour_of_its_theme,
+        ),
+        (
+            "checkbox_states_at_paint::a replaced theme never resolves the states of the new view",
+            checkbox_states_at_paint::a_replaced_theme_never_resolves_the_states_of_the_new_view,
+        ),
+        (
+            "checkbox_states_at_paint::a checkbox removed while pressed resolves nothing",
+            checkbox_states_at_paint::a_checkbox_removed_while_pressed_resolves_nothing,
+        ),
+        (
             "elevated_button::a button rebuilt under another theme takes its defaults",
             elevated_button::a_button_rebuilt_under_another_theme_takes_its_defaults,
         ),
