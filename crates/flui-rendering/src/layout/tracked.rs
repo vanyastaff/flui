@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use flui_animation::Animation;
 use flui_foundation::Subscription;
-use flui_foundation::geometry::RelativeRect;
+use flui_foundation::geometry::{RelativeRect, Size};
 use flui_foundation::panic::FirstPanic;
 use flui_layer::{BlurTrack, MotionTrack, TrackTime};
 use flui_painting::Alignment;
@@ -27,6 +27,12 @@ pub trait Sampled: Clone + PartialEq + 'static {
 impl Sampled for f64 {
     fn is_usable(&self) -> bool {
         self.is_finite()
+    }
+}
+
+impl Sampled for Size {
+    fn is_usable(&self) -> bool {
+        self.width.is_finite() && self.height.is_finite()
     }
 }
 
@@ -155,9 +161,12 @@ impl<V: Sampled, T: Track<V>> Tracked<V, T> {
     }
 
     /// Shows `value` until the animation gives a usable one, in place of the [`Default`].
+    /// A `value` that is not usable itself leaves the default.
     #[must_use]
     pub fn with_fallback(mut self, value: V) -> Self {
-        self.value = value;
+        if value.is_usable() {
+            self.value = value;
+        }
         self
     }
 

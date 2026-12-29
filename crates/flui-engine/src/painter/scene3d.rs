@@ -7,7 +7,6 @@ mod cards;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Rect};
-use flui_layer::Motion;
 use flui_painting::scene3d::SurfaceContent;
 
 use crate::record::spatial::{IsolatedSurface, SharedSurfaceKey, SpatialOp, SpatialPayload};
@@ -32,8 +31,8 @@ pub(crate) struct SurfaceMap {
     pub(crate) content: Rect<f64>,
     /// From the picture's units to texels.
     pub(crate) to_texels: Matrix4,
-    /// How the picture stands on the texel grid (ADR-0425 §3).
-    pub(crate) motion: Motion,
+    /// Whether no texel is a pixel of the screen, so nothing is fitted to the texel grid.
+    pub(crate) is_resampled: bool,
 }
 
 /// Records `DrawOp::Spatial` on [`crate::painter::FramePainter`], pre-recording
@@ -172,7 +171,7 @@ pub(crate) fn record_spatial_draw(
                                     f64::from(texels.1) / height,
                                     1.0,
                                 ),
-                                motion: Motion::AtRest,
+                                is_resampled: false,
                             };
                             let recorded =
                                 painter.record_isolated_2d_surface(&map, *background, None, |p| {

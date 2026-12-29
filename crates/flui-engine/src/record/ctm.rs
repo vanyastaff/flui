@@ -219,6 +219,14 @@ impl Ctm {
         }
     }
 
+    /// Post-multiplies `to_texels`, which takes a picture to an offscreen that is resampled on its
+    /// way to the screen: no texel of it is a pixel, so the grid is off whatever the matrix, a pure
+    /// translation included.
+    pub(crate) fn concat_resampled(&mut self, to_texels: &glam::DMat4) {
+        self.draw *= *to_texels;
+        self.grid = Grid::Off;
+    }
+
     /// `self` with its translation on the [`SETTLED_PARTS`] lattice, the matrix and the grid
     /// alike: what a chunk is recorded and keyed under. A transform that is not affine, whose
     /// translation is divided by a depth, stays as it is.

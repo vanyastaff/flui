@@ -14,7 +14,7 @@ use flui_rendering::context::{
     BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext,
 };
 use flui_rendering::layout::{
-    BoxLayout, End, Hooks, Kid, KidsOf, Limit, Line, Mounted, One, Render, RenderConfig, Room,
+    BoxLayout, Cx, End, Hooks, Kid, KidsOf, Limit, Line, Mounted, One, Render, RenderConfig, Room,
     Through,
 };
 use flui_rendering::parent_data::BoxParentData;
@@ -197,7 +197,12 @@ impl Render for Runs {
 }
 
 impl BoxLayout for Runs {
-    fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+    fn layout(
+        &self,
+        room: Room,
+        child: KidsOf<'_, Self>,
+        _: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size> {
         Calls::count(&self.asked.questions);
         child.map_or(Ok(Size::ZERO), |child| (self.body.0)(room, child))
     }

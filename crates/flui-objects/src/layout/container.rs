@@ -927,9 +927,9 @@ impl RenderBox for RenderContainer {
         //
         // When an alignment is set, the stack also inserts an `Align` level
         // whose own box is the CONTENT area — inside the margin AND the
-        // padding, narrower still (`RenderPositionedBox`/
-        // `AligningShiftedBox::hit_test` gate on their own box the same
-        // way) — so that box gates too, on top of whatever the paragraph
+        // padding, narrower still (`RenderAlign`
+        // is hit in its own box alone, the same
+        // way), so that box gates too, on top of whatever the paragraph
         // above already established.
         if self.has_child {
             let has_gated_level = self.padding.is_some()

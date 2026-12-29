@@ -4,7 +4,7 @@ use flui_foundation::geometry::{Axis, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::Alignment;
 use flui_rendering::RenderResult;
-use flui_rendering::layout::{BoxLayout, KidsOf, Limit, One, Render, RenderConfig, Room};
+use flui_rendering::layout::{BoxLayout, Cx, KidsOf, Limit, One, Render, RenderConfig, Room};
 use flui_rendering::protocol::BoxProtocol;
 
 use super::shifted_box::aligned_offset;
@@ -213,7 +213,12 @@ impl Render for RenderFractionallySizedBox {
 }
 
 impl BoxLayout for RenderFractionallySizedBox {
-    fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+    fn layout(
+        &self,
+        room: Room,
+        child: KidsOf<'_, Self>,
+        _: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size> {
         let share = self.share_of(room);
         let Some(child) = child else {
             return Ok(self.size_around(share.clamp(Size::ZERO), room));

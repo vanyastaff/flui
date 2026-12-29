@@ -1,5 +1,5 @@
 //! The macOS owner thread: the AppKit `NSApplication` loop and its delegate,
-//! the owner lane every thread-affine AppKit call travels through, and the wake
+//! the owner lane work reaches it by from elsewhere or on a later turn, and the wake
 //! pump that actuates the registered wake deadline.
 //!
 //! [`MacOSLoop`] is the loop of the macOS host's table. It tracks the open
@@ -31,8 +31,7 @@ mod wake_pump;
 
 pub(crate) use loop_control::LoopControl;
 pub(crate) use owner_lane::{
-    LaneTimer, exec_after_on_owner, exec_async_on_owner, on_owner_thread, owner_queue,
-    run_cleanup_guarded,
+    LaneTimer, exec_after_on_owner, exec_async_on_owner, run_cleanup_guarded,
 };
 pub(crate) use wake_pump::WeakWakePump;
 
@@ -153,8 +152,8 @@ use flui_platform::{DisplayId, DisplaySnapshot, PlatformWindow, SystemPreference
 pub(crate) type WindowRegistry = Rc<WindowRoster<dyn HostWindow>>;
 
 /// A macOS window as the features beside it reach it (ADR-0151 §3): its
-/// content view, whether it has closed, and the owner lane every AppKit
-/// message to it travels through. The table's text, accessibility and haptics
+/// content view, and whether it has closed. Its `view` is messaged on the main
+/// thread alone. The table's text, accessibility and haptics
 /// positions make the window's part of them from this, as the window opens.
 ///
 /// Public where it is defined, so the host table can name it as the window's
@@ -167,10 +166,6 @@ pub struct ContentViewRef {
     pub(crate) view: *mut objc2::runtime::AnyObject,
     /// Set once the window has closed; shared with the window.
     pub(crate) closed: Arc<std::sync::atomic::AtomicBool>,
-    /// The lane every AppKit message to the view travels through.
-    pub(crate) owner: &'static dispatch2::DispatchQueue,
-    /// Whether `owner` is the main queue, so the main thread is the lane.
-    pub(crate) owner_is_main: bool,
 }
 
 impl std::fmt::Debug for ContentViewRef {

@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use flui_platform::{PlatformWindow, RedrawRequester};
+use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
 use web_time::Instant;
 
@@ -19,7 +20,7 @@ use super::{MacOSWindow, MainWeakWindow};
 use crate::owner::apple::layer_frames::LayerFrames;
 use crate::owner::apple::macos::content_view;
 use crate::owner::apple::macos::display_pass;
-use crate::owner::apple::macos::{LaneTimer, WeakWakePump, exec_async_on_owner, on_owner_thread};
+use crate::owner::apple::macos::{LaneTimer, WeakWakePump, exec_async_on_owner};
 use crate::owner::apple::timed_frame::{ArmedTick, TimedTick};
 use crate::owner::frame_hold::FrameHold;
 
@@ -127,10 +128,7 @@ impl MacOSWindow {
             // returned, so it carries the window's weak handle rather than a
             // borrow of it.
             || {
-                defer_redraw(
-                    crate::owner::apple::macos::owner_queue(),
-                    Arc::clone(handle),
-                );
+                defer_redraw(Arc::clone(handle));
             },
             || self.start_asked_frame(false),
         );
@@ -171,10 +169,10 @@ impl MacOSWindow {
 /// messaged: the request has nothing left to redraw.
 ///
 /// A request that finds itself in a pass again waits for [`NESTED_LOOP_LOOKS`].
-fn defer_redraw(owner: &'static dispatch2::DispatchQueue, window: Arc<MainWeakWindow>) {
-    exec_async_on_owner(owner, move || {
+fn defer_redraw(window: Arc<MainWeakWindow>) {
+    exec_async_on_owner(move || {
         // The handle upgrades on the window's owner thread alone, which this
-        // turn runs on, under the lane guard `exec_async_on_owner` installed.
+        // turn runs on.
         let Some(window) =
             (window.upgrade()).filter(|window| !window.closed.load(Ordering::SeqCst))
         else {
@@ -212,12 +210,11 @@ fn defer_redraw(owner: &'static dispatch2::DispatchQueue, window: Arc<MainWeakWi
 /// ([`TimedFrame::tick`]). A window closed or gone by then has nothing to
 /// draw.
 pub(super) fn schedule_timed_frame(
-    owner: &'static dispatch2::DispatchQueue,
     window: Arc<MainWeakWindow>,
     tick: ArmedTick,
     delay: std::time::Duration,
 ) {
-    crate::owner::apple::macos::exec_after_on_owner(owner, delay, move || {
+    crate::owner::apple::macos::exec_after_on_owner(delay, move || {
         let Some(owned) = window.upgrade() else {
             return;
         };
@@ -230,7 +227,7 @@ pub(super) fn schedule_timed_frame(
             .tick(tick, flui_platform::EventTime::now());
         match ran {
             TimedTick::Serve => PlatformWindow::request_redraw(&*owned),
-            TimedTick::Wait(rest) => schedule_timed_frame(owner, window, tick, rest),
+            TimedTick::Wait(rest) => schedule_timed_frame(window, tick, rest),
             TimedTick::Stale => {}
         }
     });
@@ -251,10 +248,6 @@ pub(super) fn schedule_timed_frame(
 pub(super) struct MacOSRedraw {
     /// The window, on its owner thread while it lives.
     window: Arc<MainWeakWindow>,
-    /// The window's owner lane.
-    owner: &'static dispatch2::DispatchQueue,
-    /// Whether `owner` is the main queue.
-    owner_is_main: bool,
     /// The window's frames, which are asked for here.
     frames: Arc<LayerFrames>,
     /// Has the window look again as the frame it holds back is to start.
@@ -268,27 +261,20 @@ pub(super) struct MacOSRedraw {
 }
 
 impl MacOSRedraw {
-    /// The requester of `window`, whose lane is `owner` and whose frames are `frames`: they
+    /// The requester of `window`, whose frames are `frames`: they
     /// have it look again, as its timer does.
-    pub(super) fn new(
-        window: MainWeakWindow,
-        owner: &'static dispatch2::DispatchQueue,
-        owner_is_main: bool,
-        frames: Arc<LayerFrames>,
-    ) -> Self {
+    pub(super) fn new(window: MainWeakWindow, frames: Arc<LayerFrames>) -> Self {
         let window = Arc::new(window);
         let shown = Arc::clone(&window);
         frames.wake_by(Box::new(move || {
             let window = Arc::clone(&shown);
-            exec_async_on_owner(owner, move || look_again(&window));
+            exec_async_on_owner(move || look_again(&window));
         }));
         let due = Arc::clone(&window);
         Self {
             window,
-            owner,
-            owner_is_main,
             frames,
-            frame_starts: LaneTimer::new(owner, move || look_again(&due)),
+            frame_starts: LaneTimer::new(move || look_again(&due)),
             wake_pump: OnceLock::new(),
         }
     }
@@ -296,11 +282,6 @@ impl MacOSRedraw {
     /// The window, for a task on its owner lane.
     pub(super) fn window(&self) -> Arc<MainWeakWindow> {
         Arc::clone(&self.window)
-    }
-
-    /// The window's owner lane.
-    pub(super) fn owner(&self) -> &'static dispatch2::DispatchQueue {
-        self.owner
     }
 
     /// Hand the requester the platform's wake pump, which it keeps for good.
@@ -328,12 +309,12 @@ impl RedrawRequester for MacOSRedraw {
         if let Some(pump) = self.wake_pump.get().and_then(std::sync::Weak::upgrade) {
             pump.arm();
         }
-        if on_owner_thread(self.owner, self.owner_is_main) {
+        if MainThreadMarker::new().is_some() {
             look_again(&self.window);
             return;
         }
         let window = Arc::clone(&self.window);
-        exec_async_on_owner(self.owner, move || look_again(&window));
+        exec_async_on_owner(move || look_again(&window));
     }
 }
 

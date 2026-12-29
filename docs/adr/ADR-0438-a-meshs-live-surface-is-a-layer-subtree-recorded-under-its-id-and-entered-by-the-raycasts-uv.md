@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
+- **Superseded-by:** [ADR-0568](ADR-0568-a-meshs-live-surface-is-rasterised-at-the-size-the-camera-shows-it.md)
+  for §3 only, in the size of a surface's offscreen
 - **Revised:** 2026-12-29: §3, a surface has levels, and a material is read anisotropically; §4, a view has
   a child for each of several instances, and a child stands where its mesh shows it.
 - **Related:** [ADR-0436](ADR-0436-a-tilted-card-is-its-live-subtree-under-a-perspective-transform-and-a-scene-view-picks-meshes-by-raycast.md)
@@ -116,12 +118,12 @@ impl Scene3d {
 }
 
 // flui-layer
-pub struct MeshSurfaceLayer { /* id, bounds, viewport */ }
+pub struct MeshSurfaceLayer { /* id, bounds, viewport, and the zoom of ADR-0568 */ }
 pub enum Layer { /* … */ MeshSurface(MeshSurfaceLayer) }
 
 // flui-rendering
 impl PaintContext<'_, A> {
-    pub fn with_mesh_surface(&mut self, id: MeshSurfaceId, surface: Size<f64>, f: impl FnOnce(&mut Self));
+    pub fn with_mesh_surface(&mut self, id: MeshSurfaceId, surface: Size<f64>, zoom: [f64; 2], f: impl FnOnce(&mut Self));
 }
 ```
 
@@ -141,7 +143,8 @@ it, and the backdrop audit stops at it: what is under the layer is not drawn in 
 ### 3. The engine records the subtree apart and the scene takes it by id
 
 Entering a `MeshSurface` layer, the record walk opens an isolated recording sized to the bounds
-at the device scale of the current transform, rounded and capped at 4096 texels a side, under a
+at the device scale of the current transform times the layer's zoom
+([ADR-0568](ADR-0568-a-meshs-live-surface-is-rasterised-at-the-size-the-camera-shows-it.md)), rounded and capped at 4096 texels a side, under a
 base transform that maps the bounds onto it (`painter/mesh_surface.rs`). The chunk recording cache
 is bypassed inside it, so no chunk recorded for the window is replayed into the surface or the
 reverse. Leaving the layer closes the recording and keeps it, keyed by id, for the frame. A
@@ -157,8 +160,7 @@ starts.
 
 A material's surface has a mip chain, down to a thirty-second of its sides at most, made in the frame
 that draws it (`surface_levels`, `crates/flui-engine/src/replay/scene3d/pbr.rs`): a face far from the
-camera shows the mean of the texels a pixel covers. Its size stays the one the walk recorded it at,
-since the walk meets the surface before the scene, and no camera is known by then. The sampler of a
+camera shows the mean of the texels a pixel covers. The sampler of a
 material's textures reads up to eight points along the way a face recedes (`MATERIAL_ANISOTROPY`), so a
 turned face keeps the detail it does not shorten. Two adapters may place those points apart, which
 [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
@@ -171,7 +173,7 @@ points, where a face under a perspective camera has another at each pixel.
 by index. It mints a `MeshSurfaceId` for each binding and keeps the scene it shows, its scene with
 `with_layer_surface(instance, LayerSurface::new(id, size))` for each binding that has a child, so the
 scene it paints and the scene it raycasts are one value. Layout lays each child out tight at its
-`size`. Paint is `ctx.with_mesh_surface(id, size, paint_child)` for each and then
+`size`. Paint is `ctx.with_mesh_surface(id, size, zoom, paint_child)` for each and then
 `draw_scene3d(box, shown)`. A hit walks the meshes the ray meets (`Scene3d::raycast_all`), nearest first; on a bound instance it enters that
 instance's child under `Scene3d::surface_transform_at` of the hit, a projective
 entry whose inverse maps the pointer to `uv * size` in the child, and then reports the view hit, so a
@@ -239,8 +241,7 @@ Scene3dView::new(scene)
   where two meshes cross or a small one stands over the far part of a large one, and before a translucent
   mesh, the soft pixels may show the background. A translucent material (`PbrMaterial::alpha_blend`) writes
   no depth, and mixes by weight.
-- Bad, because the surface's resolution is the device scale of the view: a surface shown larger than its
-  size is magnified. Its levels cost a pass each in every frame that shows it, five for a surface
+- Bad, because its levels cost a pass each in every frame that shows a surface, five for one
   of 32 texels a side or more.
 - Neutral, because a `Card3d` whose content is `SurfaceContent::Layer` draws nothing: a card scene
   has no view to hold the child, and live content on a card is `Transform3d` (ADR-0436 §1).

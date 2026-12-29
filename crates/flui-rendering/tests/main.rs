@@ -32,6 +32,7 @@ mod custom_paint_text;
 mod dispose_eviction;
 #[path = "dpr_pipeline.rs"]
 mod dpr_pipeline;
+mod drafts;
 #[path = "effect_descriptor_poison.rs"]
 mod effect_descriptor_poison;
 mod filter_reach;

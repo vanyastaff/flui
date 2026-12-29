@@ -107,15 +107,11 @@ impl RetryTimer for AppKitReads {
     }
 
     fn arm(&self, delay: Duration, signal: Weak<OwnerSignal>) {
-        crate::owner::apple::macos::exec_after_on_owner(
-            crate::owner::apple::macos::owner_queue(),
-            delay,
-            move || {
-                if let Some(signal) = signal.upgrade() {
-                    let _ = signal.wake();
-                }
-            },
-        );
+        crate::owner::apple::macos::exec_after_on_owner(delay, move || {
+            if let Some(signal) = signal.upgrade() {
+                let _ = signal.wake();
+            }
+        });
     }
 }
 

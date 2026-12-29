@@ -153,7 +153,7 @@ trees, `a_replaced_configuration_drops_after_the_update_is_applied` in `flui-vie
 ### A box of one child writes its layout once
 
 A box that gives its child another room than its own, or another place, has `Children =
-One<BoxProtocol>` and one body, `BoxLayout::layout(&self, Room, Option<Kid>)` (ADR-0521 §1, §2). The
+One<BoxProtocol>` and one body, `BoxLayout::layout(&self, Room, Option<Kid>, &mut Cx)` (ADR-0521 §1, §2). The
 walk runs it to lay the box out, and with another `Walk` behind the child to answer an intrinsic size,
 a dry layout and a dry baseline. A question is a `Room` whose upper limit along an axis is
 `Limit::Content`, which `Room::limit` answers apart from no limit at all, so a body cannot take a
@@ -164,8 +164,9 @@ question for an infinite width.
   placed, so one dropped at either step is not painted, hit, described or read for a baseline
   (`a_child_that_is_not_placed_is_hidden`). The generation of the layout that hid it is stamped on the
   child too, since a child no layout has placed is otherwise taken for a shown one.
-- **A question leaves nothing.** The body has `&self` and no context, so a run has nothing to undo
-  (`a_question_answers_what_the_layout_does_and_leaves_nothing`).
+- **A question leaves nothing.** The body has `&self` and a `Cx` whose draft a question throws away, so a run
+  has nothing to undo (`a_question_answers_what_the_layout_does_and_leaves_nothing`,
+  `a_question_leaves_no_draft`).
 - **A box's own limits stay with it.** `Room::within` records them on an axis that asks, `clamp` obeys
   them, and `Kid::layout` drops them before the child sees its room.
 - **Between the two forms** an old parent asks a configuration through the old queries. A
@@ -181,6 +182,28 @@ question for an infinite width.
   offset without a layer, anything else the transform of the node's effects, inside its `clip`.
 - **A child that decides no size is not asked.** `Kid::overlay` lays it over the box: a question about the
   size does not reach it, one about its line does.
+
+### What a layout remembers or asks for is a draft, handed over once a frame
+
+A body may run twice in a frame, or be thrown away with a question, so it neither writes what the node
+remembers nor starts a motion. It leaves a draft: the memory it would have next (`Cx::remember`,
+`#[remembers(M)]` on the configuration) and at most one proposal to somebody outside (`Cx::propose`,
+`Decides`). The node keeps the last one (ADR-0521 §5, §7).
+
+- **`run_frame` hands the drafts over** after the last layout and before paint, `PipelineCell::run_frame`
+  with the owner back in its cell around each call, since the one who decides runs user code. A frame
+  started from there is refused by a panic. Phases driven by hand (`FramePass`) hand nothing over.
+- **`Verdict::Again` and a panic keep the memory** and lay the node out in the next frame; `Taken` adopts
+  the memory of the same run. A node asks for itself in at most eight frames in a row in which nothing
+  else in the tree asked for a layout: the bound is there to let the host sleep. A build between two
+  layout passes answers the first of them and is not something else (`PipelineCell::answering_layout`).
+- **`remember_settled` promises** that the body answers the room it has the same from the new memory, and
+  costs no second layout. A node whose answer to a question is in use is laid out again even so, since
+  that may have been about another room.
+- **The draft of a node that waits for a layout, or that an ancestor does not place, waits on it.** An
+  update of the configuration drops it and marks a layout, so none reaches a replaced listener.
+
+`tests/drafts.rs` holds each of these; `RenderAnimatedSize` is the first user.
 
 ### Single-child baseline forwarding uses committed layout edges
 
