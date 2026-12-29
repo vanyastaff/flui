@@ -331,6 +331,10 @@ pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
         })
         .run()
         .map_err(|error| {
+            if interrupt::is_ending() {
+                spinner.stop("Interrupted");
+                return CliError::Interrupted;
+            }
             spinner.error("The app cannot be checked");
             CliError::Refused(printable(&error))
         })?;
@@ -369,8 +373,12 @@ pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
     if interrupt::is_ending() {
         return Err(CliError::Interrupted);
     }
-    let score = report.score.total;
-    match (explored.found.len(), asked.min_score) {
+    verdict(explored.found.len(), report.score.total, asked.min_score)
+}
+
+/// How a check with `failures` failures and this `score` ends, for a script that asked for `least`.
+fn verdict(failures: usize, score: u8, least: Option<u8>) -> CliResult<()> {
+    match (failures, least) {
         (0, Some(least)) if score < least => Err(CliError::Refused(format!(
             "the check scored {score}, under the {least} asked for"
         ))),
@@ -401,6 +409,26 @@ mod tests {
             min_score: None,
             args: args.iter().map(|&arg| arg.to_owned()).collect(),
         }
+    }
+
+    /// A failure fails the check whatever the score; without one only a score under the one asked
+    /// for does.
+    #[test]
+    fn a_check_fails_for_a_failure_or_a_score_under_the_one_asked_for() {
+        let said = |failures, score, least| match verdict(failures, score, least) {
+            Ok(()) => String::new(),
+            Err(CliError::Refused(why)) => why,
+            Err(other) => panic!("{other:?}"),
+        };
+        assert_eq!(said(0, 0, None), "");
+        assert_eq!(said(0, 80, Some(80)), "");
+        assert_eq!(
+            said(0, 79, Some(80)),
+            "the check scored 79, under the 80 asked for"
+        );
+        assert_eq!(said(1, 100, None), "the check found a failure");
+        assert_eq!(said(1, 100, Some(0)), "the check found a failure");
+        assert_eq!(said(3, 10, Some(90)), "the check found 3 failures");
     }
 
     /// The command that takes the steps again names all that chose them, the time among it, and an

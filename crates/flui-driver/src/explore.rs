@@ -113,8 +113,8 @@ pub struct Tried<'s> {
     /// The step; `None` where the search only waited for the app.
     pub step: Option<&'s Step>,
     /// Whether what the step led to was read once the app settled. Not after a
-    /// [hurried](Step::hurried) step that is not the last: the app may still be drawing what it led
-    /// to, and the step after answers for both.
+    /// [hurried](Step::hurried) step that was taken and is not the last: the app may still be
+    /// drawing what it led to, and the step after answers for both.
     pub is_awaited: bool,
 }
 
@@ -256,8 +256,8 @@ impl<'a> Explore<'a> {
     /// one that was taken, one that missed its element or was refused its values, a wait. For a
     /// caller that measures or audits what the steps lead to, by any call of the [`Driver`].
     ///
-    /// The step a run ends with is not shown: the one that fails, the one the app leaves under, and
-    /// a hurried one after which the search takes no other. Nor
+    /// The step a run ends with is not shown where it fails or the app leaves under it, and what a
+    /// hurried step led to is not shown where the search takes no other after it. Nor
     /// is a step that was [left alone](Self::avoid). The runs that shorten a failure take steps the
     /// caller has seen already, and show it nothing. What `see` asks of the app is its own to judge: no
     /// answer of it is a failure of the app, which is what [`Self::holds`] is for.
@@ -495,7 +495,10 @@ impl<'a> Explore<'a> {
                 let after = Some(Tried {
                     number: search.taken,
                     step: step.as_ref(),
-                    is_awaited: is_last || !step.as_ref().is_some_and(|step| step.hurried),
+                    // One that missed or was refused was waited for whatever its haste.
+                    is_awaited: is_last
+                        || !matches!(came, Came::Taken { .. })
+                        || !step.as_ref().is_some_and(|step| step.hurried),
                 });
                 see(&Sight { window, after }, run.driver());
             }
