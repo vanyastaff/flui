@@ -204,7 +204,8 @@ interface listens to the newest, so it has one painter at a time and never waits
   next with `EmbeddedPainter::try_new(ui.link(), …)`. Between the two the interface's turns go on and
   its frames settle by `Drop`.
 - A painter whose link is no longer the newest answers `draw` with `Unlinked`, and the frame settles
-  undrawn.
+  undrawn. One that was drawing as the link was made settles a frame that failed as skipped, and takes no
+  image of an external texture from the painter that follows it.
 - A new link and a new device each tell the interface that nothing stands of what it had shown. The
   interface answers with a whole frame at its next turn, at rest and with its time stopped too: a wait
   that a failed frame left is over with what failed it.
@@ -219,6 +220,11 @@ its damage alone. That needs a retained image, which an offscreen slot has not: 
 whole (`FramePlan::Direct`). So an embedded interface has a slot of its own kind,
 `SlotTarget::Standing`. It runs the window slot's retained plan, and the retained image is itself what
 the painter lends, with no blit after it.
+
+What the engine keeps from one frame for the next (its transient pools) goes ten seconds after the last
+frame. A window's executor turns by itself then. This one turns only inside a call of the application's,
+so `composite` looks at the clock, and an application that samples the texture itself calls
+`release_idle`.
 
 `draw` submits on its own. Work the application submits after it sees the new pixels, and work
 submitted before does not, which is the order of the calls. A resized interface gets a new texture
@@ -353,9 +359,10 @@ it is the first thing an engine's author meets.
 - Painter: `a_fault_is_drawn_over_whole_and_the_texture_stays_lent`,
   `a_resize_that_faults_keeps_the_old_texture`, `what_a_frame_left_out_is_drawn_at_rest`,
   `a_painter_made_again_draws_the_whole_interface`, `a_painter_with_an_older_link_draws_nothing`.
-- Cost: `an_interface_at_rest_draws_nothing` (1000 turns with nothing due: no frame, no submission,
-  no allocation by `CountingAllocator`) and `a_change_draws_its_damage_alone`, by the engine's
-  counters and a readback.
+- Cost: `an_interface_at_rest_draws_nothing` (1000 turns with nothing due: no frame and
+  no allocation by `CountingAllocator`), `a_change_draws_its_damage_alone` and
+  `a_texture_is_drawn_alone_and_again_by_the_next_painter` by the engine's counters, and
+  `an_interface_at_rest_gives_back_what_the_engine_kept`.
 - Device, with the application's own handlers installed, on wgpu's no-op backend (it checks, refuses and
   loses as any other):
   `an_error_of_the_application_is_not_a_frames_fault` and its reverse,
