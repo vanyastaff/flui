@@ -7,6 +7,7 @@
   (a text on one line kept as its glyphs),
   [ADR-0562](ADR-0562-a-recording-of-a-long-text-holds-the-lines-in-a-window-around-the-target.md)
   (a long text drawn over a window)
+- **Revised:** 2026-12-29: the face asked for a script is the one of the weight and the slant of its phrase.
 - **Sources:** read 2026-12-29: `flutter/flutter@3.50.1` (`dart:ui`'s `text.dart`, `text_style.dart`);
   `androidx/androidx@a011884c` (`BaselineShift.kt`); `chromium/chromium@0d74d3e9` (`inline_box_state.cc`);
   `mozilla-firefox/firefox@4f8f3070` (`gfxFont.cpp`, `nsFont.h`); the OpenType `OS/2` table; parley 0.14.0

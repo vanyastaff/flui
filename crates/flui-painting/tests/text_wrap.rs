@@ -76,15 +76,15 @@ pub(crate) fn balanced_lines_are_as_many_and_as_short_as_they_can_be() {
             assert_eq!(balanced.height(), greedy.height(), "{case}");
             let reach = widest(&balanced);
             assert!(reach <= widest(&greedy) + 0.01, "{case}: {reach}");
-            let narrower = wrapped(text.clone(), TextWrap::Wrap, reach - 1.0);
+            let narrower = wrapped(text.clone(), TextWrap::Wrap, reach - 0.6);
             assert!(
                 widths(&narrower).len() > lines
-                    || reach - 1.0
+                    || reach - 0.6
                         < balanced
                             .min_intrinsic_width(&mut keeping_nothing(&fonts()))
                             .expect("lays out"),
                 "{case}: {lines} lines fit {} too",
-                reach - 1.0
+                reach - 0.6
             );
             evened += usize::from(widest(&greedy) - reach > 10.0);
         }
@@ -136,6 +136,7 @@ pub(crate) fn some_lines_are_not_balanced() {
     let cut = "An unbelievable heading of a few lines";
     let (visible, ellipsis) = (TextOverflow::Visible, TextOverflow::Ellipsis);
     for (name, text, max_lines, overflow, width) in [
+        ("one line", "A heading", None, visible, 200.0),
         ("too many lines", long.as_str(), None, visible, 100.0),
         ("a line dropped", HEADING, Some(2), visible, 150.0),
         ("a line cut", HEADING, Some(2), ellipsis, 150.0),
@@ -157,7 +158,7 @@ pub(crate) fn some_lines_are_not_balanced() {
             painter
         };
         let (greedy, balanced) = (of(TextWrap::Wrap), of(TextWrap::Balance));
-        assert!(widths(&greedy).len() > 1, "{name}");
+        assert_eq!(widths(&greedy).len() == 1, name == "one line", "{name}");
         assert_eq!(
             everything(&balanced, &mut ctx, text.len()),
             everything(&greedy, &mut ctx, text.len()),

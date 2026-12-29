@@ -47,8 +47,7 @@ pub(super) fn balanced_width(shaped: &mut Shaping, box_width: f32) -> f32 {
         layout.len() == lines
     };
     let width = narrowest_width(box_width, least, &mut balanced_at);
-    balanced_at(width);
-    if layout.height() > height {
+    if !balanced_at(width) || layout.height() > height {
         box_width
     } else {
         width
@@ -65,9 +64,13 @@ pub(super) fn narrowest_width(
     least: f32,
     mut keeps_lines: impl FnMut(f32) -> bool,
 ) -> f32 {
-    // Both are finite and not negative, and a width past the last whole number saturates.
+    // Past this many steps an `f32` tells no two of them apart, and no text is as wide.
+    if box_width / STEP >= (1_u32 << 23) as f32 {
+        return box_width;
+    }
+    // Both are finite and not negative; a word as wide as that saturates, past the box.
     let (mut low, past) = ((least / STEP).ceil() as u32, (box_width / STEP) as u32);
-    let mut high = past.saturating_add(1);
+    let mut high = past + 1;
     while low < high {
         let middle = low + (high - low) / 2;
         if keeps_lines(middle as f32 * STEP) {
