@@ -160,8 +160,8 @@ Option 3.
 4. **The label's foreground.** `TextStyle` keeps its `fill` as a value. `DefaultTextStyle`
    gains a live colour beside its style (`DefaultTextStyle::live_color(value)`, a
    `PaintValue<Color>` that reads the foreground from the control's source, which clears the
-   style's own fill, so one of the two is set): `Text` and `RichText` whose merged style names
-   no fill shape their paragraph with no root fill, so every span that names one keeps it,
+   style's own fill, so one of the two is set): a `Text` whose merged style names
+   no fill shapes its paragraph with no root fill, so every span that names one keeps it,
    and `RenderParagraph` paints the others with the value read at paint
    (`TextPainter::paint_with_root_color`). A `DefaultTextStyle` below that replaces the style
    replaces the live colour too, as it replaces the colour today; `AnimatedDefaultTextStyle`

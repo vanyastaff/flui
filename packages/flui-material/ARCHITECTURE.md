@@ -494,10 +494,11 @@ one allocation the button makes for its painted state: a `flui_painting::PaintSo
 `Cell` record beside a `StyleOwner` (the style tiers with the computed default style inline,
 the build fields of the last build as the listener compares them, and the mark of a running
 resolve), with the source's listener list in the same allocation. The source is the `Listenable`
-the `Material` surface's `RenderPhysicalModel` subscribes to, once for both values, so the
-surface's relay is the subscription's one allocation; the fields `SURFACE_FILL` and
-`SURFACE_ELEVATION` (`RecordField<0>` and `RecordField<1>` of the record) are read at paint by
-`flui_painting`'s own code, so no application code runs at paint, and a commit that changes either
+the `Material` surface's `RenderPhysicalModel` subscribes to, once for both values, and each text of
+the label that names no colour (`DefaultTextStyle::live_color`), so a reader's relay is its
+subscription's one allocation; the fields `SURFACE_FILL`, `SURFACE_ELEVATION` and `LABEL_COLOR`
+(`RecordField<0>` to `RecordField<2>` of the record) are read at paint by
+`flui_painting`'s own code, so no application code runs at paint, and a commit that changes any
 field notifies once. A resolve reads the tiers
 under a shared borrow: only `did_update_view` replaces them, and it never runs inside a resolve.
 The listener keeps the padding, the sizes and the shape of the last build only when a tier their
@@ -508,8 +509,7 @@ records again; M3's defaults set them as constants, so a button's source is 128 
 After the first hover, a hover and a press allocate nothing on this path, the controller's real
 listener and the mounted surface's relay included
 (`a_hover_and_press_after_the_first_allocate_nothing`, counted by the lib test binary's
-`CountingAllocator` around each state change). This is the first step of ADR-0423:
-§4 adds the label's foreground to the record.
+`CountingAllocator` around each state change).
 The resolve, its commit and the listener are `src/state_source.rs`'s, generic over the family's
 `StateStyle`. `Checkbox`, `Radio` and `Switch` share `src/painted_control.rs`'s
 `PaintedControl` over it: the controller seeded with `Selected` and `Disabled`, the source and
@@ -541,18 +541,18 @@ control under it disposes (`WidgetStatesController::is_disposing`, held over the
 `InteractiveNode`'s dispose, a cancelled contact included) runs no resolver: the listener returns
 `Followed::Deferred` and schedules a rebuild, which a button being removed never runs. A hover or
 a press builds nothing beyond `InkWell`'s attach and detach of its painter. The listener schedules a rebuild only when the padding, a size,
-the shape, the text style or `Disabled` resolves otherwise than at the last build, when the
+the shape, the text style, whether the style names a foreground, or `Disabled` resolves otherwise than at the last build, when the
 states moved as above, or when a resolver panics; it schedules before a panicking reader's panic
 resumes. A resolver's panic is contained there, commits nothing, and the rebuild raises it in
 `build`, where the build boundary puts the error view in the button's place. `build` records the
 build fields only when its commit held no reader's panic, so the next change of the states
-rebuilds the button out of its error view. The label still takes the foreground at build, folded
-into its text style, so the text style compared for a rebuild carries it. A style or theme change
+rebuilds the button out of its error view. The label's text style is composed without a fill where
+the style names a foreground, so a foreground that varies by state builds nothing. A style or theme change
 that leaves the states alone commits in `build` and repaints the surface.
 `checkbox_states_at_paint`, `selection_states_at_paint`,
 `hovering_and_pressing_a_fab_repaints_without_building`, `hovering_a_field_repaints_without_building`,
 `hovering_a_field_in_error_recolours_its_label` and
-`button_states_at_paint` (the hover and press counts, a padding that varies by state, a
+`button_states_at_paint` (the hover and press counts, a foreground that varies by state, a padding that varies by state, a
 panicking resolver, a style or theme change, a button removed while pressed),
 `a_resolver_that_panics_commits_no_field`, `a_panicking_record_reader_does_not_drop_the_rebuild`,
 `a_resolver_that_writes_the_states_commits_the_newest`,
