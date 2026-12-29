@@ -1082,6 +1082,77 @@ fn a_refused_drop_finishes_unaccepted_and_exits() {
     assert_same!(heard.last(), Some(&DragDropEvent::Exited { id }));
 }
 
+/// A drag over a popup of the window is told to the window, at a point of its content past its
+/// edge, and answered by the popup the source named: accepted, dropped and finished there. One
+/// over a popup that goes leaves the window, and the source is not answered any more.
+///
+/// Red-check: answer with the window's own id, or keep the hover in `popup_closed`.
+#[test]
+fn a_drag_over_a_popup_is_the_windows() {
+    let _server = server();
+    let Some(target) = Target::open(1.0) else {
+        return;
+    };
+    target.answer(Some(TransferActions::COPY));
+    let source = Source::new();
+    let atoms = &source.atoms;
+    let popup = target.connection.xcb().generate_id().expect("an X id");
+    let window = WindowRef {
+        xid: target.xid,
+        id: WindowId::try_from_raw(1).expect("a nonzero window id"),
+    };
+    target.drag.popup_opened(popup, window);
+
+    source.enter(popup, &[atoms.utf8]);
+    source.position(popup, (310, 220), 10, atoms.copy);
+    let status = source.expect_message(&target, atoms.status);
+    assert_eq!(status, model::status(popup, Some(atoms.copy)));
+    source.send(popup, atoms.drop, [source.window, 0, 11, 0, 0]);
+    let heard_until = |count: usize| {
+        let deadline = Instant::now() + STEP;
+        while target.heard().len() < count {
+            assert!(Instant::now() < deadline, "the window heard {count} events");
+            target.deliver_events();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    heard_until(2);
+    let heard = target.heard();
+    let id = entered(&heard);
+    let past_the_edge = Some(Point::new(300.0, 200.0));
+    assert!(
+        matches!(&heard[0], DragDropEvent::Entered { position, .. } if *position == past_the_edge),
+        "{heard:?}"
+    );
+    assert_same!(
+        heard.last(),
+        Some(&DragDropEvent::Dropped {
+            id,
+            action: TransferActions::COPY,
+            position: past_the_edge,
+        })
+    );
+    target.drag.conclude_drop(id, DropConclusion::Failed);
+    let finished = source.expect_message(&target, atoms.finished);
+    assert_eq!(finished, model::finished(popup, None));
+
+    // The next one hovers as the popup goes.
+    source.enter(popup, &[atoms.utf8]);
+    source.position(popup, (310, 220), 12, atoms.copy);
+    source.expect_message(&target, atoms.status);
+    target.drag.popup_closed(popup);
+    let heard = target.heard();
+    assert!(
+        matches!(heard.last(), Some(DragDropEvent::Exited { id: left }) if *left != id),
+        "{heard:?}"
+    );
+    source.position(popup, (311, 220), 13, atoms.copy);
+    source.enter(target.xid, &[atoms.utf8]);
+    source.position(target.xid, (20, 30), 14, atoms.copy);
+    let status = source.expect_message(&target, atoms.status);
+    assert_eq!(status, model::status(target.xid, Some(atoms.copy)));
+}
+
 /// What the target's connection selects on `window`.
 fn selected_on(target: &Target, window: xproto::Window) -> EventMask {
     let selected = target
