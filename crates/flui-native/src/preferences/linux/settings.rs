@@ -6,6 +6,7 @@
 //! [`PortalSettings::preferences`] makes of it.
 
 use std::fmt;
+use std::time::Duration;
 
 use flui_platform::{
     Brightness, HourCycle, MotionPreference, ScrollBarVisibility, SrgbColor, SubpixelOrder,
@@ -20,8 +21,14 @@ const APPEARANCE: &str = "org.freedesktop.appearance";
 const GNOME: &str = "org.gnome.desktop.interface";
 const GNOME_A11Y: &str = "org.gnome.desktop.a11y.interface";
 
+/// GNOME's mouse settings.
+const GNOME_MOUSE: &str = "org.gnome.desktop.peripherals.mouse";
+/// The group `KDE` of Plasma's `kdeglobals`, whose values the portal gives as the
+/// text of the file, and only those the user changed.
+const KDE: &str = "org.kde.kdeglobals.KDE";
+
 /// The namespaces a read asks the portal for.
-pub(super) const NAMESPACES: [&str; 3] = [APPEARANCE, GNOME, GNOME_A11Y];
+pub(super) const NAMESPACES: [&str; 5] = [APPEARANCE, GNOME, GNOME_A11Y, GNOME_MOUSE, KDE];
 
 /// A setting of the portal the snapshot observes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +64,11 @@ pub(super) enum Setting {
     /// GNOME's `font-rgba-order`, the stripes of [`Self::FontAntialiasing`]'s
     /// `rgba` on an output the compositor does not know.
     FontRgbaOrder,
+    /// GNOME's `double-click`, in milliseconds.
+    DoubleClick,
+    /// Plasma's `DoubleClickInterval`, which answers before
+    /// [`Self::DoubleClick`]: only a Plasma session has it.
+    KdeDoubleClick,
 }
 
 impl Setting {
@@ -75,6 +87,8 @@ impl Setting {
             (GNOME, "font-antialiasing") => Self::FontAntialiasing,
             (GNOME, "font-rgba-order") => Self::FontRgbaOrder,
             (GNOME_A11Y, "high-contrast") => Self::HighContrast,
+            (GNOME_MOUSE, "double-click") => Self::DoubleClick,
+            (KDE, "DoubleClickInterval") => Self::KdeDoubleClick,
             _ => return None,
         })
     }
@@ -212,6 +226,8 @@ pub(super) struct PortalSettings {
     striped_text: Option<bool>,
     /// The order named for them; `None` for stripes one above another.
     stripes: Option<SubpixelOrder>,
+    double_click: Option<Duration>,
+    kde_double_click: Option<Duration>,
 }
 
 impl PortalSettings {
@@ -295,6 +311,17 @@ impl PortalSettings {
                     _ => None,
                 };
             }
+            Setting::DoubleClick => {
+                self.double_click = Some(interval(i32::try_from(value)?)?);
+            }
+            Setting::KdeDoubleClick => {
+                let written = String::try_from(value)?;
+                let millis = written
+                    .trim()
+                    .parse::<i32>()
+                    .map_err(|error| zbus::Error::Failure(error.to_string()))?;
+                self.kde_double_click = Some(interval(millis)?);
+            }
         }
         Ok(())
     }
@@ -319,6 +346,7 @@ impl PortalSettings {
             }
         });
         parts.regional.hour_cycle = self.clock_format.or(parts.regional.hour_cycle);
+        parts.gestures.double_click_interval = self.kde_double_click.or(self.double_click);
         parts
             .try_into_preferences()
             .expect("BUG: a text scale is checked as it is taken")
@@ -330,6 +358,19 @@ impl PortalSettings {
     pub(super) fn appearance(&self) -> Brightness {
         self.color_scheme.unwrap_or(Brightness::Light)
     }
+}
+
+/// The double-click interval of `millis`.
+///
+/// # Errors
+///
+/// None is zero or less: no second press could come in time.
+fn interval(millis: i32) -> zbus::Result<Duration> {
+    u64::try_from(millis)
+        .ok()
+        .filter(|millis| *millis > 0)
+        .map(Duration::from_millis)
+        .ok_or_else(|| zbus::Error::Failure(format!("no interval lasts {millis} ms")))
 }
 
 #[cfg(test)]

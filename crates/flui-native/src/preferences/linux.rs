@@ -13,7 +13,8 @@
 //! settings in the same way.
 //!
 //! The portal reports motion, contrast, text scale, the color scheme, the
-//! accent colour and GNOME's clock format and overlay scrolling; the preferred
+//! accent colour and GNOME's clock format and overlay scrolling, the double-click
+//! interval of GNOME and Plasma; the preferred
 //! languages and the regional formats set apart from them (`LC_TIME`,
 //! `LC_MEASUREMENT`) come from the process environment, read once, as gettext
 //! and glibc read them.

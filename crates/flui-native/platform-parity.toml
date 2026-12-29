@@ -1181,8 +1181,8 @@ evidence = 'DirectWrite `IDWriteFontFallback`, Android `SystemFonts` (API 29), C
 [[group.section.row]]
 id = "gesture-and-wheel-settings"
 feature = 'Gesture and wheel settings'
-status = { windows = "partial", macos = "partial", wayland = "missing", x11 = "missing", ios = "missing", android = "partial", web = "missing", headless = "yes" }
-note = 'The Windows wheel smoke passed; the timings never ran.'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "missing", android = "partial", web = "missing", headless = "yes" }
+note = 'The Windows wheel smoke passed; the timings never ran. Linux reads the double-click interval from the Settings portal of GNOME and Plasma, run against a stand-in portal; the wheel lines of Plasma, the drag distance and a desktop whose portal has neither (Xfce, MATE, Cinnamon keep them in XSETTINGS) are not read.'
 evidence = 'Presets per platform and pointer kind with accessibility floors, geometry per display; Android also reads the haptics setting; headless rows drive the presets and per-display geometry. Android run: a manual Android run on a Galaxy S21 changes the long-press timeout with `settings put` and reads it back from `SystemPreferences`, with the double-tap timeout, touch and double-tap slop and fling limits from `ViewConfiguration`; its wheel factors were not checked'
 
 [[group.section.row]]
