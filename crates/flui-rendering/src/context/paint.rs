@@ -52,9 +52,10 @@ use std::sync::Arc;
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
 use flui_layer::{
-    ColorTrack, FollowerLayer, LayerFilter, LeaderLayer, MotionTrack, TransformTrack,
+    ColorTrack, FollowerLayer, LayerFilter, LeaderLayer, MeshTrack, MotionTrack, TransformTrack,
 };
-use flui_painting::paint::{BlendMode, Clip, GlassLens, Shader};
+use flui_painting::paint::{BlendMode, Clip, GlassLens, Paint, Shader};
+use flui_painting::styling::{Color, MeshGradient};
 use flui_painting::{Canvas, DamageExtent, DisplayList, MeasuringCanvas, RecordingCanvas};
 
 use crate::delegates::InkMotion;
@@ -187,6 +188,8 @@ pub enum FragmentScope {
     },
     /// Gives everything drawn inside the colour of a track, in place of its own (ADR-0439 §2).
     Tint(ColorTrack),
+    /// Moves the points and colours of the mesh gradients drawn inside by a track (ADR-0439 §2).
+    MoveMesh(MeshTrack),
     /// Composites everything drawn inside as one group at the alpha of a track (ADR-0439 §2).
     Fade(Arc<MotionTrack>),
     /// Moves everything drawn inside by a track in the node's own space (ADR-0439 §2).
@@ -941,6 +944,22 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     pub fn with_tint(&mut self, track: ColorTrack, f: impl FnOnce(&mut Self)) {
         self.rec.push_scope(FragmentScope::Tint(track));
         f(self);
+        self.rec.pop_scope();
+    }
+
+    /// Shows the mesh `track` has at each time in the box `rect`, cut to it, stated once and drawn by
+    /// the raster side at each tick (ADR-0439 §2).
+    pub fn draw_moving_mesh(&mut self, track: MeshTrack, rect: Rect<f64>) {
+        // The layer gives the command its points. This mesh fills the box, so that what the command
+        // is known to draw holds what any other shows of it.
+        let stand_in =
+            MeshGradient::try_even(2, [Color::WHITE; 4]).expect("BUG: two rows of two make a mesh");
+        self.rec.push_scope(FragmentScope::MoveMesh(track));
+        self.draw_within(rect, |canvas: &mut Canvas| {
+            canvas.with_clip_rect(rect, |canvas| {
+                canvas.draw_mesh_gradient(&stand_in, rect, &Paint::fill(Color::WHITE));
+            });
+        });
         self.rec.pop_scope();
     }
 

@@ -173,6 +173,25 @@ impl MeshTrack {
             .fold(TrackTime::ZERO, TrackTime::max)
     }
 
+    /// Whether it has no run: it shows [`Self::rest`] at any time.
+    #[must_use]
+    pub fn is_still(&self) -> bool {
+        self.0.runs.is_empty()
+    }
+
+    /// Whether it shows otherwise at `to` than at `from`: a comparison of the weights alone.
+    #[must_use]
+    pub fn moves_between(&self, from: TrackTime, to: TrackTime) -> bool {
+        let shown = |run: &Run, at| {
+            if at == TrackTime::REST {
+                0.0
+            } else {
+                run.weight.at(at)
+            }
+        };
+        (self.0.runs.iter()).any(|run| shown(run, from) != shown(run, to))
+    }
+
     /// The mesh at `at`.
     #[must_use]
     pub fn mesh_at(&self, at: TrackTime) -> MeshGradient {
