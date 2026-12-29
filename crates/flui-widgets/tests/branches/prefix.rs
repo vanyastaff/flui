@@ -14,6 +14,8 @@ impl PartialEq for Team {
     }
 }
 
+impl Eq for Team {}
+
 impl FromStr for Team {
     type Err = std::convert::Infallible;
 

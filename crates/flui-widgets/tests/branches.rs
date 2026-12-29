@@ -146,6 +146,8 @@ impl PartialEq for Hooked {
     }
 }
 
+impl Eq for Hooked {}
+
 impl FromStr for Hooked {
     type Err = std::num::ParseIntError;
 
@@ -1096,7 +1098,7 @@ fn a_branch_that_a_popup_parks_comes_back_whole() {
     assert_eq!(resolved(waits), Poll::Pending);
 }
 
-/// Edits whose routes navigate as they print, at whichever printing: each
+/// Edits whose routes navigate as they are compared or printed, at any point: each
 /// branch is parked once, and the run shown is of one.
 #[test]
 fn a_prefix_that_navigates_leaves_each_branch_once() {
@@ -1122,7 +1124,7 @@ fn a_prefix_that_navigates_leaves_each_branch_once() {
     let mut ran = 0;
     for case in 0..70 {
         let (edit, detour, parked) = (case / 10, case / 2 % 5, case % 2 == 1);
-        for printing in 0.. {
+        for point in 0.. {
             let mut app = App::open(&[]);
             app.push("/item/1");
             app.go("/user/7");
@@ -1134,7 +1136,7 @@ fn a_prefix_that_navigates_leaves_each_branch_once() {
             let fired = Rc::new(Cell::new(false));
             let (hooked, fires) = (router.clone(), Rc::clone(&fired));
             HOOK.set(Some((
-                printing,
+                point,
                 Box::new(move || {
                     fires.set(true);
                     detours[detour](&hooked);
@@ -1147,7 +1149,7 @@ fn a_prefix_that_navigates_leaves_each_branch_once() {
             }
             ran += 1;
             app.settle();
-            let case = format!("edit {edit}, detour {detour}, {parked}, printing {printing}");
+            let case = format!("edit {edit}, detour {detour}, {parked}, point {point}");
             check_branches(&mut app, &case);
         }
     }

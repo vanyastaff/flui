@@ -234,8 +234,7 @@ enum SettingsRoute {
   `#[doc(hidden)] impl __derive::Nest<M> for R` with `type Child = C`, `child(&self) ->
   Option<&C>`, `with_child(&self, child: C) -> Option<Self>` (same variant, same prefix
   parameters) and `same_prefix(&self, other: &Self) -> bool` (the prefix parameters compared by
-  their `==`). The trait is keyed by the
-  variant's marker, not by `C`: `#[nest("/a")] A(Nested<C>)` and `#[nest("/b")] B(Nested<C>)` give
+  their `==`). The trait is keyed by the variant's marker, not by `C`: `#[nest("/a")] A(Nested<C>)` and `#[nest("/b")] B(Nested<C>)` give
   two impls for two markers, where a trait keyed by the child would give `impl Nest<C> for R`
   twice, which coherence rejects (E0119). One child type under two prefixes is a shape an
   application writes (one settings flow under `/me` and under `/admin`); refusing it would make the
@@ -273,8 +272,9 @@ with equal prefix parameters; inside a run, consecutive entries whose children a
 variant of the child type form a run one level down, and so on for every level the types nest.
 `[Home, Settings(Index), Login, Settings(Index)]` holds two runs of one entry each.
 Prefix parameters are compared by their `==`, as `go` compares pages, and not by the text they
-print: a name compared without its case is one shell in either spelling. A parameter that is not
-equal to itself (a NaN) starts a run each time.
+print: a name compared without its case is one shell in either spelling, and each entry keeps the
+spelling it was opened with. The derive asks `Eq` of a prefix parameter, since a value that is not
+equal to itself (a NaN) would leave the run it is in: an `f64` prefix parameter does not compile.
 Each navigator that shows the stack is a **level**: the outer Router's navigator is level 0, and each `Outlet`'s
 navigator is the level of the run it shows. A level places one page per entry that is in no deeper
 run there and one page per deeper run, the run's **shell**, built from the run's bottom entry; the

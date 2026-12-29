@@ -118,7 +118,7 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
         &quote!(#widgets::__derive::nested::<Self, #marker>(#replacement)),
     );
     let fallback = fallback.then(|| quote!(_ => ::core::option::Option::None,));
-    let same_prefix = same_prefix(route, fallback.is_some());
+    let same_prefix = same_prefix(route, fallback.is_some(), widgets);
     // The child type is spelled here, so one with a branch that is no nest is
     // reported on the field.
     let branch = route.branches.then(|| {
@@ -160,8 +160,9 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
 }
 
 /// `fn same_prefix`: the prefix parameters compared, with nothing to compare in a
-/// prefix that has none.
-fn same_prefix(route: &Route<'_>, fallback: bool) -> TokenStream {
+/// prefix that has none. The check is spanned to a parameter's type, so one that
+/// is not `Eq` is reported on its field.
+fn same_prefix(route: &Route<'_>, fallback: bool, widgets: &Path) -> TokenStream {
     let variant = &route.variant.ident;
     let other = local("other");
     let side = |prefix: &str| {
@@ -173,10 +174,11 @@ fn same_prefix(route: &Route<'_>, fallback: bool) -> TokenStream {
         quote!(Self::#variant { #(#bound,)* .. })
     };
     let (own, theirs) = (side("own"), side("theirs"));
-    let equal = (0..route.fields.len()).map(|place| {
+    let equal = route.fields.iter().enumerate().map(|(place, field)| {
+        let ty = field.ty;
         let own = local(&format!("own_{place}"));
         let theirs = local(&format!("theirs_{place}"));
-        quote!(&& #own == #theirs)
+        quote_spanned!(ty.span()=> && #widgets::__derive::same_param::<#ty>(#own, #theirs))
     });
     let fallback = fallback.then(|| quote!(_ => false,));
     quote! {

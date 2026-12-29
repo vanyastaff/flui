@@ -109,6 +109,8 @@ impl PartialEq for Hooked {
     }
 }
 
+impl Eq for Hooked {}
+
 impl FromStr for Hooked {
     type Err = std::num::ParseIntError;
 
@@ -913,7 +915,7 @@ fn a_push_whose_prefix_opens_an_equal_run_at_an_inner_level_joins_it() {
 }
 
 #[test]
-fn a_push_of_a_level_whose_prefix_navigates_at_each_printing_ends() {
+fn a_push_of_a_level_whose_prefix_navigates_each_time_it_runs_ends() {
     let mut app = App::open(vec![
         shop(1, ShopRoute::Front),
         shop(1, deal(ItemRoute::Overview)),
@@ -988,13 +990,13 @@ fn a_push_whose_prefix_moves_the_stack_ends_in_one_shell() {
     let replaces: Detour = |router| router.replace(sale(ShopRoute::Front));
     let covers: Detour = |router| router.push(AppRoute::Home);
     let front = vec![AppRoute::Home, sale(ShopRoute::Front)];
-    // The detour, how many printings take it, the stack it starts on and how
+    // The detour, how many runs of the hook take it, the stack it starts on and how
     // many entries that ends with.
     for (name, detour, times, stack, entries) in [
         ("opens the run", pushes, 1, vec![AppRoute::Home], Some(3)),
-        ("adds to the run at each printing", pushes, 100, front, None),
+        ("adds to the run each time", pushes, 100, front, None),
         (
-            "covers the run at each printing",
+            "covers the run each time",
             covers,
             100,
             vec![AppRoute::Home],
@@ -1023,7 +1025,7 @@ fn a_push_whose_prefix_moves_the_stack_ends_in_one_shell() {
             || router.push(sale(ShopRoute::Cart)),
         );
         assert_eq!(pushed, Ok(()), "{name}");
-        assert!(taken.get() > 0, "{name}: the prefix was printed");
+        assert!(taken.get() > 0, "{name}: the prefix ran its hook");
         app.settle();
         assert_eq!(app.current(), ["cart", "sale"], "{name}");
         let stack = router.stack();

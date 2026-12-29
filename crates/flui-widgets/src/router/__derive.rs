@@ -428,6 +428,33 @@ pub fn child_result_type<R: Nest<M>, M>(child: &R::Child) -> ResultType {
     child.result_type()
 }
 
+/// Whether two values of a `#[nest]` prefix's parameter are one, so that their
+/// locations are in one run.
+///
+/// `Eq`, since a run is an equivalence class: a value that is not equal to
+/// itself would leave the run it is in.
+///
+/// ```compile_fail,E0277
+/// use flui_widgets::{Nested, Routable};
+///
+/// #[derive(Routable, Clone, PartialEq)]
+/// enum MapRoute {
+///     #[nest("/zoom/:zoom")]
+///     At { zoom: f64, route: Nested<PlaceRoute> },
+/// }
+///
+/// #[derive(Routable, Clone, PartialEq)]
+/// enum PlaceRoute {
+///     #[route("/")]
+///     Index,
+/// }
+/// ```
+#[inline]
+#[must_use]
+pub fn same_param<P: Eq>(own: &P, theirs: &P) -> bool {
+    own == theirs
+}
+
 /// Whether the child of the `#[nest]` variant whose marker is `M` is a root route.
 #[inline]
 #[must_use]

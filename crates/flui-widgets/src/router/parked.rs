@@ -323,7 +323,7 @@ impl<R: Routable> RouterShared<R> {
             .last()
             .and_then(|top| child_at(&**top))
             .is_some_and(|top| branch.continues(top));
-        // Printed last: the prefix's own code may have brought them back.
+        // Compared last: the parameter's own code may have brought them back.
         let still = |run: &Parked<R>| {
             let held = run.entries.iter().map(|entry| Rc::as_ptr(&entry.route));
             held.eq(parked.0.iter().map(Rc::as_ptr))

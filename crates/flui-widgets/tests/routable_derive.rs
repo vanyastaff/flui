@@ -1339,3 +1339,26 @@ fn nested_routes_forward_root_redirect_catch_all_and_same_page_query() {
         "differing parent prefix param is not the same page"
     );
 }
+
+#[test]
+fn a_prefix_of_two_parameters_compares_both() {
+    #[derive(Routable, Debug, Clone, PartialEq)]
+    enum Outer {
+        #[nest("/org/:org/team/:team")]
+        Team {
+            team: u32,
+            org: u32,
+            route: Nested<SettingsRoute>,
+        },
+    }
+    let of = |location: &str| Outer::parse(location).expect("a location of the type");
+    let own = of("/org/1/team/2");
+    for (other, same) in [
+        ("/org/1/team/2/privacy", true),
+        ("/org/1/team/3", false),
+        ("/org/3/team/2", false),
+        ("/org/2/team/1", false),
+    ] {
+        assert_eq!(nest_same_prefix(&own, &of(other)), same, "{other}");
+    }
+}
