@@ -54,6 +54,9 @@ pub(super) fn roboto() -> FontCollection {
     fonts
 }
 
+/// A size that is drawn off a distance field.
+const LARGE: f32 = 80.0;
+
 /// Text at a place of its page.
 struct Text {
     paragraph: Arc<ShapedParagraph>,
@@ -84,6 +87,23 @@ impl Text {
         Self {
             paragraph: shaped_paragraph(&roboto(), text),
             ..Self::new("", color)
+        }
+    }
+
+    /// The text beside a letter too large for a mask, which has the whole paragraph drawn as
+    /// placed glyphs. That letter is transparent.
+    fn beside_a_large(text: &str, color: Color) -> Self {
+        let sized = |size: f32| {
+            TextStyle::new()
+                .with_font_family("Roboto")
+                .with_font_size(f64::from(size))
+        };
+        let large = sized(LARGE).with_color(Color::TRANSPARENT);
+        let text = TextSpan::styled(text, sized(22.0)).with_child(TextSpan::styled(".", large));
+        Self {
+            paragraph: shaped_paragraph(&roboto(), text),
+            // The baseline is that of the small text alone, near enough.
+            ..Self::new("", color).at(30.25, -22.0)
         }
     }
 
@@ -125,7 +145,8 @@ impl Text {
         let mut shown: Vec<[f64; 4]> = under.iter().map(|p| p.map(f64::from)).collect();
         let mut slack = vec![[0.0; 4]; shown.len()];
         let mut drawn = 0;
-        for run in self.paragraph.runs() {
+        let shows = self.paragraph.runs().filter(|run| run.font_size() < LARGE);
+        for run in shows {
             let key = rasterizer.fonts_mut().prepare_run(&run).expect("a face");
             for glyph in run.placed_glyphs(key, (0.0, 0.0), (self.at.dx, self.at.dy), 1.0) {
                 let gray = rasterizer.rasterize(glyph.key).expect("a mask");
@@ -995,7 +1016,8 @@ fn text_takes_stripes_where_its_place_is_opaque() {
 }
 
 /// Each pipeline of a glyph draws the stripes: the instanced ones and the compact ones of the
-/// early-Z pass, with a clip that cuts the glyph and without one, and the gradients'.
+/// early-Z pass and the placed ones, with a clip that cuts the glyph and without one, and the
+/// gradients'.
 #[test]
 fn each_glyph_shader_draws_the_stripes() {
     let sheet: Paints = |page| {
@@ -1020,6 +1042,7 @@ fn each_glyph_shader_draws_the_stripes() {
     };
     let plain = Text::new("R", INK);
     let gradient = Text::in_gradient("R", INK);
+    let placed = Text::beside_a_large("R", INK);
     for (pipeline, text, background, paint, is_cut) in [
         (
             "Instanced Glyph Unclipped Stripes Pipeline",
@@ -1047,6 +1070,20 @@ fn each_glyph_shader_draws_the_stripes() {
             &plain,
             transparent(),
             clipped,
+            true,
+        ),
+        (
+            "Placed Glyph Unclipped Stripes Pipeline",
+            &placed,
+            opaque(),
+            alone,
+            false,
+        ),
+        (
+            "Placed Glyph Stripes Pipeline",
+            &placed,
+            opaque(),
+            alone_clipped,
             true,
         ),
         (

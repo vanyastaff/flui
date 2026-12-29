@@ -14,7 +14,7 @@
   (how the runs of a segment are joined)
 - **Revised:** 2026-12-28 (§1: how a circle and an oval reach the instance, and which square corners
   of a stroke are a band, and a fill bounded by both pairs of its sides; §3: the solid part
-  of a rounded box)
+  of a rounded box); 2026-12-29 (§3: the letters' instance)
 - **Sources:** `google/skia@main src/gpu/graphite/geom/BoundsManager.h` and
   `src/gpu/graphite/render/AnalyticRRectRenderStep.cpp`; `zed-industries/zed@gpui-0.2.0
   crates/gpui/src/scene.rs` (`BoundsTree`, `Quad`)
@@ -172,10 +172,17 @@ its chain is rectangles on whole pixels its instances' scissors hold, with at mo
 shape among them, which its instances' `clip_id` names. A clip table entry carries both semi-axes of
 each corner (`ClipSlot`), so the table names any rounded rectangle with positive area up to 2^62
 across, circular or elliptical. A box without area installs no entry, and its segment takes the ordered
-path. Compact rounded and glyph instances carry `clip_id` and their scissor, packed as
+path. Compact rounded instances and letters carry `clip_id` and their scissor, packed as
 four `u16` attachment texels, which the vertex shader applies by clamping the quad; a segment
 with a clip table draws them with the clipped Z variants, and an unclipped segment keeps the
 unclipped ones, so the common case pays no clip arithmetic.
+
+A letter of ordinary text (`GlyphInstance`, 28 bytes: a whole device pixel, a size and a place in the
+atlas in texels, a colour of 16 bits a channel, its page and its slot) is one the pass can always draw:
+to it the pass adds a depth and the scissor (`CompactGlyphInstance`, 40 bytes). A paragraph one glyph
+of which is mapped, read off a distance field or in a gradient is `PlacedGlyphInstance`s of 80 bytes, a
+run of its own kind that sends its segment down the ordered path
+([ADR-0509](ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md) §5).
 
 ### §4 A stroke's miter limit is the paint's
 
@@ -189,7 +196,7 @@ fails the stroke.
 - Good, because a rounded rectangle's shader gains one flat varying; the shadow's registers stay
   in the shadow pipeline.
 - Bad, because `RectInstance` grows by 4 bytes on every rectangle, compact rounded instances by
-  16 and compact glyph instances by 12, and an elliptical fill carries the 52 bytes of a ring
+  16, and an elliptical fill carries the 52 bytes of a ring
   and a stroke it does not use.
 - Bad, because a fragment in an elliptical corner's radius box, or inside the box level with
   one, runs three steps of the nearest-point iteration for each such corner, in the clip table's
