@@ -211,10 +211,14 @@ fn terminal_hit_test(_: Offset<f64>) -> DownHit {
     unreachable!("BUG: terminal Cancel never hit-tests")
 }
 
-/// A wheel or pan-zoom source: native hardware when reported, else the contact.
+/// What a scroll, a pinch or a swipe comes from: the device where it is reported, else the pointer.
+/// Two events of one source belong to one sequence whatever pointer each names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum SignalSource {
+#[non_exhaustive]
+pub enum SignalSource {
+    /// The device the platform reported.
     Device(DeviceId),
+    /// The pointer, of a platform that names no device.
     Pointer(PointerId),
 }
 

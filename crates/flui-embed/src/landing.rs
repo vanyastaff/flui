@@ -55,9 +55,11 @@ impl Landings {
                 self.end(id, Course::Contact);
                 return lands();
             }
-            PointerEvent::Move(_) | PointerEvent::ButtonChange(_) => {
-                (Course::Contact, Step::GoesOn)
-            }
+            // A locked pointer reports how its device moved in place of a move.
+            PointerEvent::Move(_)
+            | PointerEvent::ButtonChange(_)
+            | PointerEvent::RawMotion(_)
+            | PointerEvent::TouchpadHold(_) => (Course::Contact, Step::GoesOn),
             PointerEvent::PanZoom(gesture) => (
                 Course::PanZoom,
                 match gesture.phase {

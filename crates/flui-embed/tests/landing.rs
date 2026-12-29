@@ -8,13 +8,14 @@ use std::time::Duration;
 use flui_embed::InputHandled::{self, No, Yes};
 use flui_foundation::geometry::{Offset, Point};
 use flui_interaction::events::{
-    PanZoomEvent, PanZoomPhase, PanZoomTransform, PointerButtons, PointerEvent, PointerId,
-    PointerKind, PointerPosition, PointerSource, SwipeOffset, TouchpadSwipeEvent,
-    TouchpadSwipePhase, make_cancel_event_for_id, make_down_event_for_id, make_move_event_for_id,
-    make_scroll_event, make_up_event_for_id,
+    DeviceId, PanZoomEvent, PanZoomPhase, PanZoomTransform, PointerButtons, PointerEvent,
+    PointerId, PointerKind, PointerPosition, PointerSource, SwipeOffset, TouchpadHoldEvent,
+    TouchpadHoldPhase, TouchpadSwipeEvent, TouchpadSwipePhase, make_cancel_event_for_id,
+    make_down_event_for_id, make_move_event_for_id, make_scroll_event, make_up_event_for_id,
 };
 use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::styling::Color;
+use flui_platform::input::pointer::{MotionAcceleration, MotionDelta, RawMotion, ScrollPhase};
 use flui_platform::{EventTime, PlatformInput, PointerFrame};
 
 use flui_widgets::{
@@ -38,6 +39,15 @@ fn down(id: u64, at: Offset<f64>) -> PointerEvent {
 
 fn moved(id: u64, at: Offset<f64>) -> PointerEvent {
     make_move_event_for_id(finger(id), at, PointerKind::Touch).expect("a place")
+}
+
+/// A mouse that moves to `at` with no button held.
+fn hovered(id: u64, at: Offset<f64>) -> PointerEvent {
+    let mut event = make_move_event_for_id(finger(id), at, PointerKind::Mouse).expect("a place");
+    if let PointerEvent::Move(motion) = &mut event {
+        motion.buttons = PointerButtons::default();
+    }
+    event
 }
 
 fn up(id: u64, at: Offset<f64>) -> PointerEvent {
@@ -94,7 +104,7 @@ fn a_hover_is_whose_it_is_over() {
             .on_pointer_down(move |_, _| hears.set(hears.get() + 1))
             .child(SizedBox::expand()),
     )));
-    let hover = |at| make_move_event_for_id(finger(1), at, PointerKind::Mouse).expect("a place");
+    let hover = |at| hovered(1, at);
     assert_eq!(heard(&mut app, hover(ON)), No, "nothing is laid out yet");
     app.settle();
     assert_eq!(heard(&mut app, hover(ON)), Yes);
@@ -134,13 +144,7 @@ fn a_mouse_released_elsewhere_hovers_again() {
     let mut app = Application::new(Panel::default());
     app.settle();
     let mouse = |at| make_down_event_for_id(finger(1), at, PointerKind::Mouse).expect("a place");
-    let hover = |at| {
-        let mut event = make_move_event_for_id(finger(1), at, PointerKind::Mouse).expect("a place");
-        if let PointerEvent::Move(motion) = &mut event {
-            motion.buttons = PointerButtons::default();
-        }
-        event
-    };
+    let hover = |at| hovered(1, at);
     for (began, back, whose) in [(ON, OFF, No), (OFF, ON, Yes)] {
         heard(&mut app, mouse(began));
         app.ui.set_focused(false);
@@ -246,4 +250,86 @@ fn a_swipe_is_whose_it_began_on() {
             assert_eq!(heard(&mut app, PointerEvent::TouchpadSwipe(swipe)), whose);
         }
     }
+}
+
+/// A pointer the application locked reports how its device moved, and a drag goes on by it as by a
+/// move; so does a rest of the fingers on a touchpad.
+#[test]
+fn a_locked_pointer_moves_whose_drag_it_is() {
+    let mut app = Application::new(Panel::default());
+    app.settle();
+    let source = PointerSource::new(finger(1), PointerKind::Mouse);
+    let place = |at: Offset<f64>| PointerPosition::try_new(Point::new(at.dx, at.dy)).ok();
+    let time = EventTime::from_nanos(0);
+    let locked = |rests: Option<Offset<f64>>| {
+        let delta = MotionDelta::try_new(4.0, 0.0).expect("finite");
+        let mut motion = RawMotion::new(source, time, delta, MotionAcceleration::None);
+        motion.position = rests.and_then(place);
+        PointerEvent::RawMotion(motion)
+    };
+    let rest = |at| {
+        let at = place(at).expect("a place");
+        let phase = TouchpadHoldPhase::Begin;
+        PointerEvent::TouchpadHold(TouchpadHoldEvent::new(source, time, at, phase))
+    };
+    assert_eq!(heard(&mut app, locked(Some(ON))), Yes, "nothing is held");
+    assert_eq!(heard(&mut app, locked(None)), No);
+    for (began, other, whose) in [(ON, OFF, Yes), (OFF, ON, No)] {
+        heard(&mut app, down(1, began));
+        for event in [locked(None), locked(Some(other)), rest(other)] {
+            assert_eq!(heard(&mut app, event), whose);
+        }
+        heard(&mut app, up(1, began));
+    }
+}
+
+/// A wheel that waits takes what follows it only where it may turn something: not over a panel
+/// that does not scroll, nor once its own gesture ended.
+#[test]
+fn a_wheel_that_waits_keeps_only_what_it_will_turn() {
+    let long = ColoredBox::new(Color::RED).child(SizedBox::new(100.0, 1000.0));
+    let list = SizedBox::new(100.0, 100.0).child(SingleChildScrollView::new().child(long));
+    let panel = Panel::default();
+    let mut app = Application::new(Stack::new((
+        Positioned::new(list).left(0.0).top(0.0),
+        Positioned::new(panel.clone()).left(0.0).top(200.0),
+    )));
+    app.settle();
+    app.begin_widening(&panel);
+    let undrawn = app.turn_after(FRAME).frame.expect("the panel widens");
+    let off = Offset::new(350.0, 100.0);
+    let wheel = |id, device, at, phase: Option<ScrollPhase>| {
+        let event = make_scroll_event(at, Offset::new(0.0, 20.0)).expect("a place");
+        let PointerEvent::Scroll(mut scroll) = event else {
+            unreachable!("a scroll")
+        };
+        scroll.pointer.id = finger(id);
+        scroll.pointer.device = device;
+        scroll.phase = phase;
+        PointerEvent::Scroll(scroll)
+    };
+    let on_the_panel = Offset::new(50.0, 250.0);
+    assert_eq!(heard(&mut app, wheel(1, None, on_the_panel, None)), Yes);
+    assert_eq!(heard(&mut app, wheel(1, None, off, None)), No, "no list");
+
+    let (began, goes_on) = (Some(ScrollPhase::Began), Some(ScrollPhase::Changed));
+    assert_eq!(heard(&mut app, wheel(2, None, ON, began)), Yes);
+    assert_eq!(heard(&mut app, wheel(2, None, off, goes_on)), Yes);
+    let ended = Some(ScrollPhase::Ended);
+    assert_eq!(heard(&mut app, wheel(2, None, off, ended)), Yes, "its end");
+    assert_eq!(heard(&mut app, wheel(2, None, off, goes_on)), No, "ended");
+
+    // The device tells whose a scroll is, whatever pointer it names.
+    let device = |id| DeviceId::try_from(id).ok();
+    let (one, other) = (device(7), device(8));
+    assert_eq!(heard(&mut app, wheel(3, one, ON, None)), Yes);
+    assert_eq!(heard(&mut app, wheel(4, one, off, None)), Yes, "one wheel");
+    assert_eq!(heard(&mut app, wheel(3, other, off, None)), No, "another");
+    let pressed = make_down_event_for_id(finger(5), off, PointerKind::Mouse).expect("a place");
+    heard(&mut app, pressed);
+    let cancelled = make_cancel_event_for_id(finger(5), PointerKind::Mouse);
+    assert_eq!(heard(&mut app, wheel(5, None, ON, None)), Yes);
+    heard(&mut app, cancelled);
+    assert_eq!(heard(&mut app, wheel(5, None, off, None)), No, "cancelled");
+    draw(undrawn);
 }

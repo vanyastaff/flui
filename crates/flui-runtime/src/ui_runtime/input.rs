@@ -4,7 +4,7 @@ use super::UiRuntime;
 use super::presentation_lifecycle::HostLifecycle;
 use crate::epoch::FrameCommitState;
 use crate::held_input::begins_scroll;
-use crate::presentation::PresentationState;
+use crate::presentation::{PresentationLifecycle, PresentationState};
 use crate::renderer_binding::{EnclosingMarks, ViewHitTest};
 use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
 use flui_foundation::{InputSequenceId, PresentationId};
@@ -107,10 +107,9 @@ pub(super) enum InputOrigin {
 /// breaks this match at compile time instead of silently falling through a
 /// `_` arm.
 pub(super) fn input_dropped_by_lifecycle(
-    lifecycle: crate::presentation::PresentationLifecycle,
+    lifecycle: PresentationLifecycle,
     input: &PlatformInput,
 ) -> bool {
-    use crate::presentation::PresentationLifecycle;
     match lifecycle {
         PresentationLifecycle::Created
         | PresentationLifecycle::Closing
@@ -414,6 +413,12 @@ impl UiRuntime {
         let Some(presentation) = self.presentations.get(presentation_id) else {
             return false;
         };
+        // What will not be dispatched is not taken.
+        if self.refuses_input(presentation)
+            || presentation.lifecycle() != PresentationLifecycle::SurfaceAttached
+        {
+            return false;
+        }
         if let PointerEvent::Scroll(scroll) = event {
             let claimed = || {
                 let gestures = presentation.gestures();
@@ -424,15 +429,37 @@ impl UiRuntime {
                 let goes_on = !begins_scroll(scroll);
                 let held = goes_on.then(|| {
                     let queue = presentation.held_pointer_input().borrow();
-                    queue.waiting_scrolls(scroll.pointer.id)
+                    queue.waiting_scrolls(scroll.pointer.into())
                 });
-                (held.into_iter().flatten()).any(|held| Self::is_taken_at(presentation, &held))
+                (held.into_iter().flatten())
+                    .any(|held| Self::could_claim_scroll(presentation, &held))
             };
             if claimed() || waiting() {
                 return true;
             }
         }
         Self::is_taken_at(presentation, event)
+    }
+
+    /// Whether something of `presentation` could take the sequence of `event`, a scroll not dispatched
+    /// yet, where it is. A tree that panics or cannot answer now takes nothing: the event's own hit
+    /// test tells of it.
+    fn could_claim_scroll(presentation: &PresentationState, event: &PointerEvent) -> bool {
+        use flui_interaction::events::PointerEventExt as _;
+        let (PointerEvent::Scroll(scroll), Some(position)) = (event, event.position()) else {
+            return false;
+        };
+        let query = presentation.pointer_hit_query(scroll.pointer.kind, event.time());
+        let mut path = presentation.gestures().hit_paths().path();
+        let hit = presentation.renderer().hit_test(&mut path, position, query);
+        if let ViewHitTest::Answered {
+            panic: Some(caught),
+        } = hit
+        {
+            flui_foundation::panic::discard_payload(caught.into_payload());
+            return false;
+        }
+        flui_interaction::binding::GestureBinding::could_claim_scroll(scroll, &path)
     }
 
     /// Whether something in `presentation`'s tree takes a pointer at the place and time of `event`.
@@ -634,6 +661,12 @@ impl UiRuntime {
         }
     }
 
+    /// Whether `presentation` takes no input of any kind any more: it is closing, or the host detached.
+    fn refuses_input(&self, presentation: &PresentationState) -> bool {
+        presentation.closing_requested.get()
+            || self.host_lifecycle.get() == HostLifecycle::Observed(AppLifecycleState::Detached)
+    }
+
     /// Whether `input` for `presentation`, reported by `surface` of its window,
     /// is dropped: the presentation is closing, the host detached, its
     /// lifecycle refuses this kind, or it is pointer input on a popup or an embedded
@@ -645,8 +678,7 @@ impl UiRuntime {
         surface: InputSurface,
         input: &PlatformInput,
     ) -> bool {
-        let dropped = presentation.closing_requested.get()
-            || self.host_lifecycle.get() == HostLifecycle::Observed(AppLifecycleState::Detached)
+        let dropped = self.refuses_input(presentation)
             || input_dropped_by_lifecycle(presentation.lifecycle(), input);
         if dropped {
             tracing::debug!(

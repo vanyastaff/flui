@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 
 use flui_foundation::PresentationId;
 use flui_interaction::{
+    binding::SignalSource,
     events::{PointerEvent, PointerEventExt},
     ids::{InputSurface, PointerId},
 };
@@ -128,6 +129,14 @@ pub(crate) fn begins_scroll(scroll: &ScrollEvent) -> bool {
     )
 }
 
+/// Whether `scroll` ends its sequence: what follows it is taken where it is.
+fn ends_scroll(scroll: &ScrollEvent) -> bool {
+    matches!(
+        scroll.phase,
+        Some(ScrollPhase::Ended | ScrollPhase::Cancelled | ScrollPhase::MomentumEnded)
+    )
+}
+
 /// Presentation-local pointer events waiting for a committed render tree.
 ///
 /// Appends are amortized O(1). Coalescing, supersession, and safe eviction
@@ -217,19 +226,28 @@ impl HeldPointerQueue {
         self.append_recorded(surface, event, has_active_contact_sequence, None, 0);
     }
 
-    /// The scrolls of `pointer` over the window itself that wait, from the last one that began a
-    /// sequence on: what the next packet of it goes on with once they are dispatched.
-    pub(crate) fn waiting_scrolls(&self, pointer: PointerId) -> SmallVec<[PointerEvent; 4]> {
+    /// The scrolls from `source` over the window itself that wait and are still under way: from the
+    /// last one that began a sequence on, and none before one that ended it or a cancel of the
+    /// source. The next packet goes on with them once they are dispatched.
+    pub(crate) fn waiting_scrolls(&self, source: SignalSource) -> SmallVec<[PointerEvent; 4]> {
         let mut waiting = SmallVec::new();
         for held in &self.events {
-            if let PointerEvent::Scroll(scroll) = &held.event
-                && held.surface == InputSurface::Window
-                && scroll.pointer.id == pointer
-            {
-                if begins_scroll(scroll) {
+            match &held.event {
+                PointerEvent::Cancel(cancel) if SignalSource::from(cancel.pointer) == source => {
                     waiting.clear();
                 }
-                waiting.push(held.event.clone());
+                PointerEvent::Scroll(scroll)
+                    if held.surface == InputSurface::Window
+                        && SignalSource::from(scroll.pointer) == source =>
+                {
+                    if begins_scroll(scroll) || ends_scroll(scroll) {
+                        waiting.clear();
+                    }
+                    if !ends_scroll(scroll) {
+                        waiting.push(held.event.clone());
+                    }
+                }
+                _ => {}
             }
         }
         waiting
