@@ -235,6 +235,8 @@ pub enum FragmentScope {
         bounds: Rect<f64>,
         /// The box the scene is drawn over, in node-local coordinates.
         viewport: Rect<f64>,
+        /// How many times its size the surface's offscreen is, on each axis.
+        zoom: [f64; 2],
     },
     /// What goes over the popups (`RenderOverPopups`): everything inside is drawn in the window
     /// and over the page of each popup it crosses (ADR-0536 §5).
@@ -985,17 +987,20 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// Records everything painted inside `f` as the surface `id` of a mesh in this node's
     /// scene, laid out over `surface` from the node's origin, instead of at its place in the
     /// boundary (`RenderScene3dView`, ADR-0438). The scene drawn over this node's box after the
-    /// scope samples it through a material that names `id`.
+    /// scope samples it through a material that names `id`. Its offscreen is `zoom` times as large
+    /// as `surface` on each axis (`Scene3d::surface_zoom`, ADR-0567).
     pub fn with_mesh_surface(
         &mut self,
         id: flui_painting::scene3d::MeshSurfaceId,
         surface: Size<f64>,
+        zoom: [f64; 2],
         f: impl FnOnce(&mut Self),
     ) {
         self.rec.push_scope(FragmentScope::MeshSurface {
             id,
             bounds: Rect::from_origin_size(Point::ZERO, surface),
             viewport: Rect::from_origin_size(Point::ZERO, self.size),
+            zoom,
         });
         f(self);
         self.rec.pop_scope();

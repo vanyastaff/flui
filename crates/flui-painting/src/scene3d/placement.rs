@@ -7,6 +7,7 @@ use super::{
     bvh::SceneHit,
     mesh::Mesh3d,
     scene::{MeshInstance3d, Scene3d},
+    shown::ShownPart,
 };
 
 /// The most triangles of an instance that [`Scene3d::may_show`] looks at. A mesh of more is shown: the
@@ -89,6 +90,37 @@ impl Scene3d {
         finite((to_viewport * plane).flattened())
     }
 
+    /// How many times its size, on each axis, an offscreen of a flat surface of `size` on the mesh of
+    /// the instance at `instance` has to be for a texel at each point of `viewport` that shows it.
+    ///
+    /// It is one at least, and a [step](ShownPart::step), so that it stays while the camera moves a
+    /// little. The whole surface has at most [`ShownPart::TEXELS_A_PIXEL`] texels for each point of
+    /// `viewport`, or its own size: one that overfills the view by more is softer than the view. A
+    /// mesh of more than 1024 triangles is not looked at and gets one.
+    #[must_use]
+    pub fn surface_zoom(&self, instance: usize, size: Size, viewport: Size) -> [f64; 2] {
+        let has_area = |size: Size| size.is_finite() && size.width > 0.0 && size.height > 0.0;
+        let instance = (self.instances().get(instance))
+            .filter(|instance| instance.mesh.indices().len() <= 3 * MOST_TRIANGLES);
+        let (Some(instance), true) = (instance, has_area(size) && has_area(viewport)) else {
+            return [1.0; 2];
+        };
+        let camera = (self.camera()).view_projection_matrix(viewport.width / viewport.height);
+        let [across, down] =
+            (instance.surface_density(&(camera * instance.transform), size, viewport))
+                .map(|density| ShownPart::step(density.max(1.0)));
+        let own = size.width * size.height;
+        let allowed = (ShownPart::TEXELS_A_PIXEL * viewport.width * viewport.height / own).max(1.0);
+        if across * down <= allowed {
+            return [across, down];
+        }
+        // Both axes go down alike, and one that comes to its own size leaves the rest to the other.
+        let share = (allowed / (across * down)).sqrt();
+        let [even_across, even_down] = [across, down].map(|zoom| (zoom * share).max(1.0));
+        [(across, even_down), (down, even_across)]
+            .map(|(zoom, other)| ShownPart::step_down(zoom.min(allowed / other)).max(1.0))
+    }
+
     /// The map from the mesh of the instance at `instance` to the points of `viewport`, for a
     /// surface of `size`; `None` where there is no such instance, or no area.
     fn to_viewport(&self, instance: usize, size: Size, viewport: Rect<f64>) -> Option<Matrix4> {
@@ -145,6 +177,46 @@ impl MeshInstance3d {
         }
         // What is not a number is beyond no side and turned no way, so it is seen.
         faces && beyond == [false; 4]
+    }
+}
+
+impl MeshInstance3d {
+    /// The most points of a view of `viewport` that a unit along each axis of a surface of `size`
+    /// covers where the view shows it, under `to_clip`, the map of the mesh to clip space.
+    ///
+    /// A triangle is taken by the box around its texture coordinates, so one of a curved mesh counts
+    /// a little more of its own plane than it covers.
+    fn surface_density(&self, to_clip: &Matrix4, size: Size, viewport: Size) -> [f64; 2] {
+        let vertices = self.mesh.vertices();
+        let culls = self.material.culls_backs();
+        let whole = Rect::from_ltrb(0.0, 0.0, size.width, size.height);
+        let mut most = [0.0_f64; 2];
+        for (index, triangle) in (0..).zip(self.mesh.indices().as_chunks::<3>().0) {
+            let corners = triangle.map(|vertex| &vertices[vertex as usize]);
+            let is_culled = culls
+                && is_behind(corners.map(|vertex| {
+                    let [x, y, z] = vertex.position.map(f64::from);
+                    transform(to_clip, [x, y, z, 1.0])
+                }));
+            let Some(plane) = plane_of(&self.mesh, index, size).filter(|_| !is_culled) else {
+                continue;
+            };
+            let [us, vs] = [0, 1].map(|axis| corners.map(|vertex| f64::from(vertex.uv[axis])));
+            let least = |of: [f64; 3]| of.into_iter().fold(f64::INFINITY, f64::min);
+            let greatest = |of: [f64; 3]| of.into_iter().fold(f64::NEG_INFINITY, f64::max);
+            let around = Rect::from_ltrb(
+                least(us) * size.width,
+                least(vs) * size.height,
+                greatest(us) * size.width,
+                greatest(vs) * size.height,
+            );
+            let shown = (around.intersect(&whole))
+                .and_then(|part| ShownPart::of(part, &(*to_clip * plane), viewport));
+            if let Some(shown) = shown {
+                most = [0, 1].map(|axis| most[axis].max(shown.density[axis]));
+            }
+        }
+        most
     }
 }
 
@@ -515,6 +587,78 @@ mod tests {
             scene.surface_transform(0, size, viewport)
         };
         assert_eq!(placed(led), placed(quad));
+    }
+
+    /// A surface has a texel for each point of the view that shows it, in steps, up to four for each
+    /// point of the whole view, and is never smaller than it is laid out.
+    ///
+    /// Red-check: leave the bound out, or answer the density of the nearest corner alone.
+    #[test]
+    fn a_surface_is_as_large_as_it_is_shown() {
+        let size = Size::new(100.0, 50.0);
+        let viewport = Size::new(400.0, 200.0);
+        let step = |steps: f64| (steps / 4.0).exp2();
+        let shown = |mesh: Mesh3d, turned: Matrix4, height: f64| {
+            let camera = Camera3d::orthographic([0.0, 0.0, 3.0], [0.0; 3], height);
+            let material = PbrMaterial::from_color(Color::WHITE, 0.5);
+            Scene3d::new(camera)
+                .with_instance(MeshInstance3d::new(mesh, material, turned))
+                .surface_zoom(0, size, viewport)
+        };
+        let quad = || Mesh3d::quad(2.0, 1.0);
+        // The quad is as high as the view divided by `height`: the surface is 50 of its 200.
+        for (height, expected) in [
+            (4.0, [1.0, 1.0]),
+            (16.0, [1.0, 1.0]),
+            (3.98, [1.0, 1.0]),
+            (3.9, [step(1.0); 2]),
+            (2.0, [2.0, 2.0]),
+            (1.0, [4.0, 4.0]),
+            (0.5, [8.0, 8.0]),
+            // Eight times is 320 000 texels, the four for each of the 80 000 points.
+            (0.25, [8.0, 8.0]),
+        ] {
+            let zoom = shown(quad(), Matrix4::IDENTITY, height);
+            assert_eq!(zoom, expected, "at a height of {height}");
+        }
+        // Turned by 60 degrees its width is halved, and its height is not.
+        let turned = Matrix4::rotation_y(PI / 3.0 + 1e-6);
+        assert_eq!(shown(quad(), turned, 1.0), [2.0, 4.0]);
+        // A face that is culled asks for nothing, and an unseen one neither.
+        assert_eq!(shown(quad(), Matrix4::rotation_y(PI), 1.0), [1.0, 1.0]);
+        let beside = Matrix4::translation(9.0, 0.0, 0.0);
+        assert_eq!(shown(quad(), beside, 1.0), [1.0, 1.0]);
+        // A face of a cube holds the whole surface: a unit square, here half the view high.
+        assert_eq!(shown(Mesh3d::cube(1.0), Matrix4::IDENTITY, 2.0), [1.0, 2.0]);
+        // A bound that one axis meets at its own size is spent on the other.
+        assert_eq!(
+            shown(Mesh3d::quad(0.02, 1.0), Matrix4::IDENTITY, 0.02),
+            [step(8.0), step(16.0)]
+        );
+    }
+
+    /// Under a camera near one side of a tilted surface the nearest point shown sets its size.
+    #[test]
+    fn a_receding_surface_is_as_large_as_its_nearest_point() {
+        let camera = Camera3d::perspective([0.0, 0.0, 3.0], [0.0; 3], 0.8);
+        let (scene, size, viewport) = tilted(Mesh3d::quad(1.6, 0.8), camera);
+        let placed = (scene.surface_transform(0, size, viewport)).expect("the quad is shown");
+        let zoom = scene.surface_zoom(0, size, viewport.size());
+        let steps = |to: f64| (0..=12).map(move |step| to * f64::from(step) / 12.0);
+        let mut most = [0.0_f64; 2];
+        for (u, v) in steps(size.width).flat_map(|u| steps(size.height).map(move |v| (u, v))) {
+            let (x, y) = placed.transform_point(u, v);
+            for (axis, (u, v)) in [(u + 1e-3, v), (u, v + 1e-3)].into_iter().enumerate() {
+                let (to_x, to_y) = placed.transform_point(u, v);
+                most[axis] = most[axis].max((to_x - x).hypot(to_y - y) * 1e3);
+            }
+        }
+        for (zoom, most) in zoom.into_iter().zip(most) {
+            assert!(
+                zoom > 1.0 && most <= zoom * 1.001 && zoom < 1.19 * most,
+                "{zoom} for {most} points a unit"
+            );
+        }
     }
 
     /// No surface is placed where there is none, or on a view of no area.
