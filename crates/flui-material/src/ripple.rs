@@ -1093,9 +1093,4 @@ impl CustomPainter for IndicationPainter {
     fn motion_settled(&self, at: TrackTime) {
         self.indication.motion_settled(at);
     }
-
-    /// The feedback is decoration: hits belong to the child and the well.
-    fn hit_test(&self, _position: flui_sdk::geometry::Offset) -> Option<bool> {
-        Some(false)
-    }
 }

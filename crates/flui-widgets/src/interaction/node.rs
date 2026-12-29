@@ -39,6 +39,7 @@ use flui_objects::{
 };
 use flui_platform::TargetPlatform;
 use flui_rendering::RenderUpdateImpact;
+use flui_rendering::delegates::CustomPainter;
 use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::ConfiguredView as _;
@@ -63,6 +64,7 @@ pub use super::press::Pressable;
 use super::raw_gesture_detector::{FactoryEntry, RecognizerHost};
 use crate::widget_state::{WidgetStates, WidgetStatesController};
 use crate::{Listener, MouseRegion, Semantics};
+pub use flui_objects::PaintOrder;
 use flui_semantics::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_semantics::{SemanticsAnchor, SemanticsRole, Toggled};
 use flui_view::handler::{event_callback, value_callback};
@@ -82,6 +84,7 @@ pub struct InteractiveNode {
     press: Option<Rc<dyn NodePress>>,
     focus: Option<FocusConfig>,
     focus_ring: bool,
+    drawing: Option<(Rc<dyn CustomPainter>, PaintOrder)>,
     /// Shared, so a clone of the view copies no list.
     /// `None` while the node binds nothing, so such a node holds no list.
     actions: Option<Rc<Vec<(TypeId, ErasedAction)>>>,
@@ -253,6 +256,7 @@ impl std::fmt::Debug for InteractiveNode {
             )
             .field("semantics", &self.semantics.is_some())
             .field("states", &self.states.is_some())
+            .field("drawing", &self.drawing.is_some())
             .field("cursor", &self.cursor)
             .finish_non_exhaustive()
     }
@@ -600,6 +604,7 @@ impl InteractiveNode {
             press: None,
             focus: None,
             focus_ring: false,
+            drawing: None,
             actions: None,
             semantics: None,
             states: None,
@@ -752,6 +757,16 @@ impl InteractiveNode {
     #[must_use]
     pub(crate) fn focus(mut self, config: FocusConfig) -> Self {
         self.focus = Some(config);
+        self
+    }
+
+    /// Draw with `painter` in the node's box, under the child or over it as `order` says, and
+    /// under the focus ring, with no element or render object of its own. The control's colours,
+    /// shape and states stay in the painter: the node asks it for a picture and nothing else
+    /// (ADR-0593 §2).
+    #[must_use]
+    pub fn drawing(mut self, painter: Rc<dyn CustomPainter>, order: PaintOrder) -> Self {
+        self.drawing = Some((painter, order));
         self
     }
 
@@ -1058,6 +1073,7 @@ impl InteractiveNodeState {
                 .focus_node()
                 .is_some_and(|node| node.has_visible_focus());
         let style = self.ring_style.as_deref().copied();
+        let (painter, order) = view.drawing.clone().unzip();
         RenderInteractive::new(pointer)
             .with_semantics(self.semantics_part(
                 view,
@@ -1066,6 +1082,7 @@ impl InteractiveNodeState {
             ))
             .with_mouse(self.mouse_part(view, ctx, shown.and_then(RenderInteractive::mouse)))
             .with_anchor(self.focus.is_some().then(|| self.anchor.clone()))
+            .with_drawing(painter, order.unwrap_or_default())
             .with_focus_ring(ring.then(|| style.unwrap_or(FocusRingStyle::BUILT_IN)))
     }
 

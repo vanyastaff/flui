@@ -13,7 +13,7 @@ use flui_rendering::{
 
 use crate::subscription::RenderSubscription;
 
-/// What a painter that arrives, leaves or tells of a change marks: it draws, and may describe
+/// What a painter can mark: it draws, and may describe
 /// regions of what it drew.
 const PAINTER_MARKS: RenderUpdateImpact =
     RenderUpdateImpact::PAINT.union(RenderUpdateImpact::SEMANTICS);
@@ -31,20 +31,49 @@ pub(crate) struct PainterPart {
     /// The latest report that the painter's motion tracks rest: one that rests by then is not
     /// stated again. It outlives a replaced painter.
     settled: Option<TrackTime>,
+    /// What its object reads of the painter: a painter whose regions nobody asks for marks a paint
+    /// alone.
+    marks: RenderUpdateImpact,
 }
 
 impl PainterPart {
-    /// `painter`, not listened to yet.
+    /// `painter`, not listened to yet, in an object that reads both its picture and its regions.
     pub(crate) const fn new(painter: Rc<dyn CustomPainter>) -> Self {
         Self {
             listener: None,
             painter,
             settled: None,
+            marks: PAINTER_MARKS,
         }
     }
 
     pub(crate) const fn painter(&self) -> &Rc<dyn CustomPainter> {
         &self.painter
+    }
+
+    /// The same, in an object that reads the picture alone.
+    pub(crate) const fn drawing_alone(mut self) -> Self {
+        self.marks = RenderUpdateImpact::PAINT;
+        self
+    }
+
+    /// Takes over the painter of `next`, to be listened to by the next [`listen`](Self::listen),
+    /// and answers what that marks. The replaced painter and its subscription are left in `next`.
+    ///
+    /// A comparison that panics leaves both as they are.
+    pub(crate) fn update(&mut self, next: &mut Self) -> RenderUpdateImpact {
+        if Rc::ptr_eq(&self.painter, &next.painter) {
+            return RenderUpdateImpact::NONE;
+        }
+        let impact = self.difference(&next.painter);
+        std::mem::swap(&mut self.painter, &mut next.painter);
+        std::mem::swap(&mut self.listener, &mut next.listener);
+        impact
+    }
+
+    /// Whether the painter is listened to.
+    pub(crate) const fn is_heard(&self) -> bool {
+        self.listener.is_some()
     }
 
     /// Shows `next` in place of `shown`, listened to for `node`, and answers what that marks.
@@ -58,7 +87,11 @@ impl PainterPart {
         node: Option<&LocalRenderInvalidationHandle>,
     ) -> RenderUpdateImpact {
         let mut failure = FirstPanic::new();
-        let impact = failure.contain(|| change(shown.as_ref().map(Self::painter), next.as_ref()));
+        let impact = failure.contain(|| match (&*shown, &next) {
+            (None, None) => RenderUpdateImpact::NONE,
+            (Some(shown), Some(next)) => shown.difference(next),
+            (Some(_), None) | (None, Some(_)) => PAINTER_MARKS,
+        });
         let Some(impact) = impact else {
             failure.retire(next);
             failure.resume();
@@ -92,7 +125,7 @@ impl PainterPart {
         failure: &mut FirstPanic,
     ) {
         self.listener =
-            RenderSubscription::subscribe(|| self.painter.repaint(), node, PAINTER_MARKS, failure);
+            RenderSubscription::subscribe(|| self.painter.repaint(), node, self.marks, failure);
     }
 
     /// Ends the subscription, on the listenable it was made on.
@@ -112,30 +145,24 @@ impl PainterPart {
     pub(crate) fn paint<A: Arity>(&self, ctx: &mut PaintContext<'_, A>) {
         CustomPaintContext::paint_with(ctx, self.painter.as_ref(), self.settled);
     }
-}
 
-/// What a painter in place of another marks, painting and semantics apart.
-fn change(
-    shown: Option<&Rc<dyn CustomPainter>>,
-    next: Option<&Rc<dyn CustomPainter>>,
-) -> RenderUpdateImpact {
-    let (shown, next) = match (shown, next) {
-        (None, None) => return RenderUpdateImpact::NONE,
-        (Some(shown), Some(next)) => (shown, next),
-        _ => return PAINTER_MARKS,
-    };
-    if Rc::ptr_eq(shown, next) {
-        return RenderUpdateImpact::NONE;
+    /// What `next` in place of the shown painter marks, painting and semantics apart.
+    fn difference(&self, next: &Rc<dyn CustomPainter>) -> RenderUpdateImpact {
+        if Rc::ptr_eq(&self.painter, next) {
+            return RenderUpdateImpact::NONE;
+        }
+        if !crate::dynamic_type::same_concrete_type(&*self.painter, &**next) {
+            return self.marks;
+        }
+        let mut impact = RenderUpdateImpact::NONE;
+        if next.should_repaint(self.painter.as_ref()) {
+            impact |= RenderUpdateImpact::PAINT;
+        }
+        if self.marks.needs_semantics_update()
+            && next.should_rebuild_semantics(self.painter.as_ref())
+        {
+            impact |= RenderUpdateImpact::SEMANTICS;
+        }
+        impact
     }
-    if !crate::dynamic_type::same_concrete_type(&**shown, &**next) {
-        return PAINTER_MARKS;
-    }
-    let mut impact = RenderUpdateImpact::NONE;
-    if next.should_repaint(shown.as_ref()) {
-        impact |= RenderUpdateImpact::PAINT;
-    }
-    if next.should_rebuild_semantics(shown.as_ref()) {
-        impact |= RenderUpdateImpact::SEMANTICS;
-    }
-    impact
 }

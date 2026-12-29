@@ -497,6 +497,7 @@ fn ink_feedback_contracts() {
         (
             "ink_ripple::a wave the scene does not show ends too",
             ink_ripple::a_wave_the_scene_does_not_show_ends_too,
+            ink_ripple::ink_over_child_covers_a_photo,
         ),
         (
             "ink_ripple::the state layer takes up a press that outlives its wave",

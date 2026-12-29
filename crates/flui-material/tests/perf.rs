@@ -93,7 +93,7 @@ fn every_baseline_file_is_a_scenario() {
 }
 
 /// What an `InkWell` adds to the `Text` it holds: its behaviours on the
-/// interactive node, and its ink, an idle `CustomPaint`.
+/// interactive node, which paints its ink too.
 #[test]
 fn perf_ink_well_over_text() {
     let (cost, _baseline) = held_to_baseline(
@@ -105,11 +105,10 @@ fn perf_ink_well_over_text() {
                 .boxed()
         }),
     );
-    // The well's element, its node's element and the ink's; the node's
-    // render object and the ink's.
+
     assert!(cost.elements <= 3, "a well adds {} elements", cost.elements);
     assert!(
-        cost.render_nodes <= 2,
+        cost.render_nodes <= 1,
         "a well adds {} render nodes",
         cost.render_nodes
     );

@@ -53,6 +53,13 @@ impl Sampling {
         self.postponed
     }
 
+    /// Where application code run by the reading leaves its panic, for [`finish`](Self::finish) to
+    /// raise.
+    #[doc(hidden)]
+    pub const fn failure(&mut self) -> &mut FirstPanic {
+        &mut self.failure
+    }
+
     /// Raises the first panic of the animations read, once all of them were.
     ///
     /// # Panics

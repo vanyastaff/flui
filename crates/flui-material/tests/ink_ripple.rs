@@ -14,10 +14,11 @@
 use std::time::Duration;
 
 use flui_material::{InkWell, RippleConfiguration, RippleScope, StateLayerAlpha, Theme, ThemeData};
-use flui_objects::RenderCustomPaint;
+use flui_objects::RenderInteractive;
 use flui_protocol::client::Connection as _;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{PointerButton, PointerDevice, STEP};
+use flui_rendering::layout::Mounted;
 use flui_sdk::animation::MotionOverride;
 use flui_sdk::geometry::{Point, Rect};
 use flui_sdk::painting::styling::Color;
@@ -26,8 +27,8 @@ use flui_sdk::platform::{MotionPreference, SystemPreferences};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, GestureDetector, OverflowBox, Row, SizedBox, Text, WidgetState, WidgetStateProperty,
-    WidgetStatesController,
+    Align, ColoredBox, GestureDetector, OverflowBox, Row, SizedBox, Text, WidgetState,
+    WidgetStateProperty, WidgetStatesController,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
@@ -717,8 +718,9 @@ pub fn a_settled_well_detaches_its_painter() {
 pub fn a_hover_fades_with_no_frame_of_the_tree() {
     let mut t = mount(tinted(well()));
     let painted = |t: &mut Tester| {
-        let painters =
-            (t.frame()).read_all::<RenderCustomPaint, bool>(|node| node.painter().is_some());
+        let painters = (t.frame()).read_all::<Mounted<RenderInteractive>, bool>(|node| {
+            node.configuration().painter().is_some()
+        });
         painters.into_iter().any(|(_, painted)| painted)
     };
     assert!(!painted(&mut t));
@@ -785,7 +787,9 @@ pub fn a_wave_grows_and_fades_with_no_frame_of_the_tree() {
 
     t.pump_for(ms(100));
     t.pump_for(ms(16));
-    let painters = (t.frame()).read_all::<RenderCustomPaint, bool>(|node| node.painter().is_some());
+    let painters = (t.frame()).read_all::<Mounted<RenderInteractive>, bool>(|node| {
+        node.configuration().painter().is_some()
+    });
     assert!(
         painters.iter().all(|(_, painted)| !painted),
         "the painter came off"
@@ -811,9 +815,51 @@ pub fn a_slowed_clock_animates_the_wave_in_the_tree() {
     t.finish();
 }
 
+/// Ink over a child that paints its whole box is painted after it, and ink under it before it:
+/// the one is seen and the other is covered.
+///
+/// Red-check: leave the order out, and the ink lies under the photo.
+/// ```diff
+/// src/ink_well.rs
+/// -            node = node.drawing(Rc::new(painter), view.ink);
+/// +            node = node.drawing(Rc::new(painter), PaintOrder::UnderChild);
+/// ```
+pub fn ink_over_child_covers_a_photo() {
+    const PHOTO: Color = Color::BLUE;
+    for over in [false, true] {
+        let photo = ColoredBox::new(PHOTO).child(labelled());
+        let mut well = InkWell::new().child(photo).on_tap(|_| {});
+        if over {
+            well = well.ink_over_child();
+        }
+        let mut t = mount(tinted(well));
+        assert!(!attached(&mut t));
+        hover(&mut t, 50.0, 20.0);
+        down(&mut t, 50.0, 20.0);
+        t.pump_for(ms(300));
+        assert_eq!(waves(&mut t).len(), 1);
+        let shown = t.frame().shown_commands();
+        let photo = (shown.iter())
+            .position(
+                |shown| matches!(&shown.command.op, DrawOp::Rect { paint, .. } if paint.color == PHOTO),
+            )
+            .expect("the photo");
+        let wave = (shown.iter())
+            .position(|shown| matches!(shown.command.op, DrawOp::Circle { .. }))
+            .expect("the wave");
+        assert_eq!(photo < wave, over, "photo at {photo}, wave at {wave}");
+        lift(&mut t);
+        t.pump_for(ms(400));
+        assert!(!attached(&mut t), "the painter came off");
+        t.finish();
+    }
+}
+
 /// Whether a painter is attached.
 fn attached(t: &mut Tester) -> bool {
-    let painters = (t.frame()).read_all::<RenderCustomPaint, bool>(|node| node.painter().is_some());
+    let painters = (t.frame()).read_all::<Mounted<RenderInteractive>, bool>(|node| {
+        node.configuration().painter().is_some()
+    });
     painters.into_iter().any(|(_, painted)| painted)
 }
 
