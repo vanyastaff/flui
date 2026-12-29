@@ -1,6 +1,8 @@
 use flui::geometry::{Matrix4, Size};
+use flui::painting::paint::Image;
 use flui::painting::scene3d::{
-    Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d, Scene3d,
+    Camera3d, EnvironmentLight3d, EnvironmentMap, Mesh3d, MeshInstance3d, PbrMaterial,
+    PointLight3d, Scene3d,
 };
 use flui::prelude::*;
 use flui::widgets::{Center, ColoredBox, DragSlot, GestureDetector, Padding};
@@ -222,6 +224,68 @@ impl ViewState<CubeOfCards> for CubeOfCardsState {
     }
 }
 
+/// A room as a panorama: a dark floor, pale walls, and three windows of daylight.
+fn room() -> Image {
+    let (width, height) = (512_u32, 256_u32);
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for row in 0..height {
+        for column in 0..width {
+            let window = column % 170 > 90 && (60..120).contains(&row);
+            pixels.extend(match row {
+                _ if window => [255, 250, 235, 255],
+                0..150 => [92, 98, 110, 255],
+                _ => [46, 36, 30, 255],
+            });
+        }
+    }
+    Image::from_rgba8(width, height, pixels)
+}
+
+/// Three brass spheres in one room, polished, satin and matt: the first shows its windows, the
+/// last their light alone.
+#[derive(Clone, StatefulView)]
+struct Polished;
+
+struct PolishedState {
+    scene: Scene3d,
+}
+
+impl StatefulView for Polished {
+    type State = PolishedState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        let camera = Camera3d::perspective(
+            [0.0, 0.0, 5.0],
+            [0.0, 0.0, 0.0],
+            std::f64::consts::FRAC_PI_4,
+        );
+        let scene = Scene3d::new(camera).with_lights(Vec::new());
+        let scene = match EnvironmentMap::try_from_equirect(&room()) {
+            Ok(room) => scene.with_environment(EnvironmentLight3d::from_map(room, 1.0)),
+            Err(_) => scene,
+        };
+        let sphere = Mesh3d::uv_sphere(0.6, 64, 32);
+        let brass = Color::rgb(214, 170, 92);
+        let scene = [(-1.5, 0.05), (0.0, 0.3), (1.5, 0.8)].into_iter().fold(
+            scene,
+            |scene, (x, roughness)| {
+                scene.with_instance(MeshInstance3d::new(
+                    sphere.clone(),
+                    PbrMaterial::from_color(brass, roughness).metallic(1.0),
+                    Matrix4::translation(x, 0.0, 0.0),
+                ))
+            },
+        );
+        PolishedState { scene }
+    }
+}
+
+impl ViewState<Polished> for PolishedState {
+    fn build(&self, _view: &Polished, _ctx: &dyn BuildContext) -> impl IntoView {
+        stage::ground(220.0, Scene3dView::new(self.scene.clone()))
+    }
+}
+
 pub(super) const PAGE: Page = Page {
     slug: "scene3d-view",
     title: "Scene3dView",
@@ -243,6 +307,10 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "A cube of six live cards, turned by a drag",
             build: || CubeOfCards.boxed(),
+        },
+        Story {
+            name: "Polished, satin and matt brass in one room",
+            build: || Polished.boxed(),
         },
     ],
 };

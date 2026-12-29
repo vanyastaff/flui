@@ -38,7 +38,7 @@ const MAX_RADIANCE: f32 = 65_408.0;
 /// The surroundings of a scene as its surfaces reflect them: what a smooth metal mirrors, and what
 /// a rougher one sees of it, blurred by its lobe.
 ///
-/// Building one reads the whole image and filters it, some tens of milliseconds of work that no
+/// Building one reads the whole image and filters it, a tenth to half a second of work that no
 /// frame repeats: build it once, off the UI thread where the application has a worker, and hand
 /// clones to the scenes. A clone shares the texels.
 ///

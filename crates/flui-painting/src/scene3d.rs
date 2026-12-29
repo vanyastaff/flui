@@ -3,7 +3,7 @@
 //!
 //! Covers both directions of FLUI's unified 2D/3D pipeline:
 //! - **3D-in-2D** ([`Scene3d`]): PBR microfacet meshes, directional lights with
-//!   shadow maps, point and spot lights, spherical-harmonic image-based light,
+//!   shadow maps, point and spot lights, image-based light,
 //!   `.glb` assets, and live 2D [`DisplayList`](crate::DisplayList)
 //!   surfaces, drawn into an image of the scene's own at one or four samples.
 //! - **2D-in-3D** ([`CardScene3d`], [`Card3d`]): 2D `DisplayList` and `Image`
