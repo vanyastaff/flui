@@ -22,6 +22,8 @@ use flui_platform::{
     ClipboardWritten, capability::Resolver,
 };
 
+#[cfg(any(target_os = "macos", test))]
+use super::read_and_wait;
 use super::{Queued, Requests, ServedClipboard, Task, clear_before_exit, refuse, report};
 use crate::host::{ExpiredClear, ExpiredEntry};
 
@@ -113,6 +115,12 @@ impl QueuedClipboard {
 
     pub(crate) fn read(&self, ask: ClipboardAsk, answer: Resolver<ClipboardPayloadRead>) {
         self.submit(Task::read(ask, answer));
+    }
+
+    /// Read `ask` while the calling thread, never the owner's, waits for its answer.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn wait_for(&self, ask: ClipboardAsk) -> ClipboardPayloadRead {
+        read_and_wait(ask, |task| self.submit(task))
     }
 
     pub(crate) fn write(&self, write: ClipboardWrite, answer: Resolver<ClipboardWritten>) {
@@ -224,6 +232,9 @@ mod tests {
             owner.settle_within(&mut cleared, within),
             Some(Ok(ExpiredClear::Cleared))
         );
+        // A drop's read waits for the same thread on one of its own.
+        let ask = ClipboardAsk::new(vec![ClipboardFormat::Html], TransferLimits::default());
+        assert_eq!(pasteboard.wait_for(ask), Ok(None));
         assert_eq!(
             pasteboard.clear_expired_before_exit(within),
             ExpiredClear::Cleared

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::{
     paint::{Image, Path},
-    styling::Color,
+    styling::{Color, MeshGradient},
 };
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Rect};
 
@@ -463,6 +463,16 @@ pub enum DrawOp {
         paint: Arc<Paint>,
     },
 
+    /// Fill a box with a mesh gradient.
+    MeshGradient {
+        /// The box the units of the gradient's points span.
+        rect: Rect<f64>,
+        /// The points and their colours.
+        mesh: PayloadId<MeshGradient>,
+        /// Its alpha and its blend mode.
+        paint: Arc<Paint>,
+    },
+
     /// Fill entire canvas with a color (respects clipping).
     Color {
         /// Color to fill with.
@@ -551,6 +561,7 @@ impl DrawOp {
             Self::ImageNineSlice { placement, .. } => Some(placement.index()),
             Self::Texture { placement, .. } => Some(placement.index()),
             Self::Vertices { mesh, .. } => Some(mesh.index()),
+            Self::MeshGradient { mesh, .. } => Some(mesh.index()),
             Self::Atlas { atlas, .. } => Some(atlas.index()),
             Self::Spatial { spatial, .. } => Some(spatial.index()),
             Self::ImageFiltered { filter, .. } => Some(filter.index()),
@@ -602,6 +613,7 @@ impl DrawOp {
                 *placement = PayloadId::at(map(placement.index()));
             }
             Self::Vertices { mesh, .. } => *mesh = PayloadId::at(map(mesh.index())),
+            Self::MeshGradient { mesh, .. } => *mesh = PayloadId::at(map(mesh.index())),
             Self::Atlas { atlas, .. } => *atlas = PayloadId::at(map(atlas.index())),
             Self::Spatial { spatial, .. } => *spatial = PayloadId::at(map(spatial.index())),
             Self::ImageFiltered { filter, .. } => *filter = PayloadId::at(map(filter.index())),

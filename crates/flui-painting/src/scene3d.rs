@@ -3,7 +3,7 @@
 //!
 //! Covers both directions of FLUI's unified 2D/3D pipeline:
 //! - **3D-in-2D** ([`Scene3d`]): PBR microfacet meshes, directional lights with
-//!   shadow maps, point and spot lights, spherical-harmonic image-based light,
+//!   shadow maps, point and spot lights, image-based light,
 //!   `.glb` assets, and live 2D [`DisplayList`](crate::DisplayList)
 //!   surfaces, drawn into an image of the scene's own at one or four samples.
 //! - **2D-in-3D** ([`CardScene3d`], [`Card3d`]): 2D `DisplayList` and `Image`
@@ -13,6 +13,7 @@
 
 mod bvh;
 mod camera;
+mod environment_map;
 mod glb;
 mod light;
 mod mesh;
@@ -24,6 +25,7 @@ mod surface;
 
 pub use bvh::{CardHit, MeshBvh, MeshHit, Ray3d, SceneHit};
 pub use camera::{Camera3d, Projection3d};
+pub use environment_map::EnvironmentMap;
 pub use glb::{GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES};
 pub use light::{MAX_PUNCTUAL_LIGHTS, PointLight3d, PunctualLight3d, SpotLight3d};
 pub use mesh::{Mesh3d, MeshError, Vertex3d};
