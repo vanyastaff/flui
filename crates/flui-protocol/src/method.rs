@@ -14,7 +14,7 @@
 //! driver composes it from the agent's methods and its lane (ADR-0238 §5).
 //!
 //! The rest of the design's table joins as its tasks land: the OS lanes (`os.*`,
-//! `device.*`), pixel baselines, recording and traces, layout facts, the other
+//! `device.*`), pixel baselines, recording and traces, layout snapshots, the other
 //! audits, review and reports, and devices.
 
 use std::fmt;
@@ -188,6 +188,7 @@ pub const GROUPS: &[(&str, GroupKind)] = &[
     ("events", GroupKind::Instrument),
     ("input", GroupKind::Instrument),
     ("inspect", GroupKind::Examination),
+    ("layout", GroupKind::Examination),
     ("overlay", GroupKind::Instrument),
     ("perf", GroupKind::Instrument),
     ("recording", GroupKind::Instrument),
@@ -362,6 +363,14 @@ impl Addressed for crate::input::InputParams {
 }
 
 impl Addressed for crate::act::ActionabilityParams {
+    fn window(&self) -> Option<WindowId> {
+        Some(self.element.window)
+    }
+
+    fn address(&mut self, _: WindowId) {}
+}
+
+impl Addressed for crate::layout::ExplainParams {
     fn window(&self) -> Option<WindowId> {
         Some(self.element.window)
     }
@@ -741,6 +750,12 @@ macro_rules! __method_table {
             /// The widget (element) tree.
             InspectWidgetTree = "inspect.widget_tree", Agent(window), ReadOnly, leaves nothing, Inspect,
                 $crate::inspect::InspectParams => $crate::inspect::InspectReading;
+            /// Where an element stands and by whose doing: how far its label is off the centre of the
+            /// box drawn around it, the gaps between it and its neighbours, and which padding, alignment
+            /// or spacing of which source line made each. Measured in the frame, so nothing is read off
+            /// a picture. With `to`, how it stands to another element.
+            LayoutExplain = "layout.explain", Agent(window), ReadOnly, leaves nothing, Layout,
+                $crate::layout::ExplainParams => $crate::layout::LayoutReading;
             /// Choose which overlays a window's frames carry: the damage, what was recorded and
             /// the layers' bounds.
             OverlaySetDebugOverlays = "overlay.set_debug_overlays", Agent(window), Annotates, leaves nothing, Control,

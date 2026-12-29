@@ -258,6 +258,15 @@ impl PipelineOwner {
         Some(PresentedPlacement { transform, clip })
     }
 
+    /// The box `parent_id` clips its child in `slot` to, in the window, its ancestors' clips aside.
+    /// `None` where it clips nothing.
+    pub(crate) fn clip_on_child(&self, parent_id: RenderId, slot: usize) -> Option<Rect> {
+        let parent = self.render_tree.get(parent_id)?;
+        let local = approximate_paint_clip(parent, slot, parent.laid_out_size()?)?;
+        let placement = self.presented_placement(parent_id)?;
+        Some(map_rect(&placement.transform, local).unwrap_or(Rect::ZERO))
+    }
+
     /// Composes the transform the last composite resolved for follower `id` (a
     /// `CompositedTransformFollower` placed against its leader), the same placement the
     /// engine paints its subtree with and hit-testing applies.
@@ -282,7 +291,7 @@ fn approximate_paint_clip(node: &RenderNode, slot: usize, size: Size) -> Option<
 /// Where the page of a popup laid out at `transform` stands: its corner where that puts it, and
 /// no scale or turn, since the ancestors' transforms are not drawn on the popup's surface
 /// (ADR-0536 §5). `None` where the corner has no finite place.
-pub(super) fn popup_placement(transform: &Matrix4) -> Option<Matrix4> {
+pub(crate) fn popup_placement(transform: &Matrix4) -> Option<Matrix4> {
     let (x, y) = transform.project_plane_point(0.0, 0.0)?;
     (x.is_finite() && y.is_finite()).then(|| Matrix4::translation(x, y, 0.0))
 }

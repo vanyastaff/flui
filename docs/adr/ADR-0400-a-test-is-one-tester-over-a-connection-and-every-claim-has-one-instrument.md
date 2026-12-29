@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-24)
 - **Date:** 2026-11-24
+- **Revised:** 2026-12-29 (§5: the instrument of a place, [ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md))
 - **Amended:** 2026-12-12, §7: a window the application closed is settled on the host's own
   list and not audited, since no agent answers for it and it holds no tree.
 - **Supersedes in part:**
@@ -506,6 +507,7 @@ measured state.
 |-------|------------|------------------------------------------------------|
 | Behaviour | `Tester::expect(&find, matcher)` | `expect(finder, matcher)`, `matchers.dart:46`; the matcher is wire data with one evaluator, and it holds once the condition is first true (§2) |
 | Geometry | `Tester::rect` on every connection, `Frame::geometry::<R>` in process | `getRect`, `rectMoreOrLessEquals`; the protocol's `LogicalRect` gains `approx_eq` for the tolerance |
+| A place (off centre, a gap) and whose doing it is | `Tester::explain`, `Tester::explain_against` on every connection ([ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md)) | none: `getCenter` and a subtraction |
 | Paint | `Frame::draw_commands -> DrawList`; `FrameRun::paint()` at the render-object depth | `paints`, `mock_canvas.dart:54`; no pattern language: Rust over an owned list |
 | A render object's field | `Frame::read::<R, T>` | `renderObject<T>`, `controller.dart:987`; by `TypeId`, never a name, never on the wire |
 | Pixels | `Settled::golden` (§6) | `matchesGoldenFile`, `matchers.dart:589` |

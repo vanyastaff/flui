@@ -116,6 +116,8 @@ pub(crate) struct RunData {
     pub(crate) synthesis: Synthesis,
     pub(crate) fill: Option<OwnFill>,
     pub(crate) baseline: f32,
+    /// How far above the baseline of its line it stands: a superscript does.
+    pub(crate) raised: f32,
     pub(crate) glyphs: Range<u32>,
 }
 
@@ -200,6 +202,32 @@ impl fmt::Display for PrintedSpan<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// Where the letters of a paragraph stand ([`ShapedParagraph::letters`]), relative to its top-left.
+///
+/// The line boxes keep room for accents and descenders, and as much of it as each face asks, so a
+/// text centred by them can stand off centre to the eye. This is the box a design tool trims a text
+/// to, CSS's `text-box: trim-both cap alphabetic`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Letters {
+    /// The first glyph's pen.
+    pub left: f64,
+    /// The end of the last glyph's advance.
+    pub right: f64,
+    /// The top of the capitals of the first line and the baseline of the last. `None` for icons, and
+    /// where no face on the first line tells a capital's height.
+    pub down: Option<(f64, f64)>,
+}
+
+impl Letters {
+    /// The box of them; `None` where [`Self::down`] is.
+    #[must_use]
+    pub fn rect(&self) -> Option<Rect<f64>> {
+        let (top, bottom) = self.down?;
+        Some(Rect::from_ltrb(self.left, top, self.right, bottom))
     }
 }
 
@@ -294,6 +322,75 @@ impl ShapedParagraph {
     pub fn ink_bounds(&self) -> Option<Rect<f64>> {
         let lead = Offset::new(0.0, f64::from(self.lead));
         self.ink.map(|ink| ink.rect().translate_offset(lead))
+    }
+
+    /// Where the letters stand, relative to the paragraph's top-left. `None` for a text with no
+    /// glyph but blanks.
+    #[must_use]
+    pub fn letters(&self) -> Option<Letters> {
+        use skrifa::instance::{LocationRef, NormalizedCoord, Size as FontSize};
+        use skrifa::{FontRef, GlyphId, MetadataProvider as _};
+
+        const PRIVATE_USE: std::ops::RangeInclusive<char> = '\u{e000}'..='\u{f8ff}';
+        let is_icon = |c: char| PRIVATE_USE.contains(&c) || c >= '\u{f0000}';
+        let is_words = self.text.chars().any(|c| !c.is_whitespace() && !is_icon(c));
+        // A superscript stands off the line the words are on (ADR-0580).
+        let on_its_line = |run: &RunData| run.raised.abs() < 0.01;
+        let mut across: Option<(f64, f64)> = None;
+        // The capitals' tops and the baseline of the first line that holds letters, and the
+        // baseline of the last.
+        let mut first: Option<(f32, Option<f64>)> = None;
+        let mut last = f64::NEG_INFINITY;
+        for run in self.runs() {
+            let bytes = (**run.face().blob().bytes()).as_ref();
+            let font = FontRef::from_index(bytes, run.face().index).ok()?;
+            let coords: SmallVec<[NormalizedCoord; 4]> = run
+                .coords()
+                .iter()
+                .map(|&coord| NormalizedCoord::from_bits(coord))
+                .collect();
+            let (size, at) = (FontSize::new(run.font_size()), LocationRef::new(&coords));
+            let advances = font.glyph_metrics(size, at);
+            let blank = font.charmap().map(' ');
+            let mut has_letters = false;
+            for glyph in run.glyphs() {
+                let id = GlyphId::from(glyph.id);
+                if Some(id) == blank {
+                    continue;
+                }
+                has_letters = true;
+                let start = f64::from(glyph.x);
+                let end = start + f64::from(advances.advance_width(id).unwrap_or(0.0));
+                across = Some(across.map_or((start, end), |(left, right)| {
+                    (left.min(start), right.max(end))
+                }));
+            }
+            if !has_letters || !on_its_line(run.data) {
+                continue;
+            }
+            let baseline = run.baseline();
+            last = last.max(f64::from(baseline));
+            // A face of symbols or of another script may tell none.
+            let height = font.metrics(size, at).cap_height;
+            let top = height.map(|height| f64::from(baseline) - f64::from(height));
+            first = match first {
+                Some((line, highest)) if line < baseline => Some((line, highest)),
+                Some((line, highest)) if line <= baseline => {
+                    Some((line, highest.into_iter().chain(top).reduce(f64::min)))
+                }
+                _ => Some((baseline, top)),
+            };
+        }
+        let (left, right) = across?;
+        let down = first
+            .filter(|_| is_words)
+            .and_then(|(_, top)| Some((top?, last)))
+            .filter(|(top, bottom)| top.is_finite() && top < bottom);
+        (left.is_finite() && left < right && right.is_finite()).then_some(Letters {
+            left,
+            right,
+            down,
+        })
     }
 
     /// One line per span naming what reached the shaper (family, weight,
@@ -595,7 +692,7 @@ mod tests {
     use super::ShapedParagraph;
     use crate::parley_text::ParagraphSpec;
     use crate::text_layout::{FontCollection, TextContext};
-    use crate::typography::{Hyphens, TextAlign, TextOverflow};
+    use crate::typography::{BaselineShift, Hyphens, TextAlign, TextOverflow, TextStyle};
 
     /// Lines moved down their box are found where they were moved to, and ink there.
     #[test]
@@ -637,5 +734,84 @@ mod tests {
             assert_eq!(between(&lowered, top + 300.0), found, "from {top}");
         }
         assert_eq!(lowered.runs_between(0.0, 200.0).len(), 0);
+    }
+
+    /// The letters are as wide as their advances and as tall as from a capital's top to the last
+    /// baseline, wherever a wide box puts the line; blank text and icons have none.
+    #[test]
+    fn letters_are_measured_from_the_capitals_to_the_baseline() {
+        let shape = |text: &'static str, align| {
+            TextContext::new(&FontCollection::new())
+                .shape(&ParagraphSpec {
+                    font_weight_adjustment: 0,
+                    spans: &[(text.into(), None)],
+                    inline_boxes: &[],
+                    default_style: None,
+                    font_size: 100.0,
+                    max_width: Some(1000.0),
+                    min_width: 1000.0,
+                    text_align: align,
+                    line_height: None,
+                    language: None,
+                    direction: TextDirection::Ltr,
+                    max_lines: None,
+                    wrap: true,
+                    overflow: TextOverflow::Visible,
+                    hyphens: Hyphens::Manual,
+                    max_height: None,
+                })
+                .expect("the text shapes")
+                .to_shaped()
+                .letters()
+                .and_then(|letters| letters.rect())
+        };
+        let one = shape("Save", TextAlign::Left).expect("letters");
+        assert_eq!(one.left(), 0.0);
+        assert!(
+            (60.0..80.0).contains(&one.height()),
+            "a capital of 100 px type: {one:?}"
+        );
+        let accented = shape("Ögj", TextAlign::Left).expect("letters");
+        assert_eq!(accented.top(), one.top(), "marks and tails do not count");
+        assert_eq!(accented.bottom(), one.bottom());
+
+        let centred = shape("Save", TextAlign::Center).expect("letters");
+        assert!((centred.center().x - 500.0).abs() < 1.0, "{centred:?}");
+        assert!((centred.width() - one.width()).abs() < 1.0, "{centred:?}");
+
+        let trailing = shape("Save   ", TextAlign::Left).expect("letters");
+        assert!((trailing.width() - one.width()).abs() < 1.0, "{trailing:?}");
+        let two = shape("Save\nSave", TextAlign::Left).expect("letters");
+        assert_eq!(two.top(), one.top());
+        assert!(two.bottom() > one.bottom() + 100.0, "{two:?}");
+
+        let raised = TextStyle::new().with_baseline_shift(Some(BaselineShift::Em(0.4)));
+        let spans = [("Save".into(), None), ("2".into(), Some(raised))];
+        let power = TextContext::new(&FontCollection::new())
+            .shape(&ParagraphSpec::new(&spans, 100.0, TextDirection::Ltr))
+            .expect("the text shapes")
+            .to_shaped()
+            .letters()
+            .and_then(|letters| letters.rect())
+            .expect("letters");
+        assert_eq!(power.height(), one.height(), "a superscript is on no line");
+        assert!(
+            power.width() > one.width() + 20.0,
+            "and is a letter: {power:?}"
+        );
+
+        assert_eq!(shape("   ", TextAlign::Left), None);
+        assert_eq!(shape("\u{e145}", TextAlign::Left), None);
+        let icon = TextContext::new(&FontCollection::new())
+            .shape(&ParagraphSpec::new(
+                &[("\u{e145}".into(), None)],
+                100.0,
+                TextDirection::Ltr,
+            ))
+            .expect("the icon shapes")
+            .to_shaped()
+            .letters()
+            .expect("an icon is as wide as its advance");
+        assert!(icon.right > icon.left && icon.down.is_none(), "{icon:?}");
     }
 }
