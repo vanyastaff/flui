@@ -14,6 +14,7 @@
 use std::time::Duration;
 
 use flui_material::{InkWell, RippleConfiguration, RippleScope, StateLayerAlpha, Theme, ThemeData};
+use flui_objects::RenderCustomPaint;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{PointerButton, PointerDevice, STEP};
 use flui_sdk::animation::MotionOverride;
@@ -23,7 +24,8 @@ use flui_sdk::painting::{Alignment, DrawOp};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, GestureDetector, OverflowBox, Row, SizedBox, Text, WidgetState, WidgetStatesController,
+    Align, GestureDetector, OverflowBox, Row, SizedBox, Text, WidgetState, WidgetStateProperty,
+    WidgetStatesController,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
@@ -118,6 +120,8 @@ enum Ink {
 fn ink(t: &mut Tester) -> Vec<Ink> {
     let mut clips: Vec<Option<Rect>> = vec![None];
     let mut painted = Vec::new();
+    // White ink takes the colour of the tint around it.
+    let mut tints = t.frame().tints().into_iter();
     let clip_to = |current: Option<Rect>, bounds: Rect| match current {
         Some(clip) => Some(
             clip.intersect(&bounds)
@@ -153,10 +157,27 @@ fn ink(t: &mut Tester) -> Vec<Ink> {
                 *clips.last_mut().expect("BUG: a clip level exists") =
                     clip_to(current, to_root(bounds));
             }
-            DrawOp::Rect { rect, paint } if tinted(paint.color) => painted.push(Ink::Layer {
-                alpha: f64::from(paint.color.opacity()),
-                visible: clip_to(current, to_root(*rect)),
-            }),
+            DrawOp::RRect { rrect, paint }
+                if tinted(paint.color) || paint.color == Color::WHITE =>
+            {
+                let color = if paint.color == Color::WHITE {
+                    let color = tints.next().expect("white ink stands in a tint");
+                    assert!(
+                        color.is_transparent() || color.red_f32() > 0.99,
+                        "{color:?}"
+                    );
+                    color
+                } else {
+                    paint.color
+                };
+                let rrect = command.payload(*rrect);
+                let bounds =
+                    Rect::from_ltwh(rrect.left(), rrect.top(), rrect.width(), rrect.height());
+                painted.push(Ink::Layer {
+                    alpha: f64::from(color.opacity()),
+                    visible: clip_to(current, to_root(bounds)),
+                });
+            }
             DrawOp::Circle {
                 center,
                 radius,
@@ -582,7 +603,7 @@ pub fn a_well_without_a_frame_clock_shows_the_pressed_layer() {
         .draw_ops()
         .into_iter()
         .filter_map(|command| match command.op {
-            DrawOp::Rect { paint, .. } if paint.color.with_opacity(1.0) == TINT => {
+            DrawOp::RRect { paint, .. } if paint.color.with_opacity(1.0) == TINT => {
                 Some(f64::from(paint.color.opacity()))
             }
             _ => None,
@@ -618,6 +639,135 @@ pub fn a_settled_well_detaches_its_painter() {
     t.pump_for(ms(300));
     t.pump_for(ms(16));
     assert_eq!(ops(&mut t), idle, "a settled wave leaves nothing behind");
+    t.finish();
+}
+
+/// The layer fades out of a hover with no frame from the tree, comes back from the colour shown
+/// where the pointer returns midway, and stays once the first fade's end has passed; a fade that
+/// runs to its end takes the painter off.
+///
+/// Red-check: do not hand the report on, and the painter stays.
+/// ```diff
+/// src/ripple.rs
+/// -        self.indication.layer_settled(at);
+/// +        let _ = at;
+/// ```
+/// Red-check: take the target for what is shown, and the fade is cut at its start.
+/// ```diff
+/// src/ripple.rs
+/// -                !layer.target().is_transparent() || !layer.value().is_transparent()
+/// +                !layer.target().is_transparent()
+/// ```
+pub fn a_hover_fades_with_no_frame_of_the_tree() {
+    let mut t = mount(tinted(well()));
+    let painted = |t: &mut Tester| {
+        let painters =
+            (t.frame()).read_all::<RenderCustomPaint, bool>(|node| node.painter().is_some());
+        painters.into_iter().any(|(_, painted)| painted)
+    };
+    assert!(!painted(&mut t));
+    hover(&mut t, 50.0, 20.0);
+    t.pump_for(ms(100));
+    assert_close(layers(&mut t)[0], 0.08, "the hover");
+
+    hover(&mut t, 500.0, 500.0);
+    t.pump_for(ms(50));
+    let fading = layers(&mut t);
+    assert!(
+        matches!(fading[..], [alpha] if 0.02 < alpha && alpha < 0.07),
+        "part of the way out: {fading:?}"
+    );
+    assert_eq!(t.frame().report().pipeline.frames_produced, 0);
+
+    hover(&mut t, 50.0, 20.0);
+    t.pump_for(ms(300));
+    assert_close(layers(&mut t)[0], 0.08, "the hover again");
+
+    hover(&mut t, 500.0, 500.0);
+    t.pump_for(ms(300));
+    assert!(!painted(&mut t), "the painter came off");
+    t.finish();
+}
+
+/// The state layer at rest, `None` while it moves.
+fn resting(t: &mut Tester) -> Option<Color> {
+    assert!(t.frame().tints().len() <= 1);
+    if !t.frame().tints().is_empty() {
+        return None;
+    }
+    t.frame()
+        .draw_list()
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::RRect { paint, .. } => Some(paint.color),
+            _ => None,
+        })
+}
+
+/// A state of another colour is entered in its own time at an equal strength, and left through the
+/// colours between: 45 ms to a drag, 150 ms back to the hover.
+///
+/// Red-check: tell an entry by the strength of the colour, and the drag is on its way at 100 ms.
+/// ```diff
+/// src/ripple.rs
+/// -            let entered = strength(effective) >= strength(self.layer_states_shown.get());
+/// +            let entered = target.opacity() > layer.value().opacity();
+/// ```
+pub fn a_state_of_another_colour_is_entered_in_its_own_time() {
+    let (hovered, dragged) = (Color::BLUE.with_opacity(0.1), Color::RED.with_opacity(0.1));
+    let states = WidgetStatesController::default();
+    let mut t = mount(well().states_controller(states.clone()).overlay_color(
+        WidgetStateProperty::resolve_with(move |states| {
+            if states.contains_state(WidgetState::Dragged) {
+                Some(dragged)
+            } else {
+                (states.contains_state(WidgetState::Hovered)).then_some(hovered)
+            }
+        }),
+    ));
+    states.update(WidgetState::Hovered, true);
+    t.pump_for(ms(100));
+    assert_eq!(resting(&mut t), Some(hovered));
+    states.update(WidgetState::Dragged, true);
+    t.pump_for(ms(100));
+    assert_eq!(resting(&mut t), Some(dragged));
+
+    states.update(WidgetState::Dragged, false);
+    t.pump_for(ms(75));
+    let [between] = t.frame().tints()[..] else {
+        panic!("a moving layer");
+    };
+    assert!(
+        between.red_f32() > 0.1 && between.blue_f32() > 0.1,
+        "{between:?}"
+    );
+    t.pump_for(ms(100));
+    assert_eq!(resting(&mut t), Some(hovered));
+    t.finish();
+}
+
+/// A hover is entered in its own time after a stronger state that showed nothing.
+///
+/// Red-check: remember the states whose colour is none, and the hover is on its way at 40 ms.
+pub fn a_hover_after_a_state_that_shows_nothing_is_entered_in_its_own_time() {
+    let hovered = Color::BLUE.with_opacity(0.1);
+    let states = WidgetStatesController::default();
+    let mut t = mount(well().states_controller(states.clone()).overlay_color(
+        WidgetStateProperty::resolve_with(move |states| {
+            (states.contains_state(WidgetState::Hovered)).then_some(hovered)
+        }),
+    ));
+    states.update(WidgetState::Hovered, true);
+    states.update(WidgetState::Dragged, true);
+    t.pump_for(ms(100));
+    assert_eq!(resting(&mut t), Some(hovered));
+    states.update(WidgetState::Hovered, false);
+    t.pump_for(ms(300));
+    assert_eq!(resting(&mut t), None);
+    states.update(WidgetState::Dragged, false);
+    states.update(WidgetState::Hovered, true);
+    t.pump_for(ms(40));
+    assert_eq!(resting(&mut t), Some(hovered));
     t.finish();
 }
 

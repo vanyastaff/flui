@@ -27,7 +27,7 @@ use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::pump::SampledClock;
 use flui_runtime::settledness::{HostHalf, TURNS_AT_ONE_INSTANT, Unsettled};
 use flui_runtime::sink::{FrameSettlement, FrameSink, Settled, SubmitVerdict};
-use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
+use flui_runtime::ui_runtime::{RuntimeHostServices, TurnDue, UiRuntime};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook};
 
@@ -656,6 +656,45 @@ fn a_presentation_whose_sink_is_full_is_named_for_no_frame() {
         )),
         "the in-flight floor, of its window: {named:?}"
     );
+}
+
+/// An animation of a presentation whose sink is full waits for the sink: no turn draws its next
+/// step, so the loop is not told to run one, and once a frame settles the next turn is a frame.
+///
+/// Fails against a list that names the ticker for the next turn whatever the sink holds (a loop
+/// that sleeps by it never does while the raster side draws).
+#[test]
+fn an_animation_whose_sink_is_full_waits_for_a_settlement() {
+    let clock = ManualClock::new();
+    let runtime = &mut crate::owner_publication::runtime_with(
+        Arc::new(|| {}),
+        flui_scheduler::ClockSource::Manual(clock.clone()),
+        |host| host.with_floor_owed(|_| false),
+    );
+    runtime
+        .attach_root_widget(&flui_widgets::ActivityIndicator::new())
+        .expect("mount an indicator that turns for ever");
+    let mut half = Unsettled::new(clock.now());
+    let mut sink = Queueing::default();
+    assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame);
+    let _ = runtime.pump(&mut SampledClock(clock.now()), &mut sink);
+    assert_eq!(sink.0.len(), 1, "the frame is in flight");
+
+    assert_eq!(runtime.turn_due(&mut half), TurnDue::Nothing);
+    assert!(
+        half.causes()
+            .any(|cause| cause.reason == UnsettledReason::Ticker
+                && cause.cleared_by == ClearedBy::Outside),
+        "the indicator still turns: {half:?}"
+    );
+    let address = flui_foundation::PresentationAddress {
+        ui_runtime_id: runtime.id(),
+        presentation_id: runtime.presentation_id(),
+    };
+    let drawn = FrameSettlement::new(address, sink.0[0], SubmitVerdict::Presented);
+    assert_eq!(runtime.settle_frame(drawn), Settled::Applied);
+    assert_eq!(runtime.turn_due(&mut half), TurnDue::Frame);
+    assert_eq!(half.wake(), Some(clock.now()));
 }
 
 /// The in-flight floor of a window counts only where its host owes it, in the runtime's half as

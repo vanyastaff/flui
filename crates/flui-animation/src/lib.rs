@@ -83,6 +83,7 @@
 //! [`Rc`]: std::rc::Rc
 //! [`Lerp`]: flui_foundation::geometry::Lerp
 
+#![forbid(unsafe_code)]
 #![cfg_attr(
     test,
     allow(

@@ -1,39 +1,13 @@
-//! `RenderFractionallySizedBox` — sizes the child as a fraction of the
-//! parent's available space, and aligns it inside the parent.
-//!
-//! # Scope
-//!
-//! Covers the non-overflow case (matching the `FractionallySizedBox` widget
-//! contract), with one deliberate rule on unbounded constraints (see
-//! *Design*).
-//!
-//! # Design
-//!
-//! * Fraction factors are typed via [`FractionFactor`], a newtype that
-//!   forbids negative values at the API boundary rather than silently
-//!   zeroing them out at runtime.
-//! * `width_factor`/`height_factor` are `Option<FractionFactor>` —
-//!   `None` means "inherit the parent constraint" without overloading `0.0`
-//!   as a magic sentinel.
-//! * Alignment uses [`flui_painting::Alignment`] (`x`,`y` ∈ `[-1, 1]`) rather
-//!   than the painting-side parallel definition, keeping the alignment
-//!   math consistent with `RenderTransform` / `RenderCenter`.
-//! * **Unbounded axes:** on a factored axis whose incoming `max` is
-//!   unbounded, the child is sized as `parent_min × factor` rather than
-//!   `parent_max × factor` (which would be a degenerate infinite child).
-//!   See the per-axis note on `child_constraints` and the infinite-`max`
-//!   factor tests.
+//! `RenderFractionallySizedBox`: one child as large as a fraction of the room.
 
-use flui_foundation::Single;
-use flui_foundation::geometry::{Offset, Size};
+use flui_foundation::geometry::{Axis, Size};
+use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::Alignment;
+use flui_rendering::RenderResult;
+use flui_rendering::layout::{BoxLayout, KidsOf, Limit, One, Render, RenderConfig, Room};
+use flui_rendering::protocol::BoxProtocol;
 
-use flui_rendering::{
-    constraints::BoxConstraints,
-    context::{BoxHitTestContext, BoxLayoutContext},
-    parent_data::BoxParentData,
-    traits::RenderBox,
-};
+use super::shifted_box::aligned_offset;
 
 /// A non-negative fraction used as a sizing factor.
 ///
@@ -85,21 +59,12 @@ impl From<FractionFactor> for f64 {
     }
 }
 
-/// A render object that sizes its child as a fraction of the available
-/// space, optionally collapsing axes the parent leaves unbounded.
+/// A render object that gives its child a fraction of the room, and places it at an [`Alignment`]
+/// of the box.
 ///
-/// # Sizing algorithm
-///
-/// For each axis (width and height) independently:
-///
-/// 1. If a `factor` is set, the child's tight constraint on that axis is
-///    `parent_max × factor` (or `parent_min × factor` if max is infinite).
-/// 2. If a `factor` is not set, the child uses the parent's incoming
-///    constraint for that axis untouched.
-///
-/// Then the child's overall box size = `incoming.constrain(child_size)` and
-/// the child is positioned according to the [`alignment`](Self::alignment)
-/// inside that box.
+/// Along an axis with a factor the child is as large as the end of the room times the factor, or
+/// its lower bound times the factor where it is open. Along an axis without one it is given the
+/// room as it is. The box is as large as its child, as far as the room allows.
 ///
 /// # Example
 ///
@@ -107,7 +72,7 @@ impl From<FractionFactor> for f64 {
 /// use flui_objects::{FractionFactor, RenderFractionallySizedBox};
 /// use flui_painting::Alignment;
 ///
-/// // Child takes 50% width × 75% height of the parent, top-centered.
+/// // The child is half as wide and three quarters as high as the room, at the top in the middle.
 /// let node = RenderFractionallySizedBox::new()
 ///     .with_width_factor(FractionFactor::HALF)
 ///     .with_height_factor(FractionFactor::try_new(0.75).expect("0.75 is a valid factor"))
@@ -115,171 +80,107 @@ impl From<FractionFactor> for f64 {
 /// assert_eq!(node.width_factor(), Some(FractionFactor::HALF));
 /// assert_eq!(node.alignment(), Alignment::TOP_CENTER);
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, RenderConfig)]
 pub struct RenderFractionallySizedBox {
-    /// Width sizing factor (None = inherit parent's width constraint).
+    #[affects(layout)]
     width_factor: Option<FractionFactor>,
-    /// Height sizing factor (None = inherit parent's height constraint).
+    #[affects(layout)]
     height_factor: Option<FractionFactor>,
-    /// Alignment of the child within the parent box.
+    #[affects(layout)]
     alignment: Alignment,
-    /// Cached child offset.
-    child_offset: Offset,
-    /// Whether we have a child (tracked for hit testing).
-    has_child: bool,
 }
 
 impl RenderFractionallySizedBox {
-    /// Creates a fractionally-sized box with no factors (child inherits
-    /// parent's constraints) and center alignment.
+    /// A box with no factors, that centers its child.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             width_factor: None,
             height_factor: None,
             alignment: Alignment::CENTER,
-            child_offset: Offset::ZERO,
-            has_child: false,
         }
     }
 
-    /// Sets the width factor (builder).
+    /// Gives the child `factor` of the width.
     #[must_use]
     pub const fn with_width_factor(mut self, factor: FractionFactor) -> Self {
         self.width_factor = Some(factor);
         self
     }
 
-    /// Sets the height factor (builder).
+    /// Gives the child `factor` of the height.
     #[must_use]
     pub const fn with_height_factor(mut self, factor: FractionFactor) -> Self {
         self.height_factor = Some(factor);
         self
     }
 
-    /// Sets the alignment (builder).
+    /// Places the child at `alignment`.
     #[must_use]
     pub const fn with_alignment(mut self, alignment: Alignment) -> Self {
         self.alignment = alignment;
         self
     }
 
-    /// Returns the current width factor.
-    #[inline]
-    pub fn width_factor(&self) -> Option<FractionFactor> {
+    /// The fraction of the width the child has, or `None` where it is given the room as it is.
+    #[must_use]
+    pub const fn width_factor(&self) -> Option<FractionFactor> {
         self.width_factor
     }
 
-    /// Returns the current height factor.
-    #[inline]
-    pub fn height_factor(&self) -> Option<FractionFactor> {
+    /// The fraction of the height the child has, or `None` where it is given the room as it is.
+    #[must_use]
+    pub const fn height_factor(&self) -> Option<FractionFactor> {
         self.height_factor
     }
 
-    /// Returns the current alignment.
-    #[inline]
-    pub fn alignment(&self) -> Alignment {
+    /// Where the child is placed.
+    #[must_use]
+    pub const fn alignment(&self) -> Alignment {
         self.alignment
     }
 
-    /// Sets the width factor and reports layout when changed.
-    pub fn set_width_factor(
-        &mut self,
-        factor: Option<FractionFactor>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.width_factor == factor {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.width_factor = factor;
-        flui_rendering::RenderUpdateImpact::LAYOUT
+    /// What is left of `room` for the child.
+    fn share_of(&self, room: Room) -> Room {
+        [
+            (Axis::Horizontal, self.width_factor),
+            (Axis::Vertical, self.height_factor),
+        ]
+        .into_iter()
+        .fold(room, |share, (axis, factor)| {
+            let Some(factor) = factor.map(FractionFactor::value) else {
+                return share;
+            };
+            let whole = match room.limit(axis) {
+                Limit::At(most) => most,
+                // A question about the content along the other axis has no lower bound to go by.
+                Limit::Open if room.is_content() && factor > 0.0 => return share,
+                Limit::Open => room.least(axis),
+                Limit::Content(_) => return share,
+            };
+            let extent = (whole * factor).min(f64::MAX);
+            share.give(axis, extent..=extent)
+        })
     }
 
-    /// Sets the height factor and reports layout when changed.
-    pub fn set_height_factor(
-        &mut self,
-        factor: Option<FractionFactor>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.height_factor == factor {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.height_factor = factor;
-        flui_rendering::RenderUpdateImpact::LAYOUT
-    }
-
-    /// Sets the alignment and reports layout when changed.
-    pub fn set_alignment(&mut self, alignment: Alignment) -> flui_rendering::RenderUpdateImpact {
-        if self.alignment == alignment {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.alignment = alignment;
-        flui_rendering::RenderUpdateImpact::LAYOUT
-    }
-
-    /// Computes the tight constraints to pass to the child for these
-    /// incoming constraints.
-    /// Width factor as a bare multiplier, `1.0` when unset (as used in the
-    /// intrinsic formulas).
-    fn width_factor_or_one(&self) -> f64 {
-        self.width_factor.map_or(1.0, FractionFactor::value)
-    }
-
-    /// Height factor as a bare multiplier, `1.0` when unset.
-    fn height_factor_or_one(&self) -> f64 {
-        self.height_factor.map_or(1.0, FractionFactor::value)
-    }
-
-    /// The extent the child is asked at on the other axis, `extent` scaled by that axis's
-    /// `factor`: zero collapses an unbounded extent too.
-    fn scaled(extent: f64, factor: f64) -> f64 {
-        if factor == 0.0 { 0.0 } else { extent * factor }
-    }
-
-    /// The extent of this box whose fraction `factor` is `child`. A factor of zero gives the
-    /// child nothing whatever the box is, so the child asks for no room.
-    fn unscaled(child: f64, factor: f64) -> f64 {
-        if factor == 0.0 { 0.0 } else { child / factor }
-    }
-
-    fn child_constraints(&self, incoming: BoxConstraints) -> BoxConstraints {
-        // Width axis.
-        let (min_w, max_w) = match self.width_factor {
-            Some(factor) => {
-                let base = if incoming.max_width.is_finite() {
-                    incoming.max_width
+    /// The box around a child of the size `content`: along an axis the room asks about, the extent
+    /// of which the content is the fraction.
+    fn size_around(&self, content: Size, room: Room) -> Size {
+        let along = |axis, content: f64, factor: Option<FractionFactor>| match factor {
+            Some(factor) if room.asks(axis).is_some() => {
+                // A child given none of the box asks for none of it.
+                if factor == FractionFactor::ZERO {
+                    0.0
                 } else {
-                    incoming.min_width
-                };
-                let target = base * factor.value();
-                (target, target)
+                    (content / factor.value()).min(f64::MAX)
+                }
             }
-            None => (incoming.min_width, incoming.max_width),
+            _ => content,
         };
-        // Height axis.
-        let (min_h, max_h) = match self.height_factor {
-            Some(factor) => {
-                let base = if incoming.max_height.is_finite() {
-                    incoming.max_height
-                } else {
-                    incoming.min_height
-                };
-                let target = base * factor.value();
-                (target, target)
-            }
-            None => (incoming.min_height, incoming.max_height),
-        };
-        BoxConstraints::new(min_w, max_w, min_h, max_h)
-    }
-
-    /// Resolves the child's top-left offset inside `box_size` for a child
-    /// of size `child_size`.
-    fn align_child(&self, box_size: Size, child_size: Size) -> Offset {
-        // Alignment maps [-1, 1] → [0, free_space]:
-        //   normalized = (x + 1) / 2
-        //   offset = normalized × (box - child)
-        let free_w = box_size.width - child_size.width;
-        let free_h = box_size.height - child_size.height;
-        let dx = free_w * (self.alignment.x + 1.0) * 0.5;
-        let dy = free_h * (self.alignment.y + 1.0) * 0.5;
-        Offset::new(dx, dy)
+        room.clamp(Size::new(
+            along(Axis::Horizontal, content.width, self.width_factor),
+            along(Axis::Vertical, content.height, self.height_factor),
+        ))
     }
 }
 
@@ -289,12 +190,12 @@ impl Default for RenderFractionallySizedBox {
     }
 }
 
-impl flui_foundation::inspect::Inspect for RenderFractionallySizedBox {
+impl Inspect for RenderFractionallySizedBox {
     fn kind(&self) -> &'static str {
         "RenderFractionallySizedBox"
     }
 
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+    fn inspect(&self, out: &mut Fields<'_>) {
         out.field(
             "width_factor",
             &self.width_factor.map(FractionFactor::value),
@@ -303,161 +204,24 @@ impl flui_foundation::inspect::Inspect for RenderFractionallySizedBox {
             "height_factor",
             &self.height_factor.map(FractionFactor::value),
         );
-        out.field("alignment", &self.alignment)
-            .unit(flui_foundation::inspect::Unit::Fraction);
+        out.field("alignment", &self.alignment).unit(Unit::Fraction);
     }
 }
 
-impl RenderBox for RenderFractionallySizedBox {
-    type Arity = Single;
-    type ParentData = BoxParentData;
-
-    /// `hit_test` misses outside the size before anything else, and the type
-    /// has no hit-test transform or expanded hit area (ADR-0440).
-    const HIT_TEST_STAYS_IN_SIZE: bool = true;
-
-    fn forwards_baseline_to_only_child(&self) -> bool {
-        true
-    }
-
-    fn perform_layout(
-        &mut self,
-        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
-    ) -> flui_rendering::RenderResult<Size> {
-        let incoming = *ctx.constraints();
-
-        if ctx.child_count() > 0 {
-            self.has_child = true;
-            let child_constraints = self.child_constraints(incoming);
-            let child_size = ctx.layout_child(0, child_constraints)?;
-            // Our box = the parent's tightest acceptable size that wraps
-            // the child. With factors set, the child IS that size; without
-            // factors, we use the child as-is.
-            let size = incoming.constrain(child_size);
-            self.child_offset = self.align_child(size, child_size);
-            ctx.position_child(0, self.child_offset);
-            Ok(size)
-        } else {
-            self.has_child = false;
-            // Without a child, our size is determined by the factors alone.
-            let computed = self.child_constraints(incoming);
-            self.child_offset = Offset::ZERO;
-            Ok(incoming.constrain(Size::new(computed.min_width, computed.min_height)))
-        }
-    }
-
-    fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
-        if !ctx.is_within_own_size() {
-            return false;
-        }
-        self.has_child && ctx.hit_test_child_at_layout_offset(0)
-    }
-
-    fn compute_dry_layout(
-        &self,
-        constraints: BoxConstraints,
-        ctx: &mut flui_rendering::context::BoxDryLayoutContext<'_>,
-    ) -> flui_rendering::RenderResult<Size> {
-        let computed = self.child_constraints(constraints);
-        if ctx.child_count() > 0 {
-            Ok(constraints.constrain(ctx.child_dry_layout(0, computed)?))
-        } else {
-            Ok(constraints.constrain(Size::new(computed.min_width, computed.min_height)))
-        }
-    }
-
-    // The child is probed at the OTHER axis's scaled extent (infinity
-    // absorption keeps an unbounded extent unbounded), and the answer is
-    // divided back by this axis's factor; a zero factor collapses both.
-
-    fn compute_min_intrinsic_width(
-        &self,
-        height: f64,
-        ctx: &mut flui_rendering::context::BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        let result = if ctx.child_count() > 0 {
-            ctx.child_min_intrinsic_width(0, Self::scaled(height, self.height_factor_or_one()))?
-        } else {
-            0.0
-        };
-        debug_assert!(
-            result.is_finite(),
-            "child min intrinsic width must be finite"
-        );
-        Ok(Self::unscaled(result, self.width_factor_or_one()))
-    }
-
-    fn compute_max_intrinsic_width(
-        &self,
-        height: f64,
-        ctx: &mut flui_rendering::context::BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        let result = if ctx.child_count() > 0 {
-            ctx.child_max_intrinsic_width(0, Self::scaled(height, self.height_factor_or_one()))?
-        } else {
-            0.0
-        };
-        debug_assert!(
-            result.is_finite(),
-            "child max intrinsic width must be finite"
-        );
-        Ok(Self::unscaled(result, self.width_factor_or_one()))
-    }
-
-    fn compute_min_intrinsic_height(
-        &self,
-        width: f64,
-        ctx: &mut flui_rendering::context::BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        let result = if ctx.child_count() > 0 {
-            ctx.child_min_intrinsic_height(0, Self::scaled(width, self.width_factor_or_one()))?
-        } else {
-            0.0
-        };
-        debug_assert!(
-            result.is_finite(),
-            "child min intrinsic height must be finite"
-        );
-        Ok(Self::unscaled(result, self.height_factor_or_one()))
-    }
-
-    fn compute_max_intrinsic_height(
-        &self,
-        width: f64,
-        ctx: &mut flui_rendering::context::BoxIntrinsicsContext<'_>,
-    ) -> flui_rendering::RenderResult<f64> {
-        let result = if ctx.child_count() > 0 {
-            ctx.child_max_intrinsic_height(0, Self::scaled(width, self.width_factor_or_one()))?
-        } else {
-            0.0
-        };
-        debug_assert!(
-            result.is_finite(),
-            "child max intrinsic height must be finite"
-        );
-        Ok(Self::unscaled(result, self.height_factor_or_one()))
-    }
-
-    fn compute_dry_baseline(
-        &self,
-        constraints: BoxConstraints,
-        baseline: flui_rendering::traits::TextBaseline,
-        ctx: &mut flui_rendering::context::BoxDryBaselineContext<'_>,
-    ) -> flui_rendering::RenderResult<Option<f64>> {
-        if ctx.child_count() == 0 {
-            return Ok(None);
-        }
-        let child_constraints = self.child_constraints(constraints);
-        let Some(child_baseline) = ctx.child_dry_baseline(0, child_constraints, baseline)? else {
-            return Ok(None);
-        };
-        let child_size = ctx.child_dry_layout(0, child_constraints)?;
-        let size = constraints.constrain(child_size);
-        let offset = self.align_child(size, child_size);
-        Ok(Some(child_baseline + offset.dy))
-    }
+impl Render for RenderFractionallySizedBox {
+    type Children = One<BoxProtocol>;
 }
 
-// ===========================================================================
-// Tests
-// ===========================================================================
+impl BoxLayout for RenderFractionallySizedBox {
+    fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+        let share = self.share_of(room);
+        let Some(child) = child else {
+            return Ok(self.size_around(share.clamp(Size::ZERO), room));
+        };
+        let child = child.layout(share)?;
+        let content = child.size();
+        let size = self.size_around(content, room);
+        child.place(aligned_offset(self.alignment, size, content));
+        Ok(size)
+    }
+}

@@ -71,6 +71,8 @@ mod launch_values;
 #[path = "native_recording/mod.rs"]
 mod native_recording;
 // A window carried from one run to the next.
+#[path = "menu_bar.rs"]
+mod menu_bar;
 #[path = "support/placement.rs"]
 #[cfg(any(target_os = "windows", all(target_os = "linux", feature = "wayland")))]
 mod placement;

@@ -811,6 +811,16 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().set_placed_by(parent, parent_generation));
     }
 
+    /// Records that `parent` left this node out of its `parent_generation` pass.
+    #[inline]
+    pub(crate) fn set_left_out_by(
+        &self,
+        parent: flui_foundation::RenderId,
+        parent_generation: u64,
+    ) {
+        with_entry!(self, entry => entry.state().set_left_out_by(parent, parent_generation));
+    }
+
     /// Whether this node was laid out as a child during the parent's current
     /// pass — see `RenderState::was_placed_by`.
     #[inline]

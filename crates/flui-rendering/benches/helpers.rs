@@ -70,7 +70,7 @@ pub fn build_flat(n: usize) -> PipelineOwner {
 pub fn build_deep(depth: usize) -> PipelineOwner {
     let mut node = box_node(RenderColoredBox::red(1.0, 1.0));
     for _ in 0..depth {
-        node = box_node(RenderPadding::all(0.0)).child(node);
+        node = box_node(Mounted::new(RenderPadding::all(0.0))).child(node);
     }
     mount_layout(node)
 }

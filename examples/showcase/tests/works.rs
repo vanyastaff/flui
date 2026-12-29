@@ -1,7 +1,7 @@
 //! The screens do what they show: each control moves the state behind it.
 
 use flui::prelude::*;
-use flui::testing::scenario::{Find, TestWindow, Tester, WindowSpec, find, matcher};
+use flui::testing::scenario::{AuditRule, Find, TestWindow, Tester, WindowSpec, find, matcher};
 use flui::testing::{Locator, Role};
 use flui_showcase::ScreenSize;
 use flui_showcase::home::{self, Home};
@@ -41,5 +41,9 @@ fn a_row_switches_only_what_it_names() {
 
     t.tap(&lights);
     t.expect(&lights, matcher::checked());
+    t.expect_finding(
+        AuditRule::ContentOverflow,
+        "the label of Play everywhere has 18 px for its 20.4 (issue 4907)",
+    );
     t.finish();
 }

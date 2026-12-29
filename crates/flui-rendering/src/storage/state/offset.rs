@@ -155,6 +155,17 @@ impl<P: Protocol> RenderState<P> {
         self.placed_by.set(Some(parent));
     }
 
+    /// Records that the parent identified by `parent` left this node out of its `parent_generation`
+    /// pass, so that a node no layout has placed yet is not taken for a placed one.
+    #[inline]
+    pub(crate) fn set_left_out_by(
+        &self,
+        parent: flui_foundation::RenderId,
+        parent_generation: u64,
+    ) {
+        self.set_placed_by(parent, parent_generation.wrapping_sub(1));
+    }
+
     /// Whether this node was laid out as a child during the parent's current
     /// pass.
     ///

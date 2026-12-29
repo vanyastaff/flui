@@ -2094,6 +2094,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "flui-embed"
+version = "0.1.0-dev"
+dependencies = [
+ "flui-embed",
+ "flui-foundation",
+ "flui-interaction",
+ "flui-layer",
+ "flui-painting",
+ "flui-platform",
+ "flui-rendering",
+ "flui-runtime",
+ "flui-scheduler",
+ "flui-testing",
+ "flui-view",
+ "flui-widgets",
+ "raw-window-handle",
+ "smallvec",
+ "static_assertions",
+ "thiserror 2.0.24",
+ "web-time",
+]
+
+[[package]]
 name = "flui-engine"
 version = "0.1.0-dev"
 dependencies = [
@@ -2119,6 +2142,7 @@ dependencies = [
  "naga 31.0.1",
  "pollster",
  "proc-macro2",
+ "proptest",
  "raw-window-handle",
  "regex",
  "rustc-hash 2.1.5",

@@ -222,6 +222,8 @@ pub struct TestWindow {
     pub(crate) launch_url: Option<String>,
     /// Where the window's popups go ([`TestWindow::popups`]).
     popups: Option<PopupArea>,
+    /// The system has a menu bar ([`TestWindow::system_menu_bar`]).
+    has_menu_bar: bool,
 }
 
 impl std::fmt::Debug for TestWindow {
@@ -238,6 +240,7 @@ impl std::fmt::Debug for TestWindow {
             .field("declarations", &self.declarations)
             .field("launch_url", &self.launch_url)
             .field("popups", &self.popups)
+            .field("has_menu_bar", &self.has_menu_bar)
             .finish()
     }
 }
@@ -268,6 +271,7 @@ impl TestWindow {
             declarations: OpenDeclarations::new(),
             launch_url: None,
             popups: None,
+            has_menu_bar: false,
         }
     }
 
@@ -291,6 +295,9 @@ impl TestWindow {
         }
         if let Some(area) = self.popups.clone() {
             headless = headless.with_popups(area);
+        }
+        if self.has_menu_bar {
+            headless = headless.with_menu_bar();
         }
         headless
     }
@@ -337,6 +344,16 @@ impl TestWindow {
     #[must_use]
     pub fn popups(mut self, area: PopupArea) -> Self {
         self.popups = Some(area);
+        self
+    }
+
+    /// Open the window where the system has a menu bar of its own, as macOS does: the menus of
+    /// a `MenuBar` stand there (ADR-0557 §3).
+    /// [`TestPlatform::menu_bar`](super::TestPlatform::menu_bar) is what it shows. Without this
+    /// they stay inside the window, whatever platform's conventions it follows.
+    #[must_use]
+    pub fn system_menu_bar(mut self) -> Self {
+        self.has_menu_bar = true;
         self
     }
 

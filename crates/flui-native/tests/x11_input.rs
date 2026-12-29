@@ -550,6 +550,13 @@ impl flui_platform::WindowHandler for PanicsAtTheRelease {
         self.0.back_gesture(event);
     }
 
+    fn menu_bar(&self, event: flui_platform::menu::MenuBarEvent) {
+        self.0.menu_bar(event);
+    }
+    fn is_menu_entry_enabled(&self, id: flui_platform::menu::MenuEntryId) -> bool {
+        self.0.is_menu_entry_enabled(id)
+    }
+
     fn popup_input(
         &self,
         id: flui_foundation::PopupId,

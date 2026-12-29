@@ -107,7 +107,7 @@ impl CodegenOptions {
 ///   for in the main window, so what was done by handles is written as if by locators.
 /// - A wait becomes the `t.expect` that asks the same, and `wait.settled` becomes `t.wait_settled()`; both
 ///   hold out five seconds. An element that appeared alone is expected to be the only one. A wait that was
-///   given longer, one no expectation asks (`wait.frames`, another condition) and `audit.accessibility` are
+///   given longer, one no expectation asks (`wait.frames`, another condition) and `audit.screen` are
 ///   sent as recorded, and the test asserts that they held.
 /// - Any other command that does not repeat (ADR-0421 §4: an act, the start or the stop of a
 ///   recording, a span or a subscription) is sent as recorded, over the test's connection, its
@@ -889,7 +889,7 @@ impl Check {
                 field: "end",
                 held: WaitEnd::Satisfied.name(),
             })
-        } else if method == method::AuditAccessibility::NAME {
+        } else if method == method::AuditScreen::NAME {
             Some(Self {
                 field: "verdict",
                 held: Verdict::Pass.name(),

@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 85);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 87);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -470,6 +470,15 @@ pub const BREAKING: &[Break] = &[
         renamed: &[],
         removed: &[],
         required: &["/$defs/WindowHolds/required/dialogs"],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 86),
+        adr: "ADR-0238",
+        // One method runs every rule over a window's screen, those of layout among them, and the app
+        // answers it.
+        renamed: &[("audit.accessibility", "audit.screen")],
+        removed: &[],
+        required: &[],
     },
 ];
 

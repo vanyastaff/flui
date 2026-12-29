@@ -25,7 +25,7 @@ use crate::{
     },
     frame::{
         damage::FramePlan,
-        protocol::{FrameMeasure, FrameProtocol, FrameTarget},
+        protocol::{FrameMeasure, FrameOutput, FrameProtocol, FrameTarget},
     },
     painter::FramePainter,
     record::command_ir::{DrawSegment, TessEdges, TessellatedBatch},
@@ -936,8 +936,10 @@ fn partial_frame_rect_sized_single_coverage_stroke() {
                 plan,
                 &domain,
                 FrameTarget {
-                    view: &surface_view,
-                    texture: &surface,
+                    output: Some(FrameOutput {
+                        view: &surface_view,
+                        texture: &surface,
+                    }),
                     size,
                     format: FORMAT,
                 },
