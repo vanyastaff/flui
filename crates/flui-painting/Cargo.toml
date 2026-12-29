@@ -166,7 +166,7 @@ ktx2-software-decode = ["dep:texture2ddecoder"]
 # that names the adapter they were drawn on), which ADR-0400 §6 places here so
 # every crate's goldens and the testing kit compare with the same code. Off by
 # default: no application links it.
-pixels = ["dep:image", "dep:toml", "dep:serde"]
+pixels = ["dep:image", "dep:toml", "dep:serde", "flui-foundation/testing"]
 
 # testing: opt-in painting test harness (`crate::testing`) — a `record`
 # builder for `DisplayList`s plus diagnostics helpers. Off by default;

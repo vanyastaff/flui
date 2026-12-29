@@ -1789,6 +1789,7 @@ none of FLUI's drawing:
 | The semantics tree | `flui drive window snapshot` |
 | The widget, render and layer trees, and the properties of a node | `flui drive inspect widget-tree`, `render-tree`, `layer-tree`, with `--json` for the properties |
 | Where an element stands: how far its content is off the centre, the gaps to its neighbours, and which padding, alignment or spacing did it | `flui drive layout explain`, `Tester::explain` and `Tester::explain_against` in a test; `Tester::expect_centred` and `Tester::expect_even_gaps` fail with it |
+| What moved on a screen since a file was written, equal changes as one line | `t.settle().expect_layout("tests/layouts/name.jsonl")`; `FLUI_BLESS=1` writes the file |
 | The picture | `flui drive window screenshot -o shot.png` |
 | The code that led to a frame | `flui drive app trail` after the act, or an act's own answer, which holds it |
 | A click on the picture | `shown` of the render tree's nodes: of those whose `visible` holds the point, with nothing below them in the tree whose `visible` does, the one of the greatest `order` |
@@ -1958,7 +1959,7 @@ facade's own cases are its `golden` target (`tests/golden.rs`, `a_held_frame_hol
 An author runs them by `flui test` and sets no variable:
 
 ```sh
-flui test --bless     # takes the pictures that are missing or differ, and prints what it took
+flui test --bless     # takes the pictures and layouts that are missing or differ, and prints them
 flui test             # verifies them; on a machine without the named adapter it says which it did not verify
 flui test --goldens   # as above, and an unverified picture fails the run: CI
 ```
@@ -1967,7 +1968,7 @@ The first bless writes `tests/goldens/goldens.toml` with the adapter it drew on.
 draws in software where the machine has one (lavapipe on Linux, WARP on Windows), because its
 frames do not depend on a graphics card, and a later run picks the adapter the record names among
 those the machine has. `flui test` fixes lavapipe's thread count and vector width, which are part
-of its name. The summary comes from the file `FLUI_GOLDENS_LOG` names, a line per held frame.
+of its name. The summary comes from the file `FLUI_GOLDENS_LOG` names, a line per held frame or layout.
 
 The screens of `examples/showcase` are goldens of its `showcase_it` suite (feature `golden`), so a
 change that moves one blesses its picture in the same pull request. `FLUI_SHOWCASE_SHOTS=<dir>`

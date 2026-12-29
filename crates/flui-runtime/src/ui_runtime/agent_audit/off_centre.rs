@@ -65,7 +65,7 @@ fn detail(pipeline: &PipelineOwner, placed: &Placed) -> String {
         px(placed.insets.top),
         px(placed.insets.bottom),
     );
-    for shift in placed.shifts.iter().filter(|shift| shift.offset.dy != 0.0) {
+    for shift in (placed.shifts.iter()).filter(|shift| px(shift.offset.dy.abs()) > 0.0) {
         let part = part_of(pipeline, shift.by);
         let side = if shift.offset.dy > 0.0 { "down" } else { "up" };
         let _ = write!(
