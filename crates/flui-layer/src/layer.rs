@@ -17,6 +17,7 @@ mod clip_rrect;
 mod clip_shape;
 mod clip_superellipse;
 mod color_filter;
+mod decoration_motion;
 mod effect;
 mod filter;
 mod follower;
@@ -42,6 +43,7 @@ pub use clip_rrect::ClipRRectLayer;
 pub use clip_shape::{LayerClip, RoundedShape};
 pub use clip_superellipse::ClipSuperellipseLayer;
 pub use color_filter::ColorFilterLayer;
+pub use decoration_motion::DecorationMotionLayer;
 pub use effect::{Effect, EffectReach};
 pub use filter::LayerFilter;
 use flui_foundation::geometry::{Offset, Point, Rect};
@@ -116,6 +118,8 @@ pub enum Layer {
     ColorFilter(ColorFilterLayer),
     /// Moves the points and colours of the subtree's mesh gradients.
     MeshMotion(MeshMotionLayer),
+    /// Draws the moving decoration of a box in place of its subtree.
+    DecorationMotion(DecorationMotionLayer),
     /// Filters the subtree's pixels (blur, dilate, erode).
     ImageFilter(ImageFilterLayer),
     /// Masks the subtree with a shader.
@@ -142,7 +146,7 @@ impl Layer {
     /// The rectangle this layer defines, for the variants that define one.
     ///
     /// Transform-like and effect-only containers (`Offset`, `Transform`,
-    /// `Opacity`, `ColorFilter`, `MeshMotion`, `ImageFilter`) have no bounds of their own,
+    /// `Opacity`, `ColorFilter`, `MeshMotion`, `DecorationMotion`, `ImageFilter`) have no bounds of their own,
     /// and a `Follower`'s depend on composite-time resolution.
     #[must_use]
     pub fn bounds(&self) -> Option<Rect<f64>> {
@@ -163,6 +167,7 @@ impl Layer {
             | Layer::Opacity(_)
             | Layer::ColorFilter(_)
             | Layer::MeshMotion(_)
+            | Layer::DecorationMotion(_)
             | Layer::ImageFilter(_)
             | Layer::Follower(_)
             | Layer::OverPopups(_) => None,
@@ -180,6 +185,7 @@ impl Layer {
             Layer::Opacity(layer) => layer.track().map(MotionTrack::settles_at),
             Layer::ColorFilter(layer) => layer.track().map(ColorTrack::settles_at),
             Layer::MeshMotion(layer) => Some(layer.track().settles_at()),
+            Layer::DecorationMotion(layer) => Some(layer.track().settles_at()),
             Layer::ImageFilter(layer) => layer.track().map(BlurTrack::settles_at),
             Layer::BackdropFilter(layer) => layer.settles_at(),
             Layer::ClipRRect(layer) if layer.is_clipping() => {
@@ -233,6 +239,7 @@ impl Layer {
             | Layer::ClipSuperellipse(_)
             | Layer::ColorFilter(_)
             | Layer::MeshMotion(_)
+            | Layer::DecorationMotion(_)
             | Layer::ShaderMask(_)
             | Layer::BackdropFilter(_)
             | Layer::Follower(_)
@@ -288,6 +295,7 @@ impl Layer {
             Layer::Opacity(_) => "Opacity",
             Layer::ColorFilter(_) => "ColorFilter",
             Layer::MeshMotion(_) => "MeshMotion",
+            Layer::DecorationMotion(_) => "DecorationMotion",
             Layer::ImageFilter(_) => "ImageFilter",
             Layer::ShaderMask(_) => "ShaderMask",
             Layer::BackdropFilter(_) => "BackdropFilter",
@@ -321,6 +329,7 @@ impl Layer {
             (Layer::Opacity(a), Layer::Opacity(b)) => a == b,
             (Layer::ColorFilter(a), Layer::ColorFilter(b)) => a == b,
             (Layer::MeshMotion(a), Layer::MeshMotion(b)) => a == b,
+            (Layer::DecorationMotion(a), Layer::DecorationMotion(b)) => a == b,
             (Layer::ImageFilter(a), Layer::ImageFilter(b)) => a == b,
             (Layer::ShaderMask(a), Layer::ShaderMask(b)) => a == b,
             (Layer::BackdropFilter(a), Layer::BackdropFilter(b)) => a == b,
@@ -386,6 +395,7 @@ layer_from_impls! {
         Opacity => OpacityLayer;
         ColorFilter => ColorFilterLayer;
         MeshMotion => MeshMotionLayer;
+        DecorationMotion => DecorationMotionLayer;
         ImageFilter => ImageFilterLayer;
         Leader => LeaderLayer;
         OverPopups => OverPopupsLayer;
