@@ -489,8 +489,12 @@ pub(crate) fn an_older_or_repeated_preference_revision_is_ignored() {
 /// never given another: its geometry query is settled, so no retry falls due in a runtime that
 /// has nothing to do.
 ///
-/// Red-check: answer the query of a window that is gone with an error, and the runtime owes a
-/// retry from 100 ms on.
+/// Red-check: leave the obligation where it stands.
+/// ```diff
+/// src/ui_runtime/preferences.rs
+/// -            Some(None) => state.pending = None,
+/// +            Some(None) => {}
+/// ```
 #[test]
 fn a_presentation_whose_window_is_gone_owes_no_geometry_retry() {
     let clock = ManualClock::new();
@@ -509,7 +513,12 @@ fn a_presentation_whose_window_is_gone_owes_no_geometry_retry() {
 /// A window lost while a failed query waits for its retry: that retry finds it gone and is the
 /// last.
 ///
-/// Red-check: as above, and the retry plans another.
+/// Red-check: leave the obligation where it stands.
+/// ```diff
+/// src/ui_runtime/preferences.rs
+/// -            Some(None) => state.pending = None,
+/// +            Some(None) => {}
+/// ```
 #[test]
 fn a_window_lost_before_its_geometry_retry_ends_the_retries() {
     let clock = ManualClock::new();
