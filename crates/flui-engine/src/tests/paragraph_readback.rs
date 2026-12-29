@@ -63,6 +63,10 @@ fn the_engine_does_not_shape() {
         ("painter/draw.rs", include_str!("../painter/draw.rs")),
         ("painter.rs", include_str!("../painter.rs")),
         ("surface/slot.rs", include_str!("../surface/slot.rs")),
+        (
+            "surface/slot/draw.rs",
+            include_str!("../surface/slot/draw.rs"),
+        ),
         ("frame/protocol.rs", include_str!("../frame/protocol.rs")),
         ("headless.rs", include_str!("../headless.rs")),
     ];

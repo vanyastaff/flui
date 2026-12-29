@@ -1214,7 +1214,7 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
     use flui_painting::styling::OpaqueColor;
     use wgpu::CompositeAlphaMode::{Opaque, PreMultiplied};
 
-    use crate::surface::slot::{SurfaceOffer, WindowSlot};
+    use crate::surface::{configuration::SurfaceOffer, slot::WindowSlot};
     use crate::testing::{FakeWindow, ScriptedAcquire};
 
     let offer = |alpha_modes: Vec<wgpu::CompositeAlphaMode>| {
@@ -1294,7 +1294,7 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
         } else {
             window
         };
-        window.offered = offer(alpha_modes);
+        window.doubles.offered = offer(alpha_modes);
         let slot = crate::executor::SlotMint::default()
             .mint()
             .expect("a slot id");

@@ -263,7 +263,7 @@ fn a_resize_whose_configure_panics_leaves_the_old_size() {
         .expect("the no-op backend makes a surface for any window");
     let mut window =
         WindowSlot::configured_without_capabilities(surface, (32, 16), ScriptedAcquire::Timeout);
-    window.panic_in_next_configure = true;
+    window.doubles.panic_in_next_configure = true;
     let gpu = context.gpu();
     let mut caught = FirstPanic::new();
     assert!(
@@ -328,7 +328,7 @@ fn a_slot_moved_to_an_sdr_display_reconfigures_for_its_range() {
 
     use crate::{
         SurfaceColor,
-        surface::slot::{SurfaceOffer, WindowSlot},
+        surface::{configuration::SurfaceOffer, slot::WindowSlot},
         testing::ScriptedAcquire,
     };
 
@@ -369,7 +369,7 @@ fn a_slot_moved_to_an_sdr_display_reconfigures_for_its_range() {
         (32, 16),
         ScriptedAcquire::Timeout,
     );
-    window.offered = Some(Arc::new(SurfaceOffer {
+    window.doubles.offered = Some(Arc::new(SurfaceOffer {
         capabilities: offered,
         hdr: wgpu::DisplayHdrInfo::default(),
         working_renderable: true,
@@ -445,7 +445,7 @@ fn a_change_of_headroom_drops_the_slots_copies() {
     use crate::{
         SurfaceColor,
         executor::{PresentOutcome, RasterBackend},
-        surface::slot::{SurfaceOffer, WindowSlot},
+        surface::{configuration::SurfaceOffer, slot::WindowSlot},
         testing::ScriptedAcquire,
     };
 
@@ -477,7 +477,7 @@ fn a_change_of_headroom_drops_the_slots_copies() {
             (32, 32),
             ScriptedAcquire::Success,
         );
-        window.offered = Some(Arc::new(SurfaceOffer {
+        window.doubles.offered = Some(Arc::new(SurfaceOffer {
             capabilities: offered,
             hdr: wgpu::DisplayHdrInfo::default(),
             working_renderable: true,
