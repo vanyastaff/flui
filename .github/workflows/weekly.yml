@@ -25,6 +25,8 @@ name: Weekly
 #   red-checks: each break of the code that a test's comment names, applied in
 #                turn: the test must fail (docs/testing.md, "A break a test
 #                names"). One rebuild of a crate per break.
+#   random-trees: 20,000 random widget trees no run has seen, edited for ten frames
+#                each (docs/testing.md, "Random widget trees").
 # Runs Monday ~05:17 UTC (off the :00/:30 herd marks). Not a merge gate: a red run keeps the
 # "Weekly run is red" issue open until a green one. Benchmark numbers are not collected
 # here: shared runners are too noisy for a trend, and A/B comparisons happen
@@ -243,10 +245,30 @@ jobs:
       - name: cargo run -p red-checks
         run: cargo run -p red-checks --locked
 
+  random-trees:
+    name: random widget trees
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+
+      # cargo test, not nextest, whose limit on one test is minutes.
+      - name: Trees of this run
+        run: |
+          first=$((GITHUB_RUN_NUMBER * 20000))
+          export FLUI_RANDOM_TREES="$first..$((first + 20000))"
+          echo "$FLUI_RANDOM_TREES"
+          cargo test --locked -p flui-widgets --all-features --test widgets_it a_tree_under_edits
+
   report:
     name: report
     # The canary stays out: it fails on what a coming stable release changes.
-    needs: [latest-deps, release-lints, cli-live-build, red-checks]
+    needs: [latest-deps, release-lints, cli-live-build, red-checks, random-trees]
     # A run someone cancelled says nothing; a job that hit its timeout is `cancelled` in a run that
     # is not, and is a failure.
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
@@ -270,7 +292,8 @@ jobs:
           outcome: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 'failure' || 'success' }}
           body: >-
             The weekly run failed on main: the workspace against the newest compatible
-            dependencies, clippy in the release profile, the build of a created project, or a test
-            that does not notice the break its comment names.
+            dependencies, clippy in the release profile, the build of a created project, a test
+            that does not notice the break its comment names, or a random widget tree that differs
+            from a fresh mount of it.
             The run names the job, and a cancelled one ran out of its time:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
