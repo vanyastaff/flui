@@ -5,7 +5,7 @@ use flui_painting::styling::MeshGradient;
 use crate::track::{MeshTrack, TrackTime};
 
 /// Shows the mesh `track` has at each time in place of the one each
-/// [`DrawOp::MeshGradient`](flui_painting::display_list::DrawOp::MeshGradient) of its subtree was
+/// [`DrawOp::MeshGradient`](flui_painting::DrawOp::MeshGradient) of its subtree was
 /// drawn with (ADR-0439 §2).
 ///
 /// The box, the paint and the clips of a command stay its own. What the command draws bounds what
