@@ -698,7 +698,8 @@ pub(crate) fn what_moves_over_a_popup_moves_its_page() {
         });
     };
     // On the page of the submenu, or in the window, beside the menu's page.
-    let mut shown = |on_submenu: bool| {
+    // Or in the window apart from both.
+    let mut shown = |on_submenu: bool, apart: f64| {
         let mut content = BoundaryContent::builder();
         under(&mut content, popup_layer(menu, 10.0), |_| {});
         under(&mut content, popup_layer(submenu, 10.0), |page| {
@@ -707,7 +708,8 @@ pub(crate) fn what_moves_over_a_popup_moves_its_page() {
             }
         });
         if !on_submenu {
-            over(&mut content);
+            let at = TransformLayer::at_rest(Matrix4::translation(apart, 0.0, 0.0));
+            under(&mut content, at, |content| over(content));
         }
         owner.writer().push(publish(root, content.finish()));
         owner.apply(SURFACE).expect("the window applies");
@@ -721,8 +723,9 @@ pub(crate) fn what_moves_over_a_popup_moves_its_page() {
             answers.map(usize::from)
         })
     };
-    assert_eq!(shown(false), [[1, 1, 1], [1, 1, 1]], "over both");
-    assert_eq!(shown(true), [[0, 0, 0], [0, 1, 1]], "on one");
+    assert_eq!(shown(false, 0.0), [[1, 1, 1], [1, 1, 1]], "over both");
+    assert_eq!(shown(false, 100.0), [[0; 3]; 2], "over neither");
+    assert_eq!(shown(true, 0.0), [[0, 0, 0], [0, 1, 1]], "on one");
 }
 
 /// Two layers over one page are on it in the order the window paints them, whichever was published
@@ -783,6 +786,27 @@ pub(crate) fn what_is_over_a_popup_is_in_the_order_of_the_window() {
     assert_eq!(swapped, (true, vec![second, first]));
     let held = apply(&|writer| writer.push(window([second, first], true)));
     assert_eq!(held.1, [second, first], "it holds the popup");
+    let both = apply(&|writer| {
+        let mut content = BoundaryContent::builder();
+        under(&mut content, OverPopupsLayer, |content| {
+            under(content, popup_layer(menu, 10.0), |_| {});
+            content.slot(first);
+        });
+        content.slot(second);
+        writer.push(publish(root, content.finish()));
+    });
+    assert_eq!(
+        both.1,
+        [first, second],
+        "it holds the popup and one of them"
+    );
+    let empty = apply(&|writer| {
+        let mut content = BoundaryContent::builder();
+        under(&mut content, popup_layer(menu, 0.0), |_| {});
+        content.slot(first);
+        writer.push(publish(root, content.finish()));
+    });
+    assert_eq!(empty.1, [], "a page of no area");
 }
 
 /// The page of a popup under a scale is drawn at the window's, so what goes over it is there as far

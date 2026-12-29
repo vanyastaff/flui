@@ -85,15 +85,17 @@ impl Popups {
                     _ => None,
                 }
             });
-        let held = move |at: Address| {
-            Above::new(geometry).entry(at).is_some()
-                || self.over.iter().any(|over| geometry.is_inside(at, *over))
-        };
         page.into_iter().flat_map(move |(page_at, page)| {
+            let under = move |over: Address| geometry.is_inside(page_at, over);
+            // One that holds the popup draws nothing over it, so what is inside it speaks for itself.
+            let held = move |at: Address| {
+                Above::new(geometry).entry(at).is_some()
+                    || (self.over.iter()).any(|over| !under(*over) && geometry.is_inside(at, *over))
+            };
             let over = self.over.iter().copied();
             let mut over: SmallVec<[Address; 2]> = over
                 .filter(|over| geometry.is_attached(over.node) && !held(*over))
-                .filter(|over| !geometry.is_inside(page_at, *over))
+                .filter(|over| !under(*over))
                 .collect();
             if over.len() > 1 {
                 over.sort_by_cached_key(|over| painted_at(geometry, *over));

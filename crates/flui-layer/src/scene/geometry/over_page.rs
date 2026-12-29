@@ -31,8 +31,11 @@ impl Geometry<'_> {
         if !to_page.m.iter().all(|value| value.is_finite()) {
             return None;
         }
-        let Reach::Rect(shown) = mapped(&to_window, page) else {
-            return Some(to_page);
+        let shown = match mapped(&to_window, page) {
+            Reach::Rect(shown) => shown,
+            // The page has no area, so it shows nothing.
+            Reach::Nothing => return None,
+            Reach::Unbounded | Reach::NonFinite => return Some(to_page),
         };
         // The surface draws the page at the scale of the window alone. A chain with one step that
         // scales holds that scale or, in a window of scale 1, that of an ancestor of the page:
