@@ -1553,7 +1553,7 @@ frame-counting wait's frames, an owed reading), which drive a frame without mark
 presentation's work. The runtime's half: a redraw, a scheduled frame, work a frame takes (tree
 work, due work, pointer motion) and each presentation's running animation (`Ticker`, painted or
 not) are the next turn's while frames are on, and not listed with frames off. A motion track the
-raster side draws is a `Ticker` of its shown window with a deadline, the time it comes to rest, or with
+raster side draws is a `Ticker` of its shown window with a deadline, when the first tick that shows it at rest is due, or with
 none and listed as cleared from outside where it repeats without end; one that
 only frames move (`RuntimeHostServices::with_tracks_in_frames`) is work of the next frame, and waits for the
 sink while that is full. A cause of a

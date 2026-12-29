@@ -13,7 +13,7 @@ mod uti;
 pub(crate) use ios::IOSClipboard;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{DroppedBoard, MacOSClipboard};
-#[cfg(any(target_os = "macos", test))]
-pub(crate) use uti::media_type_of;
 #[cfg(target_os = "macos")]
 pub(crate) use uti::named_utis;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) use uti::{item_type_of, media_type_of};

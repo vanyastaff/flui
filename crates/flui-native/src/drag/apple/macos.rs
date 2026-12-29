@@ -1,8 +1,8 @@
 //! The AppKit side of the drops: what a view is asked, and the reads of what it took.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
-use std::rc::Weak;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -13,16 +13,36 @@ use flui_platform::transfer::data::{
     DragTransport, DropConclusion, DropFeedback, Mime, RepresentationIndex, TransferActions,
     TransferError, TransferFormat, TransferLimits, TransferPayload, TransferRequest,
 };
-use flui_platform::{ClipboardError, ClipboardFormat, PlatformInput};
+use flui_platform::transfer::drag::PlatformDragSource;
+use flui_platform::{ClipboardError, ClipboardFormat, DragDropEvent, PlatformInput};
+use objc2::rc::Weak as ViewWeak;
 use objc2::runtime::ProtocolObject;
-use objc2_app_kit::{NSDragOperation, NSDraggingInfo, NSPasteboardType, NSView};
+use objc2_app_kit::{NSDragOperation, NSDraggingInfo, NSPasteboard, NSPasteboardType, NSView};
 use objc2_foundation::NSArray;
 
 use super::drops::{At, Drops, Event, offered};
 use crate::clipboard::apple::{DroppedBoard, named_utis};
 use crate::drag::reads::{self, After, ReadSource, Reads};
-use crate::owner::apple::macos::content_view::{ContentView, HostDrops, ViewDrops};
+use crate::owner::apple::macos::content_view::{
+    ContentView, FluiContentView, HostDrops, ViewDrops,
+};
 use crate::owner::window_delivery::WindowDelivery;
+
+mod source;
+
+use source::{DragSession, OwnDrag, WindowDragSource};
+
+/// The type every drag of FLUI carries and every view takes, so that a view hears a drag that offers
+/// nothing but media types of an application's own.
+const MARK: &str = "dev.flui.drag-session";
+
+/// What a drop is read from.
+enum Dropped {
+    /// The pasteboard of a drag of another application.
+    Board(Arc<DroppedBoard>),
+    /// The source, where the drag began in a window of the application.
+    Own(Rc<OwnDrag>),
+}
 
 /// A view of the application a drag is over: a window's, or that of a popup of it, which its window
 /// hears (ADR-0536 §6).
@@ -50,8 +70,10 @@ impl Surface {
 /// The macOS host's drag and drop: the drags over its windows and what was dropped on them.
 #[derive(Default)]
 pub(crate) struct AppKitDrops {
-    drops: RefCell<Drops<Surface, Arc<DroppedBoard>>>,
+    drops: RefCell<Drops<Surface, Dropped>>,
     reads: BoardReads,
+    /// Whether AppKit runs a drag of the application, which has one at a time.
+    dragging: Rc<Cell<bool>>,
 }
 
 impl std::fmt::Debug for AppKitDrops {
@@ -82,11 +104,24 @@ impl AppKitDrops {
     }
 }
 
-impl HostDrops for AppKitDrops {}
+impl HostDrops for AppKitDrops {
+    fn drag_source(self: Rc<Self>, view: ViewWeak<FluiContentView>) -> Rc<dyn PlatformDragSource> {
+        Rc::new(WindowDragSource::new(view, Rc::clone(&self.dragging)))
+    }
+}
+
+/// The drag of the application `drag` is; `None` for one of another application.
+fn own(drag: &ProtocolObject<dyn NSDraggingInfo>) -> Option<Rc<OwnDrag>> {
+    let session = drag.draggingSource()?.downcast::<DragSession>().ok()?;
+    Some(Rc::clone(session.drag()))
+}
 
 impl ViewDrops for AppKitDrops {
     fn register(&self, view: &NSView) {
-        let types: Vec<_> = named_utis().map(NSPasteboardType::from_str).collect();
+        let types: Vec<_> = named_utis()
+            .chain([MARK])
+            .map(NSPasteboardType::from_str)
+            .collect();
         view.registerForDraggedTypes(&NSArray::from_retained_slice(&types));
     }
 
@@ -97,17 +132,10 @@ impl ViewDrops for AppKitDrops {
         drag: &ProtocolObject<dyn NSDraggingInfo>,
     ) -> NSDragOperation {
         let over = Surface::of(view, popup);
-        let names: Vec<String> = drag
-            .draggingPasteboard()
-            .types()
-            .iter()
-            .flatten()
-            .take(crate::host::MAX_OFFERED_TYPES)
-            // Measured before it is copied: a UTF-16 unit is a byte of the name or more.
-            .filter(|name| name.length() <= crate::host::MAX_TYPE_LEN)
-            .map(|name| name.to_string())
-            .collect();
-        let formats = offered(names.iter().map(String::as_str));
+        let formats = own(drag).map_or_else(
+            || offered_on(&drag.draggingPasteboard()),
+            |own| own.formats.clone(),
+        );
         let at = at(view, drag);
         let events = self.drops.borrow_mut().enter(over.clone(), formats, at);
         Self::deliver(events);
@@ -139,29 +167,70 @@ impl ViewDrops for AppKitDrops {
         drag: &ProtocolObject<dyn NSDraggingInfo>,
     ) -> bool {
         let over = Surface::of(view, popup);
-        let pasteboard = drag.draggingPasteboard();
-        let board = DroppedBoard::new(pasteboard.name().to_string(), pasteboard.changeCount());
+        let own = own(drag);
+        let dropped = if let Some(own) = &own {
+            Dropped::Own(Rc::clone(own))
+        } else {
+            let board = drag.draggingPasteboard();
+            let board = DroppedBoard::new(board.name().to_string(), board.changeCount());
+            Dropped::Board(Arc::new(board))
+        };
         let at = at(view, drag);
-        let performed = self.drops.borrow_mut().perform(&over, at, Arc::new(board));
-        let Some((event, taken)) = performed else {
+        let performed = self.drops.borrow_mut().perform(&over, at, dropped);
+        let Some((event, _)) = performed else {
             return false;
         };
-        Self::deliver([event]);
+        let DragDropEvent::Dropped { id, action, .. } = &event.1 else {
+            Self::deliver([event]);
+            return false;
+        };
+        let id = *id;
+        // Before the target hears of the drop, which it may conclude at once.
+        if let Some(own) = own {
+            own.dropped_here(*action);
+        }
+        let mut failure = FirstPanic::new();
+        let heard = failure.contain(|| {
+            let window = event.0.window.upgrade()?;
+            let _result = window.dispatch_input(PlatformInput::DragDrop(event.1));
+            Some(())
+        });
+        let taken = heard.flatten().is_some();
+        if !taken {
+            // Its target will not conclude it, and the source would wait for its end.
+            self.conclude_drop(id, DropConclusion::Failed);
+        }
+        failure.resume();
         taken
     }
+}
+
+/// What a drag of another application whose data `pasteboard` holds offers.
+fn offered_on(pasteboard: &NSPasteboard) -> Vec<TransferFormat> {
+    let names: Vec<String> = pasteboard
+        .types()
+        .iter()
+        .flatten()
+        .take(crate::host::MAX_OFFERED_TYPES)
+        // Measured before it is copied: a UTF-16 unit is a byte of the name or more.
+        .filter(|name| name.length() <= crate::host::MAX_TYPE_LEN)
+        .map(|name| name.to_string())
+        .collect();
+    offered(names.iter().map(String::as_str))
 }
 
 /// Where `drag` is on the window of `view`, and what its source permits.
 fn at(view: &ContentView<'_>, drag: &ProtocolObject<dyn NSDraggingInfo>) -> At {
     At {
         position: view.position_of(drag),
-        allowed: permitted(drag.draggingSourceOperationMask()),
+        allowed: permitted(drag.draggingSourceOperationMask(), own(drag).as_deref()),
     }
 }
 
 /// The actions of a source's `mask` a drop may take. A source permits `Generic` for what the
-/// target makes of it, here a copy; a move is never permitted ([`apple`](super)).
-fn permitted(mask: NSDragOperation) -> TransferActions {
+/// target makes of it, here a copy; a move is permitted by a drag of the application alone, which hears
+/// of its end once the target has the data ([`apple`](super)).
+fn permitted(mask: NSDragOperation, own: Option<&OwnDrag>) -> TransferActions {
     let mut allowed = TransferActions::empty();
     if mask.intersects(NSDragOperation::Copy | NSDragOperation::Generic) {
         allowed |= TransferActions::COPY;
@@ -169,12 +238,20 @@ fn permitted(mask: NSDragOperation) -> TransferActions {
     if mask.contains(NSDragOperation::Link) {
         allowed |= TransferActions::LINK;
     }
-    allowed
+    match own {
+        None => allowed,
+        Some(own) => {
+            allowed.set(TransferActions::MOVE, mask.contains(NSDragOperation::Move));
+            allowed & own.allowed
+        }
+    }
 }
 
 /// `action`, one of those [`permitted`] by `mask`, as AppKit is answered with it.
 fn operation(action: TransferActions, mask: NSDragOperation) -> NSDragOperation {
-    if action == TransferActions::LINK {
+    if action == TransferActions::MOVE {
+        NSDragOperation::Move
+    } else if action == TransferActions::LINK {
         NSDragOperation::Link
     } else if mask.contains(NSDragOperation::Copy) {
         NSDragOperation::Copy
@@ -191,12 +268,18 @@ impl DragTransport for AppKitDrops {
         limits: TransferLimits,
     ) -> TransferRequest {
         let read = match self.drops.borrow().source(id, representation) {
-            Ok((board, format)) => BoardRead {
+            Ok((Dropped::Board(board), format)) => Ok(BoardRead {
                 board: Arc::clone(board),
                 format: asked_as(format),
                 limits,
-            },
+            }),
+            Ok((Dropped::Own(own), _)) => Err(Rc::clone(own)),
             Err(error) => return TransferRequest::ready(Err(error)),
+        };
+        let read = match read {
+            Ok(read) => read,
+            // The source is asked with no borrow held: it is user code.
+            Err(own) => return TransferRequest::ready(own.serve(representation, limits)),
         };
         let mut after = After::default();
         let request = (self.reads.0.lock()).ask(id, read, Instant::now(), &mut after);
@@ -208,15 +291,19 @@ impl DragTransport for AppKitDrops {
         self.drops.borrow_mut().update_feedback(id, feedback);
     }
 
-    /// The source was told as `performDragOperation:` returned.
-    fn conclude_drop(&self, id: DataTransferId, _: DropConclusion) {
-        let board = self.drops.borrow_mut().conclude(id);
-        if let Some(board) = board {
+    /// A source of another application was told as `performDragOperation:` returned; one of this
+    /// application is told now.
+    fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion) {
+        let dropped = self.drops.borrow_mut().conclude(id);
+        if let Some(Dropped::Board(board)) = &dropped {
             board.conclude();
         }
         let mut after = After::default();
         self.reads.0.lock().retire(id, &mut after);
         reads::run(&self.reads, after);
+        if let Some(Dropped::Own(own)) = dropped {
+            own.concluded(conclusion);
+        }
     }
 }
 
