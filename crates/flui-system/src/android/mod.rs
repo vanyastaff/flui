@@ -10,7 +10,7 @@
 //!   through: a component the manifest must name, which Android instantiates
 //!   by that name.
 //! - `FluiCallback`, the one handler of every `java.lang.reflect.Proxy` the
-//!   crate makes for a listener interface (a dialog's three listeners): JNI
+//!   crate makes for a listener interface (a dialog's three listeners, a spell checker session's one): JNI
 //!   defines no class, and a handler is an object of a Java type. Its calls
 //!   arrive at one native method.
 //!
@@ -59,13 +59,15 @@ mod os;
 )]
 mod secrets;
 mod share;
+#[cfg(any(test, target_os = "android"))]
+mod spelling;
 mod user_dirs;
 
 use flui_platform::SystemFailure;
 
 /// `FluiCallback.PROTOCOL`: the contract between the library and its Java
 /// classes, checked before anything is bound or called.
-pub(crate) const PROTOCOL: i32 = 3;
+pub(crate) const PROTOCOL: i32 = 4;
 
 /// The binary name of the class Android calls the library back through.
 pub(crate) const CALLBACK_CLASS: &str = "dev.flui.system.FluiCallback";
@@ -151,7 +153,8 @@ mod tests {
         for stated in [
             format!("public static final int PROTOCOL = {PROTOCOL};"),
             "FluiCallback(long handle) {".to_owned(),
-            "private native void called(long handle, String method, int argument);".to_owned(),
+            "private native void called(long handle, String method, int argument, Object first);"
+                .to_owned(),
             "private static native void released(long handle);".to_owned(),
         ] {
             assert!(callback.contains(&stated), "FluiCallback states `{stated}`");

@@ -243,6 +243,21 @@ fn the_pointer_opens_a_submenu_as_it_rests() {
     menu.t.finish();
 }
 
+/// The keyboard still works the menu around a submenu the pointer opened: Escape
+/// closes the submenu alone, and so does a step to another line.
+#[test]
+fn the_keyboard_closes_a_submenu_the_pointer_opened() {
+    for key in ["Escape", "ArrowDown"] {
+        let mut menu = open(TextDirection::Ltr);
+        menu.point_at("Share");
+        menu.rest();
+        assert_eq!(menu.lines(), SHARE, "{key}");
+        menu.press(&[key]);
+        assert_eq!(menu.lines(), ROOT, "{key}");
+        menu.t.finish();
+    }
+}
+
 /// On its way to an open submenu the pointer crosses other lines, and the
 /// submenu stays; it closes when the pointer turns or stops there.
 #[test]

@@ -7,6 +7,10 @@
   drives a `Gesture`.
 - **Superseded-by:** [ADR-0526](ADR-0526-an-agent-does-an-operation-with-some-fields-of-its-intent-set-otherwise.md) for the clause of §3 that
   every path invokes the same `Intent` only: every path a person has does, and an agent may set the fields the intent opens.
+- **Superseded-by:** [ADR-0550](ADR-0550-a-localized-string-is-a-message-of-a-typed-catalog-compiled-from-messageformat-2-sources.md)
+  for §4's clause that labels the revealed control
+  `WidgetsLocalizations::context_menu_button_label(target)` only: it resolves
+  `WidgetsMessages::actions_for(target)`.
 - **Superseded-by:** [ADR-0557](ADR-0557-an-applications-menus-are-one-widget-and-an-entry-is-the-command-a-key-performs.md)
   for the keys the entries of a menu bar may have (§6 there).
 - **Amended:** 2026-10-18 — §1 names `AnchoredDrag`, `PageView` and `RefreshIndicator` as

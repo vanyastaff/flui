@@ -9,9 +9,11 @@
 //! bounds of a scope and a subtree (`Scope`): the device pixels of a filter and
 //! of a turned pixel, added once the bounds are mapped to the surface.
 
+mod camera;
 mod chain;
 mod followers;
 mod links;
+mod over_page;
 mod reach;
 mod scope;
 mod to_surface;
@@ -474,6 +476,13 @@ impl<'v> Geometry<'v> {
         }
         self.content_links(key, entry, &mut links, 0);
         let scope = self.scope(key, Some(entry), None, ToSurface::through(&links));
+        // What a camera of its own shows has a bound through the whole chain, and none before it.
+        if scope.local == Reach::Unbounded
+            && let Some(Layer::Transform(_) | Layer::Follower(_)) =
+                self.record(key).content().effect_layer(entry)
+        {
+            return self.effect_reach(&links, key, entry, self.effect_inside(key, entry));
+        }
         map_out_spread(&links, scope)
     }
 
@@ -492,14 +501,22 @@ impl<'v> Geometry<'v> {
     /// the chain into the space that holds it ([`Self::entry_chain`]).
     pub(crate) fn effect_reach(
         self,
-        chain: &Links<'_>,
+        chain: &Links<'v>,
         key: NodeKey,
         entry: EntryIndex,
         inside: Scope,
     ) -> Reach {
         let mut own = Links::new();
         if let Some(layer) = self.record(key).content().effect_layer(entry) {
-            self.effect_links(layer, Address { node: key, entry }, &mut own, 0);
+            let at = Address { node: key, entry };
+            self.effect_links(layer, at, &mut own, 0);
+            // How far a pixel drawn flat shows through a camera follows from the map around it, which
+            // no scope holds: the layer lands as a step of the chain, not as a part of its space.
+            if own.has_camera() {
+                let mut into = chain.clone();
+                self.effect_links(layer, at, &mut into, 0);
+                return map_out_spread(&into, inside);
+            }
         }
         let scope = inside.through(&own, ToSurface::through(chain));
         map_out_spread(chain, scope)

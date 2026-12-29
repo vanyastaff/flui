@@ -281,7 +281,7 @@ impl GpuReplay {
             ) {
                 continue;
             }
-            let depth = PassDepth::for_draw(open.pass.stroke_depth(), batch.single_coverage);
+            let depth = PassDepth::for_draw(open.pass.depth_use(), batch.single_coverage);
             bound.pipeline(ShapeGeometry::Baked, batch.pipeline_key, depth, open);
             prepared
                 .clips
@@ -348,7 +348,7 @@ impl GpuReplay {
             ) {
                 continue;
             }
-            let depth = PassDepth::for_draw(open.pass.stroke_depth(), batch.single_coverage);
+            let depth = PassDepth::for_draw(open.pass.depth_use(), batch.single_coverage);
             let pipeline = match (&geometry, batch.fill) {
                 (DrawnPath::Mesh(ResidentGeometry::Baked { .. }), _) => ShapeGeometry::Baked,
                 (DrawnPath::Mesh(_), PathFill::Color) => ShapeGeometry::Resident,

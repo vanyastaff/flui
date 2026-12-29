@@ -1350,8 +1350,9 @@ longest ago.
 
 An agent aims at points of the window's content, the page of a popup past its edge among them. Injected input
 is sent where a system would report it (`AgentSurfaces`): to the popup shown at its point, in the coordinates
-of that page, and a contact to the surface it began on until it ends. A pointer that goes from one surface to
-another sends the first a `Leave`. The hit test of the actionability check finds the page too.
+of that page, and a contact or a scroll in phases to the surface it began on until it ends. A cursor that goes from one surface to
+another sends the first a `Leave`, and the agent has one, as it is one device. The hit test of the actionability check finds the
+page too, and the journal names each point where it is in the window.
 
 An act's deadline is a promise: every act is answered by it, the input it queued included (an act
 that types moves it on, once, by the time its focus takes to play and to show). The

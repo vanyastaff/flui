@@ -74,29 +74,6 @@ impl InactiveElement {
 }
 
 impl BuildOwner {
-    /// Add an element to the inactive list.
-    ///
-    /// Called when an element is deactivated (e.g., its parent rebuilds without
-    /// it). The element will be unmounted in `finalize_tree()`.
-    pub fn add_to_inactive(&mut self, id: ElementId, depth: usize) {
-        self.inactive_elements.push(InactiveElement::new(id, depth));
-    }
-
-    /// Remove an element from the inactive list and return its relocation token.
-    ///
-    /// Called when an element is reactivated (e.g., moved via GlobalKey).
-    /// A returned token must be reattached or released for finalization.
-    #[must_use]
-    pub fn remove_from_inactive(&mut self, id: ElementId) -> Option<DetachedRenderSubtrees> {
-        let index = self
-            .inactive_elements
-            .iter()
-            .position(|inactive| inactive.id() == id)?;
-        self.inactive_elements
-            .remove(index)
-            .take_detached_render_subtrees()
-    }
-
     /// Check if there are inactive elements pending unmount.
     pub fn has_inactive_elements(&self) -> bool {
         !self.inactive_elements.is_empty()

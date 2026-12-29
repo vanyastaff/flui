@@ -36,7 +36,7 @@ pub use color::{
     Color, LinearRgba, Oklab, ParseColorError, PremultipliedOklab, linear_to_srgb, srgb_to_linear,
 };
 pub use color_ramp::{ColorRamp, ColorStop, EmptyColorRamp, GradientAlpha, GradientColorSpace};
-pub use decoration::{BoxDecoration, Decoration, DecorationImage};
+pub use decoration::{BoxDecoration, Decoration, DecorationImage, FillAndBorder};
 pub(crate) use gradient::valid_bounds;
 pub use gradient::{Gradient, LinearGradient, RadialGradient, SweepGradient};
 pub use hsl_hsv::{HslColor, HsvColor};

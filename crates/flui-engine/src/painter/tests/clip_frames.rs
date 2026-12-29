@@ -100,6 +100,27 @@ impl Stage {
         self.frame(draw).expect("the frame renders")
     }
 
+    /// Registers two texels, one of them translucent, as the texture `id` of an application.
+    pub(super) fn lend(&mut self, id: flui_painting::paint::TextureId) {
+        use super::external_texture::{external_descriptor, external_pixels};
+        use crate::resources::external_textures::{ExternalAlpha, ExternalSampling};
+        let texels = [255, 0, 0, 255, 0, 0, 255, 120];
+        let texture = external_pixels(&self.device, &self.queue, 2, &texels);
+        let described = external_descriptor(ExternalAlpha::Straight, ExternalSampling::Linear);
+        let registry = self.painter.external_texture_registry_mut();
+        registry
+            .register(id, texture, described)
+            .expect("two texels are a texture");
+    }
+
+    /// One frame whose every segment is left to the ordered pass, none to one with occluders.
+    pub(super) fn in_order(&mut self, draw: impl FnOnce(&mut FramePainter)) -> Rendered {
+        self.painter.replay.early_z.draws_in_order = true;
+        let frame = self.frame(draw).expect("the frame renders");
+        self.painter.replay.early_z.draws_in_order = false;
+        frame
+    }
+
     /// One frame over a black target, which may read the clip masks of the
     /// frames before it.
     pub(super) fn next_frame(

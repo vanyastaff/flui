@@ -200,7 +200,7 @@ pub(super) enum ScopeReach {
     /// The ink lands where a transform puts it.
     Transformed,
     /// The scope is read by the scene besides its pixels, or its ink is not drawn in the
-    /// content's space at all (a mesh surface, a popup).
+    /// content's space alone (a mesh surface, a popup, what goes over the popups).
     Pinned,
 }
 
@@ -211,7 +211,10 @@ impl ScopeReach {
             FragmentScope::Opacity(group) if group.composite().reaches_past_its_content() => {
                 Self::Everywhere
             }
-            FragmentScope::Opacity(_) | FragmentScope::Tint(_) => Self::Through,
+            FragmentScope::Opacity(_) | FragmentScope::Tint(_) | FragmentScope::Fade(_) => {
+                Self::Through
+            }
+            FragmentScope::Move(_) => Self::Transformed,
             FragmentScope::Clip(clip) => match clip {
                 PaintClip::Rect { rect, behavior } if *behavior != Clip::None => {
                     Self::bounded(rect.translate_offset(origin))
@@ -231,7 +234,8 @@ impl ScopeReach {
             | FragmentScope::Leader(_)
             | FragmentScope::Follower(_)
             | FragmentScope::MeshSurface { .. }
-            | FragmentScope::Popup { .. } => Self::Pinned,
+            | FragmentScope::Popup { .. }
+            | FragmentScope::OverPopups => Self::Pinned,
         }
     }
 

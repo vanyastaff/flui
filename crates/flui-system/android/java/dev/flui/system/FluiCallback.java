@@ -27,7 +27,7 @@ public final class FluiCallback implements InvocationHandler {
      * The contract with the native library, over this package's classes; raised with every
      * change of a signature the library calls or binds.
      */
-    public static final int PROTOCOL = 3;
+    public static final int PROTOCOL = 4;
 
     private static final String TAG = "FluiCallback";
 
@@ -106,23 +106,26 @@ public final class FluiCallback implements InvocationHandler {
                     return "FluiCallback@" + Long.toHexString(handle);
             }
         }
-        // The one argument the library reads: the button of `OnClickListener.onClick`.
+        // What the library reads: the first argument, as `onGetSentenceSuggestions` has what
+        // was found, and the button of `OnClickListener.onClick`.
+        Object first = args != null && args.length > 0 ? args[0] : null;
         int argument = 0;
         if (args != null && args.length > 1 && args[1] instanceof Integer) {
             argument = (Integer) args[1];
         }
-        called(handle, method.getName(), argument);
+        called(handle, method.getName(), argument, first);
         return null;
     }
 
     /**
-     * The interface method {@code method} was called on the proxy of {@code handle}.
+     * The interface method {@code method} was called on the proxy of {@code handle}, with
+     * {@code first} before its other arguments and the {@code int} it carries, else 0.
      *
      * <p>An instance method, so the call holds this callback, and with it {@code handle}, for as
      * long as the native code runs: a static call would leave nothing referring to this callback
      * once {@code handle} is read, and the collector could release the handle mid-call.
      */
-    private native void called(long handle, String method, int argument);
+    private native void called(long handle, String method, int argument, Object first);
 
     /** Nothing calls {@code handle} any more. */
     private static native void released(long handle);

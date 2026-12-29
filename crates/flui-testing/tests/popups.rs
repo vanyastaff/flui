@@ -246,9 +246,9 @@ fn a_press_elsewhere_survives_a_popup_that_fails_to_hear() {
 
 /// The page of a popup, over `child`.
 #[derive(Clone)]
-struct Page {
-    popup: PopupId,
-    child: Child,
+pub(crate) struct Page {
+    pub(crate) popup: PopupId,
+    pub(crate) child: Child,
 }
 
 impl ConfiguredView for Page {

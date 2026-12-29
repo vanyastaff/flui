@@ -166,6 +166,9 @@ mod tab_bar_view;
 #[path = "tabs.rs"]
 mod tabs;
 
+#[path = "selection_states_at_paint.rs"]
+mod selection_states_at_paint;
+
 #[path = "selection_toolbar.rs"]
 mod selection_toolbar;
 
@@ -230,6 +233,18 @@ fn action_component_contracts() {
         (
             "checkbox_states_at_paint::a checkbox removed while pressed resolves nothing",
             checkbox_states_at_paint::a_checkbox_removed_while_pressed_resolves_nothing,
+        ),
+        (
+            "selection_states_at_paint::hovering and pressing a radio or a switch repaints without building",
+            selection_states_at_paint::hovering_and_pressing_a_radio_or_a_switch_repaints_without_building,
+        ),
+        (
+            "selection_states_at_paint::a radio or a switch changed with no pointer repaints",
+            selection_states_at_paint::a_radio_or_a_switch_changed_with_no_pointer_repaints,
+        ),
+        (
+            "selection_states_at_paint::a switch hovered during a toggle blends its hovered ends",
+            selection_states_at_paint::a_switch_hovered_during_a_toggle_blends_its_hovered_ends,
         ),
         (
             "elevated_button::a button rebuilt under another theme takes its defaults",
@@ -364,6 +379,14 @@ fn action_component_contracts() {
             ink_well::a_well_is_hit_over_its_whole_box_and_hides_what_is_behind,
         ),
         (
+            "floating_action_button::hovering and pressing a fab repaints without building",
+            floating_action_button::hovering_and_pressing_a_fab_repaints_without_building,
+        ),
+        (
+            "floating_action_button::a fab with an elevation that shows none is not repainted by a build",
+            floating_action_button::a_fab_with_an_elevation_that_shows_none_is_not_repainted_by_a_build,
+        ),
+        (
             "floating_action_button::fab theme slot reaches the mounted materials color and elevation",
             floating_action_button::fab_theme_slot_reaches_the_mounted_materials_color_and_elevation,
         ),
@@ -451,6 +474,26 @@ fn ink_feedback_contracts() {
         (
             "ink_ripple::a hover fades with no frame of the tree",
             ink_ripple::a_hover_fades_with_no_frame_of_the_tree,
+        ),
+        (
+            "ink_ripple::a wave the scene does not show ends too",
+            ink_ripple::a_wave_the_scene_does_not_show_ends_too,
+        ),
+        (
+            "ink_ripple::the state layer takes up a press that outlives its wave",
+            ink_ripple::the_state_layer_takes_up_a_press_that_outlives_its_wave,
+        ),
+        (
+            "ink_ripple::a wave held as the clock slows fades at the slower pace",
+            ink_ripple::a_wave_held_as_the_clock_slows_fades_at_the_slower_pace,
+        ),
+        (
+            "ink_ripple::a slowed clock animates the wave in the tree",
+            ink_ripple::a_slowed_clock_animates_the_wave_in_the_tree,
+        ),
+        (
+            "ink_ripple::a wave grows and fades with no frame of the tree",
+            ink_ripple::a_wave_grows_and_fades_with_no_frame_of_the_tree,
         ),
         (
             "ink_ripple::a state of another colour is entered in its own time",
@@ -729,6 +772,22 @@ fn text_input_contracts() {
         (
             "input_decorator::a standalone decorator keeps its label and hint readable",
             input_decorator::a_standalone_decorator_keeps_its_label_and_hint_readable,
+        ),
+        (
+            "input_decorator::hovering a field repaints without building",
+            input_decorator::hovering_a_field_repaints_without_building,
+        ),
+        (
+            "input_decorator::hovering a field in error recolours its label",
+            input_decorator::hovering_a_field_in_error_recolours_its_label,
+        ),
+        (
+            "input_decorator::a field disabled under the pointer shows no hover",
+            input_decorator::a_field_disabled_under_the_pointer_shows_no_hover,
+        ),
+        (
+            "input_decorator::a field given another theme repaints",
+            input_decorator::a_field_given_another_theme_repaints,
         ),
         (
             "selection_handles::a selection shows material drops pointing at its ends",

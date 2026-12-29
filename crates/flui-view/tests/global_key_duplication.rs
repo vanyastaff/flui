@@ -561,8 +561,8 @@ fn a_parent_that_builds_again_declares_its_key_after_the_others() {
             panic!("the root has two rows");
         };
         if builds_again {
-            let node = trees.tree.get_mut(first).expect("the row stands");
-            node.element_mut().mark_needs_build();
+            assert!(trees.tree.contains(first), "the row stands");
+            trees.tree.mark_needs_build(first);
             trees
                 .owner
                 .schedule_build_for(first, 1, flui_view::RebuildReason::ParentUpdate);

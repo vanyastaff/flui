@@ -3,7 +3,6 @@
 use std::any::TypeId;
 
 use flui_foundation::geometry::{Axis, Matrix4, Offset, Point, Rect, Size};
-use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, Single};
 use flui_interaction::events::PointerKind;
 use flui_layer::TrackTime;
@@ -15,7 +14,8 @@ use super::children::InBox;
 use super::hooks::Outside;
 use super::shown::{ChildPlace, Presented};
 use super::{
-    Boundary, BoxLayout, Children, End, Hit, Line, Mounted, Render, Room, Shown, Targets, Through,
+    Boundary, BoxLayout, Children, End, Hit, Line, Mounted, Render, Room, Sampling, Shown, Targets,
+    Through,
 };
 use crate::constraints::{BoxConstraints, SliverGeometry};
 use crate::context::{
@@ -301,8 +301,8 @@ macro_rules! answers_of_both_protocols {
             self.unmount();
         }
 
-        fn sample_animations(&mut self, failure: &mut FirstPanic) -> RenderUpdateImpact {
-            self.sample(failure)
+        fn sample_animations(&mut self, sampling: &mut Sampling) -> RenderUpdateImpact {
+            self.sample(sampling)
         }
 
         fn track_settled(&mut self, at: TrackTime) -> RenderUpdateImpact {
@@ -529,7 +529,12 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
     }
 
     fn forwards_baseline_to_only_child(&self, baseline: TextBaseline) -> bool {
-        !self.is_offstage() && self.line(baseline) != Line::None
+        !self.is_offstage()
+            && match self.line(baseline) {
+                Line::Child => true,
+                Line::None => false,
+                Line::At(line) => line_seen_from_above(line, 0.0).is_some(),
+            }
     }
 
     fn actual_baseline_raw(&self, baseline: TextBaseline) -> RenderResult<Option<f64>> {

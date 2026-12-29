@@ -5,7 +5,7 @@ use flui_foundation::geometry::{Matrix4, Offset};
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
     ClipSuperellipseLayer, ColorFilterLayer, Effect, EntryIndex, MeshSurfaceLayer, OpacityLayer,
-    PopupLayer, ShaderMaskLayer, TransformLayer,
+    OverPopupsLayer, PopupLayer, ShaderMaskLayer, TransformLayer,
 };
 use smallvec::SmallVec;
 
@@ -138,6 +138,11 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
         }
         FragmentScope::Clip(clip) => clip_layer(clip, origin),
         FragmentScope::Tint(track) => Effect::from(ColorFilterLayer::tint(track)),
+        FragmentScope::Fade(track) => Effect::from(OpacityLayer::tracked(track, Offset::ZERO)),
+        FragmentScope::Move(track) => Effect::from(TransformLayer::tracked(
+            Matrix4::IDENTITY,
+            track.placed_at(origin),
+        )),
         FragmentScope::ShaderMask {
             shader,
             blend_mode,
@@ -179,6 +184,7 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
             bounds.translate_offset(origin),
             viewport.translate_offset(origin),
         )),
+        FragmentScope::OverPopups => Effect::from(OverPopupsLayer),
         FragmentScope::Popup { id, page } => {
             Effect::from(PopupLayer::new(id, page.translate_offset(origin)))
         }
