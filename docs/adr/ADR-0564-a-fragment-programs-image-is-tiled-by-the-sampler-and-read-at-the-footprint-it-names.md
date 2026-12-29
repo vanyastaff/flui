@@ -6,7 +6,8 @@
   §1 only for where a slot's texels lie (an atlas rectangle) and how they are tiled (in the shader, at level
   zero); [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
   §6 only for its last point (`flui_image` weighs its texels one by one) and §1 only for a program's image
-  read as given
+  read as given at every quality; [ADR-0457](ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)
+  §3 only for the same (a program and the entry for texels as given)
 - **Related:** [ADR-0457](ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)
   (what each `FilterQuality` promises),
   [ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md)
@@ -39,8 +40,9 @@ Targets, each held by a test in Confirmation unless it says otherwise:
 |---|---|
 | `flui_image` beside the same `ImageShader` as a paint, at every quality and tile mode, magnified and minified | within 2 codes |
 | A read under a branch on the fragment | the same pixel as outside it |
-| Textures held for an image a program and an image shader read at one quality | 1 |
-| The text the host of a program adds to one, as naga writes it in HLSL, for a program that reads one image | no longer than before; measured, not gated |
+| Textures held for an image a program and an image shader read at one quality, `Low` or better | 1 |
+| A texel read at `None` | its own four bytes, whatever its alpha |
+| The HLSL naga writes of a program that reads one image | no longer than before; measured, not gated, as is the time Direct3D takes over it, which this machine cannot run |
 
 ## Decision drivers
 
@@ -66,9 +68,13 @@ other can be made right, and the sampler's work leaves the shader.
 
 ### §1. A slot has a texture of its own
 
-- A slot loads `TextureKey::standalone(image, reads_levels)`, the entry an image shader of the same quality
-  reads, with levels at `Medium` and `High`. The texels are premultiplied where the upload multiplies them
-  (ADR-0501 §1); a straight one is multiplied as it is weighed.
+- A slot of quality `Low` or better, or of none named, is a colour. It loads
+  `TextureKey::standalone(image, reads_levels)`, the entry an image shader of the same quality reads, with
+  levels at `Medium` and `High`. The texels are premultiplied where the upload multiplies them (ADR-0501 §1);
+  a straight one is multiplied as it is weighed.
+- A slot of `FilterQuality::None` loads `TextureKey::as_given(image, false)` and is answered texel by texel, so
+  a table, a noise or a displacement map whose alpha is a channel of its own keeps its bytes. Any other
+  quality weighs a colour by its alpha, as it always has, which is no use to such data.
 - It is bound with the sampler `samplers::Tiling::of` gives its `ImageShader`: `Clamp`, `Repeat` and `Mirror`
   are address modes. A decal is clamped and the share of the read past its edge taken away.
 - `FragmentProgramSlot` holds the image's size and flags in place of its atlas rectangle, and keeps its 64
@@ -87,14 +93,16 @@ fn flui_image(slot: u32, uv: vec2<f32>) -> vec4<f32>;
 fn flui_image_grad(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32>;
 ```
 
+- Both answer straight colour, as `flui_image` did: the read is premultiplied and divided once, at its end.
 - `flui_image` reads the footprint of the `uv` the host hands to `flui_fragment`: how far it moves from one
-  pixel to the next, through the slot's transform. The host takes these derivatives before the program
-  runs, in uniform control flow, so a read is legal under any branch and in any loop. They are of `uv`
-  before it is clamped to the box, so a pixel at the edge has the footprint of its neighbours.
-- It is exact for `uv` and for `uv` moved, as a refraction or a ripple moves it. A program that scales `uv`
-  says so, by the slot's transform or by `flui_image_grad`, which takes the steps of its coordinate across
-  and down: `flui_image_grad(0u, uv * 8.0, dpdx(uv) * 8.0, dpdy(uv) * 8.0)`. Its name and its arguments are
-  those of WGSL's `textureSampleGrad`.
+  pixel to the next. The host takes these steps before the program runs, in uniform control flow, so a read
+  is legal under any branch and in any loop. They are of `uv` before it is clamped to the box, so a pixel at
+  the edge has the footprint of its neighbours. `flui_uv_dx()` and `flui_uv_dy()` answer them.
+- It is exact for `uv` and for `uv` moved by a constant. A coordinate that is scaled, bent or unrelated to `uv`
+  states its own steps across and down to `flui_image_grad`, whose name and arguments are those of WGSL's
+  `textureSampleGrad`: `flui_image_grad(0u, uv * 8.0, flui_uv_dx() * 8.0, flui_uv_dy() * 8.0)`, and steps of
+  zero for a table, which read level zero.
+- Steps and coordinate go through the slot's transform alike.
 - Either reads levels at `Medium` and `High` alone, and at `High` takes the cubic where the footprint
   magnifies. At `None` and `Low` the footprint changes nothing.
 - A step that is not finite reads level zero.
@@ -109,19 +117,23 @@ a slot, thirteen of the sixteen a stage may bind, and `image_rendition` in every
 - **Good:** a minified slot is averaged, and a slot and a paint draw one picture through one function.
 - **Good:** an image shader and a program at one quality share a texture.
 - **Bad:** a small image also drawn by an image draw holds a texture beside its atlas slot.
-- **Bad:** a program that shows a part of an image enlarged by `uv * 0.25`, at `Medium` or `High`, reads a
-  coarser level than it needs until it names its footprint. It read level zero before.
-- **Bad:** a program that scales `uv` up and does not say so aliases, as it did before.
+- **Bad:** at `Medium` or `High` a program that shows a part of an image enlarged by `uv * 0.25`, or reads a
+  table by a value, takes a coarser level than it needs until it names its steps. It read level zero before.
+- **Bad:** a program that scales or bends `uv` and does not say so aliases where it compresses, as it did.
+- **Bad:** a slot at `None` and an image shader at `None` hold a texture each.
+- **Bad:** a program that reads four images compiles the read for each. One that reads none calls none of it.
 - **Neutral:** a point between two texels is weighed with the eight bits a sampler keeps.
 
 ### Confirmation
 
-- `flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode`, magnified and minified,
-  from an image of bytes and one of half floats.
-- `a_program_names_the_footprint_of_a_coordinate_it_scales`: `flui_image_grad` over `uv * n` beside the
-  image shader that tiles `n` times; and `flui_image` over the same slot scaled by its transform.
+- `flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode`, magnified and minified, from
+  a translucent image of bytes and one of half floats.
+- `a_program_names_the_steps_of_its_own_coordinate`: `flui_image_grad` over `uv * n` beside the image shader
+  that tiles `n` times, over a slot with a transform and one without, in a box, a path, a mesh, a mask and a
+  filter, up to the edge of a turned box; and with steps of zero and not finite, which read level zero.
+- `a_slot_at_none_answers_the_texels_as_given`: the bytes of texels whose alpha is 0 and 8.
 - `a_read_under_a_branch_is_the_read_outside_it`.
-- `a_program_and_an_image_shader_share_a_texture`, by the texture cache's entries.
+- `a_program_and_an_image_shader_share_a_texture`, by the texture cache's entries, from `Low` up.
 - `a_program_filter_averages_its_slot`: a program as a filter, whose chain is built in its frame.
 - The WGSL of every assembly is validated by naga, and the uniformity rule is read for (`AGENTS.md`).
 
