@@ -9,7 +9,7 @@ use super::{
 use crate::{
     record::{
         clip_table::MAX_SEGMENT_CLIPS,
-        command_ir::{DrawItem, ExternalImage, ExternalSource, LayerFilter},
+        command_ir::{DrawItem, ExternalImage, ExternalSource, LayerFilter, SharedTarget},
     },
     shaders::keys::BlendSources,
     tests::support::Numbers,
@@ -38,8 +38,8 @@ fn fading(painter: &mut FramePainter, area: Rect<f64>, opacity: f64) {
 /// Frames of layers and panes of glass on each other, under clips, with a draw of every kind in them and
 /// between them, are drawn alike by both routes and in fewer passes.
 ///
-/// Red-check: have `DrawSegment::append` leave any arena's offset as it was, let a layer go past a
-/// segment that it meets (`layer_share::partner`), take a layer that draws past its bounds
+/// Red-check: have `DrawSegment::append` leave any arena's offset as it was, let layers that meet draw in
+/// one target (`layer_share::join`), take a layer that draws past its bounds
 /// (`layer_share::may_share`), or leave the blur of a pane out of what is held until a segment draws it
 /// (`FrameGraphBuilder::show_panes`).
 #[test]
@@ -159,7 +159,13 @@ fn items_of(draw: impl FnOnce(&mut FramePainter)) -> Vec<String> {
             let layers = segment.external_images.iter().filter(is_a_layer).count();
             format!("segment with {layers}")
         }
-        DrawItem::OpacityLayer(layer) => format!("target of {}", layer.quads().count()),
+        DrawItem::OpacityLayer(layer) => {
+            let count = match &layer.shared {
+                Some(SharedTarget::Holds { parts, .. }) => parts.len(),
+                _ => 1,
+            };
+            format!("target of {count}")
+        }
         _ => "other".to_owned(),
     };
     items.iter().map(describe).collect()
@@ -197,8 +203,8 @@ fn a_page_of_fading_cards_is_one_target_and_one_segment() {
     assert_eq!(page(true), ["target of 24", "segment with 24"]);
 }
 
-/// A layer that lies on another, or on what was drawn after it, keeps its own target, and one segment
-/// draws them and what is between, in their order.
+/// A layer that lies on another keeps its own target, one that lies on what was drawn between them does
+/// not, and one segment draws them and what is between, in their order.
 #[test]
 fn a_layer_over_another_has_its_own_target() {
     let on_a_layer = items_of(|painter| {
@@ -211,7 +217,7 @@ fn a_layer_over_another_has_its_own_target() {
         label(painter, card(1));
         fading(painter, card(1), 0.5);
     });
-    assert_eq!(on_a_draw, ["target of 1", "target of 1", "segment with 2"]);
+    assert_eq!(on_a_draw, ["target of 2", "segment with 2"]);
 }
 
 /// Records rect `pass` of a partial frame, which encloses `area`.
@@ -347,6 +353,41 @@ fn a_page_of_layers_and_its_ground_cost_two_passes() {
         label(painter, Rect::from_xywh(0.0, 95.0, 640.0, 3.0));
     };
     assert_eq!(drawn(false, &on_ground).work.render_passes, 2);
+    // A ground of its own under each, and more shapes than one segment's table of clips has room for.
+    let on_grounds = |painter: &mut FramePainter| {
+        for at in 0..24 {
+            painter.draw_rect(card(at), &ground);
+            fading(painter, card(at), 0.5);
+        }
+    };
+    let cut = |painter: &mut FramePainter| {
+        for at in 0..MAX_SEGMENT_CLIPS as u32 + 1 {
+            let area = small_card(at);
+            painter.draw_rect(area, &ground);
+            painter.save();
+            painter.clip_rrect(RRect::from_rect_circular(area, 9.0), Clip::AntiAlias);
+            fading(painter, area, 0.5);
+            painter.restore();
+        }
+    };
+    let pages: [(&dyn Fn(&mut FramePainter), u64); 2] = [(&on_grounds, 2), (&cut, 3)];
+    for (page, passes) in pages {
+        let (own, shared) = (drawn(true, page), drawn(false, page));
+        assert!(farthest(&own.pixels, &shared.pixels).0 <= 1);
+        assert_eq!(shared.work.render_passes, passes);
+    }
+    // A shape that mixes what is under it takes passes of its own, and the layers around it one target.
+    let around_a_shape = |painter: &mut FramePainter| {
+        painter.draw_rect(card(0).union(&card(2)), &ground);
+        fading(painter, card(0), 0.5);
+        let mixed = Rect::from_xywh(40.0, 20.0, 200.0, 50.0);
+        let paint = Paint::fill(Color::rgb(200, 220, 60)).with_blend_mode(BlendMode::Overlay);
+        painter.draw_rect(mixed, &paint);
+        fading(painter, card(1), 0.5);
+    };
+    let (own, shared) = (drawn(true, &around_a_shape), drawn(false, &around_a_shape));
+    assert!(farthest(&own.pixels, &shared.pixels).0 <= 1);
+    assert_eq!(items_of(around_a_shape)[0], "target of 2");
     let in_a_group = |painter: &mut FramePainter| {
         let paint = Paint::fill(Color::BLACK).with_opacity(0.5);
         painter.save_layer(Some(card(0).union(&card(5))), &paint);
@@ -359,12 +400,17 @@ fn a_page_of_layers_and_its_ground_cost_two_passes() {
     assert_eq!(shared.work.render_passes, 3);
 }
 
+/// The card `at` of a page of rows of sixteen.
+fn small_card(at: u32) -> Rect<f64> {
+    let (column, row) = (f64::from(at % 16), f64::from(at / 16));
+    Rect::from_xywh(4.0 + column * 36.0, 4.0 + row * 36.0, 30.0, 30.0)
+}
+
 /// Records `count` small cards that fade, each cut by what `clip` adds for it.
 fn clipped_cards(count: u32, clip: impl Fn(&mut FramePainter, Rect<f64>)) -> Vec<String> {
     items_of(|painter| {
         for at in 0..count {
-            let (column, row) = (f64::from(at % 16), f64::from(at / 16));
-            let area = Rect::from_xywh(4.0 + column * 36.0, 4.0 + row * 36.0, 30.0, 30.0);
+            let area = small_card(at);
             painter.save();
             clip(painter, area);
             fading(painter, area, 0.5);
@@ -373,23 +419,21 @@ fn clipped_cards(count: u32, clip: impl Fn(&mut FramePainter, Rect<f64>)) -> Vec
     })
 }
 
-/// Layers cut by shapes share a target as far as half the table of clips goes, those cut by
-/// rectangles with no such end, and a layer that takes a mask shares none.
+/// Layers cut by more shapes than a table of clips holds share a target, and as many segments show it as tables of
+/// clips are filled. A layer that takes a mask shares none.
 #[test]
-fn clipped_layers_share_as_far_as_the_table_of_clips_goes() {
-    let half = MAX_SEGMENT_CLIPS / 2;
+fn clipped_layers_share_past_the_table_of_clips() {
     let round = |painter: &mut FramePainter, area: Rect<f64>| {
         painter.clip_rrect(RRect::from_rect_circular(area, 9.0), Clip::AntiAlias);
     };
-    let few = clipped_cards(half as u32, round);
-    let whole = [format!("target of {half}"), format!("segment with {half}")];
+    // The table holds the entry of no clip beside them.
+    let room = MAX_SEGMENT_CLIPS - 1;
+    let few = clipped_cards(room as u32, round);
+    let whole = [format!("target of {room}"), format!("segment with {room}")];
     assert_eq!(few, whole);
-    let many = clipped_cards(half as u32 + 1, round);
-    assert_eq!(many[..2], [whole[0].as_str(), "target of 1"]);
-    let straight = clipped_cards(half as u32 + 1, |painter, area| {
-        painter.clip_rect(area, Clip::HardEdge);
-    });
-    assert_eq!(straight[0], format!("target of {}", half + 1));
+    let many = clipped_cards(room as u32 + 2, round);
+    let target = format!("target of {}", room + 2);
+    assert_eq!(many, [&target, &whole[1], "segment with 2"]);
     let masked = clipped_cards(2, |painter, area| {
         round(painter, area);
         round(painter, area.translate(Vec2::new(5.0, 5.0)));
@@ -415,6 +459,102 @@ fn one_segment_holds_an_attachment_of_layers() {
         "segment with 1",
     ];
     assert_eq!(items, parts);
+}
+
+/// A target that an earlier segment shows counts among what a later one holds as well.
+///
+/// Red-check: leave `texels` as they are in `Order::sharer`.
+#[test]
+fn a_target_shown_by_two_segments_is_held_by_both() {
+    let whole = Rect::from_xywh(0.0, 0.0, f64::from(WINDOW.0), f64::from(WINDOW.1));
+    let items = items_of(|painter| {
+        label(painter, whole);
+        fading(painter, card(0), 0.5);
+        let mut path = Path::new();
+        path.add_oval(card(8));
+        painter.draw_path(&path, &Paint::fill(Color::BLUE).with_shared_edges(true));
+        fading(painter, card(1), 0.5);
+        fading(painter, whole, 0.5);
+    });
+    let parts = [
+        "target of 2",
+        "segment with 1",
+        "segment with 1",
+        "target of 1",
+        "segment with 1",
+    ];
+    assert_eq!(items, parts);
+}
+
+/// The targets that wait for a layer to join them hold no more pixels together than the attachment, so a
+/// pile of large layers beside another keeps no canvas a layer until the last is drawn.
+///
+/// Red-check: leave `together` out of what `layer_share::share_in` asks.
+#[test]
+fn targets_that_wait_for_a_layer_hold_an_attachment_together() {
+    let (width, height) = (f64::from(WINDOW.0), f64::from(WINDOW.1));
+    let items = items_of(|painter| {
+        for top in [0.0, height / 2.0] {
+            for _ in 0..8 {
+                let half = Rect::from_xywh(0.0, top, width, height / 2.0);
+                fading(painter, half, 0.5);
+            }
+        }
+    });
+    let count = |name: &str| items.iter().filter(|item| *item == name).count();
+    // The first of the lower pile joins the last of the upper one, which then waits for no other.
+    assert_eq!((count("target of 2"), count("target of 1")), (1, 14));
+}
+
+/// A layer is held against the latest targets alone.
+///
+/// Red-check: move `MOST_NEAR`, or take the latest target from `near` in place of the oldest.
+#[test]
+fn a_layer_joins_one_of_the_latest_targets() {
+    let left = |area: Rect<f64>| Rect::from_xywh(area.left(), area.top(), 40.0, 90.0);
+    let page = |piled: usize| {
+        items_of(|painter| {
+            fading(painter, left(card(0)), 0.5);
+            for _ in 0..piled {
+                fading(painter, card(0), 0.5);
+            }
+            fading(painter, left(card(0)).translate(Vec2::new(45.0, 0.0)), 0.5);
+        })
+    };
+    let joins = |items: Vec<String>| items[0] == "target of 2";
+    assert!(joins(page(7)));
+    assert!(!joins(page(8)));
+}
+
+/// A target holds 256 layers at the most: each that comes is held against all of them.
+///
+/// Red-check: leave `MOST_PARTS` out of what `layer_share::join` asks.
+#[test]
+fn a_target_holds_so_many_layers() {
+    let items = items_of(|painter| {
+        for at in 0..257 {
+            let (column, row) = (f64::from(at % 30), f64::from(at / 30));
+            let area = Rect::from_xywh(2.0 + column * 18.0, 2.0 + row * 18.0, 16.0, 16.0);
+            fading(painter, area, 0.5);
+        }
+    });
+    assert_eq!(items, ["target of 256", "target of 1", "segment with 257"]);
+}
+
+/// Layers on both sides of a pane of glass share a target, and each is shown on its side.
+#[test]
+fn layers_share_a_target_past_a_pane_of_glass() {
+    let items = items_of(|painter| {
+        label(painter, card(0).union(&card(5)));
+        fading(painter, card(0), 0.5);
+        let blur = ImageFilter::blur(FilterLength::new(4.0));
+        painter
+            .record_backdrop_filter(card(1), &blur, BlendMode::SrcOver, None, None)
+            .expect("the backdrop records");
+        fading(painter, card(2), 0.5);
+    });
+    let sides = ["target of 2", "segment with 1", "other", "segment with 1"];
+    assert_eq!(items, sides);
 }
 
 /// A layer on a pane of glass is drawn by the segment that draws the pane, past the panes of its group

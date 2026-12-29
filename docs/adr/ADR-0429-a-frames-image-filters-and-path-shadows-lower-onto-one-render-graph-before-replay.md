@@ -161,10 +161,10 @@ whose program is refused is withheld at replay: its quad draws nothing.
 
 The textures of the contents one segment draws are held until it does, which are as many texels as the
 attachment has pixels at most, or those of one content (of shadows the tiles are counted, whose sheet may
-leave as many empty, or 131 072); the content past that begins another segment. So
+leave as many empty, or 131 072), beside the shared targets an earlier segment has shown; the content past that begins another segment. So
 does one whose shape has no room in the segment's table of clips. One that a mask cuts, and a shadow under a
 mode whose coverage the blender cannot take (`BlendMode::coverage_must_not_fold`), keep a composite pass
-of their own, and nothing is joined past it, nor
+of their own, and no segment is joined past it, nor
 past the end of a rect of a partial frame. The segment that ends a layer or a filter's input takes the
 quads that end its items. Segments with nothing between them, as a group that fades without a target
 leaves behind, are joined alike.
@@ -196,9 +196,8 @@ segment copies to the same texture, as large as the largest of them asks. One pi
 mode, whose number the instance carries. Opaque boxes hide what lies under them up to the first such run
 (ADR-0427 §3): the runs after it are drawn in order, since the pass that holds their depth has ended.
 
-A page of 24 cards with labels, each under a mode of the 13 that read, takes one copy, in place of 24, and three
-passes where the grounds are recorded before the layers, so that these share a target. A ground recorded between two
-layers keeps their targets apart, and each then has a pass for its content.
+A page of 24 cards, each a ground, a layer under a mode of the 13 that read and a label, takes one copy, in place of
+24, and three passes: one for the contents of the layers, one for the grounds, and one for the quads and the labels.
 
 **The quad applies the last colour filter.** A colour filter reads one texel, so the quad that shows a layer
 runs it on what it samples, by the pipelines of a filtered image (ADR-0501 §4): the last filter of the
@@ -212,15 +211,17 @@ gallery's page of colour filters is 3 passes, in place of 57.
 
 **Layers that share no pixel share a target.** `record::layer_share` runs once the frame is recorded:
 the content of a layer is added to that of an earlier one (`DrawSegment::append`), whose target then
-holds the regions of both, and each keeps its filter, its opacity, its mode and its clip in a quad of its own (`LayerQuad`).
-It joins the latest of the 32 items before it that is a layer near enough: the target over both holds
-no more pixels than the two and 131 072 more, the price of a pass. Nothing between the two may draw
-where the later one does or read the target. A layer is left alone that holds items besides one
+holds the regions of both. A content reads nothing of the attachment, so it may be drawn ahead of what lies under the layer.
+The quad that shows it stays where the layer stands, with its filter, its opacity, its mode and its clip, and a later
+segment may draw it: the frame graph keeps the target until its last quad. So what is drawn between two layers does not
+keep them apart. A layer joins one of the latest eight targets that is near enough: the target over both holds
+no more pixels than the two and 131 072 more, the price of a pass, and no more than 256 layers. A target lives until its
+last quad, whatever passes stand between, so those that wait for a layer hold no more pixels together than the
+attachment, or are one: the oldest waits no longer. No layer joins past the end of a rect of a partial frame. A layer is left alone that holds items besides one
 segment, has a filter its quad does not apply, is cut by a mask, holds a program that masks it (one
 that is refused clears its whole target, ADR-0467 §3), or draws past its bounds inside the
 attachment or the rect, where a target of its own cuts what a shared one would show in a neighbour.
-At most half as many layers of one target may be cut by a shape as a segment's table of clips holds; of
-two such full targets each is drawn by a segment of its own. The pattern that
+Of two targets whose contents need more clips than one segment's table holds each stays. The pattern that
 dithers a gradient starts at the corner of its target, so it lies differently in a shared one.
 
 **The shadows one segment shows share their passes.** Their tiles lie side by side in a sheet
