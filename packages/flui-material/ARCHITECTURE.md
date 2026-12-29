@@ -517,9 +517,11 @@ The resolve, its commit and the listener are `src/state_source.rs`'s, generic ov
 `PaintedControl` over it: the controller seeded with `Selected` and `Disabled`, the source and
 the listener, and so does `FloatingActionButton`, whose surface reads the elevation alone from it.
 `InputDecorator` keeps its hover in one: its `DecoratedBox` reads the fill and the underline as one
-`FillAndBorder`, and the text styles, which the build reads, are the resolution's other half
-(`PaintedStyle::Composed`), so a hover builds only where it moves one of them, as it moves the
-label of a field in error. The states a field's view gives (`Disabled`, `Focused`, `Error`) are the
+`FillAndBorder`, and its label reads its colour, through a `DefaultTextStyle::merge` of the label's
+style over the text style around the field. The text styles, which the build reads, are the
+resolution's other half (`PaintedStyle::Composed`), the label's without its colour, so a hover builds
+only where a theme varies the hint, the supporting line or more of the label than a plain colour. The
+states a field's view gives (`Disabled`, `Focused`, `Error`) are the
 style's, and its controller holds `Hovered` alone.
 Each gives what it paints (`PaintedStyle`); a selection control's painter reads them from the source and
 repaints for it, and a switch's painter for its toggle position too (`SwitchPaint`), the record
@@ -552,7 +554,7 @@ rebuilds the button out of its error view. A style or theme change
 that leaves the states alone commits in `build` and repaints the surface.
 `checkbox_states_at_paint`, `selection_states_at_paint`,
 `hovering_and_pressing_a_fab_repaints_without_building`, `hovering_a_field_repaints_without_building`,
-`hovering_a_field_in_error_recolours_its_label` and
+`hovering_a_field_in_error_repaints_its_label_without_building` and
 `button_states_at_paint` (the hover and press counts, a foreground and a padding that vary by state, a
 panicking resolver, a style or theme change, a button removed while pressed),
 `a_resolver_that_panics_commits_no_field`, `a_panicking_record_reader_does_not_drop_the_rebuild`,

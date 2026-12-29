@@ -786,8 +786,16 @@ fn text_input_contracts() {
             input_decorator::hovering_a_field_repaints_without_building,
         ),
         (
-            "input_decorator::hovering a field in error recolours its label",
-            input_decorator::hovering_a_field_in_error_recolours_its_label,
+            "input_decorator::hovering a field in error repaints its label without building",
+            input_decorator::hovering_a_field_in_error_repaints_its_label_without_building,
+        ),
+        (
+            "input_decorator::a label keeps the text style around its field",
+            input_decorator::a_label_keeps_the_text_style_around_its_field,
+        ),
+        (
+            "input_decorator::a label follows a new text style around its field",
+            input_decorator::a_label_follows_a_new_text_style_around_its_field,
         ),
         (
             "input_decorator::a field disabled under the pointer shows no hover",
