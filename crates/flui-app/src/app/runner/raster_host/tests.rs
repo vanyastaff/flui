@@ -792,13 +792,7 @@ fn a_window_with_no_native_surface_waits_for_the_platform() {
     assert!(asked > 0, "the platform's report asks the window once");
     for epoch in 0..3 {
         // A pace that has run out does not bring the attempt back either.
-        host.placed
-            .as_mut()
-            .expect("placed")
-            .slots
-            .get_mut(&address())
-            .expect("attached")
-            .restore = RestorePace::default();
+        *surface_pace(&mut host) = RestorePace::default();
         scene.republish_child(AT, 6 + epoch);
         assert_eq!(scene.submit(&mut host), SubmitVerdict::NotShown);
     }
@@ -824,24 +818,15 @@ fn a_refused_surface_is_asked_again_at_its_pace() {
     assert!(!host.set_surface(address(), true));
     assert_eq!(hold(&host), SurfaceState::Rejected);
     assert_eq!(restores(&slots), 1);
+    assert!(owed_surface(&host).expect("the pace is a wake deadline") > refused_at);
+    hold_surface_pace(&mut host);
 
     scene.republish_child(AT, 7);
     assert_ne!(scene.submit(&mut host), SubmitVerdict::Presented);
     assert_eq!(restores(&slots), 1, "the next attempt waits out its pace");
-    let due = owed_surface(&host).expect("the pace is a wake deadline");
-    assert!(
-        due > refused_at,
-        "the next attempt is paced after the refusal"
-    );
 
     // The pace has run out.
-    host.placed
-        .as_mut()
-        .expect("placed")
-        .slots
-        .get_mut(&address())
-        .expect("attached")
-        .restore = RestorePace::default();
+    *surface_pace(&mut host) = RestorePace::default();
     scene.republish_child(AT, 8);
     let _ = scene.submit(&mut host);
     assert_eq!(restores(&slots), 2);
@@ -1620,6 +1605,7 @@ fn a_surface_is_paced_only_for_a_shown_window_at_a_size_the_device_takes() {
     let before_refusal = web_time::Instant::now();
     assert!(!host.set_surface(address(), true));
     assert_eq!(hold(&host), SurfaceState::Rejected);
+    hold_surface_pace(&mut host);
     assert_eq!(
         owed_surface(&host),
         None,
@@ -1849,6 +1835,19 @@ pub(in crate::app::runner) fn attach_a_window(
         .expect("the host is idle")
         .expect("the scripted backend attaches any window");
     window
+}
+
+/// The pace of the attempts at a surface for the window under test.
+fn surface_pace(host: &mut RasterHost) -> &mut RestorePace {
+    let placed = host.placed.as_mut().expect("placed");
+    &mut placed.slots.get_mut(&address()).expect("attached").restore
+}
+
+/// Puts the next attempt out of the reach of a test: the first pace is 16 ms, which a loaded
+/// machine spends between two lines of one.
+fn hold_surface_pace(host: &mut RasterHost) {
+    let next = web_time::Instant::now() + Duration::from_secs(3600);
+    surface_pace(host).next = Some(next);
 }
 
 /// What the loop would wake for if every window's frames ran.
