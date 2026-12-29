@@ -119,9 +119,9 @@ impl StandingSlot {
     }
 
     /// Draws what `scene` changed of the image since the last frame, owing at
-    /// least `damage`, with `painter`, which is sized to the slot. The clear keeps
-    /// the alpha of the scene's background, so the image of an interface
-    /// without one is laid over what the application draws.
+    /// least `damage`, with `painter`, which is sized to the slot. What the scene
+    /// leaves undrawn is clear, whatever its background: the image is laid over
+    /// what the application draws.
     ///
     /// # Errors
     /// The frame's content and submission errors; [`Error::Gpu`] when the
@@ -153,7 +153,7 @@ impl StandingSlot {
             offscreen,
             output: crate::surface::color::OutputEncoding::for_offscreen_format(self.format),
             scene,
-            clear: ClearColor::offscreen(scene.background()),
+            clear: ClearColor::NOTHING,
         };
         let (_, owed) = self.frame.run(
             plan,
