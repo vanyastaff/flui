@@ -24,7 +24,7 @@ const MOST_STEPS: usize = 1000;
 const MOST_BYTES: usize = 1 << 20;
 
 /// How long a stretch the writes of an edit put in place of how long a stretch, in bytes. Most of
-/// the two may be alike: a keyboard that corrects "wel" writes "well" over all of it.
+/// the two may be alike: a keyboard that corrects "cal" writes "call" over all of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Replacement {
     pub(super) removed: usize,

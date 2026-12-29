@@ -880,9 +880,9 @@ fn a_platforms_replacement_is_a_step_of_its_own() {
             session.replace(units(range), text).expect("in range");
         });
     }
-    /// The letters of "wel", each in a lock of its own.
-    fn wel(field: &Field) {
-        for (at, letter) in ["w", "e", "l"].into_iter().enumerate() {
+    /// The letters of "cal", each in a lock of its own.
+    fn type_cal(field: &Field) {
+        for (at, letter) in ["c", "a", "l"].into_iter().enumerate() {
             put(field, at..at, letter);
         }
     }
@@ -893,7 +893,7 @@ fn a_platforms_replacement_is_a_step_of_its_own() {
         &'static [&'static str],
     );
     let cases: &[Case] = &[
-        ("letters", "", |field| wel(field), &["wel", ""]),
+        ("letters", "", |field| type_cal(field), &["cal", ""]),
         (
             "erased",
             "abc",
@@ -924,10 +924,10 @@ fn a_platforms_replacement_is_a_step_of_its_own() {
             "a letter put in by a correction",
             "",
             |field| {
-                wel(field);
-                put(field, 0..3, "well");
+                type_cal(field);
+                put(field, 0..3, "call");
             },
-            &["well", "wel", ""],
+            &["call", "cal", ""],
         ),
         (
             "a letter taken out by one, then one erased",
@@ -942,36 +942,36 @@ fn a_platforms_replacement_is_a_step_of_its_own() {
             "a correction in two writes of one lock",
             "",
             |field| {
-                wel(field);
+                type_cal(field);
                 field.edit(|session| {
                     session.replace(units(0..3), "").expect("in range");
-                    session.replace(units(0..0), "well").expect("in range");
+                    session.replace(units(0..0), "call").expect("in range");
                 });
             },
-            &["well", "wel", ""],
+            &["call", "cal", ""],
         ),
         (
             "a word composed again",
             "",
             |field| {
-                wel(field);
+                type_cal(field);
                 field.edit(|session| {
                     let word = Some(composing(0..3));
                     session.set_composition(word).expect("in range");
                 });
                 field.edit(|session| {
-                    session.replace(units(0..3), "well").expect("in range");
+                    session.replace(units(0..3), "call").expect("in range");
                     session.set_composition(None).expect("no composition");
                 });
             },
-            &["well", "wel", ""],
+            &["call", "cal", ""],
         ),
         (
             "a correction that ends a composition beside it",
             "",
             |field| {
-                put(field, 0..0, "w");
-                put(field, 1..1, "e");
+                put(field, 0..0, "c");
+                put(field, 1..1, "a");
                 field.edit(|session| {
                     session.replace(units(2..2), "x").expect("in range");
                     let composed = Some(composing(2..3));
@@ -980,11 +980,11 @@ fn a_platforms_replacement_is_a_step_of_its_own() {
                 field.edit(|session| {
                     session.replace(units(2..3), "").expect("in range");
                     session.replace(units(0..2), "").expect("in range");
-                    session.replace(units(0..0), "wel").expect("in range");
+                    session.replace(units(0..0), "cal").expect("in range");
                     session.set_composition(None).expect("no composition");
                 });
             },
-            &["wel", "we", ""],
+            &["cal", "ca", ""],
         ),
         (
             "a syllable written while the next is composed, which is erased",
@@ -1009,28 +1009,28 @@ fn a_platforms_replacement_is_a_step_of_its_own() {
             "a letter with a line break the field does not take",
             "",
             |field| {
-                put(field, 0..0, "w");
-                put(field, 1..1, "e\n");
+                put(field, 0..0, "c");
+                put(field, 1..1, "a\n");
             },
-            &["we", ""],
+            &["ca", ""],
         ),
         (
             "the same before an equal letter",
-            "lo",
+            "lot",
             |field| {
                 put(field, 0..0, "a");
                 put(field, 1..1, "l\n");
             },
-            &["allo", "lo"],
+            &["allot", "lot"],
         ),
         (
             "set by assistive technology",
             "",
             |field| {
-                wel(field);
-                field.set_by_assistive_technology("well");
+                type_cal(field);
+                field.set_by_assistive_technology("call");
             },
-            &["well", "wel", ""],
+            &["call", "cal", ""],
         ),
     ];
     for (name, text, edit, steps) in cases {
