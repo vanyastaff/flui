@@ -75,6 +75,9 @@ use crate::owner::windows::{HostDrag, WindowsLoop};
 use crate::platform::Platform as _;
 use crate::window::windows::WindowsWindow;
 use crate::window::windows::proc::with_window_context;
+use flui_foundation::PopupId;
+use flui_foundation::geometry::{Point, Rect};
+use flui_platform::popup::{PlacementSide, PopupCommand, PopupPage, PopupPlacement, PopupShow};
 use flui_platform::{WindowExtent, WindowOptions};
 
 /// A window extent of this size.
@@ -1022,6 +1025,59 @@ fn a_fetch_from_inside_the_provider_is_refused_not_reentered() {
         inner.is_err(),
         "the inner fetch reentered the provider: {inner:?}"
     );
+}
+
+/// A drag over a popup of a window is told to the window, at the point of its content the popup is
+/// past the edge of; as the popup goes, the drag over it leaves the window.
+fn a_drag_over_a_popup_is_its_windows() {
+    let platform = WindowsPlatform::try_new().expect("platform");
+    let transfer = crate::testing::data_transfer(&platform);
+    let answer = answering(&transfer, Some(TransferActions::COPY));
+    let target = open(&platform, "flui drop target with a popup", answer);
+    let id = PopupId::from_wire(std::num::NonZeroU64::MIN);
+    let popup = |command| {
+        let command = flui_platform::WindowCommand::Popup(command);
+        target.host.admit_and_apply(command).expect("admitted");
+    };
+    let anchor = Rect::from_ltrb(20.0, 20.0, 120.0, 40.0);
+    let page = PopupPage::new(
+        extent(300.0, 200.0),
+        anchor,
+        PopupPlacement::new(PlacementSide::Below),
+    );
+    let page = page.at(Point::new(100.0, 60.0));
+    popup(PopupCommand::Show(Box::new(PopupShow::new(id, page))));
+    let popups = || super::testing::targets_of_popups(window_ref(target.hwnd));
+    assert!(pump_until(|| popups().len() == 1, Duration::from_secs(5)));
+    let (hwnd, ole) = popups().swap_remove(0);
+    assert_ne!(hwnd, target.hwnd);
+
+    let ended = Rc::new(Cell::new(None));
+    let data = data_object(request(&ended));
+    let s = scale(target.hwnd);
+    let mut past = POINT {
+        x: (350.0 * s) as i32,
+        y: (200.0 * s) as i32,
+    };
+    let (x, y) = (f64::from(past.x) / s, f64::from(past.y) / s);
+    // SAFETY: the case's own live window; `past` is a live local.
+    assert!(unsafe { ClientToScreen(target.hwnd, &raw mut past) }.as_bool());
+    let at = POINTL {
+        x: past.x,
+        y: past.y,
+    };
+    assert_eq!(enter(&ole, &data, at, BOTH), DROPEFFECT_COPY);
+    let both = TransferActions::COPY | TransferActions::MOVE;
+    let entered = format!("entered {both:?} at {x:.0},{y:.0}");
+    assert_eq!(*target.seen.borrow(), [entered.as_str()]);
+
+    popup(PopupCommand::Close(id));
+    assert!(pump_until(|| popups().is_empty(), Duration::from_secs(5)));
+    let seen = target.seen.borrow().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen[1].starts_with("exited"), "{seen:?}");
+    // OLE's later calls on the revoked target find nothing over it.
+    assert_eq!(over(&ole, at, BOTH), DROPEFFECT_NONE);
 }
 
 /// A window its own drag callback closes is left, and OLE is answered "none".
@@ -2459,6 +2515,10 @@ fn ole_drag_and_drop_on_real_windows() {
             (
                 "a_fetch_from_inside_the_provider_is_refused_not_reentered",
                 a_fetch_from_inside_the_provider_is_refused_not_reentered,
+            ),
+            (
+                "a_drag_over_a_popup_is_its_windows",
+                a_drag_over_a_popup_is_its_windows,
             ),
             (
                 "a_window_closed_by_its_drag_callback_is_left",

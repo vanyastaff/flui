@@ -447,6 +447,23 @@ impl WindowDropTarget {
         }
     }
 
+    /// A target of the same window for a popup of it, which a drag enters and leaves by itself;
+    /// `None` once the window is destroyed.
+    pub(super) fn beside(&self) -> Option<Self> {
+        let state = self.state.get().ok()?;
+        let live = !state.revoked.get();
+        live.then(|| Self {
+            state: ComState::new(Rc::new(TargetState {
+                window: state.window,
+                transfer: Rc::clone(&state.transfer),
+                delivery: Rc::clone(&state.delivery),
+                scale: state.scale.clone(),
+                revoked: Cell::new(false),
+                over: Cell::new(None),
+            })),
+        })
+    }
+
     /// The scale the target reports positions at.
     #[cfg(test)]
     pub(super) fn scale(&self) -> flui_foundation::geometry::DevicePixelRatio {

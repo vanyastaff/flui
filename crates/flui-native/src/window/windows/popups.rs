@@ -50,7 +50,7 @@ use super::proc::{WindowContext, with_window_context};
 use crate::owner::panic_boundary::{self, AfterPanic};
 use crate::owner::window_delivery::{NativeFate, Retirement, WindowDelivery};
 use crate::owner::windows::{
-    WindowRef, around_window_message, get_x_lparam, get_y_lparam, window_inputs,
+    WindowRef, WindowStep, around_window_message, get_x_lparam, get_y_lparam, window_inputs,
 };
 use crate::window::popups::{self, Placed, PopupHost};
 
@@ -281,6 +281,8 @@ impl PopupHost for OnWindow<'_> {
         if let Some(input) = window_inputs() {
             input.popup_opened(self.window(), show.id, popup.hwnd, placed.page.origin);
         }
+        let step = WindowStep::PopupOpened(popup.hwnd);
+        self.context.step(self.hwnd, step);
         // SAFETY: the popup was just made on this thread; no pointer is passed.
         let _was_visible = unsafe { ShowWindow(popup.hwnd, SW_SHOWNOACTIVATE) };
         Some((Rc::new(popup), true))
@@ -321,6 +323,10 @@ impl PopupHost for OnWindow<'_> {
         if let Some(input) = window_inputs() {
             failure.contain(|| input.popup_closed(self.window(), popup.hwnd));
         }
+        failure.contain(|| {
+            let step = WindowStep::PopupHidden(popup.hwnd);
+            self.context.step(self.hwnd, step);
+        });
         // SAFETY: a popup of this thread, or a stale handle, which the call refuses.
         let _was_visible = unsafe { ShowWindow(popup.hwnd, SW_HIDE) };
     }
