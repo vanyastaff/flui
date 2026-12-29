@@ -16,6 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
+use std::ops::Range;
 use std::rc::Rc;
 
 use flui_foundation::testing::goals::{Goal, Goals};
@@ -34,7 +35,10 @@ use flui_widgets::{
     SizedBox, Stack, Text, Transform, Wrap,
 };
 
+/// The trees of a run nobody asked for more.
 const SEEDS: u64 = 60;
+/// Names other trees by their seeds: `60..20000` for a longer run, `260..261` for the one that failed.
+const ASKED: &str = "FLUI_RANDOM_TREES";
 const FRAMES: usize = 10;
 /// The item every tree hangs from, a column no edit removes.
 const ROOT: usize = 0;
@@ -705,7 +709,7 @@ impl Drop for Told<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             let model = self.model.borrow();
-            eprintln!("seed {}:{}", self.seed, model.log);
+            eprintln!("{ASKED}={}..{}:{}", self.seed, self.seed + 1, model.log);
             for id in model.under(ROOT) {
                 let Item { kind, children } = &model.items[id];
                 let children = children
@@ -835,23 +839,31 @@ fn check(seed: u64, reached: &Reached) {
     kept.finish_unchecked("a random tree is not held to the rules of accessibility");
 }
 
+fn seeds() -> Range<u64> {
+    let Some(asked) = std::env::var_os(ASKED) else {
+        return 0..SEEDS;
+    };
+    asked
+        .to_str()
+        .and_then(|asked| asked.split_once(".."))
+        .and_then(|(from, to)| Some(from.parse().ok()?..to.parse().ok()?))
+        .unwrap_or_else(|| panic!("{ASKED} is a range of seeds, as 60..20000, not {asked:?}"))
+}
+
 #[test]
 fn a_tree_under_edits_shows_what_a_fresh_mount_of_it_does() {
+    let seeds = seeds();
+    // A few trees asked for by their seeds are looked at, and need not come to everything.
+    let is_sample = seeds.end.saturating_sub(seeds.start) >= SEEDS;
     let goals = Goals::new();
+    let goal = |times, name| goals.must_times(if is_sample { times } else { 0 }, name);
     let reached = Reached {
-        kept: goals.must_times(1000, "an item kept its state"),
-        carried: goals.must_times(20, "an item went to another parent by its key"),
-        remade: goals.must_times(20, "an item lost its state with its place"),
-        left: goals.must_times(20, "an item left the tree"),
-        resized: goals.must_times(20, "the window was resized"),
-        same: goals.must_times(200, "a drawn frame was the fresh one's"),
-    };
-    let seeds = match std::env::var("RT") {
-        Ok(range) => {
-            let (from, to) = range.split_once("..").unwrap();
-            from.parse().unwrap()..to.parse().unwrap()
-        }
-        Err(_) => 0..SEEDS,
+        kept: goal(1000, "an item kept its state"),
+        carried: goal(20, "an item went to another parent by its key"),
+        remade: goal(20, "an item lost its state with its place"),
+        left: goal(20, "an item left the tree"),
+        resized: goal(20, "the window was resized"),
+        same: goal(200, "a drawn frame was the fresh one's"),
     };
     for seed in seeds {
         check(seed, &reached);
@@ -860,45 +872,4 @@ fn a_tree_under_edits_shows_what_a_fresh_mount_of_it_does() {
 
 fn window((width, height): (u32, u32)) -> TestWindow {
     TestWindow::new(WindowSpec::new(width, height))
-}
-
-#[test]
-fn zz_debug() {
-    let mut model = Model {
-        items: Vec::new(),
-        names: Vec::new(),
-        rng: Rng(0),
-        edited: Vec::new(),
-        log: String::new(),
-    };
-    let root = model.push(Kind::Column { gap: 0 }, false);
-    let waits = model.push(Kind::Bounded, true);
-    let row = model.push(Kind::Row { gap: 0 }, false);
-    let carried = model.push(Kind::Row { gap: 0 }, true);
-    let inner = model.push(Kind::Words { text: 1 }, true);
-    let other = model.push(Kind::Words { text: 2 }, false);
-    model.attach(root, waits, 9);
-    model.attach(waits, row, 9);
-    model.attach(row, carried, 9);
-    model.attach(carried, other, 9);
-    model.attach(carried, inner, 9);
-    let world = model.afresh();
-    let name = Named { id: 0, carried: false };
-    let mut t = Tester::mount_in(world.view(&name), window((300, 200)));
-    let lives = check_places(&world);
-    eprintln!("{lives:?}");
-    tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_ansi(false).init();
-    model.items[root].children = vec![model.names[row].clone()];
-    model.items[carried].children.pop();
-    model.attach(row, inner, 9);
-    model.edited = vec![root, row, carried];
-    model.write(&world);
-    t.pump();
-    eprintln!("{:?}", check_places(&world));
-    eprintln!("{}", t.frame().capture().record(Seam::Build).unwrap());
-}
-
-fn check_places(world: &World) -> Vec<(usize, u32, u32)> {
-    let items = world.items.borrow();
-    items.iter().map(|(id, s)| (*id, s.lives.made.get(), s.lives.standing.get())).collect()
 }

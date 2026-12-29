@@ -141,14 +141,14 @@ impl View for Ancestry {
     }
 }
 
-/// Shows its child, and reads [`Ancestry`].
+/// A row of its children, made anew by each build, that reads [`Ancestry`].
 #[derive(Clone)]
-struct Reads(BoxedView);
+struct Reads(Vec<BoxedView>);
 
 impl StatelessView for Reads {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         assert!(ctx.depend_on::<Ancestry, _>(|_| ()).is_none());
-        self.0.clone()
+        row(self.0.clone())
     }
 }
 
@@ -164,13 +164,13 @@ impl View for Reads {
 #[test]
 fn a_moved_place_is_built_before_what_stands_under_it() {
     let inner = Place::over(Row::default());
-    let outer = Place::over(Reads(row(vec![inner.clone().boxed()])).boxed());
+    let outer = Place::over(Reads(vec![inner.clone().boxed()]).boxed());
     let mut trees = Trees::new();
     trees.declare(vec![row(vec![row(vec![row(vec![outer.clone().boxed()])])])]);
     trees.build();
     let (outer_element, inner_element) = (element_of(&trees, &outer), element_of(&trees, &inner));
 
-    *outer.shown.borrow_mut() = Reads(row(Vec::new())).boxed();
+    *outer.shown.borrow_mut() = Reads(Vec::new()).boxed();
     let depth = trees.tree.get(outer_element).expect("it stands").depth();
     trees
         .owner
@@ -203,7 +203,7 @@ impl StatefulView for Page {
 
 impl ViewState<Page> for Made {
     fn build(&self, view: &Page, _ctx: &dyn BuildContext) -> impl IntoView {
-        row(vec![view.shown.borrow().clone()])
+        view.shown.borrow().clone()
     }
 }
 
@@ -247,12 +247,18 @@ fn a_layout_builder_claims_a_place_that_the_build_let_go() {
     frame();
     assert_eq!(place.states.get(), 1);
 
-    let claims = place.clone();
-    *page.shown.borrow_mut() = LayoutBuilder::new(move |_ctx, _constraints| claims.clone()).boxed();
+    let (claims, built) = (place.clone(), Rc::new(Cell::new(false)));
+    let builds = Rc::clone(&built);
+    let builder = LayoutBuilder::new(move |_ctx, _constraints| {
+        builds.set(true);
+        claims.clone()
+    });
+    *page.shown.borrow_mut() = builder.boxed();
     page.handle
         .get()
         .expect("the page is built")
         .schedule(RebuildReason::StateChange);
     frame();
+    assert!(built.get(), "the layout reached the builder");
     assert_eq!(place.states.get(), 1, "the state moved with its element");
 }
