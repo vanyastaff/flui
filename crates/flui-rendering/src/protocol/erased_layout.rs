@@ -253,8 +253,9 @@ impl<'ctx> ProvisionalProbe<'ctx> {
     /// that was not built, by the events since the probe was taken.
     ///
     /// A relayout boundary is as large before the build as after it, and the mark of the build
-    /// stops there, so nothing above would be laid out again to publish what it held back. It
-    /// carries no mark, and the events of its pass go no further.
+    /// stops there, so a node above that reads its size alone would not be laid out again to
+    /// publish what it held back. The events of its pass go no further, and it is marked for a
+    /// parent that reads its baseline (`RenderFlags::HOLDS_UNBUILT`).
     pub(crate) fn settle<P: Protocol>(self, state: &crate::storage::RenderState<P>) {
         let holds_unbuilt = self.provisional();
         let ends_here = holds_unbuilt && state.is_relayout_boundary();
@@ -262,6 +263,7 @@ impl<'ctx> ProvisionalProbe<'ctx> {
             self.events.set(self.baseline);
         }
         state.record_provisional_layout(holds_unbuilt && !ends_here);
+        state.record_holds_unbuilt(ends_here);
     }
 }
 

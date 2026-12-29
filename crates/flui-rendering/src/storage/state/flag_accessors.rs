@@ -174,6 +174,20 @@ impl<P: Protocol> RenderState<P> {
         self.flags.contains(RenderFlags::LAYOUT_PROVISIONAL)
     }
 
+    /// Records whether a provisional layout ends at this relayout boundary
+    /// (see [`RenderFlags::HOLDS_UNBUILT`]).
+    #[inline]
+    pub(crate) fn record_holds_unbuilt(&self, holds: bool) {
+        self.flags.record_holds_unbuilt(holds);
+    }
+
+    /// Whether a provisional layout ends at this relayout boundary
+    /// (see [`RenderFlags::HOLDS_UNBUILT`]).
+    #[inline]
+    pub(crate) fn holds_unbuilt(&self) -> bool {
+        self.flags.contains(RenderFlags::HOLDS_UNBUILT)
+    }
+
     /// Whether the last layout this node started did not commit
     /// (see [`RenderFlags::LAYOUT_UNCOMMITTED`]).
     #[inline]

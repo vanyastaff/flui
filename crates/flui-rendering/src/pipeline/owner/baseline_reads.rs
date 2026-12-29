@@ -25,7 +25,7 @@ use flui_foundation::{RenderId, SlotSet};
 use rustc_hash::FxHashMap;
 
 use super::eviction::evict_records;
-use crate::error::RenderResult;
+use super::subtree_arena::ChainLine;
 use crate::traits::TextBaseline;
 
 /// A line as a read answered it, compared by its bits.
@@ -39,12 +39,20 @@ pub(super) enum ReadLine {
     /// answering marks its reader, whose layout then meets the failure
     /// itself.
     Refused,
+    /// The chain holds a layout builder that was not built, so the line it
+    /// answers is not the one to align on. It equals every other answer as
+    /// little as [`Self::Refused`] does: the build marks the reader, whose
+    /// pass was provisional, whether or not the line moved.
+    Unbuilt,
 }
 
 impl ReadLine {
-    /// The line `result` answers.
-    pub(super) fn of(result: &RenderResult<Option<f64>>) -> Self {
-        match result {
+    /// The line `read` answers.
+    pub(super) fn of(read: &ChainLine) -> Self {
+        if read.holds_unbuilt {
+            return Self::Unbuilt;
+        }
+        match read.line {
             Ok(Some(line)) => Self::Line(line.to_bits()),
             Ok(None) => Self::Absent,
             Err(_) => Self::Refused,

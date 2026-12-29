@@ -6,9 +6,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::Leaf;
-use flui_foundation::geometry::Size;
-use flui_objects::{RenderSliverLayoutBuilder, RenderSliverToBoxAdapter};
+use flui_foundation::geometry::{EdgeInsets, Size};
+use flui_objects::{CrossAxisAlignment, RenderSliverLayoutBuilder, RenderSliverToBoxAdapter};
 use flui_painting::Alignment;
+use flui_painting::typography::TextBaseline;
 use flui_rendering::constraints::{BoxConstraints, SliverConstraints};
 use flui_rendering::context::BoxLayoutContext;
 use flui_rendering::parent_data::BoxParentData;
@@ -18,8 +19,9 @@ use flui_testing::scenario::{Tester, find};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, ViewExt};
 use flui_widgets::{
-    Align, CustomScrollView, LayoutBuilder, ScrollController, ScrollView, SingleChildScrollView,
-    SizedBox, SliverLayoutBuilder, SliverLayoutDimensions, SliverToBoxAdapter, Text,
+    Align, Column, CustomScrollView, LayoutBuilder, Padding, Row, ScrollController, ScrollView,
+    SingleChildScrollView, SizedBox, SliverLayoutBuilder, SliverLayoutDimensions,
+    SliverToBoxAdapter, Text,
 };
 
 /// The window the scroll views fill.
@@ -757,6 +759,61 @@ fn a_page_that_becomes_a_fixed_box_around_a_layout_builder_scrolls_to_its_new_en
 
         t.replace_root(view(true));
         assert_eq!(end(), AFTER - WINDOW.height, "{name}: the new end");
+        t.finish();
+    }
+}
+
+/// A row that aligns on the baseline of a box of a fixed size takes part of its height from what
+/// is in the box. While a `LayoutBuilder` there is not built, the scroll view around the row holds
+/// its range back: a restored offset stays, and the range is out in the same frame, whether the
+/// build moves the line or gives the box none.
+#[test]
+fn a_row_aligned_on_a_box_around_a_layout_builder_keeps_a_restored_offset() {
+    /// The row's height with both boxes 100 long, and the line of the second 80 lower.
+    const APART: f64 = 180.0;
+    const ABOVE: f64 = 500.0;
+
+    fn row(first: BoxedView) -> BoxedView {
+        let second = Padding::new(EdgeInsets::new(80.0, 0.0, 0.0, 0.0)).child(Text::new("Low"));
+        let boxed = |child: BoxedView| SizedBox::new(50.0, 100.0).child(child).boxed();
+        Row::new(vec![boxed(first), boxed(second.boxed())])
+            .cross_axis_alignment(CrossAxisAlignment::Baseline)
+            .text_baseline(TextBaseline::Alphabetic)
+            .boxed()
+    }
+
+    type First = fn() -> BoxedView;
+    let cases: [(&str, First, f64); 3] = [
+        ("a text", || Text::new("High").boxed(), APART),
+        (
+            "a builder of a text",
+            || LayoutBuilder::new(|_ctx, _: BoxConstraints| Text::new("High")).boxed(),
+            APART,
+        ),
+        (
+            "a builder of a box with no line",
+            || LayoutBuilder::new(|_ctx, _: BoxConstraints| SizedBox::new(10.0, 10.0)).boxed(),
+            100.0,
+        ),
+    ];
+    for (name, first, height) in cases {
+        let end = ABOVE + height - WINDOW.height;
+        let controller = ScrollController::with_initial_scroll_offset(end);
+        let page = |content: BoxedView| {
+            Constrain::tight(WINDOW).child(
+                SingleChildScrollView::new()
+                    .controller(controller.clone())
+                    .child(content),
+            )
+        };
+        let content = Column::new(vec![
+            SizedBox::new(WINDOW.width, ABOVE).boxed(),
+            row(first()),
+        ]);
+        let t = Tester::mount(page(content.boxed()));
+        let extents = controller.position().extents_snapshot();
+        assert_eq!(extents.max_scroll_extent, end, "{name}: the end");
+        assert_eq!(controller.pixels(), end, "{name}: the restored offset");
         t.finish();
     }
 }

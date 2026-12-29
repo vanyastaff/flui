@@ -788,6 +788,16 @@ pub(super) struct ChainLine {
     /// Whether a box the read entered is a relayout boundary, so that a
     /// mark of that box stops before the reader (ADR-0433 §2).
     pub(super) crosses_boundary: bool,
+    /// Whether such a box holds a layout builder that was not built, whose build may
+    /// move the line (`RenderFlags::HOLDS_UNBUILT`).
+    pub(super) holds_unbuilt: bool,
+}
+
+/// What the boxes [`distance_to_actual_baseline`] entered are to its reader.
+#[derive(Debug, Clone, Copy, Default)]
+struct Crossed {
+    boundary: bool,
+    unbuilt: bool,
 }
 
 /// The distance from the top of box `id` to its first baseline of `baseline` kind, from the
@@ -806,25 +816,27 @@ pub(super) fn distance_to_actual_baseline(
 ) -> ChainLine {
     let mut node_id = id;
     let mut offset_y = 0.0;
-    let mut crosses_boundary = false;
-    let answer = |line, crosses_boundary| ChainLine {
+    let mut crossed = Crossed::default();
+    let answer = |line, crossed: Crossed| ChainLine {
         line,
-        crosses_boundary,
+        crosses_boundary: crossed.boundary,
+        holds_unbuilt: crossed.unbuilt,
     };
     // The node above and its last layout: a child that one left out has no line in it.
     let mut above = None;
     for _ in 0..lease.capacity() {
         let Ok(entered) = lease.enter(node_id) else {
-            return answer(Ok(None), crosses_boundary);
+            return answer(Ok(None), crossed);
         };
         let node = entered.node();
         let Some(entry) = node.as_box() else {
-            return answer(Ok(None), crosses_boundary);
+            return answer(Ok(None), crossed);
         };
-        crosses_boundary |= node.is_relayout_boundary();
+        crossed.boundary |= node.is_relayout_boundary();
+        crossed.unbuilt |= entry.state().holds_unbuilt();
         if let Some((parent, generation)) = above {
             if !node.was_placed_by(parent, generation) {
-                return answer(Ok(None), crosses_boundary);
+                return answer(Ok(None), crossed);
             }
             offset_y += node.offset().dy;
         }
@@ -835,14 +847,14 @@ pub(super) fn distance_to_actual_baseline(
         {
             // Walk on; a proxy with no child has no baseline.
             let Some(&grandchild) = node.children().first() else {
-                return answer(Ok(None), crosses_boundary);
+                return answer(Ok(None), crossed);
             };
             // A box that says where its line is over a child, whatever the child has.
             let own = entry.render_object().actual_baseline_raw(baseline);
             if !matches!(own, Ok(None)) {
                 let line =
                     own.map(|line| line.and_then(|line| line_seen_from_above(line, offset_y)));
-                return answer(line, crosses_boundary);
+                return answer(line, crossed);
             }
             node_id = grandchild;
             continue;
@@ -851,9 +863,9 @@ pub(super) fn distance_to_actual_baseline(
             .render_object()
             .actual_baseline_raw(baseline)
             .map(|line| line.and_then(|line| line_seen_from_above(line, offset_y)));
-        return answer(line, crosses_boundary);
+        return answer(line, crossed);
     }
-    answer(Ok(None), crosses_boundary)
+    answer(Ok(None), crossed)
 }
 
 // ============================================================================
@@ -1333,8 +1345,11 @@ fn layout_subtree_borrowed_impl(
                     .record(super::baseline_reads::BaselineRead {
                         asked: child_id,
                         baseline,
-                        line: super::baseline_reads::ReadLine::of(&read.line),
+                        line: super::baseline_reads::ReadLine::of(&read),
                     });
+            }
+            if read.holds_unbuilt {
+                ProvisionalProbe::new(&arena.provisional_events).note();
             }
             read.line
         };
