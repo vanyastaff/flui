@@ -925,8 +925,8 @@ impl BuildOwner {
         let mut absorbed = 0usize;
         let mut newly_capped_ids: Vec<ElementId> = Vec::new();
         for (at, (id, reasons)) in landed.drain(..).enumerate() {
-            // An id whose element has left is owed no build. Its slot may hold another element
-            // already, whose entry an entry for it would replace (`DirtyReasons::insert`).
+            // An id whose element has left is owed no build, and takes no entry of the reasons
+            // (`DirtyReasons::insert`).
             if tree.get(id).is_none() {
                 continue;
             }
@@ -955,7 +955,9 @@ impl BuildOwner {
                 };
                 self.mid_drain_absorbs_left = remaining;
             }
-            self.dirty_reasons.insert(id, reasons);
+            if !self.dirty_reasons.insert(id, reasons) {
+                continue;
+            }
             let depth = tree.get(id).map_or(0, crate::tree::ElementNode::depth);
             // Push straight onto the heap: `drain_build_scope`'s pop already
             // re-derives this id's scope and defers non-accepted ids, so

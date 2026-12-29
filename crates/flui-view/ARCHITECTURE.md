@@ -683,8 +683,9 @@ and `Observable::changed_fields`, which diffs old and new data per field;
 hands `f` that field; `depend_on_fields(f)` records the bits of the fields `f` asks for through
 `Fields::get`, and a lookup that asks for none is an edge with no field, which only a move of what
 it finds wakes (ADR-0549 §3). A provider update rebuilds only the dependents whose fields meet the
-change; `depend_on` reads the whole value and records every field. There is no read path that does
-not record a dependency.
+change; `depend_on` reads the whole value and records every field. Each of these lookups records
+a dependency inside a build or a lifecycle hook; one outside them, and one that finds no provider,
+records none.
 
 A `Model<M>` of an `Observable` type is one source whose fields are its bits (ADR-0549 §2): a
 `Field` read records its bit and `Model::read` the bits its closure asked for, a field write

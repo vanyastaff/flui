@@ -42,29 +42,34 @@ impl DirtyReasons {
         self.index.find(&self.entries, id, Self::key_of).is_some()
     }
 
-    /// Adds `reasons` to the entry of `id`, a live element (as [`Self::insert`]). Returns whether
-    /// the entry is new: the caller then queues the element.
+    /// Adds `reasons` to the entry of `id`. Returns whether the entry is new: the caller then
+    /// queues the element. An id older than the element that holds its slot now takes no entry
+    /// and is not queued (as [`Self::insert`]).
     #[inline]
     pub(crate) fn add(&mut self, id: ElementId, reasons: RebuildReasons) -> bool {
         if let Some(existing) = self.get_mut(id) {
             existing.merge(reasons);
             return false;
         }
-        self.insert(id, reasons);
-        true
+        self.insert(id, reasons)
     }
 
-    /// Gives `id`, a live element that is not queued, the entry `reasons`. An entry of an element
-    /// that held the same slot before is replaced, so the caller gives no entry to an id whose
-    /// element has left.
+    /// Gives `id`, which is not queued, the entry `reasons`, and returns whether it did. The
+    /// entry of an element that held the same slot under an older generation, which has left, is
+    /// replaced. An id older than the slot's entry is of an element that has left: it takes none,
+    /// and the entry of the element that holds the slot now stays.
     #[inline]
-    pub(crate) fn insert(&mut self, id: ElementId, reasons: RebuildReasons) {
+    pub(crate) fn insert(&mut self, id: ElementId, reasons: RebuildReasons) -> bool {
         if let Some(position) = self.index.occupant(&self.entries, id, Self::key_of) {
+            if self.entries[position].0.generation() > id.generation() {
+                return false;
+            }
             self.entries[position] = (id, reasons);
-            return;
+            return true;
         }
         self.index.insert(id, self.entries.len());
         self.entries.push((id, reasons));
+        true
     }
 
     /// Takes the entry of `id` out.
@@ -143,12 +148,30 @@ mod tests {
         assert!(!table.contains(next));
     }
 
+    /// An id older than the element that holds its slot is of an element that has left: it takes
+    /// no entry, and the entry of the element queued at that slot stays.
+    #[test]
+    fn an_id_older_than_the_queued_occupant_of_its_slot_leaves_its_entry() {
+        let mut table = DirtyReasons::default();
+        let left = ElementId::new(5);
+        let now = ElementId::new_gen(
+            left.index(),
+            left.generation().next().expect("a second generation"),
+        );
+        assert!(table.add(now, reasons(RebuildReason::StateChange)));
+        assert!(!table.add(left, reasons(RebuildReason::ParentUpdate)));
+        assert!(!table.insert(left, reasons(RebuildReason::ParentUpdate)));
+        assert_eq!(table.get(now), Some(reasons(RebuildReason::StateChange)));
+        assert_eq!(table.get(left), None);
+        assert_eq!(table.len(), 1);
+    }
+
     #[test]
     fn a_removal_keeps_every_other_entry_findable() {
         let mut table = DirtyReasons::default();
         let ids: Vec<_> = (1..=8).map(ElementId::new).collect();
         for &id in &ids {
-            table.insert(id, reasons(RebuildReason::StateChange));
+            assert!(table.insert(id, reasons(RebuildReason::StateChange)));
         }
         for &id in &[ids[0], ids[7], ids[3]] {
             assert!(table.remove(id).is_some());
