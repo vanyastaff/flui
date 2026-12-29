@@ -31,7 +31,11 @@ whose colour goes to the one of the strongest active state at its `StateLayerAlp
 (a `ColorMotion`: the well states the run and the raster side draws it, so a
 fade costs a paint at its start and one at its end),
 and a short queue of waves, painted by a background `CustomPaint` under the
-child and clipped to the well's shape. There is no registry on an ancestor
+child and clipped to the well's shape. A wave is recorded once, as the disc of its last
+radius, and states its growth as a scale track and its fades as alpha tracks (an
+`InkMotion`) from the times of the press and of the release, so a press costs a paint at
+its start, one at its release and one at its end; where the raster side may not run it
+(`MotionScope::track_start`), two animations drive the same formulas. There is no registry on an ancestor
 `Material`, so ink never bleeds into a neighbour. While ripples run, the wave
 carries the pressed alpha and the state layer leaves `Pressed` out; reduced
 motion keeps the state layer (with `Pressed`) and grows no wave. Colours come
@@ -52,7 +56,7 @@ The `ink_feedback_contracts` table pins the tokens, the wave's radius and fade
 timing (a release waits out the 75 ms fade-in; a cancel or a drag past the
 slop fades at once), clipping between adjacent wells, finite geometry for a
 huge well, a press without a wave, reduced motion and a disabled
-configuration through the recorded display list.
+configuration through the commands as the raster side shows them (`Frame::shown_commands`).
 
 ### Drawer admission follows position and run ownership
 

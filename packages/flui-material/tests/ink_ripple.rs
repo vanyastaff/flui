@@ -15,12 +15,14 @@ use std::time::Duration;
 
 use flui_material::{InkWell, RippleConfiguration, RippleScope, StateLayerAlpha, Theme, ThemeData};
 use flui_objects::RenderCustomPaint;
+use flui_protocol::client::Connection as _;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{PointerButton, PointerDevice, STEP};
 use flui_sdk::animation::MotionOverride;
 use flui_sdk::geometry::{Point, Rect};
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::{Alignment, DrawOp};
+use flui_sdk::painting::{Alignment, DrawOp, TrackTime};
+use flui_sdk::platform::{MotionPreference, SystemPreferences};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
@@ -115,13 +117,12 @@ enum Ink {
     },
 }
 
-/// Every rect and circle painted in the tint, with the part its clip lets
-/// through: the clip stack follows `Save`/`Restore` and each clip's bounds.
+/// Every rect and circle shown in the tint now, with the part its clip lets
+/// through: the clip stack follows `Save`/`Restore` and each clip's bounds,
+/// inside the clip, the opacity and the tint of the layers above the command.
 fn ink(t: &mut Tester) -> Vec<Ink> {
     let mut clips: Vec<Option<Rect>> = vec![None];
     let mut painted = Vec::new();
-    // White ink takes the colour of the tint around it.
-    let mut tints = t.frame().tints().into_iter();
     let clip_to = |current: Option<Rect>, bounds: Rect| match current {
         Some(clip) => Some(
             clip.intersect(&bounds)
@@ -129,10 +130,15 @@ fn ink(t: &mut Tester) -> Vec<Ink> {
         ),
         None => Some(bounds),
     };
-    for command in &t.frame().draw_list() {
+    for shown in t.frame().shown_commands() {
+        let command = &shown.command;
         let current = *clips
             .last()
             .expect("BUG: the root clip level is never popped");
+        let inside = match shown.clip {
+            Some(layers) => clip_to(current, layers),
+            None => current,
+        };
         let to_root = |rect: Rect| command.transform.transform_rect(&rect);
         let tinted = |color: Color| color.with_opacity(1.0) == TINT;
         match &command.op {
@@ -161,7 +167,7 @@ fn ink(t: &mut Tester) -> Vec<Ink> {
                 if tinted(paint.color) || paint.color == Color::WHITE =>
             {
                 let color = if paint.color == Color::WHITE {
-                    let color = tints.next().expect("white ink stands in a tint");
+                    let color = shown.tint.expect("white ink stands in a tint");
                     assert!(
                         color.is_transparent() || color.red_f32() > 0.99,
                         "{color:?}"
@@ -174,22 +180,27 @@ fn ink(t: &mut Tester) -> Vec<Ink> {
                 let bounds =
                     Rect::from_ltwh(rrect.left(), rrect.top(), rrect.width(), rrect.height());
                 painted.push(Ink::Layer {
-                    alpha: f64::from(color.opacity()),
-                    visible: clip_to(current, to_root(bounds)),
+                    alpha: f64::from(color.opacity()) * shown.opacity,
+                    visible: clip_to(inside, to_root(bounds)),
                 });
             }
             DrawOp::Circle {
                 center,
                 radius,
                 paint,
-            } if tinted(paint.color) => {
+            } if tinted(paint.color) && shown.opacity > 0.0 => {
                 let (x, y) = command.transform.transform_point(center.x, center.y);
-                let bounds = Rect::from_ltwh(x - radius, y - radius, radius * 2.0, radius * 2.0);
+                let bounds = to_root(Rect::from_ltwh(
+                    center.x - radius,
+                    center.y - radius,
+                    radius * 2.0,
+                    radius * 2.0,
+                ));
                 painted.push(Ink::Wave {
                     center: Point::new(x, y),
-                    radius: *radius,
-                    alpha: f64::from(paint.color.opacity()),
-                    visible: clip_to(current, bounds),
+                    radius: bounds.width() / 2.0,
+                    alpha: f64::from(paint.color.opacity()) * shown.opacity,
+                    visible: clip_to(inside, bounds),
                 });
             }
             _ => {}
@@ -228,6 +239,26 @@ fn assert_close(actual: f64, expected: f64, what: &str) {
         (actual - expected).abs() < 2e-3,
         "{what}: expected {expected}, painted {actual}"
     );
+}
+
+/// The clock's reading. An act that brings the pointer to a place lands a [`STEP`] after it, a
+/// release or a cancel at once.
+fn now(t: &Tester) -> TrackTime {
+    TrackTime::since_epoch(t.connection().now().time)
+}
+
+/// The part of a wave's 75 ms fade-in passed at `at`.
+fn faded_in(pressed: TrackTime, at: TrackTime) -> f64 {
+    (at.saturating_duration_since(pressed).as_secs_f64() / 0.075).min(1.0)
+}
+
+/// What the 150 ms fade-out begun at `begun` leaves in the frame shown now, which is of the
+/// display's last tick, up to a refresh before the clock.
+fn faded_out(t: &mut Tester, begun: TrackTime) -> f64 {
+    let shown = t.frame().shown_at().expect("a presented scene");
+    let left = 1.0 - shown.saturating_duration_since(begun).as_secs_f64() / 0.15;
+    assert!(0.3 < left && left < 0.7, "about halfway: {left}");
+    left
 }
 
 /// A settled hover paints the shape at the hover token times the tint's
@@ -269,19 +300,24 @@ pub fn a_held_press_grows_a_wave_between_its_start_and_end_radius() {
 /// wave is at the full pressed alpha, then it fades out over 150 ms.
 pub fn a_quick_release_finishes_the_fade_in_before_fading_out() {
     let mut t = mount(tinted(well()));
+    let pressed = now(&t).saturating_add(STEP);
     down(&mut t, 50.0, 20.0);
     t.pump_for(ms(30));
     lift(&mut t);
-    t.pump_for(ms(45));
+    // The contact has come down and lifted a frame each since.
+    t.pump_for(ms(45).saturating_sub(2 * STEP));
+    let shown = t.frame().shown_at().expect("a presented scene");
+    let passed = faded_in(pressed, shown);
+    assert!(passed > 0.75, "about complete: {passed}");
     let at_fade_in = waves(&mut t);
     assert_eq!(at_fade_in.len(), 1, "the wave is visible at 75 ms");
     assert_close(
         at_fade_in[0].2,
-        0.10,
+        0.10 * passed,
         "wave alpha when its fade-in completes",
     );
     assert!(
-        layers(&mut t).is_empty(),
+        layers(&mut t).iter().all(|alpha| *alpha == 0.0),
         "while the wave runs it carries the press, not the state layer: {:?}",
         ink(&mut t)
     );
@@ -290,10 +326,10 @@ pub fn a_quick_release_finishes_the_fade_in_before_fading_out() {
     assert_eq!(halfway.len(), 1, "the wave is fading at 150 ms");
     assert_close(
         halfway[0].2,
-        0.05,
+        0.10 * faded_out(&mut t, pressed.saturating_add(ms(75))),
         "wave alpha halfway through its fade-out",
     );
-    t.pump_for(ms(80));
+    t.pump_for(ms(100));
     assert!(
         waves(&mut t).is_empty(),
         "the wave is gone after its fade-out"
@@ -304,11 +340,13 @@ pub fn a_quick_release_finishes_the_fade_in_before_fading_out() {
 /// A cancelled contact fades out at once, from where its fade-in had got to.
 pub fn a_cancelled_press_fades_out_at_once() {
     let mut t = mount(tinted(well()));
+    let pressed = now(&t).saturating_add(STEP);
     down(&mut t, 50.0, 20.0);
     t.pump_for(ms(30));
-    let at_cancel = waves(&mut t);
-    assert_eq!(at_cancel.len(), 1, "the wave is fading in at 30 ms");
-    let reached = at_cancel[0].2;
+    assert_eq!(waves(&mut t).len(), 1, "the wave is fading in at 30 ms");
+    let cancelled = now(&t);
+    let reached = faded_in(pressed, cancelled);
+    assert!(reached < 0.9, "part of the way in: {reached}");
     finger().cancel(&mut t);
     t.pump_for(ms(75));
     let fading = waves(&mut t);
@@ -319,7 +357,7 @@ pub fn a_cancelled_press_fades_out_at_once() {
     );
     assert_close(
         fading[0].2,
-        reached / 2.0,
+        0.10 * reached * faded_out(&mut t, cancelled),
         "wave alpha halfway through its fade-out",
     );
     t.finish();
@@ -401,12 +439,14 @@ pub fn a_press_without_a_wave_shows_the_pressed_state_layer() {
 /// fades out at once from where its fade-in had got to, with no Up.
 pub fn a_contact_dragged_past_the_slop_cancels_its_wave() {
     let mut t = mount(tinted(well()));
+    let pressed = now(&t).saturating_add(STEP);
     down(&mut t, 20.0, 20.0);
     t.pump_for(ms(30));
-    let at_drag = waves(&mut t);
-    assert_eq!(at_drag.len(), 1, "the wave is fading in at 30 ms");
-    let reached = at_drag[0].2;
+    assert_eq!(waves(&mut t).len(), 1, "the wave is fading in at 30 ms");
+    let cancelled = now(&t).saturating_add(STEP);
     drag_to(&mut t, 90.0, 20.0);
+    let reached = faded_in(pressed, cancelled);
+    assert!(reached < 0.9, "part of the way in: {reached}");
     t.pump_for(ms(75).saturating_sub(STEP));
     let fading = waves(&mut t);
     assert_eq!(
@@ -416,7 +456,7 @@ pub fn a_contact_dragged_past_the_slop_cancels_its_wave() {
     );
     assert_close(
         fading[0].2,
-        reached / 2.0,
+        0.10 * reached * faded_out(&mut t, cancelled),
         "wave alpha halfway through its fade-out",
     );
     lift(&mut t);
@@ -509,10 +549,18 @@ pub fn a_long_press_winning_the_arena_cancels_the_wave() {
     assert_eq!(waves(&mut t).len(), 1, "the press grows a wave");
     // The clock reaches the long press's 500 ms deadline on a frame, where it wins.
     t.pump_for(ms(500 - 332));
+    let won = now(&t);
     t.pump_for(ms(75));
     let fading = waves(&mut t);
     assert_eq!(fading.len(), 1, "the wave fades after the long press wins");
-    assert_close(fading[0].2, 0.05, "wave alpha halfway through its fade-out");
+    // The deadline came due between the last two frames.
+    let (early, late) = (TrackTime::from_nanos(won.as_nanos() - 16_000_000), won);
+    let (least, most) = (faded_out(&mut t, early), faded_out(&mut t, late));
+    let alpha = fading[0].2;
+    assert!(
+        0.10 * least - 2e-3 <= alpha && alpha <= 0.10 * most + 2e-3,
+        "halfway through its fade-out, {alpha} is outside {least} to {most} of 0.10"
+    );
     lift(&mut t);
     t.finish();
 }
@@ -534,11 +582,13 @@ pub fn a_second_contact_grows_no_wave_beside_a_pending_tap() {
     let pressing = waves(&mut t);
     assert_eq!(pressing.len(), 1, "one wave: {pressing:?}");
     assert!((pressing[0].0.x - 20.0).abs() < 1e-6, "it is the first's");
+    let moved = now(&t).saturating_add(STEP);
     first.move_to(&mut t, LogicalPoint::new(70.0, 20.0));
     t.pump_for(ms(75).saturating_sub(STEP));
     let fading = waves(&mut t);
     assert_eq!(fading.len(), 1, "the dragged contact's wave is fading");
-    assert_close(fading[0].2, 0.05, "the dragged contact's wave fades");
+    let left = faded_out(&mut t, moved);
+    assert_close(fading[0].2, 0.10 * left, "the dragged contact's wave fades");
     first.release(&mut t);
     second.release(&mut t);
     t.finish();
@@ -579,11 +629,17 @@ pub fn a_primary_release_under_another_button_ends_the_press() {
         LogicalPoint::new(50.0, 20.0),
         PointerButton::Secondary,
     );
+    let released = now(&t);
     mouse.release(&mut t);
     t.pump_for(ms(75));
     let fading = waves(&mut t);
     assert_eq!(fading.len(), 1, "the wave is fading");
-    assert_close(fading[0].2, 0.05, "wave alpha halfway through its fade-out");
+    let left = faded_out(&mut t, released);
+    assert_close(
+        fading[0].2,
+        0.10 * left,
+        "wave alpha halfway through its fade-out",
+    );
     mouse.release_button(&mut t, PointerButton::Secondary);
     t.finish();
 }
@@ -649,7 +705,7 @@ pub fn a_settled_well_detaches_its_painter() {
 /// Red-check: do not hand the report on, and the painter stays.
 /// ```diff
 /// src/ripple.rs
-/// -        self.indication.layer_settled(at);
+/// -        self.indication.motion_settled(at);
 /// +        let _ = at;
 /// ```
 /// Red-check: take the target for what is shown, and the fade is cut at its start.
@@ -686,6 +742,75 @@ pub fn a_hover_fades_with_no_frame_of_the_tree() {
     hover(&mut t, 500.0, 500.0);
     t.pump_for(ms(300));
     assert!(!painted(&mut t), "the painter came off");
+    t.finish();
+}
+
+/// A press grows its wave, holds it at its last radius and fades it at the release, each with no
+/// frame from the tree; the painter comes off once the fade ends.
+pub fn a_wave_grows_and_fades_with_no_frame_of_the_tree() {
+    let mut t = mount(tinted(well()));
+    let still = |t: &mut Tester| {
+        let produced = t.frame().report().pipeline.frames_produced;
+        assert_eq!(produced, 0, "the raster side alone moves the wave");
+    };
+    let only = |t: &mut Tester| match waves(t)[..] {
+        [(_, radius, alpha)] => (radius, alpha),
+        ref other => panic!("one wave: {other:?}"),
+    };
+    down(&mut t, 50.0, 20.0);
+    t.pump_for(ms(40));
+    let (early, faint) = only(&mut t);
+    still(&mut t);
+    t.pump_for(ms(60));
+    let (later, _) = only(&mut t);
+    still(&mut t);
+    assert!(early + 1.0 < later, "from {early} to {later}");
+    assert!(faint < 0.09, "part of the way in: {faint}");
+
+    t.pump_for(ms(400));
+    t.pump_for(ms(16));
+    let end = 50.0_f64.hypot(20.0) + 10.0;
+    let (held, full) = only(&mut t);
+    assert_close(held, end, "a held wave stands at its last radius");
+    assert_close(full, 0.10, "a held wave is at the full pressed alpha");
+
+    let released = now(&t);
+    lift(&mut t);
+    t.pump_for(ms(75));
+    still(&mut t);
+    let (fading, half) = only(&mut t);
+    assert_close(fading, end, "a fading wave does not shrink");
+    let left = faded_out(&mut t, released);
+    assert_close(half, 0.10 * left, "halfway through the fade-out");
+
+    t.pump_for(ms(100));
+    t.pump_for(ms(16));
+    let painters = (t.frame()).read_all::<RenderCustomPaint, bool>(|node| node.painter().is_some());
+    assert!(
+        painters.iter().all(|(_, painted)| !painted),
+        "the painter came off"
+    );
+    t.finish();
+}
+
+/// Where the raster side may not run a motion, under a slowed clock, an animation grows and fades
+/// the wave by the same curves, stretched, a paint of the well at a frame.
+pub fn a_slowed_clock_animates_the_wave_in_the_tree() {
+    let mut t = mount(tinted(well()));
+    let slowed = MotionPreference::from_duration_scale(4.0).expect("a valid scale");
+    t.platform()
+        .set_system_preferences(SystemPreferences::default().with_motion(slowed));
+    t.pump_for(ms(16));
+    down(&mut t, 50.0, 20.0);
+    t.pump_for(ms(100));
+    let (_, early, faint) = waves(&mut t)[0];
+    t.pump_for(ms(100));
+    assert!(t.frame().report().pipeline.frames_produced > 0);
+    let (_, later, fuller) = waves(&mut t)[0];
+    assert!(early < later && faint < fuller, "{early} to {later}");
+    lift(&mut t);
+    t.pump_for(ms(1200));
+    assert!(waves(&mut t).is_empty(), "the wave ran out");
     t.finish();
 }
 

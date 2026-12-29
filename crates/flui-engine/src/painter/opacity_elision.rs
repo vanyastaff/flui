@@ -376,6 +376,36 @@ mod tests {
         assert!((segment.glyph_batch.instances[0].color[3] - 0.4).abs() < 1e-5);
     }
 
+    /// A fade in a fade takes no target: the inner group's draws are the outer one's own. A sibling
+    /// beside the inner group, which the outer one's alpha would have to reach too, keeps the target.
+    #[test]
+    fn a_fade_in_a_fade_multiplies_both_alphas_without_a_target() {
+        for (beside, targets) in [(false, 0), (true, 1)] {
+            let mut painter = noop_painter();
+            painter.begin_frame().expect("begin_frame");
+            let half = Paint::fill(Color::BLACK).with_opacity(0.5);
+            painter.save_layer(None, &half);
+            painter.save_layer(None, &half);
+            painter.draw_circle(
+                Point::new(120.0, 120.0),
+                20.0,
+                &Paint::fill(Color::rgba(50, 100, 200, 255)),
+            );
+            painter.restore_layer();
+            if beside {
+                painter.draw_rect(Rect::from_xywh(10.0, 10.0, 40.0, 40.0), &half);
+            }
+            painter.restore_layer();
+            assert_eq!(painter.queued_opacity_layer_count(), targets, "{beside}");
+            if !beside {
+                let [DrawItem::Segment(only)] = painter.draw_order.as_slice() else {
+                    panic!("one segment holds the circle");
+                };
+                assert!((only.rect_batch.instances[0].color[3] - 0.25).abs() < 1e-5);
+            }
+        }
+    }
+
     /// Boxes and glyphs take the colour of a tint with no target of its own, and keep their own
     /// alpha; what has no one colour to replace, a colour image or a gradient, and ink that touches
     /// are filtered in one, as is a filter of another mode. Ink of one opaque colour may touch.

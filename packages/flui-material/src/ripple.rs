@@ -12,10 +12,13 @@ use flui_sdk::animation::{
     curves,
 };
 use flui_sdk::foundation::{ChangeNotifier, CreationSite, Listenable, Subscription};
-use flui_sdk::geometry::{Point, Size};
+use flui_sdk::geometry::{Point, RRect, Size};
 use flui_sdk::painting::paint::{Clip, ClipOp, Paint};
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::{CustomPaintContext, CustomPainter, TrackTime};
+use flui_sdk::painting::{
+    CubicBezier, CubicBezierTrack, CustomPaintContext, CustomPainter, InkMotion, TrackError,
+    TrackTime, TransformTrack,
+};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, InheritedView, RebuildHandle, impl_inherited_view};
 use flui_sdk::widgets::{
@@ -209,11 +212,11 @@ const FOCUS_ENTER: Duration = Duration::from_millis(45);
 /// State-layer fade out of any state.
 const STATE_EXIT: Duration = Duration::from_millis(150);
 /// Wave fade-in, linear.
-const WAVE_FADE_IN_MS: f64 = 75.0;
+const WAVE_FADE_IN: Duration = Duration::from_millis(75);
 /// Wave radius growth, fast-out-slow-in.
 const WAVE_RADIUS: Duration = Duration::from_millis(225);
 /// Wave fade-out after release or cancel, linear.
-const WAVE_FADE_OUT_MS: f64 = 150.0;
+const WAVE_FADE_OUT: Duration = Duration::from_millis(150);
 /// How far past the farthest corner a wave ends, in logical pixels.
 const WAVE_END_OVERSHOOT: f64 = 10.0;
 /// The start radius as a fraction of the longer side.
@@ -312,6 +315,84 @@ struct Wave {
     origin: Option<Point<f64>>,
     /// The contact that started it; `None` for a keyboard activation.
     pointer: Option<NonZeroU64>,
+    run: WaveRun,
+}
+
+/// What moves a wave.
+enum WaveRun {
+    /// The raster side: the wave is a function of the time of its press and of its release.
+    Stated(StatedRun),
+    /// The UI thread's animations, where the raster side may not ([`MotionScope::track_start`]).
+    Animated(AnimatedRun),
+}
+
+/// A wave the raster side draws by motion tracks.
+#[derive(Debug, Clone, Copy)]
+struct StatedRun {
+    pressed: TrackTime,
+    exit: Option<StatedExit>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct StatedExit {
+    /// When the fade-out begins: a release waits for the fade-in to complete.
+    begins: TrackTime,
+    /// The fade-in a cancel froze.
+    fade_in_cap: Option<f64>,
+}
+
+impl StatedRun {
+    /// The fade-in at `now`.
+    fn fade_in(&self, now: TrackTime) -> f64 {
+        let elapsed = now.saturating_duration_since(self.pressed);
+        (duration_ms(elapsed) / duration_ms(WAVE_FADE_IN)).min(1.0)
+    }
+
+    /// The exit of a wave let go at `now`, or cancelled then.
+    fn exit_at(&self, now: TrackTime, cancelled: bool) -> StatedExit {
+        if cancelled {
+            StatedExit {
+                begins: now,
+                fade_in_cap: Some(self.fade_in(now)),
+            }
+        } else {
+            StatedExit {
+                begins: now.max(self.pressed.saturating_add(WAVE_FADE_IN)),
+                fade_in_cap: None,
+            }
+        }
+    }
+
+    fn finished(&self, now: TrackTime) -> bool {
+        (self.exit).is_some_and(|exit| exit.begins.saturating_add(WAVE_FADE_OUT) <= now)
+    }
+
+    /// The motion of a disc of the wave's last radius, `growth` times as large at the press, about
+    /// `center` inside `shape`.
+    fn motion(&self, center: Point, growth: f64, shape: RRect) -> Result<InkMotion, TrackError> {
+        let linear = |start, duration, from, to| {
+            CubicBezierTrack::try_new(CubicBezier::LINEAR, start, duration, from, to)
+        };
+        let [(x1, y1), (x2, y2)] = curves::FAST_OUT_SLOW_IN.control_points();
+        let ease = CubicBezier::try_new(x1, y1, x2, y2)?;
+        let grow = CubicBezierTrack::try_new(ease, self.pressed, WAVE_RADIUS, growth, 1.0)?;
+        let motion = InkMotion::new()
+            .clipped(shape)
+            .transformed(TransformTrack::scale(grow.into(), center));
+        let Some(exit) = self.exit else {
+            return Ok(motion.faded(linear(self.pressed, WAVE_FADE_IN, 0.0, 1.0)?.into()));
+        };
+        let held = exit.fade_in_cap.unwrap_or(1.0);
+        let motion = motion.faded(linear(exit.begins, WAVE_FADE_OUT, held, 0.0)?.into());
+        Ok(match exit.fade_in_cap {
+            None => motion.faded(linear(self.pressed, WAVE_FADE_IN, 0.0, 1.0)?.into()),
+            Some(_) => motion,
+        })
+    }
+}
+
+/// A wave the UI thread animates.
+struct AnimatedRun {
     /// Unit progress over [`WAVE_RADIUS`] since the press.
     enter: DrivenController,
     /// The repaint listener's subscription; detaches with the wave. Held for
@@ -336,13 +417,13 @@ struct WaveExit {
     listening: Subscription,
 }
 
-impl Wave {
+impl AnimatedRun {
     fn elapsed_ms(&self) -> f64 {
         self.enter.controller().value().clamp(0.0, 1.0) * duration_ms(WAVE_RADIUS)
     }
 
     fn fade_in(&self) -> f64 {
-        (self.elapsed_ms() / WAVE_FADE_IN_MS)
+        (self.elapsed_ms() / duration_ms(WAVE_FADE_IN))
             .min(1.0)
             .min(self.fade_in_cap)
     }
@@ -350,7 +431,7 @@ impl Wave {
     fn alpha(&self) -> f64 {
         let fade_out = self.exit.as_ref().map_or(1.0, |exit| {
             let elapsed = exit.run.controller().value().clamp(0.0, 1.0) * exit.total_ms;
-            1.0 - ((elapsed - exit.delay_ms) / WAVE_FADE_OUT_MS).clamp(0.0, 1.0)
+            1.0 - ((elapsed - exit.delay_ms) / duration_ms(WAVE_FADE_OUT)).clamp(0.0, 1.0)
         });
         self.fade_in() * fade_out
     }
@@ -360,12 +441,21 @@ impl Wave {
             .as_ref()
             .is_some_and(|exit| exit.run.controller().status() == AnimationStatus::ForwardSettled)
     }
+}
 
-    /// Centre and radius in a box of `size`, or `None` when the box is too
-    /// large for the wave's extent to be finite: a wave publishes no
-    /// geometry it cannot represent, so such a well shows its state layer
-    /// only.
-    fn circle(&self, size: Size) -> Option<(Point<f64>, f64)> {
+impl Wave {
+    fn finished(&self, now: TrackTime) -> bool {
+        match &self.run {
+            WaveRun::Stated(run) => run.finished(now),
+            WaveRun::Animated(run) => run.finished(),
+        }
+    }
+
+    /// Centre, first radius and last radius in a box of `size`, or `None`
+    /// when the box is too large for the wave's extent to be finite: a wave
+    /// publishes no geometry it cannot represent, so such a well shows its
+    /// state layer only.
+    fn growth(&self, size: Size) -> Option<(Point<f64>, f64, f64)> {
         let center = self
             .origin
             .unwrap_or_else(|| Point::new(size.width / 2.0, size.height / 2.0));
@@ -380,16 +470,45 @@ impl Wave {
         .fold(0.0, f64::max);
         let start = WAVE_START_FRACTION * size.width.max(size.height);
         let end = farthest + WAVE_END_OVERSHOOT;
-        let progress = curves::FAST_OUT_SLOW_IN.transform(self.enter.controller().value());
-        let radius = start + (end - start) * progress;
+        let widest = start.max(end);
         let extent = [
-            center.x - radius,
-            center.x + radius,
-            center.y - radius,
-            center.y + radius,
+            center.x - widest,
+            center.x + widest,
+            center.y - widest,
+            center.y + widest,
         ];
-        (radius.is_finite() && extent.iter().all(|edge| edge.is_finite()))
-            .then_some((center, radius))
+        extent
+            .iter()
+            .all(|edge| edge.is_finite())
+            .then_some((center, start, end))
+    }
+
+    /// Draws the wave in `color` at its full alpha inside `shape`, the well's of `size`.
+    fn draw(&self, ctx: &mut CustomPaintContext<'_>, shape: RRect, size: Size, color: Color) {
+        let Some((center, start, end)) = self.growth(size) else {
+            return;
+        };
+        match &self.run {
+            WaveRun::Stated(run) => match run.motion(center, start / end, shape) {
+                Ok(motion) => ctx.draw_in_motion(&motion, |canvas| {
+                    canvas.draw_circle(center, end, &Paint::fill(color));
+                }),
+                Err(error) => tracing::debug!(%error, "InkWell ripple has no motion to draw"),
+            },
+            WaveRun::Animated(run) => {
+                let alpha = run.alpha();
+                if alpha <= 0.0 {
+                    return;
+                }
+                let progress = curves::FAST_OUT_SLOW_IN.transform(run.enter.controller().value());
+                let radius = start + (end - start) * progress;
+                let color = color.with_opacity(f64::from(color.opacity()) * alpha);
+                ctx.draw_apart(|canvas| {
+                    canvas.clip_rrect_with(shape, ClipOp::Intersect, Clip::AntiAlias);
+                    canvas.draw_circle(center, radius, &Paint::fill(color));
+                });
+            }
+        }
     }
 }
 
@@ -532,10 +651,10 @@ impl Indication {
             layer.as_ref().is_some_and(|layer| {
                 !layer.target().is_transparent() || !layer.value().is_transparent()
             })
-        }) || self
-            .waves
-            .try_borrow()
-            .map_or(true, |waves| waves.iter().any(|wave| !wave.finished()))
+        }) || self.waves.try_borrow().map_or(true, |waves| {
+            let now = self.now();
+            waves.iter().any(|wave| !wave.finished(now))
+        })
     }
 
     /// When something has become visible on a well whose last build attached
@@ -583,7 +702,8 @@ impl Indication {
         if !self.contacts.borrow().is_empty() {
             states = states.with_state(WidgetState::Pressed);
         }
-        if ripples && self.waves.borrow().iter().any(|wave| !wave.finished()) {
+        let now = self.now();
+        if ripples && (self.waves.borrow().iter()).any(|wave| !wave.finished(now)) {
             states = states.without_state(WidgetState::Pressed);
         }
         states
@@ -599,6 +719,11 @@ impl Indication {
         self.states.borrow().clone()
     }
 
+    /// The time the raster side's motions are read at: at rest without a clock.
+    fn now(&self) -> TrackTime {
+        self.scope.borrow().now().unwrap_or(TrackTime::REST)
+    }
+
     /// The clock the indication runs on, `None` without a `VsyncScope`.
     pub(crate) fn vsync(&self) -> Option<Vsync> {
         self.scope.borrow().vsync().cloned()
@@ -610,8 +735,11 @@ impl Indication {
             layer.follow(&scope);
         }
         for wave in self.waves.borrow_mut().iter_mut() {
-            let exit = wave.exit.as_mut().map(|exit| &mut exit.run);
-            for run in std::iter::once(&mut wave.enter).chain(exit) {
+            let WaveRun::Animated(run) = &mut wave.run else {
+                continue;
+            };
+            let exit = run.exit.as_mut().map(|exit| &mut exit.run);
+            for run in std::iter::once(&mut run.enter).chain(exit) {
                 if let Err(error) = run.rebind(scope.vsync()) {
                     tracing::error!(%error, "InkWell ripple lost its frame registry");
                 }
@@ -675,26 +803,37 @@ impl Indication {
             self.contacts.borrow_mut().push(pointer);
         }
         if ripples {
-            let vsync = self.vsync();
-            let (enter, listening) = start_run(
-                "InkWell.ripple",
-                WAVE_RADIUS,
-                vsync.as_ref(),
-                &self.repaint,
-                None,
-            );
+            let stated = self.scope.borrow().track_start();
+            let run = if let Some(pressed) = stated {
+                WaveRun::Stated(StatedRun {
+                    pressed,
+                    exit: None,
+                })
+            } else {
+                let (enter, listening) = start_run(
+                    "InkWell.ripple",
+                    WAVE_RADIUS,
+                    self.vsync().as_ref(),
+                    &self.repaint,
+                    None,
+                );
+                WaveRun::Animated(AnimatedRun {
+                    enter,
+                    listening,
+                    exit: None,
+                    fade_in_cap: 1.0,
+                })
+            };
             let wave = Wave {
                 origin,
                 pointer,
-                enter,
-                listening,
-                exit: None,
-                fade_in_cap: 1.0,
+                run,
             };
+            let now = self.now();
             let retired = {
                 let mut waves = self.waves.borrow_mut();
                 let (finished, mut kept): (Vec<_>, Vec<_>) =
-                    waves.drain(..).partition(Wave::finished);
+                    waves.drain(..).partition(|wave| wave.finished(now));
                 let overflow = kept.len().saturating_sub(MAX_WAVES - 1);
                 let oldest: Vec<_> = kept.drain(..overflow).collect();
                 kept.push(wave);
@@ -726,22 +865,29 @@ impl Indication {
             .borrow_mut()
             .retain(|&held| !matches(Some(held)));
         let vsync = self.vsync();
+        let now = self.now();
         let mut ending = Vec::new();
-        {
-            let waves = self.waves.borrow();
-            for (index, wave) in waves.iter().enumerate() {
-                if wave.exit.is_none() && matches(wave.pointer) {
+        for (index, wave) in self.waves.borrow_mut().iter_mut().enumerate() {
+            if !matches(wave.pointer) {
+                continue;
+            }
+            match &mut wave.run {
+                WaveRun::Stated(run) if run.exit.is_none() => {
+                    run.exit = Some(run.exit_at(now, cancelled));
+                }
+                WaveRun::Animated(run) if run.exit.is_none() => {
                     let delay_ms = if cancelled {
                         0.0
                     } else {
-                        (WAVE_FADE_IN_MS - wave.elapsed_ms()).max(0.0)
+                        (duration_ms(WAVE_FADE_IN) - run.elapsed_ms()).max(0.0)
                     };
-                    ending.push((index, delay_ms, wave.fade_in()));
+                    ending.push((index, delay_ms, run.fade_in()));
                 }
+                WaveRun::Stated(_) | WaveRun::Animated(_) => {}
             }
         }
         for (index, delay_ms, fade_in) in ending {
-            let total_ms = delay_ms + WAVE_FADE_OUT_MS;
+            let total_ms = delay_ms + duration_ms(WAVE_FADE_OUT);
             let (run, listening) = start_run(
                 "InkWell.ripple_exit",
                 Duration::from_secs_f64(total_ms / 1000.0),
@@ -750,7 +896,11 @@ impl Indication {
                 Some(Weak::clone(&self.this)),
             );
             let mut waves = self.waves.borrow_mut();
-            if let Some(wave) = waves.get_mut(index) {
+            if let Some(Wave {
+                run: WaveRun::Animated(wave),
+                ..
+            }) = waves.get_mut(index)
+            {
                 if cancelled {
                     wave.fade_in_cap = fade_in;
                 }
@@ -774,40 +924,40 @@ impl Indication {
         self.release_layer();
     }
 
-    /// The raster side drew the layer's runs that end by `at` to their end.
-    fn layer_settled(&self, at: TrackTime) {
+    /// The raster side drew the runs that end by `at` to their end.
+    fn motion_settled(&self, at: TrackTime) {
         if let Some(layer) = self.layer.borrow_mut().as_mut() {
             layer.settle(at);
         }
-        self.detach_when_idle();
+        // Stated waves only: an animated one is let go by the next press.
+        let stated = |wave: &Wave| matches!(wave.run, WaveRun::Stated(_));
+        let gone: Vec<Wave> = (self.waves.borrow_mut())
+            .extract_if(.., |wave| stated(wave) && wave.finished(at))
+            .collect();
+        if gone.is_empty() {
+            self.detach_when_idle();
+        } else {
+            // A press the wave carried may still hold: the state layer takes it up.
+            self.sync();
+        }
     }
 
-    /// Each visible wave's centre, radius and colour in a box of `size`.
-    fn wave_paints(&self, size: Size) -> Vec<(Point<f64>, f64, Color)> {
+    /// Draws the waves inside `shape`, the well's of `size`.
+    fn draw_waves(&self, ctx: &mut CustomPaintContext<'_>, shape: RRect, size: Size) {
         let states = self.states.borrow().value();
         let color = {
             let style = self.style.borrow();
-            if !style.ripples() {
-                return Vec::new();
-            }
-            style.wave_color(states)
+            style.ripples().then(|| style.wave_color(states)).flatten()
         };
         let Some(color) = color else {
-            return Vec::new();
+            return;
         };
-        let full = f64::from(color.opacity());
-        self.waves
-            .borrow()
-            .iter()
-            .filter_map(|wave| {
-                let alpha = wave.alpha();
-                if alpha <= 0.0 {
-                    return None;
-                }
-                let (center, radius) = wave.circle(size)?;
-                Some((center, radius, color.with_opacity(full * alpha)))
-            })
-            .collect()
+        let now = self.now();
+        for wave in self.waves.borrow().iter() {
+            if !wave.finished(now) {
+                wave.draw(ctx, shape, size, color);
+            }
+        }
     }
 }
 
@@ -833,17 +983,7 @@ impl CustomPainter for IndicationPainter {
                 canvas.draw_rrect(shape, &Paint::fill(color));
             });
         }
-        let waves = self.indication.wave_paints(size);
-        if waves.is_empty() {
-            return;
-        }
-        let canvas = ctx.canvas();
-        canvas.save();
-        canvas.clip_rrect_with(shape, ClipOp::Intersect, Clip::AntiAlias);
-        for (center, radius, color) in waves {
-            canvas.draw_circle(center, radius, &Paint::fill(color));
-        }
-        canvas.restore();
+        self.indication.draw_waves(ctx, shape, size);
     }
 
     fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
@@ -857,7 +997,7 @@ impl CustomPainter for IndicationPainter {
     }
 
     fn motion_settled(&self, at: TrackTime) {
-        self.indication.layer_settled(at);
+        self.indication.motion_settled(at);
     }
 
     /// The feedback is decoration: hits belong to the child and the well.

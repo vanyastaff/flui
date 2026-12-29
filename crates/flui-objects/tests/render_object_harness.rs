@@ -5359,6 +5359,117 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
     check(RenderAnimatedClipRSuperellipse::new, clip_superellipses_at);
 }
 
+/// Ink that grows and fades is recorded once and shown where its tracks stand, inside a clip that
+/// stands still, from the origin of the box whatever the painter left on the canvas; at rest, and
+/// at once in a bounded drawing, it is drawn as it rests, and ink that rests at no alpha not at
+/// all.
+///
+/// Red-check: draw the ink of a motion that rests at no alpha, and a circle stays.
+/// Red-check: multiply one fade alone, and the alpha halfway is a half.
+fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
+    use flui_layer::{CubicBezier, CubicBezierTrack, SceneVersion, TrackTime, TransformTrack};
+    use flui_rendering::delegates::InkMotion;
+    use flui_rendering::testing::frame::shown_commands;
+
+    const BOX: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 20.0, 20.0);
+
+    #[derive(Debug)]
+    struct Wave {
+        motion: InkMotion,
+        bounded: bool,
+    }
+    impl CustomPainter for Wave {
+        fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+            let ink = |canvas: &mut Canvas| {
+                canvas.draw_circle(Point::new(10.0, 10.0), 8.0, &Paint::fill(Color::RED));
+            };
+            if self.bounded {
+                ctx.draw_within(BOX, |ctx| ctx.draw_in_motion(&self.motion, ink));
+            } else {
+                ctx.canvas().translate(5.0, 0.0);
+                ctx.draw_in_motion(&self.motion, ink);
+            }
+        }
+        fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+            false
+        }
+    }
+
+    let start = TrackTime::from_nanos(2_000_000_000);
+    let whole = Duration::from_millis(100);
+    let way = |from, to| {
+        CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, from, to).expect("a track")
+    };
+    let (half, end) = (start.saturating_add(whole / 2), start.saturating_add(whole));
+    let motion = |alpha: f64| {
+        InkMotion::new()
+            .clipped(flui_foundation::geometry::RRect::from_rect_circular(
+                BOX, 4.0,
+            ))
+            .transformed(TransformTrack::scale(
+                way(0.5, 1.0).into(),
+                Point::new(10.0, 10.0),
+            ))
+            .faded(way(0.0, 1.0).into())
+            .faded(way(1.0, alpha).into())
+    };
+    let mount = |alpha: f64, bounded: bool| {
+        let wave = Wave {
+            motion: motion(alpha),
+            bounded,
+        };
+        let object = RenderCustomPaint::new(Some(Rc::new(wave)), None, Size::new(20.0, 20.0));
+        RenderTester::mount(box_node(Mounted::new(RenderRepaintBoundary)).child(box_node(object)))
+            .with_constraints(loose(200.0))
+            .run_frame()
+    };
+    // Where the circle stands, its alpha by the layers above it and what their clip leaves.
+    let shown = |run: &FrameRun, at: TrackTime| {
+        let version = SceneVersion::from_tree(run.layer_tree().expect("a painted frame"));
+        shown_commands(&version, version.root(), at, |_| true)
+            .into_iter()
+            .filter_map(|shown| match shown.command.op {
+                DrawOp::Circle { center, radius, .. } => {
+                    let bounds =
+                        Rect::from_center_size(center, Size::new(2.0 * radius, 2.0 * radius));
+                    let bounds = shown.command.transform.transform_rect(&bounds);
+                    Some((bounds, shown.opacity, shown.clip))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let circle = |radius: f64| {
+        Rect::from_center_size(
+            Point::new(10.0, 10.0),
+            Size::new(2.0 * radius, 2.0 * radius),
+        )
+    };
+
+    for alpha in [0.0, 1.0] {
+        let mut run = mount(alpha, false);
+        let faded = 0.5 * f64::midpoint(1.0, alpha);
+        assert_eq!(shown(&run, start), [(circle(4.0), 0.0, Some(BOX))]);
+        assert_eq!(shown(&run, half), [(circle(6.0), faded, Some(BOX))]);
+        assert_eq!(run.owner_mut().settle_tracks(end), 1);
+        run.pump();
+        // At rest the clip is a command of the painter's own chunk.
+        let rests: &[_] = if alpha > 0.0 {
+            &[(circle(8.0), 1.0, None)]
+        } else {
+            &[]
+        };
+        assert_eq!(shown(&run, end), rests, "to {alpha}");
+        assert_eq!(run.draw_list().clips(), rests.len());
+
+        assert_eq!(
+            shown(&mount(alpha, true), start),
+            rests,
+            "bounded, to {alpha}"
+        );
+    }
+}
+
 /// A painter's ink follows a track until it rests, from the origin of the box whatever transform
 /// the painter left; then the painter is told and draws in the resting colour, though it states the
 /// same track. Where a painter panics as it is told, the other is told and both paint again. A
@@ -19769,6 +19880,10 @@ fn family_semantics() {
             (
                 "animated_backdrop_blur_states_its_sample_and_its_track",
                 harness_animated_backdrop_blur_states_its_sample_and_its_track,
+            ),
+            (
+                "custom_paint_moves_ink_by_the_tracks_of_a_motion",
+                harness_custom_paint_moves_ink_by_the_tracks_of_a_motion,
             ),
             (
                 "custom_paint_states_the_track_of_a_painters_colour",

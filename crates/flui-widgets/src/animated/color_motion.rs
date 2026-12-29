@@ -37,6 +37,24 @@ impl MotionScope {
     pub fn vsync(&self) -> Option<&Vsync> {
         self.vsync.as_ref()
     }
+
+    /// The time on the clock motion tracks are drawn by, for a run a painter states itself
+    /// ([`CustomPaintContext::draw_in_motion`]); `None` in a tree bound to no UI runtime.
+    #[must_use]
+    pub fn now(&self) -> Option<TrackTime> {
+        self.clock.as_ref().map(|clock| TrackTime::now(clock))
+    }
+
+    /// When a run that starts now starts, where the raster side may draw it. `None` where an
+    /// animation has to run it: a clock slowed or paused, reduced motion, a subtree muted by
+    /// [`TickerMode`](crate::TickerMode), or a tree bound to no UI runtime.
+    #[must_use]
+    pub fn track_start(&self) -> Option<TrackTime> {
+        (self.vsync.as_ref())
+            .is_some_and(Vsync::runs_in_real_time)
+            .then(|| self.now())
+            .flatten()
+    }
 }
 
 /// The colour a [`CustomPainter`](flui_rendering::delegates::CustomPainter) draws a part of its

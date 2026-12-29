@@ -23,6 +23,8 @@ mod custom_painter;
 pub use custom_painter::*;
 mod custom_paint_context;
 pub use custom_paint_context::CustomPaintContext;
+mod ink_motion;
+pub use ink_motion::InkMotion;
 
 // Flow delegate — always available because RenderFlow ships unconditionally
 // (flui-objects `layout::flow`).

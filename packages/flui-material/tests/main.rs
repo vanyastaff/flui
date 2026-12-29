@@ -426,6 +426,14 @@ fn ink_feedback_contracts() {
             ink_ripple::a_hover_fades_with_no_frame_of_the_tree,
         ),
         (
+            "ink_ripple::a slowed clock animates the wave in the tree",
+            ink_ripple::a_slowed_clock_animates_the_wave_in_the_tree,
+        ),
+        (
+            "ink_ripple::a wave grows and fades with no frame of the tree",
+            ink_ripple::a_wave_grows_and_fades_with_no_frame_of_the_tree,
+        ),
+        (
             "ink_ripple::a state of another colour is entered in its own time",
             ink_ripple::a_state_of_another_colour_is_entered_in_its_own_time,
         ),
