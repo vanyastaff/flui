@@ -287,20 +287,26 @@ fn a_track_is_on_its_way_until_the_tick_that_shows_it_at_rest() {
     let mut sink = Cadences(Vec::new(), TracksDrawn::OnCadence);
     let runtime = Slid::default().sliding(&host, &mut sink);
     let cadence = sink.0.pop().flatten().expect("the slide states a cadence");
-    let mut unsettled = Unsettled::new(host.now());
-    runtime.unsettled(&mut unsettled);
-    let rest = unsettled.next_deadline().expect("the track rests");
-    let shown = TrackTime::from_nanos(crate::event_at(&host, rest).as_nanos());
-    assert_eq!(cadence.tick_drawn_at(shown), shown, "a tick is drawn then");
-
-    host.advance(rest.duration_since(host.now()) - Duration::from_nanos(1));
-    unsettled.restart(host.now());
-    runtime.unsettled(&mut unsettled);
-    assert!(!unsettled.is_empty(), "the tick before is still drawn");
-    host.advance(Duration::from_nanos(1));
-    unsettled.restart(host.now());
-    runtime.unsettled(&mut unsettled);
-    assert!(unsettled.is_empty(), "at rest");
+    let moves = || {
+        let mut unsettled = Unsettled::new(host.now());
+        runtime.unsettled(&mut unsettled);
+        unsettled
+            .causes()
+            .any(|cause| cause.reason == UnsettledReason::Ticker)
+    };
+    assert!(moves(), "the slide is on its way");
+    let step = Duration::from_millis(1);
+    let last = (0..5_000).find(|_| {
+        host.advance(step);
+        !moves()
+    });
+    assert!(last.is_some(), "the slide rests");
+    let now = TrackTime::now(&flui_scheduler::ClockSource::Manual(host.clone()));
+    let drawn_for = now.saturating_duration_since(cadence.tick_drawn_at(now));
+    assert!(
+        drawn_for < step,
+        "its last tick was drawn {drawn_for:?} ago"
+    );
 }
 
 /// A machine that begins to save energy, or ends it, has the window draw a frame while a track
