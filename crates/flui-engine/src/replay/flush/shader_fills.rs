@@ -109,10 +109,21 @@ struct ShaderImage {
 
 /// What `fill` leaves of a pixel.
 fn output_of(fill: &ShaderFill) -> FillOutput {
-    if fill.whole_pixels {
+    let output = if fill.whole_pixels {
         FillOutput::of_whole_pixels(fill.blend)
     } else {
         FillOutput::of(fill.blend)
+    };
+    // A program and an image have such a pipeline for a box alone, a gradient for each mesh.
+    let has_unclipped = matches!(fill.geometry, ShaderFillGeometry::Box)
+        || matches!(
+            fill.paint,
+            ShaderFillPaint::Gradient(_) | ShaderFillPaint::Patches(_)
+        );
+    if fill.is_unclipped && has_unclipped && !fill.blend.is_advanced() {
+        output.unclipped()
+    } else {
+        output
     }
 }
 

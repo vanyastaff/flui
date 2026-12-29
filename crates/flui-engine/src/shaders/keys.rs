@@ -13,6 +13,10 @@ pub(crate) const GRADIENT_STOP_TEXTURE_WIDTH: u32 = 1024;
 /// Bytes per gradient stop row in the RGBA32F lookup texture.
 pub(crate) const GRADIENT_STOP_ROW_BYTES: usize = GRADIENT_STOP_TEXTURE_WIDTH as usize * 16;
 
+/// The constants of a pipeline whose draws nothing cuts but their scissor: `may_be_clipped` of
+/// `include/clip.wgsl`, which leaves the clip out of the shader.
+pub(crate) const UNCLIPPED: &[(&str, f64)] = &[("may_be_clipped", 0.0)];
+
 /// Pipeline key identifying a specific pipeline variant.
 ///
 /// Uses bitflags for blend-enable state plus a [`BlendMode`] dimension.

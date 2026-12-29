@@ -196,8 +196,9 @@ impl ProgramDraws {
         if self.mask {
             for &mode in &self.blend_modes {
                 // The layer a mask lies in cuts it, so it covers whole pixels.
+                let output = FillOutput::of_whole_pixels(mode);
                 add(
-                    smallvec![FillOutput::of_whole_pixels(mode)],
+                    smallvec![output.unclipped(), output],
                     ProgramGeometry::Quad,
                     ProgramUse::Mask,
                 );
@@ -528,11 +529,11 @@ mod tests {
         );
         assert_eq!(
             ProgramDraws::new(program("default")).pipelines().as_slice(),
-            [(
-                FillOutput::Folded(BlendMode::SrcOver),
-                ProgramGeometry::Quad,
-                ProgramUse::Paint
-            )],
+            [
+                FillOutput::UnclippedOver,
+                FillOutput::Folded(BlendMode::SrcOver)
+            ]
+            .map(|output| (output, ProgramGeometry::Quad, ProgramUse::Paint)),
         );
     }
 
@@ -554,18 +555,17 @@ mod tests {
                     .mesh(true),
             )
             .expect("an empty list takes a program");
-        assert_eq!(list.pipeline_keys().len(), 6);
+        assert_eq!(list.pipeline_keys().len(), 7);
         let narrow = list
             .with(ProgramDraws::new(wide.clone()))
             .expect("a replacement is taken");
         assert_eq!(
             narrow.pipeline_keys().into_iter().collect::<Vec<_>>(),
-            [(
-                id,
-                FillOutput::Folded(BlendMode::SrcOver),
-                ProgramGeometry::Quad,
-                ProgramUse::Paint
-            )],
+            [
+                FillOutput::UnclippedOver,
+                FillOutput::Folded(BlendMode::SrcOver)
+            ]
+            .map(|output| (id, output, ProgramGeometry::Quad, ProgramUse::Paint)),
         );
         assert!(narrow.without(wide.id()).0.is_empty());
 

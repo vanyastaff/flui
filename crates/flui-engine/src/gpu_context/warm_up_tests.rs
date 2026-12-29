@@ -676,6 +676,10 @@ fn covered_scenes() -> [Scene; 2] {
         draw_everyday_kinds(canvas, true);
         canvas.draw_path(&path, &glass);
         canvas.draw_path(&path, &glass.clone().with_shader(gradients()[0].clone()));
+        // A run of linear gradients is compact there, one under two modes is not.
+        let linear = glass.clone().with_shader(gradients()[0].clone());
+        canvas.draw_rect(at, &linear);
+        canvas.draw_rect(at, &linear.with_blend_mode(BlendMode::Screen));
         canvas.draw_image(Image::from_rgba8(4, 4, vec![255; 64]), at, Some(&glass));
         let walked = half_float_image(4, 4, &[255, 0, 0, 128].repeat(16));
         canvas.draw_image(walked, at, Some(&glass));
@@ -695,6 +699,70 @@ fn covered_scenes() -> [Scene; 2] {
         canvas.restore();
     });
     [alone, every]
+}
+
+/// The images and the gradients a rounded clip cuts, in each pass a frame opens: what nothing but
+/// its scissor cuts draws by other pipelines (`BlendKey::UnclippedOver`).
+fn clipped_fill_scenes() -> [Scene; 4] {
+    let mut path = Path::new();
+    path.move_to(Point::new(2.0, 2.0));
+    path.line_to(Point::new(14.0, 3.0));
+    path.line_to(Point::new(7.0, 14.0));
+    path.close();
+    let edge = Paint::stroke(Color::BLUE, 4.0).with_shared_edges(true);
+    let stroke = Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0).with_shared_edges(true);
+    let images = [
+        Image::from_rgba8(4, 4, vec![255; 64]),
+        half_float_image(4, 4, &[255, 0, 0, 128].repeat(16)),
+    ];
+    let glass = Paint::fill(Color::rgba(255, 0, 0, 128));
+    let shaded = Paint::fill(Color::WHITE).with_shader(gradients()[0].clone());
+    let fills = |canvas: &mut Canvas, strokes: bool, before: &dyn Fn(&mut Canvas)| {
+        let at = Rect::from_xywh(0.0, 0.0, 16.0, 16.0);
+        before(canvas);
+        canvas.save();
+        canvas.clip_rrect_with(
+            RRect::from_rect_circular(Rect::from_xywh(1.0, 1.0, 14.0, 14.0), 4.0),
+            ClipOp::Intersect,
+            Clip::AntiAlias,
+        );
+        for image in &images {
+            canvas.draw_image(image.clone(), at, Some(&glass));
+            draw_filtered(canvas, image, at, &glass);
+        }
+        for gradient in gradients() {
+            canvas.draw_rect(at, &glass.clone().with_shader(gradient));
+        }
+        if strokes {
+            draw_triangle(canvas, &shaded);
+            canvas.draw_path(&path, &shaded);
+            for gradient in gradients() {
+                canvas.draw_path(&path, &stroke.clone().with_shader(gradient));
+            }
+        }
+        canvas.restore();
+    };
+    [
+        picture(|canvas| {
+            fills(canvas, false, &|_| ());
+            end_the_pass(canvas);
+            canvas.save();
+            canvas.clip_rrect(RRect::from_rect_circular(
+                Rect::from_xywh(1.0, 1.0, 14.0, 14.0),
+                4.0,
+            ));
+            let shader =
+                ImageShader::from_image(images[0].clone(), TileMode::Repeat, TileMode::Repeat);
+            canvas.draw_rect(
+                Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+                &glass.clone().with_shader(Shader::image(shader)),
+            );
+            canvas.restore();
+        }),
+        picture(|canvas| fills(canvas, false, &|canvas| canvas.draw_path(&path, &edge))),
+        picture(|canvas| fills(canvas, true, &|canvas| canvas.draw_path(&path, &stroke))),
+        picture(|canvas| fills(canvas, false, &draw_covered_page)),
+    ]
 }
 
 /// A square under a layer of each filter: one colour filter of each kind and three in a row, a matrix
@@ -773,6 +841,7 @@ fn builds_of_every_scene(context: &mut GpuContext, slot: SlotId, program: &Fragm
     scenes.extend(everyday_scenes());
     scenes.extend(covered_scenes());
     scenes.extend(covered_scenes_under_modes());
+    scenes.extend(clipped_fill_scenes());
     scenes.extend(glass_scenes());
     scenes
         .iter()
@@ -878,11 +947,19 @@ fn mesh_gradient_scene() -> Scene {
     let corners = vec![Color::RED, Color::GREEN, Color::BLUE, Color::WHITE];
     let mesh = MeshGradient::try_even(2, corners).expect("two rows of two colours");
     picture(|canvas| {
-        canvas.draw_mesh_gradient(
-            &mesh,
-            Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
-            &Paint::default(),
-        );
+        for clips in [false, true] {
+            if clips {
+                canvas.clip_rrect(RRect::from_rect_circular(
+                    Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
+                    6.0,
+                ));
+            }
+            canvas.draw_mesh_gradient(
+                &mesh,
+                Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
+                &Paint::default(),
+            );
+        }
     })
 }
 
@@ -1144,8 +1221,8 @@ fn every_stage_is_written_as_hlsl_and_refused_bytecode_is_left_to_wgpu() {
     warm_every_pipeline(&mut context);
     assert_eq!(
         context.programs.built(FORMAT).len(),
-        7,
-        "a use or a geometry each"
+        9,
+        "a use or a geometry each, and the rectangle and the mask with no clip"
     );
 
     let table = context.domain.pipeline_table();
@@ -1466,7 +1543,7 @@ fn a_cache_loaded_after_a_registration_is_the_warm_ups() {
     context.start_pipeline_cache_cold(std::sync::Arc::new(storage.clone()));
     let (mut context, _slot, _mint) = with_slot(context);
     context.finish_warmup();
-    assert_eq!(context.programs.built(FORMAT).len(), 1);
+    assert_eq!(context.programs.built(FORMAT).len(), RECTANGLE_PIPELINES);
     assert!(storage.contents(&PIPELINE_CACHE).is_some());
 }
 
@@ -1494,6 +1571,9 @@ fn a_slot_that_turns_its_overlays_on_is_ordered_their_pipeline() {
 /// The pipelines [`every_cache_scene`]'s program is drawn with: a rectangle and a stroke.
 const PROGRAM_PIPELINES: u32 = 2;
 
+/// The pipelines of a program registered for a rectangle: under a clip and under none.
+const RECTANGLE_PIPELINES: usize = 2;
+
 /// A registration builds nothing itself: its pipelines head the warm-up's queue, and where no
 /// thread takes it, the context builds them in its next slice.
 ///
@@ -1513,6 +1593,8 @@ fn a_registration_builds_nothing_itself() {
     assert!(context.step_warmup(web_time::Duration::ZERO));
     assert_eq!(context.programs.built(FORMAT).len(), 1);
     assert_eq!(context.builds().pipelines, 0, "the program went first");
+    assert!(context.step_warmup(web_time::Duration::ZERO));
+    assert_eq!(context.programs.built(FORMAT).len(), RECTANGLE_PIPELINES);
     assert_eq!(builds_of(&mut context, slot, &program_scene(&program)), 0);
 }
 
@@ -1530,7 +1612,7 @@ fn a_program_registered_before_the_first_capture_is_built_for_it() {
         .expect("the program compiles");
     let mut context = renderer.context();
     context.finish_warmup();
-    assert_eq!(context.programs.built(FORMAT).len(), 1);
+    assert_eq!(context.programs.built(FORMAT).len(), RECTANGLE_PIPELINES);
 }
 
 /// A registered program has a pipeline in every format a slot draws in,
@@ -1557,7 +1639,11 @@ fn a_registered_program_has_a_pipeline_a_format() {
         .expect("the program compiles");
     context.finish_warmup();
     for (slot, format) in [(rgba, FORMAT), (bgra, SECOND)] {
-        assert_eq!(context.programs.built(format).len(), 3, "{format:?}");
+        assert_eq!(
+            context.programs.built(format).len(),
+            RECTANGLE_PIPELINES + 2,
+            "{format:?}"
+        );
         let builds =
             |context: &mut GpuContext, program| builds_of(context, slot, &program_scene(program));
         assert_eq!(builds(&mut context, &registered), 0);
@@ -1583,7 +1669,10 @@ fn a_program_registered_for_a_vertex_mesh_builds_nothing_in_its_frame() {
         .register_fragment_program(ProgramDraws::new(program.clone()).vertex_mesh(true))
         .expect("the program compiles");
     context.finish_warmup();
-    assert_eq!(context.programs.built(FORMAT).len(), 2);
+    assert_eq!(
+        context.programs.built(FORMAT).len(),
+        RECTANGLE_PIPELINES + 1
+    );
     let paint = Paint::fill(Color::WHITE).with_shader(Shader::fragment(program.shader()));
     let meshed = picture(|canvas| draw_triangle(canvas, &paint));
     assert_eq!(builds_of(&mut context, slot, &meshed), 0);
@@ -1625,7 +1714,7 @@ fn an_unregistered_programs_pipeline_leaves_the_table() {
     let refused = context.install(adapter, device, queue);
     assert!(refused.is_empty(), "the slot moves to the new device");
     context.finish_warmup();
-    assert_eq!(context.programs.built(FORMAT).len(), 1);
+    assert_eq!(context.programs.built(FORMAT).len(), RECTANGLE_PIPELINES);
     assert_eq!(builds_of(&mut context, slot, &scene), 0);
 
     context.unregister_fragment_program(&program);
@@ -1640,7 +1729,7 @@ fn an_unregistered_programs_pipeline_leaves_the_table() {
 /// Red-check: leave out `ProgramTable::offer` in
 /// `FragmentProgramPipelines::follow_registrations` and nothing is there
 /// before the queue is served; keep the earlier keys in
-/// `ProgramTable::replace` and six are left.
+/// `ProgramTable::replace` and seven are left.
 #[test]
 fn a_registration_takes_over_what_was_built_and_lets_go_of_what_it_no_longer_draws() {
     let (mut context, slot, _mint) = context_and_slot();
@@ -1659,15 +1748,15 @@ fn a_registration_takes_over_what_was_built_and_lets_go_of_what_it_no_longer_dra
     while context.step_warmup(web_time::Duration::ZERO) {}
     assert_eq!(
         context.programs.built(FORMAT).len(),
-        6,
-        "two modes under three geometries"
+        7,
+        "two modes under three geometries, and SrcOver with no clip over a rectangle"
     );
     context
         .register_fragment_program(ProgramDraws::new(program.clone()))
         .expect("the program compiles");
     assert_eq!(
         context.programs.built(FORMAT).len(),
-        1,
+        RECTANGLE_PIPELINES,
         "the rectangle under SrcOver"
     );
     assert_eq!(builds_of(&mut context, slot, &program_scene(&program)), 0);
@@ -1702,7 +1791,7 @@ fn a_registration_past_the_bound_is_refused_until_another_is_unregistered() {
     );
     assert_eq!(
         context.programs.pipeline_keys().len(),
-        crate::MAX_REGISTERED_PROGRAMS
+        crate::MAX_REGISTERED_PROGRAMS * RECTANGLE_PIPELINES
     );
     context.unregister_fragment_program(&programs[0]);
     context

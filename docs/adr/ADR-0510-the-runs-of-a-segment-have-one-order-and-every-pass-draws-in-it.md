@@ -14,6 +14,7 @@
 - **Revised:** 2026-12-24: §4 says what a stretch of plain draws costs and saves, measured on two cards
   for a larger `MAX_PLAIN_AREA`; §5, neighbours that no scissor cuts share one
 - **Revised:** 2026-12-28: §2, a run is joined by its own form, not by that of its chain (ADR-0489)
+- **Revised:** 2026-12-29: §6, a fill that nothing cuts takes a shader with no clip
 - **Sources:** `google/skia@0442877 src/gpu/graphite/geom/BoundsManager.h`;
   `servo/webrender@e1c924e webrender/src/batch.rs:341`
   (`AlphaBatchList::set_params_and_get_batch`)
@@ -117,6 +118,29 @@ sharing comes after the splice.
 An indexed table of scissors in the shader would join the draws that are cut too. It costs every pixel a comparison, and
 the draws left are few. Paths, fills of a shader and textures of the application keep a scissor each.
 
+### §6 A fill that nothing cuts takes a shader with no clip in it
+
+Images, gradients, fills of a shader and gradients over a grid of points read the clip by `clipAlpha` or
+`clipAlphaFromTable`, which cost each pixel a comparison and a `discard` where no draw names a slot. Both ask the
+constant `may_be_clipped` of the pipeline (`shaders/include/clip.wgsl`), which is true unless a pipeline says
+otherwise, so a driver drops the test, and the `discard` with it, from the same text. `BlendKey::UnclippedOver` and
+`FillOutput::UnclippedOver` name the pipelines that say so. A run takes one by its form: `Slot` and `Mask` read the
+clip, `Unclipped` and `Scissor` do not. Both are in the lists of the warm-up, the one without a clip first.
+
+Measured over a full window on Direct3D 12 (2026-12-29), with the test and without it, in µs:
+
+| A page of | UHD 770 | RTX 3070 Ti |
+|---|---|---|
+| one image, read once a pixel | 1369, 1161 | 87, 83 |
+| one image with levels | 1422, 1177 | 76, 72 |
+| an image shader | 1665, 1343 | 105, 105 |
+| a program | 1319, 1056 | 55, 49 |
+| a radial gradient | 1217, 1194 | 75, 68 |
+
+Only `SrcOver` has such a pipeline: the other modes are seldom drawn over a page. A program and an image shader have one
+for a box and none for a path or a mesh, since each program is compiled once more for each. A run of images or of
+gradients is not split as §4 splits rectangles: where one draw of it names a slot, all of it reads the table.
+
 ### Consequences
 
 - Good, because each page of the table takes 4 draws, in a viewport and out of it.
@@ -151,6 +175,8 @@ the draws left are few. Paths, fills of a shader and textures of the application
   every sequence of up to seven draws, and
   `a_large_unclipped_fill_beside_a_clipped_one_takes_the_pipeline_without_a_clip`
   (`src/painter/tests/rounded_clip.rs`) counts the pipelines of both passes.
+- `a_fill_nothing_cuts_shows_what_the_same_under_a_clip_does` (`src/painter/tests/unclipped_fills.rs`) reads back nine kinds
+  of fill under no clip, a scissor and a rounded clip, and checks by which pipelines they were drawn.
 - `draws_that_share_a_scissor_look_as_under_their_own` (`src/painter/tests/held_draws.rs`) compares random frames of every
   kind of draw pixel by pixel, with the sharing and without, and `draws_that_fill_a_clip_each_take_one_call` counts the
   calls of seven kinds. `a_draw_under_a_mask_keeps_its_scissor` holds that runs share none.

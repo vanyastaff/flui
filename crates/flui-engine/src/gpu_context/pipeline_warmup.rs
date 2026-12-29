@@ -1190,7 +1190,7 @@ mod tests {
     /// format has a program's pipeline in the queue once.
     ///
     /// Red-check: leave the queued programs in place in `PipelineWarmup::enqueue` and three
-    /// registrations queue twelve entries.
+    /// registrations queue twenty-four entries.
     #[test]
     fn a_program_is_queued_once_however_often_the_list_changes() {
         let (mut warmup, _domain) = warmup_on(ThreadLimits::NONE);
@@ -1205,7 +1205,8 @@ mod tests {
                 .map(|format| Order::Programs(format, programs.version()));
             warmup.order(orders);
         }
-        assert_eq!(warmup.shared.queue.lock().programs.len(), 2 * 3);
+        // Two formats, three programs, each rectangle with a clip and without.
+        assert_eq!(warmup.shared.queue.lock().programs.len(), 2 * 3 * 2);
     }
 
     /// A warm-up dropped with its queue half built starts no further pipeline and waits for the
