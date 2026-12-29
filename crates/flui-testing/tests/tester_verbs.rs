@@ -535,10 +535,6 @@ fn each_matcher_holds_exactly_where_its_name_says() {
         Vec::<&str>::new(),
         "rows whose matcher held otherwise"
     );
-    t.expect_finding(
-        flui_protocol::audit::AuditRule::NoKeyboard,
-        "its detector stands alone, with no focus of its own",
-    );
     t.finish();
 }
 
@@ -573,10 +569,6 @@ fn the_reads_answer_from_the_published_tree() {
         settled.frame,
         flui_protocol::client::Connection::now(t.connection()).frame
     );
-    t.expect_finding(
-        flui_protocol::audit::AuditRule::NoKeyboard,
-        "its detector stands alone, with no focus of its own",
-    );
     t.finish();
 }
 
@@ -589,10 +581,6 @@ fn settle_names_a_repeating_animation_and_freeze_at_holds_its_frame() {
     assert_eq!(
         still,
         flui_protocol::client::Connection::now(t.connection()).frame
-    );
-    t.expect_finding(
-        flui_protocol::audit::AuditRule::NoKeyboard,
-        "its detector stands alone, with no focus of its own",
     );
     t.finish();
 

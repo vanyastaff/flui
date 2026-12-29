@@ -471,8 +471,8 @@ fn has_keys_elsewhere(node: &NodeRef<'_>) -> bool {
         })
 }
 
-/// Whether `node`, which reads as `wire`, lists nothing but a selection or a mark it has no handler for: UI
-/// Automation offers them by the role and the state alone.
+/// Whether `node`, which reads as `wire`, lists nothing but a selection or a mark it has no handler
+/// for: UI Automation offers them by the role and the state alone.
 fn is_inert(node: &NodeRef<'_>, wire: &Node) -> bool {
     !node.data().supports_action(accesskit::Action::Click)
         && wire.actions.iter().all(|action| {
