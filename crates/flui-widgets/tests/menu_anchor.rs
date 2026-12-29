@@ -454,8 +454,14 @@ fn unmounting_the_anchor_closes_its_menu() {
 /// Opening the menu builds no row of the page, and costs the same over 30
 /// rows as over 3000: it rebuilds the anchor and builds the menu.
 ///
-/// The rows count their builds, and the two page sizes must cost the same, so
-/// an opening whose work grew with the page shows.
+/// Red-check: have an element's update rebuild its child whether or not the
+/// view is the one it holds (the rows build again as the menu opens).
+/// ```diff
+/// /crates/flui-view/src/element/dispatch.rs
+/// -        && core.is_taken_from(shared)
+/// +        && false
+/// +        && core.is_taken_from(shared)
+/// ```
 #[test]
 fn opening_the_menu_costs_the_same_over_any_page() {
     let mut costs = Vec::new();
