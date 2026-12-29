@@ -76,6 +76,12 @@ impl TestOwner {
         drop(self.bridge.install_activity(Some(activity)));
     }
 
+    /// Ring the desktop through `bell`, as a Linux host does.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn offer_bell(&self, bell: flui_platform::capability::Bell) {
+        self.bridge.install_bell(Some(bell));
+    }
+
     /// `completion`'s outcome, running turns until it settles, or panic
     /// after ten seconds.
     pub(crate) fn settle<T: 'static>(&self, mut completion: Completion<T>) -> Result<T, Abandoned> {

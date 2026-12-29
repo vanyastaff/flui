@@ -65,7 +65,7 @@ mod cases {
         AppHandler, CurrentHost, HostStart, HostWindow, NativeExecutor, Platform as _, WhenRunning,
         WindowRequest, X11Platform,
     };
-    use flui_platform::capability::{ForwardToken, WayBack};
+    use flui_platform::capability::{Bell, ForwardToken, WayBack};
     use flui_platform::{
         Attention, CloseDecision, CursorGrab, IconImage, NormalGeometry, PlatformWindow,
         WindowCommand, WindowHandler, WindowIcon, WindowMode, WindowOptions, WindowPlacement,
@@ -108,6 +108,10 @@ mod cases {
         (
             "a_window_keeps_the_servers_screen_saver_off",
             a_window_keeps_the_servers_screen_saver_off,
+        ),
+        (
+            "the_desktops_bell_is_the_servers",
+            the_desktops_bell_is_the_servers,
         ),
         (
             "a_window_keeps_the_desktops_session_from_idling",
@@ -3529,6 +3533,60 @@ mod cases {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             run_for(&fixture.platform, Duration::from_millis(20)).expect("the loop turns");
         }
+    }
+
+    /// An alert is the server's bell, which any client of the desktop hears
+    /// (XKB's bell event), and one kept past the loop rings nothing.
+    fn the_desktops_bell_is_the_servers() {
+        use x11rb::protocol::Event;
+        use x11rb::protocol::xkb::{ConnectionExt as _, EventType, ID, MapPart, SelectEventsAux};
+
+        let (listener, _) = RustConnection::connect(None).expect("the X server answers");
+        let hears = listener
+            .xkb_use_extension(1, 0)
+            .expect("request")
+            .reply()
+            .expect("the server's XKB");
+        assert!(hears.supported, "the server has XKB");
+        listener
+            .xkb_select_events(
+                u16::from(ID::USE_CORE_KBD),
+                EventType::from(0_u16),
+                EventType::BELL_NOTIFY,
+                MapPart::from(0_u16),
+                MapPart::from(0_u16),
+                &SelectEventsAux::new(),
+            )
+            .expect("request")
+            .check()
+            .expect("the listener is told of bells");
+        // The bells the server has told of since the last call.
+        let bells = || {
+            listener.sync().expect("the server answers");
+            std::iter::from_fn(|| listener.poll_for_event().expect("the server's events"))
+                .filter(|event| matches!(event, Event::XkbBellNotify(_)))
+                .count()
+        };
+
+        let platform = CurrentHost::X11.start().expect("the X11 platform");
+        let kept: Rc<RefCell<Option<Bell>>> = Rc::default();
+        let log = AppLog::new();
+        let keep = Rc::clone(&kept);
+        log.bootstrap(move |owner| {
+            quit_after(owner.proxy(), Duration::from_millis(100));
+            let bell = owner.bell().expect("an X server has a bell");
+            bell.ring();
+            bell.ring();
+            keep.replace(Some(bell));
+            Ok(())
+        });
+        platform
+            .run(Rc::clone(&log) as Rc<dyn AppHandler>)
+            .expect("the loop runs");
+        assert_eq!(bells(), 2);
+
+        kept.take().expect("the loop started").ring();
+        assert_eq!(bells(), 0, "a bell rang after its loop ended");
     }
 
     /// The server's screen saver, set to a second, stays off while a window

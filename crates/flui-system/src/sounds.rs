@@ -120,3 +120,43 @@ impl SoundBackend for SystemPlayer {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use flui_platform::UnsupportedReason;
+    use flui_platform::capability::Bell;
+    use flui_platform::sound::SystemSound;
+
+    use super::provide;
+    use crate::testing::owner::TestOwner;
+
+    /// An alert rings the host's bell and no other sound does; a desktop
+    /// without a bell has no sounds.
+    #[test]
+    fn a_linux_alert_is_the_hosts_bell() {
+        let owner = TestOwner::new();
+        let refused = provide(&owner.ctx(None)).expect_err("no host installed a bell");
+        assert_eq!(refused.reason, UnsupportedReason::NotOnThisDevice);
+
+        let rung = Rc::new(Cell::new(0));
+        let ring = Rc::clone(&rung);
+        owner.offer_bell(Bell::new(move || ring.set(ring.get() + 1)));
+        let sounds = provide(&owner.ctx(None)).expect("the host has a bell");
+        for (sound, rings) in [
+            (SystemSound::Click, 0),
+            (SystemSound::Tick, 0),
+            (SystemSound::Alert, 1),
+        ] {
+            rung.set(0);
+            sounds.play(sound);
+            assert_eq!(
+                (sounds.has(sound), rung.get()),
+                (rings > 0, rings),
+                "{sound:?}"
+            );
+        }
+    }
+}
