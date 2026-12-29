@@ -1844,10 +1844,10 @@ pub(crate) fn a_text_and_its_paragraph_share_one_string() {
     use flui_painting::typography::SharedText;
 
     let given: Arc<str> = Arc::from("Delivered");
-    let t = Tester::mount(loose_space(1000.0, Text::new(Arc::clone(&given))));
+    let mut t = Tester::mount(loose_space(1000.0, Text::new(Arc::clone(&given))));
     let shown = t
         .frame()
-        .read_all::<RenderParagraph, SharedText>(|paragraph| paragraph.plain_text());
+        .read_all::<RenderParagraph, SharedText>(RenderParagraph::plain_text);
     let [(_, shown)] = shown.as_slice() else {
         panic!("one paragraph is shown: {shown:?}");
     };
