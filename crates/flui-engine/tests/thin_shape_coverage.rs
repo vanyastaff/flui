@@ -818,7 +818,7 @@ fn a_sheared_corner_is_cut_by_both_its_sides() {
         for (shape, outer, hole) in &cases {
             let drawn = drawn_coverage(&renderer, shape, affine);
             let outer = sides_of(*outer);
-            let hole = hole.map(&sides_of);
+            let hole = hole.map(sides_of);
             for (at, &coverage) in drawn.iter().enumerate() {
                 let pixel = (at as u32 % SIDE, at as u32 / SIDE);
                 if coverage > outer[at] + 1.5 * LEVEL {
