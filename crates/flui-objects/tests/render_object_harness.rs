@@ -5902,11 +5902,11 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
 /// src/proxy/custom_paint.rs
 ///          let impact = flui_rendering::RenderUpdateImpact::PAINT;
 ///          let mut failure = FirstPanic::new();
-///          for painter in [&self.painter, &self.foreground_painter]
+///          for part in [&mut self.background, &mut self.foreground]
 ///              .into_iter()
 ///              .flatten()
 ///          {
-///              failure.contain(|| painter.motion_settled(at));
+///              part.settle(at, &mut failure);
 ///          }
 /// -        if failure.is_held()
 /// +        if false
@@ -5917,11 +5917,12 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
 
     const INK: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
 
+    type Told = Rc<std::cell::RefCell<Vec<TrackTime>>>;
     #[derive(Debug)]
     struct Lamp {
         track: ColorTrack,
         bounded: bool,
-        told: Rc<std::cell::RefCell<Vec<TrackTime>>>,
+        told: Told,
         fails: bool,
     }
     impl CustomPainter for Lamp {
@@ -5957,20 +5958,23 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
     };
     let dims = ColorTrack::new([way(1.0, 0.0), way(0.0, 0.0), way(0.0, 0.0), way(1.0, 1.0)]);
     let (half, end) = (start.saturating_add(whole / 2), start.saturating_add(whole));
+    let lamp = |bounded, fails, told: &Told| {
+        Rc::new(Lamp {
+            track: dims.clone(),
+            bounded,
+            told: Rc::clone(told),
+            fails,
+        })
+    };
     let mount = |bounded: bool, fails: bool| {
-        let told = Rc::default();
-        let lamp = |fails| {
-            Rc::new(Lamp {
-                track: dims.clone(),
-                bounded,
-                told: Rc::clone(&told),
-                fails,
-            })
-        };
-        let object =
-            RenderCustomPaint::new(Some(lamp(fails)), Some(lamp(false)), Size::new(20.0, 20.0));
+        let told = Told::default();
+        let object = RenderCustomPaint::new(
+            Some(lamp(bounded, fails, &told)),
+            Some(lamp(bounded, false, &told)),
+            Size::new(20.0, 20.0),
+        );
         let run = RenderTester::mount(
-            box_node(Mounted::new(RenderRepaintBoundary)).child(box_node(object)),
+            box_node(Mounted::new(RenderRepaintBoundary)).child(box_node(object).label("lamps")),
         )
         .with_constraints(loose(200.0))
         .run_frame();
