@@ -226,6 +226,7 @@ Scene3dView::new(scene)
   where two meshes cross or a small one stands over the far part of a large one, and before a translucent
   mesh, the soft pixels may show the background. A translucent material (`PbrMaterial::alpha_blend`) writes
   no depth, and mixes by weight.
+- Bad, because the surface's resolution is the device scale of the view: a surface shown larger than its
   size is magnified. Its levels cost a pass each in every frame that shows it, five for a surface
   of 32 texels a side or more.
 - Neutral, because a `Card3d` whose content is `SurfaceContent::Layer` draws nothing: a card scene

@@ -21,7 +21,7 @@ use wgpu::RenderPipeline;
 use crate::device::pipeline_descriptor::{PipelineDescriptor, Stage};
 use crate::device::pipeline_device::PipelineDevice;
 use crate::device::pipeline_table::GroupLayout;
-use crate::device::samples::{PassDepth, Samples, StrokeDepth};
+use crate::device::samples::{DepthUse, PassDepth, Samples};
 use crate::shaders::{
     ShaderText,
     keys::{BlendSources, CoverageShaderSources, PipelineKey, SourceFactor},
@@ -423,8 +423,8 @@ pub(crate) struct PipelineVariants {
     /// pipeline rather than this cache.
     sources: BlendSources,
     // Isolation has no blend state: a pipeline for each sample count and
-    // each `StrokeDepth` of its pass.
-    isolation: FxHashMap<(Samples, StrokeDepth), RenderPipeline>,
+    // each `DepthUse` of its pass.
+    isolation: FxHashMap<(Samples, DepthUse), RenderPipeline>,
     isolation_bind_group_layout: GroupLayout,
 
     /// Surface format
@@ -531,11 +531,11 @@ impl PipelineVariants {
         &mut self,
         gpu: PipelineDevice<'_>,
         samples: Samples,
-        stroke_depth: StrokeDepth,
+        depth_use: DepthUse,
     ) -> &RenderPipeline {
-        let key = (samples, stroke_depth);
+        let key = (samples, depth_use);
         if !self.isolation.contains_key(&key) {
-            let depth = PassDepth::single_coverage(stroke_depth);
+            let depth = PassDepth::single_coverage(depth_use);
             let built = self.create_pipeline_inner(gpu, BlendKey::Opaque, samples, depth, true);
             self.isolation.insert(key, built);
         }

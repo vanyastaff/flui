@@ -52,6 +52,21 @@ pub enum SemanticsClip {
     },
 }
 
+/// What a scrolling container keeps painted over the leading edge that a child of it scrolls to:
+/// the answer of [`RenderObject::pinned_before_child`].
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub enum PinnedBefore {
+    /// Nothing the container knows of.
+    #[default]
+    Nothing,
+    /// What the children in these slots keep covered past their own end
+    /// ([`SliverGeometry::pinned_extent`](crate::constraints::SliverGeometry::pinned_extent)).
+    Children(std::ops::Range<usize>),
+    /// This much, in logical pixels: a row the container pins by itself.
+    Extent(f64),
+}
+
 use flui_foundation::PopupId;
 use flui_foundation::inspect::Inspect;
 use std::any::Any;
@@ -899,6 +914,22 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         None
     }
 
+    /// What stays painted over the leading edge once the child in `child_slot`, which holds
+    /// `parent_data` (none where nothing set it), is scrolled to it: a pinned header before it, or
+    /// the sticky row of its
+    /// section. Read by
+    /// [`PipelineOwner::pinned_before`](crate::pipeline::PipelineOwner::pinned_before),
+    /// which adds up what each container above a target answers.
+    ///
+    /// Default: [`PinnedBefore::Nothing`].
+    fn pinned_before_child(
+        &self,
+        _child_slot: usize,
+        _parent_data: Option<&dyn crate::parent_data::ParentData>,
+    ) -> PinnedBefore {
+        PinnedBefore::Nothing
+    }
+
     /// Writes what this render object's last layout computed and keeps beyond its geometry: a
     /// count of children laid out, a pending scroll correction, whether its content overflows.
     /// The render tree reports these as facts of the node, beside its constraints and size, so
@@ -958,15 +989,17 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// Reads the animations this node listens to again, after one of them asked for it since the
     /// last read, and answers the marks a changed value takes. Called by the drain that serves the
     /// marks, so an animation that ticks more than once before a frame is read once. A read that
-    /// panics is held in `failure`, and the marks of the others are answered still.
+    /// panics is held in `sampling`, and the marks of the others are answered still. A change whose
+    /// marks `sampling` [postpones](crate::layout::Sampling::postpones) is not taken over: the node is
+    /// asked again before the next layout.
     ///
     /// Default: nothing to read. A [`Mounted`](crate::layout::Mounted) reads the
     /// [`Tracked`](crate::layout::Tracked) fields of its configuration.
     fn sample_animations(
         &mut self,
-        failure: &mut flui_foundation::panic::FirstPanic,
+        sampling: &mut crate::layout::Sampling,
     ) -> crate::RenderUpdateImpact {
-        let _ = failure;
+        let _ = sampling;
         crate::RenderUpdateImpact::NONE
     }
 

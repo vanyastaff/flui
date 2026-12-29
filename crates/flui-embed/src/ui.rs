@@ -23,6 +23,7 @@ use flui_view::IntoView;
 use web_time::Instant;
 
 use crate::frame::{FRAMES_ALIVE, FrameLink};
+use crate::landing::Landings;
 #[cfg(feature = "wgpu-31")]
 use crate::painter::{PaintLink, PainterLink, PictureOwed};
 use crate::wake::LoopWake;
@@ -41,19 +42,24 @@ pub enum EmbedError {
     Runtime(#[from] UiRuntimeError),
 }
 
-/// Whether the interface used an input.
+/// Whether an input is the interface's.
 ///
-/// A key is used by the shortcut or the focused widget that handled it. Of everything else the
-/// interface does not say, and the answer is [`No`](Self::No).
+/// A key is, when the shortcut or the focused widget it reached handled it. A pointer is, when
+/// something of the interface takes it where it is, and so is the rest of a contact, a pinch or a
+/// swipe
+/// that began there; a wheel is, until it rests, once something of the interface scrolled. Over a place
+/// that shows nothing, or that lets pointers through, a pointer is the application's, and a contact
+/// stays that until it is lifted. Of everything else the interface does not say, and the answer is
+/// [`No`](Self::No).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
     reason = "an input was used or it was not, and the application acts on both"
 )]
 pub enum InputHandled {
-    /// The interface used it, so the application does not.
+    /// The application leaves it to the interface.
     Yes,
-    /// The interface has no use for it that it can name.
+    /// The application may use it.
     No,
 }
 
@@ -74,6 +80,8 @@ pub struct EmbeddedUi {
     fonts_seen: u64,
     /// Kept from turn to turn, so an interface at rest asks nothing of the heap.
     unsettled: Unsettled,
+    /// Whose each contact is that has not ended.
+    landings: Landings,
 }
 
 impl std::fmt::Debug for EmbeddedUi {
@@ -170,6 +178,7 @@ impl EmbeddedUi {
             fonts_seen: fonts.generation(),
             fonts,
             unsettled: Unsettled::new(now),
+            landings: Landings::default(),
         })
     }
 
@@ -303,6 +312,10 @@ impl EmbeddedUi {
     /// drawn and a turn has taken note of it, and otherwise by the turn after that, so that it meets
     /// the picture the user saw. An application that always has a frame on its render thread has it
     /// one frame late.
+    ///
+    /// Several contacts in one [`PointerFrame`](flui_platform::PointerFrame) have one answer, and it is
+    /// the interface's when one of them is. An application whose own scene is touched too gives each
+    /// contact's event by itself.
     pub fn input(&mut self, input: PlatformInput) -> InputHandled {
         let happened = platform_input_time(&input).and_then(|time| {
             let since = Duration::from_nanos(time.as_nanos());
@@ -312,14 +325,35 @@ impl EmbeddedUi {
             self.catch_up(happened);
         }
         let address = self.runtime.presentation_id();
+        // Asked before the event is heard: what it reaches may move what lies under it.
+        let landed = self.lands(&input);
         let handled = self
             .runtime
             .enter(|runtime| runtime.handle_input_addressed(address, input));
-        if handled {
+        if landed.unwrap_or(handled) {
             InputHandled::Yes
         } else {
             InputHandled::No
         }
+    }
+
+    /// Whether a pointer input is the interface's; `None` for another input. A frame of several
+    /// contacts is when one of them is.
+    fn lands(&mut self, input: &PlatformInput) -> Option<bool> {
+        let events = match input {
+            PlatformInput::Pointer(event) => std::slice::from_ref(event),
+            PlatformInput::PointerFrame(frame) => frame.events(),
+            _ => return None,
+        };
+        let (runtime, visible) = (&self.runtime, self.window.is_visible());
+        let address = runtime.presentation_id();
+        // Each is asked, so that each contact is remembered.
+        Some(events.iter().fold(false, |landed, event| {
+            landed
+                | self.landings.takes(event, || {
+                    visible && runtime.enter(|runtime| runtime.takes_pointer_event(address, event))
+                })
+        }))
     }
 
     /// Brings the clock to `at`; one behind it moves nothing.

@@ -86,8 +86,8 @@ smoothed over. A bound, a cull or a patch's damage under a tracked transform is 
 reference place grown by the sweep, which the matrices above map, and through nested tracks one after
 another. Under a scale or a turn no clip above a filter's input cuts it, since the clip stands still
 while its content moves. A patch that replaces a moving layer therefore damages every
-place the old one can have been drawn at, and needs no time from the raster side. Under a perspective
-a sweep is no one distance, and the bound is the clip above, as before.
+place the old one can have been drawn at, and needs no time from the raster side. A sweep under a
+perspective is one of the flat picture the camera shows, and is projected with it (ADR-0304 §4).
 
 `MotionTrack::extent` may be wider than the motion, never narrower. A spring's is its values at its ends and its
 first two turns, the widest ones, whether or not it settles before them. A curve's is the curve's own

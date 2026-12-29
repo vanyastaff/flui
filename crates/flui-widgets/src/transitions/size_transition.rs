@@ -1,25 +1,25 @@
 //! [`SizeTransition`] — grows or shrinks its child's extent along one axis
 //! from an [`Animation<f64>`], clipping what falls outside.
 
-use flui_view::LifecycleContext;
 use std::rc::Rc;
 
 use flui_animation::Animation;
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::Axis;
-use flui_foundation::{CreationSite, TextDirection};
-use flui_objects::AlignMotion;
+use flui_objects::RenderAnimatedSizeFactor;
 use flui_painting::AlignmentDirectional;
-use flui_view::prelude::{BuildContext, StatefulView};
-use flui_view::{Child, IntoView, ViewState};
+use flui_rendering::protocol::BoxProtocol;
+use flui_view::prelude::{BuildContext, StatelessView};
+use flui_view::{
+    BoxedView, Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view,
+};
 
-use super::align_view::AnimatedAlignView;
-use super::proxy_slot::ProxySlot;
 use crate::{ClipRect, Directionality};
 
 /// Sizes its child's extent along [`axis`](Self::axis) to the child's own
 /// extent times an [`Animation<f64>`] (the size factor), clipping the rest.
 ///
-/// Backed by `RenderAnimatedAlign` under a `ClipRect`; the render object
+/// Backed by `RenderAnimatedSizeFactor` under a `ClipRect`; the render object
 /// listens to `size_factor` itself, so a tick relays out this node without
 /// rebuilding the element tree. `1.0` is the child's full extent, `0.0`
 /// collapses the axis; an overshoot below zero collapses it too.
@@ -41,7 +41,7 @@ use crate::{ClipRect, Directionality};
 /// let reveal = SizeTransition::new(Rc::new(controller.clone())).child(details());
 /// controller.forward(); // the details unroll downward each frame
 /// ```
-#[derive(Clone, StatefulView)]
+#[derive(Clone, StatelessView)]
 pub struct SizeTransition {
     size_factor: Rc<dyn Animation<f64>>,
     axis: Axis,
@@ -111,51 +111,48 @@ impl std::fmt::Debug for SizeTransition {
     }
 }
 
-/// State for [`SizeTransition`]: the proxy the render object listens to,
-/// kept across rebuilds so a new `size_factor` retargets it in place.
-#[derive(Debug)]
-pub struct SizeTransitionState {
-    size_factor: ProxySlot<f64>,
+impl StatelessView for SizeTransition {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        ClipRect::new().child(SizeFactorView(self.clone()))
+    }
 }
 
-impl ViewState<SizeTransition> for SizeTransitionState {
-    fn build(&self, view: &SizeTransition, ctx: &dyn BuildContext) -> impl IntoView {
-        let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
-        let (alignment, width_factor, height_factor) = match view.axis {
-            Axis::Vertical => (
-                AlignmentDirectional::new(-1.0, view.axis_alignment),
-                view.fixed_cross_axis_size_factor,
-                None,
-            ),
-            Axis::Horizontal => (
-                AlignmentDirectional::new(view.axis_alignment, -1.0),
-                None,
-                view.fixed_cross_axis_size_factor,
-            ),
+/// The unrolled child of a [`SizeTransition`], which its clip stands around.
+#[derive(Clone, Debug)]
+struct SizeFactorView(SizeTransition);
+
+impl ConfiguredView for SizeFactorView {
+    type Protocol = BoxProtocol;
+    type Render = RenderAnimatedSizeFactor;
+
+    fn configure(
+        &self,
+        ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderAnimatedSizeFactor>,
+    ) -> RenderAnimatedSizeFactor {
+        let view = &self.0;
+        let alignment = match view.axis {
+            Axis::Vertical => AlignmentDirectional::new(-1.0, view.axis_alignment),
+            Axis::Horizontal => AlignmentDirectional::new(view.axis_alignment, -1.0),
         };
-        ClipRect::new().child(AnimatedAlignView {
-            motion: AlignMotion::Factor {
-                axis: view.axis,
-                factor: self.size_factor.proxy(),
-            },
-            alignment: alignment.resolve(direction),
-            width_factor,
-            height_factor,
-            child: view.child.clone(),
-        })
+        let factor = Rc::clone(&view.size_factor);
+        let alignment = Directionality::resolve_alignment(ctx, alignment.into());
+        let unrolled = RenderAnimatedSizeFactor::new(view.axis, factor, alignment);
+        match view.fixed_cross_axis_size_factor {
+            Some(factor) => unrolled.with_cross_factor(factor),
+            None => unrolled,
+        }
     }
 
-    fn did_update_view(&mut self, _old_view: &SizeTransition, new_view: &SizeTransition) {
-        self.size_factor.retarget(&new_view.size_factor);
+    fn has_children(&self) -> bool {
+        self.0.child.is_some()
     }
-}
 
-impl StatefulView for SizeTransition {
-    type State = SizeTransitionState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        SizeTransitionState {
-            size_factor: ProxySlot::new(&self.size_factor),
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+        if let Some(child) = self.0.child.as_ref() {
+            visitor(child);
         }
     }
 }
+
+impl_render_view!(SizeFactorView);

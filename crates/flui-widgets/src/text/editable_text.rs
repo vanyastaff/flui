@@ -34,7 +34,7 @@ use flui_painting::{
 };
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{Key, KeyState, NamedKey};
-use flui_platform::text::store::{OwnerCalls, TextInputOptions};
+use flui_platform::text::store::{Correction, OwnerCalls, TextInputOptions};
 use flui_rendering::pipeline::PipelineCell;
 use flui_view::prelude::*;
 
@@ -50,6 +50,7 @@ use crate::text::controller::TextEditingController;
 use crate::text::placeholder_press::PlaceholderPress;
 use crate::text::primary_selection::PrimarySelectionOwner;
 use crate::text::selection_style::SelectionStyle;
+use crate::text::spelling::{FieldSpelling, SpellingAction, SpellingIntent};
 use crate::text::text_store::EditableTextStore;
 use crate::{ScrollController, SelectionHandles};
 use flui_view::handler::ref_callback;
@@ -950,6 +951,8 @@ pub struct EditableTextState {
     /// Whether the host serving the field draws its selection UI, which the
     /// field then draws and recognizes none of.
     platform_selection: Rc<PlatformSelection>,
+    /// The misspelled words of the field, which its paint underlines.
+    spelling: Rc<FieldSpelling>,
 }
 
 impl std::fmt::Debug for EditableTextState {
@@ -966,7 +969,15 @@ impl StatefulView for EditableText {
     fn create_state(&self, ctx: &dyn LifecycleContext) -> EditableTextState {
         let focus_node = Rc::clone(&self.focus_node);
         focus_node.set_can_request_focus(self.enabled);
+        let controller = Rc::new(RefCell::new(self.controller.clone()));
+        let rebuild_notifier = Rc::new(flui_foundation::ChangeNotifier::new());
+        let spelling = FieldSpelling::new(&controller, Rc::clone(&rebuild_notifier));
+        if self.obscure_text {
+            spelling.hides_text();
+        }
+        spelling.follow(self.checks_spelling());
         EditableTextState {
+            spelling,
             focus_node: Rc::clone(&focus_node),
             chip_reveal: Rc::new(ScrollReveal::new(Rc::clone(&focus_node))),
             observed_focus_node: Rc::new(RefCell::new(focus_node)),
@@ -983,9 +994,9 @@ impl StatefulView for EditableText {
             key_rules: OnceCell::new(),
             killed: Rc::default(),
             parent: None,
-            controller: Rc::new(RefCell::new(self.controller.clone())),
+            controller,
             controller_listener_id: None,
-            rebuild_notifier: Rc::new(flui_foundation::ChangeNotifier::new()),
+            rebuild_notifier,
             focus_listening: None,
             eligibility_listening: None,
             ime_focus_listening: None,
@@ -1022,6 +1033,18 @@ impl StatefulView for EditableText {
             autofocus: self.autofocus,
             did_autofocus: false,
         }
+    }
+}
+
+impl EditableText {
+    /// Whether the words of the field are checked: those the user writes and the input method
+    /// may correct. What the system may fill in is an account's name, a password or a code.
+    fn checks_spelling(&self) -> bool {
+        self.enabled
+            && !self.read_only
+            && !self.obscure_text
+            && self.text_input.autofill.is_none()
+            && self.text_input.correction != Correction::Off
     }
 }
 
@@ -1237,11 +1260,16 @@ impl EditableTextState {
         let scroll = self.scroll.clone();
         let reveals_caret = Rc::clone(&self.reveals_caret);
         let drag = Rc::downgrade(&self.selection_drag);
+        let spelling = Rc::downgrade(&self.spelling);
         Rc::new(move || {
             // Each runs though the other's owner code fails; the first
             // failure is resumed after both.
             let mut failure = FirstPanic::new();
             reveals_caret.set(true);
+            // Before the field is built again: its marks are those of the new text.
+            if let Some(spelling) = spelling.upgrade() {
+                failure.contain(|| spelling.controller_changed());
+            }
             failure.contain(|| rebuild_notifier.notify_listeners());
             failure.contain(|| claim_primary(&primary, &controller, &obscure));
             if let Some(handles) = handles.upgrade() {
@@ -1296,6 +1324,10 @@ impl EditableTextState {
                 erased_action::<SelectAllTextIntent>(self.select_all_action()),
                 erased_action::<TextHistoryIntent>(self.history_action()),
                 erased_action::<AppleTextKeyIntent>(self.apple_text_keys()),
+                erased_action::<SpellingIntent>(SpellingAction {
+                    field: Rc::clone(&self.spelling),
+                    edits: self.edit_observer(),
+                }),
                 erased_action::<ActivateIntent>(KeptByTheField),
                 erased_action::<ActivationPressIntent>(KeptByTheField),
                 erased_action::<DismissIntent>(KeptByTheField),
