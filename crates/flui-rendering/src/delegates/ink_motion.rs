@@ -80,6 +80,11 @@ impl InkMotion {
             .fold(TrackTime::ZERO, TrackTime::max)
     }
 
+    /// Whether a track moves the ink at all.
+    pub(super) fn is_tracked(&self) -> bool {
+        self.transform.is_some() || !self.fades.is_empty()
+    }
+
     /// The matrix the ink rests under.
     pub(super) fn matrix_at_rest(&self) -> Option<Matrix4> {
         (self.transform.as_ref()).map(|track| track.matrix_at(TrackTime::REST))

@@ -5385,12 +5385,15 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
         fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
             let ink = |canvas: &mut Canvas| {
                 canvas.draw_circle(Point::new(10.0, 10.0), 8.0, &Paint::fill(Color::RED));
+                canvas.translate(7.0, 0.0);
             };
             if self.bounded {
                 ctx.draw_within(BOX, |ctx| ctx.draw_in_motion(&self.motion, ink));
             } else {
                 ctx.canvas().translate(5.0, 0.0);
                 ctx.draw_in_motion(&self.motion, ink);
+                // Nothing of the above is left for what the painter draws next.
+                ctx.canvas().draw_rect(BOX, &Paint::fill(Color::RED));
             }
         }
         fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
@@ -5416,11 +5419,8 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
             .faded(way(0.0, 1.0).into())
             .faded(way(1.0, alpha).into())
     };
-    let mount = |alpha: f64, bounded: bool| {
-        let wave = Wave {
-            motion: motion(alpha),
-            bounded,
-        };
+    let mount = |motion: InkMotion, bounded: bool| {
+        let wave = Wave { motion, bounded };
         let object = RenderCustomPaint::new(Some(Rc::new(wave)), None, Size::new(20.0, 20.0));
         RenderTester::mount(box_node(Mounted::new(RenderRepaintBoundary)).child(box_node(object)))
             .with_constraints(loose(200.0))
@@ -5449,8 +5449,17 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
         )
     };
 
-    for alpha in [0.0, 1.0] {
-        let mut run = mount(alpha, false);
+    // Where the rectangle after the ink stands, and the groups the canvas opens.
+    let after = |run: &FrameRun| {
+        let list = run.draw_list();
+        let rects: Vec<_> = list.rects().into_iter().map(|(rect, _)| rect).collect();
+        assert_eq!(rects, [BOX]);
+        list.count(|op| matches!(op, DrawOp::SaveLayer { .. }))
+    };
+
+    for alpha in [0.0, 0.5, 1.0] {
+        let mut run = mount(motion(alpha), false);
+        assert_eq!(after(&run), 0);
         let faded = 0.5 * f64::midpoint(1.0, alpha);
         assert_eq!(shown(&run, start), [(circle(4.0), 0.0, Some(BOX))]);
         assert_eq!(shown(&run, half), [(circle(6.0), faded, Some(BOX))]);
@@ -5469,13 +5478,19 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
         };
         assert_eq!(shown(&run, end), rests, "to {alpha}");
         assert_eq!(run.draw_list().clips(), rests.len());
+        assert_eq!(after(&run), usize::from(alpha == 0.5), "a group at {alpha}");
 
         assert_eq!(
-            shown(&mount(alpha, true), start),
+            shown(&mount(motion(alpha), true), start),
             rests,
             "bounded, to {alpha}"
         );
     }
+
+    // Without a track there is nothing to move: the ink is drawn at once, apart all the same.
+    let run = mount(InkMotion::new(), false);
+    assert_eq!(shown(&run, start), [(circle(8.0), 1.0, None)]);
+    assert_eq!(after(&run), 0);
 }
 
 /// A painter's ink follows a track until it rests, from the origin of the box whatever transform

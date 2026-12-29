@@ -172,9 +172,11 @@ impl ColorMotion {
             return;
         }
         let color = self.value();
-        if !color.is_transparent() {
-            ctx.draw_apart(|canvas| draw(canvas, color));
-        }
+        ctx.draw_apart(|canvas| {
+            if !color.is_transparent() {
+                draw(canvas, color);
+            }
+        });
     }
 
     /// End the motion for good: the colour stays as it is and leaves the registry.

@@ -232,8 +232,8 @@ impl<'a> CustomPaintContext<'a> {
     /// settled the host tells the painter ([`CustomPainter::motion_settled`]) and paints again.
     ///
     /// `draw` stands apart from the rest of the painting, as in [`Self::draw_apart`]. The ink is
-    /// drawn as it rests where the motion is not to be drawn: once it has settled, and on a canvas
-    /// apart from a scene ([`Self::draw_within`], [`Self::without_text`]). Ink that rests at no
+    /// drawn as it rests where there is no motion to draw: with no track, once settled, and on a
+    /// canvas apart from a scene ([`Self::draw_within`], [`Self::without_text`]). Ink that rests at no
     /// alpha is not drawn then, and `draw` is not called.
     ///
     /// # Panics
@@ -241,7 +241,7 @@ impl<'a> CustomPaintContext<'a> {
     /// In a build with debug assertions, inside a save of the painter.
     pub fn draw_in_motion(&mut self, motion: &InkMotion, draw: impl FnOnce(&mut Canvas)) {
         let settled = self.settled.is_some_and(|at| motion.settles_at() <= at);
-        if !settled && matches!(self.surface, Surface::Node(_)) {
+        if motion.is_tracked() && !settled && matches!(self.surface, Surface::Node(_)) {
             self.end_own_save();
             // The clip is inside the fades: the engine puts an alpha into ink that a clip cuts,
             // and takes a target for a group whose clip cuts it.
@@ -262,6 +262,7 @@ impl<'a> CustomPaintContext<'a> {
         }
         let alpha = motion.alpha_at_rest();
         if alpha <= 0.0 {
+            self.end_own_save();
             return;
         }
         self.draw_apart(|canvas| {

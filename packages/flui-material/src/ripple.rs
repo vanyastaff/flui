@@ -924,6 +924,8 @@ impl Indication {
         };
         let last = self.waves.borrow().iter().filter_map(ends).max();
         let Some((last, alarm)) = last.zip(self.alarm.as_ref()) else {
+            // The report came first: nothing is left to wake for.
+            drop(self.ending.take());
             return;
         };
         let sleep = alarm.timer.sleep(last.saturating_duration_since(now));
@@ -1029,6 +1031,7 @@ impl Indication {
             // A press the wave carried may still hold: the state layer takes it up.
             self.sync();
             self.detach_when_idle();
+            self.arm_ending(self.now());
         }
         ended
     }
