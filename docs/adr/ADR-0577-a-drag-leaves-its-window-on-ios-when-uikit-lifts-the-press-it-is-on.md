@@ -1,145 +1,207 @@
 # ADR-0577: A drag leaves its window on iOS when UIKit lifts the press it is on
 
-- **Status:** Proposed
+- **Status:** Proposed (2026-12-29)
 - **Date:** 2026-12-29
-- **Supersedes:** the iOS sentences of [ADR-0211](ADR-0211-unified-drag-and-drop.md) §11 (an iOS session is
-  decided at the start and never escalates)
-- **Related:** [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) §3 (a hold and its successor),
-  [ADR-0312](ADR-0312-drag-and-drop-owns-the-transfer-transport-and-the-clipboard-stays-plain-text.md) §4
-- **Sources:** Apple, [`UIDragInteraction`](https://developer.apple.com/documentation/uikit/uidraginteraction),
-  [`liftBehavior`](https://developer.apple.com/documentation/uikit/uidraginteraction/liftbehavior-swift.property),
-  [`allowsPointerDragBeforeLiftDelay`](https://developer.apple.com/documentation/uikit/uidraginteraction/allowspointerdragbeforeliftdelay),
-  [`UIDragInteractionDelegate`](https://developer.apple.com/documentation/uikit/uidraginteractiondelegate);
-  Flutter, [`LongPressDraggable.delay`](https://api.flutter.dev/flutter/widgets/LongPressDraggable/delay.html)
+- **Related:** [ADR-0211](ADR-0211-unified-drag-and-drop.md) §2, §9 and §11 (they decide an iOS session at its
+  start, which §1 replaces), [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) §3 (a hold hands
+  its press over past the slop, to which §3 adds the lift),
+  [ADR-0312](ADR-0312-drag-and-drop-owns-the-transfer-transport-and-the-clipboard-stays-plain-text.md) §4 (who
+  tells a source how its drop went), [ADR-0213](ADR-0213-input-capabilities.md) (`outgoing_drag`)
 
 ## Context and problem statement
 
-UIKit offers no call that starts a drag. A `UIDragInteraction` on the view recognises the gesture itself and
-asks its delegate for the items (`dragInteraction:itemsForBeginningSession:`): a finger is asked about after a
-lift delay whose length the documentation does not state and which iOS 27 lets an application lengthen
-(`liftBehavior`), a pointer once it crosses UIKit's movement threshold (`allowsPointerDragBeforeLiftDelay`).
-An empty answer leaves the press to the view.
+UIKit offers no call that starts a drag. A `UIDragInteraction` recognises the gesture itself and asks its
+delegate for the items (`dragInteraction:itemsForBeginningSession:`): about a finger after a lift delay whose
+length is not documented and which iOS 27 lets an application lengthen, about a pointer once it crosses UIKit's
+own threshold. An empty answer leaves the press to the view.
 
-FLUI recognises the same press by its own clock and slop. A `Draggable` with `DragTrigger::LongPress` starts its
+FLUI recognises the same press by its own clock and slop. A `Draggable` triggered by a long press starts its
 session when its hold ends; under a context menu it starts once the finger moves after the menu opened; an
-immediate one starts past the hit slop. Either recogniser may be first, and by an amount no document states.
-How does a FLUI drag become a UIKit session whichever comes first?
+immediate one starts past the hit slop. Either recogniser may be first, by an amount no document states. How
+does a FLUI drag become a UIKit session whichever comes first?
 
 ## Decision drivers
 
 - **Both orders work.** The result does not depend on which of two clocks is shorter.
-- **UIKit is answered in the call**, on the main thread.
-- **A press that drags nothing is untouched**: it scrolls, selects and opens a menu as before.
-- **A drag UIKit does not lift still runs in its window**: one injected by a test or an agent, and one whose
-  finger moved before UIKit asked.
+- **UIKit is answered in the call**, on the main thread, and "not now" is an answer.
+- **A press is taken only for a drag that leaves.** A tap, a scroll, a menu and a drag that stays in its window
+  go on as if UIKit had not asked.
+- **A drag UIKit does not lift still runs in its window**: one a test or an agent injects, and one whose finger
+  moved before UIKit asked.
 - **The application writes one `Draggable`** for every platform.
-- **No lift, no cost.** A frame and a move of a finger do no work for the drag of another application.
+- **No lift, no cost** on the frame path or for a move of a finger.
 
 ## Considered options
 
-1. The lift is an input event of the press, and the moment a drag may leave its window.
-2. The session is decided at its start, and the host keeps the request until UIKit asks.
-3. The platform's lift replaces the clock of a long press.
-4. The render tree publishes the areas of its draggables and their items with each frame.
-5. The host asks the runtime what a point would drag, by a hit test of its own.
+1. The host asks the window about the press, and the answer is the request of the OS session.
+2. The lift is an input event, and a session it starts reaches `PlatformDragSource::start` before the dispatch
+   returns.
+3. The session is decided at its start, and the host keeps the request until UIKit asks.
+4. The platform's lift replaces the clock of a long press.
+5. The render tree publishes the areas of its draggables and their items with each frame.
 
 ## Decision
 
-Chosen option: 1, because it alone needs no agreement between the two recognisers: the drag already running
-answers the lift, and where none runs the arena of the press starts one.
+Chosen option: 1, because it alone makes a refusal a value: a question that cannot be answered now is `None`,
+and no request is left behind for a delegate that has already returned.
 
-### §1 The lift
+### §1 The question
 
 ```rust
 // flui-platform
-enum PlatformInput {
-    /// The platform's own drag gesture completed on this press. A drag that leaves its window in answer
-    /// reaches `PlatformDragSource::start` before the dispatch returns.
-    DragLift(PressId),
-    // …
+trait WindowHandler {
+    /// The platform's own gesture for dragging completed on `press`. The request of the drag that leaves with
+    /// it, or `None`, which leaves the press as it was.
+    fn lift(&self, press: PressId) -> Option<OsDragRequest>;
 }
 
 enum OsDragStart {
-    /// When the platform lifts the press the drag is on (`PlatformInput::DragLift`), and at no other time.
+    OnLeavingWindow,
+    /// When the platform asks for the drag of a press it lifts (`WindowHandler::lift`), and at no other time.
     AtLift,
-    // OnLeavingWindow, AtStart { eager_data } as before
+    /// As the drag starts, with its representations made then: the Web's `dragstart`.
+    AtStart,
 }
 
 enum DragMoment { Start, LeavesWindow, Lift }
 ```
 
-`IOS_DRAG_START` becomes `AtLift`, and `AtStart` is the Web's alone.
+`IOS_DRAG_START` is `AtLift`. `AtStart` loses `eager_data`, which only the iOS value set to `false`. A window of an
+`AtLift` platform answers a `PlatformDragSource::start` with `DragError::Unsupported`: its sessions leave by the
+question alone.
 
-### §2 The answer
+The answer is `None` when the window cannot run it now: inside another callback of the owner, while the window's
+pointer input is held back, and after a panic. The question is never queued.
 
-The runtime answers a lift in this order:
+### §2 Who answers
 
-1. A session of that press that runs in its window is planned for `DragMoment::Lift`, by the rule every
-   platform shares (`plan_os_session`).
-2. Otherwise the arena of the press hears the lift. A long press that is still waiting ends its hold, and the
-   drag that succeeds a hold takes the contact with no move; an immediate drag that is still a member claims it.
-   The session that starts is then planned as in 1. An arena won by another member, and one with no drag, ignore
-   the lift.
+The runtime first delivers the motion of the press that is still waiting for a frame, so a scroll that has
+already won is heard. The contact record of the press, which knows its `PressId`, then names one of:
 
-A planned session is entered as the outermost callback ends, which is before the dispatch returns. The iOS
-source takes a request only while the delegate asks and only for the press asked about; outside that it answers
-`DragError::Unsupported`, and the session stays in its window. The delegate returns the items of the request it
-got, or none: UIKit then leaves the press alone and the drag goes on in the window.
+1. **The session that already runs on the press**, in its window.
+2. **The drag that succeeds a hold on it**, whether the hold waits, or won and still has the contact.
+3. **An immediate drag** that is a member of an open arena with no hold waiting in it. Where one waits, the
+   finger at rest is the hold's in either order of the clocks.
 
-### §3 A lift that goes nowhere
+The candidate is planned before anything changes, by the rule every platform shares
+(`plan_os_session(AtLift, DragMoment::Lift, …)`). Without a plan the answer is `None` and the arena is untouched.
+With one, a hold that waits is ended, the drag takes the contact with no move, its session starts, enters the
+system phase and gives its request. User code that panics on the way ends the session as any failing start does;
+the panic is reported and the answer is `None`.
 
-A finger may come up after the lift without a move. The session then ends as cancelled, as the in-window drag of
-a hold let go at rest does. A context menu the hold opened stays open: it closes when the drag begins.
+### §3 From the lift to the end
 
-The host tells the two apart, since UIKit takes the touch away in both. Once a lift was answered with items it
-keeps back the end of that touch. `dragInteraction:sessionWillBegin:` delivers a `Cancel`; the lift animation
-returning to its start delivers an `Up`. A menu closes on the `Cancel` of a contact it handed over, and stays on
-its `Up`.
+A lift is not yet a drag: the finger may come up without a move.
 
-## Consequences
+```rust
+impl OsDragRequest {
+    /// Where the item is in its window, for a platform that lifts a picture of it.
+    pub fn bounds(&self) -> Option<Rect<LogicalPixels>>;
+}
 
-- Good, because a drag by a finger, by a pointer and from under a menu leave the window by one rule.
-- Good, because a platform whose system owns the drag gesture needs only this event.
-- Bad, because a finger that moves after FLUI's hold and before UIKit's lift drags in the window only.
-- Bad, because the recorded input gains a kind, which takes a new version of the recording format.
+struct OsDragParts {
+    /// The platform began to carry the item. Called at most once, before `on_end`.
+    on_begin: OsDragBeginHook,
+    // …
+}
+
+trait DragObserver {
+    /// The platform draws the drag from here on.
+    fn lifted(&self) {}
+    /// The platform carries the item away from where it was.
+    fn left(&self) {}
+    // moved, escalation_refused, ended
+}
+```
+
+- `lifted` removes the feedback of the window. A session refused by a host that starts it (`OnLeavingWindow`)
+  gets its feedback back on `escalation_refused`.
+- `left` closes the menu whose hold the drag succeeded: the hand-off gives the drag the menu's dismissal. The
+  menu stays open for a finger that comes up in place.
+- `on_end` ends the session. A lift that goes nowhere ends it as cancelled, as a hold let go at rest does.
+
+A host that starts sessions itself calls `on_begin` as its start succeeds.
+
+### §4 The iOS host
+
+- The view gets a `UIDragInteraction`, enabled on every device: UIKit's default depends on the device. `ios()`
+  states `outgoing_drag`.
+- UIKit names no touch, only a place. The press asked about is the open one nearest to it within the hit slop; none
+  and two equally near answer with no items.
+- One record per lift owns the hooks of the request. `sessionWillBegin:` begins it.
+  `session:didEndWithOperation:`, the lift animation returning to its start, the next lift, and the window or its
+  scene going end it, each at most once.
+- The picture is the request's image, or else the window's view cut to `bounds`
+  (`UITargetedDragPreview` with a visible path), so the whole window is never what is lifted.
+- A drop on a window of the application is its own drag's, told by the item's `localContext`, and its conclusion
+  is what the source hears. For another application it is the operation of `didEndWithOperation:`.
+
+### Consequences
+
+- Good, because a finger, a pointer and a drag from under a menu leave the window by one rule.
+- Good, because a platform whose system owns the drag gesture needs only this question.
+- Bad, because a finger that moves after FLUI's hold and before UIKit's lift drags in its window only.
+- Bad, because an immediate drag under a context menu never leaves its window by a finger at rest: a long-press
+  trigger is what shares a press with a menu.
+- Neutral, because a recording holds input and not the question: a replay shows the contact end where the live run
+  lifted it, as it does for every OS session.
+
+What Apple's documentation does not say, and a device has to show: whether UIKit takes the touch away at the lift
+or at the begin (nothing here depends on it), that a lift that never begins always returns its animation, and that a
+preview cut from a Metal-backed view shows its content.
+
+### Confirmation
+
+- `plan_os_session`: a row for each start and moment, and in the backend conformance table the plans of the `uikit`
+  profile: none at the start or on leaving, all at the lift, identity alone for a sibling window. The at-start fault
+  row runs on the `web` profile.
+- Runtime contracts (`tests/contracts/drag_drop.rs`): the request is returned by the call; the answer inside a
+  callback, with input held back and after a panic is `None` and leaves no pending session; waiting motion is
+  delivered first.
+- `Draggable` tests through `Tester`, which gains a verb for the lift: before and after the hold ends, an immediate
+  drag at rest, a press a scroll won, a drag that stays in its window, a menu before and after it opened, both
+  followed by a begin and by an end without one.
+- `flui-native` on Linux: the choice of the press, and the record of a lift over every order of its signals.
+- Drags from an iPad into Files and Notes, by finger and by pointer, are runs of
+  [platform parity](../platform-parity.md).
 
 ## Pros and cons of the options
 
-### 1. The lift is the moment a drag may leave
+### 1. The host asks the window
 
-- Good, because each order of the two recognisers ends in the same session.
-- Good, because the arena keeps the one answer to what a press does.
-- Bad, because the arena gains a way to complete a hold early.
+- Good, because the answer is a returned value, for one press, in one call.
+- Good, because the plan comes before the arena changes.
+- Bad, because the window handler gains a method, and the arena a way to end a hold early.
 
-### 2. The host keeps the request
+### 2. The lift is an input event
 
-- Good, because no event is added.
-- Bad, because a session handed to the host has left its window: if UIKit never asks, the drag is lost, and if
-  UIKit asks first there is no request.
+- Good, because it is recorded and routed as input is.
+- Bad, because the answer comes back through what the source remembers of being asked. An event that was queued, or
+  whose handler panicked, looks the same as no drag and leaves a request for a delegate that has returned.
+- Bad, because the recording format and the agent protocol take a new version, and a recording carries no press id.
 
-### 3. The platform's clock is the hold
+### 3. The host keeps the request
+
+- Good, because no seam is added.
+- Bad, because a session handed to the host has left its window: if UIKit never asks, the drag is lost, and if UIKit
+  asks first there is no request.
+
+### 4. The platform's clock is the hold
 
 - Good, because one clock remains.
-- Bad, because a press UIKit does not see, from a test or an agent, never becomes a drag, and a pointer's
-  threshold stays a second one.
+- Bad, because a press UIKit does not see, from a test or an agent, never becomes a drag, and a pointer's threshold
+  stays a second one.
 
-### 4. Published areas
+### 5. Published areas
 
 - Good, because the delegate answers with no call into the runtime.
-- Bad, because items are made for drags that never start, on the frame path, and the areas are a second copy of
-  the hit test.
+- Bad, because items are made for drags that never start, on the frame path, and the areas are a second copy of the
+  hit test that does not know who won the press.
 
-### 5. A question about a point
+## More information
 
-- Good, because it is small.
-- Bad, because the answer does not know who won the press: a list being scrolled would lift its row, and a drag
-  already running would be started twice.
-
-## Confirmation
-
-- `plan_os_session`: a row for each start and moment.
-- `Draggable` tests through `Tester`: a lift before the hold ends, a lift after it, a lift of an immediate drag
-  before its slop, a lift on a press a scroll won, and a lift under a menu followed by an `Up` and by a `Cancel`.
-- A row of the backend conformance table for `AtLift`: a lift on a draggable reaches the drag source before the
-  dispatch returns, a lift elsewhere reaches nothing, and a drag that never lifts stays in its window.
-- Drags from an iPad into Files and Notes, by finger and by pointer, are device runs of #3458.
+- Apple: [`UIDragInteraction`](https://developer.apple.com/documentation/uikit/uidraginteraction),
+  [`liftBehavior`](https://developer.apple.com/documentation/uikit/uidraginteraction/liftbehavior-swift.property),
+  [`allowsPointerDragBeforeLiftDelay`](https://developer.apple.com/documentation/uikit/uidraginteraction/allowspointerdragbeforeliftdelay)
+  (true by default on iOS),
+  [`UIDragInteractionDelegate`](https://developer.apple.com/documentation/uikit/uidraginteractiondelegate).
