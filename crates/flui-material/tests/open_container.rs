@@ -924,7 +924,7 @@ fn a_tap_on_an_empty_part_of_the_open_page_is_silent() {
             move |_: &ProviderContext<'_>| Ok::<_, Unsupported>(SystemSounds::new(system.clone())),
         ),
     );
-    t.tap(&find::text("Closed"));
+    t.tap(&find::button("Closed"));
     t.wait_settled();
     t.expect(&find::text("Details"), matcher::exists());
     t.perform(&tap_at(LogicalPoint::new(10.0, 390.0)));
