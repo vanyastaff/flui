@@ -309,6 +309,8 @@ struct BuiltSemanticsNode<'f> {
     /// Everything below the node, merged content included, lies inside the
     /// rect of the node above it: see [`PendingSemanticsNode::form`].
     contained: bool,
+    /// See [`PendingSemanticsNode::is_popup`].
+    is_popup: bool,
     /// The node is a popup's page or has one below it.
     holds_popup: bool,
     /// A child, at any depth but not under a set of its own, declares its
@@ -478,6 +480,7 @@ impl<'f> PendingSemanticsNode<'f> {
             reveal_rect: self.reveal_rect,
             clips_children,
             contained,
+            is_popup: self.is_popup,
             holds_popup,
             child_declares_position: self.children.iter().any(SemanticsChild::declares_position),
             placement: Placement::default(),
@@ -892,6 +895,7 @@ fn build_semantics_fragments_impl<'f>(
                     reveal_rect: Rect::ZERO,
                     clips_children: false,
                     contained: true,
+                    is_popup: false,
                     holds_popup: false,
                     child_declares_position: false,
                     placement: Placement::default(),
