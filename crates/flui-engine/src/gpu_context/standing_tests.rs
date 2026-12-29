@@ -23,6 +23,11 @@ use crate::{
 
 const SIDE: u32 = 16;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+fn size_of(side: u32) -> DeviceSize {
+    let side = i32::try_from(side).expect("a small side");
+    DeviceSize::new(side, side)
+}
+
 const WHOLE: DamageRegion = DamageRegion::Full(FullReason::FirstFrame);
 
 /// Boxes over a background no one drew, each `color` over the columns `from..to`.
@@ -53,7 +58,7 @@ impl Standing {
             .attach(
                 slot,
                 SlotTarget::Standing {
-                    size: DeviceSize::new(SIDE.into(), SIDE.into()),
+                    size: size_of(SIDE),
                     format: FORMAT,
                 },
                 SlotConfig::default(),
@@ -84,12 +89,8 @@ impl Standing {
     }
 
     fn resize(&mut self, side: u32) {
-        RasterBackend::resize(
-            &mut self.context,
-            self.slot,
-            DeviceSize::new(side.into(), side.into()),
-        )
-        .expect("a size the device takes");
+        RasterBackend::resize(&mut self.context, self.slot, size_of(side))
+            .expect("a size the device takes");
     }
 
     fn image(&self) -> Option<wgpu::TextureView> {
