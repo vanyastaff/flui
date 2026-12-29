@@ -5,11 +5,15 @@
 //! a cyclic child link detectable rather than UB.
 
 use flui_foundation::RenderId;
+use flui_foundation::geometry::{Axis, Size};
 use smallvec::SmallVec;
 
 /// Inline child capacity for dry-layout and intrinsic query scratch slices.
 const INLINE_QUERY_CHILDREN: usize = 8;
 
+use crate::constraints::Constraints;
+use crate::context::{DryLayoutChildRequest, DryLayoutChildResponse};
+use crate::layout::{End, Limit, Room};
 use crate::parent_data::ParentData;
 use crate::pipeline::{RatioLender, TextLender};
 use crate::storage::{EnterRefusal, RenderTree};
@@ -488,40 +492,8 @@ fn intrinsic_query_impl(
 
         let value = {
             let text = ctx.text;
-            let mut child_query = |index: usize,
-                                   request: crate::context::DryLayoutChildRequest|
-             -> crate::error::RenderResult<
-                crate::context::DryLayoutChildResponse,
-            > {
-                use crate::context::{DryLayoutChildRequest, DryLayoutChildResponse};
-                let Some(&child_id) = children.get(index) else {
-                    let err = crate::error::RenderError::contract_violation(
-                        "intrinsic child query",
-                        "child index out of range for this node's children",
-                    );
-                    ctx.note_failure(id, id, &err);
-                    return Err(err);
-                };
-                match request {
-                    DryLayoutChildRequest::Intrinsic(dim, ext) => {
-                        match intrinsic_query(walk, ctx, child_id, dim, ext) {
-                            Ok(value) => {
-                                ctx.note_success(child_id);
-                                Ok(DryLayoutChildResponse::Intrinsic(value))
-                            }
-                            Err(err) => {
-                                ctx.note_failure(id, child_id, &err);
-                                Err(err)
-                            }
-                        }
-                    }
-                    DryLayoutChildRequest::DryLayout(c) => dry_layout_query(walk, ctx, child_id, c)
-                        .map(DryLayoutChildResponse::DryLayout),
-                    DryLayoutChildRequest::Baseline(c, b) => {
-                        dry_baseline_query(walk, ctx, child_id, c, b)
-                            .map(DryLayoutChildResponse::Baseline)
-                    }
-                }
+            let mut child_query = |index, request| {
+                child_answer(walk, ctx, id, &children, index, request, Notes::Kept)
             };
             let mut query = crate::context::BoxIntrinsicsContext::new(
                 children.len(),
@@ -602,30 +574,8 @@ fn dry_layout_query_impl(
 
         let value = {
             let text = ctx.text;
-            let mut child_query = |index: usize,
-                                   request: crate::context::DryLayoutChildRequest|
-             -> crate::error::RenderResult<
-                crate::context::DryLayoutChildResponse,
-            > {
-                use crate::context::{DryLayoutChildRequest, DryLayoutChildResponse};
-                let Some(&child_id) = children.get(index) else {
-                    return Err(crate::error::RenderError::contract_violation(
-                        "dry-layout child query",
-                        "child index out of range for this node's children",
-                    ));
-                };
-                match request {
-                    DryLayoutChildRequest::DryLayout(c) => dry_layout_query(walk, ctx, child_id, c)
-                        .map(DryLayoutChildResponse::DryLayout),
-                    DryLayoutChildRequest::Intrinsic(dim, e) => {
-                        intrinsic_query(walk, ctx, child_id, dim, e)
-                            .map(DryLayoutChildResponse::Intrinsic)
-                    }
-                    DryLayoutChildRequest::Baseline(c, b) => {
-                        dry_baseline_query(walk, ctx, child_id, c, b)
-                            .map(DryLayoutChildResponse::Baseline)
-                    }
-                }
+            let mut child_query = |index, request| {
+                child_answer(walk, ctx, id, &children, index, request, Notes::Left)
             };
             let mut query = crate::context::BoxDryLayoutContext::new(
                 children.len(),
@@ -709,32 +659,8 @@ fn dry_baseline_query_impl(
 
         let value = {
             let text = ctx.text;
-            let mut child_query = |index: usize,
-                                   request: crate::context::DryBaselineChildRequest|
-             -> crate::error::RenderResult<
-                crate::context::DryBaselineChildResponse,
-            > {
-                use crate::context::{DryBaselineChildRequest, DryBaselineChildResponse};
-                let Some(&child_id) = children.get(index) else {
-                    return Err(crate::error::RenderError::contract_violation(
-                        "dry-baseline child query",
-                        "child index out of range for this node's children",
-                    ));
-                };
-                match request {
-                    DryBaselineChildRequest::Baseline(c, b) => {
-                        dry_baseline_query(walk, ctx, child_id, c, b)
-                            .map(DryBaselineChildResponse::Baseline)
-                    }
-                    DryBaselineChildRequest::DryLayout(c) => {
-                        dry_layout_query(walk, ctx, child_id, c)
-                            .map(DryBaselineChildResponse::DryLayout)
-                    }
-                    DryBaselineChildRequest::Intrinsic(dim, e) => {
-                        intrinsic_query(walk, ctx, child_id, dim, e)
-                            .map(DryBaselineChildResponse::Intrinsic)
-                    }
-                }
+            let mut child_query = |index, request| {
+                child_answer(walk, ctx, id, &children, index, request, Notes::Left)
             };
             let mut query = crate::context::BoxDryBaselineContext::new(
                 children.len(),
@@ -754,4 +680,178 @@ fn dry_baseline_query_impl(
         }
         Ok(value)
     })()
+}
+
+/// Whether a failed intrinsic of a child feeds the child's retry budget. A dry layout and a dry
+/// baseline leave it alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Notes {
+    Kept,
+    Left,
+}
+
+/// The answer of child `index` of `parent` to `request`, by the walk of its kind.
+fn child_answer(
+    walk: &QueryWalk<'_, '_>,
+    ctx: &mut QueryPoisonContext<'_>,
+    parent: RenderId,
+    children: &[RenderId],
+    index: usize,
+    request: DryLayoutChildRequest,
+    notes: Notes,
+) -> crate::error::RenderResult<DryLayoutChildResponse> {
+    let Some(&child) = children.get(index) else {
+        let err = crate::error::RenderError::contract_violation(
+            "child query",
+            "child index out of range for this node's children",
+        );
+        if notes == Notes::Kept {
+            ctx.note_failure(parent, parent, &err);
+        }
+        return Err(err);
+    };
+    let answer = match request {
+        DryLayoutChildRequest::Intrinsic(dimension, extent) => {
+            intrinsic_query(walk, ctx, child, dimension, extent)
+                .map(DryLayoutChildResponse::Intrinsic)
+        }
+        DryLayoutChildRequest::Content(room) => {
+            room_query(walk, ctx, child, room).map(DryLayoutChildResponse::DryLayout)
+        }
+        DryLayoutChildRequest::DryLayout(constraints) => {
+            return dry_layout_query(walk, ctx, child, constraints)
+                .map(DryLayoutChildResponse::DryLayout);
+        }
+        DryLayoutChildRequest::Baseline(constraints, baseline) => {
+            return dry_baseline_query(walk, ctx, child, constraints, baseline)
+                .map(DryLayoutChildResponse::Baseline);
+        }
+    };
+    if notes == Notes::Kept {
+        match &answer {
+            Ok(_) => ctx.note_success(child),
+            Err(err) => ctx.note_failure(parent, child, err),
+        }
+    }
+    answer
+}
+
+/// The size box `id` takes in `room`: its dry layout, unless the room asks about its content.
+pub(super) fn room_query(
+    walk: &QueryWalk<'_, '_>,
+    ctx: &mut QueryPoisonContext<'_>,
+    id: RenderId,
+    room: Room,
+) -> crate::error::RenderResult<Size> {
+    match room.constraints() {
+        Some(constraints) => dry_layout_query(walk, ctx, id, constraints),
+        None => ensure_stack(|| content_query_impl(walk, ctx, id, room)),
+    }
+}
+
+/// The size of a box in a room that asks about its content, memoized as [`intrinsic_query`] is.
+fn content_query_impl(
+    walk: &QueryWalk<'_, '_>,
+    ctx: &mut QueryPoisonContext<'_>,
+    id: RenderId,
+    room: Room,
+) -> crate::error::RenderResult<Size> {
+    let mut held = match walk.enter(id) {
+        Ok(held) => held,
+        Err(EnterRefusal::Missing) => return Err(crate::error::RenderError::NodeNotFound(id)),
+        Err(EnterRefusal::InFlight) => {
+            debug_assert!(
+                false,
+                "content query re-entered node {id:?} mid-computation — cyclic child links"
+            );
+            return Ok(room.clamp(Size::ZERO));
+        }
+    };
+    let Some(entry) = held.node_mut().as_box_mut() else {
+        return Err(crate::error::RenderError::ProtocolMismatch {
+            node_protocol: "sliver",
+            constraints_protocol: "box",
+        });
+    };
+    if !entry.render_object().takes_rooms() {
+        drop(held);
+        return content_query_of_old_form(walk, ctx, id, room);
+    }
+    let kept = (ctx.memo == Memo::Cache)
+        .then(|| entry.state().layout_cache().peek_content(room))
+        .flatten();
+    // As an intrinsic: a poisoned node is not measured again until it is marked.
+    if ctx.memo == Memo::Cache && ctx.is_poisoned(id) {
+        ctx.stand_ins += 1;
+        return Ok(kept.unwrap_or_else(|| room.clamp(Size::ZERO)));
+    }
+    if let Some(kept) = kept {
+        return Ok(kept);
+    }
+
+    let stand_ins_before = ctx.stand_ins;
+    let children: SmallVec<[RenderId; INLINE_QUERY_CHILDREN]> =
+        SmallVec::from_slice(entry.links().children());
+    let parent_data = build_child_parent_data(walk, &children);
+    let parent_data = parent_data_refs(&parent_data);
+    let size = {
+        let text = ctx.text;
+        let mut child_query =
+            |index, request| child_answer(walk, ctx, id, &children, index, request, Notes::Kept);
+        let mut query = crate::context::BoxDryLayoutContext::new(
+            children.len(),
+            &parent_data,
+            &mut child_query,
+            text.source(id),
+        );
+        entry.render_object().content_size_raw(room, &mut query)
+    }?;
+    if ctx.memo == Memo::Cache && ctx.stand_ins == stand_ins_before {
+        entry
+            .state_mut()
+            .layout_cache_mut()
+            .insert_content(room, size);
+    }
+    Ok(size)
+}
+
+/// The answer of a box written as a [`RenderBox`](crate::traits::RenderBox) (ADR-0521 §8): along an
+/// axis whose content is asked, its intrinsic at the upper end of the other, and across it the dry
+/// layout at that size.
+fn content_query_of_old_form(
+    walk: &QueryWalk<'_, '_>,
+    ctx: &mut QueryPoisonContext<'_>,
+    id: RenderId,
+    room: Room,
+) -> crate::error::RenderResult<Size> {
+    use crate::storage::IntrinsicDimension::{MaxHeight, MaxWidth, MinHeight, MinWidth};
+    let upper = |axis| match room.limit(axis) {
+        Limit::At(most) => most,
+        Limit::Open | Limit::Content(_) => f64::INFINITY,
+    };
+    let mut content = |axis, least, most| {
+        let dimension = match room.asks(axis) {
+            None => return Ok(None),
+            Some(End::Least) => least,
+            Some(End::Most) => most,
+        };
+        intrinsic_query(walk, ctx, id, dimension, upper(axis.opposite())).map(Some)
+    };
+    let width = content(Axis::Horizontal, MinWidth, MaxWidth)?;
+    let height = content(Axis::Vertical, MinHeight, MaxHeight)?;
+    let along = |room: Room, axis, extent: Option<f64>| {
+        extent.map_or(room, |extent| room.give(axis, extent..=extent))
+    };
+    let given = along(along(room, Axis::Horizontal, width), Axis::Vertical, height);
+    // Where both extents are settled the box has no choice, and is not asked.
+    let size = match given.constraints() {
+        Some(constraints) if !constraints.is_tight() => {
+            dry_layout_query(walk, ctx, id, constraints)?
+        }
+        _ => given.clamp(Size::ZERO),
+    };
+    Ok(Size::new(
+        width.unwrap_or(size.width),
+        height.unwrap_or(size.height),
+    ))
 }

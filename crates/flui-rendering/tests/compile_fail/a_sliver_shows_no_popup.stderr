@@ -2,9 +2,9 @@ error[E0080]: evaluation panicked: a render object with a `popup` hook stands in
  --> $RUST/core/src/panic.rs
   |
   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
-  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::through::<impl flui_rendering::RenderObject<flui_rendering::SliverProtocol> for flui_rendering::layout::Mounted<Popup>>::hit_test_raw::{constant#1}` failed here
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::SliverProtocol> for flui_rendering::layout::Mounted<Popup>>::hit_test_raw::{constant#1}` failed here
   |
- ::: src/layout/through.rs
+ ::: src/layout/node.rs
   |
   | /             assert!(
   | |                 T::HOOKS.popup.is_none(),
@@ -14,7 +14,7 @@ error[E0080]: evaluation panicked: a render object with a `popup` hook stands in
   | |_____________- in this macro invocation
 
 note: erroneous constant encountered
- --> src/layout/through.rs
+ --> src/layout/node.rs
   |
   | /         const {
   | |             assert!(
@@ -25,7 +25,7 @@ note: erroneous constant encountered
   | |         }
   | |_________^
 
-note: the above error was encountered while instantiating `fn layout::through::<impl RenderObject<SliverProtocol> for Mounted<Popup>>::hit_test_raw`
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<SliverProtocol> for Mounted<Popup>>::hit_test_raw`
   --> tests/compile_fail/a_sliver_shows_no_popup.rs:22:52
    |
 22 |     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Popup { id }));

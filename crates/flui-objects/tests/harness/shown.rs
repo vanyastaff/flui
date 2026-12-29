@@ -133,9 +133,9 @@ fn leaf_of(rect: Rect) -> TreeNode {
 /// `wholly`; a box's child constraints may narrow it (a horizontal wrap gives
 /// it the box's width), which keeps both children where they are.
 fn content(target_leaf: TreeNode) -> TreeNode {
-    box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-        200.0, 200.0,
-    ))))
+    box_node(Mounted::new(RenderConstrainedBox::new(
+        BoxConstraints::tight(Size::new(200.0, 200.0)),
+    )))
     .label("content")
     .child(
         box_node(RenderStack::new().with_clip_behavior(Clip::None))
@@ -215,8 +215,10 @@ macro_rules! overflow_box {
 
 /// The constraints that size every box but the animated one to [`BOX`].
 fn tight_box(object: TreeNode) -> TreeNode {
-    box_node(RenderConstrainedBox::new(BoxConstraints::tight(BOX.size())))
-        .child(object.label("box"))
+    box_node(Mounted::new(RenderConstrainedBox::new(
+        BoxConstraints::tight(BOX.size()),
+    )))
+    .child(object.label("box"))
 }
 
 /// Takes away the box's only child.
@@ -324,8 +326,8 @@ fn animated_size_aligned(alignment: Alignment, child: TreeNode) -> TreeNode {
 }
 
 fn animated_size_over(clip: Clip, alignment: Alignment, child: TreeNode) -> TreeNode {
-    box_node(RenderConstrainedBox::new(BoxConstraints::new(
-        100.0, 200.0, 100.0, 200.0,
+    box_node(Mounted::new(RenderConstrainedBox::new(
+        BoxConstraints::new(100.0, 200.0, 100.0, 200.0),
     )))
     .child(
         box_node(RenderAnimatedSize::new(released_motion(), alignment, clip))
@@ -451,7 +453,7 @@ const HOSTS: [Host; 2] = [Host::Alone, Host::Scrollable];
 /// Mounts `subject` at the root's origin in a 300×300 window and runs a
 /// frame with semantics on.
 fn mount(host: Host, subject: TreeNode) -> FrameRun {
-    let aligned = box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(subject);
+    let aligned = box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(subject);
     let root = match host {
         Host::Alone => aligned,
         Host::Scrollable => box_node(RenderViewport::new(AxisDirection::TopToBottom))
@@ -860,8 +862,8 @@ fn paragraph_over_children() -> TreeNode {
         .with_max_lines(Some(1))
         .with_overflow(TextOverflow::Ellipsis);
     let of = |width, height| leaf_of(Rect::from_ltrb(0.0, 0.0, width, height));
-    box_node(RenderConstrainedBox::new(BoxConstraints::tight(
-        PARAGRAPH.size(),
+    box_node(Mounted::new(RenderConstrainedBox::new(
+        BoxConstraints::tight(PARAGRAPH.size()),
     )))
     .child(
         box_node(paragraph)
@@ -935,8 +937,8 @@ fn field_over_children() -> TreeNode {
     let field = RenderEditable::new(text, TextStyle::default(), TextDirection::Ltr)
         .with_placeholders(&placeholders);
     let of = |width, height| leaf_of(Rect::from_ltrb(0.0, 0.0, width, height));
-    box_node(RenderConstrainedBox::new(BoxConstraints::tight(
-        PARAGRAPH.size(),
+    box_node(Mounted::new(RenderConstrainedBox::new(
+        BoxConstraints::tight(PARAGRAPH.size()),
     )))
     .child(
         box_node(field)
@@ -1367,9 +1369,9 @@ fn in_viewport(
     let viewport = slivers
         .into_iter()
         .fold(box_node(viewport), TreeNode::child);
-    box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-        300.0, 300.0,
-    ))))
+    box_node(Mounted::new(RenderConstrainedBox::new(
+        BoxConstraints::tight(Size::new(300.0, 300.0)),
+    )))
     .child(viewport)
 }
 
@@ -1851,9 +1853,9 @@ pub(super) fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
         })
         .label("failing");
         let after = sliver_node(RenderSliverToBoxAdapter::new()).child(
-            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                300.0, 50.0,
-            ))))
+            box_node(Mounted::new(RenderConstrainedBox::new(
+                BoxConstraints::tight(Size::new(300.0, 50.0)),
+            )))
             .label("after"),
         );
         let mut run = mount(
@@ -2026,9 +2028,10 @@ pub(super) fn harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child() {
         armed.set(Some(Failure::Retriable));
         run.owner_mut()
             .set_root_constraints(Some(BoxConstraints::tight(Size::new(301.0, 300.0))));
-        run.update::<RenderConstrainedBox>(viewport_box, |root| {
-            let _impact =
-                root.set_additional_constraints(BoxConstraints::tight(Size::new(301.0, 300.0)));
+        run.update::<Mounted<RenderConstrainedBox>>(viewport_box, |root| {
+            let _impact = root.update(&mut RenderConstrainedBox::new(BoxConstraints::tight(
+                Size::new(301.0, 300.0),
+            )));
         });
         for attempt in [1, 2] {
             if attempt == 2 {
@@ -2063,9 +2066,10 @@ pub(super) fn harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child() {
         armed.set(None);
         run.owner_mut()
             .set_root_constraints(Some(BoxConstraints::tight(Size::new(300.0, 300.0))));
-        run.update::<RenderConstrainedBox>(viewport_box, |root| {
-            let _impact =
-                root.set_additional_constraints(BoxConstraints::tight(Size::new(300.0, 300.0)));
+        run.update::<Mounted<RenderConstrainedBox>>(viewport_box, |root| {
+            let _impact = root.update(&mut RenderConstrainedBox::new(BoxConstraints::tight(
+                Size::new(300.0, 300.0),
+            )));
         });
         run.owner_mut().mark_needs_layout(failing);
         run.owner_mut().mark_needs_layout(id);
@@ -2207,9 +2211,9 @@ pub(super) fn harness_a_carousel_item_with_an_empty_mask_is_not_shown() {
         .child(with_items(carousel, items));
     let run = mount(
         Host::Alone,
-        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-            300.0, 140.0,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(300.0, 140.0)),
+        )))
         .child(viewport),
     );
     let id = run.id("sliver");
@@ -2479,9 +2483,9 @@ pub(super) fn harness_a_pinned_child_under_the_point_is_not_hit() {
     const SCROLLED: f64 = 1000.0;
     const COUNT: usize = 40;
     let row = |height: f64| {
-        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-            300.0, height,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(300.0, height)),
+        )))
     };
     let mut list = RenderSliverList::new(COUNT, 50.0);
     let _impact = list.set_pinned(&[0]);
@@ -2497,7 +2501,8 @@ pub(super) fn harness_a_pinned_child_under_the_point_is_not_hit() {
             } else {
                 leaf
             };
-            row(50.0).child(box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(leaf))
+            row(50.0)
+                .child(box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(leaf))
         };
         list.child(item_at(index, child))
     });
@@ -2510,9 +2515,10 @@ pub(super) fn harness_a_pinned_child_under_the_point_is_not_hit() {
     });
     run.pump();
     let item0 = run.id("item0");
-    run.update::<RenderConstrainedBox>(item0, |row| {
-        let _impact =
-            row.set_additional_constraints(BoxConstraints::tight(Size::new(300.0, 2000.0)));
+    run.update::<Mounted<RenderConstrainedBox>>(item0, |row| {
+        let _impact = row.update(&mut RenderConstrainedBox::new(BoxConstraints::tight(
+            Size::new(300.0, 2000.0),
+        )));
     });
     run.pump();
 
@@ -2979,9 +2985,9 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
         "precondition: placing the child at the far edge rounds past the box"
     );
     let sized = |object: TreeNode| {
-        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-            edge, edge,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(edge, edge)),
+        )))
         .child(object.label("box"))
     };
     let leaf = || leaf_of(Rect::from_ltrb(0.0, 0.0, child_extent, child_extent));
@@ -3038,7 +3044,10 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
     );
     let run = mount(
         Host::Alone,
-        box_node(RenderConstrainedBox::new(BoxConstraints::tight(size))).child(
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(size),
+        )))
+        .child(
             box_node(RenderFittedBox::new(
                 BoxFit::Cover,
                 Alignment::TOP_LEFT,
@@ -3058,9 +3067,9 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
     // at `edge - left` and places it at `left`.
     let run = mount(
         Host::Alone,
-        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-            edge, edge,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(edge, edge)),
+        )))
         .child(
             box_node(RenderAnimatedInset::new(ProxyAnimation::new(Rc::new(
                 ConstantAnimation::new(RelativeRect::from_ltrb(
@@ -3105,8 +3114,8 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
     let refusing = SizeMotion::new(MotionSpec::Spring(stiff), None);
     let mut run = mount(
         Host::Alone,
-        box_node(RenderConstrainedBox::new(BoxConstraints::new(
-            0.0, 200.0, 0.0, 200.0,
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::new(0.0, 200.0, 0.0, 200.0),
         )))
         .child(
             box_node(RenderAnimatedSize::new(
@@ -3116,22 +3125,21 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
             ))
             .label("box")
             .child(
-                box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                    edge, edge,
-                ))))
+                box_node(Mounted::new(RenderConstrainedBox::new(
+                    BoxConstraints::tight(Size::new(edge, edge)),
+                )))
                 .label("shrinks")
                 .child(leaf()),
             ),
         ),
     );
     let shrinks = run.id("shrinks");
-    flui_rendering::testing::update_render_object::<RenderConstrainedBox>(
+    flui_rendering::testing::update_render_object::<Mounted<RenderConstrainedBox>>(
         run.owner_mut(),
         shrinks,
         |shrinks| {
-            shrinks.set_additional_constraints(BoxConstraints::tight(Size::new(
-                child_extent,
-                child_extent,
+            shrinks.update(&mut RenderConstrainedBox::new(BoxConstraints::tight(
+                Size::new(child_extent, child_extent),
             )))
         },
     );
@@ -3177,9 +3185,9 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
     ] {
         let run = mount(
             Host::Alone,
-            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                width, width,
-            ))))
+            box_node(Mounted::new(RenderConstrainedBox::new(
+                BoxConstraints::tight(Size::new(width, width)),
+            )))
             .child(
                 box_node(RenderStack::new().with_clip_behavior(Clip::HardEdge))
                     .label("box")
@@ -3592,8 +3600,8 @@ pub(super) fn harness_an_animated_size_answers_from_where_its_child_lies() {
     let refusing = SizeMotion::new(MotionSpec::Spring(stiff), None);
     let mut run = mount(
         Host::Alone,
-        box_node(RenderConstrainedBox::new(BoxConstraints::new(
-            100.0, 200.0, 100.0, 200.0,
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::new(100.0, 200.0, 100.0, 200.0),
         )))
         .child(
             box_node(RenderAnimatedSize::new(
@@ -3603,9 +3611,11 @@ pub(super) fn harness_an_animated_size_answers_from_where_its_child_lies() {
             ))
             .label("box")
             .child(
-                box_node(RenderConstrainedBox::new(BoxConstraints::tight(BOX.size())))
-                    .label("grows")
-                    .child(leaf_of(BOX)),
+                box_node(Mounted::new(RenderConstrainedBox::new(
+                    BoxConstraints::tight(BOX.size()),
+                )))
+                .label("grows")
+                .child(leaf_of(BOX)),
             ),
         ),
     );
@@ -3615,10 +3625,14 @@ pub(super) fn harness_an_animated_size_answers_from_where_its_child_lies() {
         "precondition: the first child fits"
     );
     let grows = run.id("grows");
-    flui_rendering::testing::update_render_object::<RenderConstrainedBox>(
+    flui_rendering::testing::update_render_object::<Mounted<RenderConstrainedBox>>(
         run.owner_mut(),
         grows,
-        |grows| grows.set_additional_constraints(BoxConstraints::tight(Size::new(200.0, 200.0))),
+        |grows| {
+            grows.update(&mut RenderConstrainedBox::new(BoxConstraints::tight(
+                Size::new(200.0, 200.0),
+            )))
+        },
     );
     run.pump();
     let animated = run
@@ -3637,8 +3651,8 @@ pub(super) fn harness_an_animated_size_answers_from_where_its_child_lies() {
     // (-100, -100); a tight 100×100 parent then lays it out at 100×100.
     let mut run = mount(
         Host::Alone,
-        box_node(RenderConstrainedBox::new(BoxConstraints::new(
-            100.0, 200.0, 100.0, 200.0,
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::new(100.0, 200.0, 100.0, 200.0),
         )))
         .label("parent")
         .child(
@@ -3660,10 +3674,14 @@ pub(super) fn harness_an_animated_size_answers_from_where_its_child_lies() {
         "precondition: the larger child is clipped",
     );
     let parent = run.id("parent");
-    flui_rendering::testing::update_render_object::<RenderConstrainedBox>(
+    flui_rendering::testing::update_render_object::<Mounted<RenderConstrainedBox>>(
         run.owner_mut(),
         parent,
-        |parent| parent.set_additional_constraints(BoxConstraints::tight(BOX.size())),
+        |parent| {
+            parent.update(&mut RenderConstrainedBox::new(BoxConstraints::tight(
+                BOX.size(),
+            )))
+        },
     );
     run.pump();
     let id = run.id("box");
@@ -3736,8 +3754,8 @@ pub(super) fn harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_
     // baseline is 190.
     let mut run = mount(
         Host::Alone,
-        box_node(RenderConstrainedBox::new(BoxConstraints::new(
-            100.0, 200.0, 100.0, 200.0,
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::new(100.0, 200.0, 100.0, 200.0),
         )))
         .label("parent")
         .child(
@@ -3748,9 +3766,9 @@ pub(super) fn harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_
             ))
             .label("box")
             .child(
-                box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                    200.0, 200.0,
-                ))))
+                box_node(Mounted::new(RenderConstrainedBox::new(
+                    BoxConstraints::tight(Size::new(200.0, 200.0)),
+                )))
                 .label("child")
                 .child(box_node(BaselineAboveBottom::default())),
             ),
@@ -3764,10 +3782,14 @@ pub(super) fn harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_
 
     // A tight 100×100 parent lays the child out at 100×100: baseline 90.
     let parent = run.id("parent");
-    flui_rendering::testing::update_render_object::<RenderConstrainedBox>(
+    flui_rendering::testing::update_render_object::<Mounted<RenderConstrainedBox>>(
         run.owner_mut(),
         parent,
-        |parent| parent.set_additional_constraints(BoxConstraints::tight(BOX.size())),
+        |parent| {
+            parent.update(&mut RenderConstrainedBox::new(BoxConstraints::tight(
+                BOX.size(),
+            )))
+        },
     );
     run.pump();
     assert_eq!(
@@ -3877,9 +3899,11 @@ pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
         let name = object.name;
         let mut run = mount(
             Host::Scrollable,
-            box_node(RenderConstrainedBox::new(BoxConstraints::tight(BOX.size())))
-                .label("parent")
-                .child(build().label("box")),
+            box_node(Mounted::new(RenderConstrainedBox::new(
+                BoxConstraints::tight(BOX.size()),
+            )))
+            .label("parent")
+            .child(build().label("box")),
         );
         let id = run.id("box");
         assert!(
@@ -3887,10 +3911,10 @@ pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
             "{name}: precondition: the child fits"
         );
         let parent = run.id("parent");
-        flui_rendering::testing::update_render_object::<RenderConstrainedBox>(
+        flui_rendering::testing::update_render_object::<Mounted<RenderConstrainedBox>>(
             run.owner_mut(),
             parent,
-            |parent| parent.set_additional_constraints(BoxConstraints::expand()),
+            |parent| parent.update(&mut RenderConstrainedBox::new(BoxConstraints::expand())),
         );
         // The walk contains the refusal, so the frame itself may finish.
         let _frame = run.try_pump();

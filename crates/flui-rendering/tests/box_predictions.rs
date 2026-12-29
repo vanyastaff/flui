@@ -12,6 +12,7 @@ use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{
     BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext,
 };
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::storage::IntrinsicDimension;
 use flui_rendering::testing::{
@@ -483,9 +484,9 @@ fn a_failed_question_poisons_only_when_memoized() {
 #[test]
 fn a_box_above_a_pending_layout_is_not_asked() {
     let mut run = RenderTester::mount(
-        box_node(flui_objects::RenderPadding::new(
+        box_node(Mounted::new(flui_objects::RenderPadding::new(
             flui_foundation::geometry::EdgeInsets::new(TOP, 0.0, 0.0, 0.0),
-        ))
+        )))
         .label("padding")
         .child(box_node(Leaf40::new(Lie::DryBaseline)).label("leaf")),
     )
@@ -561,9 +562,9 @@ fn a_child_never_laid_out_leaves_its_parent_asked() {
 #[test]
 fn a_child_listed_twice_is_asked_once() {
     let mut run = RenderTester::mount(
-        box_node(flui_objects::RenderPadding::new(
+        box_node(Mounted::new(flui_objects::RenderPadding::new(
             flui_foundation::geometry::EdgeInsets::new(TOP, 0.0, 0.0, 0.0),
-        ))
+        )))
         .label("padding")
         .child(box_node(Leaf40::new(Lie::Honest)).label("leaf")),
     )
@@ -655,12 +656,12 @@ const TOP: f64 = 10.0;
 #[test]
 fn a_parent_is_held_to_the_baseline_it_forwards() {
     let mut run = RenderTester::mount(
-        box_node(flui_objects::RenderPadding::new(
+        box_node(Mounted::new(flui_objects::RenderPadding::new(
             flui_foundation::geometry::EdgeInsets::new(TOP, 0.0, 0.0, 0.0),
-        ))
+        )))
         .label("padding")
         .child(
-            box_node(RenderIntrinsicWidth::new(None, None))
+            box_node(Mounted::new(RenderIntrinsicWidth::new(None, None)))
                 .label("parent")
                 .child(box_node(Leaf40::new(Lie::DryBaseline)).label("leaf")),
         ),
@@ -703,7 +704,7 @@ fn a_parent_is_held_to_the_baseline_it_forwards() {
 fn a_prediction_check_leaves_the_layout_caches_alone() {
     let computed = Rc::new(Cell::new(0_usize));
     let mut run = RenderTester::mount(
-        box_node(RenderIntrinsicWidth::new(None, None))
+        box_node(Mounted::new(RenderIntrinsicWidth::new(None, None)))
             .label("parent")
             .child(box_node(Leaf40::counting(&computed)).label("leaf")),
     )

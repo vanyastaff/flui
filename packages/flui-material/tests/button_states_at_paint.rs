@@ -11,6 +11,7 @@ use std::time::Duration;
 use flui_material::{ButtonStyle, ElevatedButton, InkWell, Theme, ThemeData};
 use flui_objects::{RenderErrorBox, RenderPadding, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::layout::Mounted;
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
@@ -211,7 +212,9 @@ pub fn a_state_that_changes_the_padding_rebuilds_the_button() {
     });
     let padding = |t: &mut Tester| {
         t.frame()
-            .read::<RenderPadding, EdgeInsets>(&find::root(), RenderPadding::padding)
+            .read::<Mounted<RenderPadding>, EdgeInsets>(&find::root(), |node| {
+                node.configuration().padding()
+            })
             .expect("the button pads its label once")
     };
     assert_eq!(padding(&mut t), narrow);

@@ -98,18 +98,18 @@ One owner thread hosts every UI runtime ([ADR-0266](adr/ADR-0266-one-owner-threa
 
 ## Type-Safe Children: the Arity System
 
-Every `RenderBox` declares its child count as an associated type, `type Arity`, drawn from the sealed `flui_foundation::Arity` markers; the layout context it receives, `BoxLayoutContext<'_, A, PD>`, is typed by that arity.
+A `RenderBox` declares its child count as an associated type, `type Arity`, drawn from the sealed `flui_foundation::Arity` markers; the layout context it receives, `BoxLayoutContext<'_, A, PD>`, is typed by that arity.
 
 | Arity | Children | Used by (for example) |
 |-------|----------|---------|
 | `Leaf` | 0 | `RenderImage`, `RenderColoredBox` |
 | `Optional` | 0 or 1 | — |
-| `Single` (`Exact<1>`) | exactly 1 | `RenderPadding` |
+| `Single` (`Exact<1>`) | exactly 1 | `RenderFittedBox` |
 | `Exact<N>`, `AtLeast<N>`, `Range<MIN, MAX>` | a fixed count, a minimum, a range | — |
 | `Variable` | 0..n | `RenderFlex`, `RenderFlow`, `RenderListBody` |
 
 ```rust
-impl RenderBox for RenderPadding {
+impl RenderBox for RenderFittedBox {
     type Arity = Single;
     type ParentData = BoxParentData;
 
@@ -118,6 +118,8 @@ impl RenderBox for RenderPadding {
     }
 }
 ```
+
+A box of one child is moving to a second form, which has no arity and no `perform_layout`: a struct of what it is configured with, whose `Render::Children` names the kind of children and whose one `BoxLayout::layout` body lays the child out and answers every question about the size ([ADR-0521](adr/ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)). `RenderPadding` and `RenderAlign` are written so.
 
 ## ID Offset Pattern
 

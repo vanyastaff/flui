@@ -130,7 +130,7 @@ pub(super) type BuildTree = fn() -> TreeNode;
 /// Each type of `RENDER_OBJECT_TYPES`, with the tree that holds it.
 pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderAlign", || {
-        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(leaf())
+        box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(leaf())
     }),
     ("RenderSizedBox", || {
         box_node(RenderSizedBox::new(Some(50.0), Some(40.0)))
@@ -178,7 +178,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         )
     }),
     ("RenderPadding", || {
-        box_node(RenderPadding::new(EdgeInsets::all(4.0))).child(leaf())
+        box_node(Mounted::new(RenderPadding::new(EdgeInsets::all(4.0)))).child(leaf())
     }),
     ("RenderCustomSingleChildLayoutBox", || {
         box_node(RenderCustomSingleChildLayoutBox::new(
@@ -204,12 +204,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
                 .with_multi_child_layout_parent_data(super::multi_child_layout_parent_data("body")),
         )
     }),
-    ("RenderCenter", || {
-        box_node(RenderCenter::new()).child(leaf())
-    }),
     ("RenderAspectRatio", || {
-        box_node(RenderAspectRatio::new(AspectRatioFactor::new_unchecked(
-            2.0,
+        box_node(Mounted::new(RenderAspectRatio::new(
+            AspectRatioFactor::new_unchecked(2.0),
         )))
         .child(leaf())
     }),
@@ -217,9 +214,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(RenderBaseline::new(TextBaseline::Alphabetic, 10.0)).child(leaf())
     }),
     ("RenderConstrainedBox", || {
-        box_node(RenderConstrainedBox::new(BoxConstraints::loose(Size::new(
-            30.0, 30.0,
-        ))))
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::loose(Size::new(30.0, 30.0)),
+        )))
         .child(leaf())
     }),
     ("RenderContainer", || {
@@ -237,7 +234,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderLimitedBox", || {
-        box_node(RenderLimitedBox::width(60.0)).child(leaf())
+        box_node(Mounted::new(RenderLimitedBox::width(60.0))).child(leaf())
     }),
     ("RenderOffstage", || {
         let hidden = || Mounted::new(RenderOffstage::hidden());
@@ -341,8 +338,10 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderFractionallySizedBox", || {
-        box_node(RenderFractionallySizedBox::new().with_width_factor(FractionFactor::HALF))
-            .child(leaf())
+        box_node(Mounted::new(
+            RenderFractionallySizedBox::new().with_width_factor(FractionFactor::HALF),
+        ))
+        .child(leaf())
     }),
     ("RenderFractionalTranslation", || {
         box_node(RenderFractionalTranslation::translated(
@@ -736,10 +735,10 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
     }),
     ("RenderIntrinsicWidth", || {
-        box_node(RenderIntrinsicWidth::unconstrained()).child(leaf())
+        box_node(Mounted::new(RenderIntrinsicWidth::unconstrained())).child(leaf())
     }),
     ("RenderIntrinsicHeight", || {
-        box_node(RenderIntrinsicHeight::new()).child(leaf())
+        box_node(Mounted::new(RenderIntrinsicHeight::new())).child(leaf())
     }),
     ("RenderConstrainedOverflowBox", || {
         box_node(RenderConstrainedOverflowBox::centered()).child(leaf())

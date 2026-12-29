@@ -3,6 +3,10 @@
 //!
 //! Each row was taken from the object as it was before its layout and its answers became one body,
 //! so a row that moves is either a type the ADR lists, with the reason beside it, or a defect.
+//! Three have moved: "a widest" and the two "limited" over words say at an open width how high the
+//! words are in the width the box lays them out in, and said it of one line before.
+
+use std::fmt::Write;
 
 use flui_foundation::Leaf;
 use flui_foundation::geometry::{EdgeInsets, Size};
@@ -18,6 +22,7 @@ use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{
     BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext,
 };
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::testing::{BoxQueryRun, RenderTester, TreeNode, box_node};
 use flui_rendering::traits::{RenderBox, TextBaseline};
@@ -150,11 +155,13 @@ fn answers(name: &str, node: impl Fn() -> TreeNode) -> String {
             format!("{}x{} {line}", size.width, size.height)
         })
         .collect();
-        lines.push_str(&format!(
-            "{name} over {over}: {} | {}\n",
+        writeln!(
+            lines,
+            "{name} over {over}: {} | {}",
             along.join(" ; "),
             within.join(" ; ")
-        ));
+        )
+        .expect("a string takes every line");
     }
     lines
 }
@@ -165,21 +172,25 @@ fn the_content_sizes_of_a_family_are_pinned() {
     let square = AspectRatioFactor::SQUARE;
     let wide = AspectRatioFactor::new_unchecked(2.0);
     let limits = |least_w, most_w, least_h, most_h| {
-        RenderConstrainedBox::new(BoxConstraints::new(least_w, most_w, least_h, most_h))
+        Mounted::new(RenderConstrainedBox::new(BoxConstraints::new(
+            least_w, most_w, least_h, most_h,
+        )))
     };
     let answers = [
         answers("padding", || {
-            box_node(RenderPadding::new(EdgeInsets::new(1.0, 2.0, 3.0, 4.0)))
+            box_node(Mounted::new(RenderPadding::new(EdgeInsets::new(
+                1.0, 2.0, 3.0, 4.0,
+            ))))
         }),
         answers("align", || {
-            box_node(RenderAlign::new(Alignment::BOTTOM_RIGHT))
+            box_node(Mounted::new(RenderAlign::new(Alignment::BOTTOM_RIGHT)))
         }),
         answers("align with factors", || {
-            box_node(
+            box_node(Mounted::new(
                 RenderAlign::new(Alignment::CENTER)
                     .with_width_factor(2.0)
                     .with_height_factor(0.5),
-            )
+            ))
         }),
         answers("no limits", || box_node(limits(0.0, INF, 0.0, INF))),
         answers("tight limits", || box_node(limits(70.0, 70.0, 30.0, 30.0))),
@@ -187,36 +198,47 @@ fn the_content_sizes_of_a_family_are_pinned() {
         answers("a narrowest", || box_node(limits(120.0, INF, 25.0, INF))),
         answers("expanded limits", || box_node(limits(INF, INF, 0.0, INF))),
         answers("limited", || {
-            box_node(RenderLimitedBox::new(Some(40.0), Some(15.0)))
+            box_node(Mounted::new(RenderLimitedBox::new(Some(40.0), Some(15.0))))
         }),
         answers("limited in width", || {
-            box_node(RenderLimitedBox::new(Some(40.0), None))
+            box_node(Mounted::new(RenderLimitedBox::new(Some(40.0), None)))
         }),
-        answers("a square", || box_node(RenderAspectRatio::new(square))),
+        answers("a square", || {
+            box_node(Mounted::new(RenderAspectRatio::new(square)))
+        }),
         answers("twice as wide as high", || {
-            box_node(RenderAspectRatio::new(wide))
+            box_node(Mounted::new(RenderAspectRatio::new(wide)))
         }),
         answers("half the width", || {
-            box_node(RenderFractionallySizedBox::new().with_width_factor(half))
+            box_node(Mounted::new(
+                RenderFractionallySizedBox::new().with_width_factor(half),
+            ))
         }),
         answers("half of both", || {
-            box_node(
+            box_node(Mounted::new(
                 RenderFractionallySizedBox::new()
                     .with_width_factor(half)
                     .with_height_factor(half)
                     .with_alignment(Alignment::TOP_LEFT),
-            )
+            ))
         }),
         answers("none of the height", || {
-            box_node(RenderFractionallySizedBox::new().with_height_factor(FractionFactor::ZERO))
+            box_node(Mounted::new(
+                RenderFractionallySizedBox::new().with_height_factor(FractionFactor::ZERO),
+            ))
         }),
         answers("its width", || {
-            box_node(RenderIntrinsicWidth::unconstrained())
+            box_node(Mounted::new(RenderIntrinsicWidth::unconstrained()))
         }),
         answers("its width in steps", || {
-            box_node(RenderIntrinsicWidth::new(Some(30.0), Some(7.0)))
+            box_node(Mounted::new(RenderIntrinsicWidth::new(
+                Some(30.0),
+                Some(7.0),
+            )))
         }),
-        answers("its height", || box_node(RenderIntrinsicHeight::new())),
+        answers("its height", || {
+            box_node(Mounted::new(RenderIntrinsicHeight::new()))
+        }),
     ]
     .concat();
     assert_eq!(answers, ANSWERS, "the answers now:\n{answers}");
@@ -233,15 +255,15 @@ no limits over words: w 20 100 h 10 10 ; w 20 100 h 20 20 | 100x10 8 ; 50x20 8 ;
 no limits over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
 tight limits over words: w 70 70 h 30 30 ; w 70 70 h 30 30 | 70x30 8 ; 50x30 8 ; 70x30 8 ; 150x30 8 ; 60x60 8
 tight limits over nothing: w 70 70 h 30 30 ; w 70 70 h 30 30 | 70x30 - ; 50x30 - ; 70x30 - ; 150x30 - ; 60x60 -
-a widest over words: w 20 40 h 10 10 ; w 20 40 h 20 20 | 40x30 8 ; 40x30 8 ; 40x30 8 ; 150x10 8 ; 60x60 8
+a widest over words: w 20 40 h 30 30 ; w 20 40 h 20 20 | 40x30 8 ; 40x30 8 ; 40x30 8 ; 150x10 8 ; 60x60 8
 a widest over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
 a narrowest over words: w 120 120 h 25 25 ; w 120 120 h 25 25 | 120x25 8 ; 50x25 8 ; 120x25 8 ; 150x25 8 ; 60x60 8
 a narrowest over nothing: w 120 120 h 25 25 ; w 120 120 h 25 25 | 120x25 - ; 50x25 - ; 120x25 - ; 150x25 - ; 60x60 -
 expanded limits over words: w 20 100 h 10 10 ; w 20 100 h 20 20 | infx10 8 ; 50x20 8 ; 300x10 8 ; 150x10 8 ; 60x60 8
 expanded limits over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | infx0 - ; 50x0 - ; 300x0 - ; 150x0 - ; 60x60 -
-limited over words: w 20 100 h 10 10 ; w 20 100 h 20 20 | 40x15 8 ; 50x15 8 ; 100x10 8 ; 150x10 8 ; 60x60 8
+limited over words: w 20 100 h 30 30 ; w 20 100 h 20 20 | 40x15 8 ; 50x15 8 ; 100x10 8 ; 150x10 8 ; 60x60 8
 limited over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
-limited in width over words: w 20 100 h 10 10 ; w 20 100 h 20 20 | 40x30 8 ; 50x20 8 ; 100x10 8 ; 150x10 8 ; 60x60 8
+limited in width over words: w 20 100 h 30 30 ; w 20 100 h 20 20 | 40x30 8 ; 50x20 8 ; 100x10 8 ; 150x10 8 ; 60x60 8
 limited in width over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
 a square over words: w 20 100 h 10 10 ; w 50 50 h 50 50 | 0x0 8 ; 50x50 8 ; 200x200 8 ; 150x150 8 ; 60x60 8
 a square over nothing: w 0 0 h 0 0 ; w 50 50 h 50 50 | 0x0 - ; 50x50 - ; 200x200 - ; 150x150 - ; 60x60 -

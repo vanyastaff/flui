@@ -363,8 +363,8 @@ pub fn harness_flex_hit_with_negative_spacing_tests_every_child() {
         box_node(RenderFlex::row())
             .label("flex")
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("first"))
-            .child(box_node(RenderPadding::all(20.0)).label("second"))
-            .child(box_node(RenderPadding::all(20.0)).label("third")),
+            .child(box_node(Mounted::new(RenderPadding::all(20.0))).label("second"))
+            .child(box_node(Mounted::new(RenderPadding::all(20.0))).label("third")),
     )
     .with_size(Size::new(300.0, 80.0))
     .run_layout();

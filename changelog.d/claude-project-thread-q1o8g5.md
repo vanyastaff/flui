@@ -44,6 +44,12 @@
 - **`flui-view`**: `ConfiguredView`, a render view that answers what its render object is configured
   with, in place of a function that creates it and one that updates it. `unmounted` releases what
   `configure` registered, and the targets registered by an update that panics are withdrawn.
+- **`flui-rendering`**: `layout::BoxLayout`, the layout of a box of one child in one body. The walk
+  runs it to lay the box out and to answer an intrinsic size, a dry layout and a dry baseline, so a
+  size asked is the size taken. The body is given a `Room`, whose `limit` tells no limit from a
+  question about the content, and with the kind of children `One` a `Kid`, which is laid out once,
+  has a size only then, and is hidden unless it is placed. The hook `same_room` names two rooms the
+  box cannot tell apart.
 
 ### Changed
 
@@ -129,6 +135,10 @@
   `RenderIgnorePointer`.
 - **`flui-rendering`**: a sliver that answers `joins_hits_below` joins the path of a hit below it, as a
   box does.
+- **`flui-objects`**: `RenderPadding`, `RenderAlign`, `RenderConstrainedBox`, `RenderLimitedBox`,
+  `RenderAspectRatio`, `RenderFractionallySizedBox`, `RenderIntrinsicWidth` and
+  `RenderIntrinsicHeight` are configurations, mounted as `Mounted::new(RenderPadding::new(insets))`
+  and changed by `Mounted::update`.
 
 ### Fixed
 
@@ -169,6 +179,11 @@
   former ones come back, not served the layout from before the failure.
 - **`flui-widgets`**: a `Listener` whose captured value panics when it is dropped still releases the
   rest of its claims.
+- **`flui-objects`**: a `RenderConstrainedBox` and a `RenderLimitedBox` answer how high
+  they would be with their child at the width they lay it out at, not at the width they were asked at,
+  so an intrinsic height above a text held to a width is the height the text takes.
+- **`flui-rendering`**: a box whose parent laid it out and left it out of the picture lends the parent
+  no baseline.
 
 ### Removed
 
@@ -223,3 +238,6 @@
   create_default_parent_data}`. `RenderObject::sized_by_parent` goes too: an object that answered `true`
   was a relayout boundary under loose constraints, and now only tight constraints or the root make one.
 - **`flui-rendering`**: `RenderAbstractViewport`, `RevealedOffset` and further items without a caller.
+- **`flui-objects`**: `RenderCenter`, in place of which stands `RenderAlign::new(Alignment::CENTER)`,
+  with `with_width_factor` and `with_height_factor`.
+- **`flui-objects`**: the setters of the eight boxes of one child that are configurations now.

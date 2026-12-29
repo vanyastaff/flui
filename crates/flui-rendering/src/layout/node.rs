@@ -1,8 +1,8 @@
-//! The two protocols of a node whose one child takes its place.
+//! A configuration as a node of the two protocols.
 
 use std::any::TypeId;
 
-use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Axis, Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, Single};
 use flui_interaction::events::PointerKind;
@@ -10,16 +10,14 @@ use flui_layer::TrackTime;
 use flui_painting::paint::Clip;
 use flui_semantics::SemanticsConfiguration;
 
+use super::box_layout::{Commit, Question, Walk};
+use super::children::InBox;
 use super::hooks::Outside;
-use super::{Boundary, Hit, Line, Mounted, Render, Shown, Targets, Through};
+use super::{Boundary, BoxLayout, End, Hit, Line, Mounted, Render, Room, Shown, Targets, Through};
 use crate::constraints::{BoxConstraints, SliverGeometry};
-use crate::context::proxy_queries::{
-    forward_dry_baseline, forward_dry_layout, forward_max_intrinsic_height,
-    forward_max_intrinsic_width, forward_min_intrinsic_height, forward_min_intrinsic_width,
-};
 use crate::context::{
     BoxDryBaselineContext, BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext,
-    BoxLayoutContext, FragmentRecorder, PaintContext, SliverHitTestContext, SliverLayoutContext,
+    FragmentRecorder, PaintContext, SliverHitTestContext, SliverLayoutContext,
 };
 use crate::input_regions::InputRegionSink;
 use crate::parent_data::{BoxParentData, SliverPhysicalParentData};
@@ -34,13 +32,24 @@ impl<T: Render> Mounted<T> {
         Shown::new(self.configuration(), size)
     }
 
-    /// The size of a box without a child.
-    fn size_alone(&self, constraints: BoxConstraints) -> Size {
-        if T::HOOKS.fills_without_child && !self.is_offstage() {
-            constraints.biggest()
-        } else {
-            constraints.smallest()
+    /// The size of a box in `room`, by one run of its layout over `count` children.
+    fn size_in(&self, room: Room, walk: &dyn Walk, count: usize) -> RenderResult<Size>
+    where
+        T: BoxLayout,
+    {
+        let size = self
+            .configuration()
+            .layout(room, T::Children::lend(walk, count))?;
+        // Out of the picture the child is laid out as it would be shown, and takes no room.
+        if self.is_offstage() {
+            return Ok(room.clamp(Size::ZERO));
         }
+        // The size of the child itself is in the room, unless its layout failed: what stands in
+        // for it stays as it is.
+        if T::Children::PASSES_QUESTIONS_ON && count > 0 {
+            return Ok(size);
+        }
+        Ok(room.clamp(size))
     }
 
     /// The clip that cuts the node now; `None` without the hook, and at [`Clip::None`].
@@ -224,24 +233,21 @@ macro_rules! answers_of_both_protocols {
     };
 }
 
-impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
+impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
     answers_of_both_protocols!();
 
     fn perform_layout_raw(
         &mut self,
         ctx: &mut <BoxProtocol as Protocol>::ErasedLayoutContext<'_>,
     ) -> RenderResult<Size> {
-        let mut ctx = BoxLayoutContext::<Single, BoxParentData>::from_erased(ctx);
-        let constraints = *ctx.constraints();
-        if ctx.child_count() == 0 {
-            return Ok(self.size_alone(constraints));
+        let room = Room::from(ctx.constraints());
+        let count = ctx.child_count();
+        // Hidden until the body places it, laid out or not.
+        for slot in 0..count {
+            ctx.leave_out_child(slot);
         }
-        // A child nobody positions stands at the origin.
-        let size = ctx.layout_child(0, constraints)?;
-        if self.is_offstage() {
-            return Ok(constraints.smallest());
-        }
-        Ok(size)
+        let walk = Commit::new(ctx, self.configuration().kind());
+        self.size_in(room, &walk, count)
     }
 
     fn hit_test_raw(
@@ -266,7 +272,7 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
         {
             return HitTestOutcome::miss();
         }
-        let mut hit_child = || child_count > 0 && ctx.hit_test_child_at_offset(0, Offset::ZERO);
+        let mut hit_child = || child_count > 0 && ctx.hit_test_child_at_layout_offset(0);
         if !in_size {
             return HitTestOutcome::from_hit(self.hit().asks_child && hit_child());
         }
@@ -302,21 +308,59 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
             .and_then(|hit_area| hit_area(&self.shown(size), kind))
     }
 
+    fn constraints_hold(
+        &self,
+        cached_constraints: &BoxConstraints,
+        cached_size: &Size,
+        incoming_constraints: &BoxConstraints,
+    ) -> bool {
+        T::HOOKS.same_room.is_some_and(|same_room| {
+            incoming_constraints.is_satisfied_by(*cached_size)
+                && same_room(
+                    self.configuration(),
+                    Room::from(*cached_constraints),
+                    Room::from(*incoming_constraints),
+                )
+        })
+    }
+
+    fn takes_rooms(&self) -> bool {
+        true
+    }
+
+    fn content_size_raw(
+        &self,
+        room: Room,
+        ctx: &mut BoxDryLayoutContext<'_>,
+    ) -> RenderResult<Size> {
+        let count = ctx.child_count();
+        self.size_in(room, &Question::new(ctx.route()), count)
+    }
+
+    /// The intrinsic as an old parent reads it: the content along one axis, tight across at the
+    /// extent, or open across at infinity (ADR-0521 §8).
     fn intrinsic_raw(
         &self,
         dimension: IntrinsicDimension,
         extent: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> RenderResult<f64> {
-        if self.is_offstage() {
-            return Ok(0.0);
+        let count = ctx.child_count();
+        if T::Children::PASSES_QUESTIONS_ON && count > 0 && !self.is_offstage() {
+            return ctx.child_intrinsic(0, dimension, extent);
         }
-        match dimension {
-            IntrinsicDimension::MinWidth => forward_min_intrinsic_width(ctx, extent),
-            IntrinsicDimension::MaxWidth => forward_max_intrinsic_width(ctx, extent),
-            IntrinsicDimension::MinHeight => forward_min_intrinsic_height(ctx, extent),
-            IntrinsicDimension::MaxHeight => forward_max_intrinsic_height(ctx, extent),
+        let (axis, end) = match dimension {
+            IntrinsicDimension::MinWidth => (Axis::Horizontal, End::Least),
+            IntrinsicDimension::MaxWidth => (Axis::Horizontal, End::Most),
+            IntrinsicDimension::MinHeight => (Axis::Vertical, End::Least),
+            IntrinsicDimension::MaxHeight => (Axis::Vertical, End::Most),
+        };
+        let mut room = Room::from(BoxConstraints::UNCONSTRAINED).asking(axis, end);
+        if extent.is_finite() {
+            room = room.give(axis.opposite(), extent..=extent);
         }
+        let size = self.size_in(room, &Question::new(ctx.route()), count)?;
+        Ok(axis.select_size(size))
     }
 
     fn dry_layout_raw(
@@ -324,13 +368,8 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
         constraints: BoxConstraints,
         ctx: &mut BoxDryLayoutContext<'_>,
     ) -> RenderResult<Size> {
-        if self.is_offstage() {
-            return Ok(constraints.smallest());
-        }
-        if ctx.child_count() == 0 {
-            return Ok(self.size_alone(constraints));
-        }
-        forward_dry_layout(constraints, ctx)
+        let count = ctx.child_count();
+        self.size_in(Room::from(constraints), &Question::new(ctx.route()), count)
     }
 
     fn dry_baseline_raw(
@@ -339,13 +378,13 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
         baseline: TextBaseline,
         ctx: &mut BoxDryBaselineContext<'_>,
     ) -> RenderResult<Option<f64>> {
-        if self.is_offstage() {
+        let count = ctx.child_count();
+        if self.is_offstage() || matches!(T::HOOKS.line, Line::None) || count == 0 {
             return Ok(None);
         }
-        match T::HOOKS.line {
-            Line::Child => forward_dry_baseline(constraints, baseline, ctx),
-            Line::None => Ok(None),
-        }
+        let question = Question::new(ctx.route());
+        self.size_in(Room::from(constraints), &question, count)?;
+        question.line_of_child(baseline)
     }
 
     fn forwards_baseline_to_only_child(&self) -> bool {

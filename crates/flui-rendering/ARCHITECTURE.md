@@ -20,7 +20,7 @@ residency; offsets expose no unused implicit-scrolling policy flag
 | Box protocol | [`src/protocol/box_protocol.rs`](src/protocol/box_protocol.rs), [`src/parent_data/box_parent_data.rs`](src/parent_data/box_parent_data.rs) | `BoxConstraints`, `BoxParentData`, `Size`-based geometry. |
 | Sliver protocol | [`src/protocol/sliver_protocol.rs`](src/protocol/sliver_protocol.rs), [`src/parent_data/sliver_parent_data.rs`](src/parent_data/sliver_parent_data.rs) | Sliver protocol for scrollable layout. |
 | Child storage | [`src/storage/links.rs`](src/storage/links.rs) | Single-child + variable-children storage; the parent stores `Vec<RenderId>`. |
-| Render objects written as a configuration | [`src/layout.rs`](src/layout.rs), [`src/layout/`](src/layout/) | `Render`, the derived `RenderConfig`, `Hooks` and `Mounted`, the node the tree holds. One kind of children is built, `Through` ([ADR-0521](../../docs/adr/ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)). |
+| Render objects written as a configuration | [`src/layout.rs`](src/layout.rs), [`src/layout/`](src/layout/) | `Render`, the derived `RenderConfig`, `Hooks` and `Mounted`, the node the tree holds. Two kinds of children are built, `Through` and `One`, whose layout is one `BoxLayout` body ([ADR-0521](../../docs/adr/ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)). |
 | Concrete render objects | [`flui-objects`](../flui-objects/src/) crate | `Padding`, `Center`, `ColoredBox`, `Flex`, `Opacity`, `SizedBox`, `Transform`, …; this crate keeps only the protocol/pipeline machinery. |
 | Compositing layers | `flui-layer` crate | A sibling crate per the layered DAG ([`docs/architecture.md`](../../docs/architecture.md)). |
 
@@ -149,6 +149,29 @@ fields that differ and leaves what they replaced in its argument; the element of
 `flui_view::ConfiguredView` drops that after the object is back in the tree and the impact applied,
 since a `Drop` is user code. `tests/configured_objects.rs` holds the update and the node of both
 trees, `a_replaced_configuration_drops_after_the_update_is_applied` in `flui-view` the order.
+
+### A box of one child writes its layout once
+
+A box that gives its child another room than its own, or another place, has `Children =
+One<BoxProtocol>` and one body, `BoxLayout::layout(&self, Room, Option<Kid>)` (ADR-0521 §1, §2). The
+walk runs it to lay the box out, and with another `Walk` behind the child to answer an intrinsic size,
+a dry layout and a dry baseline. A question is a `Room` whose upper limit along an axis is
+`Limit::Content`, which `Room::limit` answers apart from no limit at all, so a body cannot take a
+question for an infinite width.
+
+- **A child is a token.** `Kid::layout` takes it and gives a `Laid`, which alone has a size;
+  `Laid::place` takes that. The walk hides every child before the body runs and shows it when it is
+  placed, so one dropped at either step is not painted, hit, described or read for a baseline
+  (`a_child_that_is_not_placed_is_hidden`). The generation of the layout that hid it is stamped on the
+  child too, since a child no layout has placed is otherwise taken for a shown one.
+- **A question leaves nothing.** The body has `&self` and no context, so a run has nothing to undo
+  (`a_question_answers_what_the_layout_does_and_leaves_nothing`).
+- **A box's own limits stay with it.** `Room::within` records them on an axis that asks, `clamp` obeys
+  them, and `Kid::layout` drops them before the child sees its room.
+- **Between the two forms** an old parent asks a configuration through the old queries. A
+  configuration asks an old child its intrinsic size along the axis asked and its dry layout across
+  that; it does not ask at all across a room that leaves no choice, which a child without a dry layout
+  could not answer.
 
 ### Single-child baseline forwarding uses committed layout edges
 

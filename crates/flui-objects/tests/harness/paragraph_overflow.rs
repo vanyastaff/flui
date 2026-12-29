@@ -19,6 +19,7 @@ use flui_painting::styling::Color;
 use flui_painting::typography::{TextOverflow, TextPosition, TextSpan, TextStyle};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{
     BoxQueryRun as _, FrameRun, Probe, RenderTester, SemanticsRun, box_node, update_render_object,
 };
@@ -361,7 +362,7 @@ pub(super) fn harness_paragraph_reads_a_hidden_link_in_its_place() {
         let paragraph = unwrapped(text.clone(), overflow).with_link_routes(routes(&lane, [7, 8]));
         let within = |width: f64| BoxConstraints::new(0.0, width, 0.0, 100.0);
         let run = RenderTester::mount(
-            box_node(RenderConstrainedBox::new(within(whole + 1.0)))
+            box_node(Mounted::new(RenderConstrainedBox::new(within(whole + 1.0))))
                 .label("box")
                 .child(box_node(paragraph).label("text")),
         )
@@ -386,8 +387,8 @@ pub(super) fn harness_paragraph_reads_a_hidden_link_in_its_place() {
         assert_eq!(texts(&before), read(true), "{overflow:?}: all of it shown");
 
         let id = run.id("box");
-        let run = run.edit_and_run_again::<RenderConstrainedBox>(id, |parent| {
-            let _ = parent.set_additional_constraints(within(whole * 0.45));
+        let run = run.edit_and_run_again::<Mounted<RenderConstrainedBox>>(id, |parent| {
+            let _ = parent.update(&mut RenderConstrainedBox::new(within(whole * 0.45)));
         });
         let after = stretches(&run);
         assert_eq!(
