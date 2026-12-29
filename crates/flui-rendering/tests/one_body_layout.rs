@@ -677,6 +677,10 @@ fn a_room_keeps_its_question_through_what_is_done_to_it() {
         width(room.deflate(EdgeInsets::all(60.0))),
         (0.0, Limit::At(0.0))
     );
+    let grown = |by| width(room.deflate(EdgeInsets::new(0.0, 0.0, 0.0, -by)));
+    assert_eq!(grown(30.0), (50.0, Limit::At(130.0)));
+    let most = f64::MAX;
+    assert_eq!(grown(most), (most, Limit::At(most)), "an end stays one");
     assert_eq!(width(room.loosen()), (0.0, Limit::At(100.0)));
     let own = room.within(Axis::Horizontal, 5.0..=50.0);
     assert_eq!(width(own), (20.0, Limit::At(50.0)));

@@ -33,6 +33,8 @@
   with the motion track that may draw it alone. All the ticks before a frame cost one read of the
   animation, and a changed value marks what `#[affects(..)]` of the field names. `layout::Sampled` is a
   value that can be read so and `layout::Track` a track; `RenderObject::sample_animations` reads them.
+  A value may move the layout: such a change is read before a layout alone, and a tick later in the
+  frame waits for the next one. `Tracked::with_fallback` is what stands until the first usable value.
 - **`flui-rendering`**: the hook `offstage`, for a wrapper that takes itself and its child out of the
   picture and keeps the child laid out.
 - **`flui-rendering`**: a field of a configuration can be a configuration itself: `#[affects(part)]`
@@ -156,6 +158,10 @@
   is asked for, so a box can forward one kind and place the other.
 - **`flui-objects`**: a box turned by no quarter, or by a whole turn, and a `RenderFittedBox` that
   only moves its child paint without a layer of their own.
+- **`flui-objects`**: `RenderAnimatedAlign` and `RenderAnimatedInset` are configurations: `new` takes the
+  `Rc<dyn Animation<_>>` itself, and that of the inset the clip as well. `RenderAnimatedSizeFactor` is the
+  box as large along one axis as its child times an animated factor, which the former had as a mode.
+- **`flui-widgets`**: `AlignTransition`, `SizeTransition` and `PositionedTransition` have no state.
 - **`flui-objects`**: a `RenderRotatedBox` is hit inside its size alone, as a padding is: a child that
   shows itself elsewhere is out of its reach there. A child fitted into a box without an area is not
   announced to assistive technology, as it is not seen.

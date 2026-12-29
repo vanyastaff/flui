@@ -2,6 +2,7 @@ mod align;
 mod animated_align;
 mod animated_inset;
 mod animated_size;
+mod animated_size_factor;
 mod aspect_ratio;
 mod baseline;
 mod column_content;
@@ -53,9 +54,10 @@ mod wrap_split;
 // `shifted_box` is intentionally excluded — AligningShiftedBox is pub(crate)
 // plumbing of the boxes that place one child.
 pub use align::*;
-pub use animated_align::{AlignMotion, RenderAnimatedAlign};
+pub use animated_align::RenderAnimatedAlign;
 pub use animated_inset::RenderAnimatedInset;
 pub use animated_size::*;
+pub use animated_size_factor::RenderAnimatedSizeFactor;
 pub use aspect_ratio::*;
 pub use baseline::*;
 pub use column_content::ColumnContent;

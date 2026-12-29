@@ -4,20 +4,26 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use flui_animation::{Animation, AnimationStatus, ConstantAnimation, StatusObserver};
-use flui_foundation::geometry::Size;
+use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect};
-use flui_foundation::panic::{FirstPanic, catch};
+use flui_foundation::panic::catch;
 use flui_foundation::{
-    ChangeNotifier, Listenable, ListenerCallback, ListenerObserver, RenderId, Subscription,
+    ChangeNotifier, Listenable, ListenerCallback, ListenerObserver, RenderId, SlotSet, Subscription,
 };
 use flui_layer::{CubicBezier, CubicBezierTrack, MotionTrack, TrackTime};
 use flui_objects::RenderColoredBox;
+use flui_rendering::RenderResult;
 use flui_rendering::RenderUpdateImpact as Impact;
-use flui_rendering::layout::{Hooks, Mounted, Reading, Render, RenderConfig, Through, Tracked};
-use flui_rendering::pipeline::PipelineOwner;
+use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::{
+    BoxLayout, Hooks, KidsOf, Mounted, One, Reading, Render, RenderConfig, Room, Sampling, Through,
+    Tracked,
+};
+use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::inspect::opacity_alphas_at;
 use flui_rendering::testing::{Probe, RenderTester, SceneHost, box_node};
@@ -262,34 +268,153 @@ fn an_update_reads_no_animation_it_already_shows_and_shows_no_value_it_cannot_us
     assert_eq!(values(&mut owner, node), (0.8, 1.0));
 }
 
-/// A value may be read after the layout of a frame, so none may move one.
-#[test]
-#[should_panic(expected = "a change of a tracked field marks a layout")]
-fn a_change_that_marks_a_layout_is_refused() {
-    #[derive(RenderConfig)]
-    struct Widening {
-        #[affects(by = widen)]
-        width: Tracked<f64>,
-    }
-    fn widen(
-        _: Reading<'_, f64, std::convert::Infallible>,
-        _: Reading<'_, f64, std::convert::Infallible>,
-    ) -> Impact {
-        Impact::LAYOUT
-    }
-    impl Inspect for Widening {
-        fn kind(&self) -> &'static str {
-            "Widening"
-        }
+/// As wide as one animation says, and seen through another.
+#[derive(RenderConfig)]
+struct Bar {
+    #[affects(layout)]
+    width: Tracked<f64>,
+    #[affects(layer)]
+    light: Tracked<f64>,
+}
 
-        fn inspect(&self, _out: &mut Fields<'_>) {}
+impl Inspect for Bar {
+    fn kind(&self) -> &'static str {
+        "Bar"
     }
-    impl Render for Widening {
-        type Children = Through;
-        const HOOKS: Hooks<Self> = Hooks::<Self>::NONE;
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl Render for Bar {
+    type Children = One<BoxProtocol>;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.effects(|shown| {
+        PaintEffects::NONE.with_opacity(PaintOpacity::new(*shown.node.light.value()))
+    });
+}
+
+impl BoxLayout for Bar {
+    fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+        let size = room.clamp(Size::new(*self.width.value(), 10.0));
+        if let Some(child) = child {
+            child.overlay(room, |_| Offset::ZERO)?;
+        }
+        Ok(size)
     }
-    let width = Tracked::new(Rc::new(Dial::at(2.0)) as Rc<dyn Animation<f64>>);
-    let _ = owner().insert::<BoxProtocol>(Box::new(Mounted::new(Widening { width })));
+}
+
+/// A tick inside a frame that would move the layout is left for the next one, with no phase between
+/// showing it, while the other animations of the node are read.
+#[test]
+fn a_value_that_moves_the_layout_waits_for_the_next_layout() {
+    let (width, light) = (Dial::at(20.0), Dial::at(0.5));
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(Bar {
+            width: Tracked::new(Rc::new(width.clone())),
+            light: Tracked::new(Rc::new(light.clone())),
+        }))
+        .label("bar")
+        .child(box_node(RenderColoredBox::red(10.0, 10.0))),
+    )
+    .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+    .with_semantics_enabled()
+    .run_layout();
+    let bar = run.id("bar");
+    let shown = |owner: &PipelineOwner| {
+        let node = owner.render_tree().get(bar).expect("the bar is mounted");
+        let size = node.as_box().and_then(|node| node.state().geometry());
+        let bar = owner
+            .render_object::<Mounted<Bar>>(bar)
+            .expect("the node is a bar")
+            .configuration();
+        (*bar.width.value(), size.expect("laid out").width)
+    };
+    let owner = run.owner_mut();
+    assert_eq!(shown(owner), (20.0, 20.0));
+
+    width.turn(30.0);
+    light.turn(0.25);
+    let (painted, tree) = SceneHost::new().drive(owner, |owner, writer| {
+        owner.layout_pass().into_paint().run_paint(writer)
+    });
+    painted.expect("painted");
+    let tree = tree.expect("a first frame");
+    assert_eq!(opacity_alphas_at(&tree, TrackTime::REST), [0.25]);
+    assert_eq!(shown(owner), (20.0, 20.0), "before the paint");
+    owner
+        .layout_pass()
+        .into_paint()
+        .into_semantics()
+        .run_semantics()
+        .expect("described");
+    assert_eq!(shown(owner), (20.0, 20.0), "before the semantics");
+    assert!(owner.has_pending_invalidations(), "and still asked for");
+
+    owner.drain_pending_dirty();
+    owner.layout_pass().run_layout().expect("laid out");
+    assert_eq!(shown(owner), (30.0, 30.0));
+    assert!(!owner.has_pending_invalidations());
+}
+
+/// A value the animation has not given yet stands at the fallback, which an update brings no more.
+#[test]
+fn a_fallback_stands_until_the_first_usable_value() {
+    let (width, light) = (Dial::at(f64::NAN), Dial::at(1.0));
+    let bar = |fallback| Bar {
+        width: Tracked::new(Rc::new(width.clone())).with_fallback(fallback),
+        light: Tracked::new(Rc::new(light.clone())),
+    };
+    let shown = |owner: &PipelineOwner, node| {
+        let bar = owner.render_object::<Mounted<Bar>>(node);
+        *bar.expect("the node is a bar")
+            .configuration()
+            .width
+            .value()
+    };
+    let mut owner = owner();
+    let node = owner.insert::<BoxProtocol>(Box::new(Mounted::new(bar(7.0))));
+    owner.drain_pending_dirty();
+    assert_eq!(shown(&owner, node), 7.0);
+    let _ = owner
+        .update_render_object::<Mounted<Bar>>(node, |shown| shown.update(&mut bar(8.0)))
+        .expect("the node is mounted");
+    assert_eq!(shown(&owner, node), 7.0);
+    width.turn(3.0);
+    owner.drain_pending_dirty();
+    assert_eq!(shown(&owner, node), 3.0);
+}
+
+/// A tick whose wake failed keeps the read it asked for, and the next one wakes again.
+#[test]
+fn a_tick_whose_wake_failed_is_not_lost() {
+    let (opacity, told) = (Dial::at(0.5), Dial::at(1.0));
+    let mut owner = owner();
+    let node = mounted(&mut owner, fading(&opacity, &told));
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&wakes);
+    owner.set_on_need_visual_update(move || {
+        assert_ne!(counted.fetch_add(1, Relaxed), 0, "the first wake fails");
+    });
+    assert!(catch(|| opacity.turn(0.6)).is_err());
+    assert!(owner.has_pending_invalidations());
+    opacity.turn(0.6);
+    assert_eq!(wakes.load(Relaxed), 2, "the same value wakes again");
+    owner.drain_pending_dirty();
+    assert_eq!(values(&mut owner, node), (0.6, 1.0));
+}
+
+/// A driver that asks which layouts are left counts a tick nobody has read: it may ask for one.
+#[test]
+fn a_driver_notes_a_node_whose_animation_ticked() {
+    let (opacity, told) = (Dial::at(0.5), Dial::at(1.0));
+    let mut owner = owner();
+    let node = mounted(&mut owner, fading(&opacity, &told));
+    let pipeline = PipelineCell::new(owner);
+    let mut asked = SlotSet::new();
+    assert!(!pipeline.note_layout_marks(&mut asked));
+    opacity.turn(0.6);
+    assert!(pipeline.note_layout_marks(&mut asked));
+    assert!(!pipeline.note_layout_marks(&mut asked), "noted before");
+    assert_eq!(asked.as_slice(), [node]);
 }
 
 /// What a node answers the drain: the marks of the fields whose value changed, and of no other.
@@ -300,9 +425,9 @@ fn a_changed_value_marks_what_its_field_affects() {
     let mut sample = |of_opacity, of_told| {
         opacity.0.value.set(of_opacity);
         told.0.value.set(of_told);
-        let mut failure = FirstPanic::new();
-        let impact = RenderObject::<BoxProtocol>::sample_animations(&mut node, &mut failure);
-        assert!(!failure.is_held());
+        let mut sampling = Sampling::before_layout();
+        let impact = RenderObject::<BoxProtocol>::sample_animations(&mut node, &mut sampling);
+        sampling.finish();
         impact
     };
     let _ = sample(0.5, 1.0);
@@ -607,9 +732,9 @@ fn a_part_reads_its_animations_and_settles_its_tracks() {
         read.expect("the node was read")
     };
     let sample = |panel: &mut Mounted<Panel>| {
-        let mut failure = FirstPanic::new();
-        let impact = RenderObject::<BoxProtocol>::sample_animations(panel, &mut failure);
-        failure.resume();
+        let mut sampling = Sampling::before_layout();
+        let impact = RenderObject::<BoxProtocol>::sample_animations(panel, &mut sampling);
+        sampling.finish();
         impact
     };
 

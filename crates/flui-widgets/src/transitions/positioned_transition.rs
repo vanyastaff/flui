@@ -1,22 +1,19 @@
 //! [`PositionedTransition`] — moves a [`Stack`](crate::Stack) child's
 //! rectangle from an [`Animation<RelativeRect>`].
 
-use flui_view::LifecycleContext;
 use std::rc::Rc;
 
-use flui_animation::{Animation, ProxyAnimation};
+use flui_animation::Animation;
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::RelativeRect;
 use flui_objects::RenderAnimatedInset;
 use flui_painting::paint::Clip;
-use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::prelude::{BuildContext, StatefulView};
+use flui_view::prelude::{BuildContext, StatelessView};
 use flui_view::{
-    BoxedView, IntoView, RenderObjectContext, RenderView, ViewExt, ViewState, impl_render_view,
+    BoxedView, ConfiguredView, IntoView, RenderObjectContext, ViewExt, impl_render_view,
 };
 
-use super::proxy_slot::ProxySlot;
 use crate::Positioned;
 
 /// Places a child of a [`Stack`](crate::Stack) at a [`RelativeRect`] (insets
@@ -48,7 +45,7 @@ use crate::Positioned;
 /// let stack = Stack::new((PositionedTransition::new(rect, card()).boxed(),));
 /// controller.forward(); // the card shrinks toward the middle
 /// ```
-#[derive(Clone, StatefulView)]
+#[derive(Clone, StatelessView)]
 pub struct PositionedTransition {
     rect: Rc<dyn Animation<RelativeRect>>,
     clip_behavior: Clip,
@@ -89,73 +86,26 @@ impl std::fmt::Debug for PositionedTransition {
     }
 }
 
-/// State for [`PositionedTransition`]: the proxy the render object listens
-/// to, kept across rebuilds so a new `rect` retargets it in place.
-#[derive(Debug)]
-pub struct PositionedTransitionState {
-    rect: ProxySlot<RelativeRect>,
-}
-
-impl ViewState<PositionedTransition> for PositionedTransitionState {
-    fn build(&self, view: &PositionedTransition, _ctx: &dyn BuildContext) -> impl IntoView {
-        Positioned::fill(AnimatedInsetView {
-            rect: self.rect.proxy(),
-            clip_behavior: view.clip_behavior,
-            child: view.child.clone(),
-        })
-    }
-
-    fn did_update_view(
-        &mut self,
-        _old_view: &PositionedTransition,
-        new_view: &PositionedTransition,
-    ) {
-        self.rect.retarget(&new_view.rect);
+impl StatelessView for PositionedTransition {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Positioned::fill(InsetView(self.clone()))
     }
 }
 
-impl StatefulView for PositionedTransition {
-    type State = PositionedTransitionState;
+/// The child of a [`PositionedTransition`] inside the box that fills its stack.
+#[derive(Clone, Debug)]
+struct InsetView(PositionedTransition);
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        PositionedTransitionState {
-            rect: ProxySlot::new(&self.rect),
-        }
-    }
-}
-
-#[derive(Clone)]
-struct AnimatedInsetView {
-    rect: ProxyAnimation<RelativeRect>,
-    clip_behavior: Clip,
-    child: BoxedView,
-}
-
-impl std::fmt::Debug for AnimatedInsetView {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("AnimatedInsetView")
-            .field("clip_behavior", &self.clip_behavior)
-            .finish_non_exhaustive()
-    }
-}
-
-impl RenderView for AnimatedInsetView {
+impl ConfiguredView for InsetView {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderAnimatedInset;
+    type Render = RenderAnimatedInset;
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut node = RenderAnimatedInset::new(self.rect.clone());
-        let _ = node.set_clip_behavior(self.clip_behavior);
-        node
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         _ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> RenderUpdateImpact {
-        render_object.set_clip_behavior(self.clip_behavior)
+        _shown: Option<&RenderAnimatedInset>,
+    ) -> RenderAnimatedInset {
+        RenderAnimatedInset::new(Rc::clone(&self.0.rect), self.0.clip_behavior)
     }
 
     fn has_children(&self) -> bool {
@@ -163,8 +113,8 @@ impl RenderView for AnimatedInsetView {
     }
 
     fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
-        visitor(&self.child);
+        visitor(&self.0.child);
     }
 }
 
-impl_render_view!(AnimatedInsetView);
+impl_render_view!(InsetView);

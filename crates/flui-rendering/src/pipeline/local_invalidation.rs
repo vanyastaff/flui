@@ -156,7 +156,8 @@ impl LocalDirtyInbox {
         !self.pending.borrow().is_empty()
     }
 
-    /// Adds each node with a pending layout mark to `asked`, and answers whether one was not in it.
+    /// Adds each node with a pending layout mark, or with an animation to read that may ask for a
+    /// layout, to `asked`, and answers whether one was not in it.
     pub(crate) fn note_layout_marks(&self, asked: &mut SlotSet<RenderId>) -> bool {
         let attachments = self.attachments.borrow();
         let mut any_new = false;
@@ -166,7 +167,7 @@ impl LocalDirtyInbox {
                 .and_then(Option::as_ref)
                 .filter(|attachment| attachment.generation == id.generation())
                 .map_or(0, |attachment| attachment.marks);
-            if marks & bit(DirtyKind::Layout) != 0 {
+            if marks & (bit(DirtyKind::Layout) | SAMPLE) != 0 {
                 any_new |= asked.insert(id);
             }
         }

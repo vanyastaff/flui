@@ -635,8 +635,9 @@ impl PipelineCell {
         self.with_mut(PipelineOwner::run_layout_alone)
     }
 
-    /// Adds each node some render object asked a layout of since the last pass
-    /// to `asked`, and answers whether one of them was not in it.
+    /// Adds each node some render object asked a layout of since the last pass, or
+    /// whose animation has ticked since and may ask for one, to `asked`, and answers
+    /// whether one of them was not in it.
     ///
     /// A frame driver asks before it takes the tree as settled: a layout left
     /// for [`Self::run_frame`] runs after the last build, so what it publishes is
