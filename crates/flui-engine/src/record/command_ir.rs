@@ -22,7 +22,7 @@ use crate::{
         PlacedGlyphInstance, RadialGradientInstance, RectInstance, ShadowInstance,
         SweepGradientInstance, TextureInstance,
     },
-    record::{run_order::RunOrder, vertex::Vertex},
+    record::{lens::PaneLens, run_order::RunOrder, vertex::Vertex},
     resources::{generation::Generation, texture_cache::TextureKey},
     shaders::keys::PipelineKey,
 };
@@ -1731,6 +1731,9 @@ pub(crate) struct BackdropOp {
     /// of the backdrop (ADR-0468); inline for the usual single step.
     pub(crate) chain: SmallVec<[ImageFilterPass; 1]>,
     pub(crate) blend: BlendMode,
+    /// How the pane bends what it shows, if it is one of glass. It is then drawn over what is there,
+    /// whatever `blend` says.
+    pub(crate) lens: Option<PaneLens>,
     /// Grouped filters read the backdrop where the first of them in an item
     /// list and pass stands.
     pub(crate) group: Option<flui_layer::BackdropGroupKey>,

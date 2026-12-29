@@ -33,7 +33,7 @@ use crate::host::{
 };
 use crate::owner::apple::MacOSLoop;
 
-use super::uti::{uti_for_format, uti_for_mime};
+use super::uti::{item_type_of, uti_for_format, uti_for_mime};
 use crate::clipboard::lane::thread::QueuedClipboard;
 
 /// macOS `NSPasteboard`-backed clipboard driven on the process's
@@ -225,7 +225,15 @@ fn read_payload(pasteboard: &NSPasteboard, ask: &ClipboardAsk) -> ClipboardPaylo
         if uti_str.is_empty() {
             continue;
         }
+        let named = |name: &str| types.iter().any(|t| t.to_string() == name);
         let uti = NSPasteboardType::from_str(uti_str);
+        // A media type of an application's own, as a drag names it.
+        let uti = match fmt {
+            ClipboardFormat::Media(mime) if !named(uti_str) => {
+                NSPasteboardType::from_str(&item_type_of(mime.as_str()))
+            }
+            _ => uti,
+        };
         if !types.iter().any(|t| *t == *uti) {
             continue;
         }

@@ -324,9 +324,9 @@ repaired by a third is caught.
 
 A test that failed without calling it names no seam by itself: the stale result is named by one
 more run of the same commit with the verb before the failed step, and no second commit is needed.
-Whether a tester's end calls it for every test is not decided here. ADR-0400 §7 fixes the end's
-checks and their order; adding one is a change to that section, made when the spec's experiments
-have its cost and its false refusals.
+A tester's end does not call it: at the end of every test it takes `flui-cupertino` 1.65 times as
+long, past the 1.25 the spec allows, and a test that fails a build on purpose or builds a new focus
+node would need a refusal of its own.
 
 No counterpart in Flutter: `debugCheckIntrinsicSizes` (`rendering/box.dart:2657`) recomputes one
 cache, the intrinsics. The departure is an addition a retained pipeline needs; it changes nothing
@@ -520,8 +520,8 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   get wrong is found by a golden or an oracle of the engine, not by `recompute`.
 - Bad, because a record's text is an interface every layer's kit keeps stable between two runs
   that are compared.
-- Neutral, because `recompute` costs a reassemble and two settles where it is called; whether
-  every test pays that at its end is the spec's experiment.
+- Neutral, because `recompute` costs a reassemble and two settles where it is called. Run at
+  every test's end it takes `flui-cupertino` 1.65 times as long, so it stays a verb.
 
 ### Confirmation
 
@@ -539,7 +539,9 @@ without the fix, and a reader checks that the test is the fixed crate's own.
 - `a_planted_stale_result_is_named_at_its_seam` (`flui-testing`), one row a defect of §3's
   table, the layout cache that outlived its input among them:
   a kit's render object or view keeps a result past its input, and `try_recompute` returns
-  `Stale` naming that seam and node. `recompute_of_a_hidden_window_is_refused`.
+  `Stale` naming that seam and node. The `Scene` row is `a_stale_scene_node_is_named_at_the_scene`:
+  no render object keeps a scene node stale, so the scene itself loses what a patch publishes.
+  `recompute_of_a_hidden_window_is_refused`.
 - The `Pixels` row of `a_planted_stale_result_is_named_at_its_seam` runs with no adapter: a
   renderer of the kit's that keeps its first image stands behind the seam.
 - The `Raster` and `Pixels` seams' tests (`Present::kept` over a run of frames against

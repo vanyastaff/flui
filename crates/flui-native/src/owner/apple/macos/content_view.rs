@@ -36,14 +36,15 @@ use std::cell::Cell;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use flui_foundation::PopupId;
 use flui_foundation::geometry::{Bounds, Point};
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::{PopupId, PressId};
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{EditCommand, TextStoreHost};
 use flui_platform::transfer::data::DragTransport;
+use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{Brightness, PlatformInput};
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak as ViewWeak};
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{
     ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
@@ -107,6 +108,13 @@ pub(crate) trait ViewInput {
     /// delivered (`acceptsFirstMouse:`); `false` only activates the window.
     fn accepts_first_mouse(&self, view: &ContentView<'_>, event: &NSEvent) -> bool;
 
+    /// The last event of the press `press`, on the view or on a popup of its window, while the press is
+    /// held; of whatever is held where `press` is `None`.
+    fn press_event(&self, press: Option<PressId>) -> Option<Retained<NSEvent>>;
+
+    /// AppKit took the held press for a drag, and sends its release to nobody: it ends as cancelled.
+    fn press_taken(&self, view: &ContentView<'_>);
+
     /// Press and release the key of `entry`, chosen from the Edit menu, through the
     /// view.
     fn press_entry(&self, view: &ContentView<'_>, entry: EditEntry);
@@ -162,7 +170,10 @@ pub(crate) trait ViewDrops {
 }
 
 /// The host's drag and drop: what its views ask, and the transport of its table's drag position.
-pub(crate) trait HostDrops: ViewDrops + DragTransport {}
+pub(crate) trait HostDrops: ViewDrops + DragTransport {
+    /// What starts the drags of the window of `view`.
+    fn drag_source(self: Rc<Self>, view: ViewWeak<FluiContentView>) -> Rc<dyn PlatformDragSource>;
+}
 
 /// The text input's part of one content view: the document AppKit's input
 /// method reads and edits through the view's `NSTextInputClient` methods, and
@@ -977,6 +988,21 @@ impl FluiContentView {
     /// The view as the parts it dispatches to reach it.
     pub(crate) fn content(&self) -> ContentView<'_> {
         ContentView { view: self }
+    }
+
+    /// The last event of the held press `press`, which AppKit starts a drag from.
+    pub(crate) fn press_event(&self, press: Option<PressId>) -> Option<Retained<NSEvent>> {
+        self.ivars().input.press_event(press)
+    }
+
+    /// What starts the drags of this view's window.
+    pub(crate) fn drag_source(this: &Retained<Self>) -> Rc<dyn PlatformDragSource> {
+        Rc::clone(&this.ivars().drops).drag_source(ViewWeak::from_retained(this))
+    }
+
+    /// AppKit took the held press for a drag.
+    pub(crate) fn press_taken(&self) {
+        self.ivars().input.press_taken(&self.content());
     }
 
     /// Ask the drops of a drag over this view or a popup of its window.

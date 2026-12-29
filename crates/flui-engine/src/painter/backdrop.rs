@@ -5,7 +5,7 @@
 //! record, and its reads and frames are planned in [`backdrop_plan`](crate::record::backdrop_plan) at lowering
 //! against the attachment's live backing.
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::{BlendMode, ImageFilter};
+use flui_painting::paint::{BlendMode, GlassLens, ImageFilter};
 use smallvec::SmallVec;
 
 use super::FramePainter;
@@ -16,6 +16,7 @@ use crate::{
     record::command_ir::{BackdropOp, DrawItem, ImageFilterPass, RecordError},
     record::filter_chain::{self, DrawnKernels},
     record::ink::PixelBox,
+    record::lens::{self, PaneLens},
 };
 
 impl FramePainter {
@@ -28,9 +29,10 @@ impl FramePainter {
         filter: &ImageFilter,
         blend: BlendMode,
         group: Option<&flui_layer::BackdropGroupKey>,
+        glass: Option<&GlassLens>,
     ) -> Result<Option<DrawnKernels>> {
         self.current_segment.recording_result()?;
-        let result = self.record_backdrop_filter_impl(bounds, filter, blend, group);
+        let result = self.record_backdrop_filter_impl(bounds, filter, blend, group, glass);
         if let Err(error) = &result {
             // Recorded where it is raised, as every recording error is: the
             // frame's latch takes a limit, and inside the entry's scope a
@@ -63,11 +65,17 @@ impl FramePainter {
         filter: &ImageFilter,
         blend: BlendMode,
         group: Option<&flui_layer::BackdropGroupKey>,
+        glass: Option<&GlassLens>,
     ) -> Result<Option<DrawnKernels>> {
         let matrix = self.current_transform_matrix().m;
-        let affine = ValidatedAffine::try_new(glam::DMat4::from_cols_array(&matrix))?;
+        let transform = glam::DMat4::from_cols_array(&matrix);
+        let affine = ValidatedAffine::try_new(transform)?;
         let bounds = self.state.fit_rect_bounds(bounds);
-        let shape = ValidatedClip::rect(bounds)?;
+        let shape = match glass {
+            Some(glass) => lens::clip_of(glass, bounds)?,
+            None => ValidatedClip::rect(bounds)?,
+        };
+        let lens = glass.and_then(|glass| PaneLens::over(glass, bounds, &transform));
         let Some(output_bounds) = affine.map_bounds(bounds)? else {
             return Ok(None);
         };
@@ -101,7 +109,7 @@ impl FramePainter {
             shape,
             affine,
             ClipOp::Intersect,
-            true,
+            glass.is_none(),
             &mut self.current_segment.budget,
             ClipLinks {
                 pool: self.state.clip_pool_mut(),
@@ -138,7 +146,12 @@ impl FramePainter {
             output_bounds,
             layer_clip_bounds,
             chain: steps,
-            blend,
+            blend: if glass.is_some() {
+                BlendMode::SrcOver
+            } else {
+                blend
+            },
+            lens,
             group: group.cloned(),
             region_pass: self.region_pass,
             ends_a_rect: false,
