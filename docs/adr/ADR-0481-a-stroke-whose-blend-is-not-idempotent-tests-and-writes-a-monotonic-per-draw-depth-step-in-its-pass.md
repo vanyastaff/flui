@@ -270,7 +270,7 @@ Why `set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)` is exact on all
   at `3840x2160`, half of `Depth32Float`). On tile-based GPUs `TRANSIENT_ATTACHMENT` with `Clear` +
   `Discard` keeps the depth buffer in tile memory.
 - An early-Z pass takes its single-sample `Depth32Float` from the same cache (ADR-0542 §2), another entry: `EarlyZ`
-  never admits a segment with tessellated geometry (`DrawSegment::early_z_has_a_pipeline_for_all`), so the two
+  never admits a segment with tessellated geometry (`is_drawn_among_occluders`), so the two
   mechanisms never share a pass.
 - **Strokes of images and programs (`FillPass::Stepped`,
   [ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §2):**
