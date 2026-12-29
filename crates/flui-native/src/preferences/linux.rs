@@ -43,6 +43,8 @@ use crate::{
 };
 
 mod settings;
+#[cfg(x11_host)]
+pub(crate) mod xsettings;
 
 use settings::{Missing, NAMESPACES, PortalSettings, Setting, SettingsReply};
 

@@ -256,9 +256,10 @@ mod x11 {
     use crate::drag::linux::x11::X11Drag;
     use crate::input::linux::x11::X11Input;
     use crate::owner::linux::x11::{
-        Doorbell, DriverConnection, HostDisplays, LoopClipboard, LoopDrag, LoopInput, LoopText,
-        PeerWindows, X11Connection, X11Host, X11Loop,
+        Doorbell, DriverConnection, HostDisplays, LoopClipboard, LoopDrag, LoopInput, LoopSettings,
+        LoopText, PeerWindows, X11Connection, X11Host, X11Loop,
     };
+    use crate::preferences::linux::xsettings::ScreenSettings;
     use crate::text::linux::x11::{X11Ime, X11Text};
     use crate::window::linux::x11::{WindowAtoms, X11Window, X11Windows};
 
@@ -306,6 +307,10 @@ mod x11 {
             signal: &Arc<OwnerSignal>,
         ) -> Arc<dyn LinuxPreferences> {
             super::portal(executor, signal, super::SmoothingWish::Resources)
+        }
+
+        fn settings(peers: &Rc<PeerWindows>) -> Rc<dyn LoopSettings> {
+            ScreenSettings::watch(peers)
         }
 
         fn host_notices(

@@ -317,6 +317,10 @@ pub(crate) trait X11Host: 'static {
         signal: &Arc<OwnerSignal>,
     ) -> Arc<dyn LinuxPreferences>;
 
+    /// The settings the desktop publishes on the screen of `peers`, made on the
+    /// thread that builds the loop, hearing their manager through `peers`.
+    fn settings(peers: &Rc<PeerWindows>) -> Rc<dyn LoopSettings>;
+
     /// The sources of the host's notices (logind, memory pressure), started
     /// once the application can hear what they report.
     fn host_notices(executor: &NativeExecutor, signal: &Arc<OwnerSignal>) -> Arc<dyn LinuxNotices>;
@@ -357,6 +361,18 @@ pub(crate) trait X11Host: 'static {
         peers: &Rc<PeerWindows>,
         doorbell: &Doorbell,
     ) -> Result<Rc<dyn LoopDrag>, PlatformError>;
+}
+
+/// The settings a desktop publishes on the X screen, the preference feature's
+/// (ADR-0151 §10): the loop hands it every event first, and what it names
+/// holds over the portal.
+pub(crate) trait LoopSettings {
+    /// `event` was heard: whether it changed what a preference reads.
+    fn event(&self, event: &Event) -> bool;
+
+    /// How long the desktop lets a double click take, where the screen's
+    /// settings say.
+    fn double_click_interval(&self) -> Option<std::time::Duration>;
 }
 
 /// The drag and drop of the X11 loop's windows, the drag feature's (ADR-0151
@@ -832,7 +848,11 @@ pub(crate) trait LoopWindows: OpenWindows {
 
     /// What the windows follow of the system's `preferences` may have changed: the colour
     /// scheme, and whether the machine saves energy.
-    fn observe_preferences(&self, preferences: &dyn LinuxPreferences);
+    fn observe_preferences(
+        &self,
+        preferences: &dyn LinuxPreferences,
+        double_click: Option<std::time::Duration>,
+    );
 
     /// How many frames the windows' handlers produced.
     fn frames(&self) -> u64;
@@ -875,6 +895,7 @@ pub struct X11Loop {
     text: Rc<dyn LoopText>,
     clipboard: Rc<dyn LoopClipboard>,
     drag: Rc<dyn LoopDrag>,
+    settings: Rc<dyn LoopSettings>,
     start_preferences: fn(&NativeExecutor, &Arc<OwnerSignal>) -> Arc<dyn LinuxPreferences>,
     start_host_notices: fn(&NativeExecutor, &Arc<OwnerSignal>) -> Arc<dyn LinuxNotices>,
     background_executor: NativeExecutor,
@@ -938,6 +959,7 @@ impl X11Loop {
         let input = H::input(&connection, Rc::clone(&text));
         let clipboard = H::clipboard(&doorbell)?;
         let drag = H::drag(&peers, &doorbell)?;
+        let settings = H::settings(&peers);
         notices.mark_held_stale_on_wake(Arc::downgrade(&displays) as Weak<dyn StaleOnWake>);
         let affinity = flui_foundation::OwnerAffinity::new();
         affinity.bind_current();
@@ -955,6 +977,7 @@ impl X11Loop {
             text,
             clipboard,
             drag,
+            settings,
             start_preferences: H::preferences,
             start_host_notices: H::host_notices,
             background_executor,
@@ -1023,10 +1046,33 @@ impl X11Loop {
             .ends_loop(true)
     }
 
+    /// `read`, the portal's preferences, with what the screen's settings
+    /// manager names in their place.
+    fn settled(&self, read: SystemPreferences) -> SystemPreferences {
+        let Some(interval) = self.settings.double_click_interval() else {
+            return read;
+        };
+        let mut parts = read.into_parts();
+        parts.gestures.double_click_interval = Some(interval);
+        parts
+            .try_into_preferences()
+            .expect("BUG: every other preference is as it was read")
+    }
+
+    /// How long the desktop lets a double click take: what the screen's
+    /// settings manager names, else what the portal does.
+    fn double_click_interval(&self, portal: &dyn LinuxPreferences) -> Option<std::time::Duration> {
+        self.settings
+            .double_click_interval()
+            .or_else(|| portal.double_click_interval())
+    }
+
     /// What the portal reported, to each window.
     fn deliver_preferences(&self) {
         if let Some(source) = self.portal.source() {
-            self.windows.observe_preferences(source.as_ref());
+            let source = source.as_ref();
+            self.windows
+                .observe_preferences(source, self.double_click_interval(source));
         }
     }
 
@@ -1182,6 +1228,12 @@ impl X11Loop {
             self.input.button_released(release);
         }
         let mut failure = FirstPanic::new();
+        // A wake refused is a loop that ends: nothing reads a preference again.
+        failure.contain(|| {
+            if self.settings.event(event) {
+                let _ = self.signal.wake();
+            }
+        });
         // A peer's window that is gone takes what the features heard of it,
         // and ends what the drag held of it. A window's handler that panics
         // as the drag tells it still leaves the event to the windows, whose
@@ -1639,11 +1691,11 @@ impl host::Preferences<X11Loop> for X11Loop {
                 message: "the system's preferences require the live X11 loop".into(),
             });
         }
-        owner
+        let portal = owner
             .portal
             .source()
-            .ok_or(PlatformError::PreferencesDeferred)?
-            .sample()
+            .ok_or(PlatformError::PreferencesDeferred)?;
+        portal.sample().map(|read| owner.settled(read))
     }
 
     fn delivered(owner: &X11Loop, values: &SystemPreferences) {
@@ -1738,24 +1790,134 @@ mod tests {
         (window, handle.window.get())
     }
 
-    /// A window's title bar takes the double-click interval the desktop names, from the turn
-    /// that hears it: read on the X server `DISPLAY` names; passes as untested where none
-    /// answers.
+    /// The double-click interval of a window's title bar and of the preferences is the
+    /// portal's, or the one the settings manager of the screen names while it runs: a
+    /// manager that takes the selection, changes its settings and goes is heard each time.
+    /// Run on the X server `DISPLAY` names; passes as untested where none answers.
     #[test]
-    fn a_window_takes_the_desktops_double_click() {
+    fn a_settings_manager_says_how_long_a_double_click_takes() {
+        use std::os::fd::AsFd as _;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use flui_platform::SystemPreferences;
+
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::{
+            ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
+            WindowClass,
+        };
+        use x11rb::rust_connection::RustConnection;
+        use x11rb::wrapper::ConnectionExt as _;
+
+        use crate::owner::linux::LinuxPreferences;
+
         let Ok(platform) = crate::X11Platform::try_new() else {
             eprintln!("no X server answers: nothing to run");
             return;
         };
+        let owner = platform.owner();
         let (window, _) = hidden_window(&platform);
         let x11 = (&*window as &dyn std::any::Any)
             .downcast_ref::<crate::window::linux::x11::X11Window>()
             .expect("the X11 platform opens X11 windows");
-        let default = std::time::Duration::from_millis(400);
-        assert_eq!(x11.double_click(), default, "no portal yet");
-        let desktop = crate::owner::linux::testing::DoubleClickDesktop::new(700);
-        platform.owner().windows.observe_preferences(&desktop);
-        assert_eq!(x11.double_click(), std::time::Duration::from_millis(700));
+        let millis = Duration::from_millis;
+        assert_eq!(x11.double_click(), millis(400), "neither names one");
+        let portal: Arc<dyn LinuxPreferences> =
+            Arc::new(crate::owner::linux::testing::DoubleClickDesktop::new(700));
+        owner.portal.set(Some(&portal));
+        owner.deliver_preferences();
+        assert_eq!(x11.double_click(), millis(700), "the portal's");
+
+        let (desktop, screen) = RustConnection::connect(None).expect("the server that answered");
+        let root = desktop.setup().roots[screen].root;
+        let atom = |name: String| {
+            let cookie = desktop.intern_atom(false, name.as_bytes()).expect("asked");
+            cookie.reply().expect("interned").atom
+        };
+        let selection = atom(format!("_XSETTINGS_S{screen}"));
+        let settings = atom("_XSETTINGS_SETTINGS".to_owned());
+        let manager = desktop.generate_id().expect("an id");
+        desktop
+            .create_window(
+                0,
+                manager,
+                root,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                0,
+                &CreateWindowAux::new(),
+            )
+            .expect("sent");
+        let publish = |interval: i32| {
+            // Little-endian, serial 1, one setting: an integer.
+            let mut bytes = vec![0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 19, 0];
+            bytes.extend(b"Net/DoubleClickTime\0");
+            bytes.extend([1, 0, 0, 0]);
+            bytes.extend(interval.to_le_bytes());
+            let cookie = desktop
+                .change_property8(PropMode::REPLACE, manager, settings, settings, &bytes)
+                .expect("sent");
+            cookie.check().expect("published");
+        };
+        // The loop reads what the desktop did until `expected` holds.
+        let heard = |expected: Duration, what: &str| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while x11.double_click() != expected {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{what}: {expected:?} expected, {:?} held",
+                    x11.double_click()
+                );
+                let event = owner.connection.xcb().poll_for_event();
+                match event.expect("the connection holds") {
+                    Some(event) => owner.hear_all(&[event]),
+                    None => std::thread::sleep(Duration::from_millis(2)),
+                }
+                owner.deliver_preferences();
+            }
+            let read = owner.settled(SystemPreferences::default());
+            read.gestures().double_click_interval()
+        };
+
+        // The application reads its preferences again on the wake.
+        let rung = || {
+            let mut count = [0_u8; 8];
+            rustix::io::read(owner.doorbell.0.as_fd(), &mut count).is_ok()
+        };
+        owner.signal.start().expect("the owner takes work");
+        owner.signal.register_in(&owner.turn, Box::new(|| {}));
+        while rung() {}
+        publish(250);
+        desktop
+            .set_selection_owner(manager, selection, x11rb::CURRENT_TIME)
+            .expect("sent");
+        let message = ClientMessageEvent::new(
+            32,
+            root,
+            atom("MANAGER".to_owned()),
+            [0, selection, manager, 0, 0],
+        );
+        desktop
+            .send_event(false, root, EventMask::STRUCTURE_NOTIFY, message)
+            .expect("sent")
+            .check()
+            .expect("announced");
+        assert_eq!(heard(millis(250), "a manager starts"), Some(millis(250)));
+        assert!(rung(), "the application reads its preferences again");
+        publish(900);
+        assert_eq!(heard(millis(900), "its settings change"), Some(millis(900)));
+        desktop.destroy_window(manager).expect("sent");
+        desktop.sync().expect("gone");
+        assert_eq!(
+            heard(millis(700), "the manager goes"),
+            None,
+            "the portal's is kept"
+        );
     }
 
     /// A handler that applies a command while the turn's read announces the

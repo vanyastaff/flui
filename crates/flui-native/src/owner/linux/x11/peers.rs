@@ -172,6 +172,9 @@ pub(crate) enum PeerHeard {
 /// ([`PeerWindows::hear_peer`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PeerInterest {
+    /// The window of the screen's settings manager, whose settings and end
+    /// the preferences hear.
+    SettingsManager,
     /// The window manager's own window, whose end the windows hear.
     WindowManager,
     /// A transfer's `INCR` requestor, whose property deletions and end the
@@ -185,6 +188,7 @@ pub(crate) enum PeerInterest {
 /// What each [`PeerInterest`] asked to hear of one peer window.
 #[derive(Debug, Default, Clone, Copy)]
 struct PeerSelection {
+    settings_manager: u32,
     window_manager: u32,
     transfer: u32,
     drop_source: u32,
@@ -194,6 +198,7 @@ impl PeerSelection {
     /// What `interest` asked.
     fn slot(&mut self, interest: PeerInterest) -> &mut u32 {
         match interest {
+            PeerInterest::SettingsManager => &mut self.settings_manager,
             PeerInterest::WindowManager => &mut self.window_manager,
             PeerInterest::Transfer => &mut self.transfer,
             PeerInterest::DropSource => &mut self.drop_source,
@@ -203,10 +208,11 @@ impl PeerSelection {
     /// What every interest asked: the mask the table selects.
     fn union(self) -> u32 {
         let Self {
+            settings_manager,
             window_manager,
             transfer,
             drop_source,
         } = self;
-        window_manager | transfer | drop_source
+        settings_manager | window_manager | transfer | drop_source
     }
 }
