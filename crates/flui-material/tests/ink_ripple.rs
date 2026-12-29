@@ -834,7 +834,6 @@ pub fn ink_over_child_covers_a_photo() {
         }
         let mut t = mount(tinted(well));
         assert!(!attached(&mut t));
-        hover(&mut t, 50.0, 20.0);
         down(&mut t, 50.0, 20.0);
         t.pump_for(ms(300));
         assert_eq!(waves(&mut t).len(), 1);
