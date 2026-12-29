@@ -81,8 +81,6 @@ pub struct EmbeddedUi {
     unsettled: Unsettled,
     /// Whose each contact is that has not ended.
     landings: Landings,
-    /// Whether a frame of the interface was given: until then there is nothing to point at.
-    pictured: bool,
 }
 
 impl std::fmt::Debug for EmbeddedUi {
@@ -180,7 +178,6 @@ impl EmbeddedUi {
             fonts,
             unsettled: Unsettled::new(now),
             landings: Landings::default(),
-            pictured: false,
         })
     }
 
@@ -298,9 +295,7 @@ impl EmbeddedUi {
             frame: None,
         };
         let _ = self.runtime.pump(&mut self.clock.clone(), &mut sink);
-        let frame = sink.frame;
-        self.pictured |= frame.is_some();
-        frame
+        sink.frame
     }
 
     /// Gives the interface an input: a pointer, a key, text an input method composed.
@@ -330,10 +325,6 @@ impl EmbeddedUi {
         let address = self.runtime.presentation_id();
         // Asked before the event is heard: what it reaches may move what lies under it.
         let landed = self.lands(&input);
-        if landed.is_some() && !self.pictured {
-            // Held for the first frame, it would be the application's and the interface's.
-            return InputHandled::No;
-        }
         let handled = self
             .runtime
             .enter(|runtime| runtime.handle_input_addressed(address, input));
