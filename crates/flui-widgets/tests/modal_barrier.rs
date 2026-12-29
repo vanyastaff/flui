@@ -12,6 +12,8 @@
 //! one an opaque page covers, offers nothing anywhere. A barrier pops only its
 //! own route: once that route has popped and is leaving, or while a page
 //! pushed over it enters, neither its tap nor its click pops another route.
+//! A tap on a barrier that is not dismissible plays the system's alert, where
+//! the system has one, and pops nothing.
 //! A text selection's popup is presented by the same menu route as a context
 //! menu, which names its barrier; the scenario tester cannot open that popup.
 
@@ -19,7 +21,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_foundation::TextDirection;
-use flui_platform::TargetPlatform;
+use flui_platform::capability::ProviderContext;
+use flui_platform::sound::{SoundCapability, SystemSound, SystemSounds};
+use flui_platform::testing::RecordedSounds;
+use flui_platform::{TargetPlatform, Unsupported};
 use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
 use flui_protocol::tree::Node;
 use flui_protocol::wire::{ActionName, Role};
@@ -658,5 +663,99 @@ fn a_barrier_builder_is_kept_across_rebuilds_and_skipped_offstage() {
         calls.get() > built,
         "the rebuilt barrier went through the builder"
     );
+    t.finish();
+}
+
+/// The app in a window whose system has `sounds`.
+fn mounted_with_sounds(sounds: &RecordedSounds) -> (Tester, PageHandle) {
+    let slot = PageSlot::default();
+    let sounds = sounds.clone();
+    let t = Tester::mount_in(
+        app(&slot),
+        TestWindow::new(WindowSpec::new(800, 600)).capability::<SoundCapability>(
+            move |_: &ProviderContext<'_>| Ok::<_, Unsupported>(SystemSounds::new(sounds.clone())),
+        ),
+    );
+    let page = slot
+        .borrow()
+        .clone()
+        .expect("the home page built on its route");
+    (t, page)
+}
+
+/// A tap on the barrier of a popup the user has to answer plays the system's
+/// alert, one for each tap, and the popup stays. A tap that dismisses a popup
+/// plays nothing, nor does one on a page.
+#[test]
+fn a_tap_a_barrier_refuses_plays_the_systems_alert() {
+    let sounds = RecordedSounds::default();
+    let (mut t, page) = mounted_with_sounds(&sounds);
+    // The page is an opaque route, whose barrier is no question to answer.
+    tap_the_corner(&mut t);
+    assert_eq!(sounds.take_played(), []);
+
+    let _refusing = show(&mut t, &page, popup());
+    for _ in 0..2 {
+        tap_the_corner(&mut t);
+        assert_eq!(sounds.take_played(), [SystemSound::Alert]);
+        t.expect(&find::text("Popup body"), matcher::exists());
+    }
+    t.finish();
+
+    let (mut t, page) = mounted_with_sounds(&sounds);
+    let _dismissed = show(&mut t, &page, popup().barrier_dismissible(true));
+    tap_the_corner(&mut t);
+    t.wait_settled();
+    t.expect(&find::text("Popup body"), matcher::gone());
+    assert_eq!(sounds.take_played(), []);
+    t.finish();
+}
+
+/// A popup that was answered refuses nothing more: a tap on its barrier while
+/// it leaves is silent.
+#[test]
+fn a_leaving_barrier_refuses_in_silence() {
+    let sounds = RecordedSounds::default();
+    let (mut t, page) = mounted_with_sounds(&sounds);
+    let slot = PageSlot::default();
+    let own = Rc::clone(&slot);
+    let result = page
+        .push_popup(PopupRoute::<u32>::new(
+            move |ctx, _animation, _secondary| {
+                *own.borrow_mut() = PageHandle::of(ctx);
+                Center::new()
+                    .child(Text::new("Popup body"))
+                    .into_view()
+                    .boxed()
+            },
+        ))
+        .expect("the home page is mounted");
+    t.wait_settled();
+    let popup = slot.borrow().clone().expect("the popup built on its route");
+    popup.maybe_pop();
+    assert!(result.is_completed(), "the popup was answered");
+    t.pump();
+    t.expect(&find::text("Popup body"), matcher::exists());
+    tap_the_corner(&mut t);
+    assert_eq!(sounds.take_played(), []);
+    t.finish();
+}
+
+/// A phone has no alert of its own, so the tap a barrier refuses is silent
+/// there, and so it is where nothing provides the sounds.
+#[test]
+fn a_refused_tap_is_silent_on_a_system_with_no_alert() {
+    let sounds = RecordedSounds::only(&[SystemSound::Click]);
+    let (mut t, page) = mounted_with_sounds(&sounds);
+    let _result = show(&mut t, &page, popup());
+    tap_the_corner(&mut t);
+    assert_eq!(sounds.take_played(), []);
+    t.expect(&find::text("Popup body"), matcher::exists());
+    t.finish();
+
+    let (mut t, page) = mounted(TargetPlatform::Android);
+    let _result = show(&mut t, &page, popup());
+    tap_the_corner(&mut t);
+    t.expect(&find::text("Popup body"), matcher::exists());
     t.finish();
 }
