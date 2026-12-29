@@ -50,6 +50,7 @@
 //! assert!(tree.is_empty());
 //! ```
 
+mod child_transforms;
 mod entry;
 mod erased;
 mod flags;
@@ -72,6 +73,7 @@ pub use state::RenderState;
 pub use state::{BoxLayoutCache, IntrinsicDimension, ProtocolLayoutCache};
 pub(crate) use state::{BoxLayoutRecord, LayoutRecord, SliverLayoutRecord};
 // Type aliases for convenience
+pub(crate) use child_transforms::ChildTransforms;
 pub(crate) use node_slab::{EnterRefusal, EnteredNode, TreeLease};
 pub use state::{BoxRenderState, SliverRenderState};
 pub use tree::{ChildrenUpdate, RenderTree};

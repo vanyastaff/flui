@@ -178,8 +178,7 @@ fn chunk(owner: usize, version: ContentVersion) -> Arc<Chunk> {
 
 /// The first case whose version and flattened tree disagree on a
 /// follower's transform or a leader's origin.
-fn first_disagreement(cases: u64) -> Option<String> {
-    let goals = Goals::new();
+fn first_disagreement(cases: u64, goals: &Goals) -> Option<String> {
     let led_from = goals.must_times(100, "a leader stands somewhere");
     let follows = goals.must_times(100, "a follower stands by its leader");
     let hides = goals.must_times(100, "a follower has nowhere to stand");
@@ -271,10 +270,10 @@ fn first_disagreement(cases: u64) -> Option<String> {
                 .filter(|(led, _)| *led == link)
                 .filter_map(|(_, id)| Some(tree.layer(id)?.as_leader()?.size()))
                 .last();
-            if size_from_tree != version.leader_size(link) {
+            if size_from_tree != version.leader(link).map(flui_layer::LeaderLayer::size) {
                 return Some(format!(
                     "case {case}: leader size {:?} against the tree's {size_from_tree:?}",
-                    version.leader_size(link)
+                    version.leader(link).map(flui_layer::LeaderLayer::size)
                 ));
             }
             let Some(at) = version.followers(link).next() else {
@@ -343,7 +342,8 @@ fn points_agree(a: Option<Point<f64>>, b: Option<Point<f64>>) -> bool {
 /// equal what the flattened tree resolves, and the version's layer snapshot
 /// reads the tree's kinds in pre-order.
 pub(crate) fn a_version_resolves_links_and_annotations_as_its_flattened_tree_does() {
-    if let Some(disagreement) = first_disagreement(5_000) {
+    let goals = Goals::new();
+    if let Some(disagreement) = first_disagreement(5_000, &goals) {
         panic!("{disagreement}");
     }
 }

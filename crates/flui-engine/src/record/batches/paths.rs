@@ -235,7 +235,7 @@ impl DrawBatcher {
     /// Casts the silhouette of `path`, a fill or a stroke drawn with `paint`, blurred as `style`:
     /// seals the current segment and pushes a [`DrawItem::PathShadow`]. The silhouette is the
     /// tiles of the path, or its triangles, on the frame's budget and in the pool's recycled
-    /// buffers, where the tiles refuse it or `paint` asks for no anti-aliasing.
+    /// buffers, where the tiles refuse it.
     fn cast_silhouette(
         &mut self,
         target: &mut RecordTarget<'_>,
@@ -244,11 +244,7 @@ impl DrawBatcher {
         paint: &Paint,
         style: PathShadowStyle,
     ) {
-        let tiled = if paint.anti_alias {
-            self.tiled_silhouette(state, path, paint, style.blur)
-        } else {
-            None
-        };
+        let tiled = self.tiled_silhouette(state, path, paint, style.blur);
         let (silhouette, device_bounds) = if let Some(tiled) = tiled {
             target.seal();
             tiled
@@ -1005,11 +1001,11 @@ impl DrawBatcher {
     /// # Branch ordering (must be preserved for byte-identical output)
     ///
     /// 1. Prime the tessellator flatten-tolerance from the current CTM scale.
-    /// 2. An anti-aliased path in a colour or a gradient, in a mode [`PipelineKey::for_tiles`] has a
-    ///    key for, whose paint does not share its edges, is an instance of
+    /// 2. A path in a colour or a gradient, in a mode [`PipelineKey::for_tiles`] has a
+    ///    key for, whose paint does not share smooth edges, is an instance of
     ///    its tiles (`draw_as_tiles`, ADR-0512, ADR-0520). What the tiles
     ///    refuse goes on.
-    /// 3. An anti-aliased path in an image or a program, whose paint does not share its edges, is
+    /// 3. A path in an image or a program, whose paint does not share smooth edges, is
     ///    a fill over its tiles in every mode (`shade_tiles`, ADR-0555). What the tiles refuse
     ///    goes on.
     /// 4. **Cache hit**: reconstruct `Vertex`s from UNTRANSFORMED cached
@@ -1070,13 +1066,20 @@ impl DrawBatcher {
             return;
         }
 
-        // An anti-aliased path in a colour or a gradient is drawn as tiles at one
+        // The pixels of a stroke without anti-aliasing are whole, so one thinner than a pixel would
+        // miss some: it is a hairline of a fainter colour whatever draws it (ADR-0454 §5).
+        let whole_pixels = (!paint.anti_alias).then(|| effective_stroke_paint(paint, state));
+        let paint = whole_pixels.as_deref().unwrap_or(paint);
+        // Whole pixels leave no seam between two paths that meet, so such a path is tiles where a
+        // smooth one that shares its edges is triangles.
+        let tiles_draw_it = !(paint.anti_alias && paint.shares_edges);
+
+        // A path in a colour or a gradient is drawn as tiles at one
         // sample, a stroke as the tiles of its outline (ADR-0520), unless its
         // paint asks for edges without seams (`Paint::shares_edges`), under a
         // blend mode its coverage folds into (ADR-0512). What the tiles refuse is
         // drawn from triangles below.
-        if paint.anti_alias
-            && !paint.shares_edges
+        if tiles_draw_it
             && let Some(ink) = TileInk::of(paint)
             && let Some(key) = PipelineKey::for_tiles(paint.blend_mode, target.blends)
             && self.draw_as_tiles(target, state, path, paint, ink, key)
@@ -1086,13 +1089,17 @@ impl DrawBatcher {
 
         // So is one in an image or a program, whose shader reads the tiles (ADR-0555): under any
         // blend mode, since what cannot fold a coverage keeps it beside the colour.
-        if paint.anti_alias && !paint.shares_edges && self.shade_tiles(target, state, path, paint) {
+        if tiles_draw_it && self.shade_tiles(target, state, path, paint) {
             return;
         }
 
         // A tessellated stroke thinner than a pixel draws at the hairline's
         // width with its alpha scaled, or at its true width (ADR-0454 §5).
-        let paint_cow = effective_stroke_paint(paint, state);
+        let paint_cow = if paint.anti_alias {
+            effective_stroke_paint(paint, state)
+        } else {
+            std::borrow::Cow::Borrowed(paint)
+        };
         let paint = paint_cow.as_ref();
 
         if Self::shades_with_gradient_pipeline(paint) {
@@ -1294,7 +1301,11 @@ impl DrawBatcher {
             ResidentMeshBatch {
                 slot: tiles.slot,
                 generation: tiles.generation,
-                geometry: PathGeometry::Tiles,
+                geometry: if paint.anti_alias {
+                    PathGeometry::Tiles
+                } else {
+                    PathGeometry::HardTiles
+                },
                 fill,
                 mesh_bounds: tiles.bounds,
                 pipeline_key,
@@ -1734,7 +1745,6 @@ mod tests {
         ));
         let mut blurred = Paint::fill(Color::RED);
         blurred.mask_filter = MaskFilter::blur(BlurStyle::Normal, 2.0);
-        blurred.anti_alias = false;
 
         for paint in [
             Paint::fill(Color::RED).with_shared_edges(true),
@@ -1762,7 +1772,9 @@ mod tests {
 
             let (error, lyon_calls) = record_path(&path_through(60.0), &paint, budget(), &state);
             assert!(error.is_none(), "{error:?}");
-            assert_eq!(lyon_calls, 1, "{:?}", paint.dash_pattern);
+            // The mask of a blur is cut from tiles, and from triangles where they refuse the path.
+            let is_tessellated = paint.mask_filter.is_none();
+            assert_eq!(lyon_calls, u64::from(is_tessellated), "{paint:?}");
         }
 
         // Non-finite path coordinates (`NaN` and `INFINITY`) fault with

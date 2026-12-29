@@ -348,14 +348,17 @@ fn for_each_segment(items: &mut [DrawItem], visit: &mut impl FnMut(&mut SealedSe
 }
 
 /// Visits, by their place in the path cache, the tiles that `items` draw whatever draws the
-/// other paths of the frame: those a fill by an image or a program covers, and those a path
-/// shadow is cut from.
+/// other paths of the frame: those without anti-aliasing, those a fill by an image or a program
+/// covers, and those a path shadow is cut from.
 pub(crate) fn for_each_lasting_tiles(
     items: &mut [DrawItem],
     visit: &mut impl FnMut(EntryId, Generation),
 ) {
     for_each_draw(items, &mut |drawn| match drawn {
         Drawn::Segment(segment) => {
+            for path in segment.hard_tile_batches() {
+                visit(path.slot, path.generation);
+            }
             for path in segment.tiled_shader_fills() {
                 visit(path.slot, path.generation);
             }

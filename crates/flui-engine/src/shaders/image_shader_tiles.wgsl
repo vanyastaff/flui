@@ -23,7 +23,7 @@ fn vs_tiles(@location(0) position: vec2<f32>, @location(4) pieces: vec2<u32>) ->
     let placed = img_u.corner_radii;
     var out = buildVertexOutput(position * placed.x + placed.yz);
     out.in_reach = pathCornerInReach(pieces);
-    out.half_box = pathHalfBox(img_u.transform * placed.x);
+    out.half_box = pathHalfBox(img_u.transform * placed.x, pieces);
     out.pieces = pieces;
     return out;
 }

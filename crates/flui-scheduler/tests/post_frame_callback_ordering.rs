@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use flui_foundation::CreationSite;
 use flui_scheduler::__runtime::DriveFrame as _;
 use flui_scheduler::{Instant, SchedulerPhase, UpdateScheduler};
 
@@ -236,6 +237,31 @@ fn retirement_orders_captures_and_destroys_tail_after_failure() {
             "idempotent retirement and refused execution must preserve the retained tail"
         );
     }
+}
+
+/// The site a callback runs under is told as what asked for the presentation's next frame, once it
+/// is the first to ask; a callback that asks for none is told of nothing, and the frame that was
+/// asked for forgets it.
+fn a_frame_is_asked_for_by_the_first_callback_that_asks() {
+    let scheduler = UpdateScheduler::new();
+    let owner = flui_scheduler::OwnerFrame::try_new(&scheduler).expect("owner");
+    let presentation = owner.presentation_scope();
+    let handle = presentation.post_frame_handle();
+    let quiet = CreationSite::here();
+    let first = CreationSite::here();
+    let second = CreationSite::here();
+    let ask = || handle.schedule_frame().expect("a live presentation");
+    let asked_at = || presentation.frame_asked_by().line();
+
+    assert_eq!(handle.asking_for(quiet, || 7), 7);
+    assert_eq!(asked_at(), None, "nothing was asked for");
+    handle.asking_for(first, ask);
+    handle.asking_for(second, ask);
+    assert!(first.line().is_some(), "premise: a test keeps its sites");
+    assert_eq!(asked_at(), first.line(), "the first to ask");
+
+    presentation.enter_segment().expect("the frame starts");
+    assert_eq!(asked_at(), None, "the frame came");
 }
 
 fn incomplete_presentations_do_not_block_eligible_siblings() {
@@ -1160,6 +1186,10 @@ fn post_frame_ordering_matrix() {
             (
                 "reentrant_partial_geometry_blocks_an_already_selected_tail",
                 reentrant_partial_geometry_blocks_an_already_selected_tail as fn(),
+            ),
+            (
+                "a_frame_is_asked_for_by_the_first_callback_that_asks",
+                a_frame_is_asked_for_by_the_first_callback_that_asks as fn(),
             ),
             (
                 "incomplete_presentations_do_not_block_eligible_siblings",

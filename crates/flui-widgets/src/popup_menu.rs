@@ -30,7 +30,7 @@ use flui_platform::input::pointer::PointerKind;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::pipeline::PipelineCell;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, RebuildHandle, RebuildReason};
+use flui_view::{BoxedView, RebuildHandle, RebuildReason, WindowSubscription};
 
 use crate::anchored_box::AnchoredBox;
 use crate::interaction::{
@@ -596,6 +596,26 @@ struct MenuPage {
 struct MenuPageState {
     session: Rc<MenuSession>,
     menu: Rc<OpenMenu>,
+    _window: Option<WindowSubscription>,
+}
+
+/// Runs `left` each time the window of `ctx` stops being the one the user works
+/// in, for as long as the answer is held. None without a window.
+pub(crate) fn as_the_user_leaves(
+    ctx: &dyn LifecycleContext,
+    left: impl Fn() + 'static,
+) -> Option<WindowSubscription> {
+    let window = ctx.window()?;
+    let was_active = Cell::new(window.state().ok()?.focus.is_active());
+    let (_, subscription) = window
+        .subscribe(move |state| {
+            let is_active = state.focus.is_active();
+            if was_active.replace(is_active) && !is_active {
+                left();
+            }
+        })
+        .ok()?;
+    Some(subscription)
 }
 
 impl StatefulView for MenuPage {
@@ -617,9 +637,16 @@ impl StatefulView for MenuPage {
                 let _ = navigator.remove_route(route);
             });
         }
+        let open = (Rc::downgrade(&self.session), Rc::downgrade(&self.menu));
+        let left = move || {
+            if let (Some(session), Some(menu)) = (open.0.upgrade(), open.1.upgrade()) {
+                session.close(&menu);
+            }
+        };
         MenuPageState {
             session: Rc::clone(&self.session),
             menu: Rc::clone(&self.menu),
+            _window: as_the_user_leaves(ctx, left),
         }
     }
 }

@@ -36,6 +36,7 @@ use std::rc::Rc;
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::EdgeInsets;
 use flui_interaction::focus::FocusNode;
+use flui_objects::AnchoredText;
 use flui_painting::styling::Color;
 use flui_painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration};
 use flui_painting::typography::TextAlign;
@@ -46,6 +47,7 @@ use crate::interaction::Listener;
 use crate::layout::Padding;
 use crate::paint::DecoratedBox;
 use crate::text::FieldLines;
+use crate::text::anchor::{AnchoredPlaces, TextAnchor};
 use crate::text::controller::TextEditingController;
 use crate::text::editable_text::{EditableText, SubmitCallback, TextChanged};
 use flui_view::handler::ref_callback;
@@ -98,6 +100,8 @@ pub struct RawTextField {
     /// Forwarded to [`EditableText::on_submitted`] — see
     /// [`Self::on_submitted`].
     on_submitted: Option<SubmitCallback>,
+    /// Forwarded to [`EditableText::anchor`].
+    anchors: AnchoredPlaces,
     site: CreationSite,
 }
 
@@ -123,6 +127,7 @@ impl std::fmt::Debug for RawTextField {
             .field("identifier", &self.identifier)
             .field("on_changed", &self.on_changed.is_some())
             .field("on_submitted", &self.on_submitted.is_some())
+            .field("anchors", &self.anchors)
             .finish_non_exhaustive()
     }
 }
@@ -149,6 +154,7 @@ impl RawTextField {
             identifier: None,
             on_changed: None,
             on_submitted: None,
+            anchors: AnchoredPlaces::default(),
             site: CreationSite::here(),
         }
     }
@@ -168,6 +174,14 @@ impl RawTextField {
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
         self.identifier = Some(identifier.into());
+        self
+    }
+
+    /// Marks `place` of the field's text as where `anchor` is. Forwards to
+    /// [`EditableText::anchor`], whose doc says what its offsets count.
+    #[must_use]
+    pub fn anchor(mut self, anchor: &TextAnchor, place: AnchoredText) -> Self {
+        self.anchors.add(anchor, place);
         self
     }
 
@@ -348,7 +362,8 @@ impl ViewState<RawTextField> for RawTextFieldState {
             .enabled(view.enabled)
             .autofocus(view.autofocus)
             .invalid(view.invalid)
-            .identifier_if(view.identifier.as_ref());
+            .identifier_if(view.identifier.as_ref())
+            .anchored(view.anchors.clone());
         if let Some(height) = view.caret_height {
             editable = editable.caret_height(height);
         }
