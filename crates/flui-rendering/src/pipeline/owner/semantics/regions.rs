@@ -21,6 +21,7 @@ pub(super) enum RegionPlacement {
     Before,
     Among,
     After,
+    LabelPart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

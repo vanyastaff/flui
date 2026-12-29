@@ -13,7 +13,7 @@ use flui_protocol::explore::{
 };
 
 use super::BuildOf;
-use super::built_app::BuiltApp;
+use super::built_app::{BuiltApp, Heap};
 use crate::agent::explorer::Explores;
 use crate::build::platform::BuildUnit;
 use crate::error::CliError;
@@ -29,8 +29,8 @@ pub(super) fn explorer() -> Arc<Explores> {
 
 fn explore(params: &ExploreParams, interrupt: &Interrupt) -> Result<ExploreReport, ErrorObject> {
     let build = BuildOf::Exploration(Stop::from(interrupt));
-    let app =
-        BuiltApp::build(&BuildUnit::DefaultBinary, false, &build).map_err(|why| not_built(&why))?;
+    let app = BuiltApp::build(&BuildUnit::DefaultBinary, false, Heap::AsItIs, &build)
+        .map_err(|why| not_built(&why))?;
     let mut explore =
         Explore::new(|| Driver::launch(app.launch().quiet().interruptible(interrupt)))
             .seed(params.seed)

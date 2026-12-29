@@ -150,3 +150,61 @@ fn a_check_names_the_failure_the_slow_step_and_the_defect() {
     assert_eq!(worse.status.code(), Some(1), "{told}");
     assert!(told.contains("  new failure: "), "{told}");
 }
+
+/// What the button of an application keeps each time it is pressed is told with the way there and back and its
+/// size, by the count the check builds in. An application with an allocator of its own is built without it, and
+/// the report says that nobody counts.
+#[test]
+fn a_check_tells_what_stays_in_memory() {
+    const TEST: &str = "a_check_tells_what_stays_in_memory";
+    if !on_the_desktop(TEST) {
+        return;
+    }
+    let target = CounterTarget::hold();
+    let workdir = TempDir::new().expect("scaffold workdir");
+    let project = counter_project(workdir.path(), "flui_leaking");
+    let lib = project.join("src/lib.rs");
+    let counter = std::fs::read_to_string(&lib).expect("read the counter's library");
+    let leaking = counter.replacen(
+        "count.update(ctx, |n| *n += 1)",
+        "count.update(ctx, |n| { *n ^= 1; std::mem::forget(vec![1_u8; 20_000]) })",
+        1,
+    );
+    assert_ne!(leaking, counter, "the counter counts");
+    let memory = |app: String| {
+        std::fs::write(&lib, app).expect("save the counter");
+        let checked = check(&project, target.dir(), &["--json", "--for", "15s"]);
+        let said = String::from_utf8_lossy(&checked.stderr);
+        let report = String::from_utf8_lossy(&checked.stdout)
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("each line is an event"))
+            .find(|event| event["event"] == "check.report")
+            .unwrap_or_else(|| panic!("no check.report: {said}"));
+        (
+            report["score"]["memory"].clone(),
+            report["exploration"]["repeated"].clone(),
+        )
+    };
+
+    let (part, repeated) = memory(leaking.clone());
+    assert_eq!(
+        (&part["earned"], &part["of"]),
+        (&10.into(), &20.into()),
+        "{part}"
+    );
+    let grown = repeated
+        .as_array()
+        .expect("the ways gone again")
+        .iter()
+        .find_map(|way| way["growth"]["bytes_per_round"].as_u64())
+        .unwrap_or_else(|| panic!("one keeps something: {repeated}"));
+    // A round presses it twice.
+    assert!((40_000..50_000).contains(&grown), "{repeated}");
+
+    let own = "\n#[global_allocator]\nstatic HEAP: std::alloc::System = std::alloc::System;\n";
+    let (part, repeated) = memory(leaking + own);
+    assert_eq!(part["of"], 0, "{part}");
+    let says = part["says"].as_str().expect("why");
+    assert!(says.contains("`heap-count` feature"), "{part}");
+    assert!(repeated.is_null(), "{repeated}");
+}

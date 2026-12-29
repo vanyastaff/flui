@@ -869,6 +869,181 @@ fn undoing_a_deleted_chip_restores_its_id() {
     }
 }
 
+/// What a keyboard types or erases a character at a time goes on with the step before it, a letter
+/// it composed included. A word it puts in place of a word is a step of its own though one letter
+/// tells the two apart, and so is a text assistive technology sets.
+#[test]
+fn a_platforms_replacement_is_a_step_of_its_own() {
+    /// One lock that puts `text` in place of the UTF-16 units `range`.
+    fn put(field: &Field, range: Range<usize>, text: &'static str) {
+        field.edit(move |session| {
+            session.replace(units(range), text).expect("in range");
+        });
+    }
+    /// The letters of "cal", each in a lock of its own.
+    fn type_cal(field: &Field) {
+        for (at, letter) in ["c", "a", "l"].into_iter().enumerate() {
+            put(field, at..at, letter);
+        }
+    }
+    type Case = (
+        &'static str,
+        &'static str,
+        fn(&mut Field),
+        &'static [&'static str],
+    );
+    let cases: &[Case] = &[
+        ("letters", "", |field| type_cal(field), &["cal", ""]),
+        (
+            "erased",
+            "abc",
+            |field| {
+                put(field, 2..3, "");
+                put(field, 1..2, "");
+            },
+            &["a", "abc"],
+        ),
+        (
+            "a letter composed",
+            "",
+            |field| {
+                put(field, 0..0, "a");
+                field.edit(|session| {
+                    session.replace(units(1..1), "\u{B4}").expect("in range");
+                    let composed = Some(composing(1..2));
+                    session.set_composition(composed).expect("in range");
+                });
+                field.edit(|session| {
+                    session.replace(units(1..2), "\u{E9}").expect("in range");
+                    session.set_composition(None).expect("no composition");
+                });
+            },
+            &["a\u{E9}", ""],
+        ),
+        (
+            "a letter put in by a correction",
+            "",
+            |field| {
+                type_cal(field);
+                put(field, 0..3, "call");
+            },
+            &["call", "cal", ""],
+        ),
+        (
+            "a letter taken out by one, then one erased",
+            "helllo",
+            |field| {
+                put(field, 0..6, "hello");
+                put(field, 4..5, "");
+            },
+            &["hell", "hello", "helllo"],
+        ),
+        (
+            "a correction in two writes of one lock",
+            "",
+            |field| {
+                type_cal(field);
+                field.edit(|session| {
+                    session.replace(units(0..3), "").expect("in range");
+                    session.replace(units(0..0), "call").expect("in range");
+                });
+            },
+            &["call", "cal", ""],
+        ),
+        (
+            "a word composed again",
+            "",
+            |field| {
+                type_cal(field);
+                field.edit(|session| {
+                    let word = Some(composing(0..3));
+                    session.set_composition(word).expect("in range");
+                });
+                field.edit(|session| {
+                    session.replace(units(0..3), "call").expect("in range");
+                    session.set_composition(None).expect("no composition");
+                });
+            },
+            &["call", "cal", ""],
+        ),
+        (
+            "a correction that ends a composition beside it",
+            "",
+            |field| {
+                put(field, 0..0, "c");
+                put(field, 1..1, "a");
+                field.edit(|session| {
+                    session.replace(units(2..2), "x").expect("in range");
+                    let composed = Some(composing(2..3));
+                    session.set_composition(composed).expect("in range");
+                });
+                field.edit(|session| {
+                    session.replace(units(2..3), "").expect("in range");
+                    session.replace(units(0..2), "").expect("in range");
+                    session.replace(units(0..0), "cal").expect("in range");
+                    session.set_composition(None).expect("no composition");
+                });
+            },
+            &["cal", "ca", ""],
+        ),
+        (
+            "a syllable written while the next is composed, which is erased",
+            "",
+            |field| {
+                put(field, 0..0, "a");
+                field.edit(|session| {
+                    session
+                        .replace(units(1..1), "\u{AC00}\u{3134}")
+                        .expect("in range");
+                    let composed = Some(composing(2..3));
+                    session.set_composition(composed).expect("in range");
+                });
+                field.edit(|session| {
+                    session.replace(units(2..3), "").expect("in range");
+                    session.set_composition(None).expect("no composition");
+                });
+            },
+            &["a\u{AC00}", ""],
+        ),
+        (
+            "a letter with a line break the field does not take",
+            "",
+            |field| {
+                put(field, 0..0, "c");
+                put(field, 1..1, "a\n");
+            },
+            &["ca", ""],
+        ),
+        (
+            "the same before an equal letter",
+            "lot",
+            |field| {
+                put(field, 0..0, "a");
+                put(field, 1..1, "l\n");
+            },
+            &["allot", "lot"],
+        ),
+        (
+            "set by assistive technology",
+            "",
+            |field| {
+                type_cal(field);
+                field.set_by_assistive_technology("call");
+            },
+            &["call", "cal", ""],
+        ),
+    ];
+    for (name, text, edit, steps) in cases {
+        let mut field = Field::new(text);
+        edit(&mut field);
+        let mut undone = vec![field.controller.text()];
+        while field.controller.undo() {
+            undone.push(field.controller.text());
+        }
+        assert_eq!(undone, *steps, "{name}");
+    }
+}
+
 /// Chips deleted one after another are steps of their own: each undo brings one back.
 #[test]
 fn a_deleted_chip_is_a_step_of_its_own() {

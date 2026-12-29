@@ -141,10 +141,13 @@ impl CopyLevels {
         }
         // The steps by which the draws of a run keep their coverage apart are counted together.
         let is_one = range.len() < 2 || run.single_coverage_steps > 0;
-        if !reads && (is_one || self.raised.level_under(whole) == self.raised.floor) {
-            run.ink = Some(whole);
-            self.push(run, self.raised.level_under(whole));
-            return;
+        if !reads {
+            let level = self.raised.level_under(whole);
+            if is_one || level == self.raised.floor {
+                run.ink = Some(whole);
+                self.push(run, level);
+                return;
+            }
         }
         let before = self.pieces.len();
         let mut drawn = std::mem::take(&mut self.drawn);

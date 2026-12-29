@@ -646,6 +646,11 @@ macro_rules! __method_table {
             /// Start an app with the agent attached.
             AppLaunch = "app.launch", Driver, Acts, leaves nothing needs launch, Control,
                 $crate::session::LaunchParams => $crate::session::Attached;
+            /// How much memory the application holds now: the bytes its code asked for and did
+            /// not give back, or why nobody counts them. Read twice around something that should leave
+            /// nothing behind, it shows what was left.
+            AppMemory = "app.memory", Agent, ReadOnly, leaves nothing, Control,
+                $crate::session::Empty => $crate::app::AppMemoryReading;
             /// The application's current or last process, as the run that started it sees it:
             /// whether it runs, how it ended and the tail of its standard error.
             AppProcess = "app.process", Supervisor, ReadOnly, leaves nothing, Control,

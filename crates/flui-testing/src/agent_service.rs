@@ -88,6 +88,7 @@ impl HeadlessAgentService {
                 records_native: false,
                 config: None,
                 serves_window_screenshot,
+                read_heap: None,
             }),
         }
     }

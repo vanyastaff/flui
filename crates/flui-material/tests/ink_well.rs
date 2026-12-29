@@ -21,6 +21,10 @@ use common::{lay_out, tight};
 use flui_material::{Checkbox, InkWell, Theme, ThemeData};
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
+use flui_platform::capability::ProviderContext;
+use flui_platform::sound::{SoundCapability, SystemSound, SystemSounds};
+use flui_platform::testing::RecordedSounds;
+use flui_platform::{TargetPlatform, Unsupported};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::tree::{ElementId, Node, Preorder, WindowId};
 use flui_protocol::wire::{ActionName, Role};
@@ -29,8 +33,8 @@ use flui_sdk::rendering::objects::FocusRingStyle;
 use flui_sdk::view::SignalWriteExt;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Center, GestureDetector, Semantics, SizedBox, Text, WidgetState, WidgetStates,
-    WidgetStatesController,
+    Center, GestureDetector, PressFeedbackMode, Semantics, SizedBox, Text, WidgetState,
+    WidgetStates, WidgetStatesController,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::tree::nodes_below_window;
@@ -1385,5 +1389,68 @@ impl ViewState<PressesProbe> for PressesProbeState {
             .on_tap(move |_| tap.borrow_mut().push("outer tap"))
             .on_secondary_tap(move |_| secondary.borrow_mut().push("outer secondary"))
             .child(well)
+    }
+}
+
+/// What a well plays on `platform` for a tap, for Enter and for a long press.
+/// `modes` are the switches around the well, the innermost first.
+fn clicks_of(platform: TargetPlatform, modes: &[bool]) -> [Vec<SystemSound>; 3] {
+    let system = RecordedSounds::default();
+    let provided = system.clone();
+    let mut t = Tester::mount_in(
+        modes.iter().fold(
+            Center::new()
+                .child(
+                    InkWell::new()
+                        .on_tap(|_| ())
+                        .on_long_press(|_| ())
+                        .child(labelled(60.0, 40.0)),
+                )
+                .boxed(),
+            |inner, enabled| PressFeedbackMode::new(inner).enabled(*enabled).boxed(),
+        ),
+        TestWindow::new(WindowSpec::new(200, 200).platform(platform))
+            .capability::<SoundCapability>(move |_: &ProviderContext<'_>| {
+                Ok::<_, Unsupported>(SystemSounds::new(provided.clone()))
+            }),
+    );
+    t.tap(&find::text("Well"));
+    let tap = system.take_played();
+    t.press_keys_on(&find::text("Well"), &["Enter"]);
+    let key = system.take_played();
+    t.long_press(&find::text("Well"));
+    let long_press = system.take_played();
+    t.finish();
+    [tap, key, long_press]
+}
+
+/// Android clicks for a tap and for the key that stands for one, iOS for a long press, a desktop
+/// for neither (Flutter's `Feedback`), and nothing plays under a mode that switches it off,
+/// whatever a mode inside says.
+#[test]
+fn a_well_answers_a_press_with_the_click_of_its_platform() {
+    let click = || vec![SystemSound::Click];
+    for (platform, expected) in [
+        (TargetPlatform::Android, [click(), click(), vec![]]),
+        (TargetPlatform::iOS, [vec![], vec![], click()]),
+        (TargetPlatform::Windows, [vec![], vec![], vec![]]),
+    ] {
+        for (modes, enabled) in [
+            (&[][..], true),
+            (&[true], true),
+            (&[false], false),
+            (&[true, false], false),
+            (&[false, true], false),
+        ] {
+            assert_eq!(
+                clicks_of(platform, modes),
+                if enabled {
+                    expected.clone()
+                } else {
+                    [vec![], vec![], vec![]]
+                },
+                "{platform:?} under the modes {modes:?}, the innermost first"
+            );
+        }
     }
 }

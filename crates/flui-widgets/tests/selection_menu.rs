@@ -586,6 +586,72 @@ pub(crate) fn a_rebuilt_field_refreshes_its_shown_toolbar() {
     scene.t.finish();
 }
 
+/// A press held on a command runs it when the toolbar is built again with the same labels and
+/// intents, and nothing when another label or another intent takes its place.
+///
+/// Red-check: keep the buttons whatever they offer; make a new toolbar of every build; tell
+/// commands by their labels alone, or by their intents alone.
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -    #[view(key)]
+/// ```
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -    commands: ValueKey<Vec<(String, TypeId)>>,
+/// +    commands: flui_foundation::UniqueKey,
+/// @@
+/// -            commands: ValueKey::new(
+/// +            commands: { let _ = ValueKey::new(
+/// @@
+/// -                    .collect::<Vec<(String, TypeId)>>(),
+/// -            ),
+/// +                    .collect::<Vec<(String, TypeId)>>()); flui_foundation::UniqueKey::new() },
+/// ```
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -                    .map(|item| (item.label().to_owned(), item.intent_type()))
+/// +                    .map(|item| (item.label().to_owned(), TypeId::of::<()>()))
+/// ```
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -                    .map(|item| (item.label().to_owned(), item.intent_type()))
+/// +                    .map(|item| (String::new(), item.intent_type()))
+/// ```
+pub(crate) fn a_press_held_on_a_command_runs_no_other() {
+    let offering = |command: GestureCommand| {
+        move |field: EditableText| {
+            field
+                .menu_policy(SelectionMenuPolicy::ALWAYS)
+                .menu_command(command)
+        }
+    };
+    let whisper = || offering(GestureCommand::new("Whisper", Whisper));
+    for (name, next, ran) in [
+        (
+            "the same command",
+            GestureCommand::new("Whisper", Whisper),
+            &["whisper"][..],
+        ),
+        ("another command", GestureCommand::new("Shout", Shout), &[]),
+        ("another intent", GestureCommand::new("Whisper", Shout), &[]),
+        ("another label", GestureCommand::new("Murmur", Whisper), &[]),
+    ] {
+        let mut scene = Scene::app_handles();
+        scene.rebuild(whisper());
+        let at = scene.along(width_of("alpha be"));
+        scene.long_press(at);
+        let at = scene.center_of(WireRole::Button, "Whisper");
+        let finger = HeldPointer::touch();
+        finger.press(&mut scene.t, at);
+        scene.rebuild(offering(next));
+        assert_eq!(scene.toolbar().len(), 5, "{name}: the toolbar still shows");
+        finger.release(&mut scene.t);
+        scene.settle();
+        assert_eq!(*scene.parts.log.borrow(), ran, "{name}");
+        scene.t.finish();
+    }
+}
+
 /// Commands wider together than the window leave the trailing ones behind
 /// "More", which shows them in a column with "Back"; assistive technology
 /// finds exactly the buttons that show, and choosing a hidden command

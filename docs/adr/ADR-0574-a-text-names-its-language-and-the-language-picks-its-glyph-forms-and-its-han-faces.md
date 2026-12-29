@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
+- **Revised:** 2026-12-29: §4 points to ADR-0590, which tells a screen reader the language.
 - **Related:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
   §7 (the fallback order, whose Han list this makes one per language),
   [ADR-0271](ADR-0271-the-host-feed-asks-the-platform-which-faces-fall-back.md) §4 (the host's
@@ -109,13 +110,11 @@ fontique tells more languages apart than those: Persian, Urdu, Marathi, Yiddish 
 their own in their script, and a key nobody wrote answers with none of the script's faces. So every such
 key is written, with the script's own list.
 
-### §4. A screen reader is not told
+### §4. A screen reader is told by another record
 
-A semantics node has one language, and a node merges the words of several texts: a language stated for a
-phrase would be read over the words beside it, and by the nodes below that name none. The right place is
-each run of the text the platform is given, which FLUI does not write yet
-([gaps](../gaps.md#locale-edge-layout-direction-per-app-language-system-fonts-and-fallback)). Until then an
-author who wants a phrase read in its language gives it a `Semantics` node of its own.
+The language of a text reaches the semantics tree by
+[ADR-0590](ADR-0590-a-reader-speaks-words-in-their-language-and-a-label-has-it-only-where-all-its-words-do.md):
+`Localizations` states its locale for all beneath it, and a text only a language that differs.
 
 ### Consequences
 
@@ -127,7 +126,6 @@ author who wants a phrase read in its language gives it a `Semantics` node of it
 - Bad, because the host is asked for its faces in its own locale only. Chinese on a phone in another
   language takes the host's list, and a Japanese line there can mix two faces where the first lacks a
   character. A pan-CJK face draws the right forms by `locl` all the same.
-- Bad, because a phrase drawn in its language is still read aloud in the page's (§4).
 - Bad, because a custom painter's text is told no language: its author names one in the style.
 - Bad, because the list goes by the character's script: Bopomofo, and punctuation after a Latin word, keep
   the host's faces ([gaps](../gaps.md#locale-edge-layout-direction-per-app-language-system-fonts-and-fallback)).

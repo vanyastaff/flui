@@ -9,11 +9,6 @@
 //!   model, and no first-frame deferral. A one-shot async delegate seam
 //!   (following the `RebuildHandle`/image-bridge precedent, ADR-0018) is a
 //!   named follow-up, not implemented here.
-//! - **No `Semantics` wrapper.** `Localizations` does not emit a `Semantics`
-//!   node carrying the subtree's locale and direction to the accessibility
-//!   tree — a documented gap, not a silent one; closing it is a named
-//!   follow-up once the semantics widget layer grows a per-subtree locale
-//!   property.
 //! - **Coarse, locale-keyed rebuild.** Every dependent rebuilds whenever the
 //!   resources are reloaded — not a per-resource diff. Resources are a pure
 //!   synchronous function of `locale` alone (delegates are fixed at
@@ -36,6 +31,7 @@ use flui_view::{BoxedView, InheritedView, impl_inherited_view};
 
 use super::directionality::Directionality;
 use super::widgets_localizations::{DefaultWidgetsLocalizations, WidgetsLocalizations};
+use crate::Semantics;
 
 /// A factory for a set of localized resources of type
 /// [`Resources`](Self::Resources), loaded synchronously by a
@@ -231,8 +227,11 @@ impl_inherited_view!(LocalizationsScope);
 /// the faces of its Han characters (ADR-0574); a locale the text cannot be told, such as a private-use
 /// tag, picks none.
 ///
-/// See the module docs for the sync-only-v1 limits (no async loading, no
-/// `Semantics` wrapper).
+/// A screen reader is told the locale too, and speaks all below in it but for the words that name a
+/// language of their own (ADR-0590). The subtree is under a semantics node that says so, which
+/// keeps it apart from what is around.
+///
+/// See the module docs for the sync-only-v1 limits (no async loading).
 #[derive(Clone, StatelessView)]
 pub struct Localizations {
     locale: Locale,
@@ -402,8 +401,13 @@ impl StatelessView for Localizations {
                 language,
                 resources: Rc::new(resources),
             },
-            child: Directionality::new(text_direction, self.child.clone())
-                .with_language(language)
+            child: Semantics::new()
+                .container(true)
+                .explicit_child_nodes(true)
+                .language(self.locale.to_language_tag())
+                .child(
+                    Directionality::new(text_direction, self.child.clone()).with_language(language),
+                )
                 .boxed(),
         }
     }

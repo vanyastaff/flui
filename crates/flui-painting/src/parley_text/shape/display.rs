@@ -2,8 +2,6 @@
 //! [`ParagraphLayout`] paints, its runs naming their faces by blob, its glyphs
 //! placed in logical pixels, and the box its glyphs can ink (ADR-0416 §4).
 
-use std::sync::Arc;
-
 use parley::{Alignment, FontData, Glyph, Layout};
 use smallvec::SmallVec;
 
@@ -244,7 +242,7 @@ impl ParagraphLayout {
             debug_assert_eq!(*known, ink, "BUG: a painting inks where its layout says");
         }
         ShapedParagraph {
-            text: Arc::clone(&self.shaping.text),
+            text: self.shaping.text.clone(),
             size: self.painted_size(),
             lines: self.kept(),
             ink,

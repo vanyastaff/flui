@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use flui_protocol::app::AppConfigReading;
+use flui_protocol::app::{AppConfigReading, AppMemoryReading};
 use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
 use flui_protocol::explore::ExploreParams;
@@ -1301,6 +1301,15 @@ impl Driver {
     /// call fails otherwise.
     pub fn app_config(&mut self) -> Result<AppConfigReading> {
         self.agent::<method::AppConfig>(Empty {}, Duration::ZERO)
+    }
+
+    /// What the app's process holds on its heap now, or why its host does not count it.
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot answer.
+    pub fn app_memory(&mut self) -> Result<AppMemoryReading> {
+        self.agent::<method::AppMemory>(Empty {}, Duration::ZERO)
     }
 
     /// The app's windows with content, in the order they opened.

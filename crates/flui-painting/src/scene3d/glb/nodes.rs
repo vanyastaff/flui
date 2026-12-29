@@ -4,11 +4,12 @@ use flui_foundation::geometry::{Matrix4, UnitQuaternion};
 
 use super::super::{
     camera::Camera3d,
-    model::{Node, NodeLight, Place, Pose},
+    mesh::MAX_MESH_INDICES,
+    model::{Followed, Node, NodeLight, Place, Pose},
     scene::{MeshInstance3d, Scene3d},
 };
 use super::{
-    GlbError,
+    GlbError, MAX_GLB_TOTAL_VERTICES,
     json::{JsonObject, JsonValue, whole_number},
     lights::Lights,
     meshes::Parts,
@@ -24,8 +25,8 @@ pub(super) struct Placed {
     pub(super) scene: Scene3d,
     /// Each after the one that holds it.
     pub(super) nodes: Vec<Node>,
-    /// Which of `nodes` each instance of `scene` stands at.
-    pub(super) instance_nodes: Vec<usize>,
+    /// What each instance of `scene` follows: one of `nodes`, or a skin by its index in the file.
+    pub(super) followed: Vec<Followed>,
     pub(super) lights: Vec<(usize, NodeLight)>,
     /// Which of `nodes` each node of the file is, `None` for one outside its scene.
     pub(super) of_file: Vec<Option<usize>>,
@@ -39,10 +40,11 @@ pub(super) fn place(root: &JsonObject, meshes: &[Parts]) -> Result<Placed, GlbEr
         nodes,
         meshes,
         lights: Lights::read(root),
+        bent: [0; 2],
         placed: Placed {
             scene: Scene3d::new(Camera3d::default()),
             nodes: Vec::new(),
-            instance_nodes: Vec::new(),
+            followed: Vec::new(),
             lights: Vec::new(),
             of_file: vec![None; nodes.len()],
         },
@@ -53,7 +55,7 @@ pub(super) fn place(root: &JsonObject, meshes: &[Parts]) -> Result<Placed, GlbEr
             place: Place::Fixed(Matrix4::IDENTITY),
         });
         for mesh in meshes {
-            walk.hold(mesh, 0)?;
+            walk.hold(mesh, 0, None)?;
         }
     }
     for at in roots(root, nodes)? {
@@ -95,6 +97,9 @@ struct Walk<'a> {
     nodes: &'a [JsonValue],
     meshes: &'a [Parts],
     lights: Lights,
+    /// The vertices and the indices of the instances that bend, each of which is bent and looked through on
+    /// its own.
+    bent: [usize; 2],
     placed: Placed,
 }
 
@@ -115,8 +120,9 @@ impl Walk<'_> {
         });
 
         let mesh = whole_number(stated, "mesh")?;
+        let skin = whole_number(stated, "skin")?;
         if let Some(mesh) = mesh.and_then(|mesh| self.meshes.get(mesh)) {
-            self.hold(mesh, node)?;
+            self.hold(mesh, node, skin)?;
         }
         if let Some(light) = self.lights.of_node(stated)? {
             if self.placed.lights.len() >= MAX_SCENE_LIGHTS {
@@ -132,15 +138,25 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// Gives the node `node` of the model the mesh of `parts`.
-    fn hold(&mut self, parts: &Parts, node: usize) -> Result<(), GlbError> {
+    /// Gives the node `node` of the model the mesh of `parts`, which follows `skin` where it has joints.
+    fn hold(&mut self, parts: &Parts, node: usize, skin: Option<usize>) -> Result<(), GlbError> {
         for (mesh, material) in parts {
-            if self.placed.instance_nodes.len() >= MAX_SCENE_INSTANCES {
+            if self.placed.followed.len() >= MAX_SCENE_INSTANCES {
                 return Err(GlbError::MalformedChunk);
             }
             let instance = MeshInstance3d::new(mesh.clone(), material.clone(), Matrix4::IDENTITY);
             self.placed.scene.push_instance(instance);
-            self.placed.instance_nodes.push(node);
+            let skin = skin.filter(|_| mesh.skin().is_some());
+            if skin.is_some() {
+                self.bent[0] += mesh.vertices().len();
+                self.bent[1] += mesh.indices().len();
+                if self.bent[0] > MAX_GLB_TOTAL_VERTICES || self.bent[1] > MAX_MESH_INDICES {
+                    return Err(GlbError::InvalidAccessor);
+                }
+            }
+            self.placed
+                .followed
+                .push(skin.map_or(Followed::Node(node), Followed::Skin));
         }
         Ok(())
     }
