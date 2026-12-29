@@ -245,6 +245,11 @@ enum Commands {
         #[arg(long, conflicts_with = "scene")]
         agent: bool,
 
+        /// Started by `flui mcp` for a model: ends once its input closes, and starts
+        /// nothing where another `flui run --agent` serves the project
+        #[arg(long, requires = "agent", hide = true)]
+        for_model: bool,
+
         /// Do not show rebuilds over the running app's windows. A debug run
         /// on this desktop otherwise shows that a rebuild runs and where it
         /// failed, through the app's local agent
@@ -273,7 +278,8 @@ enum Commands {
 
     /// Serve a running app to an AI agent over MCP (stdio)
     ///
-    /// Start the app with `flui run --agent`; the MCP client launches
+    /// Start the app with `flui run --agent`, or let the model start it with
+    /// `--caps control --allow launch`; the MCP client launches
     /// `flui mcp` in the same project. The tools are the methods of the agent
     /// protocol, `window_snapshot` for `window.snapshot`: with no flag those
     /// that read a window and its log, find and act on elements, wait and
@@ -1085,6 +1091,7 @@ fn main() {
             no_open,
             headless,
             agent,
+            for_model,
             no_build_overlay,
             register_associations,
             trail,
@@ -1113,6 +1120,7 @@ fn main() {
                             headless,
                         },
                         agent,
+                        for_model,
                         build_overlay: !no_build_overlay,
                         asks: commands::run::AppAsks {
                             register_associations,

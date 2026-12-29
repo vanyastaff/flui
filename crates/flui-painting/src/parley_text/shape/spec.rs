@@ -4,10 +4,13 @@
 use flui_foundation::TextDirection;
 use smallvec::SmallVec;
 
+use super::shifted::shift_of;
 use crate::parley_text::inline_box::{self, InlineBoxSpec};
 use crate::text_boundaries::is_line_break;
 use crate::text_layout::TextLayoutError;
-use crate::typography::{Hyphens, SharedText, TextAlign, TextLanguage, TextOverflow, TextStyle};
+use crate::typography::{
+    BaselineShift, Hyphens, SharedText, TextAlign, TextLanguage, TextOverflow, TextStyle,
+};
 
 /// What one paragraph is shaped from.
 #[derive(Clone, Copy, Debug)]
@@ -223,6 +226,9 @@ pub(super) fn set_one_line_box(paragraph: &ParagraphSpec<'_>) -> bool {
         let of = |style: Option<&TextStyle>| style.and_then(TextStyle::height);
         of(style).or_else(|| of(paragraph.default_style))
     };
+    if off_the_baseline(paragraph) {
+        return false;
+    }
     let laid_out_alike = |one: Option<&TextStyle>, other: Option<&TextStyle>| match (one, other) {
         (Some(one), Some(other)) => one.layout_affecting_eq(other),
         (one, other) => one.is_none() && other.is_none(),
@@ -251,6 +257,15 @@ pub(super) fn set_one_line_box(paragraph: &ParagraphSpec<'_>) -> bool {
         }
     }
     breaks.is_empty()
+}
+
+/// Whether some of `paragraph` stands off the baseline of its line.
+fn off_the_baseline(paragraph: &ParagraphSpec<'_>) -> bool {
+    let is_off = |style: Option<&TextStyle>| shift_of(style, paragraph.default_style).is_some();
+    paragraph
+        .spans
+        .iter()
+        .any(|(_, style)| is_off(style.as_ref()))
 }
 
 /// Whether some of `paragraph` is set closer than its font sets it.
@@ -310,6 +325,15 @@ pub(super) fn validate_request(paragraph: &ParagraphSpec<'_>) -> Result<(), Text
             return Err(TextLayoutError::InvalidLineHeight {
                 height: f64::from(size * 1.2),
             });
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "check the backend representation"
+        )]
+        if let Some(BaselineShift::Em(shift)) = style.baseline_shift()
+            && !(shift as f32 * size).is_finite()
+        {
+            return Err(TextLayoutError::InvalidBaselineShift { shift });
         }
         #[expect(
             clippy::cast_possible_truncation,

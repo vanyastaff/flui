@@ -1,12 +1,14 @@
 //! Shaping a paragraph on a [`TextContext`], and laying it out again from an earlier layout.
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use flui_foundation::TextDirection;
 use parley::style::{FontFeatures, FontWeight, LineHeight, OverflowWrap, StyleProperty};
 use parley::{Alignment, AlignmentOptions, BaseDirection};
+use smallvec::SmallVec;
 
 use super::bold_advance::{BoldAdvance, bold_advances};
 use super::breaking::{Kept, allocated, break_above, break_width, line_limit, placing_alignment};
@@ -16,6 +18,7 @@ use super::hyphen::{Hyphenated, fit_hyphens, narrowest_with_hyphens};
 use super::kept_lines::KeptLines;
 use super::label::Label;
 use super::line_boxes::LineBoxes;
+use super::shifted::Shifted;
 use super::spec::{set_one_line_box, sets_closer, validate_request};
 use super::style_properties::{Strut, adjusted_weight, locale, properties};
 use super::validity::{validate_items, validate_lines};
@@ -580,6 +583,15 @@ impl TextContext {
             span_scratch.push((range, style_scratch.len()));
         }
 
+        // Read before the builder borrows the fonts.
+        let mut shifted: SmallVec<[(Range<usize>, Shifted); 2]> = SmallVec::new();
+        for (index, (_, style)) in spans.iter().enumerate() {
+            let (style, default) = (style.as_ref(), paragraph.default_style);
+            let size = shaped_size(style, paragraph);
+            if let Some(span) = Shifted::of(&mut self.font_ctx, style, default, size) {
+                shifted.push((span_scratch[index].0.clone(), span));
+            }
+        }
         // Unquantized: the layout is in logical pixels, and Parley's
         // quantization would round ascent, descent and the leading halves to
         // whole logical pixels, which at a device scale other than 1 is not
@@ -665,6 +677,11 @@ impl TextContext {
             }
             taken = end;
         }
+        for (range, span) in shifted {
+            for property in span.properties() {
+                builder.push(property, range.clone());
+            }
+        }
         for advance in advances {
             builder.push(
                 StyleProperty::LetterSpacing(advance.letter_spacing),
@@ -727,6 +744,18 @@ pub(super) fn one_break_per_crlf(text: &str) -> Cow<'_, str> {
     } else {
         Cow::Borrowed(text)
     }
+}
+
+/// The size a span of `paragraph` styled `style` is set at.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a style's f64 size narrows to the f32 it is shaped at"
+)]
+fn shaped_size(style: Option<&TextStyle>, paragraph: &ParagraphSpec<'_>) -> f32 {
+    let set = |style: Option<&TextStyle>| style.and_then(TextStyle::font_size);
+    set(style)
+        .or_else(|| set(paragraph.default_style))
+        .map_or(paragraph.font_size, |size| size as f32)
 }
 
 /// What a span of `len` bytes styled `style` in `family` was shaped with.

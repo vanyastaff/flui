@@ -1,6 +1,7 @@
 //! Typography values: text styles, alignment, baselines, decoration, metrics
 //! and the inline span tree a `TextPainter` lays out.
 
+mod baseline_shift;
 mod font_family;
 mod font_settings;
 mod shared_slice;
@@ -14,6 +15,7 @@ mod text_metrics;
 mod text_spans;
 mod text_style;
 
+pub use baseline_shift::BaselineShift;
 pub use font_family::*;
 pub use font_settings::*;
 pub use shared_slice::SharedSlice;
