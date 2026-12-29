@@ -84,10 +84,20 @@ impl<P: Protocol> RenderState<P> {
     /// old parent's coordinates, so it does not carry over.
     #[inline]
     pub(crate) fn offset_placed_by(&self, parent: flui_foundation::RenderId) -> Offset {
-        match self.placed_by.get() {
-            Some(stamped_by) if stamped_by != parent => Offset::ZERO,
-            _ => self.offset.load(),
+        if self.is_placed_by_another(parent) {
+            Offset::ZERO
+        } else {
+            self.offset.load()
         }
+    }
+
+    /// Whether the last parent to lay this node out as its child was not `parent`, so that the
+    /// placement it committed is in another node's coordinates.
+    #[inline]
+    pub(crate) fn is_placed_by_another(&self, parent: flui_foundation::RenderId) -> bool {
+        self.placed_by
+            .get()
+            .is_some_and(|stamped_by| stamped_by != parent)
     }
 
     /// Sets the offset relative to parent.

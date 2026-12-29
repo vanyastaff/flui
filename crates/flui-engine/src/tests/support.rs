@@ -851,6 +851,7 @@ pub(crate) fn straight_srgb(
 
 /// A triangle around every frame a test draws: a clip by it cuts nothing and leaves whatever is cut
 /// beside it to a coverage mask, since a path has no slot.
+#[cfg(feature = "testing")]
 pub(crate) fn path_around() -> flui_painting::paint::Path {
     let corner = flui_foundation::geometry::Point::new;
     let mut path = flui_painting::paint::Path::new();

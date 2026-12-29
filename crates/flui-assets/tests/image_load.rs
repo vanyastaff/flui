@@ -101,6 +101,11 @@ fn without_lanes_the_load_runs_where_it_is_polled() {
 /// lane rather than running there too.
 ///
 /// Red-check: answer the refusal as the load's failure.
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                Err(SpawnError::Saturated | SpawnError::Unavailable) => {
+/// +                Err(SpawnError::Unavailable) => {
+/// ```
 fn saturated_lanes_leave_the_load_to_the_request() {
     let lanes = QueuedLanes::new();
     lanes.refuse(SpawnError::Saturated);
@@ -127,6 +132,11 @@ fn saturated_lanes_leave_the_load_to_the_request() {
 /// lane once there is room.
 ///
 /// Red-check: decode where the load runs when the compute lane refuses.
+/// ```diff
+/// src/image_cache/loads.rs
+/// +                Err(SpawnError::Saturated) => break,
+///                  Err(SpawnError::Saturated) => match lanes.room(Lane::Compute).await {
+/// ```
 fn a_full_compute_lane_is_waited_for_off_the_io_lane() {
     let lanes = QueuedLanes::new();
     lanes.refuse_lane(Lane::Compute, SpawnError::Saturated);
@@ -206,6 +216,11 @@ fn a_missing_file_is_an_error_and_the_next_load_succeeds() {
 /// that joined it, leaves the load running for the other.
 ///
 /// Red-check: cancel the load when any subscriber leaves.
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                    if pending.subscribers == 0 {
+/// +                    if true {
+/// ```
 fn a_request_that_leaves_does_not_cancel_the_load_for_the_rest() {
     for drop_lead in [false, true] {
         let lanes = QueuedLanes::new();
@@ -229,6 +244,14 @@ fn a_request_that_leaves_does_not_cancel_the_load_for_the_rest() {
 /// request still waiting.
 ///
 /// Red-check: answer a closed load as a failure instead of handing it over.
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                Poll::Ready(None) => self.hand_over(),
+/// +                Poll::Ready(None) => {
+/// +                    let closed = ImageLoadErrorKind::Panicked { message: None };
+/// +                    return Poll::Ready(self.answer(Err(closed)));
+/// +                }
+/// ```
 fn a_load_whose_request_left_is_taken_over() {
     let registry = registry();
     let lead = registry.load(
@@ -250,6 +273,14 @@ fn a_load_whose_request_left_is_taken_over() {
 /// the retired lanes is refused with a typed error.
 ///
 /// Red-check: answer a closed load as a failure instead of handing it over.
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                Poll::Ready(None) => self.hand_over(),
+/// +                Poll::Ready(None) => {
+/// +                    let closed = ImageLoadErrorKind::Panicked { message: None };
+/// +                    return Poll::Ready(self.answer(Err(closed)));
+/// +                }
+/// ```
 fn a_load_on_lanes_that_shut_down_is_taken_over_on_other_lanes() {
     let retiring = QueuedLanes::new();
     let other = ThreadLanes::new();
@@ -304,6 +335,14 @@ fn a_cancelled_load_never_reaches_the_decoder() {
 /// it over, rather than every request failing with the retiring lanes.
 ///
 /// Red-check: settle a dropped decode as `DecodeFailed`.
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                Ok(()) => return rx.await.ok().flatten(),
+/// +                Ok(()) => {
+/// +                    let dropped = ImageLoadErrorKind::Panicked { message: None };
+/// +                    return rx.await.unwrap_or(Some(Err(dropped)));
+/// +                }
+/// ```
 fn a_decode_its_lanes_drop_is_taken_over_on_other_lanes() {
     let retiring = QueuedLanes::new();
     let other = ThreadLanes::new();
@@ -332,6 +371,12 @@ fn a_decode_its_lanes_drop_is_taken_over_on_other_lanes() {
 ///
 /// Red-check: decode a `ShuttingDown` refusal inline (the image is decoded
 /// on the retiring lane).
+/// ```diff
+/// src/image_cache/loads.rs
+///                  // decode included: it closes unsettled, as above.
+/// -                Err(SpawnError::ShuttingDown) => return None,
+/// +                Err(SpawnError::ShuttingDown) => break,
+/// ```
 fn a_decode_refused_by_retiring_lanes_is_taken_over_on_other_lanes() {
     let retiring = QueuedLanes::new();
     let other = ThreadLanes::new();
@@ -360,6 +405,11 @@ fn a_decode_refused_by_retiring_lanes_is_taken_over_on_other_lanes() {
 ///
 /// Red-check: admit a load without lanes when it is created (the awaited
 /// load never starts).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -        if load.services.lanes.is_some() {
+/// +        if true {
+/// ```
 fn loads_held_unpolled_leave_the_load_to_the_awaited_one() {
     let registry = ImageCache::new(ImageCacheConfig::default().decode_threads(NonZeroUsize::MIN));
     let held: Vec<_> = (0..8)
@@ -399,6 +449,11 @@ fn loads_held_unpolled_leave_the_load_to_the_awaited_one() {
 /// opens only a regular file (ADR-0384 §2), and the cache keeps its kind.
 ///
 /// Red-check: map `AssetLoadError::NotAFile` to `Io` in `from_asset`.
+/// ```diff
+/// src/error.rs
+/// -            AssetLoadError::NotAFile { .. } => Self::NotAFile,
+/// +            AssetLoadError::NotAFile { .. } => Self::Io(Arc::new(std::io::ErrorKind::Other.into())),
+/// ```
 fn a_path_that_is_not_a_regular_file_is_refused() {
     let refused = block_on(registry().load(
         &ImageSource::asset(

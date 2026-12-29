@@ -1,0 +1,129 @@
+//! What a comment says of a break, and where the code it changes stands.
+
+use std::path::{Path, PathBuf};
+
+use red_checks::{Break, Site};
+
+const CODE: &str = "\
+fn total(pixels: usize, held: usize) -> usize {
+    if pixels == 0 {
+
+        return held;
+    }
+    pixels + held
+}
+";
+
+/// A test file whose one test names `diff`.
+fn test_file(diff: &str) -> String {
+    let said = diff
+        .lines()
+        .fold(String::new(), |said, line| said + "    /// " + line + "\n");
+    format!(
+        "mod tests {{\n    /// Both count.\n    ///\n    /// Red-check: count one.\n    \
+         /// ```diff\n{said}    /// ```\n    #[test]\n    #[ignore = \"slow (very)\"]\n    \
+         fn both_count() {{\n        assert_eq!(total(1, 2), 3);\n    }}\n}}\n"
+    )
+}
+
+fn named(diff: &str) -> Break {
+    let breaks = Break::all_in(Path::new("tests/total.rs"), &test_file(diff)).expect("a diff");
+    let [named] = <[Break; 1]>::try_from(breaks).expect("one break");
+    named
+}
+
+fn refusal(diff: &str) -> String {
+    let refused = Break::all_in(Path::new("tests/total.rs"), &test_file(diff));
+    format!("{:#}", refused.expect_err("no break"))
+}
+
+#[test]
+fn a_break_replaces_the_lines_it_names() {
+    let named = named("src/lib.rs\n-        pixels + held\n+        pixels");
+    assert_eq!(named.file, PathBuf::from("src/lib.rs"));
+    assert_eq!(named.site.function, "both_count");
+    assert_eq!(
+        named.apply(CODE).expect("the line is there"),
+        CODE.replace("    pixels + held", "pixels")
+    );
+}
+
+/// The code was reformatted since: other indentation, an empty line between.
+#[test]
+fn a_line_is_found_whatever_its_indentation() {
+    let named = named("src/lib.rs\n     if pixels == 0 {\n-return held;\n+return 0;");
+    let broken = named.apply(CODE).expect("the lines are there");
+    assert!(
+        broken.contains("if pixels == 0 {\nreturn 0;\n    }\n"),
+        "{broken}"
+    );
+}
+
+#[test]
+fn a_break_the_code_outgrew_is_refused() {
+    let gone = named("src/lib.rs\n-pixels * held\n+pixels").apply(CODE);
+    let gone = gone.expect_err("no such line").to_string();
+    assert!(
+        gone.contains("no longer has the lines:\npixels * held"),
+        "{gone}"
+    );
+
+    let twice = named("src/lib.rs\n-return held;\n+return 0;").apply(&CODE.repeat(2));
+    let twice = twice.expect_err("two such lines").to_string();
+    assert!(twice.contains("more than once"), "{twice}");
+}
+
+#[test]
+fn a_diff_that_breaks_nothing_is_refused() {
+    for (diff, reason) in [
+        ("-pixels + held\n+pixels", "the file it changes"),
+        ("src/lib.rs\n+pixels", "a line of the code"),
+        ("src/lib.rs\n pixels + held", "changes something"),
+        ("../other/src/lib.rs\n-pixels", "a file of its package"),
+        ("/src/lib.rs\n-pixels", "a file of its package"),
+    ] {
+        let refused = refusal(diff);
+        assert!(refused.contains(reason), "{diff}: {refused}");
+        assert!(refused.contains("tests/total.rs:4"), "{refused}");
+    }
+    let open = "/// Red-check: count one.\n/// ```diff\n/// src/lib.rs\n#[test]\nfn a() {\n}\n";
+    let open = Break::all_in(Path::new("a.rs"), open).expect_err("not closed");
+    assert!(format!("{open:#}").contains("not closed"), "{open:#}");
+}
+
+/// A comment in words alone names nothing that a machine can break.
+#[test]
+fn a_comment_without_a_diff_names_no_break() {
+    let text = "/// Red-check: count one.\n#[test]\nfn both_count() {\n}\n";
+    assert_eq!(
+        Break::all_in(Path::new("a.rs"), text).expect("read"),
+        Vec::new()
+    );
+}
+
+/// A case is a function without `#[test]`, which one test of the file runs from a table.
+#[test]
+fn a_test_names_the_cases_it_runs() {
+    let text = "fn a_case() {\n}\n\nfn a_case_of_another() {\n}\n\n#[test]\nfn table() {\n    \
+                run(&[a_case]);\n}\n";
+    let tests = Site::tests_in(Path::new("a.rs"), text);
+    let [table] = tests.as_slice() else {
+        panic!("one test: {tests:?}");
+    };
+    assert_eq!((table.function.as_str(), &table.lines), ("table", &(8..11)));
+    assert!(table.names(text, "a_case"));
+    assert!(!table.names(text, "a_case_of_another"));
+    assert!(!table.names(text, "case"));
+}
+
+#[test]
+fn a_test_is_found_under_any_attribute_and_on_one_line() {
+    let text = "#[test]\nfn short() {}\n\n#[test]\n#[should_panic(expected = \"a (\")]\n\
+                // Slow.\nfn long() {\n    run();\n} // long\n\nfn other() {\n}\n";
+    let tests = Site::tests_in(Path::new("a.rs"), text);
+    let found: Vec<_> = tests
+        .iter()
+        .map(|test| (test.function.as_str(), test.lines.clone()))
+        .collect();
+    assert_eq!(found, [("short", 2..3), ("long", 7..10)]);
+}

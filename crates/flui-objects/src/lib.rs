@@ -86,9 +86,9 @@ pub use decoration_position::DecorationPosition;
 
 // --- flat re-exports (proxy) ---
 pub use proxy::{
-    AnimatedClipShape, ClipShape, ClipSourceToken, ERROR_BOX_FALLBACK_EXTENT, InsetClip, OvalClip,
-    PathClip, RRectClip, RSuperellipseClip, RectClip, RenderAnimatedBackdropBlur,
-    RenderAnimatedBlur, RenderAnimatedClip, RenderAnimatedClipRRect,
+    AnimatedClipShape, ClipShape, ClipSourceToken, ERROR_BOX_FALLBACK_EXTENT, InsetClip, LinkClaim,
+    LinkClaims, OvalClip, PathClip, RRectClip, RSuperellipseClip, RectClip,
+    RenderAnimatedBackdropBlur, RenderAnimatedBlur, RenderAnimatedClip, RenderAnimatedClipRRect,
     RenderAnimatedClipRSuperellipse, RenderAnimatedDecoratedBox, RenderAnimatedOpacity,
     RenderAnimatedTransform, RenderAnnotatedRegion, RenderBackdropFilter, RenderBlendGroup,
     RenderClip, RenderClipOval, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse,

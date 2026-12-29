@@ -68,6 +68,14 @@ impl<T: MotionValue + 'static> Plan for Retarget<'_, T> {
     }
 }
 
+/// Where a staged run starts.
+enum Start<T: MotionValue> {
+    /// At what is published, or where the change says.
+    Seam(Change<T::Vector>),
+    /// At this value, at rest.
+    Rest(T),
+}
+
 struct Replace<'a, T: MotionValue + 'static> {
     owner: &'a mut Option<AnimatedValue<T>>,
     next: Option<Terminal<AnimatedValue<T>>>,
@@ -204,7 +212,31 @@ impl<'owners> MotionUpdate<'owners> {
         target: T,
         motion: MotionSpec,
     ) -> Result<(), AnimationError> {
-        self.stage(owner, target, motion, None)
+        self.stage(owner, target, motion, Start::Seam(Change::Animate))
+    }
+
+    /// Stage an exact value taken at once, ending the run, as [`AnimatedValue::snap_to`] does.
+    ///
+    /// # Errors
+    /// Refuses non-finite components.
+    pub fn snap_to<T: MotionValue + 'static>(
+        &mut self,
+        owner: &'owners mut AnimatedValue<T>,
+        value: T,
+    ) -> Result<(), AnimationError> {
+        let motion = owner.motion.get().clone();
+        self.stage(owner, value, motion, Start::Seam(Change::Snap))
+    }
+
+    /// See [`stage_turn`](crate::__runtime::stage_turn).
+    pub(crate) fn take_turn<T: MotionValue + 'static>(
+        &mut self,
+        owner: &'owners mut AnimatedValue<T>,
+        turn: Turn<T::Vector>,
+        target: T,
+        motion: MotionSpec,
+    ) -> Result<(), AnimationError> {
+        self.stage(owner, target, motion, Start::Seam(Change::Continue(turn)))
     }
 
     /// Stage a replacement from an explicit resting origin. This is for
@@ -220,7 +252,7 @@ impl<'owners> MotionUpdate<'owners> {
         target: T,
         motion: MotionSpec,
     ) -> Result<(), AnimationError> {
-        self.stage(owner, target, motion, Some(origin))
+        self.stage(owner, target, motion, Start::Rest(origin))
     }
 
     /// Stage appearance or disappearance of an optional property owner.
@@ -252,17 +284,21 @@ impl<'owners> MotionUpdate<'owners> {
         owner: &'owners mut AnimatedValue<T>,
         target: T,
         motion: MotionSpec,
-        origin: Option<T>,
+        start: Start<T>,
     ) -> Result<(), AnimationError> {
         let target = Terminal::new(Rc::new(target));
         let motion = Terminal::new(motion);
-        let origin = Terminal::new(origin.map(Rc::new));
+        let (seam, origin) = match start {
+            Start::Seam(change) => (change, None),
+            Start::Rest(origin) => (Change::Animate, Some(Rc::new(origin))),
+        };
+        let origin = Terminal::new(origin);
         if let Some(error) = &self.refusal {
             return Err(error.clone());
         }
         self.refusal = Some(AnimationError::AdmissionAborted);
         // The conversion is user code: a caught panic of it leaves the update refused.
-        let change = origin.get().as_ref().map_or(Change::Animate, |origin| {
+        let change = origin.get().as_ref().map_or(seam, |origin| {
             Change::Continue(Turn::resting(origin.to_vector()))
         });
         let prepared = match owner.prepare(&target, &motion, change, origin.get().as_ref()) {

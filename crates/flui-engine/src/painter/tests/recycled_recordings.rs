@@ -57,28 +57,40 @@ fn fill(painter: &mut FramePainter, rect: Rect<f64>) {
     painter.draw_rect(rect, &Paint::fill(Color::RED).with_anti_alias(false));
 }
 
-/// The paint of a blurred path cut from triangles, whose buffers are the pool's: one without
-/// anti-aliasing.
-fn softened() -> Paint {
-    let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a blur");
-    Paint::fill(Color::BLACK)
-        .with_mask_filter(blur)
-        .with_anti_alias(false)
-}
-
-/// A triangle, which drawn in [`softened`] is a draw of its own.
-fn triangle([ax, ay, bx, by, cx, cy]: [f64; 6]) -> Path {
+/// Draws a blurred triangle that leans past what tiles are cut for (ADR-0512 §2): its mask is cut
+/// from triangles, whose buffers are the pool's, and it is a draw of its own.
+fn softened(painter: &mut FramePainter, [ax, ay, bx, by, cx, cy]: [f64; 6]) {
     let mut path = Path::new();
     path.move_to(Point::new(ax, ay));
     path.line_to(Point::new(bx, by));
     path.line_to(Point::new(cx, cy));
     path.close();
-    path
+    let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a blur");
+    painter.save();
+    painter.transform(&Matrix4::new(
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        -0.8,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.8 * ay,
+        0.0,
+        0.0,
+        1.0,
+    ));
+    painter.draw_path(&path, &Paint::fill(Color::BLACK).with_mask_filter(blur));
+    painter.restore();
 }
 
 fn shadow(painter: &mut FramePainter) {
-    let silhouette = triangle([48.0, 30.0, 70.0, 66.0, 28.0, 60.0]);
-    painter.draw_path(&silhouette, &softened());
+    softened(painter, [48.0, 30.0, 70.0, 66.0, 28.0, 60.0]);
 }
 
 fn blurred(painter: &mut FramePainter, draw: fn(&mut FramePainter)) {
@@ -137,8 +149,7 @@ fn picture_on_a_card(painter: &mut FramePainter) {
         &placement,
         |painter, _| {
             fill(painter, Rect::from_xywh(0.0, 0.0, 16.0, 16.0));
-            let silhouette = triangle([16.0, 8.0, 24.0, 22.0, 8.0, 20.0]);
-            painter.draw_path(&silhouette, &softened());
+            softened(painter, [16.0, 8.0, 24.0, 22.0, 8.0, 20.0]);
         },
     );
 }
