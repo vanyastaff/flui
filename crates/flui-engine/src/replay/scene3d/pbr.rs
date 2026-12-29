@@ -150,7 +150,10 @@ impl GpuReplay {
         let shadow_map = shadow_light.map(|_| scenes.ensure_shadow_map(device));
 
         let sdr_range = resources.texture_cache().sdr_range();
-        complete &= instances.arrange(drawn, &fallbacks, sdr_range, |mesh| scenes.has_mesh(mesh));
+        let view = scene.camera().view_matrix();
+        complete &= instances.arrange(drawn, &fallbacks, sdr_range, &view, |mesh| {
+            scenes.has_mesh(mesh)
+        });
         let region = instances.region(
             &scene_uniforms(
                 scene,

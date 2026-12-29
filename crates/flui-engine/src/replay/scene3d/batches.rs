@@ -33,6 +33,9 @@ struct Batch {
     count: u32,
     /// The batch's first position in the instance array, once arranged.
     first: u32,
+    /// How far from the camera its farthest instance is, where a texel of theirs may be
+    /// translucent.
+    distance: Option<f32>,
     /// Instances placed so far.
     placed: u32,
 }
@@ -84,8 +87,9 @@ impl InstanceBatcher {
         &self.materials
     }
 
-    /// Adds the next instance to the batch of `key`.
-    pub(super) fn push(&mut self, key: BatchKey) {
+    /// Adds the next instance to the batch of `key`: one at `distance` from the camera, where its
+    /// texture may cover a pixel in part.
+    pub(super) fn push(&mut self, key: BatchKey, distance: Option<f32>) {
         let next = u32::try_from(self.batches.len())
             .expect("BUG: a scene's batches are bounded by its instance count, far below u32::MAX");
         let index = *self.batch_index.entry(key).or_insert(next);
@@ -95,10 +99,15 @@ impl InstanceBatcher {
                 count: 0,
                 first: 0,
                 placed: 0,
+                distance: None,
             });
         }
         let batch = &mut self.batches[index as usize];
         batch.count += 1;
+        batch.distance = match (batch.distance, distance) {
+            (Some(farthest), Some(distance)) => Some(farthest.max(distance)),
+            (known, new) => known.or(new),
+        };
         self.instance_batch.push(index);
     }
 
@@ -142,11 +151,16 @@ impl InstanceBatcher {
         Some(position)
     }
 
-    /// The batches in layout order, each with its range of positions.
-    pub(super) fn batches(&self) -> impl Iterator<Item = (BatchKey, Range<u32>)> + '_ {
+    /// The batches in layout order, each with its range of positions and the distance of its
+    /// farthest instance, for one whose texture may cover a pixel in part.
+    pub(super) fn batches(&self) -> impl Iterator<Item = (BatchKey, Range<u32>, Option<f32>)> + '_ {
         self.order.iter().map(|&index| {
             let batch = &self.batches[index as usize];
-            (batch.key, batch.first..batch.first + batch.count)
+            (
+                batch.key,
+                batch.first..batch.first + batch.count,
+                batch.distance,
+            )
         })
     }
 }
@@ -177,7 +191,7 @@ mod tests {
             key(2, 0, false),
         ];
         for k in keys {
-            batcher.push(k);
+            batcher.push(k, None);
         }
         batcher.skip();
         assert_eq!(batcher.arrange(), 5);
@@ -186,7 +200,10 @@ mod tests {
             positions,
             [Some(2), Some(0), Some(4), Some(1), Some(3), None]
         );
-        let batches: Vec<(BatchKey, Range<u32>)> = batcher.batches().collect();
+        let batches: Vec<(BatchKey, Range<u32>)> = batcher
+            .batches()
+            .map(|(key, positions, _)| (key, positions))
+            .collect();
         assert_eq!(
             batches,
             [

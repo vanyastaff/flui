@@ -4,6 +4,7 @@
 use std::num::NonZeroU64;
 
 use bytemuck::bytes_of;
+use flui_foundation::geometry::Matrix4;
 use flui_painting::scene3d::{MeshInstance3d, Scene3d};
 
 use crate::resources::{GpuResources, image_range::ImageRangeBinding, texture_pool::PooledTexture};
@@ -60,12 +61,14 @@ impl SceneInstances {
     }
 
     /// Puts each of `instances`, the ones resolved, into a batch; answers whether all of them are
-    /// in one. An instance whose mesh is not resident is in none.
+    /// in one. An instance whose mesh is not resident is in none. `view` takes the world to the
+    /// space of the camera.
     pub(super) fn arrange(
         &mut self,
         instances: &[MeshInstance3d],
         fallbacks: &FallbackTextures,
         sdr_range: &ImageRangeBinding,
+        view: &Matrix4,
         is_resident: impl Fn(&NonZeroU64) -> bool,
     ) -> bool {
         let mut complete = true;
@@ -77,13 +80,19 @@ impl SceneInstances {
                 continue;
             }
             let translucent = is_translucent(&inst.material);
+            let distance = material
+                .may_be_translucent()
+                .then(|| distance_from_camera(view, inst));
             let material = (self.batcher).material(material.binding(fallbacks, sdr_range));
-            self.batcher.push(BatchKey {
-                mesh: inst.mesh.id(),
-                translucent,
-                material,
-                double_sided: inst.material.double_sided && !translucent,
-            });
+            self.batcher.push(
+                BatchKey {
+                    mesh: inst.mesh.id(),
+                    translucent,
+                    material,
+                    double_sided: inst.material.double_sided && !translucent,
+                },
+                distance,
+            );
         }
         self.placed = self.batcher.arrange();
         complete
@@ -124,6 +133,19 @@ impl SceneInstances {
         self.materials.clear();
         self.batcher.clear();
     }
+}
+
+/// How far along the camera's sight the middle of `instance`'s mesh is.
+fn distance_from_camera(view: &Matrix4, instance: &MeshInstance3d) -> f32 {
+    let (low, high) = instance.mesh.bounds();
+    let middle = [0, 1, 2].map(|axis| f64::midpoint(f64::from(low[axis]), f64::from(high[axis])));
+    let [_, _, z] = (*view * instance.transform).transform_point3(middle);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "orders draws: a distance past f32 is infinite, the farthest"
+    )]
+    let distance = -z as f32;
+    distance
 }
 
 /// Fills `region` with `uniforms` and, after them, `count` instances, each at

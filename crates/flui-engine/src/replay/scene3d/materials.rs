@@ -48,6 +48,12 @@ pub(super) struct MaterialViews {
 }
 
 impl MaterialViews {
+    /// Whether a texel of the material's base colour may cover a pixel in part, though the
+    /// material does not blend: every texture may, for none states its alpha.
+    pub(super) const fn may_be_translucent(&self) -> bool {
+        self.base.is_some()
+    }
+
     /// What the material binds: its own textures, and the stand-ins that leave
     /// its factors as they are for those it lacks.
     pub(super) fn binding(
