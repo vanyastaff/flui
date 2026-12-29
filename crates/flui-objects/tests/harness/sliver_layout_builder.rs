@@ -205,7 +205,8 @@ pub(super) fn harness_layout_builder_unbuilt_holds_the_range_over_every_pass() {
 }
 
 /// A box of a tight size is as large before the builder in it is built as after, and the build
-/// lays out nothing above it. So its page has its range at once, and the box is served.
+/// lays out nothing above it. So its page has its range at once, and the box is served, as the
+/// builder is, its own size being fixed, when the box is laid out again.
 pub(super) fn harness_layout_builder_unbuilt_in_a_box_of_a_fixed_size_holds_no_range() {
     for kind in 0..3 {
         let position = ScrollPosition::fixed(500.0);
@@ -213,6 +214,7 @@ pub(super) fn harness_layout_builder_unbuilt_in_a_box_of_a_fixed_size_holds_no_r
             box_node(Mounted::new(RenderConstrainedBox::new(
                 BoxConstraints::tight(Size::new(CROSS, 300.0)),
             )))
+            .label("box")
             .child(box_node(RenderLayoutBuilder::new(Rc::new(
                 LayoutConstraintsCell::new(),
             ))))
@@ -225,12 +227,19 @@ pub(super) fn harness_layout_builder_unbuilt_in_a_box_of_a_fixed_size_holds_no_r
             .with_size(Size::new(CROSS, MAIN))
             .run_layout();
         assert_eq!(position.pixels(), 200.0, "{case}: the end of the page");
-        let viewport = run.id("viewport");
+        let (viewport, fixed) = (run.id("viewport"), run.id("box"));
         let before = run.owner().counters().nodes_laid_out;
         run.owner_mut().mark_needs_layout(viewport);
         run.relayout();
         let laid_out = run.owner().counters().nodes_laid_out - before;
         assert_eq!(laid_out, 1, "{case}: the viewport alone");
+
+        let before = run.owner().counters().nodes_laid_out;
+        run.owner_mut().mark_needs_layout(fixed);
+        run.relayout();
+        let laid_out = run.owner().counters().nodes_laid_out - before;
+        let above_the_builder = if kind == 2 { 2 } else { 3 };
+        assert_eq!(laid_out, above_the_builder, "{case}: down to the box");
     }
 }
 
