@@ -4,7 +4,8 @@
 - **Date:** 2026-12-24
 - **Revised:** 2026-12-24 (a frame has no compositing phase,
   [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md); the names of the hit, region and semantics
-  hooks in §6)
+  hooks in §6), 2026-12-29 (the memory is named by an attribute, §1; §5 and §7 say what a settled
+  memory and an edit of the tree by a listener do)
 - **Supersedes:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §1 and §5 for how a layout
   hands its constraints to a builder (the cell it publishes to);
   [ADR-0046](ADR-0046-render-update-impact-contract.md) §2 for what computes an impact (setters);
@@ -84,7 +85,6 @@ and their contexts stay until §8 removes them, so no name clashes.
 pub trait Render: RenderConfig + Sized + 'static {
     type Children: Children;                       // §3
     type Out: Output;                              // §4: what one run leaves for paint
-    type Memory: Default + PartialEq + 'static;    // §4: what outlives runs
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE;   // §6
 }
 pub trait BoxLayout: Render<Children: InBox> {
@@ -99,6 +99,9 @@ pub enum Halt { Failed(RenderError), Correct(f64) }
 
 The walk runs the body for a **commit**, whose result is shown, or for a **question**, whose result is
 an answer and nothing else. The body cannot ask which it is. What it may ask is what the room asks (§2).
+
+What outlives a run (§4) is named beside the derive, `#[remembers(M)]` with `M: Memory`, and `cx.memory()`
+exists for such a type alone. It is no associated type, since every type without one would write `()`.
 
 `Halt::Correct` is a sliver's request to move the scroll offset. It leaves a sliver by `?`. There is no
 `From<Halt> for RenderError`, so a box that hosts slivers has to match on it.
@@ -238,8 +241,10 @@ on its children does, and so does a viewport that answers with what it last meas
   table's rows do not allocate in each run.
 - **`cx.remember(next)` asks for one more run in the next frame** when `next` differs, because a body
   may answer differently from its new memory. **`cx.remember_settled(next)` states that it does not:**
-  the body, run again from `next` in any room, gives the same size, lines and placements. A header and
-  a caret use the second, a motion's phases the first. The testing kit runs the law (Confirmation).
+  the body, run again from `next` in the room the node has, gives the same size, lines and placements. It
+  says nothing of another room, so a node whose answer to a question is in use is laid out again after it
+  too. A header and a caret use the second, a motion's phases the first where a run is under way. The
+  testing kit runs the law (Confirmation).
 - **What paint needs goes into `Out`.** A hook does not see the memory, because a refused draft would
   pair a new output with an old memory.
 - **`Cached<K, V>`** is a value that depends on its key alone, held in memory with a fixed number of
@@ -384,7 +389,9 @@ question and the end of a layout.
    does not count.
 5. **An `Ok` commits:** the size is clamped into the room and checked, then `Out`, size, lines,
    placements and the draft are swapped in together. What they replace is dropped after the walk, with
-   no borrow of the tree or the pipeline cell held. `Output::empty` runs inside the catch of the node's
+   no borrow of the tree or the pipeline cell held, but for a draft: one that a later run replaces, like
+   the one of a question, is dropped inside the walk, as whatever else a body made and did not return.
+   `Output::empty` runs inside the catch of the node's
    own layout, and storage whose `empty` panicked does not return to the pool.
 6. **A recoverable error** (`RenderError::is_recoverable_layout_error`) ends the walk. Nothing on the
    stack commits, the marks stay and no frame is presented (ADR-0181). What committed before it stays,
@@ -397,20 +404,26 @@ question and the end of a layout.
    opens the paint pass. `PipelineCell::run_frame` is the one public way through a frame:
    `PipelineOwner::run_frame` becomes private to the crate and its callers move. The owner is back in
    the cell around each call below, and the cell refuses a layout or a frame started from one.
-   - Which drafts are due is decided before the first call: those of nodes that are attached, shown and
-     not marked. The draft of a hidden or marked node waits on it. A node removed by a listener loses
+   - Which drafts are due is decided before the first call: those of nodes that are attached, not marked,
+     and placed by the last layout of every ancestor. A node placed and not painted, under an opacity of
+     zero, is due too. The draft of a hidden or marked node waits on it. A node removed by a listener loses
      its draft. An update of a node whose draft waits marks it for layout, whatever field changed, so a
      draft never reaches a listener the configuration has replaced.
+   - A listener edits no part of the render tree. The frame could not paint the edit without laying it out,
+     so it ends in `RenderError::PaintBeforeLayout` and is tried again.
    - The proposal is decided. On `Again` the draft is dropped and the node runs in the next frame.
    - The memory is adopted. After a `remember` that changed it the node runs in the next frame.
    - The tells are heard. A panic in one does not undo the memory or silence the others.
-   - A panic in either call is contained and reported with the node's name, and the first one is the
+   - A panic in either call is contained and reported with the node's id, and the first one is the
      frame's. In a proposal it counts as `Again`. It is no failure of the node's layout.
 9. **A mark made while settling** for layout, by the walk or by a listener, waits in the inbox of the
    next frame and sets no flag before it. A mark for paint, layer or semantics is served by this frame,
    whose phases for it are still ahead.
 10. **A node may ask itself to run eight frames in a row,** by `Again` or by `remember`. The count is
-    its own, is reset by a mark from outside or by a run that asks for nothing, and does not poison
+    its own, takes in the frames alone in which nothing else asked for a layout anywhere in the tree
+    (what a `LayoutBuilder` or a lazy list builds to answer a layout of the frame is part of that
+    layout, while a build that waited before it is something else),
+    is reset by any other frame and by a run that asks for nothing, and does not poison
     the node. When it is spent the node stops asking and says so once, so a listener that always refuses
     does not keep the host awake.
 
@@ -503,8 +516,8 @@ The families, each with its sliver twins and its users outside the catalog, move
 - **The laws,** public functions of `flui_rendering::testing` in place of `check_predictions`, so that
   the author of a package runs them over a tree and a set of rooms: a question and a layout of one room
   agree in size and lines; a box laid out in its content size fits; a question asked twice has one
-  answer and leaves the next layout as it was; a node that used `remember_settled` answers every kept
-  room the same from its adopted memory. `every_row_of_the_harness_obeys_the_laws` runs them over the
+  answer and leaves the next layout as it was; a node that used `remember_settled` answers the room it
+  has the same from its adopted memory. `every_row_of_the_harness_obeys_the_laws` runs them over the
   catalog, and `RenderTester` and the widget `Tester` run the last at the end of each frame.
 - **Content sizes.** `the_content_sizes_of_a_family_are_pinned`, one table for each family, taken from
   the old form before the family moves. An edited row is one of the types of §8.

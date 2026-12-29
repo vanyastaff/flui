@@ -317,6 +317,11 @@ impl BoxLayoutCache {
 /// Erased clear hook for the dirty-walk escalation; implemented by the
 /// real Box cache and by the Sliver protocol's `()` placeholder.
 pub trait ProtocolLayoutCache: std::fmt::Debug + Default + Send + Sync + 'static {
+    /// Whether an answer is kept, which an ancestor's layout may rest on.
+    fn has_answers(&self) -> bool {
+        false
+    }
+
     /// Drops every cached entry. Returns `true` if anything was cached,
     /// signaling that an ancestor's layout consumed this node's
     /// intrinsics and the invalidation must escalate past relayout
@@ -331,15 +336,18 @@ pub trait ProtocolLayoutCache: std::fmt::Debug + Default + Send + Sync + 'static
 }
 
 impl ProtocolLayoutCache for BoxLayoutCache {
+    fn has_answers(&self) -> bool {
+        self.slots.as_ref().is_some_and(|slots| {
+            !slots.intrinsic_dimensions.is_empty()
+                || !slots.dry_layout_sizes.is_empty()
+                || !slots.dry_baselines.is_empty()
+                || !slots.content_sizes.is_empty()
+        })
+    }
+
     fn clear(&mut self) -> bool {
-        let Some(slots) = &mut self.slots else {
-            return false;
-        };
-        let had_cache = !slots.intrinsic_dimensions.is_empty()
-            || !slots.dry_layout_sizes.is_empty()
-            || !slots.dry_baselines.is_empty()
-            || !slots.content_sizes.is_empty();
-        if had_cache {
+        let had_cache = self.has_answers();
+        if let Some(slots) = self.slots.as_mut().filter(|_| had_cache) {
             // Keep the single boxed allocation so the next frame reuses it
             // with zero heap allocations.
             slots.intrinsic_dimensions.clear();
