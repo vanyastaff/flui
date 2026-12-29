@@ -37,7 +37,8 @@ use crate::{
 /// The context builds one pipeline for each blend mode a draw of the program uses, but for the
 /// modes that share one: an advanced mode reads its destination in a composite of its own, so the
 /// program is drawn under `SrcOver`, and every mode whose coverage does not fold into the alpha
-/// is drawn with the two kept apart.
+/// is drawn with the two kept apart. A rectangle and a mask under `SrcOver` have a second one, for
+/// where nothing but a scissor cuts them (ADR-0510 §6).
 #[derive(Clone, Debug)]
 pub struct ProgramDraws {
     program: FragmentProgram,

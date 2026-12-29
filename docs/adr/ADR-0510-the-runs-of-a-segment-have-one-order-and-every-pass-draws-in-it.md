@@ -124,8 +124,9 @@ Images, gradients, fills of a shader and gradients over a grid of points read th
 `clipAlphaFromTable`, which cost each pixel a comparison and a `discard` where no draw names a slot. Both ask the
 constant `may_be_clipped` of the pipeline (`shaders/include/clip.wgsl`), which is true unless a pipeline says
 otherwise, so a driver drops the test, and the `discard` with it, from the same text. `BlendKey::UnclippedOver` and
-`FillOutput::UnclippedOver` name the pipelines that say so. A run takes one by its form: `Slot` and `Mask` read the
-clip, `Unclipped` and `Scissor` do not. Both are in the lists of the warm-up, the one without a clip first.
+`FillOutput::UnclippedOver` name the pipelines that say so. A run of images or of gradients takes one by its form:
+`Slot` and `Mask` read the clip, `Unclipped` and `Scissor` do not. A fill of a shader, which is a draw of its own, takes
+one by what cuts it alone. Both are in the lists of the warm-up, the one without a clip first.
 
 Measured over a full window on Direct3D 12 (2026-12-29), with the test and without it, in µs:
 
