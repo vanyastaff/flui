@@ -519,11 +519,10 @@ fn a_button_on_a_turned_card_is_found_where_it_is_drawn() {
         taps: Rc::clone(&taps),
     }));
     let button = find::button("Buy");
-    let flat = 80.0;
     let shown = t.rect(&button);
     assert!(
-        shown.width < 0.8 * flat,
-        "a card turned by 0.9 shows its button narrower: {shown:?}"
+        shown.width < 1.3 * shown.height,
+        "a card turned by 0.9 shows its button, twice as wide as high, narrower: {shown:?}"
     );
     t.tap(&button);
     assert_eq!(taps.get(), 1, "the tap lands on the button at {shown:?}");
