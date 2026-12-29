@@ -219,6 +219,7 @@ where
             // them, so a served page's export goes and its connections close.
             super::host::route_quit(super::dev_agents::end);
             super::dev_agents::start(&config);
+            crate::app::hot_reload::log_undriven_hooks(&config);
             let bootstrapped = bootstrap_web(root, config);
             if bootstrapped.is_err() {
                 super::dev_agents::end();

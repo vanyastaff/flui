@@ -333,7 +333,7 @@ impl PipelineSet {
         self.scene3d.as_ref()
     }
 
-    /// [`Self::ensure_scene3d`] with the pipelines of cut-outs (ADR-0580).
+    /// [`Self::ensure_scene3d`] with the pipelines of cut-outs (ADR-0583).
     pub(crate) fn ensure_scene3d_cutouts(
         &mut self,
         device: &wgpu::Device,

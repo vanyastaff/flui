@@ -1,5 +1,5 @@
 //! The pipelines of cut-outs: surfaces that are there where their alpha reaches a cutoff
-//! (`AlphaMode::Cutout`, ADR-0580).
+//! (`AlphaMode::Cutout`, ADR-0583).
 //!
 //! At four samples a cut-out is drawn twice in the opaque pass. First its depth alone, where the
 //! alpha says which samples of an edge it covers; then its light, where its depth is the one that

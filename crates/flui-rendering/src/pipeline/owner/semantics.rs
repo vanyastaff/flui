@@ -63,7 +63,7 @@ use clips::{
 };
 use collections::reconcile_collections;
 #[cfg(any(test, feature = "testing"))]
-use full_walk_check::check_against_a_full_walk;
+use full_walk_check::walk_the_whole_tree;
 use kept::{ChildPlace, KeptNode, KeptSubtrees, SubtreeRecord, Surroundings};
 use marks::{InPlace, MarkedChildren, MarkedPaths, walk_marked_children};
 use placing::{Placement, place, replace_tree};
@@ -238,13 +238,20 @@ impl PipelineOwner {
                 self.counters.semantics_nodes_updated += published as u64;
                 #[cfg(any(test, feature = "testing"))]
                 if assembly.passed_over && self.semantics_regions.checks_full_walk() {
-                    check_callbacks = Some(check_against_a_full_walk(
+                    let walk = walk_the_whole_tree(
                         render_tree,
                         self.root_id,
                         owner,
                         &mut self.semantics_regions,
                         &self.paint_poison,
-                    ));
+                    );
+                    assert!(
+                        walk.parted.is_none(),
+                        "BUG: a kept subtree publishes what a walk of the whole tree would \
+                         not, {}",
+                        walk.parted.unwrap_or_default()
+                    );
+                    check_callbacks = Some(walk.callbacks);
                 }
                 callbacks = std::mem::take(&mut regions.callbacks);
                 self.semantics_regions.visited = std::mem::take(&mut regions.visited);

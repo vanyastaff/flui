@@ -115,7 +115,7 @@ pixel and every picture is still the one the walk draws.
   transparent texels. One that stays straight, of half floats or of blocks, is interpolated there as it is:
   the 3D shaders have no walk.
 - A reader of other data than a colour (a slot of a fragment program at `FilterQuality::None`, a material's
-  data maps), or of a colour whose alpha is ignored (a base colour under `AlphaMode::Opaque`, ADR-0580 §1),
+  data maps), or of a colour whose alpha is ignored (a base colour under `AlphaMode::Opaque`, ADR-0583 §1),
   asks for `TextureKey::as_given`, which is never premultiplied. The key
   says which of the two an entry is, so an image used both ways has two entries, but for a `KTX2` image that
   is opaque or whose blocks the device samples, which has one.

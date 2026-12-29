@@ -1,13 +1,13 @@
-//! The scene plugin as a development reload hook (ADR-0311), and the artifact watcher it shares
-//! with [`ImageReloadHook`](crate::ImageReloadHook).
+//! The scene plugin as a development scene hook (ADR-0311 §3), and the artifact watcher of
+//! [`ImageReloadHook`](crate::ImageReloadHook).
 //!
-//! A host application installs [`ScenePluginHook`] on its configuration, and `flui-app` drives
-//! it through [`DevReloadHook`] without naming this crate:
+//! A host application installs what builds a [`ScenePluginHook`], and `flui-app` drives
+//! it through [`DevSceneHook`] without naming this crate:
 //!
 //! ```rust,ignore
 //! use flui_hot_reload::ScenePluginHook;
 //!
-//! let config = flui::app::AppConfig::new().dev_reload(ScenePluginHook::new(scene_path));
+//! let config = flui::app::AppConfig::new().dev_scene(move || ScenePluginHook::new(&scene_path));
 //! ```
 //!
 //! `flui run --scene` pushes a scene plugin that draws whole frames instead of the widget tree.
@@ -22,7 +22,7 @@ use std::{
     time::Duration,
 };
 
-use flui_sdk::view::dev_reload::{DevReloadHook, ReloadEvent, ReloadWake};
+use flui_sdk::view::dev_reload::{DevSceneHook, ReloadWake};
 
 use crate::{HotReloadDriver, Scene};
 
@@ -188,17 +188,7 @@ impl ScenePluginHook {
     }
 }
 
-impl DevReloadHook for ScenePluginHook {
-    fn attach(&mut self, _wake: ReloadWake) {}
-
-    fn poll(&mut self) -> ReloadEvent {
-        ReloadEvent::Unchanged
-    }
-
-    fn draws_scenes(&self) -> bool {
-        true
-    }
-
+impl DevSceneHook for ScenePluginHook {
     #[expect(
         unsafe_code,
         reason = "implements the plugin payload lifetime contract"

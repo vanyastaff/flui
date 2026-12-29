@@ -466,7 +466,7 @@ pub(super) struct DesktopFrameDriver {
     pub(super) deadlines: Rc<DesktopWakeDeadlines>,
     pub(super) raster: RasterSlot,
     pub(super) code_reload: RuntimeReload,
-    /// The same hook's scene plugin, which may draw this window's frame in
+    /// The loop's scene hook, which may draw this window's frame in
     /// place of the widget tree (ADR-0391).
     pub(super) scene_plugin: ScenePlugin,
     pub(super) reveal_window: std::rc::Weak<dyn PlatformWindow>,

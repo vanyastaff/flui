@@ -1623,6 +1623,11 @@ fixture has no outline deltas, so the test makes no width or rasterization claim
 refused when the author builds it, and `invalid_font_variations_do_not_replace_valid_settings`
 that a non-finite axis value leaves the valid settings in place.
 
+A phrase off the baseline (`BaselineShift`, ADR-0580) is a font size, a line height of zero and a length of
+Parley's `VerticalAlign`, computed for each shifted span as the text is shaped (`parley_text/shape/shifted.rs`)
+from the `OS/2` table of its first face. The strut and the line boxes of an explicit height read the size the
+style states, not the smaller one.
+
 ## Open items
 
 - **`Save`/`Restore` carry a `TransformId` nobody reads.** Every `RecordedOp`

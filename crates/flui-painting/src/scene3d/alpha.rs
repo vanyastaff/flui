@@ -1,4 +1,4 @@
-//! What the alpha of a material's base colour means (ADR-0580).
+//! What the alpha of a material's base colour means (ADR-0583).
 
 /// How the alpha of a [`PbrMaterial`](super::PbrMaterial)'s base colour, its texture's times that
 /// of [`base_color`](super::PbrMaterial::base_color), is read.

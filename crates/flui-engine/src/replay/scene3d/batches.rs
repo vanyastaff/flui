@@ -24,7 +24,7 @@ pub(super) enum SurfaceKind {
     Painted,
     /// It is drawn into the WBOIT targets rather than the colour target, from both sides.
     Translucent,
-    /// It is there where its alpha reaches a cutoff (ADR-0580).
+    /// It is there where its alpha reaches a cutoff (ADR-0583).
     Cutout,
 }
 

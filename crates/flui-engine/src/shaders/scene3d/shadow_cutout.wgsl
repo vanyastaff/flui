@@ -1,5 +1,5 @@
 // The depths a light sees of cut-outs, which are there where the alpha of their base colour
-// reaches their cutoff (ADR-0580): `shadow_depth.wgsl` with a fragment stage that reads it.
+// reaches their cutoff (ADR-0583): `shadow_depth.wgsl` with a fragment stage that reads it.
 
 // One view of a light, `SHADOW_VIEW_SIZE` bytes at a dynamic offset.
 struct ShadowView {

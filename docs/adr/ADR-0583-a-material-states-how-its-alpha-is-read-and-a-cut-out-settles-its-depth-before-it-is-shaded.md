@@ -1,4 +1,4 @@
-# ADR-0580: A material states how its alpha is read, and a cut-out settles its depth before it is shaded
+# ADR-0583: A material states how its alpha is read, and a cut-out settles its depth before it is shaded
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29

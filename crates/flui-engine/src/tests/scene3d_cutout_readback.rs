@@ -1,5 +1,5 @@
 //! GPU readbacks of what the alpha of a 3D material means: where a cut-out ends, what is seen
-//! through its holes, the shape of its shadow, and an alpha that is ignored (ADR-0580).
+//! through its holes, the shape of its shadow, and an alpha that is ignored (ADR-0583).
 
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{

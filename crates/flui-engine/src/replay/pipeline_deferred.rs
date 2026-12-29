@@ -81,7 +81,7 @@ pub(crate) enum DeferredPipeline {
     GradientIsolation(GradientKind, Samples, DepthUse),
     /// Every pipeline of a 3D scene but those of cut-outs.
     Scene3d,
-    /// Those of a 3D scene with cut-outs (ADR-0580).
+    /// Those of a 3D scene with cut-outs (ADR-0583).
     Scene3dCutouts,
 }
 

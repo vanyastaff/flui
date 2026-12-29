@@ -6,7 +6,7 @@
   of the shadow views lie in the region (ADR-0573); §2 and §3, cards too are instances with kept groups.
 - **Supersedes:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   §3 only (per-instance uniforms at dynamic offsets, a bind group per material created each frame)
-- **Superseded-by:** [ADR-0580](ADR-0580-a-material-states-how-its-alpha-is-read-and-a-cut-out-settles-its-depth-before-it-is-shaded.md)
+- **Superseded-by:** [ADR-0583](ADR-0583-a-material-states-how-its-alpha-is-read-and-a-cut-out-settles-its-depth-before-it-is-shaded.md)
   for §1 (what sets batches apart, the order of the opaque pass) and §4 (which materials are
   translucent) only
 - **Related:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md)
@@ -68,7 +68,7 @@ Chosen: option 2 for instances, WBOIT for translucency.
 `BatchKey { mesh, kind, material, double_sided }`, the derived order putting a mesh's
 batches side by side. Each batch is one `draw_indexed(0..index_count, 0, 0..n)` in its pass; the
 shadow pass, which reads the model matrix alone, draws each mesh once over the run of its batches but
-those of cut-outs (ADR-0580 §3).
+those of cut-outs (ADR-0583 §3).
 The instance buffer is bound from the batch's first record, so every draw's instance range starts
 at zero and no backend needs `first_instance`.
 
@@ -113,7 +113,7 @@ buffer alive. The recording receives clones and creates none.
 
 ### §4 Translucent instances through WBOIT
 
-An instance whose material is translucent (ADR-0580 §1) joins a translucent batch.
+An instance whose material is translucent (ADR-0583 §1) joins a translucent batch.
 After the opaque pass, a WBOIT accumulation pass draws those batches with the PBR shader's
 `fs_wboit` into two targets, testing the opaque depth without writing it, with the weight
 `CardScene3d` uses: `Rgba16Float` holds the summed weighted colour and, in alpha, the share of
