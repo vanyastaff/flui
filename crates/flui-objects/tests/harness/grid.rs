@@ -37,6 +37,7 @@ use flui_rendering::{
 };
 
 use super::RenderTestBox;
+use super::sliver_testing::reported;
 
 /// A child of a grid row: its node, its label and the parent data its `GridCell` would write.
 struct Child {
@@ -779,6 +780,32 @@ pub(super) fn harness_grid_refuses_overlapping_explicit_cells() {
             })
         ),
         "{refused:?}"
+    );
+    // A grid that is laid out as a root and refuses again names what overlaps then.
+    let cell = |column| GridParentData::new().row(0).column(column);
+    let mut run = mount(
+        columns(),
+        [
+            leaf("first", 10.0, 10.0).at(cell(0)),
+            leaf("second", 10.0, 10.0).at(cell(0)),
+            leaf("third", 10.0, 10.0).at(cell(1)),
+        ],
+        up_to(400.0, 400.0),
+    );
+    assert!(run.owner_mut().layout_pass().run_layout().is_err());
+    let second = run.id("second");
+    let _ = run.owner_mut().update_parent_data(second, |slot| {
+        slot.set(Box::new(cell(1)));
+        RenderUpdateImpact::LAYOUT
+    });
+    let (again, log) = reported(|| run.owner_mut().layout_pass().run_layout());
+    assert!(
+        again.is_ok(),
+        "the frame goes on without the grid: {again:?}"
+    );
+    assert!(
+        log.contains("OverlappingChildren { render_object: \"RenderGrid\", first: 1, second: 2 }"),
+        "{log}"
     );
     // Neighbours that share an edge do not overlap.
     let run = lay_out(
