@@ -174,7 +174,7 @@ fn a_wheel_is_of_what_it_turns() {
     let list = SizedBox::new(100.0, 100.0).child(SingleChildScrollView::new().child(long));
     let mut app = Application::new(Stack::new((Positioned::new(list).left(0.0).top(0.0),)));
     app.settle();
-    let wheel = |at| make_scroll_event(at, Offset::new(0.0, -20.0)).expect("a place");
+    let wheel = |at| make_scroll_event(at, Offset::new(0.0, 20.0)).expect("a place");
     assert_eq!(heard(&mut app, down(1, OFF)), No);
     assert_eq!(heard(&mut app, wheel(OFF)), No);
     drop(app.turn_after(Duration::from_secs(5)));
