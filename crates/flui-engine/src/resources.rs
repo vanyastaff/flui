@@ -492,6 +492,7 @@ impl GpuResources {
             width: width.max(1),
             height: height.max(1),
             format: scratches.format,
+            levels: 1,
         }
         .size_bytes()
         .saturating_mul(created as u64);

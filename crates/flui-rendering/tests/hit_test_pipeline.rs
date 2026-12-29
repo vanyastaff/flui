@@ -1607,6 +1607,23 @@ pub(crate) fn nonfinite_context_transform_refuses_before_hit_and_preserves_sibli
 /// keeps the revision; leave the root change uncounted, and the cleared
 /// root keeps it; leave the paint pass or the applied scene uncounted, and
 /// the repaint before its scene is applied, or the scene, keeps it.
+/// ```diff
+/// src/storage/tree.rs
+///      fn slab_mut(&mut self) -> &mut NodeSlab {
+/// -        self.revision += 1;
+/// ```
+/// ```diff
+/// src/pipeline/owner/layout_inputs.rs
+/// -            self.hit_records_revision += 1;
+/// ```
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// -            self.hit_records_revision += 1;
+/// ```
+/// ```diff
+/// src/pipeline/owner/paint/records.rs
+/// -        self.hit_records_revision += 1;
+/// ```
 pub(crate) fn the_hit_revision_moves_only_with_what_a_hit_test_reads() {
     use flui_foundation::geometry::Size;
     use flui_layer::TrackTime;

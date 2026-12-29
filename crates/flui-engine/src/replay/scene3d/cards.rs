@@ -41,7 +41,9 @@ impl GpuReplay {
         // Step 1: Rasterize deduplicated 2D `Picture` / `custom_shader` cards into transient textures.
         let mut rendered_cards =
             std::mem::take(&mut ctx.replay_resources.scene3d_mut().rendered_cards);
-        if let Err(error) = self.rasterize_live_surfaces(card_surfaces, &mut rendered_cards, ctx) {
+        if let Err(error) =
+            self.rasterize_live_surfaces(card_surfaces, |_| 1, &mut rendered_cards, ctx)
+        {
             rendered_cards.clear();
             ctx.replay_resources.scene3d_mut().rendered_cards = rendered_cards;
             return Err(error);
