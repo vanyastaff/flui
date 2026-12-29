@@ -4705,8 +4705,12 @@ fn a_recheck_of_a_background_window_leaves_the_answer_standing() {
 /// -                            && !offer.record.requests.has_dropped()
 ///  });
 /// @@
-/// -                            .is_some_and(|incoming| !incoming.dropped)
-/// +                            .is_some()
+/// -                .filter(|incoming| !incoming.dropped && !state.has_dropped(incoming.offer.id()))
+/// +                .filter(|incoming| !incoming.dropped)
+/// @@
+///  if tracker.drop_begins() {
+///  if let Some(offer) = state.offer_mut(id) {
+/// -                        offer.answering = None;
 /// ```
 #[test]
 fn no_feedback_follows_a_drop() {
