@@ -3,7 +3,7 @@
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Revised:** 2026-12-29: §1, textured opaque batches are drawn from the farthest; §2, the matrices
-  of the shadow views lie in the region (ADR-0573).
+  of the shadow views lie in the region (ADR-0573); §2 and §3, cards too are instances with kept groups.
 - **Supersedes:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   §3 only (per-instance uniforms at dynamic offsets, a bind group per material created each frame)
 - **Related:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md)
@@ -92,14 +92,16 @@ with one `queue.write_buffer` into a `VERTEX | UNIFORM | COPY_DST` buffer that p
 frames; its cursor rewinds after the frame's final submit. The scene uniforms bind at a dynamic
 offset, as each matrix does in the shadow pass, the instances as vertex buffer 1. A region
 that does not fit replaces the buffer with one large enough for the frame so far; instances past
-the device's buffer limit (at most `u32::MAX` bytes) are not drawn.
+the device's buffer limit (at most `u32::MAX` bytes) are not drawn. A `CardScene3d` writes a region for each of
+its passes, one `CardInstance` per card: neighbours that show one picture and have as many sides draw in one
+call (`scene3d/card_batches.rs`).
 
 ### §3 Bind groups kept across frames
 
 `BindGroupCache` (`scene3d/bindings.rs`) creates each group on the replaying thread the first time
 its resources meet and reuses it while they stay the same: the shadow group keyed by the frame
-buffer, the scene group by the buffer and shadow view, a material group by its three views, the
-WBOIT resolve group by its two views. Material groups unused for 60 frames go, and every group a
+buffer, the scene group by the buffer and shadow view, a material group by its three views, a card group by
+its picture, the WBOIT resolve group by its two views. Material and card groups unused for 60 frames go, and every group a
 frame did not bind goes once more than 256 remain. The scene and resolve groups go with the shadow
 map and WBOIT targets they name when those are evicted as idle, and the groups over a replaced
 frame buffer go at the next scene, so no kept group holds an evicted attachment or a replaced

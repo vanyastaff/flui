@@ -1179,10 +1179,9 @@ else about the walk differs between the sources.
   with `set_measured`. The resident is laid out tight on the main axis at the
   stored extent, read back with `Virtualizer::extent_of`, never recovered as the
   difference of two offsets and never replaced by the child's size, so a stand-in
-  changes no extent either. A refused answer is a contract violation: the layout
-  pipeline poisons the list and serves its last committed geometry, and the
-  index and the answer go to a `tracing` error event
-  ([gaps](../../docs/gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)).
+  changes no extent either. A refused answer is a `RenderError::RefusedExtent`, which
+  names the index and the answer: the layout pipeline poisons the list and serves
+  its last committed geometry.
 
 The delegate reads `ItemExtentDimensions`, the viewport's main-axis extent and
 the cross-axis extent. The scroll offset and the extent of the slivers before
@@ -1287,8 +1286,7 @@ else of the tree.
   whose default answers nowhere), and the settlement follows it there. Extents
   are asked as the varied-extent list asks them
   (`EAGER_EXTENT_LIMIT`, the same refusal of an answer that is not finite or is
-  negative, charged to `RenderTreeSliver`;
-  [gaps](../../docs/gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)).
+  negative, charged to `RenderTreeSliver`).
 - **A reveal moves rows without changing the index.** `set_reveals` takes up to
   `MAX_TREE_REVEALS` (32) blocks, each a range of rows and an animation of the
   fraction it shows; the rest are shown whole. A block's hidden extent is

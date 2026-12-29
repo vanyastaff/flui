@@ -118,7 +118,7 @@ clamped surfaces (`scene3d_viewports_clamped`, ADR-0473 §4).
 The list is recorded under the window's map (the density, then the window's origin). The background
 and the card's fragment program cover the card's own rectangle under the same map: `uv` runs over the
 whole card, and `frag_coord` is a texel of the offscreen. The quad maps its `uv` to the window
-(`ProjectiveCardUniforms::texture_uv`).
+(`CardInstance::texture_uv`).
 
 A card that faces the view at the scene's own scale, its axes along the device's, records at rest, so its content
 snaps to the grid as flat content does. A card rolled in its own plane or mirrored does not.
