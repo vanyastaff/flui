@@ -58,25 +58,28 @@ fn a_mesh_goes_on_in_the_next_segment_where_its_points_find_no_room() {
     }
 }
 
+/// The steps along a side of each patch of `mesh` over a box of `size`, and the vertices of its draw.
+fn steps_and_vertices(mesh: &MeshGradient, size: (f64, f64)) -> (u32, u32) {
+    let mut taken = (0, 0);
+    let mut stage = Stage::new((64, 64));
+    let frame = stage.next_frame(|painter| {
+        let over = Rect::from_xywh(0.0, 0.0, size.0, size.1);
+        painter.draw_mesh_gradient(mesh, over, &Paint::fill(Color::WHITE));
+        let fill = &painter.current_segment.shader_fills[0];
+        let ShaderFillPaint::Patches(patches) = &fill.paint else {
+            panic!("not the fill of a mesh: {:?}", fill.paint);
+        };
+        taken = (patches.steps, patches.vertices() * patches.count());
+    });
+    frame.expect("the frame draws");
+    taken
+}
+
 /// The vertices of a draw are bounded, however many patches it has and however far one of them
 /// bends; a small mesh takes the steps it wants.
 #[test]
 fn a_mesh_of_many_patches_takes_fewer_steps() {
-    let vertices = |mesh: &MeshGradient, over: f64| {
-        let mut taken = 0;
-        let mut stage = Stage::new((64, 64));
-        let frame = stage.next_frame(|painter| {
-            let over = Rect::from_xywh(0.0, 0.0, over, over);
-            painter.draw_mesh_gradient(mesh, over, &Paint::fill(Color::WHITE));
-            let fill = &painter.current_segment.shader_fills[0];
-            let ShaderFillPaint::Patches(patches) = &fill.paint else {
-                panic!("not the fill of a mesh: {:?}", fill.paint);
-            };
-            taken = patches.vertices() * patches.count();
-        });
-        frame.expect("the frame draws");
-        taken
-    };
+    let vertices = |mesh: &MeshGradient, over: f64| steps_and_vertices(mesh, (over, over)).1;
     let striped = (0..64 * 64).map(|at| [Color::BLACK, Color::WHITE][(at + at / 64) % 2]);
     let many = MeshGradient::try_even(64, striped)
         .expect("64 rows of 64 colours")
@@ -100,4 +103,37 @@ fn a_mesh_over_nothing_records_nothing() {
         assert!(painter.current_segment.shader_fills.is_empty());
     });
     frame.expect("the frame draws");
+}
+
+/// Over a whole page the colours decide how finely a mesh is cut: its inner points are placed as well
+/// as the colour can show, and an outer side takes more steps only where it bends.
+#[test]
+fn a_page_of_a_mesh_is_cut_as_finely_as_its_colors_show() {
+    let page = (1920.0, 1080.0);
+    let colors = [
+        Color::rgb(48, 25, 120),
+        Color::rgb(240, 110, 150),
+        Color::rgb(90, 180, 250),
+        Color::rgb(250, 220, 120),
+    ];
+    let even = MeshGradient::try_even(4, (0..16).map(|n| colors[(n * 7 + n / 4) % 4]))
+        .expect("four rows of four colours");
+    let steps = |mesh: &MeshGradient| steps_and_vertices(mesh, page).0;
+    // The places of an even grid ask for nothing.
+    let by_colors = steps(&even);
+    assert!((24..=36).contains(&by_colors), "{by_colors} steps");
+
+    let moved = (even.with_point_at(1, 1, Point::new(0.43, 0.23))).with_point_at(
+        2,
+        2,
+        Point::new(0.56, 0.76),
+    );
+    assert!(steps(&moved) <= by_colors + 4, "{} steps", steps(&moved));
+    let bent = moved.with_point_at(1, 0, Point::new(0.33, 0.45));
+    assert!(steps(&bent) > by_colors + 8, "{} steps", steps(&bent));
+
+    // The encoding is steepest beside black, so a dark mesh is cut by what it shows, not by its light.
+    let dark = [Color::BLACK, Color::rgb(48, 48, 48)];
+    let dark = MeshGradient::try_even(4, (0..16).map(|n| dark[(n + n / 4) % 2])).expect("a grid");
+    assert!((12..=24).contains(&steps(&dark)), "{} steps", steps(&dark));
 }
