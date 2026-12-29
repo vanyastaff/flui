@@ -165,8 +165,8 @@ fn assert_close(case: &str, actual: &[u8], expected: &[u8], within: u8) {
 /// An [`ImageShader`] is one picture as a paint and as a slot, at every quality and tile mode,
 /// minified and magnified.
 ///
-/// Red-check: answer level zero alone in `TiledRead::of`'s caller `FragmentProgramSlot::of`, take
-/// `TextureKey::as_given` for every quality, or bind `Tiling`'s clamped sampler for each slot.
+/// Red-check: leave the levels out of the bits of `FragmentProgramSlot::of`, or bind the clamped
+/// `linear_sampler` for each slot in `program_textures`.
 #[test]
 fn flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -209,8 +209,7 @@ fn flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode()
 /// A coordinate that is scaled reads as an image shader that scales the image, once the program
 /// says how far it steps, in every shape a program fills and to the edge of each.
 ///
-/// Red-check: leave the steps out of `flui_image_grad`'s map, take them of the clamped
-/// `programUv`, or leave them unset in `fs_filter`.
+/// Red-check: take the steps of the clamped `programUv`, and those at the edge of a turned box differ.
 #[test]
 fn a_program_names_the_steps_of_its_own_coordinate() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -373,9 +372,10 @@ fn a_read_under_a_branch_is_the_read_outside_it() {
     };
     let outside = read("return flui_image(0u, uv);");
     let inside = read(
-        "var place = uv + vec2<f32>(7.0);
-         if (u32(at.x) % 2u == 1u) {
-             place = uv;
+        // The coordinates of two neighbours are far apart, and what each reads is its own `uv`.
+        "let is_odd = u32(at.x) % 2u == 1u;
+         let place = select(uv + vec2<f32>(7.0), uv, is_odd);
+         if (is_odd) {
              return flui_image(0u, place);
          }
          var last = vec4<f32>(0.0);
