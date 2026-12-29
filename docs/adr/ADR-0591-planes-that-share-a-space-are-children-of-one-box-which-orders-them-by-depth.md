@@ -1,4 +1,4 @@
-# ADR-0586: Planes that share a space are children of one box, which orders them by depth
+# ADR-0591: Planes that share a space are children of one box, which orders them by depth
 
 - **Status:** Accepted (2026-12-29)
 - **Date:** 2026-12-29

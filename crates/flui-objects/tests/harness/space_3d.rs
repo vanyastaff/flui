@@ -1,4 +1,4 @@
-//! Rows of `RenderSpace3d` (ADR-0586): its planes are drawn from the farthest and hit from the
+//! Rows of `RenderSpace3d` (ADR-0591): its planes are drawn from the farthest and hit from the
 //! nearest, where they are drawn; a hidden back is neither; and a turn lays nothing out.
 
 use std::f64::consts::{FRAC_PI_2, PI};

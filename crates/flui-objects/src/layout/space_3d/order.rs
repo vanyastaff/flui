@@ -1,4 +1,4 @@
-//! Which of the planes of one space is drawn before which (ADR-0586 §2).
+//! Which of the planes of one space is drawn before which (ADR-0591 §2).
 
 use flui_foundation::geometry::{Matrix4, Size};
 use smallvec::{SmallVec, smallvec};

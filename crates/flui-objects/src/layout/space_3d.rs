@@ -1,4 +1,4 @@
-//! [`RenderSpace3d`]: boxes that stand in one 3D space (ADR-0586).
+//! [`RenderSpace3d`]: boxes that stand in one 3D space (ADR-0591).
 
 mod order;
 
@@ -49,7 +49,7 @@ impl Placement3d {
 }
 
 /// Stands its children in one 3D space, each a plane with a [`Placement3d`] of its own, and draws them
-/// from the farthest (ADR-0586).
+/// from the farthest (ADR-0591).
 ///
 /// The origin of the space is the middle of the box; `x` points right, `y` down and `z` towards the
 /// viewer. Each child is laid out in the loosened constraints of the box, which takes the size of the

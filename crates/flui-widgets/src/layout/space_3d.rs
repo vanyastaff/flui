@@ -1,4 +1,4 @@
-//! [`Space3d`]: live widgets that stand in one 3D space (ADR-0586).
+//! [`Space3d`]: live widgets that stand in one 3D space (ADR-0591).
 
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::Matrix4;

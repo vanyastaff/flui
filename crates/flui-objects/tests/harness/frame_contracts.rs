@@ -315,6 +315,10 @@ const PAINTED_OUT_OF_VIEW: &[(&str, &str)] = &[
         "a follower stands by it wherever it is",
     ),
     (
+        "RenderSpace3d",
+        "a paint keeps no box of what it draws under a matrix",
+    ),
+    (
         "RenderRotatedBox",
         "a paint keeps no box of what it draws under a matrix",
     ),

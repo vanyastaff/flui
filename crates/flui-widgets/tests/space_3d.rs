@@ -1,4 +1,4 @@
-//! `Space3d` (ADR-0586): the planes are live widgets, a pointer reaches the nearest where it is drawn,
+//! `Space3d` (ADR-0591): the planes are live widgets, a pointer reaches the nearest where it is drawn,
 //! a hidden side is out of reach, and a turn paints nothing on the planes.
 
 use std::cell::Cell;
