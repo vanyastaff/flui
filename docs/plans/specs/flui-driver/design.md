@@ -171,7 +171,7 @@ placed by that record's procedure.
 | wait | examination | `wait.until` (A for app conditions; D adds a wall-clock or virtual deadline); `wait.settled`, `wait.frames` (A) |
 | os | lane | `os.snapshot`, `os.compare_projection`, `os.perform_actions`, `os.screenshot` (L) |
 | device | lane | `device.list`, `device.create`, `device.boot`, `device.wipe`, `device.shutdown` (L) |
-| layout | examination | `layout.explain` (A; ADR-0582); `layout.snapshot` (A); `layout.expect_snapshot`, `layout.annotated_screenshot` (D) |
+| layout | examination | `layout.explain` (A; ADR-0582); a whole layout is compared from the tree `window.snapshot` answers (ADR-0589) |
 | pixels, baseline, trace, report | reserved | `pixels.capture` (a capture the app answered, as a trace names it), `pixels.capture_stable`, `pixels.expect_baseline`, `pixels.check`; `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write` (D) |
 
 `window.screenshot` is the last presented frame's image (ADR-0472) and
@@ -818,30 +818,17 @@ which they first appear.
 them. Its README reports the lint's results and, as a measured contrast, the same set judged by a
 screenshot-only vision check. That turns the claim that vision misses these defects into a number.
 
-**Layout snapshot** (`layout.snapshot`, A; `layout.expect_snapshot`, D). It holds a JSON document
-per window. For each identified node (and for role and name keyed nodes):
-
-- rect, ink bounds, baseline;
-- font family, size and weight;
-- text colour and background colour, and whether the text was truncated.
-
-Comparison uses geometric tolerances (default 0.5 px, colours by ΔE) and reports a numeric diff
-per node. Baselines live beside pixel baselines (`<name>/<backend>-<os>.layout.json`); updates
-follow the same explicit-update rule. This is the golden for design work: it survives the 1 px
-glyph shifts that sank the pixel suite, and its diff says what moved.
-
-**Annotated capture** (`layout.annotated_screenshot`, D, `vision` and `layout` groups). It draws over a
-presented or rendered capture: boxes, centre lines, baselines, gap measurements, and each
-finding's rule and numbers, coloured by severity. It is meant for a person or a vision model to
-look at. Findings never come from looking at it.
+**A layout kept and compared** is ADR-0589: the boxes of the semantics tree in a file a test names
+(`Settled::expect_layout`), and what moved said as the places that changed, those that changed alike as
+one. Colours stay with `audit.screen` and the golden picture. No picture with distances drawn on it is made.
 
 **Claim discipline.** `audit.screen` (core in MCP as `audit_screen`) runs the rules of layout and
-of accessibility on a window. It answers the findings, an annotated capture's blob reference, and the
+of accessibility on a window. It answers the findings and the
 lists of `checked` and `not_checked` rules with reasons. `Report` carries the same two lists for
 every check in a scenario. The verdict rule adds one clause: a check that was requested but did not
 run makes the verdict at best `cannot_verify`, never `pass`. A design-agent workflow on FLUI is
 then: build the screen, `wait_until` settled, `audit_screen`, fix the findings,
-`layout_expect_snapshot` to pin the result. The agent can only claim success with an
+keep the layout with `expect_layout`. The agent can only claim success with an
 `audit_screen` that has no unwaived findings.
 
 ### Parity coverage
@@ -934,7 +921,7 @@ becomes a cannot-verify check, never a failure.
     `overlay_show_build_status`, `app_build`, `app_config`, `window_environment`), `input`
     (`input_perform_actions`, `input_inject`, `os_perform_actions`, the
     other gestures), `inspect`, `pixels`, `record` (with `trace_*`), `perf`, `audit`, `explore`,
-    `layout` (`layout_explain`, assertions, snapshots, annotated screenshots) and `vision` (coordinate targets and
+    `layout` (`layout_explain`, what moved) and `vision` (coordinate targets and
     `os.screenshot`, as Playwright MCP gates coordinate tools).
 
   Tool failure is `isError` with the error object; protocol failure is a JSON-RPC error. A
@@ -987,7 +974,7 @@ What the driver relies on:
 | Piece | Where | Driver consumer |
 |---|---|---|
 | `Inspect`, `Value`, `Meta`, `Sink`, `Fields`, `InspectTree`, `InspectId`, `Link`, `#[derive(Inspect)]` (resolved through `flui-sdk`) | `flui-foundation::inspect`, `flui-macros` | `inspect.*`, `layout.explain` (paragraph and box facts are `Inspect` fields with units) |
-| Owned snapshot (`InspectNode`), typed accessors, structural diff | `flui-protocol` (serde, schemars), `flui-foundation` | protocol replies, layout snapshots, `trace.replay` divergences, report diffs |
+| Owned snapshot (`InspectNode`), typed accessors, structural diff | `flui-protocol` (serde, schemars), `flui-foundation` | protocol replies, `trace.replay` divergences, report diffs |
 | Tree renderer with role styling, compact geometry `Display` | `flui-foundation` | CLI human output, report HTML, error text |
 | `View::inspect` (provided method), element `InspectTree` | `flui-view` | `inspect.widget_tree` |
 | Render and layer `InspectTree`s | `flui-rendering`, `flui-layer` | `inspect.render_tree`, `inspect.layer_tree` |
@@ -1014,7 +1001,7 @@ enforced, not just intended.
 - **Review loop** (`baseline.list`, `baseline.accept`, `baseline.reject`, D; CLI
   `flui drive baselines review`; the inspector's Review view):
   - it walks the `.new` and `.diff` files a run left under the baseline directories, for pixel
-    baselines and layout snapshots;
+    baselines and layout files;
   - it shows expected, actual and diff, the numeric layout diff, and the run's renderer, font set
     and scale;
   - accepting moves `.new` over the baseline, rejecting deletes the `.new`. Nothing is uploaded;
@@ -1022,7 +1009,7 @@ enforced, not just intended.
   - in CI the same command only lists, since R22 forbids updates there.
 - **Reports** (`report.write{formats}`, D):
   - `report.html` is one self-contained file: inline CSS and JS, captures as `data:` URIs within a
-    size cap, larger evidence linked relatively. It holds the checks, findings with annotated
+    size cap, larger evidence linked relatively. It holds the checks, findings with
     crops, perf charts and the trace's command list, and opens from disk;
   - `junit.xml` gives one testcase per check, with `cannot_verify` as `skipped` carrying its
     reason;

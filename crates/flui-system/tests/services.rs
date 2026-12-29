@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use flui_platform::capability::Abandoned;
 use flui_platform::capability::scripted::{Answer, Expect, Scenario};
+use flui_platform::sound::{SoundCapability, SystemSound};
+use flui_platform::testing::RecordedSounds;
 use flui_system::autostart::{
     AutostartCapability, AutostartError, AutostartRequest, AutostartState, MalformedAutostart,
 };
@@ -352,4 +354,16 @@ fn a_newer_whole_binding_takes_the_place_of_the_queued_one() {
         Ok(ShortcutEvent::Changed(triggered("Ctrl+5")))
     );
     assert_eq!(binding.dropped(), 0);
+}
+
+#[test]
+fn a_sound_reaches_its_system() {
+    let scenario = Scenario::new();
+    let system = RecordedSounds::only(&[SystemSound::Click]);
+    let plugin = ScriptedSystem::on(&scenario).with_sounds(system.clone());
+    let mut host = HeadlessHost::with_scenario(HeadlessWindow::new(10, 10), &scenario, &plugin);
+    let sounds = acquire_on::<SoundCapability>(&mut host).expect("the scripted plugin provides it");
+    sounds.play(SystemSound::Alert);
+    sounds.play(SystemSound::Click);
+    assert_eq!(system.take_played(), [SystemSound::Click]);
 }

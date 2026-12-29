@@ -79,8 +79,8 @@ this one path (ADR-0151 §9).
   `HapticFeedback` is at the root), `assets`, `capability`, `executor`,
   `file` (`read_bounded`, the one reader of local files for content), `http`, `launch`, `menu`,
   `popup` (where a popup goes beside its anchor, where a window says it may go and what the
-  window is asked of it, ADR-0536 §1–§3, defined in the `window` area) and
-  `sandbox`. The UTF-16 offset types live in
+  window is asked of it, ADR-0536 §1–§3, defined in the `window` area),
+  `sandbox` and `sound`. The UTF-16 offset types live in
   `text::store::utf16` beside the conversions that take them. The areas
   import in one direction (`lib.rs` names the edges): `window` names `input`,
   `text`, `transfer`, `haptics`, `display` and `preferences`, `input` names

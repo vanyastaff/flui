@@ -773,7 +773,7 @@ fn a_label_off_the_middle_of_its_control_is_found() {
         Center::new().child(button).boxed()
     };
     let bare = |label: Padding| RawButton::new(label).on_pressed(|_| {});
-    let cases: [(&str, BoxedView, &[&str]); 18] = [
+    let cases: [(&str, BoxedView, &[&str]); 19] = [
         (
             "at the top of a height it is not centred in",
             pressed(SizedBox::new(80.0, 24.0).child(save()).boxed()),
@@ -871,6 +871,13 @@ fn a_label_off_the_middle_of_its_control_is_found() {
                 .child(pressed(
                     Padding::only(9.0, 0.0, 4.0, 0.0).child(save()).boxed(),
                 ))
+                .boxed(),
+            &[],
+        ),
+        (
+            "mirrored from top to bottom",
+            Transform::scale(1.0, -1.0)
+                .child(pressed(kept(9.0, 4.0).boxed()))
                 .boxed(),
             &[],
         ),
