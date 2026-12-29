@@ -116,7 +116,7 @@ field. It carries four independent `(rx, ry)` corners and draws five forms:
   does not nest is the path of their difference, and so is one whose hole has such an arc and is
   under two device pixels on both axes;
 - the band of a border whose sides differ, each side in its colour
-  ([ADR-0559](ADR-0559-a-border-whose-sides-differ-is-one-band-and-each-pixel-takes-the-colour-of-its-nearest-side.md)).
+  ([ADR-0561](ADR-0561-a-border-whose-sides-differ-is-one-band-and-each-pixel-takes-the-colour-of-its-nearest-side.md)).
 
 A stroke is the band half its width out of the contour, drawn as a band is (`bandCoverage`), and
 off the grid a stroke thinner than a pixel in a box too small for its two sides to stay apart is drawn as a
@@ -132,8 +132,9 @@ pass draws it as it draws a rounded box, under a rounded clip too; under any oth
 unit circle and the map stretches it, whose coverage `discCoverage` in `sdf.wgsl` takes chord by
 chord where it is under two pixels thick.
 
-A fill covers no more of a pixel than either pair of its sides leaves, measured on the screen
-(`SubpixelShape::side_coverage` in `sdf.wgsl`, for circular, elliptical and superellipse corners).
+A fill covers no more of a pixel than either pair of its sides leaves, measured on the screen, nor does a
+band at least a pixel wide across every side, its hole taking no more than its own sides leave
+(`sideCoverage` in `sdf.wgsl`, for circular, elliptical and superellipse corners).
 The field names the side nearest in the box's own units, which under a skew or an uneven scale may
 lie farther on the screen than the other: beside a corner its coverage alone drew the pixel whole.
 

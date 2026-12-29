@@ -253,6 +253,15 @@ fn sdfToAlpha(dist: f32, derivatives: ScreenDerivatives, normal: vec2<f32>) -> f
     return edgeCoverage(dist, normalPixel(derivatives, normal));
 }
 
+/// The least coverage a side of the box of half size `half` leaves the pixel at `p`, where
+/// `pixel` is a device pixel across each axis of `p` (`axisPixels`). A field answers for one side,
+/// the nearest in the units of `p`; where a skew makes a pixel wider across another side, that one
+/// may cut deeper into the pixel, and at a corner rounding would choose between them.
+fn sideCoverage(p: vec2<f32>, half: vec2<f32>, pixel: vec2<f32>) -> f32 {
+    let past = abs(p) - half;
+    return min(edgeCoverage(past.x, pixel.x), edgeCoverage(past.y, pixel.y));
+}
+
 /// The length of the span `|x| <= width / 2` inside the pixel whose centre is
 /// `x = s`, in device pixels. The pixels of a row cover the span exactly once,
 /// so its samples at whole-pixel steps sum to `width` at every phase.
@@ -296,10 +305,7 @@ struct SubpixelShape {
     /// one device pixel across both axes, falling to 0 at two pixels across
     /// its longer one.
     point_weight: f32,
-    /// The least coverage either axis's two sides give the pixel, measured on the screen: no
-    /// point of the shape lies past them, so it covers no more. The shape's field names the side
-    /// nearest in the shape's own units, which under a skew or an uneven scale is not always the
-    /// nearest on the screen, and beside a corner its coverage alone leaves the other side out.
+    /// The `sideCoverage` of `grown`, which the coverage of the field never exceeds.
     side_coverage: f32,
 }
 
@@ -321,12 +327,10 @@ fn subpixelShape(
     let pixel = axisPixels(derivatives);
     var shape: SubpixelShape;
     shape.grown = max(half, 0.5 * pixel);
+    shape.side_coverage = sideCoverage(p, shape.grown, pixel);
     let ratio = half / max(shape.grown, vec2<f32>(1e-30));
     shape.scale = ratio.x * ratio.y;
-    let divisor = max(pixel, vec2<f32>(1e-30));
-    let past = (abs(p) - shape.grown) / divisor;
-    shape.side_coverage = edgeCoverage(max(past.x, past.y), 1.0);
-    let extent = 2.0 * half / divisor;
+    let extent = 2.0 * half / max(pixel, vec2<f32>(1e-30));
     shape.point_weight = clamp(2.0 - max(extent.x, extent.y), 0.0, 1.0);
     shape.point_coverage = 0.0;
     // Once the longer axis reaches two device pixels (`point_weight == 0`),
@@ -358,7 +362,7 @@ fn subpixelShape(
 /// The coverage `shape` draws from `coverage`, its field's coverage at
 /// `shape.grown`: scaled to its area, blended toward its point coverage as it
 /// shrinks below two device pixels. A shape two device pixels across its
-/// longer axis and one across its shorter draws `coverage` itself, up to its `side_coverage`.
+/// longer axis and one across its shorter draws `coverage` exactly.
 fn subpixelCoverage(shape: SubpixelShape, coverage: f32) -> f32 {
     let grown = min(coverage, shape.side_coverage) * shape.scale;
     return select(
@@ -387,14 +391,29 @@ fn roundedBoxArea(half: vec2<f32>, r: vec4<f32>, superellipse: bool) -> f32 {
 /// nearer side, so the ring's two sides stay apart only in a box at least
 /// `2 + width` device pixels across: the recorder sends a smaller one to its
 /// path (`band_sides_stay_apart`, `record/batches/bands.rs`). A
-/// band at least one device pixel wide is the `concentricBand` of `d`.
-/// `derivatives` are those of the position `d` is measured at.
-fn bandCoverage(d: f32, width: f32, derivatives: ScreenDerivatives, normal: vec2<f32>) -> f32 {
+/// band at least one device pixel wide across every side is the shape at `d` less the one at
+/// `d + width`, each cut by its own sides (`sideCoverage`), where `half` is the half size of the
+/// box about the band and `p` the position in it. `derivatives` are those of `p`.
+fn bandCoverage(
+    d: f32,
+    width: f32,
+    p: vec2<f32>,
+    half: vec2<f32>,
+    derivatives: ScreenDerivatives,
+    normal: vec2<f32>,
+) -> f32 {
     let pixel = normalPixel(derivatives, normal);
-    let band = width > 0.0;
+    if (width <= 0.0) {
+        return edgeCoverage(d, pixel);
+    }
+    let across = axisPixels(derivatives);
+    if (width >= max(pixel, max(across.x, across.y))) {
+        let shape = min(edgeCoverage(d, pixel), sideCoverage(p, half, across));
+        let hole = min(edgeCoverage(d + width, pixel), sideCoverage(p, half - width, across));
+        return max(shape - hole, 0.0);
+    }
     let drawn = max(width, pixel);
-    let ink = select(d, abs(d + width * 0.5) - drawn * 0.5, band);
-    return edgeCoverage(ink, pixel) * select(1.0, width / drawn, band);
+    return edgeCoverage(abs(d + width * 0.5) - drawn * 0.5, pixel) * width / drawn;
 }
 
 /// Coverage at `p` of the circle inscribed in the square of half size `half`, an ellipse under
@@ -458,7 +477,7 @@ fn roundedBoxCoverage(
 ) -> f32 {
     if (width > 0.0) {
         let dist = sdRoundedBox(p, half, r);
-        return bandCoverage(dist, width, derivatives, sdRoundedBoxNormal(p, half, r));
+        return bandCoverage(dist, width, p, half, derivatives, sdRoundedBoxNormal(p, half, r));
     }
     // Radii that reach the middle of both sides leave a circle.
     if (all(r >= vec4<f32>(max(half.x, half.y)))) {
