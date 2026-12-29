@@ -1250,3 +1250,96 @@ pub(crate) fn a_quadratic_with_its_control_on_an_end_points_along_the_chord() {
         }
     }
 }
+
+/// A cubic whose control points stand on one of its ends has no derivative there, and leaves that
+/// end toward the first control point that stands apart, at any size of the curve.
+pub(crate) fn a_cubic_with_controls_on_an_end_points_at_the_next_control() {
+    let toward_control = (2.0 / 5.0_f64.sqrt(), 1.0 / 5.0_f64.sqrt());
+    for size in [1.0, 1e-120, 1e120] {
+        let at = |(x, y): (f64, f64)| Point::new(x * size, y * size);
+        let cubic = |points: [(f64, f64); 4]| {
+            let [start, first, second, end] = points.map(at);
+            let mut path = Path::new();
+            path.move_to(start);
+            path.cubic_to(first, second, end);
+            path
+        };
+        let (origin, end) = ((0.0, 0.0), (30.0, 40.0));
+        for (case, points, at_the_end, expected) in [
+            (
+                "one control on the start",
+                [origin, origin, (100.0, 50.0), (100.0, 0.0)],
+                false,
+                toward_control,
+            ),
+            (
+                "both controls on the start",
+                [origin, origin, origin, end],
+                false,
+                (0.6, 0.8),
+            ),
+            (
+                "one control on the end",
+                [origin, (-70.0, -10.0), end, end],
+                true,
+                toward_control,
+            ),
+            (
+                "both controls on the end",
+                [origin, end, end, end],
+                true,
+                (0.6, 0.8),
+            ),
+        ] {
+            let measure = cubic(points).measure();
+            let (distance, corner) = if at_the_end {
+                (measure.total_length(), at(points[3]))
+            } else {
+                (0.0, at(points[0]))
+            };
+            let (point, tangent) = measure
+                .position_and_tangent_at(distance)
+                .expect("a point of the path");
+            assert!(
+                (point.x - corner.x).hypot(point.y - corner.y) <= 1e-9 * size,
+                "{case} at size {size}: {point:?}"
+            );
+            assert!(
+                (tangent.x - expected.0).abs() < 1e-9 && (tangent.y - expected.1).abs() < 1e-9,
+                "{case} at size {size}: {tangent:?}"
+            );
+        }
+    }
+}
+
+/// A query answers the point its distance along the curve reaches: the piece `extract` cuts there
+/// ends within five thousandths of a pixel of it, the errors of both added.
+pub(crate) fn a_query_answers_where_a_cut_at_its_distance_ends() {
+    let mut path = Path::new();
+    path.move_to(Point::new(5.0, 7.0));
+    path.line_to(Point::new(40.0, 7.0));
+    path.cubic_to(
+        Point::new(120.0, -80.0),
+        Point::new(200.0, 300.0),
+        Point::new(400.0, 40.0),
+    );
+    path.quadratic_bezier_to(Point::new(450.0, -20.0), Point::new(420.0, 90.0));
+    let measure = path.measure();
+    let length = measure.total_length();
+    for step in 1..200 {
+        let distance = length * f64::from(step) / 200.0;
+        let (point, _) = measure
+            .position_and_tangent_at(distance)
+            .expect("a point of the path");
+        let end = match measure.extract(0.0, distance).commands().last() {
+            Some(
+                PathCommand::LineTo(end)
+                | PathCommand::QuadraticTo(_, end)
+                | PathCommand::CubicTo(_, _, end),
+            ) => end,
+            other => panic!("the cut at {distance} ends with {other:?}"),
+        };
+        let apart = (point.x - end.x).hypot(point.y - end.y);
+        assert!(apart < 5e-3, "{apart} apart at {distance}");
+    }
+}

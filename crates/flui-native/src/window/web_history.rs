@@ -314,7 +314,7 @@ impl MultiEntryHistory {
     }
 
     /// Create a multi-entry history tracker formatted by `strategy` with an
-    /// explicit `session_id`.
+    /// explicit `session_id`, whose page had no entry of its own.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn with_session_id(strategy: WebUrlStrategy, session_id: u64) -> Self {

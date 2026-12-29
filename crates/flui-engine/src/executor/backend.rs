@@ -19,7 +19,7 @@ use super::{
 use crate::{
     FrameLatency, PendingSurface,
     device::{DeviceReport, DeviceRequestId, DeviceWaker, GpuDevice},
-    error::{Error, Result},
+    error::{DeviceRequestRefusal, Error, Result},
     executor::{FontReset, PresentOutcome, RedrawOwed},
 };
 
@@ -272,11 +272,11 @@ pub trait RasterBackend {
     /// Answers the slots the new device cannot serve otherwise, each with why.
     fn adopt_device(&mut self, device: GpuDevice) -> Vec<(SlotId, Error)>;
 
-    /// Whether [`request_device`](Self::request_device) can be answered
-    /// where the executor runs. One that cannot (the web, whose device
-    /// request is a future the owner spawns) is given up at the first due
-    /// attempt instead of walking the backoff.
-    fn can_request_devices(&self) -> bool;
+    /// Why no [`request_device`](Self::request_device) can be answered
+    /// where the executor runs; `None` where one can. A refusing one (the web, whose device
+    /// request is a future the owner spawns, or a device the application lent) is given up at the
+    /// first due attempt instead of walking the backoff.
+    fn device_request_refusal(&self) -> Option<DeviceRequestRefusal>;
 
     /// A frame the owner sent `slot` settles without a present, since nothing in it had
     /// changed ([`SettledFrames::Unchanged`]), or it was occluded, hidden, stale or refused
@@ -550,8 +550,8 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         (**self).adopt_device(device)
     }
 
-    fn can_request_devices(&self) -> bool {
-        (**self).can_request_devices()
+    fn device_request_refusal(&self) -> Option<DeviceRequestRefusal> {
+        (**self).device_request_refusal()
     }
     fn frame_not_presented(&mut self, slot: SlotId, settled: SettledFrames) {
         (**self).frame_not_presented(slot, settled);
