@@ -403,6 +403,72 @@ pub(crate) fn viewer_inertia_is_a_side_effect_of_the_releasing_sequence() {
     }
 }
 
+/// One release starts two runs, one on each axis, and they share its sequence: a photo at its lower
+/// edge keeps the sideways share of a diagonal fling, and the page under it takes the other. Both
+/// move at once, neither waits for the other to rest, and the sequence ends once, after both. A
+/// table that scrolls across in a page that scrolls down stands on it (ADR-0560 §5).
+pub(crate) fn one_release_flings_a_viewer_and_its_page_on_an_axis_each() {
+    for device in ALL_DEVICES {
+        let (page, transform, probe) = (
+            ScrollController::new(),
+            TransformationController::new(),
+            Probe::new(),
+        );
+        // Four times as large, 300 in from its side and at its lower edge.
+        transform.set_value(
+            Matrix4::translation(-PAGE, -3.0 * PAGE, 0.0) * Matrix4::scaling(4.0, 4.0, 1.0),
+        );
+        let mut t = show(
+            PAGE,
+            PAGE,
+            SingleChildScrollView::new()
+                .controller(page.clone())
+                .child(flui_widgets::Column::new(vec![
+                    SizedBox::new(PAGE, PAGE)
+                        .child(NestedScroll::new(
+                            probe.connection(),
+                            scene(photo(&transform)),
+                        ))
+                        .boxed(),
+                    SizedBox::new(PAGE, 5000.0).boxed(),
+                ])),
+        );
+        t.perform(&seq::fling(device, at(250.0, 250.0), at(130.0, 130.0)));
+
+        let mut places = vec![(translation_x(&transform), page.pixels())];
+        for _ in 0..5 {
+            t.pump_for(Duration::from_millis(16));
+            places.push((translation_x(&transform), page.pixels()));
+        }
+        assert!(
+            places
+                .windows(2)
+                .all(|pair| pair[1].0 < pair[0].0 && pair[1].1 > pair[0].1),
+            "{device:?}: the photo and the page glide in the same frames: {places:?}"
+        );
+        assert!(
+            probe.ended().is_empty(),
+            "{device:?}: the sequence outlives the contact"
+        );
+
+        t.settle();
+        let started = probe.started();
+        assert_eq!(started.len(), 1, "{device:?}: one sequence");
+        let released = probe
+            .seen()
+            .into_iter()
+            .filter(|seen| matches!(seen, Seen::Released(_)))
+            .count();
+        assert_eq!(released, 1, "{device:?}: one release");
+        assert_eq!(
+            probe.ended(),
+            [(started[0], ScrollEndReason::Released)],
+            "{device:?}: and one end"
+        );
+        t.finish();
+    }
+}
+
 /// A participant that panics at the release costs the others nothing: the
 /// viewer's inertia still runs as the sequence's motion, the sequence ends
 /// once for every participant, and the failure resumes once.
