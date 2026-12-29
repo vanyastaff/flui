@@ -332,6 +332,50 @@ fn a_turned_pane_is_no_softer_beside_a_mesh() {
     assert!(worst.0 <= 1, "{worst:?} levels off, x, y");
 }
 
+/// Cards with nothing on them are one pass too: at the end of a frame, before a layer, and before a pane
+/// of another group. One card keeps the pass it has.
+#[test]
+fn cards_with_nothing_on_them_share_a_pass() {
+    let cards = |count: u32, after: fn(&mut FramePainter)| {
+        let group = BackdropGroupKey::new();
+        items_of(|painter| {
+            (0..count).for_each(|at| pane(painter, card(at), &group));
+            after(painter);
+        })
+    };
+    let together = ["pane", "pane", "pane", "segment over 3"];
+    assert_eq!(cards(3, |_| {}), together);
+    assert_eq!(cards(1, |_| {}), ["pane"]);
+    let before_a_layer = cards(3, |painter| {
+        painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
+        fill(painter, card(0));
+        fill(painter, card(0));
+        painter.restore_layer();
+    });
+    assert_eq!(before_a_layer, [&together[..], &["other"]].concat());
+    // A layer that fades nothing leaves its draws to the order, and they draw the panes.
+    let before_draws = cards(3, |painter| {
+        painter.save_layer(None, &Paint::fill(Color::BLACK));
+        fill(painter, card(0));
+        painter.restore_layer();
+    });
+    assert_eq!(before_draws, together);
+    // The first thing in this one is a layer that fades.
+    let before_a_nested_layer = cards(3, |painter| {
+        painter.save_layer(None, &Paint::fill(Color::BLACK));
+        painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
+        fill(painter, card(0));
+        fill(painter, card(0));
+        painter.restore_layer();
+        painter.restore_layer();
+    });
+    assert_eq!(before_a_nested_layer, before_a_layer);
+    let before_a_pane = cards(3, |painter| {
+        pane(painter, card(4), &BackdropGroupKey::new());
+    });
+    assert_eq!(before_a_pane, [&together[..], &["pane"]].concat());
+}
+
 /// A segment whose recording may hold no more still draws the panes beneath it, which were charged as
 /// they were recorded: here the empty one that ends a layer.
 #[test]
@@ -349,4 +393,48 @@ fn a_segment_with_no_budget_left_draws_its_panes() {
     let last = &layer.final_segment;
     assert_eq!((last.runs.len(), last.external_images.len()), (1, 1));
     assert!(last.recording_result().is_ok(), "the frame is not refused");
+}
+
+/// Two cards that end a rect of a partial frame share a pass inside that rect.
+#[test]
+fn cards_that_end_a_rect_share_its_pass() {
+    let group = BackdropGroupKey::new();
+    let items = items_of(|painter| {
+        for (pass, first) in [(1, 0), (2, 3)] {
+            painter.begin_region_pass(pass);
+            let area = card(first).union(&card(first + 1));
+            let rect = flui_layer::DamageRect::try_enclosing(area, WINDOW);
+            let rect = rect.expect("finite").expect("on the window");
+            let background = flui_layer::SceneBackground::default();
+            let clear = crate::device::clear::ClearColor::of(background, false);
+            painter.begin_partial_rect(rect, clear);
+            pane(painter, card(first), &group);
+            pane(painter, card(first + 1), &group);
+            painter.end_region_pass();
+        }
+    });
+    let rect = ["pane", "pane", "segment over 2"];
+    assert_eq!(items, [rect, rect].concat());
+}
+
+/// Panes that keep a pass each leave the empty segment sealed behind them no pass.
+#[test]
+fn an_empty_segment_takes_no_pass() {
+    let mut stage = Stage::new(SIZE);
+    let mut passes_of = |count: u32| {
+        let group = BackdropGroupKey::new();
+        let frame = stage.frame(|painter| {
+            for at in 0..count {
+                let area = Rect::from_xywh(4.0 + f64::from(at) * 20.0, 4.0, 12.0, 12.0);
+                let blur = ImageFilter::blur(FilterLength::new(1.0));
+                painter
+                    .record_backdrop_filter(area, &blur, BlendMode::Multiply, Some(&group))
+                    .expect("the backdrop records");
+            }
+        });
+        frame.expect("the frame renders").work.render_passes
+    };
+    let (two, three) = (passes_of(2), passes_of(3));
+    assert_eq!(three, two + 1, "a pass a pane and none beside");
+    assert_eq!(two, passes_of(1) + 1);
 }
