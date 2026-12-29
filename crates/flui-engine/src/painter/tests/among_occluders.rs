@@ -295,6 +295,19 @@ fn a_small_cover_and_a_draw_without_a_twin_stay_in_the_ordered_pass() {
         painter.draw_path(&corner, &fill(9, 9, 9).with_shared_edges(true));
     };
     assert_eq!(passes(&sharing_edges), 0, "a path at four samples");
+
+    // On a larger target the least is its share, 8192 of 512 by 512.
+    let mut large = Stage::new((512, 512));
+    for (side, expected) in [(63.0, 0), (64.0, 1)] {
+        let frame = large.frame(|painter| {
+            page(painter);
+            painter.draw_image(&picture, area, BlendMode::SrcOver);
+            let cover = Rect::from_ltrb(60.0, 50.0, 60.0 + side, 178.0);
+            painter.draw_rect(cover, &fill(9, 9, 9));
+        });
+        let passes = frame.expect("the frame renders").early_z_passes;
+        assert_eq!(passes, expected, "a cover {side} wide");
+    }
 }
 
 /// `rows` upright boxes, a turned one on each, every pair over a part of the last.

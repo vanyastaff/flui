@@ -206,6 +206,10 @@ const LEAST_SOLID_AREA: f32 = 1024.0;
 /// instruction for it, four times a box. Past the range of `i32` the answer stops at its end,
 /// which lies outside every attachment.
 fn ceil(value: f32) -> f32 {
+    debug_assert!(
+        value.is_finite(),
+        "BUG: a box is recorded with finite sides"
+    );
     let whole = value as i32 as f32;
     if whole < value { whole + 1.0 } else { whole }
 }

@@ -368,6 +368,11 @@ impl FrameEncoder {
             depth_use == DepthUse::Absent || desc.depth_stencil_attachment.is_some(),
             "BUG: a stroke-depth multisample pass must attach a Depth16Unorm depth_stencil_attachment"
         );
+        debug_assert_ne!(
+            depth_use,
+            DepthUse::Occluders,
+            "BUG: a pass with occluders draws at one sample"
+        );
         bump(&mut self.work.multisample_passes);
         let mut pass = self.begin_render_pass(desc);
         pass.samples = Samples::Four;
