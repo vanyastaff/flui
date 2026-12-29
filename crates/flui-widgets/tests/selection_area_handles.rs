@@ -249,8 +249,14 @@ fn width_of(words: &str) -> f64 {
 /// each end, built for its side, for the direction of its run and its line's
 /// height; the paragraph publishes both ends.
 ///
-/// Red-check: never show the handles after a long press (no handle is in
-/// the overlay).
+/// Red-check: never show the handles after a long press (no handle is in the
+/// overlay).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -            *self.pointer.drag.borrow_mut() = Some(held);
+/// -            self.show_handles(&mut failure);
+/// +            *self.pointer.drag.borrow_mut() = Some(held);
+/// ```
 pub(crate) fn a_long_press_selects_a_word_and_shows_a_handle_under_each_end() {
     let marked = Marked::default();
     let mut scene = Scene::over(Some(marked.clone()));
@@ -280,6 +286,12 @@ pub(crate) fn a_long_press_selects_a_word_and_shows_a_handle_under_each_end() {
 ///
 /// Red-check: leave the paragraph's handles set as the text leaves (its two
 /// leaders stay in the frame).
+/// ```diff
+/// src/text/text.rs
+/// -                | paragraph.set_selection(None)
+/// -                | paragraph.set_leaders(&anchored.collect::<SmallVec<[TextLeader; 2]>>());
+/// +                | paragraph.set_selection(None);
+/// ```
 pub(crate) fn a_text_that_leaves_its_area_publishes_no_end() {
     let heard = Heard::default();
     let key = GlobalKey::new();
@@ -311,8 +323,12 @@ pub(crate) fn a_text_that_leaves_its_area_publishes_no_end() {
 /// Dragging a handle moves its end and leaves the other; an end never
 /// passes the other.
 ///
-/// Red-check: leave the handle's box deferring to its child (the square
-/// paints nothing that takes a touch, so the drag reaches nothing).
+/// Red-check: leave the handle's box deferring to its child (the square paints
+/// nothing that takes a touch, so the drag reaches nothing).
+/// ```diff
+/// src/text/selection_area/handles.rs
+/// -        .behavior(HitTestBehavior::Opaque)
+/// ```
 pub(crate) fn dragging_a_handle_moves_its_end() {
     let mut scene = Scene::over(Some(Marked::default()));
     let at = scene.along(width_of("alpha be"));
@@ -342,8 +358,23 @@ pub(crate) fn dragging_a_handle_moves_its_end() {
 /// A tap, Esc or a mouse selection hides the handles, a Shift+click too,
 /// though it keeps a selection.
 ///
-/// Red-check: keep the handles for a tap that selects (the Shift+click);
-/// keep them for a mouse drag.
+/// Red-check: keep the handles for a tap with Shift held (the Shift+click).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -        self.hide_handles(&mut failure);
+/// -        failure.contain(|| self.tap_selects(pointer, count, input));
+/// +        if !self.pointer.shift.get() {
+/// +            self.hide_handles(&mut failure);
+/// +        }
+/// +        failure.contain(|| self.tap_selects(pointer, count, input));
+/// ```
+/// Red-check: keep the handles for a mouse drag.
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -        self.hide_handles(&mut failure);
+/// -        failure.contain(|| self.drag_selects(pressed, unit));
+/// +        failure.contain(|| self.drag_selects(pressed, unit));
+/// ```
 pub(crate) fn a_tap_esc_or_the_mouse_hides_the_handles() {
     let mut scene = Scene::over(None);
     let beta = scene.along(width_of("alpha be"));
@@ -385,8 +416,20 @@ pub(crate) fn a_tap_esc_or_the_mouse_hides_the_handles() {
 /// range a touch selected, is under no
 /// finger, so it hides the handles.
 ///
-/// Red-check: leave the handles shown for a controller selection of the
-/// same range; the same for a different range.
+/// Red-check: leave the handles shown for a controller selection of the same
+/// range.
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -            if cause == SelectionChangeCause::Programmatic {
+/// +            if false {
+/// ```
+/// Red-check: leave the handles shown for a controller selection of another
+/// range.
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -        if selected_any && cause != SelectionChangeCause::Programmatic {
+/// +        if selected_any {
+/// ```
 pub(crate) fn a_controller_selection_hides_the_handles() {
     let controller = SelectionController::new();
     let heard: Heard = Rc::default();
@@ -441,6 +484,11 @@ pub(crate) fn a_controller_selection_hides_the_handles() {
 ///
 /// Red-check: show the handles though the listener replaced the word (read
 /// while the touch is down).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -        if still_the_word && self.focus.has_primary_focus() {
+/// +        if self.focus.has_primary_focus() {
+/// ```
 pub(crate) fn a_listener_selecting_elsewhere_leaves_no_handles() {
     let controller = SelectionController::new();
     let heard: Heard = Rc::default();
@@ -490,7 +538,21 @@ pub(crate) fn a_listener_selecting_elsewhere_leaves_no_handles() {
 /// without an overlay there are none, and the long press still selects.
 ///
 /// Red-check: skip the default (the area without handles of its own builds
-/// dots); take the default over the area's own.
+/// dots).
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -            .or_else(|| DefaultSelectionControls::handles_of(ctx))
+/// ```
+/// Red-check: take the default over the area's own.
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -        let look = view
+/// -            .handles
+/// -            .clone()
+/// -            .or_else(|| DefaultSelectionControls::handles_of(ctx))
+/// +        let look = DefaultSelectionControls::handles_of(ctx)
+/// +            .or_else(|| view.handles.clone())
+/// ```
 pub(crate) fn handles_come_from_the_area_then_the_default_and_need_an_overlay() {
     let (own, default) = (Marked::default(), Marked::default());
     let app = |own: Option<Marked>, heard: &Heard| {
@@ -533,6 +595,11 @@ pub(crate) fn handles_come_from_the_area_then_the_default_and_need_an_overlay() 
 ///
 /// Red-check: store the new look without rebuilding the shown handles (the
 /// second handles never build).
+/// ```diff
+/// src/text/selection_area/handles.rs
+/// -        if !old.is_some_and(|old| old.same(&look)) {
+/// +        if !old.is_some_and(|old| old.same(&look)) && false {
+/// ```
 pub(crate) fn shown_handles_rebuild_with_new_handles() {
     let (first, second) = (Marked::default(), Marked::default());
     let heard: Heard = Rc::default();
@@ -558,8 +625,21 @@ pub(crate) fn shown_handles_rebuild_with_new_handles() {
 /// there: its handle is published at the next text's start, and a drag
 /// from that handle moves the end from there.
 ///
-/// Red-check: resolve the dragged end where the selection keeps it (the
-/// second drag, gripped against the first text's end, lands past "beta").
+/// Red-check: resolve the dragged end where the selection keeps it (the second
+/// drag, gripped against the first text's end, lands past "beta").
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -        let covered = self.covered(&selection)?;
+/// -        let (start, end) = covered.bounds()?;
+/// -        let (rank, byte) = if side == HandleSide::End { end } else { start };
+/// -        let at = covered.order[rank].at(byte);
+/// -        Some((covered.order, rank, at))
+/// +        let order = self.ordered();
+/// +        let (first, last) = order.sorted(selection.anchor(), selection.focus());
+/// +        let at = if side == HandleSide::End { last } else { first }.clone();
+/// +        let rank = order.rank_of(&at)?;
+/// +        Some((order, rank, at))
+/// ```
 pub(crate) fn an_end_at_a_text_edge_drags_from_where_its_handle_is() {
     const NEXT: &str = "delta epsilon";
     let heard: Heard = Rc::default();
@@ -611,8 +691,13 @@ pub(crate) fn an_end_at_a_text_edge_drags_from_where_its_handle_is() {
 /// changes, though the handles stay the same: an end whose grapheme paints
 /// no box takes that direction. A word's ends keep the direction of its run.
 ///
-/// Red-check: store the new direction without rebuilding the shown
-/// handles (no handle is built after the flip).
+/// Red-check: store the new direction without rebuilding the shown handles (no
+/// handle is built after the flip).
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -        if self.model.direction.replace(direction) != direction {
+/// +        if self.model.direction.replace(direction) != direction && false {
+/// ```
 pub(crate) fn shown_handles_rebuild_with_a_new_direction() {
     let marked = Marked::default();
     let heard: Heard = Rc::default();
@@ -645,8 +730,13 @@ pub(crate) fn shown_handles_rebuild_with_a_new_direction() {
 /// direction in a relayout no build of theirs caused: the text under a
 /// selection that stays turns its selected bytes right-to-left.
 ///
-/// Red-check: rebuild shown handles after a relayout only for a new line
-/// height (the handles keep left-to-right).
+/// Red-check: rebuild shown handles after a relayout only for a new line height
+/// (the handles keep left-to-right).
+/// ```diff
+/// src/text/selection_area/handles.rs
+/// -                let changed = built.replace(now) != now;
+/// +                let changed = built.replace(now).0 != now.0;
+/// ```
 pub(crate) fn shown_handles_follow_the_direction_of_their_runs_laid_out_anew() {
     use flui_testing::widgets::SharedSignal;
     use flui_view::prelude::*;
@@ -712,6 +802,13 @@ pub(crate) fn shown_handles_follow_the_direction_of_their_runs_laid_out_anew() {
 ///
 /// Red-check: build the handles for the area's direction (the right-to-left
 /// word in a left-to-right area gives left-to-right handles).
+/// ```diff
+/// src/text/selection_area/handles.rs
+/// -        direction: model
+/// -            .end_run_direction(side)
+/// -            .unwrap_or_else(|| model.text_direction()),
+/// +        direction: model.text_direction(),
+/// ```
 pub(crate) fn each_handle_takes_the_direction_of_the_run_at_its_end() {
     use TextDirection::{Ltr, Rtl};
     // The area's direction, its text, where across the line a long press
@@ -759,8 +856,12 @@ pub(crate) fn each_handle_takes_the_direction_of_the_run_at_its_end() {
 /// line, since a build runs before layout; after the frame they are sized
 /// to the new one.
 ///
-/// Red-check: skip the rebuild after the frame (the handles keep the old
-/// line).
+/// Red-check: skip the rebuild after the frame (the handles keep the old line).
+/// ```diff
+/// src/text/selection_area/handles.rs
+/// -                if changed || (moved && model.handles.menu.toolbar_shown()) {
+/// +                if false {
+/// ```
 pub(crate) fn shown_handles_follow_their_text_laid_out_anew() {
     let area = |handles: Marked, size: f64| {
         menuless(Column::new((
@@ -804,8 +905,12 @@ pub(crate) fn shown_handles_follow_their_text_laid_out_anew() {
 /// Shown handles follow a text laid out anew by a style it inherits,
 /// with the same handles.
 ///
-/// Red-check: leave the check after the frame to the handles' own builds
-/// (the handles keep the old line).
+/// Red-check: leave the check after the frame to the handles' own builds (the
+/// handles keep the old line).
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -        self.model.watch_handle_lines();
+/// ```
 pub(crate) fn shown_handles_follow_an_inherited_style() {
     let marked = Marked::default();
     let area = menuless(Column::new((Text::new(WORDS),))).handles(marked.clone());
@@ -837,8 +942,13 @@ pub(crate) fn shown_handles_follow_an_inherited_style() {
 /// A handle let go after the other handle's drag began leaves that drag
 /// holding its end.
 ///
-/// Red-check: clear the grip on any handle's release (the second drag
-/// stops moving its end).
+/// Red-check: clear the grip on any handle's release (the second drag stops
+/// moving its end).
+/// ```diff
+/// src/text/selection_area/handles.rs
+/// -                            .is_some_and(|(gripped, _)| gripped == side)
+/// +                            .is_some()
+/// ```
 pub(crate) fn letting_go_of_one_handle_keeps_the_other_dragging() {
     use flui_protocol::input::PointerDevice;
 
@@ -870,6 +980,12 @@ pub(crate) fn letting_go_of_one_handle_keeps_the_other_dragging() {
 /// the handles away and keeps the selection.
 ///
 /// Red-check: leave the handles shown when the area loses the focus.
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -            self.drag_ended(SelectionInput::Touch);
+/// -            self.hide_handles(&mut failure);
+/// +            self.drag_ended(SelectionInput::Touch);
+/// ```
 pub(crate) fn losing_the_focus_hides_the_handles() {
     let heard: Heard = Rc::default();
     let elsewhere = FocusNode::with_debug_label("elsewhere");
@@ -893,6 +1009,11 @@ pub(crate) fn losing_the_focus_hides_the_handles() {
 /// the selection without handles.
 ///
 /// Red-check: show the handles whether or not the area kept the focus.
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -        if still_the_word && self.focus.has_primary_focus() {
+/// +        if still_the_word {
+/// ```
 pub(crate) fn a_listener_taking_the_focus_away_leaves_no_handles() {
     let heard: Heard = Rc::default();
     let elsewhere = FocusNode::with_debug_label("elsewhere");
@@ -926,6 +1047,10 @@ pub(crate) fn a_listener_taking_the_focus_away_leaves_no_handles() {
 ///
 /// Red-check: let the handles escape their ends' clips (the drag above the
 /// viewport moves the end).
+/// ```diff
+/// src/text/selection_area/handles.rs
+/// -            .with_leader_clip(LeaderClip::Hide)
+/// ```
 pub(crate) fn a_handle_scrolled_out_of_view_takes_no_touch() {
     use flui_widgets::{ScrollController, ScrollView, SingleChildScrollView};
 
@@ -982,8 +1107,15 @@ pub(crate) fn a_handle_scrolled_out_of_view_takes_no_touch() {
 /// A handle whose end lies past the edge of the box that clips its text takes no touch where it
 /// would paint; the one at the end that is shown does.
 ///
-/// Red-check: push the leaders of the ends outside the clip of the text (the drag beside the box
-/// moves the end).
+/// Red-check: push the leaders of the ends outside the clip of the text (the
+/// drag beside the box moves the end).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph.rs
+/// -                    ctx.with_clip_rect(rect, Clip::HardEdge, |ctx| {
+/// -                        self.paint_leaders(ctx);
+/// -                    });
+/// +                    self.paint_leaders(ctx);
+/// ```
 pub(crate) fn a_handle_past_the_edge_of_a_clipped_text_takes_no_touch() {
     use flui_painting::typography::TextOverflow;
 
@@ -1031,6 +1163,11 @@ pub(crate) fn a_handle_past_the_edge_of_a_clipped_text_takes_no_touch() {
 /// there.
 ///
 /// Red-check: build it for the whole line (it is told twice the height).
+/// ```diff
+/// /crates/flui-objects/src/text/paragraph.rs
+/// -        Rect::from_ltrb(x, top, x, bottom)
+/// +        whole
+/// ```
 pub(crate) fn a_handle_hangs_from_the_shown_part_of_a_clipped_line() {
     use flui_painting::typography::TextOverflow;
 
@@ -1083,8 +1220,14 @@ pub(crate) fn a_handle_hangs_from_the_shown_part_of_a_clipped_line() {
 /// ends it: the same touch moving on or releasing selects nothing more and
 /// leaves the focus where the listener put it.
 ///
-/// Red-check: keep the extension when the focus leaves (the release takes
-/// the focus back and selects "alpha beta").
+/// Red-check: keep the extension when the focus leaves (the release takes the
+/// focus back and selects "alpha beta").
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -            self.drag_ended(SelectionInput::Touch);
+/// -            self.hide_handles(&mut failure);
+/// +            self.hide_handles(&mut failure);
+/// ```
 pub(crate) fn losing_the_focus_ends_a_long_press_extension() {
     let heard: Heard = Rc::default();
     let elsewhere = FocusNode::with_debug_label("elsewhere");
@@ -1286,8 +1429,15 @@ fn publishes_both_handles(laid: &LaidOut, paragraph: flui_foundation::RenderId) 
 /// A listener that panics while a long press selects still leaves the word
 /// selected with its handles shown.
 ///
-/// Red-check: show the handles after the selection's failure is resumed
-/// (no handle is in the overlay).
+/// Red-check: show the handles after the selection's failure is resumed (no
+/// handle is in the overlay).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -        self.select_contained(Some(word), caret, SelectionInput::Touch, &mut failure);
+/// +        self.select_contained(Some(word), caret, SelectionInput::Touch, &mut failure);
+/// +        failure.resume();
+/// +        let mut failure = FirstPanic::new();
+/// ```
 pub(crate) fn a_panicking_listener_still_shows_the_handles() {
     let heard: Heard = Rc::default();
     let recorded = Rc::clone(&heard);
@@ -1346,8 +1496,8 @@ fn with_failing_wake() -> (HarnessScene, std::sync::Arc<std::sync::atomic::Atomi
 /// failure stops the drag after its first move), and
 /// a tap clears.
 ///
-/// Red-check: let a failing wake escape the handle update (the drag
-/// leaves "beta"; the tap leaves the selection).
+/// The frame request is contained where a rebuild is scheduled and again where the area updates
+/// its handles, so the drag is lost only when both let it unwind.
 pub(crate) fn a_failing_wake_while_the_handles_follow_still_commits() {
     use std::sync::atomic::Ordering;
 
@@ -1384,8 +1534,19 @@ pub(crate) fn a_failing_wake_while_the_handles_follow_still_commits() {
 ///
 /// Red-check: release the primary selection outside the containment (the
 /// handles stay in the overlay).
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -        failure.contain(|| primary.release());
+/// +        primary.release();
+/// ```
 pub(crate) fn a_failing_primary_release_still_takes_the_handles_away() {
     let mut scene = HarnessScene::over(Some(Marked::default()));
+    // The overlay's stacks with nothing selected: a handles entry left behind adds one, though an
+    // entry whose area is gone holds no handle.
+    let stacks = |scene: &HarnessScene| scene.laid.find_all_by_render_type("RenderStack").len();
+    let mut bare = HarnessScene::over(None);
+    bare.laid.pump_widget(WidgetsApp::new(Text::new(WORDS)));
+    bare.settle();
     scene.long_press(scene.along(width_of("alpha be")));
     assert_eq!(scene.handles(), 2);
     let primary = scene.laid.primary_selection();
@@ -1397,6 +1558,11 @@ pub(crate) fn a_failing_primary_release_still_takes_the_handles_away() {
     }));
     scene.settle();
     assert_eq!(scene.handles(), 0);
+    assert_eq!(
+        stacks(&scene),
+        stacks(&bare),
+        "no entry stays in the overlay"
+    );
 }
 
 /// A step of a touch contact made by hand.
@@ -1409,8 +1575,13 @@ enum Touch {
 
 /// A handle released where no update reported moves its end there.
 ///
-/// Red-check: clear the grip on the release without applying its
-/// position (the end stays where the last move left it).
+/// Red-check: clear the grip on the release without applying its position (the
+/// end stays where the last move left it).
+/// ```diff
+/// src/text/selection_area/handles.rs
+/// -                        if details.reason == GestureEndReason::Completed {
+/// +                        if false {
+/// ```
 pub(crate) fn a_handle_released_past_its_last_move_ends_there() {
     let mut scene = HarnessScene::over(Some(Marked::default()));
     scene.long_press(scene.along(width_of("alpha be")));
@@ -1430,8 +1601,19 @@ pub(crate) fn a_handle_released_past_its_last_move_ends_there() {
 /// boundary, where the highlight ends: its handle is published there, and
 /// a drag of it grips from there.
 ///
-/// Red-check: publish the end at its stored byte (a leader sits inside
-/// the accented cluster), or grip it there (the drag lands a cluster on).
+/// Red-check: publish the end at its stored byte (a leader sits inside the
+/// accented cluster).
+/// ```diff
+/// /crates/flui-objects/src/text/leaders.rs
+/// -    let asked = grapheme_floor(plain, position.offset);
+/// +    let asked = position.offset;
+/// ```
+/// Red-check: grip the end at its stored byte (the drag lands a cluster on).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -            let byte = text_boundaries::grapheme_floor(&laid.paragraph.plain_text(), at.byte());
+/// +            let byte = at.byte();
+/// ```
 pub(crate) fn an_end_inside_a_new_cluster_sits_where_the_highlight_ends() {
     const NEW: &str = "ae\u{301} cd";
     let heard: Heard = Rc::default();
@@ -1489,8 +1671,9 @@ pub(crate) fn an_end_inside_a_new_cluster_sits_where_the_highlight_ends() {
 /// A frame request that fails as a long press shows the handles leaves
 /// them shown and owned by the area: Esc takes them away.
 ///
-/// Red-check: hold the entry only after the overlay is told, outside the
-/// containment (the failure leaves an entry no hide can remove).
+/// The area holds the entry before it tells the overlay, so a failure that unwound from there
+/// would still leave an entry a hide removes. The request is also contained where the rebuild is
+/// scheduled, so this shows only when that containment is gone too.
 pub(crate) fn a_failing_wake_as_the_handles_appear_still_shows_them() {
     use std::sync::atomic::Ordering;
 
@@ -1513,8 +1696,13 @@ pub(crate) fn a_failing_wake_as_the_handles_appear_still_shows_them() {
 /// reported, not raised into the code that moved the focus, and the handles
 /// still go.
 ///
-/// Red-check: let a failing frame request unwind into its caller (the
-/// focus move raises the failure).
+/// Red-check: let a failing frame request unwind into its caller (the focus
+/// move raises the failure).
+/// ```diff
+/// /crates/flui-view/src/owner/external_build_inbox.rs
+/// -            wake.contain(|| self.request_frame_if_needed(has_fresh_work, request_frame));
+/// +            let _ = self.request_frame_if_needed(has_fresh_work, request_frame);
+/// ```
 pub(crate) fn failing_wakes_as_the_focus_leaves_are_reported_not_raised() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1598,8 +1786,12 @@ impl flui_view::ViewState<Gap> for GapState {
 /// once the frame that laid it out has painted, and a steady layout after
 /// it schedules no frame.
 ///
-/// Red-check: rebuild the handles only after their own or their text's
-/// build (they keep the tall line).
+/// Red-check: rebuild the handles only after their own or their text's build
+/// (they keep the tall line).
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -        self.model.watch_handle_lines();
+/// ```
 pub(crate) fn shown_handles_follow_a_relayout_without_a_build() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::{Expanded, Row, Text};
@@ -1656,8 +1848,20 @@ pub(crate) fn shown_handles_follow_a_relayout_without_a_build() {
 /// words as it moves, keeping that word whichever way it goes, and the
 /// handles follow; the release ends the extension where it lands.
 ///
-/// Red-check: leave the long press without a drag (the selection stays
-/// "beta"); report the moves as a pointer's (the cause is not touch).
+/// Red-check: leave the long press without a drag (the selection stays "beta").
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -            *self.pointer.drag.borrow_mut() = Some(held);
+/// +            let _ = held;
+/// ```
+/// Red-check: report the moves as a pointer's (the cause is not touch).
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -        self.select_from_input(Some(selection), caret, input);
+/// -    }
+/// +        self.select_from_input(Some(selection), caret, SelectionInput::Pointer);
+/// +    }
+/// ```
 pub(crate) fn a_long_press_extends_by_words_as_the_touch_moves() {
     let heard: Heard = Rc::default();
     let causes = Rc::new(RefCell::new(Vec::new()));
