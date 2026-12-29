@@ -20,7 +20,7 @@ use flui_rendering::{
     context::{BoxDryLayoutContext, BoxHitTestContext, BoxLayoutContext, PaintContext},
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
-    traits::{RenderBox, SemanticsClip},
+    traits::{PinnedBefore, RenderBox, SemanticsClip},
     view::{
         CacheExtentStyle, ScrollPosition, SliverPaintOrder, ViewportLayout as _, ViewportOffset,
     },
@@ -661,6 +661,15 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderViewport<O> {
     /// nor composes the slivers it holds.
     fn is_repaint_boundary(&self) -> bool {
         true
+    }
+
+    fn pinned_before_child(
+        &self,
+        child_slot: usize,
+        _parent_data: Option<&BoxParentData>,
+    ) -> PinnedBefore {
+        self.laid_out_before(child_slot)
+            .map_or(PinnedBefore::Nothing, PinnedBefore::Children)
     }
 
     fn inspect_layout(&self, out: &mut Fields<'_>) {

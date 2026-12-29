@@ -2,6 +2,7 @@
 
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::RenderIcon;
+use flui_painting::PaintValue;
 use flui_painting::styling::Color;
 use flui_painting::typography::{FontVariation, OpenTypeTag, SharedSlice, TextFill, TextStyle};
 use flui_rendering::protocol::BoxProtocol;
@@ -151,20 +152,15 @@ impl Icon {
     }
 
     /// Build the [`TextStyle`] `icon`'s glyph paints with, at the resolved
-    /// `size`, against the resolved ambient `theme`.
+    /// `size`, against the resolved ambient `theme`, in `color` where that is no live one.
     ///
     /// Numeric growth is deferred to the render object; this retains the authored size.
-    fn style_for(&self, icon: &IconData, size: f64, theme: &IconThemeData) -> TextStyle {
-        let color = self.color.or(theme.color);
-        // The theme's opacity scales the resolved colour's alpha; an icon
-        // with no colour paints in the glyph default, black.
-        let color = match theme.opacity.filter(|opacity| opacity.is_finite()) {
-            Some(opacity) if opacity < 1.0 => {
-                let color = color.unwrap_or(Color::BLACK);
-                Some(color.with_opacity(f64::from(color.opacity()) * opacity.clamp(0.0, 1.0)))
-            }
-            _ => color,
-        };
+    fn style_for(
+        icon: &IconData,
+        size: f64,
+        theme: &IconThemeData,
+        color: Option<Color>,
+    ) -> TextStyle {
         TextStyle::new()
             .with_font_family_or_inherit(icon.font_family.clone())
             .with_fill(color.map(TextFill::Color))
@@ -180,6 +176,25 @@ impl StatelessView for Icon {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = IconTheme::of(ctx);
         let size = self.size.or(theme.size).unwrap_or(24.0);
+        let color = self
+            .color
+            .map(PaintValue::Fixed)
+            .or_else(|| theme.color.clone())
+            .unwrap_or(PaintValue::Fixed(Color::BLACK));
+        // The theme's opacity scales the alpha of the colour: of a fixed one here, of a live one
+        // where it is read.
+        let opacity = theme
+            .opacity
+            .filter(|opacity| opacity.is_finite())
+            .map_or(1.0, |opacity| opacity.clamp(0.0, 1.0));
+        let (fixed, live_color) = match color {
+            PaintValue::Fixed(color) if opacity < 1.0 => {
+                let alpha = f64::from(color.opacity()) * opacity;
+                (Some(color.with_opacity(alpha)), None)
+            }
+            PaintValue::Fixed(color) => (Some(color), None),
+            live @ PaintValue::Live(_) => (None, Some(live)),
+        };
         let icon = ResolvedIcon {
             size,
             glyph: self
@@ -187,7 +202,7 @@ impl StatelessView for Icon {
                 .as_ref()
                 .and_then(|icon| char::from_u32(icon.code_point)),
             style: self.data.as_ref().map_or_else(TextStyle::default, |icon| {
-                self.style_for(icon, size, &theme)
+                Self::style_for(icon, size, &theme, fixed)
             }),
             sizing: if theme.apply_text_scaling.unwrap_or(false) {
                 MediaQuery::text_sizing_of(ctx)
@@ -195,6 +210,8 @@ impl StatelessView for Icon {
                 Some(flui_painting::TextSizing::fixed())
             },
             weight_adjustment: MediaQuery::font_weight_adjustment_of(ctx).unwrap_or(0),
+            live_color,
+            opacity,
             mirrored: self.data.as_ref().is_some_and(|d| d.match_text_direction)
                 && Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr)
                     == TextDirection::Rtl,
@@ -222,6 +239,8 @@ struct ResolvedIcon {
     sizing: Option<flui_painting::TextSizing>,
     weight_adjustment: i32,
     mirrored: bool,
+    live_color: Option<PaintValue<Color>>,
+    opacity: f64,
 }
 
 impl RenderView for ResolvedIcon {
@@ -229,10 +248,13 @@ impl RenderView for ResolvedIcon {
     type RenderObject = RenderIcon;
 
     fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> RenderIcon {
-        RenderIcon::new(self.size, self.glyph, self.style.clone())
+        let mut icon = RenderIcon::new(self.size, self.glyph, self.style.clone())
             .with_text_sizing(self.sizing.clone())
             .with_font_weight_adjustment(self.weight_adjustment)
-            .with_mirrored(self.mirrored)
+            .with_mirrored(self.mirrored);
+        let _: flui_rendering::RenderUpdateImpact =
+            icon.set_live_color(self.live_color.clone(), self.opacity);
+        icon
     }
 
     fn update_render_object(
@@ -247,6 +269,7 @@ impl RenderView for ResolvedIcon {
             self.sizing.clone(),
             self.weight_adjustment,
         ) | object.set_mirrored(self.mirrored)
+            | object.set_live_color(self.live_color.clone(), self.opacity)
     }
 }
 

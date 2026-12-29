@@ -380,6 +380,14 @@ pub(crate) fn a_decoration_takes_its_glyphs_colour_unless_it_names_one() {
             "glyphs {glyphs:?}, {decoration:?}"
         );
     }
+    let underlined = decorated(TextDecoration::UNDERLINE);
+    let painter = painter_of(&fonts, middle_span(underlined));
+    for (glyphs, wanted) in [(Color::RED, 1), (Color::TRANSPARENT, 0), (Color::BLUE, 1)] {
+        let mut canvas = Canvas::new();
+        painter.paint_with_root_color(&mut canvas, Offset::ZERO, glyphs);
+        let list = canvas.finish();
+        assert_eq!(bars(&list).len(), wanted, "glyphs painted in {glyphs:?}");
+    }
 }
 
 /// A colour-only change repaints a decoration that takes its glyphs' colour
@@ -450,6 +458,22 @@ pub(crate) fn adjacent_spans_with_one_decoration_draw_one_line() {
             wanted,
             "a second span in {second:?}: {lines:?}"
         );
+    }
+    // Of a colour given at paint too, whichever the lines were first found for.
+    let named = TextSpan::styled("ab", decorated(TextDecoration::UNDERLINE))
+        .with_child(TextSpan::styled("cd", style().with_color(Color::RED)));
+    for first in [Color::RED, Color::BLUE] {
+        let painter = painter_of(&fonts, named.clone());
+        for glyphs in [first, Color::RED, Color::BLUE, Color::RED] {
+            let mut canvas = Canvas::new();
+            painter.paint_with_root_color(&mut canvas, Offset::ZERO, glyphs);
+            let wanted = if glyphs == Color::RED { 1 } else { 2 };
+            assert_eq!(
+                bars(&canvas.finish()).len(),
+                wanted,
+                "{first:?}, {glyphs:?}"
+            );
+        }
     }
 }
 

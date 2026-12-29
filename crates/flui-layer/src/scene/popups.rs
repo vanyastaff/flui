@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use flui_foundation::PopupId;
+use flui_foundation::geometry::Matrix4;
 use flui_painting::paint::TextureId;
 use smallvec::SmallVec;
 
@@ -12,6 +13,7 @@ use super::geometry::Geometry;
 use super::holders::Feature;
 use super::id::{NodeKey, SceneVersionId};
 use super::version::{Address, VersionInner};
+use crate::layer::Layer;
 use crate::track::TrackTime;
 
 /// The popup layers of a version and the last change of their pages. A window has a few, so each is
@@ -23,6 +25,8 @@ pub(crate) struct Popups {
     /// The version that last changed what the surface of each popup shows, for every popup the root
     /// reaches a layer of.
     changed: SmallVec<[(PopupId, SceneVersionId); 2]>,
+    /// Every layer of the scene drawn over the popups too, in the order they were indexed.
+    over: SmallVec<[Address; 1]>,
 }
 
 /// What a patch changed, for the pages it changed with it.
@@ -44,11 +48,14 @@ impl Popups {
         for &(popup, entry) in content.popups() {
             self.layers.push((popup, Address { node, entry }));
         }
+        let over = content.over_popups().iter();
+        self.over.extend(over.map(|&entry| Address { node, entry }));
     }
 
     /// Takes out the layers of every node `removed` names.
     pub(crate) fn unindex(&mut self, removed: impl Fn(NodeKey) -> bool) {
         self.layers.retain(|(_, at)| !removed(at.node));
+        self.over.retain(|at| !removed(at.node));
     }
 
     /// The attached layer of `popup`, the one indexed last where a scene has two.
@@ -57,6 +64,45 @@ impl Popups {
         named
             .find(|(_, at)| geometry.is_attached(at.node))
             .map(|(_, at)| *at)
+    }
+
+    /// The layers drawn over the page of `popup` too, with the map from the space each holds to
+    /// the device pixels of the page, in the order the window paints them. One on the page of a popup,
+    /// or inside another, is drawn
+    /// with what holds it, and one that holds the popup itself is under its page.
+    pub(crate) fn over<'v>(
+        &'v self,
+        popup: PopupId,
+        geometry: Geometry<'v>,
+    ) -> impl Iterator<Item = (Address, Matrix4)> + 'v {
+        let page = (!self.over.is_empty())
+            .then(|| self.layer(popup, geometry))
+            .flatten()
+            .and_then(|at| {
+                let content = geometry.record(at.node).content();
+                match content.effect_layer(at.entry)? {
+                    Layer::Popup(layer) => Some((at, layer.page())),
+                    _ => None,
+                }
+            });
+        page.into_iter().flat_map(move |(page_at, page)| {
+            let under = move |over: Address| geometry.is_inside(page_at, over);
+            // One that holds the popup draws nothing over it, so what is inside it speaks for itself.
+            let held = move |at: Address| {
+                Above::new(geometry).entry(at).is_some()
+                    || (self.over.iter()).any(|over| !under(*over) && geometry.is_inside(at, *over))
+            };
+            let over = self.over.iter().copied();
+            let mut over: SmallVec<[Address; 2]> = over
+                .filter(|over| geometry.is_attached(over.node) && !held(*over))
+                .filter(|over| !under(*over))
+                .collect();
+            if over.len() > 1 {
+                over.sort_by_cached_key(|over| painted_at(geometry, *over));
+            }
+            over.into_iter()
+                .filter_map(move |over| Some((over, geometry.over_page(over, page_at, page)?)))
+        })
     }
 
     /// The version that last changed the page of `popup`, `None` where the scene shows none.
@@ -135,11 +181,61 @@ impl Popups {
                 mark(above.entry(*follower));
             }
         }
+        note_what_is_over((base, next), &mut pages, changes);
         next.popups.changed = pages;
     }
 }
 
-/// Whether the tracks of `version` draw anything on the page of `popup` otherwise at `to` than at
+/// Notes the pages that show what is drawn over the popups otherwise in the second version than in
+/// the first: a layer of it came to one, left it, moved on it or holds something else.
+///
+/// It costs nothing where neither version has such a layer.
+fn note_what_is_over(
+    (base, next): (&VersionInner, &VersionInner),
+    pages: &mut [(PopupId, SceneVersionId)],
+    changes: &Changes<'_>,
+) {
+    if base.popups.over.is_empty() && next.popups.over.is_empty() {
+        return;
+    }
+    let (old, new) = (Geometry::new(base), Geometry::new(next));
+    let record = |node| base.record(node).zip(next.record(node));
+    let changed_content = (changes.touched.iter().copied())
+        .filter(|&node| record(node).is_none_or(|(a, b)| !Arc::ptr_eq(a.content(), b.content())));
+    let moved_nodes = (changes.placed.iter().copied())
+        .filter(|&node| record(node).is_none_or(|(a, b)| a.placement() != b.placement()));
+    let holds_the_same = |over: Address| {
+        let same = base.record(over.node).is_some_and(|before| {
+            let (before, after) = (before.content(), new.record(over.node).content());
+            Arc::ptr_eq(before, after)
+                || (after.followers().next().is_none()
+                    && over.entry.get() < before.entries().len()
+                    && same_run((before, Some(over.entry)), (after, Some(over.entry))))
+        });
+        // A page inside it is drawn on a surface of its own.
+        let inside = |node: NodeKey| {
+            let slot = next.slot_of(node);
+            slot.is_some_and(|slot| new.is_attached(node) && new.is_inside(slot, over))
+                && Above::new(new).node(node).is_none()
+        };
+        let moved =
+            |(_, at): &(Address, Address)| new.is_attached(at.node) && new.is_inside(*at, over);
+        same && !changed_content.clone().any(inside)
+            && !moved_nodes.clone().any(inside)
+            && !changes.followers.iter().any(moved)
+    };
+    for (popup, changed) in pages {
+        let mut before = base.popups.over(*popup, old);
+        let kept = next.popups.over(*popup, new).all(|after| {
+            before.next().is_some_and(|before| before == after) && holds_the_same(after.0)
+        });
+        if !kept || before.next().is_some() {
+            *changed = next.id;
+        }
+    }
+}
+
+/// Whether the tracks of `version` draw anything on the surface of `popup` otherwise at `to` than at
 /// `from`. A follower stands where its leader comes to rest, so none goes with a track that moves
 /// its leader elsewhere.
 pub(crate) fn page_moved(
@@ -150,8 +246,7 @@ pub(crate) fn page_moved(
     if from == to {
         return false;
     }
-    let mut above = Above::new(Geometry::new(version));
-    let mut on_page = |node, entry| above.entry(Address { node, entry }) == Some(popup);
+    let mut shown = Shown::new(version, popup);
     for node in version.holders.of(Feature::Track) {
         let Some(record) = version.record(node) else {
             continue;
@@ -160,7 +255,7 @@ pub(crate) fn page_moved(
             if !moves(layer, from, to) {
                 continue;
             }
-            if on_page(node, entry) {
+            if shown.holds(Address { node, entry }) {
                 return true;
             }
         }
@@ -168,7 +263,7 @@ pub(crate) fn page_moved(
     false
 }
 
-/// Whether an attached entry on the page of `popup` draws one of `textures`.
+/// Whether an attached entry the surface of `popup` shows draws one of `textures`.
 pub(crate) fn page_draws(
     version: &VersionInner,
     popup: PopupId,
@@ -178,12 +273,51 @@ pub(crate) fn page_draws(
         return false;
     }
     let geometry = Geometry::new(version);
-    let mut above = Above::new(geometry);
+    let mut shown = Shown::new(version, popup);
     textures
         .into_iter()
         .filter_map(|texture| version.textures.get(texture.get()))
         .flatten()
-        .any(|user| geometry.is_attached(user.node) && above.entry(*user) == Some(popup))
+        .any(|user| geometry.is_attached(user.node) && shown.holds(*user))
+}
+
+/// Where the entry at `at` is painted among all the root reaches: the entries that lead to it, from
+/// the root down, which compare as they are painted.
+fn painted_at(geometry: Geometry<'_>, at: Address) -> SmallVec<[usize; 8]> {
+    let slots = std::iter::successors(Some(at), |at| geometry.version.slot_of(at.node));
+    let mut path: SmallVec<_> = slots.map(|at| at.entry.get()).collect();
+    path.reverse();
+    path
+}
+
+/// What the surface of a popup shows: its page, and what is drawn over the popups on it.
+struct Shown<'v> {
+    popup: PopupId,
+    above: Above<'v>,
+    over: SmallVec<[Address; 1]>,
+}
+
+impl<'v> Shown<'v> {
+    fn new(version: &'v VersionInner, popup: PopupId) -> Self {
+        let geometry = Geometry::new(version);
+        let over = version.popups.over(popup, geometry);
+        Self {
+            popup,
+            above: Above::new(geometry),
+            over: over.map(|(at, _)| at).collect(),
+        }
+    }
+
+    /// Whether it shows the entry at `at`, which the root reaches or not.
+    fn holds(&mut self, at: Address) -> bool {
+        let on_page = self.above.entry(at);
+        if on_page.is_some() {
+            return on_page == Some(self.popup);
+        }
+        let geometry = self.above.geometry;
+        let mut over = self.over.iter();
+        over.any(|over| at == *over || geometry.is_inside(at, *over))
+    }
 }
 
 /// The popup whose page a node or an entry of a version is on: that of the nearest popup layer

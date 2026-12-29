@@ -37,8 +37,8 @@
 
 A list wheel draws each item under a transform that depends on where the item stands. An item
 effect (a scale, a fade or a tilt by an item's place in the viewport) does the same for a list
-or a grid. The seam of §1, the wheel sliver of §2 and the plain wheel widget of §3 are built. The
-looping wheel and the effects of the other lazy slivers are still open:
+or a grid. The seam of §1, the wheel sliver of §2 and the wheel widget of §3 are built. The effects of the
+other lazy slivers are still open:
 
 | Fact | Evidence |
 |---|---|
@@ -46,8 +46,6 @@ looping wheel and the effects of the other lazy slivers are still open:
 | A sliver's hit walk maps a press through the transform the child was placed under. The render object hands it none | `hit_test_sliver_subtree_impl`, `crates/flui-rendering/src/pipeline/owner/hit_test.rs` |
 | The step from a child to its parent is composed in one place for coordinate queries, input regions, presented nodes and semantics; the hit walk and paint read the same entry | `RenderTree::child_step`, `crates/flui-rendering/src/storage/tree.rs` |
 | Paint admits a child painted twice. The input-region walk, the presented-node walk and `painted_before` count it once, at its last paint, since the order kept for them holds a slot once | `keep_last_paints`, `crates/flui-rendering/src/pipeline/owner/paint/child_order.rs` |
-| `SnapPolicy` answers where a release rests and not where a wheel's notch goes; a notch is a distance in pixels, unrelated to an item's extent | `crates/flui-widgets/src/scroll/nested/snap.rs`, `scroll/scrollable.rs:2233` |
-| Home, End, a reveal and the published range read the scroll extents and pixel distances, which on a looping wheel name the ends of a run and not items | `scroll/scrollable.rs:2008-2009`, `:1904-1946`, `:2131-2182` |
 
 Flutter's `RenderListWheelViewport` is the reference for behaviour, and its shape carries defects
 that are its own:
@@ -141,7 +139,7 @@ publishing), and its loop is arithmetic on a slot number.
 | Offscreens of a wheel's frame | none at an off-centre opacity of 1; at any other, 1 at rest and at most 3 while it scrolls | `a_wheel_frame_opens_an_offscreen_for_its_fade_alone` (engine readback suite), `harness_wheel_paints_at_most_three_opacity_groups` |
 | Transforms inverted by a hit test | one per item asked, none for a sliver without transforms | the walk inverts in one place, for the child it is asked about; no count holds it yet |
 | Cost of the seam for a child without a transform | one flag test per reader, no byte in `RenderState` | a `const` size assertion on `RenderState` the seam adds; `list_10k_scroll_one_screen` and `app_start` unchanged |
-| Error of a looping wheel's item position | at most `e / 2^21`, half a millionth of the item extent `e`, anywhere in the run | `a_looping_wheel_rests_on_the_item_at_either_end_of_its_run`, at extents of 32 and 512 |
+| Error of a looping wheel's item position | at most `e / 2^21`, half a millionth of the item extent `e`, anywhere in the run | `a_slot_and_its_offset_answer_each_other`, at either end of the run |
 | Time a fling takes to rest, items up to 300 px | at most 3.2 s, and never longer than a list's fling at the same speed | `a_coasting_wheel_rests_in_bounded_time` |
 | What an application writes for a looping wheel that snaps | item extent, count, builder and `.looping(true)`: no matrix, no modulo, no snap policy | the gallery page of `ListWheelScrollView` |
 
@@ -431,17 +429,21 @@ items again as the eye sees them again, and what is painted, hit and published s
 **Going to an item** goes to its nearest copy. *Home and End* go to the first and the last item: on a loop
 those of the turn the wheel is in, so from item 3 of 7 Home moves 3 back and End 3 on, and neither
 leads to an end of the run. The scrollable asks its configuration for the two offsets
-(`ScrollViewConfig::ends`, inside the crate); the default answers the extents.
+(`ScrollViewConfig::items`, inside the crate); one that counts no items answers the extents.
 
 **A reveal goes to an item.** Keyboard focus and an assistive reveal move a scroll view by the hidden
 part of the target's rectangle. On a wheel that asks for too little: at `V` 216, `e` 32, a ratio of 2 and
 `p` 0.003, item 4 projects to 103.0..120.7 px from the centre, the reveal asks for the 12.7 px past the
 edge, and `move_to` refuses a move from which the policy comes back (`scroll_owner.rs:2264-2278`). The
-walk that finds what covers a target (`place_in_viewport`, `scrollable.rs:1740`) therefore also answers
-the offset at which a wheel centres the item that holds it, `slot · e`. When the item has no pose or
-its rectangle is not wholly inside the viewport, both reveals move to that offset; otherwise they move
-nothing. They read no sampled scroll position, and the scope above is asked to reveal the wheel's own
-rectangle, which the item is then in the middle of.
+walk that finds what covers a target (`place_in_viewport` in `scrollable.rs`) therefore also answers
+the offset at which a wheel centres the item that holds it, `slot · e`, and whether that item shows
+where the wheel rests if it stops now, on the item nearest to the live offset: whole inside the
+viewport, or at its centre when it is longer than that. When it does not, both reveals move to
+that offset, and the scope above is asked to reveal the wheel's own rectangle, which the item is then
+in the middle of. When it does, focus moves nothing here and hands on the target's rectangle, and an
+assistive reveal stops a wheel in motion on its nearest item, as it stops a list. Neither decides by the
+rectangle or the scroll position the request was measured at, which a move since the last frame has
+made old.
 
 **What a platform is told.** A wheel's position is an item. The adjustable node beside its viewport
 (ADR-0157) carries the numeric value `selected item`, in the range `0 ..= n − 1` with a step of 1, on a
@@ -521,20 +523,20 @@ defaults, and a scrollable under it scrolls a notch as today.
    | Wayland, wheel with neither | `Pixels`, `Notched` (`:1736-1738`) | one step a packet |
    | Wayland, fingers | `Pixels`, `Precise` (`:1702-1711`) | scrolls, settles at its end |
    | X11, buttons and valuators | `Detents` (`linux/x11/decode.rs:921`, `:1342-1400`) | steps; a touchpad too, since X11 reports it in fractions of a detent |
-   | Android, mouse wheel | `Pixels` or `Lines`, `Unknown` (`android.rs:1002-1014`, `:1382-1405`); with this record `Notched` from an axis value of 1 up | one step a packet; below 1 scrolls, settles when quiet |
+   | Android, mouse wheel | `Pixels` or `Lines`, `Notched` from an axis value of 1 up, `Unknown` below (`wheel_precision` in `android.rs`) | one step a packet; below 1 scrolls, settles when quiet |
    | Android, touchpad | `Pixels`, `Precise`, phases (`:1105-1146`) | scrolls, settles at its end |
    | Web | `Pixels`, `Lines` or `Pages`, `Unknown` (`web/events.rs:1409`) | scrolls, settles when quiet |
 
    Paths are below `crates/flui-native/src/input/`.
 
-   *Android says what a click is, and the adapter drops it.* `AXIS_VSCROLL` is documented as "the relative
+   *Android says what a click is.* `AXIS_VSCROLL` is documented as "the relative
    movement of the vertical scroll wheel", "normalized to a range from -1.0 (down) to 1.0 (up)". The
    input reader puts one detent there as ±1, a high-resolution wheel's part of one as a fraction
    (`CursorScrollAccumulator.cpp`), and up to 4 times that where the wheel turns faster than 15 detents a
    second (`CursorInputMapper.cpp:287`, `InputReaderBase.h:282`). FLUI multiplies by the view's scroll
-   factor and marks the packet `Unknown`. So the adapter marks a packet whose larger axis is at least 1
-   `Notched` and keeps its unit and distance: the sign is the step. Every scrollable on Android then eases
-   such a notch over 150 ms, as on the desktops. *A browser cannot say it:* Chrome's `WheelEvent.momentum`
+   factor, marks a packet whose larger axis is at least 1 `Notched` and keeps its unit and distance: the
+   sign is the step. Every scrollable on Android then eases
+   such a notch over 150 ms, as on a Mac. A part multiplied past 1 is a step too. *A browser cannot say it:* Chrome's `WheelEvent.momentum`
    ([intent to ship](https://groups.google.com/a/chromium.org/g/blink-dev/c/GEdIlHNm7mM)) tells
    inertia and not notches.
 3. **A stream without phases settles when it is quiet.** Its sequence ends at the latch's idle
@@ -751,14 +753,14 @@ In `flui-widgets`, through `Tester`:
   `a_wheel_settles_on_an_item`, `a_coasting_wheel_rests_in_bounded_time` and never moves faster than its
   release, at both sides of the threshold for 32, 64, 150 and 300 px;
 - *the run:* `a_wheel_keeps_its_item_when_its_extent_changes` (32 to 40, plain and looping: at rest, in
-  a notch, a fling and a drag), `a_wheel_keeps_its_item_when_it_starts_or_stops_looping`,
+  a notch, a fling and a drag),
   `a_wheel_whose_items_arrive_late_stands_on_its_initial_item` (0 to 7, 7 to 0 to 7, a jump while it is
-  empty), `a_looping_wheel_keeps_its_item_and_its_state_when_the_count_changes`,
+  empty), `a_looping_wheel_keeps_its_item_when_its_extent_count_or_loop_changes`,
   `a_wheel_follows_its_items_key_when_the_order_changes`, `a_restored_wheel_stands_on_its_item`;
 - *the loop:* `a_looping_wheel_scrolls_past_its_last_item_to_its_first`,
-  `a_looping_wheel_rests_on_the_item_at_either_end_of_its_run`,
-  `a_looping_wheel_of_three_items_keeps_a_state_for_each_copy_and_publishes_each_as_its_item`,
-  `a_looping_wheel_goes_to_the_nearest_copy_of_an_item`;
+  `a_slot_and_its_offset_answer_each_other` (at either end of the run),
+  `a_looping_wheel_of_three_items_keeps_a_state_for_each_copy`,
+  `a_looping_wheel_of_three_items_announces_each_copy_as_its_item`;
 - *reveals and the published position:* `focus_on_a_cut_off_wheel_item_centres_it` and
   `an_assistive_reveal_centres_a_cut_off_wheel_item` (item 4 of §3's example, plain and looping),
   `a_wheel_publishes_its_item_and_a_looping_one_no_pixel_position`;

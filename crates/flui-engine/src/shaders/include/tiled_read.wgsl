@@ -128,6 +128,12 @@ struct Footprint {
     is_cubic: bool,
 }
 
+// Whether both parts of `step` are numbers and shorter than 1e9. Read from their bits: a driver's
+// compiler may assume that a float is a number, and then a comparison lets one that is not through.
+fn isBoundedStep(step: vec2<f32>) -> bool {
+    return all((bitcast<vec2<u32>>(step) & vec2<u32>(0x7fffffffu)) < bitcast<vec2<u32>>(vec2<f32>(1e9)));
+}
+
 // The footprint at `uv` of an image of `img_size` pixels, `dpx_dx` and `dpx_dy` of which a pixel
 // steps across and down: up to four points along the longer step, so that a stretched image is
 // averaged along the axis it is compressed on alone. Steps no image is as long as, which a program
@@ -143,8 +149,7 @@ fn footprintOf(
     let across = length(dpx_dx);
     let down = length(dpx_dy);
     let longer = max(across, down);
-    // Each on its own: the larger of a number and none may be the number.
-    let is_bounded = across < 1e9 && down < 1e9;
+    let is_bounded = isBoundedStep(dpx_dx) && isBoundedStep(dpx_dy);
     let is_cubic = (image.bits & TILED_BICUBIC) != 0u && is_bounded && magnifies_for_cubic(dpx_dx, dpx_dy);
     if (levels <= 1u || !is_bounded || longer <= 1.0) {
         return Footprint(uv, vec2<f32>(0.0), 1u, 0, 0.0, is_cubic);

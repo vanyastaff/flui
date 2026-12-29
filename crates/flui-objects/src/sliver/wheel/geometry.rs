@@ -148,6 +148,16 @@ impl WheelGeometry {
         })
     }
 
+    /// Whether the item in `slot` stands inside the viewport from edge to edge at `offset`, to
+    /// half a pixel.
+    #[must_use]
+    pub fn shows_whole(&self, slot: usize, offset: f64) -> bool {
+        self.pose(slot, offset).is_some_and(|pose| {
+            pose.main >= -0.5
+                && pose.main + pose.main_scale * self.item_extent <= self.viewport + 0.5
+        })
+    }
+
     /// Where the item in `slot` is drawn at `offset`, or `None` when it is turned out of sight.
     #[must_use]
     pub fn pose(&self, slot: usize, offset: f64) -> Option<WheelPose> {

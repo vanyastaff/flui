@@ -348,7 +348,7 @@ impl<'v> Geometry<'v> {
     /// Whether the entry at `inner` lies in the scope of the effect at
     /// `outer`, in its own content or in a boundary a slot of that scope
     /// names.
-    fn is_inside(self, inner: Address, outer: Address) -> bool {
+    pub(crate) fn is_inside(self, inner: Address, outer: Address) -> bool {
         let (mut node, mut entry) = (inner.node, inner.entry);
         loop {
             if node == outer.node {

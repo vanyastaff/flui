@@ -330,3 +330,85 @@ fn a_fault_inside_a_mesh_surface_is_left_out_and_its_sibling_draws() {
         "healthy sibling's green half still drew onto the surface: {right:?}"
     );
 }
+
+/// Two surfaces on two quads that cross at the middle of the view: each is seen on the side where
+/// its quad is the nearer, which no order of flat pictures shows (ADR-0438 §4). The scene takes
+/// each surface by its id, so exchanging the two exchanges the sides.
+#[test]
+fn two_surfaces_of_a_scene_cross_by_depth() {
+    use std::f64::consts::FRAC_PI_4;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (red, green) = (MeshSurfaceId::mint(), MeshSurfaceId::mint());
+    // A quad turned by a positive angle about Y has its left side towards the camera.
+    for ((left_near, right_near), channels) in [((red, green), (0, 1)), ((green, red), (1, 0))] {
+        let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let mut content = BoundaryContent::builder();
+        for (index, (id, color)) in [(red, Color::RED), (green, Color::GREEN)]
+            .into_iter()
+            .enumerate()
+        {
+            let owner = RenderId::new(3 + index);
+            let version = writer.next_content_version().expect("a content version");
+            let mut child = Canvas::new();
+            let bounds = Rect::from_origin_size(VIEW.min, CHILD);
+            child.draw_rect(bounds, &Paint::fill(color));
+            content.push_effect(
+                Effect::from(MeshSurfaceLayer::new(id, bounds, VIEW)),
+                owner,
+                0,
+            );
+            content.chunk(Arc::new(Chunk::new(owner, 0, version, child.finish())));
+            content.pop_effect();
+        }
+        let quad = |turn: f64| {
+            MeshInstance3d::new(
+                Mesh3d::quad(1.5, 1.5),
+                PbrMaterial::from_color(Color::WHITE, 0.9),
+                Matrix4::rotation_y(turn),
+            )
+        };
+        let crossed = Scene3d::new(
+            Camera3d::orthographic([0.0, 0.0, 2.5], [0.0, 0.0, 0.0], 1.0)
+                .with_clip_planes(0.1, 10.0),
+        )
+        .with_lights(vec![DirectionalLight3d::new(
+            [0.0, 0.0, -1.0],
+            [1.0, 1.0, 1.0],
+            3.0,
+        )])
+        .with_instance(quad(FRAC_PI_4))
+        .with_instance(quad(-FRAC_PI_4))
+        .with_layer_surface(0, LayerSurface::new(left_near, CHILD))
+        .with_layer_surface(1, LayerSurface::new(right_near, CHILD));
+        let version = writer.next_content_version().expect("a content version");
+        let mut view = Canvas::new();
+        view.draw_scene3d(VIEW, crossed);
+        content.chunk(Arc::new(Chunk::new(
+            RenderId::new(2),
+            0,
+            version,
+            view.finish(),
+        )));
+        writer.push(SceneOp::Publish {
+            node: root,
+            content: Arc::new(content.finish()),
+        });
+        owner.apply(SURFACE).expect("the scene applies");
+        capture.apply_damage(DamageRegion::Full(flui_layer::FullReason::FirstFrame));
+        capture
+            .render_scene(&Scene::from_version(owner.current().clone()))
+            .expect("the frame renders");
+        let pixels = capture.read_rgba().expect("readback");
+        let (left, right) = (px(&pixels, LEFT), px(&pixels, RIGHT));
+        assert!(
+            shows(left, channels.0) && shows(right, channels.1),
+            "each side shows the nearer quad's surface: {left:?} and {right:?}, want {channels:?}"
+        );
+    }
+}
