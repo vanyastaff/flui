@@ -8,7 +8,7 @@ For `.github/`, `tools/`, `.claude/`, the Cargo manifests and the configuration 
 
 - Of `ci.yml` a pull request runs the `docs` or the `wide` lane and a merge the `wide` one. The full
   lane runs the rest over main every four hours (ADR-0493), the nightly, weekly and store workflows run
-  on a schedule, and Perf only on request. A change to the steps of a job no pull request runs, or one
+  on a schedule, and Perf every night over main and on request (ADR-0572). A change to the steps of a job no pull request runs, or one
   that can move a size (a manifest, `Cargo.lock`, the toolchain, the `flui create` templates), runs on
   its branch first with `gh workflow run <workflow> --ref <branch>`, and the body links the run of the
   head that merges. The nightly platforms are the owner's to start ([hosts](hosts.md)).

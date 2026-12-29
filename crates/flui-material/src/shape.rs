@@ -3,7 +3,10 @@
 
 use flui_sdk::{
     geometry::{RRect, Radius, Size},
-    painting::styling::BorderRadius,
+    painting::CustomPaintContext,
+    painting::styling::{
+        Border, BorderRadius, BorderSide, BoxDecoration, Color, DecorationPaintOptions,
+    },
     rendering::objects::SurfaceOutline,
 };
 
@@ -71,4 +74,34 @@ impl Default for MaterialShape {
     fn default() -> Self {
         Self::rectangle()
     }
+}
+
+/// Paints `side` around `shape`, over `fill`, as a decorated box paints its border: at a whole
+/// number of device pixels and where [`BorderSide::stroke_align`] puts it.
+///
+/// The one form of a ring in the painters of this crate: a ring between a shape and a copy of it
+/// moved in by the authored width takes neither.
+pub(crate) fn paint_outlined(
+    ctx: &mut CustomPaintContext<'_>,
+    shape: RRect,
+    fill: Option<Color>,
+    side: BorderSide,
+) {
+    let ratio = ctx.device_pixel_ratio();
+    let radii = BorderRadius::new(
+        shape.top_left,
+        shape.top_right,
+        shape.bottom_right,
+        shape.bottom_left,
+    );
+    BoxDecoration::new()
+        .set_color(fill)
+        .set_border_radius(Some(radii))
+        .set_border(Some(Border::all(side)))
+        .paint(
+            ctx.canvas(),
+            shape.rect,
+            ratio,
+            DecorationPaintOptions::default(),
+        );
 }

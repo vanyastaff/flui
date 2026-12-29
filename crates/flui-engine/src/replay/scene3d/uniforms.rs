@@ -128,16 +128,22 @@ const _: () = assert!(std::mem::size_of::<MeshInstance>() == 160);
 /// The stride of one [`MeshInstance`] in the instance buffer.
 pub(super) const MESH_INSTANCE_SIZE: u64 = std::mem::size_of::<MeshInstance>() as u64;
 
+/// One card of a `CardScene3d`, a per-instance vertex of `scene3d/projective_card.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-pub(super) struct ProjectiveCardUniforms {
+pub(super) struct CardInstance {
+    /// From the card, centred on its origin, to clip space.
     pub(super) mvp: [f32; 16],
-    pub(super) card_params: [f32; 4],
-    /// `x` the window's headroom over SDR white (`1.0` with no presentation blit),
-    /// read by `image_sample` (ADR-0477 §2).
-    pub(super) headroom: [f32; 4],
+    /// `xy` half the card's size, `z` its opacity, `w` `1` where its texture is premultiplied.
+    pub(super) params: [f32; 4],
     /// The scale, then the offset, from the card's `uv` to its texture's (ADR-0543 §4).
     pub(super) texture_uv: [f32; 4],
+    /// The window's headroom over SDR white (`1.0` with no presentation blit), read by
+    /// `image_sample` (ADR-0477 §2).
+    pub(super) headroom: f32,
 }
 
-const _: () = assert!(std::mem::size_of::<ProjectiveCardUniforms>() == 112);
+const _: () = assert!(std::mem::size_of::<CardInstance>() == 100);
+
+/// Bytes between two cards in the vertex buffer.
+pub(super) const CARD_INSTANCE_SIZE: u64 = std::mem::size_of::<CardInstance>() as u64;
