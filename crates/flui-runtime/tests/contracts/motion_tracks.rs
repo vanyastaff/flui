@@ -296,7 +296,7 @@ fn a_track_is_on_its_way_until_the_tick_that_shows_it_at_rest() {
     };
     let instant = Duration::from_nanos(1);
     let resting = (0..500).find(|_| {
-        host.advance(cadence.interval() - instant);
+        host.advance(cadence.interval().saturating_sub(instant));
         let moved = moves();
         host.advance(instant);
         assert!(moved, "the slide ended between two ticks");
