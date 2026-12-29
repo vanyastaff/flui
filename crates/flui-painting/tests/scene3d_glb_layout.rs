@@ -123,13 +123,20 @@ fn a_mesh_is_the_same_in_every_layout() {
 }
 
 /// An element that ends past its view refuses the file, by a byte as by an overflow, and so does a
-/// stride shorter than the element.
+/// stride shorter than the element or an offset no byte can have.
 ///
 /// Red-check: an element may lie anywhere in the chunk
 /// ```diff
 /// src/scene3d/glb/buffers.rs
 /// -            let bytes = self.view(view)?;
 /// +            let bytes = &self.binary[self.views[view].offset..];
+/// ```
+///
+/// Red-check: an offset that is no whole number is read as none
+/// ```diff
+/// src/scene3d/glb/json.rs
+/// -    stated.map(number).transpose()
+/// +    Ok(stated.and_then(|value| number(value).ok()))
 /// ```
 #[test]
 fn an_element_outside_its_view_refuses_the_file() {
@@ -139,6 +146,11 @@ fn an_element_outside_its_view_refuses_the_file() {
         r#""byteOffset":18446744073709549568,"byteLength":48"#,
         r#""byteOffset":0,"byteLength":48,"byteStride":8"#,
         r#""byteOffset":0,"byteLength":48,"byteStride":9223372036854775807"#,
+        r#""byteOffset":1e30,"byteLength":48"#,
+        r#""byteOffset":-4,"byteLength":48"#,
+        r#""byteOffset":0.5,"byteLength":48"#,
+        r#""byteOffset":"0","byteLength":48"#,
+        r#""byteOffset":0,"byteLength":48,"byteStride":1e30"#,
     ] {
         let mut layout = square(PACKED, 1, 1);
         assert!(layout.views[0].contains(good));

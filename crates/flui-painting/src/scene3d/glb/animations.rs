@@ -8,7 +8,7 @@ use super::super::model::{Channel, Interpolation, Keys, Motion, Node, Place, Tra
 use super::{
     GlbError,
     buffers::Buffers,
-    json::{JsonObject, JsonValue},
+    json::{JsonObject, JsonValue, whole_number},
     nodes::Placed,
 };
 
@@ -55,7 +55,7 @@ fn read_motion(
         let channel = channel.as_obj().ok_or(GlbError::MalformedChunk)?;
         let target = channel.get("target").and_then(JsonValue::as_obj);
         let target = target.ok_or(GlbError::MalformedChunk)?;
-        let Some(of_file) = target.get("node").and_then(JsonValue::as_usize) else {
+        let Some(of_file) = whole_number(target, "node")? else {
             continue;
         };
         let sampler = channel
@@ -113,7 +113,7 @@ impl Property {
 }
 
 fn accessor(sampler: &JsonObject, name: &str) -> Result<usize, GlbError> {
-    let at = sampler.get(name).and_then(JsonValue::as_usize);
+    let at = whole_number(sampler, name)?;
     at.ok_or(GlbError::MalformedChunk)
 }
 

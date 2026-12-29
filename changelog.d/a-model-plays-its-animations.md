@@ -6,3 +6,8 @@
   two animations are not read (ADR-0588).
 - **`flui-foundation`**: `geometry::UnitQuaternion`, a rotation that mixes with another along the shorter
   arc and turns into a `Matrix4`.
+
+### Fixed
+
+- **`flui-painting`**: a `.glb` that states an offset, a stride or an index that is no whole number is
+  refused. It was read as one that states none.

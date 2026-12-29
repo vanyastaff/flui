@@ -4,7 +4,7 @@
 use super::super::mesh::{MAX_MESH_INDICES, MAX_MESH_VERTICES};
 use super::{
     GlbError,
-    json::{JsonObject, JsonValue},
+    json::{JsonObject, JsonValue, whole_number},
 };
 
 const BYTE: u32 = 5120;
@@ -189,11 +189,11 @@ impl<'a> Buffers<'a> {
 impl View {
     fn read(item: &JsonValue) -> Result<Self, GlbError> {
         let view = item.as_obj().ok_or(GlbError::MalformedChunk)?;
-        let number = |name| view.get(name).and_then(JsonValue::as_usize);
+        let number = |name| whole_number(view, name);
         Ok(Self {
-            offset: number("byteOffset").unwrap_or(0),
-            length: number("byteLength").ok_or(GlbError::MalformedChunk)?,
-            stride: number("byteStride"),
+            offset: number("byteOffset")?.unwrap_or(0),
+            length: number("byteLength")?.ok_or(GlbError::MalformedChunk)?,
+            stride: number("byteStride")?,
         })
     }
 }
@@ -201,7 +201,7 @@ impl View {
 impl Accessor {
     fn read(item: &JsonValue) -> Result<Self, GlbError> {
         let accessor = item.as_obj().ok_or(GlbError::InvalidAccessor)?;
-        let number = |name| accessor.get(name).and_then(JsonValue::as_usize);
+        let number = |name| whole_number(accessor, name);
         let component_type = accessor.get("componentType").and_then(JsonValue::as_u32);
         let components = match accessor.get("type").and_then(JsonValue::as_str) {
             Some("SCALAR") => 1,
@@ -212,11 +212,11 @@ impl Accessor {
             _ => return Err(GlbError::InvalidAccessor),
         };
         Ok(Self {
-            view: number("bufferView"),
-            offset: number("byteOffset").unwrap_or(0),
+            view: number("bufferView")?,
+            offset: number("byteOffset")?.unwrap_or(0),
             component_type: component_type.ok_or(GlbError::InvalidAccessor)?,
             components,
-            count: number("count").ok_or(GlbError::InvalidAccessor)?,
+            count: number("count")?.ok_or(GlbError::InvalidAccessor)?,
         })
     }
 }

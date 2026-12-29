@@ -7,7 +7,7 @@ use super::super::{
 use super::{
     GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES,
     buffers::Buffers,
-    json::{JsonObject, JsonValue},
+    json::{JsonObject, JsonValue, whole_number},
     materials::gltf_default_material,
 };
 
@@ -82,16 +82,16 @@ fn read_triangles(
     allowance.take_primitive()?;
     let attributes = primitive.get("attributes").and_then(JsonValue::as_obj);
     let attributes = attributes.ok_or(GlbError::InvalidAccessor)?;
-    let named = |name| attributes.get(name).and_then(JsonValue::as_usize);
+    let named = |name| whole_number(attributes, name);
 
-    let positions = named("POSITION").ok_or(GlbError::InvalidAccessor)?;
+    let positions = named("POSITION")?.ok_or(GlbError::InvalidAccessor)?;
     allowance.take_vertices(buffers.count(positions)?)?;
     let positions = buffers.floats::<3>(positions)?;
-    let normals = named("NORMAL").map(|at| buffers.floats::<3>(at));
+    let normals = named("NORMAL")?.map(|at| buffers.floats::<3>(at));
     let normals = normals.transpose()?;
-    let tangents = named("TANGENT").map(|at| buffers.floats::<4>(at));
+    let tangents = named("TANGENT")?.map(|at| buffers.floats::<4>(at));
     let tangents = tangents.transpose()?;
-    let uvs = named("TEXCOORD_0").map(|at| buffers.texture_coordinates(at));
+    let uvs = named("TEXCOORD_0")?.map(|at| buffers.texture_coordinates(at));
     let uvs = uvs.transpose()?;
     let count = positions.len();
     let lengths = [
@@ -103,7 +103,7 @@ fn read_triangles(
         return Err(GlbError::InvalidAccessor);
     }
 
-    let indices = match primitive.get("indices").and_then(JsonValue::as_usize) {
+    let indices = match whole_number(primitive, "indices")? {
         Some(at) => buffers.indices(at)?,
         None => (0..count as u32).collect(),
     };

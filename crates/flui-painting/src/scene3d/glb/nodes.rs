@@ -9,7 +9,7 @@ use super::super::{
 };
 use super::{
     GlbError,
-    json::{JsonObject, JsonValue},
+    json::{JsonObject, JsonValue, whole_number},
     lights::Lights,
     meshes::Parts,
 };
@@ -114,7 +114,7 @@ impl Walk<'_> {
             place: read_place(stated)?,
         });
 
-        let mesh = stated.get("mesh").and_then(JsonValue::as_usize);
+        let mesh = whole_number(stated, "mesh")?;
         if let Some(mesh) = mesh.and_then(|mesh| self.meshes.get(mesh)) {
             self.hold(mesh, node)?;
         }
