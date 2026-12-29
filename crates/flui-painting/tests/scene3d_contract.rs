@@ -929,7 +929,7 @@ pub fn a_generated_tangent_knows_a_mirrored_mapping() {
 /// Red-check: the cutoff left out of what a frame is compared by
 /// ```diff
 /// src/display_list/fingerprint.rs
-/// -                self.f32(cutoff);
+/// -                self.f32(*cutoff);
 /// +                _ = cutoff;
 /// ```
 ///
