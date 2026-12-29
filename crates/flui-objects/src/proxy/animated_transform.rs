@@ -275,6 +275,10 @@ impl Moves for Shifting {
     }
 }
 
+fn is_finite(matrix: &Matrix4) -> bool {
+    matrix.m.iter().all(|entry| entry.is_finite())
+}
+
 /// The track of an animated value with what it draws over the box it was last asked for: working that
 /// out looks for the time a spring settles, too long to do at each question of a paint and a hit test.
 struct Fitted<M: Movement> {
@@ -306,7 +310,9 @@ impl<M: Movement> Fitted<M> {
         {
             return fit.drawn.clone();
         }
-        let drawn = movement.over(self.stated, size).ok().map(Arc::new);
+        let drawn = (movement.over(self.stated, size).ok())
+            .filter(|track| is_finite(&track.matrix_at(TrackTime::REST)))
+            .map(Arc::new);
         *fit = Some(Fit {
             movement,
             size,
@@ -335,7 +341,7 @@ impl<M: Movement> fmt::Debug for Fitted<M> {
 }
 
 impl<M: Movement> Track<InMotion<M::Value>> for Fitted<M> {
-    /// The track in the units of the value settles later than what is drawn of it, and it is the
+    /// The track in the units of the value has a rest distance of its own, and it is the
     /// drawn one whose rest is reported.
     fn has_settled_at(&self, shown: &InMotion<M::Value>, at: TrackTime) -> bool {
         let is_settled = (self.fit.borrow().as_ref())

@@ -843,7 +843,7 @@ pub(super) fn harness_a_transform_pivots_about_its_alignment_and_its_origin() {
 /// -            && fit.size == size
 /// +            && fit.size == size && false
 /// ```
-/// Red-check: ask the stated track whether it rests.
+/// Red-check: wait for a rest later than the one drawn.
 /// ```diff
 /// src/proxy/animated_transform.rs
 /// -            .is_some_and(|drawn| drawn.is_settled(at));
@@ -901,6 +901,21 @@ pub(super) fn harness_a_track_that_cannot_be_drawn_leaves_the_value() {
         run.pump();
         let at = Rect::from_xywh(dx * 5.0 * CHILD.width, 0.0, CHILD.width, CHILD.height);
         assert_eq!(run.draw_list().rects_of(Color::RED), [at], "at {dx}");
+    }
+
+    // A factor that is finite where its way about the centre is not.
+    let (_owner, c) = controller(0.5);
+    let mut run = button_in(
+        RenderAnimatedTransform::<Scaling>::new(Rc::new(c.clone()))
+            .with_track(Some(spring_to(1e307))),
+    );
+    for factor in [0.75, 0.25] {
+        c.set_value(factor).expect("no build is running");
+        pump(&mut run);
+        let [at] = run.draw_list().rects_of(Color::RED)[..] else {
+            panic!("the button at {factor}");
+        };
+        assert_eq!(at.width(), factor * CHILD.width);
     }
 }
 
