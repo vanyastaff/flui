@@ -76,9 +76,10 @@ impl FramePainter {
         // and of itself.
         let region = self.closing_region();
         let has_content = !self.current_segment.is_empty() || !self.draw_order.is_empty();
-        let Some((parent, closed)) = self.compositor.pop_layer(has_content) else {
-            return;
-        };
+        let (parent, closed) = self
+            .compositor
+            .pop_layer(has_content)
+            .expect("BUG: a counted restore has a layer open");
         self.state.end_clip_group();
         let content = self.return_to(parent);
         let mut budget = content.last.budget.clone();
