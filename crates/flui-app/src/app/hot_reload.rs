@@ -49,13 +49,11 @@ use flui_view::dev_reload::Unapplied;
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use flui_view::dev_reload::{CodeVersion, ReloadOutcome, RestartFailure};
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use crate::app::AppConfig;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::app::runner::raster_host::RasterSlot;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use crate::app::ui_runtime::UiRuntime;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use flui_foundation::panic::FirstPanic;
 
 #[cfg(all(
@@ -71,6 +69,8 @@ pub(crate) mod hand_over;
 pub(crate) mod launcher;
 // Only the desktop and iOS runners poll the hook, so the record is read
 // nowhere else.
+#[cfg(not(target_arch = "wasm32"))]
+mod hook_slot;
 #[cfg_attr(
     any(target_arch = "wasm32", target_os = "android"),
     expect(
@@ -79,6 +79,7 @@ pub(crate) mod launcher;
     )
 )]
 mod record;
+mod scene;
 #[cfg(all(
     not(target_os = "android"),
     not(target_os = "ios"),
@@ -89,6 +90,11 @@ pub(crate) use hand_over::EntrySlot;
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use record::Due;
 use record::Record;
+pub(crate) use scene::DevSceneFactory;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use scene::ScenePlugin;
+#[cfg(target_os = "android")]
+pub(crate) use scene::warn_of_an_unloaded_plugin;
 
 /// A development reload driver installed on an [`AppConfig`].
 ///
@@ -121,8 +127,6 @@ struct Slot {
     /// The loop's versions and what each UI runtime runs. Cleared when the
     /// loop ends.
     record: Record,
-    /// Whether the hook draws scenes, as it said when it was installed.
-    draws_scenes: bool,
     /// The restart the loop owes, from the poll that found a version of another layout, or the
     /// reassemble that raised (ADR-0394 §2), until the owner turn after its frame takes it
     /// (ADR-0393 §4).
@@ -134,16 +138,31 @@ struct Slot {
 
 impl DevReload {
     pub(crate) fn new(hook: impl DevReloadHook) -> Self {
-        let draws_scenes = hook.draws_scenes();
         Self(Arc::new(CrossThreadMutex::new(Slot {
             hook: Some(Box::new(hook)),
             attached: false,
             detach_owed: false,
             record: Record::default(),
-            draws_scenes,
             restart_due: None,
             turn: None,
         })))
+    }
+}
+
+/// Say once, as the loop starts, which hooks `config` installs that this host never calls
+/// (ADR-0311 §4), nor their factories.
+#[cfg(any(target_os = "android", target_arch = "wasm32"))]
+pub(crate) fn log_undriven_hooks(config: &crate::app::AppConfig) {
+    if config.dev_reload.is_some() {
+        tracing::warn!(
+            "a DevReloadHook is installed, and this host does not drive it: nothing reloads here"
+        );
+    }
+    #[cfg(target_arch = "wasm32")]
+    if config.dev_scene.is_some() {
+        tracing::warn!(
+            "a DevSceneHook is installed, and this host does not drive it: the widget tree draws"
+        );
     }
 }
 
@@ -195,7 +214,7 @@ enum Lent<R> {
     Panicked,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 impl DevReload {
     /// Run `call` on the hook with the hook out of the slot and no lock
     /// held. See the module docs for why.
@@ -223,12 +242,6 @@ impl DevReload {
                 Lent::Panicked
             }
         }
-    }
-
-    /// Whether the hook draws scenes, which an executor on a raster thread
-    /// cannot show: a scene is lent for the call alone.
-    pub(crate) fn draws_scenes(&self) -> bool {
-        self.0.lock().draws_scenes
     }
 
     /// Tell the hook what the host did with a version, then the loop's development agents
@@ -280,11 +293,11 @@ impl DevReload {
 /// Log a hook's panic and drop the hook without letting its `Drop` unwind
 /// into the frame.
 #[cfg(not(target_arch = "wasm32"))]
-fn disable(what: &'static str, hook: Box<dyn DevReloadHook>) {
+fn disable<H: ?Sized>(what: &'static str, hook: Box<H>) {
     contain(|| {
         tracing::error!(
             call = what,
-            "development reload hook panicked; hot reload is disabled until the app restarts"
+            "a development hook panicked; it is dropped and not called again in this run"
         );
     });
     contain(|| drop(hook));
@@ -298,22 +311,28 @@ fn contain(body: impl FnOnce()) {
     drop(catch(body));
 }
 
-/// The desktop and iOS driver: the configuration's hook, if any; `Default`
-/// drives no hook.
+/// The desktop and iOS driver: the hooks a loop started with, if any; `Default`
+/// drives none.
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 #[derive(Clone, Default)]
-pub(crate) struct CodeReload(Option<DevReload>);
+pub(crate) struct CodeReload {
+    reload: Option<DevReload>,
+    scene: ScenePlugin,
+}
 
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 impl CodeReload {
     pub(crate) fn from_config(config: &AppConfig) -> Self {
-        Self(config.dev_reload.clone())
+        Self {
+            reload: config.dev_reload.clone(),
+            scene: ScenePlugin::build(config),
+        }
     }
 
-    /// The scene-plugin driver of the same hook, which the runner's frame
+    /// The loop's scene hook, which the runner's frame
     /// driver asks at the start of each presentation's frame.
     pub(crate) fn scene_plugin(&self) -> ScenePlugin {
-        ScenePlugin(self.0.clone())
+        self.scene.clone()
     }
 
     /// Attach the hook for this loop, handing it `wake` to request a frame
@@ -324,7 +343,7 @@ impl CodeReload {
     /// live loop (refused with a warning: the hook's contract is one attach
     /// per detach), or when `attach` panicked.
     pub(crate) fn attach(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Option<HookAttachment> {
-        let reload = self.0.as_ref()?;
+        let reload = self.reload.as_ref()?;
         {
             let mut slot = reload.0.lock();
             slot.hook.as_ref()?;
@@ -358,7 +377,7 @@ impl CodeReload {
     /// runtime from the record.
     pub(crate) fn register_ui_runtime(&self, ui_runtime: &UiRuntime) -> RuntimeReload {
         let runtime = ui_runtime.id();
-        if let Some(reload) = &self.0 {
+        if let Some(reload) = &self.reload {
             reload.0.lock().record.mounted(runtime);
         }
         RuntimeReload {
@@ -389,7 +408,7 @@ impl CodeReload {
     /// restart due now; one of the composed layout is recorded for the UI
     /// runtimes built later.
     pub(crate) fn poll_without_ui_runtime(&self) {
-        let Some(reload) = &self.0 else {
+        let Some(reload) = &self.reload else {
             return;
         };
         {
@@ -411,7 +430,7 @@ impl CodeReload {
     /// runs to the newest version loaded, so a version reported after the raise replaces its
     /// target and keeps its reason.
     pub(crate) fn take_restart_due(&self) -> Option<DueRestart> {
-        let mut slot = self.0.as_ref()?.0.lock();
+        let mut slot = self.reload.as_ref()?.0.lock();
         let mut due = slot.restart_due.take()?;
         if due.raised.is_some() {
             due.version = slot.record.loaded().unwrap_or(due.version);
@@ -421,7 +440,7 @@ impl CodeReload {
 
     /// Whether a poll or a raise found a restart due that has not run yet.
     pub(crate) fn restart_owed(&self) -> bool {
-        self.0
+        self.reload
             .as_ref()
             .is_some_and(|reload| reload.0.lock().restart_due.is_some())
     }
@@ -435,7 +454,7 @@ impl CodeReload {
     /// What [`hand_over::run_entry`] refuses; a hook that is gone, or lent to
     /// a call this one runs inside, hands nothing over.
     pub(crate) fn run_entry(&self) -> Result<hand_over::HandedRun, hand_over::EntryFailure> {
-        let Some(reload) = &self.0 else {
+        let Some(reload) = &self.reload else {
             return Err(hand_over::EntryFailure::NoApplication);
         };
         match reload.lend("run_entry", |hook| {
@@ -449,7 +468,7 @@ impl CodeReload {
     /// The restart `due` composed the application (§4 step 4): later versions
     /// of its layout reassemble, and `unapplied` and its raise are reported.
     pub(crate) fn restarted(&self, due: DueRestart, unapplied: Unapplied) {
-        let Some(reload) = &self.0 else {
+        let Some(reload) = &self.reload else {
             return;
         };
         reload.0.lock().record.composed_from(due.version.layout);
@@ -466,7 +485,7 @@ impl CodeReload {
     /// The restart to `version` composed nothing, for `reason`: no version
     /// reassembles until a later restart composes an application.
     pub(crate) fn restart_failed(&self, version: CodeVersion, reason: RestartFailure<'_>) {
-        let Some(reload) = &self.0 else {
+        let Some(reload) = &self.reload else {
             return;
         };
         reload.0.lock().record.restart_failed();
@@ -477,7 +496,7 @@ impl CodeReload {
     /// Report the outcomes a retired UI runtime settled (ADR-0394 §4): the owner turn after a
     /// window closed reports what the windows left open gathered, though none of them draws.
     pub(crate) fn report_settled(&self) {
-        if let Some(reload) = &self.0 {
+        if let Some(reload) = &self.reload {
             reload.report_settled();
         }
     }
@@ -495,7 +514,7 @@ pub(crate) struct RuntimeReload {
 
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 impl RuntimeReload {
-    /// The scene-plugin driver of the same hook.
+    /// The loop's scene hook.
     pub(crate) fn scene_plugin(&self) -> ScenePlugin {
         self.reload.scene_plugin()
     }
@@ -513,7 +532,7 @@ impl RuntimeReload {
     /// version reassembles. A reassemble whose adopt is refused raises to a
     /// restart the same way (ADR-0394 §2, [`Self::raise`]).
     pub(crate) fn poll_and_apply(&self, ui_runtime: &UiRuntime) {
-        let Some(reload) = &self.reload.0 else {
+        let Some(reload) = &self.reload.reload else {
             return;
         };
         let id = self.runtime;
@@ -625,7 +644,7 @@ impl RuntimeReload {
     /// `flui run` answers by replacing the process.
     pub(crate) fn report_owed(&self, ui_runtime: &UiRuntime) {
         if self.record_owed(ui_runtime)
-            && let Some(reload) = &self.reload.0
+            && let Some(reload) = &self.reload.reload
         {
             reload.report_settled();
         }
@@ -634,7 +653,7 @@ impl RuntimeReload {
     /// The outcome this UI runtime owes, recorded: what its tree leaves behind now, added to the
     /// version's (ADR-0394 §4). Answers whether one was owed; reports nothing.
     fn record_owed(&self, ui_runtime: &UiRuntime) -> bool {
-        let Some(reload) = &self.reload.0 else {
+        let Some(reload) = &self.reload.reload else {
             return false;
         };
         let Some(version) = reload.0.lock().record.walk_owed(self.runtime) else {
@@ -704,7 +723,7 @@ impl RuntimeReload {
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 impl Drop for RuntimeReload {
     fn drop(&mut self) {
-        if let Some(reload) = &self.reload.0 {
+        if let Some(reload) = &self.reload.reload {
             reload.0.lock().record.retired(self.runtime);
         }
     }
@@ -757,7 +776,7 @@ impl LoopReload {
         let reload = CodeReload::from_config(config);
         let attached = reload.attach(wake);
         if attached.is_some()
-            && let Some(hook) = &reload.0
+            && let Some(hook) = &reload.reload
         {
             hook.0.lock().turn = Some(turn);
         }
@@ -776,129 +795,9 @@ impl LoopReload {
     #[cfg(test)]
     pub(crate) fn is_attached(&self) -> bool {
         self.reload
-            .0
+            .reload
             .as_ref()
             .is_some_and(|reload| reload.0.lock().attached)
-    }
-}
-
-/// The scene-plugin driver every native runner holds: the configuration's
-/// hook, if any, may draw a presentation's frame itself, in place of the
-/// widget tree (ADR-0391).
-///
-/// Each runner asks [`own_frame`](Self::own_frame) at the start of every
-/// presentation's frame on the owner thread, after the owner-inbox drain and
-/// before its dirty gate, and on a [`PluginFrame`] runs
-/// [`PluginFrame::finish`] instead of the widget pipeline.
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone)]
-pub(crate) struct ScenePlugin(Option<DevReload>);
-
-#[cfg(target_os = "android")]
-impl ScenePlugin {
-    /// `internal_data_path` is the app's internal files directory, where
-    /// `flui run --scene` pushes the plugin (`/data/local/tmp` without one);
-    /// it is read only to warn about a pushed plugin nothing will load.
-    pub(crate) fn from_config(
-        config: &AppConfig,
-        internal_data_path: Option<&std::path::Path>,
-    ) -> Self {
-        // `flui_hot_reload::ScenePluginHook::LIBRARY_NAME`; this crate does not
-        // name the reload tool.
-        const SCENE_LIBRARY: &str = "libflui_scene.so";
-        if config.dev_reload.is_some() {
-            tracing::info!(
-                "development reload hook installed; the Android runner drives only its \
-                 `scene_frame` (no attach, poll or detach)"
-            );
-        } else {
-            let pushed = internal_data_path
-                .unwrap_or_else(|| std::path::Path::new("/data/local/tmp"))
-                .join(SCENE_LIBRARY);
-            if pushed.exists() {
-                tracing::warn!(
-                    path = %pushed.display(),
-                    "a scene plugin is on the device, but no DevReloadHook is installed on the \
-                     AppConfig, so it will not be loaded; install \
-                     `flui_hot_reload::ScenePluginHook` with `AppConfig::dev_reload`"
-                );
-            }
-        }
-        Self(config.dev_reload.clone())
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl ScenePlugin {
-    /// Let the hook's scene plugin own `ui_runtime`'s frame in `raster`'s
-    /// window, drawn at the window's physical size. Run inside the runtime's
-    /// entry, after its owner-inbox drain and before the frame's gate.
-    ///
-    /// `Some` when the plugin's scene was shown: the caller runs no widget
-    /// frame this wake and hands the answer to [`PluginFrame::finish`]. `None`
-    /// with no hook installed (one `Option` check), with one that draws no
-    /// scenes, while no frame runs (its window cannot be seen, or is given
-    /// none, so nothing is drawn), and when the hook drew nothing, refused the
-    /// scene or panicked: the widget frame runs as without a hook.
-    pub(crate) fn own_frame(
-        &self,
-        ui_runtime: &UiRuntime,
-        raster: &RasterSlot,
-    ) -> Option<PluginFrame> {
-        let reload = self.0.as_ref()?;
-        if !reload.draws_scenes() || !ui_runtime.scheduler().frames_run() {
-            return None;
-        }
-        let (width, height) = raster.size;
-        let rendered = reload.lend("scene_frame", |hook| {
-            let mut render = |scene: &flui_layer::Scene, reset_fonts: bool| {
-                let font_reset = if reset_fonts {
-                    flui_engine::executor::FontReset::Reset
-                } else {
-                    flui_engine::executor::FontReset::Keep
-                };
-                raster.render_immediate(scene, font_reset)
-            };
-            // SAFETY: `render` lends the scene to the raster executor's
-            // `render_immediate`, which traverses it synchronously and keeps no
-            // reference past the call. It ignores AnnotatedRegion payloads;
-            // cached images are concrete Arc<Vec<u8>> data, and first font
-            // admission copies source bytes into the host registry's
-            // Arc<[u8]>. Recorded GPU commands retain no plugin trait objects.
-            // This callback retains no image-dependent payload, including
-            // when rendering unwinds.
-            #[expect(unsafe_code, reason = "`scene_frame` is an `unsafe fn`")]
-            unsafe {
-                hook.scene_frame(f64::from(width), f64::from(height), &mut render)
-            }
-        });
-        matches!(rendered, Lent::Returned(true)).then_some(PluginFrame(()))
-    }
-}
-
-/// A presentation's frame the scene plugin drew: what the frame accepted
-/// beside its visual pass is still owed.
-#[cfg(not(target_arch = "wasm32"))]
-#[must_use = "a frame the scene plugin drew still owes the runtime its background work"]
-pub(crate) struct PluginFrame(());
-
-#[cfg(not(target_arch = "wasm32"))]
-impl PluginFrame {
-    /// After the runtime's entry, in place of the widget frame: the runtime's
-    /// background pump consumes the frame request and serves the work no
-    /// visual pass is needed for (owner commands, async tasks, due input
-    /// deadlines), so a request made while the plugin draws asks for the next
-    /// frame instead of finding the latch still set, and a due deadline does
-    /// not wake the loop again for a frame that never serves it. Then the
-    /// window reports what the lent render left of a panic. A panic of either
-    /// leaves the other to run and resumes once both have.
-    pub(crate) fn finish(self, ui_runtime: &mut UiRuntime, raster: &RasterSlot) {
-        // The frame is spent here, once.
-        let Self(()) = self;
-        let mut caught = FirstPanic::new();
-        let _served = caught.contain(|| ui_runtime.pump_background());
-        let _reported = caught.contain(|| raster.report_frame_panic(ui_runtime));
-        caught.resume();
     }
 }
 

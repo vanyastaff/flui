@@ -325,10 +325,6 @@ impl fmt::Debug for ReloadWake {
 /// }
 ///
 /// impl DevReloadHook for OneBuild {
-///     fn draws_scenes(&self) -> bool {
-///         false
-///     }
-///
 ///     fn attach(&mut self, wake: ReloadWake) {
 ///         self.pending = true;
 ///         wake.wake();
@@ -386,26 +382,24 @@ pub trait DevReloadHook: Send + 'static {
     fn image_code(&self, _version: CodeVersion) -> Option<Rc<dyn ImageCode>> {
         None
     }
+}
 
-    /// Whether [`scene_frame`](Self::scene_frame) draws: asked once, as the application installs
-    /// the hook, where a panic is the application's own. A host asks only a hook that says so for
-    /// its frames, and then draws every window on the thread that calls it, where others may draw
-    /// on a thread of their own: a scene is lent for the call alone. Every hook answers, so one
-    /// with a `scene_frame` of its own is not left unasked without a word.
-    fn draws_scenes(&self) -> bool;
-
-    /// Let a loaded scene plugin draw this frame instead of the widget tree
-    /// (a scene plugin, on every native host, for a hook that
-    /// [`draws_scenes`](Self::draws_scenes)). Returns `true` when `render`
-    /// succeeded, in which case the host skips the widget pipeline for this
-    /// frame.
+/// Draws whole frames from a loaded scene plugin in place of the widget tree (ADR-0311 §3), such
+/// as `flui-hot-reload`'s `ScenePluginHook`.
+///
+/// The application installs a factory (`flui_app::AppConfig::dev_scene`); each event loop builds
+/// its own hook with it on its owner thread and is the only one to call it, so a hook keeps its
+/// state in plain fields, `Rc` and `Cell`. An application that installs one draws every window
+/// on that thread, where others may draw on a thread of their own: a scene is lent for the call
+/// alone.
+pub trait DevSceneHook: 'static {
+    /// Draw this frame, `width` by `height` physical pixels, by lending its scene to `render`.
+    /// `true` when `render` succeeded: the host then skips the widget pipeline for this frame.
     ///
     /// The callback's second argument requests a fresh font identity namespace
     /// for the plugin image. It starts true and becomes true after loading a
     /// replacement image. Return true only after successful rendering; false
     /// or unwind preserves the reset request for the next attempt.
-    ///
-    /// The default draws nothing.
     ///
     /// # Safety
     ///
@@ -420,8 +414,8 @@ pub trait DevReloadHook: Send + 'static {
     /// A caller meeting the payload lifetime contract acknowledges it explicitly:
     ///
     /// ```
-    /// use flui_view::dev_reload::DevReloadHook;
-    /// fn render_frame(hook: &mut dyn DevReloadHook) {
+    /// use flui_view::dev_reload::DevSceneHook;
+    /// fn render_frame(hook: &mut dyn DevSceneHook) {
     ///     // SAFETY: this callback retains no plugin-backed data.
     ///     unsafe { hook.scene_frame(100.0, 100.0, &mut |_scene, _reset_fonts| true); }
     /// }
@@ -429,12 +423,10 @@ pub trait DevReloadHook: Send + 'static {
     #[expect(unsafe_code, reason = "plugin payload lifetime is a caller obligation")]
     unsafe fn scene_frame(
         &mut self,
-        _width: f64,
-        _height: f64,
-        _render: &mut dyn FnMut(&Scene, bool) -> bool,
-    ) -> bool {
-        false
-    }
+        width: f64,
+        height: f64,
+        render: &mut dyn FnMut(&Scene, bool) -> bool,
+    ) -> bool;
 }
 
 #[cfg(test)]
@@ -442,35 +434,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-
-    struct PollOnly;
-
-    impl DevReloadHook for PollOnly {
-        fn draws_scenes(&self) -> bool {
-            false
-        }
-
-        fn attach(&mut self, _wake: ReloadWake) {}
-
-        fn poll(&mut self) -> ReloadEvent {
-            ReloadEvent::Unchanged
-        }
-    }
-
-    #[test]
-    fn scene_frame_default_never_calls_render() {
-        let mut calls = 0;
-        // SAFETY: PollOnly uses the default, which supplies no plugin payload.
-        #[expect(unsafe_code, reason = "`scene_frame` is an `unsafe fn`")]
-        let drew = unsafe {
-            PollOnly.scene_frame(10.0, 10.0, &mut |_scene, _reset_fonts| {
-                calls += 1;
-                true
-            })
-        };
-        assert!(!drew, "the default claims no frame");
-        assert_eq!(calls, 0, "the default never renders");
-    }
 
     #[test]
     fn a_wake_clone_calls_the_same_host_request() {

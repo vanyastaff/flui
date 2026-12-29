@@ -151,10 +151,6 @@ fn manifest_stamp(path: &Path) -> (PathBuf, Option<std::time::SystemTime>) {
 }
 
 impl DevReloadHook for ImageReloadHook {
-    fn draws_scenes(&self) -> bool {
-        false
-    }
-
     fn attach(&mut self, wake: ReloadWake) {
         self.detach();
         let _first = self.refresh();

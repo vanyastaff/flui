@@ -17,7 +17,7 @@ use crate::app::{
     application::WindowErrorObserver,
     application::{DesktopRun, StartupWindow},
     application_control::{AppHandle, AppWindowError, Ingress, contain},
-    hot_reload::{DevReload, LoopReload},
+    hot_reload::LoopReload,
 };
 use flui_engine::RasterPlacement;
 use flui_foundation::panic::catch;
@@ -865,11 +865,7 @@ where
         );
         APP_RUNTIME.with(|slot| slot.borrow_mut().pending_registration = pending);
     }
-    let draws_scenes = application
-        .config
-        .dev_reload
-        .as_ref()
-        .is_some_and(DevReload::draws_scenes);
+    let draws_scenes = application.config.dev_scene.is_some();
     let started = start_or_forward(
         application,
         move || {
@@ -2318,10 +2314,6 @@ mod tests {
         }
         struct Counting(Arc<Counts>);
         impl flui_view::dev_reload::DevReloadHook for Counting {
-            fn draws_scenes(&self) -> bool {
-                false
-            }
-
             fn attach(&mut self, _wake: flui_view::dev_reload::ReloadWake) {
                 self.0.attaches.fetch_add(1, Ordering::SeqCst);
             }

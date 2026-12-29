@@ -113,7 +113,7 @@
 //! ```rust,ignore
 //! use flui_hot_reload::ScenePluginHook;
 //!
-//! let config = flui::app::AppConfig::new().dev_reload(ScenePluginHook::new(scene_path));
+//! let config = flui::app::AppConfig::new().dev_scene(move || ScenePluginHook::new(&scene_path));
 //! ```
 
 // Every public item is documented; keep it that way.

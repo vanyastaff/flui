@@ -43,11 +43,11 @@ and the Android runner drives only that hook (ADR-0391):
 use flui_hot_reload::ScenePluginHook;
 
 // A scene plugin on the desktop or iOS:
-let config = AppConfig::new().dev_reload(ScenePluginHook::new(scene_path));
+let config = AppConfig::new().dev_scene(move || ScenePluginHook::new(&scene_path));
 
 // Android `flui run --scene`:
 let path = ScenePluginHook::device_library_path(app.internal_data_path().as_deref());
-let config = AppConfig::new().dev_reload(ScenePluginHook::new(path));
+let config = AppConfig::new().dev_scene(move || ScenePluginHook::new(&path));
 ```
 
 ## Documentation

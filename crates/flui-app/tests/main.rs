@@ -64,6 +64,41 @@ mod runner_close;
 #[path = "runner_unseen.rs"]
 mod runner_unseen;
 
+// The same kit, with a scene hook that draws the window.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "dev_scene.rs"]
+mod dev_scene;
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[test]
+fn dev_scene() {
+    run_table(
+        "dev_scene",
+        &[
+            (
+                "each_loop_builds_a_hook_of_its_own_and_destroys_it",
+                dev_scene::each_loop_builds_a_hook_of_its_own_and_destroys_it as fn(),
+            ),
+            (
+                "a_factory_that_panics_leaves_the_window_its_widgets",
+                dev_scene::a_factory_that_panics_leaves_the_window_its_widgets as fn(),
+            ),
+            (
+                "a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets",
+                dev_scene::a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets as fn(),
+            ),
+        ],
+    );
+}
+
 // The same kit, with a budget of one value for what left a window's trees.
 #[cfg(all(
     not(target_os = "android"),

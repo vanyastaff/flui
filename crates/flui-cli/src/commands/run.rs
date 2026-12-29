@@ -2643,7 +2643,7 @@ pub(crate) fn execute_scene(
         style(mode).cyan()
     ))?;
     ui::info(
-        "The app loads the plugin only if it installs `flui_hot_reload::ScenePluginHook`          with `AppConfig::dev_reload`",
+        "The app loads the plugin only if it installs `flui_hot_reload::ScenePluginHook`          with `AppConfig::dev_scene`",
     )?;
 
     let builder = AndroidBuilder::new(&workspace_root)?;
