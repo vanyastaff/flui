@@ -86,7 +86,7 @@ fn a_representation_is_answered_once_all_its_parts_arrived() {
         arrivals.arrive(0, 0, Some(data(b"https://a.example/")));
         let parts = read.join().expect("the read ends").expect("both arrived");
         assert_told(
-            payload(&TransferFormat::UriList, &parts),
+            payload(&TransferFormat::UriList, &parts, TransferLimits::default()),
             Ok(TransferPayload::Custom {
                 mime: Mime::new("text/uri-list"),
                 bytes: Arc::from(&b"https://a.example/\r\nhttps://b.example/\r\n"[..]),
@@ -185,14 +185,49 @@ fn bytes_that_are_not_what_they_were_offered_as_are_refused() {
         (TransferFormat::UriList, b""),
     ] {
         assert_told(
-            payload(&format, &one(bytes)),
+            payload(&format, &one(bytes), TransferLimits::default()),
             Err(TransferError::Decode {
                 format: format.clone(),
             }),
         );
     }
     assert_told(
-        payload(&TransferFormat::Text, &one(b"words")),
+        payload(
+            &TransferFormat::Text,
+            &one(b"words"),
+            TransferLimits::default(),
+        ),
         Ok(TransferPayload::Text("words".to_owned())),
     );
+}
+
+#[test]
+fn a_list_of_links_is_measured_with_its_line_ends() {
+    let links = [Arc::<[u8]>::from(&b"https://a.example/"[..])];
+    let list = |max| {
+        let limits = TransferLimits::default().with_max_bytes(max);
+        payload(&TransferFormat::UriList, &links, limits)
+    };
+    assert!(list(20).is_ok());
+    assert_told(
+        list(19),
+        Err(TransferError::TooLarge {
+            actual: 20,
+            limit: 19,
+        }),
+    );
+}
+
+#[test]
+fn a_load_that_answers_twice_is_counted_once() {
+    let default = TransferLimits::default();
+    let whole = || {
+        let bytes = Arc::<[u8]>::from(&b"kept"[..]);
+        Some((default.max_bytes, move || bytes))
+    };
+    let arrivals = Arrivals::new([1]);
+    arrivals.arrive(0, 0, whole());
+    arrivals.arrive(0, 0, whole());
+    arrivals.arrive(0, 0, None::<(u64, fn() -> Arc<[u8]>)>);
+    assert!(arrivals.wait(0, default, now()).is_ok());
 }

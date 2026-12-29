@@ -17,17 +17,19 @@ use flui_foundation::DataTransferId;
 use flui_foundation::geometry::Point;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
-use flui_platform::PlatformInput;
 use flui_platform::transfer::data::{
     DragTransport, DropConclusion, DropFeedback, RepresentationIndex, TransferActions,
     TransferError, TransferFormat, TransferLimits, TransferPayload, TransferRequest,
 };
+use flui_platform::{DragDropEvent, PlatformInput};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
-use objc2_foundation::{NSData, NSError, NSObject, NSObjectProtocol, NSProgress, NSString};
+use objc2_foundation::{
+    NSArray, NSData, NSError, NSObject, NSObjectProtocol, NSProgress, NSString,
+};
 use objc2_ui_kit::{
-    UIDragDropSession, UIDropInteraction, UIDropInteractionDelegate, UIDropOperation,
+    UIDragDropSession, UIDragItem, UIDropInteraction, UIDropInteractionDelegate, UIDropOperation,
     UIDropProposal, UIDropSession, UIInteraction, UIView,
 };
 
@@ -120,7 +122,9 @@ impl UIKitDrops {
         let Some(formats) = self.drops.borrow().formats(over) else {
             return;
         };
-        let parts = parts_of(&formats, &types_of(&over.session));
+        // Read once: a target that hears of the drop may run anything.
+        let items = over.session.items();
+        let parts = parts_of(&formats, &types_of(&items));
         let dropped = Rc::new(Dropped {
             arrivals: Arc::new(Arrivals::new(parts.iter().map(Vec::len))),
             loads: RefCell::default(),
@@ -129,21 +133,30 @@ impl UIKitDrops {
             .drops
             .borrow_mut()
             .perform(over, at, Rc::clone(&dropped));
-        let Some((event, taken)) = performed else {
+        let Some(event) = performed else {
             return;
         };
+        let taken = match event.1 {
+            DragDropEvent::Dropped { id, .. } => Some(id),
+            _ => None,
+        };
+        let heard = event.0.window.strong_count() > 0;
         let mut failure = FirstPanic::new();
         failure.contain(|| Self::deliver([event]));
-        if taken {
-            dropped.load(&parts, &over.session);
+        if let Some(id) = taken {
+            if heard && !failure.is_held() {
+                dropped.load(&parts, &items);
+            } else {
+                // Its target will not conclude it.
+                self.conclude_drop(id, DropConclusion::Failed);
+            }
         }
         failure.resume();
     }
 }
 
 impl Dropped {
-    fn load(&self, parts: &[Vec<Part>], session: &ProtocolObject<dyn UIDropSession>) {
-        let items = session.items();
+    fn load(&self, parts: &[Vec<Part>], items: &NSArray<UIDragItem>) {
         for (index, parts) in parts.iter().enumerate() {
             for (part, (item, name)) in parts.iter().enumerate() {
                 // A load may answer before it returns, and the target may be done by then.
@@ -189,10 +202,16 @@ impl Dropped {
     }
 }
 
-/// The types each item of `session` holds, in the source's order.
-fn types_of(session: &ProtocolObject<dyn UIDropSession>) -> Vec<Vec<String>> {
-    session
-        .items()
+/// The host may go with a drop nobody concluded.
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.conclude();
+    }
+}
+
+/// The types each of `items` holds, in the source's order.
+fn types_of(items: &NSArray<UIDragItem>) -> Vec<Vec<String>> {
+    items
         .iter()
         .take(MAX_ITEMS)
         .map(|item| {
@@ -215,18 +234,20 @@ impl DragTransport for UIKitDrops {
         representation: RepresentationIndex,
         limits: TransferLimits,
     ) -> TransferRequest {
+        let now = Instant::now();
         let read = match self.drops.borrow().source(id, representation) {
             Ok((dropped, format)) => ArrivalRead {
                 arrivals: Arc::clone(&dropped.arrivals),
                 index: usize::from(representation.0),
                 format: format.clone(),
                 limits,
+                deadline: now + TRANSFER_TIMEOUT,
             },
             Err(error) => return TransferRequest::ready(Err(error)),
         };
         read.arrivals.ask(read.index, limits);
         let mut after = After::default();
-        let request = (self.reads.0.lock()).ask(id, read, Instant::now(), &mut after);
+        let request = (self.reads.0.lock()).ask(id, read, now, &mut after);
         reads::run(&self.reads, after);
         request
     }
@@ -253,6 +274,8 @@ struct ArrivalRead {
     index: usize,
     format: TransferFormat,
     limits: TransferLimits,
+    /// From the request, which may have waited for a turn.
+    deadline: Instant,
 }
 
 /// The reads of the drops, each on a thread of its own that waits for UIKit's load.
@@ -267,13 +290,16 @@ impl ReadSource for ArrivalReads {
     }
 
     fn read(&self, _: NonZeroU64, read: ArrivalRead) -> Result<TransferPayload, TransferError> {
-        let deadline = Instant::now() + TRANSFER_TIMEOUT;
-        let parts = read.arrivals.wait(read.index, read.limits, deadline)?;
-        payload(&read.format, &parts)
+        let parts = read.arrivals.wait(read.index, read.limits, read.deadline)?;
+        payload(&read.format, &parts, read.limits)
     }
 
     /// A read waits for its load no longer than its deadline, and a concluded drop ends the wait.
     fn cancel(&self, _: NonZeroU64) {}
+}
+
+fn proposal(main: MainThreadMarker, operation: UIDropOperation) -> Retained<UIDropProposal> {
+    UIDropProposal::initWithDropOperation(main.alloc(), operation)
 }
 
 struct DelegateIvars {
@@ -303,7 +329,7 @@ define_class!(
             session: &ProtocolObject<dyn UIDropSession>,
         ) -> bool {
             os_entry("dropInteraction:canHandleSession:", (), AfterPanic::Answer(|()| false), || {
-                !offered(&types_of(session)).is_empty()
+                !offered(&types_of(&session.items())).is_empty()
             })
         }
 
@@ -315,7 +341,7 @@ define_class!(
         ) {
             os_entry("dropInteraction:sessionDidEnter:", (), AfterPanic::Answer(|()| ()), || {
                 let (over, drops) = self.parts(session);
-                drops.entered(over, at(interaction, session), &types_of(session));
+                drops.entered(over, at(interaction, session), &types_of(&session.items()));
             });
         }
 
@@ -325,17 +351,15 @@ define_class!(
             interaction: &UIDropInteraction,
             session: &ProtocolObject<dyn UIDropSession>,
         ) -> Retained<UIDropProposal> {
-            let main = self.mtm();
-            let operation = os_entry(
+            os_entry(
                 "dropInteraction:sessionDidUpdate:",
-                (),
-                AfterPanic::Answer(|()| UIDropOperation::Cancel),
+                self.mtm(),
+                AfterPanic::Answer(|main| proposal(main, UIDropOperation::Cancel)),
                 || {
-                let (over, drops) = self.parts(session);
-                    drops.updated(&over, at(interaction, session))
+                    let (over, drops) = self.parts(session);
+                    proposal(self.mtm(), drops.updated(&over, at(interaction, session)))
                 },
-            );
-            UIDropProposal::initWithDropOperation(main.alloc(), operation)
+            )
         }
 
         #[unsafe(method(dropInteraction:sessionDidExit:))]

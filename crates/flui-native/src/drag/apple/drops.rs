@@ -144,13 +144,13 @@ impl<V: Clone + PartialEq, D> Drops<V, D> {
         Some(hover.formats.iter().map(|one| one.format.clone()).collect())
     }
 
-    /// `performDragOperation:` of the view `over`: the event it delivers and whether the drop is
+    /// `performDragOperation:` of the view `over`: the event it delivers, `Dropped` where the drop is
     /// taken, to be read from `data` until the target concludes it; `None` where no drag is over
     /// the view.
-    pub(super) fn perform(&mut self, over: &V, at: At, data: D) -> Option<(Event<V>, bool)> {
+    pub(super) fn perform(&mut self, over: &V, at: At, data: D) -> Option<Event<V>> {
         self.hover.as_mut().filter(|hover| hover.over == *over)?.at = at;
         let Some(action) = self.answer(over) else {
-            return self.leave(|_| true).map(|exited| (exited, false));
+            return self.leave(|_| true);
         };
         let hover = self.hover.take()?;
         self.dropped.insert(hover.id, (data, hover.formats));
@@ -159,7 +159,7 @@ impl<V: Clone + PartialEq, D> Drops<V, D> {
             action,
             position: Some(at.position),
         };
-        Some(((hover.over, dropped), true))
+        Some((hover.over, dropped))
     }
 
     /// What representation `index` of `id` is read from.

@@ -72,10 +72,19 @@ pub(super) fn parts_of(formats: &[TransferFormat], items: &[Vec<String>]) -> Vec
         .collect()
 }
 
+/// One part of a representation on its way.
+#[derive(Clone, Debug)]
+enum Arriving {
+    Awaited,
+    /// Its length is admitted.
+    Copying,
+    Here(Arc<[u8]>),
+}
+
 /// One representation of a drop on its way.
 #[derive(Debug)]
 struct Load {
-    parts: Vec<Option<Arc<[u8]>>>,
+    parts: Vec<Arriving>,
     /// The bytes of the parts admitted, arrived or being copied.
     held: u64,
     /// The largest limit a request set, none before one.
@@ -91,7 +100,7 @@ impl Load {
     /// back.
     fn fail(&mut self, error: TransferError, spare: &mut u64) {
         self.failed = Some(error);
-        self.parts.fill(None);
+        self.parts.fill(Arriving::Awaited);
         self.held = 0;
         *spare += std::mem::take(&mut self.borrowed);
     }
@@ -123,7 +132,7 @@ impl Arrivals {
         let loads = parts
             .into_iter()
             .map(|parts| Load {
-                parts: vec![None; parts],
+                parts: vec![Arriving::Awaited; parts],
                 held: 0,
                 asked: 0,
                 borrowed: 0,
@@ -174,7 +183,9 @@ impl Arrivals {
             let Some(load) = loads.get_mut(index).filter(|_| !*closed) else {
                 return;
             };
-            if load.failed.is_some() {
+            // A source may answer a load twice.
+            let awaited = matches!(load.parts.get(part), Some(Arriving::Awaited));
+            if load.failed.is_some() || !awaited {
                 return;
             }
             match data {
@@ -197,6 +208,7 @@ impl Arrivals {
                         *spare = left - borrowed;
                         load.borrowed = borrowed;
                         load.held = held;
+                        load.parts[part] = Arriving::Copying;
                         Some(copy)
                     }
                 }
@@ -210,7 +222,7 @@ impl Arrivals {
                     .filter(|load| load.failed.is_none())
                     .and_then(|load| load.parts.get_mut(part))
             {
-                *slot = Some(bytes);
+                *slot = Arriving::Here(bytes);
             }
         }
         self.changed.notify_all();
@@ -234,7 +246,8 @@ impl Arrivals {
             |loads| {
                 !loads.closed
                     && loads.representations.get(index).is_some_and(|load| {
-                        load.failed.is_none() && load.parts.iter().any(Option::is_none)
+                        let here = |part: &Arriving| matches!(part, Arriving::Here(_));
+                        load.failed.is_none() && !load.parts.iter().all(here)
                     })
             },
             deadline,
@@ -257,7 +270,11 @@ impl Arrivals {
             return Err(TransferError::TimedOut);
         }
         limits.enforce(load.held)?;
-        Ok(load.parts.iter().flatten().map(Arc::clone).collect())
+        let bytes = load.parts.iter().filter_map(|part| match part {
+            Arriving::Here(bytes) => Some(Arc::clone(bytes)),
+            Arriving::Awaited | Arriving::Copying => None,
+        });
+        Ok(bytes.collect())
     }
 
     /// The target is done with the drop: what arrived is let go of and what arrives is not kept.
@@ -280,10 +297,12 @@ impl Arrivals {
 ///
 /// # Errors
 ///
-/// [`TransferError::Decode`] for text that is not UTF-8, or a link that is not one line of it.
+/// [`TransferError::Decode`] for text that is not UTF-8, or a link that is not one line of it;
+/// [`TransferError::TooLarge`] for links whose list passes `limits` with its line ends.
 pub(super) fn payload(
     format: &TransferFormat,
     parts: &[Arc<[u8]>],
+    limits: TransferLimits,
 ) -> Result<TransferPayload, TransferError> {
     let undecoded = || TransferError::Decode {
         format: format.clone(),
@@ -313,6 +332,7 @@ pub(super) fn payload(
                 list.push_str(&uri);
                 list.push_str("\r\n");
             }
+            limits.enforce(list.len() as u64)?;
             TransferPayload::Custom {
                 mime: flui_platform::transfer::data::Mime::new("text/uri-list"),
                 bytes: Arc::from(list.into_bytes()),
