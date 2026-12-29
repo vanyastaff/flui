@@ -406,10 +406,9 @@ pub trait Present {
   (not built yet: [gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
 - **One rule for a frame's damage.** A window mounted with the renderer has a sink that keeps an
   image, and `FrameSink`'s contract gives every such sink one rule, `flui_layer::RasterBase`.
-  `flui-app`'s `RasterHost` adds one thing outside it today, the users of a frame's texture
-  updates (`raster_host/frame_submit.rs:75-88`); that union moves into `RasterBase`, so the host
-  and the kit's sink compose a frame's damage with one function. What a host does when the device
-  does not show a frame (a stale surface, a lost device, a dead executor) stays its own, and
+  `RasterBase::damage_for` answers what the publication damaged, the users of the frame's texture
+  updates and the threshold over both, so every host and the kit's sink compose a frame's damage
+  with one function. What a host does when the device
   `flui-app`'s tests hold it: under a headless test run the engine's frame protocol and the
   base's rule, not the host.
 - **Counts by frame.** `present` returns the counts of its frame, and the connection sums them
@@ -546,9 +545,11 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   renderer of the kit's that keeps its first image stands behind the seam.
 - The `Raster` and `Pixels` seams' tests (`Present::kept` over a run of frames against
   `Rasterize`'s image of the last, a cold draw beside a window's renderer, one scene's `Raster`
-  record after frames that filled the atlases and the recording cache), `RasterBase` adding the
-  users of a frame's texture updates, and the perf scenarios that hold the raster counts wait
+  record after frames that filled the atlases and the recording cache) and the perf scenarios that
+  hold the raster counts wait
   with the parts of §5 not built ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
+- `a_frame_s_damage_is_composed_in_one_place` (`flui-layer`): a patch, a texture's users, both, and
+  the threshold over both.
 - `a_report_carries_only_the_raster_counters_of_the_frame_its_pump_settled` (`flui-testing`):
   a pump that settled no frame carries no raster counters, not the previous frame's. In
   `flui-engine`, `a_failed_frames_pipeline_builds_reach_the_next_report_of_another_slot`,

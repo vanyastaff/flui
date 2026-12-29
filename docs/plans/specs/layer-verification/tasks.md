@@ -104,9 +104,8 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
 
 ### LV5. Движок под тестом: `Raster` и `Pixels`
 
-- **Что:** по шагам, каждый своим PR. (1) Damage пользователей обновлённых текстур кадра
-  переезжает из `RasterHost` (`flui-app`) в `RasterBase` (`flui-layer`) без изменения
-  поведения; разрешён координатором при условиях: отдельный небольшой PR, тест равенства damage до и после, perf-гейты и нулевые аллокации простоя зелёные, размер release без роста. (2) В `flui_layer::testing`: метод `Rasterize::record`,
+- **Что:** по шагам, каждый своим PR. (1) сделан: весь damage кадра отдаёт `RasterBase::damage_for`.
+  (2) В `flui_layer::testing`: метод `Rasterize::record`,
   трейт `Present`, `RasterImage`, `RasterCounts`; кит их реэкспортирует. (3) Фича `testing`
   движка реализует оба трейта поверх `RetainedCapture`, которая сейчас закрыта `cfg(test)`:
   холодный рендерер и рендерер окна делят только устройство; печать Command IR холодной записи
