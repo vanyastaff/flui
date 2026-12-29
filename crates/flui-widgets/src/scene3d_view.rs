@@ -1,4 +1,4 @@
-//! [`Scene3dView`]: paints a [`Scene3d`], reports which mesh a tap lands on, and shows a live
+//! [`Scene3dView`]: paints a [`Scene3d`], reports which mesh a tap lands on, and shows live
 //! children on its meshes (ADR-0436 §2, §3; ADR-0438).
 
 use std::rc::Rc;
@@ -26,7 +26,7 @@ use flui_view::handler::{ValueCallback, value_callback};
 /// [`surface`](Self::surface) shows a live child on one instance, and a scene takes one for each of
 /// its instances: a button there presses and a field there edits. The children stand in one 3D
 /// space, so the faces of a cube or the cards of a carousel cover and cross each other by depth,
-/// and a tap enters the child of the nearest one.
+/// and a tap enters the child of the nearest one that is hit there.
 #[derive(Clone, StatelessView)]
 pub struct Scene3dView {
     scene: Scene3d,
@@ -74,7 +74,11 @@ impl Scene3dView {
     ///
     /// Each call adds a child, and one for an instance that has a child replaces it. The state of
     /// a child without a key belongs to its instance: a rebuild that adds or leaves out other
-    /// surfaces keeps it. A child with a key keeps its state as it moves to another instance.
+    /// surfaces keeps it, though not one that gives or takes away [`on_pick`](Self::on_pick). A child
+    /// with a key keeps its state as it moves to another instance.
+    ///
+    /// A tap where `child` is not hit, as an empty part of a `Stack` is not, goes on to the mesh
+    /// behind. Under a `size` that is not finite or has no area the instance keeps its own texture.
     #[must_use]
     pub fn surface(mut self, instance: usize, size: Size, child: impl IntoView) -> Self {
         let child = child.into_view().boxed();

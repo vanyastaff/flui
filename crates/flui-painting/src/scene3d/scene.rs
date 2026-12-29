@@ -678,73 +678,86 @@ impl Scene3d {
     /// 2D surface coordinate (when the hit mesh displays a live 2D [`DisplayList`]).
     #[must_use]
     pub fn raycast(&self, viewport_pt: Point<f64>, viewport: Rect<f64>) -> Option<SceneHit> {
-        let world_ray = self.camera.screen_to_ray(viewport_pt, viewport)?;
-        let mut closest: Option<SceneHit> = None;
+        self.hits(viewport_pt, viewport)
+            .min_by(|a, b| a.distance.total_cmp(&b.distance))
+    }
 
-        for (inst_idx, inst) in self.instances.iter().enumerate() {
-            let det = inst.transform.determinant();
-            if !det.is_finite() || det.abs() <= 1e-12 {
-                continue;
-            }
-            let Some(inv_model) = inst.transform.try_inverse() else {
-                continue;
-            };
-            let local_origin = inv_model.transform_point3(world_ray.origin);
-            let world_tip = world_ray.at(1.0);
-            let local_tip = inv_model.transform_point3(world_tip);
-            let Some(local_ray) = super::bvh::Ray3d::from_segment(local_origin, local_tip) else {
-                continue;
-            };
-            let cull_backfaces = !inst.material.double_sided;
-            let winding_sign = if det >= 0.0 { 1.0 } else { -1.0 };
-            if let Some(local_hit) =
-                inst.mesh
-                    .raycast_signed(local_ray, cull_backfaces, winding_sign)
-            {
-                let local_pt = local_ray.at(local_hit.distance);
-                let world_pt = inst.transform.transform_point3(local_pt);
-                let dx = world_pt[0] - world_ray.origin[0];
-                let dy = world_pt[1] - world_ray.origin[1];
-                let dz = world_pt[2] - world_ray.origin[2];
-                let world_dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                if closest.is_none_or(|prev| world_dist < prev.distance) {
-                    let it = inv_model.transpose();
-                    let [nx, ny, nz] = [
-                        f64::from(local_hit.normal[0]),
-                        f64::from(local_hit.normal[1]),
-                        f64::from(local_hit.normal[2]),
-                    ];
-                    let wnx = (it.m[0] * nx + it.m[4] * ny + it.m[8] * nz) * winding_sign;
-                    let wny = (it.m[1] * nx + it.m[5] * ny + it.m[9] * nz) * winding_sign;
-                    let wnz = (it.m[2] * nx + it.m[6] * ny + it.m[10] * nz) * winding_sign;
-                    let wn_len = (wnx * wnx + wny * wny + wnz * wnz).sqrt().max(1e-12);
+    /// Every instance the ray of [`Self::raycast`] meets, each at its nearest point, the
+    /// nearest first: for a pointer that a nearer mesh lets through.
+    #[must_use]
+    pub fn raycast_all(&self, viewport_pt: Point<f64>, viewport: Rect<f64>) -> Vec<SceneHit> {
+        let mut hits: Vec<SceneHit> = self.hits(viewport_pt, viewport).collect();
+        hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        hits
+    }
 
-                    let u = f64::from(local_hit.uv[0].clamp(0.0, 1.0));
-                    let v = f64::from(local_hit.uv[1].clamp(0.0, 1.0));
-                    let surface_2d_point = match &inst.material.base_color_texture {
-                        Some(SurfaceContent::Picture { .. }) => {
-                            let (w, h) = inst.material.surface_size;
-                            Some(Point::new(u * f64::from(w.max(1)), v * f64::from(h.max(1))))
-                        }
-                        Some(SurfaceContent::Layer(surface)) => {
-                            Some(Point::new(u * surface.size.width, v * surface.size.height))
-                        }
-                        _ => None,
-                    };
+    /// The nearest hit of each instance the ray meets, in the instances' order.
+    fn hits(
+        &self,
+        viewport_pt: Point<f64>,
+        viewport: Rect<f64>,
+    ) -> impl Iterator<Item = SceneHit> + '_ {
+        let ray = self.camera.screen_to_ray(viewport_pt, viewport);
+        ray.into_iter().flat_map(|ray| {
+            self.instances
+                .iter()
+                .enumerate()
+                .filter_map(move |(index, instance)| instance.hit(index, ray))
+        })
+    }
+}
 
-                    closest = Some(SceneHit {
-                        distance: world_dist,
-                        instance_index: inst_idx,
-                        triangle_index: local_hit.triangle_index,
-                        world_point: world_pt,
-                        world_normal: [wnx / wn_len, wny / wn_len, wnz / wn_len],
-                        uv: local_hit.uv,
-                        surface_2d_point,
-                    });
-                }
-            }
+impl MeshInstance3d {
+    /// Where `world_ray` first meets this instance, the scene's one at `index`.
+    fn hit(&self, index: usize, world_ray: super::bvh::Ray3d) -> Option<SceneHit> {
+        let det = self.transform.determinant();
+        if !det.is_finite() || det.abs() <= 1e-12 {
+            return None;
         }
-        closest
+        let inv_model = self.transform.try_inverse()?;
+        let local_origin = inv_model.transform_point3(world_ray.origin);
+        let local_tip = inv_model.transform_point3(world_ray.at(1.0));
+        let local_ray = super::bvh::Ray3d::from_segment(local_origin, local_tip)?;
+        let cull_backfaces = !self.material.double_sided;
+        let winding_sign = if det >= 0.0 { 1.0 } else { -1.0 };
+        let local_hit = self
+            .mesh
+            .raycast_signed(local_ray, cull_backfaces, winding_sign)?;
+        let world_point = self
+            .transform
+            .transform_point3(local_ray.at(local_hit.distance));
+        let dx = world_point[0] - world_ray.origin[0];
+        let dy = world_point[1] - world_ray.origin[1];
+        let dz = world_point[2] - world_ray.origin[2];
+
+        let it = inv_model.transpose();
+        let [nx, ny, nz] = local_hit.normal.map(f64::from);
+        let wnx = (it.m[0] * nx + it.m[4] * ny + it.m[8] * nz) * winding_sign;
+        let wny = (it.m[1] * nx + it.m[5] * ny + it.m[9] * nz) * winding_sign;
+        let wnz = (it.m[2] * nx + it.m[6] * ny + it.m[10] * nz) * winding_sign;
+        let wn_len = (wnx * wnx + wny * wny + wnz * wnz).sqrt().max(1e-12);
+
+        let u = f64::from(local_hit.uv[0].clamp(0.0, 1.0));
+        let v = f64::from(local_hit.uv[1].clamp(0.0, 1.0));
+        let surface_2d_point = match &self.material.base_color_texture {
+            Some(SurfaceContent::Picture { .. }) => {
+                let (w, h) = self.material.surface_size;
+                Some(Point::new(u * f64::from(w.max(1)), v * f64::from(h.max(1))))
+            }
+            Some(SurfaceContent::Layer(surface)) => {
+                Some(Point::new(u * surface.size.width, v * surface.size.height))
+            }
+            _ => None,
+        };
+        Some(SceneHit {
+            distance: (dx * dx + dy * dy + dz * dz).sqrt(),
+            instance_index: index,
+            triangle_index: local_hit.triangle_index,
+            world_point,
+            world_normal: [wnx / wn_len, wny / wn_len, wnz / wn_len],
+            uv: local_hit.uv,
+            surface_2d_point,
+        })
     }
 }
 

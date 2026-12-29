@@ -171,17 +171,26 @@ by index. It mints a `MeshSurfaceId` for each binding and keeps the scene it sho
 `with_layer_surface(instance, LayerSurface::new(id, size))` for each binding that has a child, so the
 scene it paints and the scene it raycasts are one value. Layout lays each child out tight at its
 `size`. Paint is `ctx.with_mesh_surface(id, size, paint_child)` for each and then
-`draw_scene3d(box, shown)`. A hit raycasts the shown scene; on a bound instance it enters that
+`draw_scene3d(box, shown)`. A hit walks the meshes the ray meets (`Scene3d::raycast_all`), nearest first; on a bound instance it enters that
 instance's child through `hit_test_child_at_offset(index, position - surface_2d_point)`, a translation
 entry whose inverse maps the pointer to `uv * size` in the child, and then reports the view hit, so a
 gesture recognizer in the child competes in the arena with the view's own `on_pick` and wins as the
 deeper detector. The widget's pick raycasts the scene with the same bindings, so a `SceneHit` that
 `on_pick` reports on a bound instance carries its `surface_2d_point` in the child's logical pixels.
 
-The children share the scene's depth buffer, and the raycast answers the nearest mesh, so the faces of
-a cube and cards that cross each other are drawn and hit by one rule. This is what an application writes
-where CSS has `transform-style: preserve-3d`: that puts nested boxes in one 3D space by sorting and
-splitting their planes, which a depth buffer does for each pixel without either.
+The walk goes on to the next mesh where the child is not hit, as a `Stack` goes on to the child below, and
+stops at a mesh without a child. The surface of a child that paints nothing at a point is transparent there
+and the engine draws no fragment of it, so the button seen through a card is the one that takes the tap.
+`on_pick` reports the nearest mesh, whatever its child paints.
+
+The children share the scene's depth buffer, so the faces of a cube and cards that cross each other cover
+each other at each pixel where their surfaces are opaque. This is what an application writes where CSS has
+`transform-style: preserve-3d`: that puts nested boxes in one 3D space by sorting and splitting their
+planes. A pixel that a child covers in part, a soft corner or a translucent ground, is not ordered by
+distance (Consequences).
+
+A binding whose size is not finite or has no area is left out of the scene shown, since the engine draws
+no scene that names such a surface: its instance keeps its own texture and the other children show.
 
 A child without a key is keyed by its instance, so that a rebuild that leaves out another surface keeps
 its state; one with a key of its own keeps its state as it moves to another instance. Of two bindings
@@ -207,7 +216,10 @@ Scene3dView::new(scene)
   for assistive technology, and an input method's caret rectangle under it is wrong.
 - Good, because several children stand in one 3D space, seen and hit by the depth the scene draws by.
 - Bad, because every child is recorded and rasterised in each frame that draws the scene, one on a face
-  turned away from the camera included.
+  that is culled included, and stays among the nodes of assistive technology.
+- Bad, because a pixel a child covers in part shows what is behind its mesh only when that was drawn before
+  it: an opaque material writes depth there, and the scene draws its batches by mesh and material, not by
+  distance. A translucent material (`PbrMaterial::alpha_blend`) writes none, and mixes by weight.
 - Bad, because the surface's resolution is the device scale of the view: a surface shown larger than its
   size is magnified. Its levels cost a pass each in every frame that draws the scene, five for a surface
   of 32 texels a side or more.
@@ -229,7 +241,8 @@ Scene3dView::new(scene)
 - Several surfaces: `flui-objects`' `harness_scene3d_view_enters_the_child_of_the_nearest_mesh`, `flui-widgets`'
   `scene3d_view::a_tap_enters_the_nearer_of_two_crossed_cards_and_each_keeps_its_state`, and `flui-engine`'s
   `two_surfaces_of_a_scene_cross_by_depth` (a readback of two quads that cross, each seen where it is the
-  nearer).
+  nearer). An empty part of a child and a size of no area are cases of the harness row, and
+  `a_child_with_a_key_takes_its_state_to_another_card` moves a child by a repaint alone.
 - `flui-layer`: `a_repaint_inside_a_mesh_surface_damages_its_viewport` (a child whose bounds pass
   the viewport damages the whole viewport and nothing more than 1 px outside it); it fails with the
   geometry's mesh-surface links removed.

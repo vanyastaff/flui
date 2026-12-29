@@ -2261,7 +2261,8 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
 
 /// A scene view with several children lays each out at its binding's size, paints each under a
 /// mesh surface of its own, and a hit enters the child of the nearest mesh alone. Of two
-/// bindings that name one instance the later is shown and hit, and a child without a binding
+/// bindings that name one instance the later is shown and hit, a child that is not hit at a point
+/// lets it through, one of no area leaves the others shown, and a child without a binding
 /// is neither.
 fn harness_scene3d_view_enters_the_child_of_the_nearest_mesh() {
     use flui_layer::Layer;
@@ -2280,7 +2281,7 @@ fn harness_scene3d_view_enters_the_child_of_the_nearest_mesh() {
         Size::new(30.0, 90.0),
     ];
     let run = RenderTester::mount(
-        box_node(RenderScene3dView::new(scene).surfaces(&[
+        box_node(RenderScene3dView::new(scene.clone()).surfaces(&[
             SurfaceBinding::new(1, sizes[0]),
             SurfaceBinding::new(0, sizes[1]),
             SurfaceBinding::new(1, sizes[2]),
@@ -2318,6 +2319,52 @@ fn harness_scene3d_view_enters_the_child_of_the_nearest_mesh() {
         3,
         "a surface for each binding, and none for the child without one"
     );
+
+    // The quad's child is not hit where it is empty, and a size that covers no area leaves the
+    // quad its own texture: the first lets the pointer through to the cube, the second does not.
+    let before_the_cube = |quad: Size, child: RenderColoredBox| {
+        RenderTester::mount(
+            box_node(RenderScene3dView::new(scene.clone()).surfaces(&[
+                SurfaceBinding::new(1, quad),
+                SurfaceBinding::new(0, sizes[1]),
+            ]))
+            .child(box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(box_node(child)))
+            .child(box_node(RenderColoredBox::red(1.0, 1.0))),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame()
+    };
+    let sizes_entered = |run: &flui_rendering::testing::FrameRun| -> Vec<Size> {
+        run.hit(80.0, 100.0)
+            .into_iter()
+            .filter(|id| *id != run.root())
+            .map(|id| run.box_geometry(id))
+            .collect()
+    };
+    let empty_there = before_the_cube(sizes[0], RenderColoredBox::red(1.0, 1.0));
+    assert_eq!(
+        sizes_entered(&empty_there),
+        [sizes[1]],
+        "the pointer passes an empty part of the quad's child"
+    );
+    for nothing in [Size::ZERO, Size::new(f64::NAN, 10.0), Size::new(10.0, -1.0)] {
+        let run = before_the_cube(nothing, RenderColoredBox::red(1.0, 1.0));
+        assert_eq!(
+            run.draw_list()
+                .count(|op| matches!(op, DrawOp::Spatial { .. })),
+            1,
+            "{nothing:?}: the scene is drawn"
+        );
+        assert!(
+            sizes_entered(&run).is_empty() && run.hit(80.0, 100.0).contains(&run.root()),
+            "{nothing:?}: the quad has no child and covers the cube"
+        );
+        assert_eq!(
+            run.hit(120.0, 100.0).len(),
+            2,
+            "{nothing:?}: the cube still shows its child"
+        );
+    }
 
     let mut view = RenderScene3dView::new(cube_scene()).surfaces(&[
         SurfaceBinding::new(0, sizes[0]),

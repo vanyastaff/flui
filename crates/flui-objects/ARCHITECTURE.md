@@ -1678,7 +1678,7 @@ Each child is the live surface of one instance's material (ADR-0438 §4). The ch
 out tight at the size of the `SurfaceBinding` at that index, painted inside
 `PaintContext::with_mesh_surface` under the `MeshSurfaceId` the view minted for the binding, and the
 scene shown binds that id as a `SurfaceContent::Layer` on the instance, so the children's subtrees are
-recorded before the scene that samples them. A hit enters the child of the nearest mesh alone, at the
+recorded before the scene that samples them. A hit meets the meshes nearest first and enters the child of each, until one is hit, at the
 hit's `surface_2d_point` (`uv` times the binding's size) through a translation entry, then the view
 reports itself hit, so a widget in the child wins a gesture over the view's own `on_pick`. A child's
 paint transform and window geometry stay its flat layout at the view's origin.
