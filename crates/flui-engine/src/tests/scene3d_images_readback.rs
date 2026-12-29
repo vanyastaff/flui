@@ -15,6 +15,22 @@ use super::scene3d_readback::{front_orthographic, pixel_at, unlit};
 
 const SIDE: u32 = 64;
 
+/// How much of a pixel in column `x` the image of [`cut_out`] covers, magnified over
+/// [`SIDE`] columns by a sampler that repeats it where `repeats` and else clamps it.
+fn coverage(x: u32, repeats: bool) -> f32 {
+    let texel = |index: f32| {
+        let index = if repeats {
+            index.rem_euclid(4.0)
+        } else {
+            index.clamp(0.0, 3.0)
+        };
+        if index < 2.0 { 1.0 } else { 0.0 }
+    };
+    let place = (x as f32 + 0.5) / SIDE as f32 * 4.0 - 0.5;
+    let (first, share) = (place.floor(), place.fract().rem_euclid(1.0));
+    texel(first) * (1.0 - share) + texel(first + 1.0) * share
+}
+
 /// An image of 4 by 4 texels, its left half `shown` and its right half transparent over
 /// `hidden`.
 fn cut_out(shown: [u8; 3], hidden: [u8; 3]) -> Image {
@@ -66,64 +82,56 @@ fn a_cut_out_in_a_3d_scene_shows_no_hidden_colour_along_its_edge() {
     };
     let shown = [200, 60, 20];
     let bounds = Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE));
-    let draw = |record: &dyn Fn(&mut Canvas, Image), hidden: [u8; 3]| {
+    let draw = |record: &dyn Fn(&mut Canvas, Image), image: Image| {
         let mut canvas = Canvas::new();
-        record(&mut canvas, cut_out(shown, hidden));
+        record(&mut canvas, image);
         let mut scene = SceneBuilder::new();
         scene.add_picture(canvas.finish());
-        renderer
+        let frame = renderer
             .render_scene(&scene.build(), (SIDE, SIDE))
-            .expect("the scene renders")
+            .expect("the scene renders");
+        (0..SIDE)
+            .map(|x| pixel_at(&frame, SIDE, x, SIDE / 2))
+            .collect::<Vec<_>>()
     };
-    let kinds: [(&str, &dyn Fn(&mut Canvas, Image)); 4] = [
-        ("an opaque card", &|canvas, image| {
+    // What is drawn, whether its sampler repeats the image, and how.
+    let kinds: [(&str, bool, &dyn Fn(&mut Canvas, Image)); 4] = [
+        ("an opaque card", false, &|canvas, image| {
             canvas.draw_card_scene3d(bounds, card(image, 1.0));
         }),
-        ("a translucent card", &|canvas, image| {
+        ("a translucent card", false, &|canvas, image| {
             canvas.draw_card_scene3d(bounds, card(image, 0.5));
         }),
-        ("a material", &|canvas, image| {
+        ("a material", true, &|canvas, image| {
             canvas.draw_scene3d(bounds, mesh(image, false));
         }),
-        ("a blended material", &|canvas, image| {
+        ("a blended material", true, &|canvas, image| {
             canvas.draw_scene3d(bounds, mesh(image, true));
         }),
     ];
-    for (what, record) in kinds {
-        let own = draw(record, shown);
-        let over_green = draw(record, [0, 255, 0]);
-        let row: Vec<_> = (0..SIDE)
-            .map(|x| pixel_at(&own, SIDE, x, SIDE / 2))
-            .collect();
-        let blues: std::collections::BTreeSet<u8> = row.iter().map(|pixel| pixel[2]).collect();
-        assert!(
-            blues.len() > 4,
-            "{what}: the edge is interpolated over several pixels: {row:?}"
+    let [red, green, blue] = shown;
+    let solid = Image::solid_color(4, 4, Color::rgb(red, green, blue));
+    for (what, repeats, record) in kinds {
+        let whole = draw(record, solid.clone());
+        let over_own = draw(record, cut_out(shown, shown));
+        let over_green = draw(record, cut_out(shown, [0, 255, 0]));
+        assert_eq!(
+            over_green, over_own,
+            "{what}: the picture is the same whatever its transparent texels hide"
         );
-        let (shown_at, bare) = (row[0], row[row.len() - 1]);
-        for (x, pixel) in row.iter().enumerate() {
-            let covered = |channel: usize| {
-                let [bare, shown_at, pixel] =
-                    [bare, shown_at, *pixel].map(|pixel| f32::from(pixel[channel]));
-                (pixel - bare, shown_at - bare)
-            };
-            let (red, red_span) = covered(0);
-            for channel in 1..3 {
-                let (change, span) = covered(channel);
-                let expected = red / red_span * span;
+        let bare = over_own[SIDE as usize * 3 / 4];
+        for ((x, pixel), whole) in (0..SIDE).zip(&over_own).zip(&whole) {
+            let covered = coverage(x, repeats);
+            for channel in 0..3 {
+                let [behind, whole] = [bare, *whole].map(|pixel| f32::from(pixel[channel]));
+                let expected = behind + covered * (whole - behind);
                 assert!(
-                    (change - expected).abs() <= 3.0,
-                    "{what}: column {x} is the picture's one colour, mixed with what is behind: \
-                     channel {channel} moves by {change}, not {expected}: {row:?}"
+                    (f32::from(pixel[channel]) - expected).abs() <= 3.0,
+                    "{what}: column {x}, covered by {covered}, mixes the picture's colour with \
+                     what is behind: channel {channel} is {}, not {expected}",
+                    pixel[channel]
                 );
             }
-        }
-        for (x, own) in (0..SIDE).zip(&row) {
-            let over_green = pixel_at(&over_green, SIDE, x, SIDE / 2);
-            assert_eq!(
-                over_green, *own,
-                "{what}: column {x} is the same whatever its transparent texels hide"
-            );
         }
     }
 }
