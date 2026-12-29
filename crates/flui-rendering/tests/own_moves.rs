@@ -173,7 +173,7 @@ fn shows(run: &FrameRun, reads: &Reads) -> Shows {
 /// How a tree puts the node that moves, over its leaf, into its surroundings.
 type Around = fn(TreeNode, TreeNode) -> TreeNode;
 
-const AROUND: [(&str, Around); 9] = [
+const AROUND: [(&str, Around); 10] = [
     ("alone", |moves, leaf| inset(moves.child(leaf))),
     ("under a boundary", |moves, leaf| {
         inset(apart(inset(moves.child(leaf))))
@@ -193,6 +193,9 @@ const AROUND: [(&str, Around); 9] = [
     ("under an anchor, over a boundary", |moves, leaf| {
         inset(anchored(inset(moves.child(inset(apart(leaf))))))
     }),
+    ("under an anchor, between boundaries", |moves, leaf| {
+        inset(anchored(apart(inset(moves.child(inset(apart(leaf)))))))
+    }),
     ("over an anchor", |moves, leaf| {
         inset(moves.child(inset(anchored(inset(leaf)))))
     }),
@@ -206,8 +209,8 @@ const AROUND: [(&str, Around); 9] = [
 /// clips, in the boxes and coordinates, and in what a paint anchor above a node reads, that node
 /// painted by the frame or alone.
 ///
-/// Red-check: leave the move out of the origin, of the anchor, or of the space, which the leaf below
-/// a boundary is painted alone in.
+/// Red-check: leave the move out of the origin, of the anchor, or of the space, which the anchor above
+/// two boundaries is read through when the leaf is painted alone.
 /// ```diff
 /// src/pipeline/owner/paint.rs
 /// -            inside.origin = self.origin + by;
