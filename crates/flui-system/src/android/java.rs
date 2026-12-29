@@ -27,9 +27,11 @@
 //! the listener interfaces `Java::proxy` implements.
 
 mod alert;
+mod app;
 mod keystore;
 mod notify;
 mod saf;
+mod shortcuts;
 mod starts;
 
 use flui_foundation::sync::CrossThreadMutex;
@@ -64,6 +66,8 @@ use crate::off_owner::OffOwner;
 use crate::os::Os;
 use crate::owner::android::native_call::jni_native;
 use crate::providers::{Providers, Provision};
+use crate::quick_actions::lane::LaneQuickActions;
+use crate::quick_actions::{QuickActionCapability, QuickActions};
 use crate::secrets::lane::{LaneSecrets, blocking};
 use crate::secrets::sealed::SealedFiles;
 use crate::secrets::{SecretCapability, Secrets};
@@ -597,8 +601,8 @@ fn host<C: Capability>(
 }
 
 /// The Android providers: the launcher, the file dialogs, the message box,
-/// the share sheet, the user's folders, the system information and the
-/// grants; autostart, global shortcuts, the launcher entry and the jump list
+/// the share sheet, the user's folders, the system information, the grants
+/// and the quick actions; autostart, global shortcuts and the launcher entry
 /// are refused, since an Android application has none of them.
 pub(crate) fn providers() -> Providers {
     Providers {
@@ -711,6 +715,25 @@ pub(crate) fn providers() -> Providers {
         autostart: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         global_shortcuts: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         taskbar: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-        jump_list: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+        quick_actions: Provision::provided(|ctx: &ProviderContext<'_>| {
+            let (activity, java) = host::<QuickActionCapability>(ctx, Reach::FrameworkOnly)?;
+            if !shortcuts::has_shortcuts(&activity) {
+                return Err(Unsupported::of::<QuickActionCapability>(
+                    UnsupportedReason::NotOnThisPlatform,
+                ));
+            }
+            let list =
+                shortcuts::DynamicShortcuts::of(java, &activity).ok_or(Unsupported::of::<
+                    QuickActionCapability,
+                >(
+                    UnsupportedReason::Unavailable,
+                ))?;
+            QuickActions::try_new(
+                LaneQuickActions::new(ctx, OffOwner::clone(&OffOwner::of(ctx)), move || {
+                    list.clone()
+                }),
+                ctx,
+            )
+        }),
     }
 }

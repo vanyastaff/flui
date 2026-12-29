@@ -63,9 +63,11 @@ pub(crate) struct BarOwner {
 
 impl BarOwner {
     /// `window`, which has `menus`, became the key window; whether the bar changes.
+    /// It does where the menus are equal, as two windows of one kind have them: a
+    /// choice is of this window from now on.
     pub(crate) fn became_key(&mut self, window: WindowId, menus: Option<&MenuBarPicture>) -> bool {
         self.window = Some(window);
-        self.show(menus)
+        self.show(menus) || self.drawn != self.window
     }
 
     /// `window` has `menus` from now on; whether the bar changes.
@@ -520,9 +522,17 @@ mod tests {
         let mut owner = BarOwner::default();
         assert!(!owner.changed(first, Some(&open)), "not in front yet");
         assert!(owner.became_key(first, Some(&open)));
-        assert!(!owner.became_key(first, Some(&open)), "back from a panel");
         assert!(!owner.changed(second, Some(&save)));
         assert_eq!(owner.drawn(), None);
+        assert_eq!(owner.draw(), Some(&open));
+        assert!(!owner.became_key(first, Some(&open)), "back from a panel");
+        assert!(
+            owner.became_key(second, Some(&open)),
+            "equal menus, its own"
+        );
+        assert_eq!(owner.draw(), Some(&open));
+        assert_eq!(owner.drawn(), Some(second));
+        assert!(owner.became_key(first, Some(&open)));
         assert_eq!(owner.draw(), Some(&open));
         assert!(owner.became_key(second, Some(&save)));
         assert_eq!(owner.drawn(), Some(first), "its menus are on the screen");

@@ -6,7 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "FLUI's OS shell services: launching, file dialogs and message boxes, sharing, autostart, global shortcuts, the launcher entry, the jump list, the user's folders, the system's version and access to a picked file that outlasts the process"
+description = "FLUI's OS shell services: launching, file dialogs and message boxes, sharing, autostart, global shortcuts, the launcher entry, the quick actions of its icon, the user's folders, the system's version and access to a picked file that outlasts the process"
 repository.workspace = true
 keywords = ["ui", "flui", "dialog", "launcher", "taskbar"]
 categories = ["gui"]
@@ -58,7 +58,7 @@ windows = { workspace = true, features = [
     "Win32_Security",
     # A secret under the user's key (`CryptProtectData`).
     "Win32_Security_Cryptography",
-    # The jump list's task titles (`PKEY_Title`).
+    # The titles of the jump list's tasks (`PKEY_Title`).
     "Win32_Storage_EnhancedStorage",
     # Opening a file to judge what it is (`CreateFileW`,
     # `GetFinalPathNameByHandleW`).
@@ -227,6 +227,7 @@ objc2-ui-kit = { workspace = true, features = [
     "UIActivityViewController",
     "UIAlertController",
     "UIApplication",
+    "UIApplicationShortcutItem",
     "UIDevice",
     "UIDocumentPickerViewController",
     "UIPopoverPresentationController",

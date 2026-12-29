@@ -1,5 +1,5 @@
 //! Standalone AppKit loop ownership and orderly, policy-aware stopping.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
@@ -7,11 +7,12 @@ use block2::RcBlock;
 use objc2::runtime::AnyObject;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, rc::Retained,
-    runtime::ProtocolObject,
+    runtime::ProtocolObject, sel,
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
+    NSApplicationTerminateReply, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu,
+    NSMenuItem,
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSURL};
 use std::ptr::NonNull;
@@ -19,6 +20,7 @@ use std::ptr::NonNull;
 use std::time::Duration;
 
 use flui_foundation::panic::catch;
+use flui_platform::capability::{DockEntry, DockMenu};
 use flui_platform::{Launch, SessionEndAnswer, SessionEndPhase};
 
 use super::owner_lane::{
@@ -87,6 +89,8 @@ struct OwnerPart {
     /// deadline ([`LoopControl::schedule_turn_deadline`]): AppKit's loop has no
     /// idle wait of its own to bound.
     turn_timer: Cell<TurnTimer>,
+    /// What the application adds to its Dock menu.
+    dock_menu: RefCell<DockMenu>,
 }
 
 impl LoopControl {
@@ -158,6 +162,7 @@ impl LoopControl {
                         terminate_gate: Cell::new(TerminateGate::new()),
                         turn: Rc::default(),
                         turn_timer: Cell::default(),
+                        dock_menu: RefCell::default(),
                     },
                     main,
                 ),
@@ -350,6 +355,16 @@ impl LoopControl {
             .app
             .session_end(phase)
             .or_contain(SessionEndAnswer::Proceed, "the session-end handler")
+    }
+
+    /// The Dock shows `menu` from now on.
+    pub(super) fn keep_dock_menu(&self, main: MainThreadMarker, menu: DockMenu) {
+        drop(self.owner(main).dock_menu.replace(menu));
+    }
+
+    /// The entries the application adds to its Dock menu now.
+    fn dock_entries(&self, main: MainThreadMarker) -> Rc<[DockEntry]> {
+        self.owner(main).dock_menu.borrow().entries()
     }
 
     /// `application:openURLs:`: the application hears what `urls`, the
@@ -576,6 +591,17 @@ define_class!(
             });
         }
 
+        #[unsafe(method_id(applicationDockMenu:))]
+        fn dock_menu(&self, _app: &NSApplication) -> Option<Retained<NSMenu>> {
+            os_entry("applicationDockMenu:", (), AfterPanic::Answer(|()| None), || {
+                let entries = self.ivars().upgrade()?.dock_entries(self.mtm());
+                // SAFETY: this class answers the action, a method that takes the item.
+                unsafe {
+                    super::dock_menu::menu(&entries, self, sel!(chooseDockEntry:), self.mtm())
+                }
+            })
+        }
+
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
             os_entry("applicationDidFinishLaunching:", (), AfterPanic::Answer(|()| ()), || {
@@ -603,6 +629,19 @@ define_class!(
                     )
                 },
             )
+        }
+    }
+    impl LoopDelegate {
+        // The user chose an entry of the application's in its Dock menu.
+        #[unsafe(method(chooseDockEntry:))]
+        fn choose_dock_entry(&self, item: &NSMenuItem) {
+            os_entry("chooseDockEntry:", (), AfterPanic::Answer(|()| ()), || {
+                if let (Some(control), Some(link)) =
+                    (self.ivars().upgrade(), super::dock_menu::link(item))
+                {
+                    control.opened_urls(self.mtm(), vec![link]);
+                }
+            });
         }
     }
 );
