@@ -21,6 +21,9 @@
   formatter (a reader of a number depends on `preferred_locales` too, and its formatter is built
   from parts); and §3 only for the cell "the region of `LC_TIME`" of the Linux row under
   "Numbering, region" (the Linux host also reports `LC_NUMERIC`'s region as the numeric region)
+- **Supersedes:** [ADR-0557](ADR-0557-an-applications-menus-are-one-widget-and-an-entry-is-the-command-a-key-performs.md)
+  §10 only for "The words of these entries are in `WidgetsLocalizations`" (they are messages of
+  `WidgetsMessages`, and so are the titles of the standard menus, `MENU_FILE` to `MENU_WINDOW`)
 - **Related:** [ADR-0028](ADR-0028-design-system-decoupling-contract.md) (the localizations
   substrate lives below both design systems),
   [ADR-0173](ADR-0173-complete-locale-identity-and-resource-selection.md) (the locale a
