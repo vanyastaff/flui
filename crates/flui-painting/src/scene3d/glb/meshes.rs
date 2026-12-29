@@ -3,6 +3,7 @@
 use super::super::{
     mesh::{MAX_MESH_INDICES, MAX_MESH_VERTICES, Mesh3d, Vertex3d, compute_normals_and_tangents},
     scene::PbrMaterial,
+    skin::VertexJoints,
 };
 use super::{
     GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES,
@@ -92,11 +93,18 @@ fn read_triangles(
     let tangents = tangents.transpose()?;
     let uvs = named("TEXCOORD_0")?.map(|at| buffers.texture_coordinates(at));
     let uvs = uvs.transpose()?;
+    let joints = named("JOINTS_0")?
+        .map(|at| buffers.joints(at))
+        .transpose()?;
+    let weights = named("WEIGHTS_0")?.map(|at| buffers.normalized(at));
+    let weights = weights.transpose()?;
     let count = positions.len();
     let lengths = [
         normals.as_ref().map(Vec::len),
         tangents.as_ref().map(Vec::len),
         uvs.as_ref().map(Vec::len),
+        joints.as_ref().map(Vec::len),
+        weights.as_ref().map(Vec::len),
     ];
     if lengths.into_iter().flatten().any(|length| length != count) {
         return Err(GlbError::InvalidAccessor);
@@ -132,5 +140,14 @@ fn read_triangles(
         normals.is_none(),
         tangents.is_none(),
     );
-    Mesh3d::try_new(vertices, indices).map_err(|_| GlbError::InvalidAccessor)
+    let mesh = Mesh3d::try_new(vertices, indices).map_err(|_| GlbError::InvalidAccessor)?;
+    let (joints, weights) = match (joints, weights) {
+        (Some(joints), Some(weights)) => (joints, weights),
+        (None, None) => return Ok(mesh),
+        _ => return Err(GlbError::InvalidAccessor),
+    };
+    let joints = joints.into_iter().zip(weights);
+    let joints = joints.map(|(joints, weights)| VertexJoints { joints, weights });
+    let mesh = mesh.with_joints(joints.collect());
+    mesh.map_err(|_| GlbError::InvalidAccessor)
 }
