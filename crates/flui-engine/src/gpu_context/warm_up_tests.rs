@@ -261,14 +261,11 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
                 Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
                 Some(&fill),
             );
-            canvas.draw_image_filtered(
-                image.clone(),
+            draw_filtered(
+                &mut canvas,
+                image,
                 Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
-                ColorFilter::Mode {
-                    color: Color::BLUE,
-                    blend_mode: BlendMode::Modulate,
-                },
-                Some(&fill),
+                &fill,
             );
         }
         let shader = || {
@@ -343,14 +340,11 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
             Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
             Some(&additive),
         );
-        canvas.draw_image_filtered(
-            image.clone(),
+        draw_filtered(
+            &mut canvas,
+            image,
             Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
-            ColorFilter::Mode {
-                color: Color::BLUE,
-                blend_mode: BlendMode::Modulate,
-            },
-            Some(&additive),
+            &additive,
         );
     }
     canvas.restore();
@@ -381,6 +375,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         }
         for image in &images {
             canvas.draw_image(image.clone(), at, Some(&fill));
+            draw_filtered(&mut canvas, image, at, &fill);
         }
         canvas.draw_rect(at, &fill);
     }
@@ -453,6 +448,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
         canvas.draw_path(&path, &translucent_stroke);
         for image in &images {
             canvas.draw_image(image.clone(), at, Some(&fill));
+            draw_filtered(&mut canvas, image, at, &fill);
         }
         let img_shader = Shader::image(ImageShader::from_image(
             image.clone(),
@@ -593,6 +589,51 @@ fn draw_covered_page(canvas: &mut Canvas) {
     }
 }
 
+/// `image` through a filter that no colour of a draw stands for (`ImageColoring`).
+fn draw_filtered(canvas: &mut Canvas, image: &Image, at: Rect<f64>, paint: &Paint) {
+    let filter = ColorFilter::Matrix(ColorMatrix::saturation(FilterAmount::new(0.5)));
+    canvas.draw_image_filtered(image.clone(), at, filter, Some(paint));
+}
+
+/// On a covered page the images, the gradients and the path tiles of each mode, a scene for each
+/// kind: a kind whose coverage a mode keeps apart takes its page out of the pass with occluders.
+fn covered_scenes_under_modes() -> Vec<Scene> {
+    let mut path = Path::new();
+    path.move_to(Point::new(2.0, 2.0));
+    path.line_to(Point::new(14.0, 3.0));
+    path.line_to(Point::new(7.0, 14.0));
+    path.close();
+    let images = [
+        Image::from_rgba8(4, 4, vec![255; 64]),
+        half_float_image(4, 4, &[255, 0, 0, 128].repeat(16)),
+    ];
+    // On whole pixels, where an image has no edge to cover in part.
+    let at = Rect::from_xywh(0.0, 0.0, 12.0, 12.0);
+    let modes = COEFFICIENT_MODES.into_iter().flat_map(|mode| {
+        let fill = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(mode);
+        [
+            picture(|canvas| {
+                draw_covered_page(canvas);
+                for image in &images {
+                    canvas.draw_image(image.clone(), at, Some(&fill));
+                    draw_filtered(canvas, image, at, &fill);
+                }
+            }),
+            picture(|canvas| {
+                draw_covered_page(canvas);
+                for gradient in gradients() {
+                    canvas.draw_rect(at, &fill.clone().with_shader(gradient));
+                }
+            }),
+            picture(|canvas| {
+                draw_covered_page(canvas);
+                canvas.draw_path(&path, &fill);
+            }),
+        ]
+    });
+    modes.collect()
+}
+
 /// On a covered page a turned box alone, and each kind of draw that has a twin for a pass with
 /// occluders, turned boxes that a rounded clip cuts among them.
 fn covered_scenes() -> [Scene; 2] {
@@ -709,6 +750,7 @@ fn builds_of_every_scene(context: &mut GpuContext, slot: SlotId, program: &Fragm
     ];
     scenes.extend(everyday_scenes());
     scenes.extend(covered_scenes());
+    scenes.extend(covered_scenes_under_modes());
     scenes.extend(glass_scenes());
     scenes
         .iter()

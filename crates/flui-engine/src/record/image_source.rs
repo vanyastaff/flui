@@ -1,8 +1,16 @@
 //! Decoded image filter parameters, shared by recording and both replay paths.
 
-use flui_painting::paint::ColorFilter;
+use flui_painting::{
+    paint::{BlendMode, ColorFilter},
+    styling::Color,
+};
 
-use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
+use crate::{
+    device::domain::PreparedCost,
+    device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout},
+    resources::GpuResources,
+    resources::uniform_pool::{DynamicUniformBinding, IMAGE_FILTER_UNIFORM_BYTES, RingBlock},
+};
 
 /// A uniform is also the batch identity: two draws only share a batch when all
 /// effective filter parameters agree. Images keep their original texture key.
@@ -43,16 +51,39 @@ mod generated {
 
 impl ImageSourceFilter {
     pub(crate) fn can_build_pipelines(device: &wgpu::Device) -> bool {
-        let limits = device.limits();
-        let uniform_bytes =
-            size_of::<generated::image_source_filter_layout::ImageSourceFilter>() as u64;
-        limits.max_bind_groups >= 4
-            && limits.max_uniform_buffers_per_shader_stage >= 3
-            && limits.max_uniform_buffer_binding_size >= uniform_bytes
-            && limits.max_buffer_size >= uniform_bytes
+        Self::needs(device)
+            .iter()
+            .all(|(_, requested, limit)| requested <= limit)
     }
 
-    pub(crate) fn from_filter(filter: ColorFilter) -> Self {
+    /// What the pipelines of a filter ask of `device`: the resource, how much, and its limit.
+    fn needs(device: &wgpu::Device) -> [(&'static str, u64, u64); 4] {
+        let limits = device.limits();
+        [
+            (
+                "image filter bind groups",
+                4,
+                u64::from(limits.max_bind_groups),
+            ),
+            (
+                "image filter uniform buffers",
+                3,
+                u64::from(limits.max_uniform_buffers_per_shader_stage),
+            ),
+            (
+                "image filter uniform bytes",
+                IMAGE_FILTER_UNIFORM_BYTES,
+                limits.max_uniform_buffer_binding_size,
+            ),
+            (
+                "image filter buffer bytes",
+                IMAGE_FILTER_UNIFORM_BYTES,
+                limits.max_buffer_size,
+            ),
+        ]
+    }
+
+    fn from_filter(filter: ColorFilter) -> Self {
         let mut value = generated::image_source_filter_layout::ImageSourceFilter::zeroed();
         match filter {
             ColorFilter::Mode { color, blend_mode } => {
@@ -101,10 +132,7 @@ impl ImageSourceFilter {
     /// Combines an interpolated premultiplied image sample (the source) with
     /// `color` (the destination) by `blend_mode`, as `Canvas::draw_atlas`
     /// combines each sprite's colour with its image.
-    pub(crate) fn sprite_blend(
-        color: flui_painting::styling::Color,
-        blend_mode: flui_painting::paint::BlendMode,
-    ) -> Self {
+    fn sprite_blend(color: Color, blend_mode: BlendMode) -> Self {
         let mut value = generated::image_source_filter_layout::ImageSourceFilter::zeroed();
         value.color = color.to_rgba_f32_array();
         value.kind = 3;
@@ -112,32 +140,14 @@ impl ImageSourceFilter {
         Self(value)
     }
 
-    pub(crate) fn prepare_bind_group(
+    /// Uploads the filter for a draw that binds it at group 3.
+    pub(crate) fn upload(
         self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        resources: &mut crate::resources::GpuResources,
-    ) -> crate::error::Result<wgpu::BindGroup> {
-        let limits = device.limits();
-        let uniform_bytes =
-            size_of::<generated::image_source_filter_layout::ImageSourceFilter>() as u64;
-        for (resource, requested, limit) in [
-            (
-                "image filter bind groups",
-                4,
-                u64::from(limits.max_bind_groups),
-            ),
-            (
-                "image filter uniform bytes",
-                uniform_bytes,
-                limits.max_uniform_buffer_binding_size,
-            ),
-            (
-                "image filter buffer bytes",
-                uniform_bytes,
-                limits.max_buffer_size,
-            ),
-        ] {
+        resources: &mut GpuResources,
+    ) -> crate::error::Result<DynamicUniformBinding> {
+        for (resource, requested, limit) in Self::needs(device) {
             if requested > limit {
                 return Err(crate::Error::PreparedResourceLimit {
                     resource,
@@ -146,27 +156,160 @@ impl ImageSourceFilter {
                 });
             }
         }
-        let bytes = bytemuck::bytes_of(&self.0);
-        resources.reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
-        let slice = resources.uniform_pool_mut().alloc(bytes);
-        resources.count_bind_group_creation();
-        Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Decoded image source filter"),
+        resources.reserve_prepared(PreparedCost::objects(1))?;
+        Ok(resources.uniform_pool_mut().alloc_block(
+            RingBlock::ImageFilter,
+            bytemuck::bytes_of(&self.0),
             layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: slice.as_binding_resource(),
-            }],
-        }))
+        ))
     }
 }
 
+/// What becomes of an image's sampled colour before it is laid over the target: its filter and
+/// the colour of its paint.
+///
+/// A filter that comes to a product with one colour is that colour in the draw's own data, so the
+/// draw binds no filter and joins its neighbours' (ADR-0501 §4). The rest is [`Self::filter`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ImageColoring {
+    /// Whether the sample gives its alpha alone, in all four channels.
+    pub(crate) alpha_only: bool,
+    /// The filter the sample, or its alpha, passes through before the product.
+    pub(crate) filter: Option<ImageSourceFilter>,
+    /// The premultiplied colour it is multiplied by.
+    pub(crate) tint: [f32; 4],
+}
+
+impl ImageColoring {
+    /// An image under a paint of `color`, with no filter.
+    pub(crate) fn painted(color: Color) -> Self {
+        Self {
+            alpha_only: false,
+            filter: None,
+            tint: premultiplied(color),
+        }
+    }
+
+    /// An image through `filter` under a paint of `color`. The sample may pass 1.0 where the
+    /// image is `past_one`, one whose texels hold it to no range.
+    pub(crate) fn filtered(filter: ColorFilter, color: Color, past_one: bool) -> Self {
+        let painted = Self::painted(color);
+        let product = match filter {
+            ColorFilter::Mode { color, blend_mode } => {
+                Product::of_destination(color, blend_mode, past_one)
+            }
+            _ => None,
+        };
+        painted.through(product, || ImageSourceFilter::from_filter(filter))
+    }
+
+    /// An image as the source over a sprite's own `sprite` colour, combined by `mode`, under a
+    /// paint of `color`, as `Canvas::draw_atlas` combines them.
+    pub(crate) fn sprite(sprite: Color, mode: BlendMode, color: Color, past_one: bool) -> Self {
+        let painted = Self::painted(color);
+        // The image alone, whatever the sprite's colour.
+        if mode == BlendMode::Src {
+            return painted;
+        }
+        let product = if mode == BlendMode::Modulate {
+            // Held to no range, as a vertex colour is.
+            Some(Product {
+                alpha_only: false,
+                factor: premultiplied(sprite),
+            })
+        } else {
+            operands_swapped(mode).and_then(|mode| Product::of_destination(sprite, mode, past_one))
+        };
+        painted.through(product, || ImageSourceFilter::sprite_blend(sprite, mode))
+    }
+
+    fn through(self, product: Option<Product>, filter: impl FnOnce() -> ImageSourceFilter) -> Self {
+        match product {
+            Some(Product { alpha_only, factor }) => Self {
+                alpha_only,
+                filter: None,
+                tint: std::array::from_fn(|channel| factor[channel] * self.tint[channel]),
+            },
+            None => Self {
+                filter: Some(filter()),
+                ..self
+            },
+        }
+    }
+}
+
+/// A blend of one colour with an image that comes to the image, or its alpha alone, times
+/// `factor`.
+#[derive(Clone, Copy)]
+struct Product {
+    alpha_only: bool,
+    factor: [f32; 4],
+}
+
+impl Product {
+    /// The product `color` laid over an image by `mode` comes to, `None` where it comes to none.
+    /// A blend is held to 0.0 to 1.0 and a product is not, so neither a colour past that nor the
+    /// colours of an image whose samples may pass 1.0 are multiplied.
+    fn of_destination(color: Color, mode: BlendMode, past_one: bool) -> Option<Self> {
+        let source = premultiplied(color);
+        if !color
+            .to_rgba_f32_array()
+            .iter()
+            .all(|channel| (0.0..=1.0).contains(channel))
+        {
+            return None;
+        }
+        let alpha = source[3];
+        let (alpha_only, factor) = match mode {
+            BlendMode::SrcIn => (true, source),
+            // Of an opaque colour none of the image shows but its alpha.
+            BlendMode::SrcAtop if alpha == 1.0 => (true, source),
+            BlendMode::Modulate => (false, source),
+            BlendMode::DstIn => (false, [alpha; 4]),
+            BlendMode::DstOut => (false, [1.0 - alpha; 4]),
+            _ => return None,
+        };
+        (alpha_only || !past_one).then_some(Self { alpha_only, factor })
+    }
+}
+
+/// The mode that blends two colours as `mode` does with the first taken for the second, of the
+/// modes [`Product::of_destination`] knows whose operands do not trade places freely.
+const fn operands_swapped(mode: BlendMode) -> Option<BlendMode> {
+    match mode {
+        BlendMode::SrcIn => Some(BlendMode::DstIn),
+        BlendMode::DstIn => Some(BlendMode::SrcIn),
+        BlendMode::SrcOut => Some(BlendMode::DstOut),
+        BlendMode::DstAtop => Some(BlendMode::SrcAtop),
+        _ => None,
+    }
+}
+
+fn premultiplied(color: Color) -> [f32; 4] {
+    let [red, green, blue, alpha] = color.to_rgba_f32_array();
+    [red * alpha, green * alpha, blue * alpha, alpha]
+}
+
 use bytemuck::Zeroable;
+
+const _: () = assert!(
+    size_of::<generated::image_source_filter_layout::ImageSourceFilter>() as u64
+        == IMAGE_FILTER_UNIFORM_BYTES
+);
 
 /// The group an image's colour filter is bound at.
 pub(crate) fn layout(gpu: PipelineDevice<'_>) -> GroupLayout {
     gpu.bind_group_layout(
         "Image Source Filter Layout",
-        generated::image_source_filter_layout::WgpuBindGroup0::LAYOUT_DESCRIPTOR.entries,
+        &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: std::num::NonZeroU64::new(IMAGE_FILTER_UNIFORM_BYTES),
+            },
+            count: None,
+        }],
     )
 }
