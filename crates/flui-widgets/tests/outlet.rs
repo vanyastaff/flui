@@ -2149,3 +2149,88 @@ fn a_shell_uncovered_with_the_page_that_holds_its_router_is_asked_for_its_outlet
     });
     assert_eq!(log.count_containing("mounted no `Outlet<"), 1, "{log}");
 }
+
+/// A page that counts itself while it is mounted.
+#[derive(Clone, StatefulView)]
+struct CountedPage(Rc<Cell<usize>>);
+
+struct CountedPageState(Rc<Cell<usize>>);
+
+impl StatefulView for CountedPage {
+    type State = CountedPageState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> CountedPageState {
+        self.0.set(self.0.get() + 1);
+        CountedPageState(Rc::clone(&self.0))
+    }
+}
+
+impl ViewState<CountedPage> for CountedPageState {
+    fn build(&self, _view: &CountedPage, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::new(10.0, 10.0)
+    }
+
+    fn dispose(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
+}
+
+/// An `Outlet` that spends a while outside every shell shows nothing there, and back in its shell
+/// shows the pages of the run once each: those it had before it left are gone.
+#[test]
+fn an_outlet_back_in_its_shell_keeps_no_page_from_before_it_left() {
+    let in_shell = Rc::new(Cell::new(true));
+    let pages = Rc::new(Cell::new(0));
+    let key = GlobalKey::<()>::new();
+    let rebuild = Rc::new(ValueNotifier::new(0_u32));
+    let outlet = {
+        let pages = Rc::clone(&pages);
+        move || {
+            let pages = Rc::clone(&pages);
+            let page = move |_page: &SettingsRoute, _ctx: &dyn BuildContext| {
+                CountedPage(Rc::clone(&pages)).boxed()
+            };
+            Keyed {
+                key: key.clone(),
+                child: Outlet::new(page).boxed(),
+            }
+            .boxed()
+        }
+    };
+    let app = {
+        let in_shell = Rc::clone(&in_shell);
+        let rebuild = Rc::clone(&rebuild) as Rc<dyn ValueListenable<u32>>;
+        ValueListenableBuilder::new(rebuild, move |_ctx, _, _child| {
+            let empty = || SizedBox::new(10.0, 10.0).boxed();
+            let inside = in_shell.get();
+            let shown = outlet.clone();
+            let page = move |route: &AppRoute, _ctx: &dyn BuildContext| match route {
+                AppRoute::Settings(_) if inside => shown(),
+                _ => empty(),
+            };
+            let router = Router::new(settings(SettingsRoute::Privacy), page);
+            let outside = if inside { empty() } else { outlet() };
+            Column::new(vec![
+                Expanded::new(router).boxed(),
+                Expanded::new(outside).boxed(),
+            ])
+            .boxed()
+        })
+    };
+    let mut t = Tester::mount(app);
+    settle(&mut t);
+    let opened = pages.get();
+    assert!(opened > 0, "the run's pages show");
+    for round in 0..2 {
+        for (inside, expected) in [(false, 0), (true, opened)] {
+            in_shell.set(inside);
+            rebuild.notify();
+            settle(&mut t);
+            assert_eq!(
+                pages.get(),
+                expected,
+                "round {round}, in its shell: {inside}"
+            );
+        }
+    }
+}

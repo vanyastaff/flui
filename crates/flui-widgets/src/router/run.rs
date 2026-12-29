@@ -562,6 +562,9 @@ impl<P: Nest<M>, M: 'static> NestLevel<P, M> {
         let Some(navigator) = navigator else {
             return;
         };
+        if !navigator.is_mounted() {
+            navigator.clear_left_routes();
+        }
         navigator.add_observer(observer);
         navigator.set_pages_of(PagesOf::Stack(router.page_stack()));
         if navigator.is_mounted() {
