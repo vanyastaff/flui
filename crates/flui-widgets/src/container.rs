@@ -181,7 +181,8 @@ impl Container {
         self
     }
 
-    /// Paint a [`BoxDecoration`] behind the child.
+    /// Paint a [`BoxDecoration`] behind the child. One made by [`BoxDecoration::directional`] has its
+    /// sides where the text around the container starts and ends.
     #[must_use]
     pub fn decoration(mut self, decoration: impl Into<DecorationGeometry>) -> Self {
         self.decoration = Some(SharedDecoration::new(decoration.into()));

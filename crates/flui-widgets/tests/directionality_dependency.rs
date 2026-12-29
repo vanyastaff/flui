@@ -28,6 +28,8 @@ use flui_rendering::constraints::AxisDirection;
 use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find};
+use flui_view::BoxedView;
+use flui_view::prelude::*;
 use flui_widgets::{Align, Column, Directionality, SizedBox, Stack, Viewport};
 
 /// Dependents of the ambient `Directionality` for a `Column` with `cross`.
@@ -378,7 +380,7 @@ pub(crate) fn shifted_boxes_resolve_a_directional_alignment_against_the_ambient_
     use flui_foundation::geometry::{Matrix4, Size};
     use flui_objects::{RenderFittedBox, RenderTransform};
     use flui_painting::AlignmentGeometry;
-    use flui_view::{BoxedView, ViewExt};
+    use flui_view::ViewExt;
     use flui_widgets::{
         FittedBox, FractionallySizedBox, OverflowBox, SizedOverflowBox, Transform, UnconstrainedBox,
     };
@@ -591,13 +593,30 @@ pub(crate) fn a_fitted_child_moved_by_a_direction_flip_moves_its_semantics() {
     t.finish();
 }
 
+/// A view that is equal to every other of its type, so that a rebuild above it stops at it and
+/// what is under it changes by its own dependencies alone.
+#[derive(Clone, StatelessView)]
+struct Held(BoxedView);
+
+impl PartialEq for Held {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl StatelessView for Held {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.0.clone()
+    }
+}
+
 /// An image and a container placed from the side the text starts at draw in either direction what
 /// an alignment of that side draws, and only such an alignment takes the dependency.
 pub(crate) fn an_image_and_a_container_align_by_the_direction() {
     use flui_painting::paint::Image as Pixels;
     use flui_painting::styling::Color;
     use flui_painting::{AlignmentGeometry, BoxFit, ImagePlacement};
-    use flui_view::{BoxedView, ViewExt};
+    use flui_view::ViewExt;
     use flui_widgets::{ColoredBox, Container, Image};
 
     type Aligned = fn(AlignmentGeometry) -> BoxedView;
@@ -645,10 +664,10 @@ pub(crate) fn an_image_and_a_container_align_by_the_direction() {
             "{widget}"
         );
 
-        // A mounted one moves with the direction, whatever its page builds.
+        // A mounted one moves with the direction by itself, under a view no rebuild passes.
         let page = |direction| {
             let page = Constrain::tight(Size::new(100.0, 40.0));
-            page.child(Directionality::new(direction, aligned(start())))
+            page.child(Directionality::new(direction, Held(aligned(start()))))
         };
         let mut t = Tester::mount(page(TextDirection::Ltr));
         t.pump();
