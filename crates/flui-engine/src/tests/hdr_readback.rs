@@ -630,8 +630,9 @@ fn screen_of_two_highlights_is_white() {
 /// box, a path and a mesh, and as a filter that answers what it read; an answer no half float
 /// holds is bounded, and its alpha is held in `0..=1`.
 ///
-/// Red-check: clamp the colour to `0..=1` in `answeredColor` of `fragment_program_host.wgsl`, or
-/// leave it unbounded there.
+/// Red-check: clamp the colour to `0..=1` in `answeredColor` of `fragment_program_host.wgsl`. A
+/// software adapter stores the largest half float for a colour left unbounded there, so the last
+/// case tells that bound apart only on a device that stores infinity.
 #[test]
 fn a_program_answers_an_extended_colour() {
     use flui_foundation::geometry::Point;
