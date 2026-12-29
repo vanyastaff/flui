@@ -80,7 +80,9 @@ pub enum CapturedRenderer {
     /// It keeps an image, which the capture holds at [`Seam::Pixels`], drawn on this adapter: its
     /// name, driver and backend, in one line.
     Drew(String),
-    /// It drew no frame, or its image could not be read back, for this reason, in one line.
+    /// It drew no frame, its image could not be read back, or one opened to record the scene did
+    /// not, for this reason, in one line. The capture holds neither [`Seam::Raster`] nor
+    /// [`Seam::Pixels`].
     Refused(String),
 }
 
@@ -89,12 +91,16 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<&str>>().join(" ")
 }
 
-/// Which image a capture holds at [`Seam::Pixels`].
+/// What a capture holds of a window's renderer.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum CapturedImage {
-    /// The one the window's renderer keeps.
+    /// At [`Seam::Pixels`] the image the window's renderer keeps, and at [`Seam::Raster`] what a
+    /// renderer that kept nothing records for the same scene.
+    KeptAndRecorded,
+    /// The image the window's renderer keeps, alone: what a recomputation compares with
+    /// [`Self::FromNothing`], whose recording is of the same scene and says nothing more.
     Kept,
-    /// The scene drawn whole by a renderer that kept nothing.
+    /// At [`Seam::Pixels`] the scene drawn whole by a renderer that kept nothing.
     FromNothing,
 }
 
@@ -223,11 +229,13 @@ where
     /// The record of every seam this frame can read, as the tree stands after the owner turn
     /// that lent the frame: `Build`, `Configuration`, `Layout` and `Paint` from the window's
     /// element tree and pipeline, `Semantics` from the semantics tree the pipeline assembled,
-    /// while semantics are on, and `Scene` from the scene it presented last, once it has
-    /// presented one. A connection whose test has ended holds no seam.
+    /// while semantics are on, and `Scene` from the scene it presented last, once it has presented
+    /// one. At a window mounted with a renderer (`TestWindow::drawn_by`) also `Raster`, what one
+    /// opened for the capture records to draw that scene, and `Pixels`, the image the window's own
+    /// keeps. A connection whose test has ended holds no seam.
     #[must_use]
     pub fn capture(&self) -> FrameCapture {
-        self.capture_of_step(self.tester.journal_step(), CapturedImage::Kept)
+        self.capture_of_step(self.tester.journal_step(), CapturedImage::KeptAndRecorded)
     }
 
     /// [`Self::capture`], its header naming `step` of the journal: the step a verb that captures
@@ -305,19 +313,26 @@ impl<S> Headless<S> {
             hold(Seam::Scene, scene_record(version));
         }
         let drawn = match image {
-            CapturedImage::Kept => host.sink().kept_image(),
+            CapturedImage::KeptAndRecorded | CapturedImage::Kept => host.sink().kept_image(),
             CapturedImage::FromNothing => host.sink().image_from_nothing(),
         };
-        match drawn {
-            None => {}
-            Some(Ok(drawn)) => {
+        let recorded = match (&drawn, image) {
+            (Some(Ok(_)), CapturedImage::KeptAndRecorded) => host.sink().record_from_nothing(),
+            _ => None,
+        };
+        capture.header.renderer = match (drawn, recorded.transpose()) {
+            (None, _) => CapturedRenderer::Absent,
+            (Some(Err(reason)), _) | (Some(Ok(_)), Err(reason)) => {
+                CapturedRenderer::Refused(one_line(&reason))
+            }
+            (Some(Ok(drawn)), Ok(recorded)) => {
+                if let Some(recorded) = recorded {
+                    hold(Seam::Raster, recorded);
+                }
                 hold(Seam::Pixels, pixels_record(&drawn.image));
-                capture.header.renderer = CapturedRenderer::Drew(one_line(&drawn.adapter));
+                CapturedRenderer::Drew(one_line(&drawn.adapter))
             }
-            Some(Err(reason)) => {
-                capture.header.renderer = CapturedRenderer::Refused(one_line(&reason));
-            }
-        }
+        };
         capture
     }
 }

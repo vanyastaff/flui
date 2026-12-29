@@ -450,7 +450,7 @@ fn inked(writer: &mut SceneWriter<'_>, color: Color, word: bool) -> Arc<Chunk> {
 /// is the frame that draws the same ink in the colour of that time, to the pixel.
 ///
 /// Red-check: read `color_filter()` in place of `color_filter_at` where the dispatcher enters the
-/// layer, and nothing moves; leave the ink its own colour in `try_elide_opacity_segment`, and it
+/// layer, and nothing moves; leave the ink its own colour in `fade` (`painter/opacity_elision.rs`), and it
 /// is white.
 #[test]
 fn a_tick_of_a_colour_draws_its_ink_in_that_colour() {

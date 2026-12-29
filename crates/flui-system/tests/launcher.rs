@@ -577,7 +577,7 @@ fn the_system_plugin_provides_the_shell_on_windows_the_portal_on_linux_and_refus
         what: "the application id ([app] id in flui.toml)",
     });
     // Each service: how Windows, Linux and any other host answer.
-    let cases: [(&str, Expected, [Expected; 3]); 11] = [
+    let cases: [(&str, Expected, [Expected; 3]); 12] = [
         (
             "launcher",
             provided::<LauncherCapability>(),
@@ -640,6 +640,19 @@ fn the_system_plugin_provides_the_shell_on_windows_the_portal_on_linux_and_refus
             "secrets",
             provided::<flui_system::secrets::SecretCapability>(),
             [unnamed, unnamed, not_yet],
+        ),
+        (
+            "sounds",
+            provided::<flui_platform::sound::SoundCapability>(),
+            [
+                Ok(()),
+                not_yet,
+                if cfg!(target_os = "macos") {
+                    Ok(())
+                } else {
+                    not_yet
+                },
+            ],
         ),
     ];
     for (service, answered, [on_windows, on_linux, elsewhere]) in cases {

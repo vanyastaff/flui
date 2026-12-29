@@ -372,9 +372,10 @@ impl TestWindow {
 
     /// Draw the window's frames with a renderer `open` opens for its size in device pixels, which
     /// is given the damage a running application's is (ADR-0406 §5). A capture then holds
-    /// [`Seam::Pixels`](crate::frame::Seam::Pixels), the image the renderer keeps, with the
+    /// [`Seam::Raster`](crate::frame::Seam::Raster), what a renderer opened for it records to draw
+    /// the scene, and [`Seam::Pixels`](crate::frame::Seam::Pixels), the image the window's keeps, with the
     /// scene's motion tracks at rest, and
-    /// [`Tester::recompute`](super::Tester::recompute) compares it with the scene drawn whole by
+    /// [`Tester::recompute`](super::Tester::recompute) compares the image with the scene drawn whole by
     /// a renderer opened for that alone: `open` answers one that has kept nothing at every call.
     ///
     /// Without this the frames are presented and not drawn.
