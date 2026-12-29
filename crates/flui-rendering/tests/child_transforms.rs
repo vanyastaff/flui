@@ -833,7 +833,10 @@ fn a_non_finite_transform_places_no_child() {
         transform.m[index] = value;
         transform
     };
-    let refused: [(&str, Offset, Matrix4); 6] = [
+    // Finite against the offset as it is given, and not as the map of the plane a reader composes.
+    let mut halved = at(Offset::new(f64::MAX * 0.4, 0.0));
+    halved.m[15] = 0.5;
+    let refused: [(&str, Offset, Matrix4); 7] = [
         ("a NaN in the linear part", PLACE, with(0, f64::NAN)),
         ("an infinity in the shift", PLACE, with(13, f64::INFINITY)),
         ("a NaN in the depth row", PLACE, with(10, f64::NAN)),
@@ -851,6 +854,11 @@ fn a_non_finite_transform_places_no_child() {
             "a shift past the largest number",
             Offset::new(f64::MAX, 0.0),
             at(Offset::new(f64::MAX, 0.0)),
+        ),
+        (
+            "a shift past it once the common divisor is taken out",
+            Offset::new(f64::MAX * 0.9, 0.0),
+            halved,
         ),
     ];
     for (case, offset, transform) in refused {

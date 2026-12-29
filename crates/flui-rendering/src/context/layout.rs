@@ -569,12 +569,10 @@ impl<A: Arity, PD: ParentData + Default> LayoutContext<'_, SliverProtocol, A, PD
         offset: Offset,
         transform: Matrix4,
     ) -> Result<(), NonFinitePlacement> {
-        // The step a reader composes, which can overflow where its two parts are finite.
-        let step = Matrix4::translation(offset.dx, offset.dy, 0.0) * transform;
-        let finite = [transform, step]
-            .iter()
-            .all(|matrix| matrix.m.iter().all(|entry| entry.is_finite()));
-        if !finite {
+        // The step a reader composes, over the transform as the tree keeps it: it can overflow where
+        // its two parts are finite. A transform that holds a value that is not leaves one here too.
+        let step = Matrix4::translation(offset.dx, offset.dy, 0.0) * transform.flattened();
+        if !step.m.iter().all(|entry| entry.is_finite()) {
             self.walk.unplace_child(index);
             return Err(NonFinitePlacement { index });
         }
