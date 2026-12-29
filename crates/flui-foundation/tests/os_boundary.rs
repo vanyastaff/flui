@@ -75,7 +75,30 @@ impl tracing::Subscriber for Recorder {
 /// The body's answer passes through; after a panic the entry answers what
 /// it said it would, and the panic is logged with its text before the
 /// answer is made, so nothing that follows hides the first failure.
-/// Red-check: answer before logging, or skip the log.
+/// Red-check: answer before logging.
+/// ```diff
+/// src/panic/os_boundary.rs
+/// -    if let Some(answer) = contained(entry, shown, body) {
+/// -        return answer;
+/// -    }
+/// +    let text = match catch(body) {
+/// +        Ok(answer) => return answer,
+/// +        Err(caught) => caught.text().unwrap_or(OPAQUE_PAYLOAD).to_owned(),
+/// +    };
+/// +    if let AfterPanic::Answer(answer) = after_panic {
+/// +        let answered = answer(args);
+/// +        tracing::error!(entry, panic = text.as_str(), "an OS entry panicked");
+/// +        return answered;
+/// +    }
+/// ```
+///
+/// Red-check: skip the log.
+/// ```diff
+/// src/panic/os_boundary.rs
+///          .map_err(|caught| {
+/// -            log_contained(|| {
+/// +            let _unlogged = (|| {
+/// ```
 #[test]
 fn an_os_entry_logs_the_first_failure_then_answers() {
     assert_eq!(
@@ -101,8 +124,15 @@ fn an_os_entry_logs_the_first_failure_then_answers() {
 
 /// The answer after a panic is made from what the OS called the entry
 /// with, and the log names those arguments: a session-end query is
-/// granted where any other message is answered 0. Red-check: answer
-/// without the arguments, or log without them.
+/// granted where any other message is answered 0. The answer takes the
+/// arguments by type.
+///
+/// Red-check: log without the arguments.
+/// ```diff
+/// src/panic/os_boundary.rs
+/// -    let shown: Option<&dyn fmt::Debug> = (size_of::<A>() != 0).then_some(&args);
+/// +    let shown: Option<&dyn fmt::Debug> = None;
+/// ```
 #[test]
 fn an_os_entry_answers_from_its_arguments_and_logs_them() {
     const QUERY: u32 = 0x11;
@@ -129,8 +159,15 @@ fn an_os_entry_answers_from_its_arguments_and_logs_them() {
 }
 
 /// A subscriber is user code: one that panics while the entry logs its
-/// panic does not unwind out of the entry. Red-check: log outside the
-/// containment.
+/// panic does not unwind out of the entry.
+///
+/// Red-check: log outside the containment.
+/// ```diff
+/// src/panic/os_boundary.rs
+///          .map_err(|caught| {
+/// -            log_contained(|| {
+/// +            (|log: &dyn Fn()| log())(&|| {
+/// ```
 #[test]
 fn a_panicking_log_stays_inside_the_entry() {
     let recorder = Recorder {
@@ -152,6 +189,15 @@ fn a_panicking_log_stays_inside_the_entry() {
 /// boundary: the panic is logged and does not reach objc2's `dealloc`,
 /// and what the ivars hold after the failing field is still destroyed.
 /// Red-check: destroy the value without the boundary.
+/// ```diff
+/// src/panic/os_boundary.rs
+/// +        if true {
+/// +            unsafe { std::mem::ManuallyDrop::drop(&mut self.0) };
+/// +            return;
+/// +        }
+///          os_entry(
+///              "dealloc",
+/// ```
 #[test]
 fn contained_ivars_keep_a_destructors_panic_inside_the_boundary() {
     let (ivars, destroyed) = failing_ivars();
@@ -181,6 +227,12 @@ fn contained_ivars_keep_a_destructors_panic_inside_the_boundary() {
 /// log after the caught panic is contained, as the first one is.
 /// Red-check: log the ivars' type without its own containment (the
 /// answer's panic ends the process).
+/// ```diff
+/// src/panic/os_boundary.rs
+///              AfterPanic::Answer(|()| {
+/// -                log_contained(|| {
+/// +                (|log: &dyn Fn()| log())(&|| {
+/// ```
 #[test]
 fn contained_ivars_survive_a_subscriber_that_panics() {
     let (ivars, destroyed) = failing_ivars();
@@ -235,8 +287,16 @@ impl Drop for Payload {
 }
 
 /// An entry's answer passes through; a panic is `None` and an opaque
-/// payload is dropped inside the entry, not handed to the OS. Red-check:
-/// retain the payload instead of dropping it.
+/// payload is dropped inside the entry, not handed to the OS.
+///
+/// Red-check: retain the payload instead of dropping it.
+/// ```diff
+/// src/panic/os_boundary.rs
+///                      "an OS entry panicked"
+///                  );
+///              });
+/// +            std::mem::forget(caught);
+/// ```
 #[test]
 fn an_os_entry_contains_its_panic_and_drops_its_payload() {
     assert_eq!(contain_os_entry("a healthy entry", || 7), Some(7));

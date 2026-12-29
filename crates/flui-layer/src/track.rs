@@ -477,9 +477,27 @@ impl TrackTicks {
 mod tests {
     use super::*;
 
-    /// Red-check: count a tick drawn a little late as one passed over, or none passed over; leave
-    /// the settle time out of [`TrackCadence::passed_over`], and refreshes of a scene at rest
-    /// count as missed.
+    /// Red-check: count a tick drawn a little late as one passed over.
+    /// ```diff
+    /// src/track.rs
+    /// -        let steps = (at.0.saturating_sub(before.0)).saturating_add(interval / 2) / interval;
+    /// +        let steps = at.0.saturating_sub(before.0).div_ceil(interval);
+    /// ```
+    ///
+    /// Red-check: count none passed over.
+    /// ```diff
+    /// src/track.rs
+    /// -        (if steps < moving { steps } else { moving }).saturating_sub(1)
+    /// +        0
+    /// ```
+    ///
+    /// Red-check: leave the settle time out of [`TrackCadence::passed_over`], and refreshes of a scene
+    /// at rest count as missed.
+    /// ```diff
+    /// src/track.rs
+    /// -        (if steps < moving { steps } else { moving }).saturating_sub(1)
+    /// +        steps.saturating_sub(1)
+    /// ```
     #[test]
     fn ticks_that_came_between_two_draws_of_a_moving_scene_are_passed_over() {
         let at = TrackTime::from_nanos;

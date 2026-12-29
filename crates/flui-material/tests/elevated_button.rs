@@ -139,7 +139,7 @@ pub fn a_filled_button_turned_tonal_under_one_theme_takes_the_tonal_defaults() {
 //
 // Flutter wraps a `ButtonStyleButton` in `Semantics(container: true, button:
 // true, enabled: ..)`. Here the well's interactive node carries that
-// description (`packages/flui-material/src/button_style_button.rs`), so the
+// description (`crates/flui-material/src/button_style_button.rs`), so the
 // child `Text`'s label merges into it and the button is one node with the
 // role, the enabled state, the click and the focus a screen reader acts on.
 // `ElevatedButton` stands in for the whole `ButtonStyleButtonCore` family

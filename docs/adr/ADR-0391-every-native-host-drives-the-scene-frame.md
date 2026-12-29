@@ -6,7 +6,7 @@
   then drawn inline on every host, Wayland included)
 - **Supersedes:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) §4
   only for the `DevSceneHook` column of its table and the sentence that a desktop scene plugin runs
-  through the package's own driver in `packages/flui-hot-reload/examples/scene_render.rs`: every
+  through the package's own driver in `crates/flui-hot-reload/examples/scene_render.rs`: every
   native host asks the scene hook for each presentation's frame.
 - **Supersedes:** [ADR-0063](ADR-0063-the-renderer-owns-its-surface-target.md) for every clause
   that names the per-window `Renderer` (its header lists them): the type is gone, and its
@@ -30,7 +30,7 @@ to the window's slot through `RasterHost::render_immediate`. What `main` held:
 | Fact | Where it shows |
 |---|---|
 | Only the Android runner asked the hook for a scene frame; the desktop and iOS runners drove `attach`, `poll` and `detach` alone, so an installed scene hook drew nothing there | `crates/flui-app/src/app/runner/android.rs`, `runner/desktop.rs`, `runner/ios.rs` |
-| A desktop scene plugin ran through a host of its own, written on the public `flui_engine::Renderer`, which no other window path uses | `packages/flui-hot-reload/examples/scene_render.rs` |
+| A desktop scene plugin ran through a host of its own, written on the public `flui_engine::Renderer`, which no other window path uses | `crates/flui-hot-reload/examples/scene_render.rs` |
 | Every native window, the desktop's included, draws through a slot of the one raster executor, and `render_immediate` is a call of that executor | `crates/flui-app/src/app/runner/raster_host.rs` (ADR-0305 §10) |
 | When Android's plugin drew, the wake returned before its gate and ran no background pump, so the frame request it served stayed latched and a due input deadline or owner-local task waited for a widget frame | `runner/android.rs` before this record |
 

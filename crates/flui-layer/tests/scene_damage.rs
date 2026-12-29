@@ -3635,7 +3635,17 @@ pub(crate) fn a_moving_link_adds_a_pixel_to_every_footprint_below_it() {
 /// A popup's subtree is on a surface of its own: neither its arrival nor a repaint inside it
 /// damages the window, by the patch or by the tree diff (ADR-0536 §5).
 ///
-/// Red-check: give `Layer::Popup` no link, or have the differ descend into it.
+/// Red-check: give `Layer::Popup` no link.
+/// ```diff
+/// src/scene/geometry/links.rs
+/// -        Layer::Popup(popup) => out.push(Link::Popup(popup.page())),
+/// ```
+///
+/// Red-check: have the differ descend into `Layer::Popup`.
+/// ```diff
+/// src/damage/differ.rs
+/// -                Layer::Popup(_) => continue,
+/// ```
 pub(crate) fn a_popups_subtree_reaches_nothing_of_its_window() {
     let page = Rect::from_xywh(100.0, 100.0, 200.0, 150.0);
     let popup = flui_foundation::IdMint::new().next().expect("an id");

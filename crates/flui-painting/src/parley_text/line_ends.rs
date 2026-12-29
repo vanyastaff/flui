@@ -36,7 +36,7 @@ use parley::{GlyphRun, Layout};
 use smallvec::SmallVec;
 
 use super::cut::{Unit, units_of};
-use super::shape::{Hyphen, Unpainted, longest_line};
+use super::shape::{Hyphen, Hyphenated, Unpainted, longest_line};
 use super::stable_widths::{StableWidths, is_wrapped};
 use crate::text_boundaries::{is_line_break, line_segmenter};
 
@@ -110,19 +110,18 @@ pub(super) struct Reach {
     pub(super) of_box: bool,
 }
 
-/// How far the first `kept` lines of `layout`, `text` broken in a box `width` wide,
+/// How far the first `kept` lines of `layout`, the text `of` broken in a box `width` wide,
 /// reach: the sum [`LineEnds::lines_at`] answers with. The clusters of a `justified`
 /// paragraph are stretched, and tell no sum.
 pub(super) fn lines_reach(
     layout: &Layout<Unpainted>,
-    text: &str,
+    of: Hyphenated<'_>,
     kept: usize,
     width: f32,
     justified: bool,
 ) -> Reach {
-    let hyphen = |line: &Line<'_, Unpainted>| {
-        Hyphen::ending(line, text).map_or(0.0, |hyphen| hyphen.advance)
-    };
+    let hyphen =
+        |line: &Line<'_, Unpainted>| Hyphen::ending(line, of).map_or(0.0, |hyphen| hyphen.advance);
     let visible = |line: &Line<'_, Unpainted>| {
         let metrics = line.metrics();
         metrics.advance - metrics.hanging_advance + hyphen(line)
@@ -147,7 +146,7 @@ pub(super) fn lines_reach(
         } else if justified {
             None
         } else {
-            visible_sum(&line, text)
+            visible_sum(&line, of.text)
         };
         let shown = sum.unwrap_or_else(|| {
             let above = visible * (1.0 + ROUNDED);

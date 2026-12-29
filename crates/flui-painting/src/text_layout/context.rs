@@ -297,6 +297,7 @@ mod tests {
                 max_lines: None,
                 wrap: true,
                 overflow: TextOverflow::Visible,
+                hyphens: crate::typography::Hyphens::Manual,
                 max_height: None,
             })
             .expect("valid fixture shapes")

@@ -160,6 +160,13 @@ mod tests {
     /// host paces the other two itself (ADR-0462 §2).
     ///
     /// Red-check: move `FifoRelaxed` into the arm that does not wait.
+    /// ```diff
+    /// src/present.rs
+    /// -            Self::Fifo | Self::FifoRelaxed => true,
+    /// -            Self::Mailbox | Self::Immediate => false,
+    /// +            Self::Fifo => true,
+    /// +            Self::FifoRelaxed | Self::Mailbox | Self::Immediate => false,
+    /// ```
     #[test]
     fn only_the_queued_modes_wait_for_the_refresh() {
         for (mode, waits) in [

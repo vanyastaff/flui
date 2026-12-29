@@ -957,6 +957,12 @@ fn covering(l: f64, t: f64, r: f64, b: f64) -> DamageRect {
 /// track is gone.
 ///
 /// Red-check: follow the track with `Link::Everywhere` in `layer_links`.
+/// ```diff
+/// src/scene/geometry/links.rs
+/// -                out.push(Link::Swept(sweep));
+/// +                let _ = sweep;
+/// +                out.push(Link::Everywhere);
+/// ```
 pub(crate) fn a_track_leaves_its_ancestors_bounded() {
     let mut scene = Scene::new(Some(sliding()));
     assert_eq!(

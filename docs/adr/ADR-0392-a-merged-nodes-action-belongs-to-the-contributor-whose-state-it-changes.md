@@ -240,7 +240,7 @@ the overwritten ones were.
   over a detector, and a `value` declarer beside a `SetValue` registrant, publish what they
   published before.
 - `merge_semantics_over_a_tile_and_radio_clicks_the_radio` in
-  `packages/flui-material/tests/list_tile.rs`, with an unselected radio and a tile tap that
+  `crates/flui-material/tests/list_tile.rs`, with an unselected radio and a tile tap that
   records its own call, then one shared callback: Click runs the radio's once, and the tile's
   own tap does not run.
 

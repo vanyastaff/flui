@@ -79,7 +79,7 @@ record with the four lazy slivers that exist ("The shown answer", "What lands wh
 | W3 sliver pass-through base | R3, R4 | x | | | | | |
 | W4 sliver clips | R3 | x | | x | | `flui-engine` (a defect fix, only if the readback row shows a seam) | |
 | W5 decorated sliver | R4 | x | | x | | | |
-| W6 composition widgets, overflow bar | R9 | x | | x | | | `packages/flui-material` docs |
+| W6 composition widgets, overflow bar | R9 | x | | x | | | `crates/flui-material` docs |
 | W7 image paint properties | R10 | x | | x | | `flui-painting`, `flui-engine` (second half) | |
 | W8 varied-extent list | R5 | x | x | x | | `flui-rendering` (one read on `Virtualizer`, with the defect fix) | |
 | W9 tree sliver | R6 | x | x | x | | `flui-rendering` (`Virtualizer::splice`, a defect fix) | |
@@ -93,7 +93,7 @@ record with the four lazy slivers that exist ("The shown answer", "What lands wh
 | W17 native views | R17 | x | | x | | `flui-layer`, `flui-engine`, `flui-rendering` | `flui-platform`, `flui-native`, `flui-app` |
 | W19 observers | R19 | | | x | | `flui-rendering`, `flui-layer` (the visibility observer's two fields on `LeaderGeometry`) | |
 | W20 sticky rows | R20 | x | x | x | | | |
-| W21 tracks and grid | R21 | x | | x | | | `flui-sdk`, `packages/flui-material` (the rename) |
+| W21 tracks and grid | R21 | x | | x | | | `flui-sdk`, `crates/flui-material` (the rename) |
 | W22 wrap overflow | R22 | x | | x | | | |
 | W23 anchored placement | R23 | | | x | | | |
 | W24 first that fits | R24 | x | | x | | | |

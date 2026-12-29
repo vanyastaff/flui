@@ -1,7 +1,7 @@
 use flui::foundation::TextDirection;
 use flui::painting::styling::LinearGradient;
 use flui::painting::typography::{
-    FontStyle, FontWeight, TextAlign, TextDecoration, TextOverflow, TextSpan, TextStyle,
+    FontStyle, FontWeight, Hyphens, TextAlign, TextDecoration, TextOverflow, TextSpan, TextStyle,
 };
 use flui::prelude::*;
 
@@ -151,6 +151,19 @@ pub(super) const PAGE: Page = Page {
                 stage::cases(240.0, &OVERFLOWS, |overflow| {
                     Text::new(PARAGRAPH).wrap(false).overflow(overflow).boxed()
                 })
+            },
+        },
+        Story {
+            name: "A word that breaks at its soft hyphens, shown and hidden",
+            build: || {
+                stage::cases(
+                    70.0,
+                    &[
+                        ("Hyphens::Manual", Hyphens::Manual),
+                        ("Hyphens::Hidden", Hyphens::Hidden),
+                    ],
+                    |hyphens| Text::new("inter\u{ad}national").hyphens(hyphens).boxed(),
+                )
             },
         },
         Story {

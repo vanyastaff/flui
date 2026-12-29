@@ -8,7 +8,7 @@
   `flui-objects` (hit-test, области ввода, render-объекты), `flui-view` (элемент-состояние распознавателей),
   `flui-widgets` (поведенческие виджеты, канал прокрутки, клавиши жестов), `flui-sdk` (поверхность
   расширения), `flui-testing` (запись, скрипты, проверки соответствия), `flui-runtime` (`InputTap`, установка — через `flui-app`),
-  существующие `packages/flui-material`, `packages/flui-cupertino`, `packages/flui-devtools`, `tools/xtask`.
+  существующие `crates/flui-material`, `crates/flui-cupertino`, `crates/flui-devtools`, `tools/xtask`.
   **Новых крейтов нет.**
 - **Исследования:** [best-practices](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/research/2026-10-12-interaction-input-best-practices.md),
   [followups](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/research/2026-10-12-interaction-input-followups.md)

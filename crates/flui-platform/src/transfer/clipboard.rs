@@ -115,7 +115,8 @@ pub enum ClipboardError {
     /// of requests or of queued text is full, the selection's owner left
     /// during the transfer, or a Wayland window wrote without holding the
     /// keyboard (a compositor takes a selection only under the serial of an
-    /// input the window holds; nothing is kept).
+    /// input the window holds; nothing is kept). A write of nothing the host's
+    /// clipboard has a form for answers it too, and there no retry helps.
     #[error("the clipboard could not be reached")]
     Unavailable,
     /// The user or the platform refused this application the clipboard: a
@@ -208,8 +209,10 @@ impl ClipboardWrite {
     ///
     /// A host whose clipboard has no form for a representation leaves it out
     /// and writes the rest, the text always among it (a media type a browser
-    /// does not write; every one on Android so far). One that has the
-    /// form and could not place it refuses the write.
+    /// does not write; every one on Android where the manifest declares no
+    /// provider to serve it). One that has the form and could not place it
+    /// refuses the write, and so does Android where the text is empty and
+    /// nothing else has a form.
     #[must_use]
     pub fn with(mut self, payload: TransferPayload) -> Self {
         match payload {
