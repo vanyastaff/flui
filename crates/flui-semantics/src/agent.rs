@@ -892,7 +892,7 @@ impl SemanticsOwner {
         })
     }
 
-    fn node_of(&self, element: ElementId) -> Option<flui_foundation::SemanticsId> {
+    pub(crate) fn node_of(&self, element: ElementId) -> Option<flui_foundation::SemanticsId> {
         let id = AccessibilityNodeId::from_u64(element.as_u64())?;
         self.tree().find_by_accessibility_id(id)
     }

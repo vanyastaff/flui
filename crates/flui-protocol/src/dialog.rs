@@ -600,10 +600,20 @@ impl DialogAnswer {
     }
 }
 
-/// The files of an answer, read up to [`MAX_ANSWER_FILES`].
+/// Why an answer is refused whose files hold more than [`MAX_ANSWER_BYTES`] together.
+#[cfg(feature = "serde")]
+const TOO_LARGE: &str = "the files of one answer hold at most 512 KiB together; a larger one is \
+                         given by its path (dialog.answer_path)";
+
+/// The files of an answer, read up to [`MAX_ANSWER_FILES`] of [`MAX_ANSWER_BYTES`] together.
 #[cfg(feature = "serde")]
 fn bounded_files<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<FileGiven>, D::Error> {
-    crate::bounded::at_most::<D, FileGiven, MAX_ANSWER_FILES>(d, "files")
+    let weight = crate::bounded::Weight {
+        of: |file: &FileGiven| file.contents.len(),
+        most: MAX_ANSWER_BYTES,
+        refusal: TOO_LARGE,
+    };
+    crate::bounded::at_most_weighing::<D, FileGiven, MAX_ANSWER_FILES>(d, "files", weight)
 }
 
 /// The paths of an answer, read up to [`MAX_ANSWER_FILES`].
@@ -715,6 +725,10 @@ impl<'de> serde::Deserialize<'de> for FileBytes {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         use base64::Engine as _;
         let text = <std::borrow::Cow<'de, str>>::deserialize(d)?;
+        // Before it is decoded: what it would hold is known by its length.
+        if text.len() > MAX_ANSWER_BYTES.div_ceil(3) * 4 {
+            return Err(serde::de::Error::custom(TOO_LARGE));
+        }
         base64::engine::general_purpose::STANDARD
             .decode(text.as_bytes())
             .map(Self)

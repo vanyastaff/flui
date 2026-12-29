@@ -1650,7 +1650,7 @@ pinned by `a_render_object_that_panics_while_read_answers_platform_before_the_ow
 
 **Audit.** `audit.screen` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
 own: `unnamed`, `target_size` and `unreachable` are `flui-semantics`' `SemanticsOwner::audit_unnamed`,
-`audit_target_size` and `audit_unreachable` over the committed tree, `content_overflow` and `text_cut`
+`audit_target_size` (by `flui-rendering`'s `PipelineOwner::revealed_size`) and `audit_unreachable` over the committed tree, `content_overflow` and `text_cut`
 are `flui-rendering`'s `PipelineOwner::audit_content_fit` over the committed layout, `text_contrast` is its
 `PipelineOwner::audit_text_contrast` over the version the presentation's scene last applied
 (`SceneSlot::current_version`; the scene keeps holding it, so the copy releases nothing when it

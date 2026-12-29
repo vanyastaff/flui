@@ -1059,15 +1059,16 @@ found by its own locator and by no other. Debug builds resolve each answer befor
 with each element's `ElementRef`. An element is interactive when it advertises `invoke`,
 `toggle`, `set_value`, `select`, `expand` or `collapse`, not `show_context_menu`, which a
 `SelectionArea` offers on its text (`a_context_menu_region_is_no_target`); `unnamed` reports one whose wire name is
-empty. `target_size` judges an element's bounds inside the window and every clip that does not
-scroll, against a `MinimumTarget` the caller passes. A scrollable is a node that clips its
-children (`clips_children`) and publishes a scroll position or extent along an axis (`scroll_x`,
-`scroll_y` and their minimum and maximum). Along the axis it scrolls, its clip does not shrink a
-target: the target counts its whole extent there, up to what the scrollable itself shows. Across
-that axis its clip stays put and cuts like any other. An element the window does not show at all
+empty. `target_size` judges, against a `MinimumTarget` the caller passes, what a pointer reaches of
+an element once every scrollable above it has revealed as much of it as it can. Which clip moves with
+a scroll position is known where the clips are, so the caller answers that size
+(`PipelineOwner::revealed_size` in `flui-rendering`) for the element's whole bounds
+(`window_reveal_rect`). The slider that stands for a scroll view's position (role `slider`, publishing
+a scroll) is no target: it covers the view, and a pointer in it reaches the content, so it is neither
+judged nor what a missed target lands on. An element the window does not show at all
 is not judged, nor is a `link` beside a named sibling that operates nothing (a link inline in the
-regions a paragraph publishes), nor a target inside an interactive ancestor whose own hit region
-meets the minimum. A target a fixed clip cuts is judged by what the clip leaves, and its finding
+regions a paragraph publishes), nor a target inside an interactive ancestor of which a pointer
+reaches the minimum. A target a fixed clip cuts is judged by what the clip leaves, and its finding
 names the bounds it was cut from. An element laid out with no size, or wholly outside the window with no
 node above it that publishes a scroll and not on a popup, is `unreachable`; a scrollable itself never is (a closed
 panel), nor is one a clip hides whole, which is published hidden and no agent reads.
@@ -1089,10 +1090,8 @@ The rules live with the tree they read (ADR-0400 §5); the development agent's
 shows now says nothing about the target's size: judging it is the defect Flutter's tracker
 records for `MinimumTapTargetGuideline`, which fails a row partly scrolled under a pinned app bar
 (flutter/flutter#144121). A clip that never moves (a clip rect, the window's edge) leaves a
-sliver for good, so that sliver is judged. The assembly folds every clip that does not scroll
-into the bounds of the nodes below it and keeps a node's whole bounds under a scrollable, which
-publishes that it clips: a clipping node that publishes no scroll position or extent cuts on both
-axes, and a scrollable only across its axis. This is not the region `visible` reads
+sliver for good, so that sliver is judged. The published bounds answer neither: the assembly has
+narrowed them to what shows, by every clip. Nor is this the region `visible` reads
 (`shown_bounds`): a pointer cannot reach what a viewport hides now. The minimum belongs to the
 presentation's gesture settings in `flui-interaction`, a crate above this one, so it is a
 parameter, finite and positive by construction, and the caller picks the pointer it judges for:
@@ -1104,7 +1103,8 @@ the round trip leaves a target laid out at exactly the minimum a few ulps under 
 tolerance is far above that round-off and a fiftieth of the smallest device pixel a platform
 draws, and a target that fails prints, at a finding's two decimals, under its minimum.
 
-**Test.** `audit.rs` in `tests/`.
+**Test.** `audit.rs` in `tests/`; over real scroll views, `a_target_is_judged_by_the_size_scrolling_gives_it`
+(`crates/flui-testing/tests/screen_audit.rs`).
 
 ## Numeric and directional input
 
