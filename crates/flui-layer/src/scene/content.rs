@@ -690,6 +690,8 @@ struct LayerIndexes {
     links: Vec<(LayerLink, LinkRole, EntryIndex)>,
     /// Each popup layer, by popup, in paint order.
     popups: Vec<(PopupId, EntryIndex)>,
+    /// Each layer drawn over the popups too, in paint order.
+    over_popups: Vec<EntryIndex>,
     /// Each texture layer, by texture, in paint order.
     textures: Vec<(TextureId, EntryIndex)>,
     /// Each effect that reads pixels other than those it draws, in paint
@@ -755,6 +757,7 @@ impl LayerIndexes {
                     self.links.push((leader.link(), LinkRole::Leader, index));
                 }
                 Layer::Popup(popup) => self.popups.push((popup.id(), index)),
+                Layer::OverPopups(_) => self.over_popups.push(index),
                 Layer::AnnotatedRegion(_) => self.annotated.push(index),
                 Layer::Follower(follower) => {
                     self.links
@@ -776,6 +779,7 @@ impl LayerIndexes {
     fn clear(&mut self) {
         self.links.clear();
         self.popups.clear();
+        self.over_popups.clear();
         self.textures.clear();
         self.closures.clear();
         self.tracked.clear();
@@ -788,6 +792,7 @@ impl LayerIndexes {
     fn room(&self) -> usize {
         self.links.capacity()
             + self.popups.capacity()
+            + self.over_popups.capacity()
             + self.textures.capacity()
             + self.closures.capacity()
             + self.tracked.capacity()
@@ -950,6 +955,10 @@ impl BoundaryContent {
 
     pub(crate) fn popups(&self) -> &[(PopupId, EntryIndex)] {
         &self.indexes.popups
+    }
+
+    pub(crate) fn over_popups(&self) -> &[EntryIndex] {
+        &self.indexes.over_popups
     }
 
     pub(crate) fn links(&self) -> &[(LayerLink, LinkRole, EntryIndex)] {
@@ -1206,6 +1215,7 @@ impl BoundaryContent {
         (self.shares_stream(other) || self.stream.chunk_textures == other.stream.chunk_textures)
             && self.indexes.links == other.indexes.links
             && self.indexes.popups == other.indexes.popups
+            && self.indexes.over_popups == other.indexes.over_popups
             && self.indexes.textures == other.indexes.textures
             && Feature::ALL
                 .iter()
