@@ -213,7 +213,7 @@ impl LinearGradient<AlignmentDirectional> {
     /// in left-to-right text, and from right to left in right-to-left text.
     ///
     /// It has to be [resolved](LinearGradient::resolve) before it is painted; a decoration does not
-    /// take one that is not:
+    /// take one that is not (`tests/compile_fail/a_gradient_along_the_text_unresolved.rs`):
     ///
     /// ```
     /// use flui_foundation::TextDirection;
@@ -223,13 +223,6 @@ impl LinearGradient<AlignmentDirectional> {
     /// let decoration =
     ///     BoxDecoration::<f64>::with_gradient(Gradient::Linear(fade.resolve(TextDirection::Rtl)));
     /// # let _ = decoration;
-    /// ```
-    ///
-    /// ```compile_fail,E0308
-    /// use flui_painting::styling::{BoxDecoration, Color, Gradient, LinearGradient};
-    ///
-    /// let fade = LinearGradient::along_text([Color::RED, Color::BLUE]);
-    /// let decoration = BoxDecoration::<f64>::with_gradient(Gradient::Linear(fade));
     /// ```
     #[inline]
     #[must_use]
