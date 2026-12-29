@@ -10,12 +10,13 @@ use flui_interaction::drag::{DragItem, DragOutcome};
 use flui_interaction::events::{PointerKind, make_down_event, make_move_event, make_up_event};
 use flui_interaction::ids::InputSurface;
 use flui_interaction::pointer::HitTestBehavior;
+use flui_platform::testing::MockWindow;
 use flui_platform::transfer::data::{
     DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor,
     RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferLimits,
     TransferRequest,
 };
-use flui_platform::{DragDropEvent, PlatformInput};
+use flui_platform::{DragDropEvent, PlatformInput, PlatformWindow};
 use flui_rendering::context::PaintContext;
 use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
 use flui_rendering::protocol::BoxProtocol;
@@ -255,6 +256,14 @@ impl DragTransport for Concluded {
 /// so its source is not left waiting.
 ///
 /// Red-check: route it to the window as a key is.
+/// ```diff
+/// src/ui_runtime/input.rs
+/// -        if matches!(
+/// -            (surface, &input),
+/// -            (InputSurface::Popup(_), PlatformInput::DragDrop(_))
+/// -        ) {
+/// +        if false {
+/// ```
 #[test]
 fn a_drag_reported_on_a_popup_is_refused() {
     let source = Rc::new(Concluded::default());
@@ -332,9 +341,10 @@ const PAGE: Point<f64> = Point::new(780.0, 100.0);
 /// The name of the target a drop landed on, and where in it.
 type Landed = (&'static str, Offset<f64>);
 
-/// A window of 800 by 600 with a target at its corner and one under the page of a popup that reaches past
+/// A window of 800 by 600, held for the drag to ask its size, with a target at its corner and one under the page of a popup that reaches past
 /// its edge and holds a draggable and a target of its own.
 struct Board {
+    _window: Rc<dyn PlatformWindow>,
     ui_runtime: UiRuntime,
     popup: InputSurface,
     /// The drops, in their order.
@@ -392,7 +402,9 @@ impl Board {
             trip: Trip::default(),
             child: Child::some(SizedBox::new(100.0, 100.0).child(content).into_view()),
         };
-        let ui_runtime = UiRuntime::for_test();
+        let window: Rc<dyn PlatformWindow> =
+            Rc::new(MockWindow::new().focused(true).with_size(800.0, 600.0));
+        let ui_runtime = UiRuntime::for_test_with_window(Rc::clone(&window));
         let root = Stack::new(vec![
             at(0.0, 0.0, target("the window's target")),
             at(PAGE.x - 20.0, PAGE.y + 40.0, target("the covered target")),
@@ -410,6 +422,7 @@ impl Board {
         let mut sink = ScriptedSink::always_presents();
         ui_runtime.enter(|runtime| runtime.render_frame(&mut sink));
         Self {
+            _window: window,
             ui_runtime,
             popup: InputSurface::Popup(id),
             drops,
@@ -446,6 +459,13 @@ impl Board {
 /// window's.
 ///
 /// Red-check: hit-test the window's tree alone in `drag_hit_test`.
+/// ```diff
+/// src/ui_runtime/input.rs
+/// -        let shown = presentation
+/// -            .renderer()
+/// -            .hit_test_with_popups(&mut result, position, query);
+/// +        let shown = presentation.renderer().hit_test(&mut result, position, query);
+/// ```
 #[test]
 fn an_os_drag_over_a_popup_finds_the_target_on_its_page() {
     let board = Board::mount();
@@ -489,7 +509,17 @@ fn an_os_drag_over_a_popup_finds_the_target_on_its_page() {
 /// window.
 ///
 /// Red-check: hand the session the contact's point as it was reported, and the first drop finds no
-/// target; have `locate` ask no hit test past the edge, and it is over nothing.
+/// target.
+/// ```diff
+/// /crates/flui-widgets/src/interaction/draggable.rs
+/// -            (Some(pipeline), Some(node)) => surface_point_in_window(&pipeline, node, at)?,
+/// ```
+/// Red-check: have `locate` ask no hit test past the edge, and the drag is over nothing.
+/// ```diff
+/// /crates/flui-interaction/src/drag/owner.rs
+/// -            Ok(true) => return here,
+/// +            Ok(true) => {}
+/// ```
 #[test]
 fn a_drag_begun_on_a_popup_drops_where_the_pointer_is() {
     let board = Board::mount();
