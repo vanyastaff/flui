@@ -61,8 +61,7 @@ fn frame(stage: &mut Stage, apart: bool, draw: impl FnOnce(&mut FramePainter)) -
 /// maps, are drawn alike by both routes and in fewer passes.
 ///
 /// Red-check: let a blur read past its tile (`coverageOf` of `path_shadow.wgsl`), leave the scissor of
-/// the mask pass out (`ShadowPasses::draw_sheet`), drop `SheetTile::at` from `TexelMap::uv`, or take two
-/// tiles of different places in a pixel for one (`shadow_sheet::twin`).
+/// the mask pass out (`ShadowPasses::draw_sheet`), or drop `SheetTile::at` from `TexelMap::uv`.
 #[test]
 fn contents_shown_by_a_segment_look_as_on_their_own() {
     const SIZE: (u32, u32) = (160, 120);
@@ -297,4 +296,81 @@ fn shadows_of_a_segment_name_one_texture() {
     textures.dedup();
     assert_eq!(textures.len(), 1);
     painter.release_frame_graph_for_test();
+}
+
+/// Shadows that one tile serves look as those of their own do, in their own colours: beside each other,
+/// at parts of a pixel, and cut by the window or a clip, where a tile is smaller and serves its like.
+///
+/// Red-check: give `SheetTile::shown_as` the corner of the tile it shows, or the segment the colour of the
+/// shadow the tile was drawn for.
+#[test]
+fn shadows_of_one_tile_look_as_on_their_own() {
+    let draw = |painter: &mut FramePainter| {
+        for at in 0..36_u8 {
+            let (column, row) = (f64::from(at % 6), f64::from(at / 6));
+            let shift = [0.0, 0.25, 0.5][usize::from(at % 3)];
+            let corner = (column * 113.0 - 20.0 + shift, row * 81.0 - 12.0);
+            let area = Rect::from_xywh(corner.0, corner.1, 70.0, 60.0);
+            painter.save();
+            if row > 3.0 {
+                painter.clip_rect(area.inflate(-9.0, 12.0), Clip::AntiAlias);
+            }
+            let color = Color::rgba(at * 7, 250 - at * 6, 90, 220);
+            painter.draw_shadow(&bubble(area), color, 6.0);
+            painter.restore();
+        }
+    };
+    let [shadows, tiles, ..] = sheets_of(draw);
+    assert!(
+        shadows == 36 && tiles < 24,
+        "{tiles} tiles of {shadows} shadows"
+    );
+    let mut stage = Stage::new(WINDOW);
+    let own = frame(&mut stage, true, draw);
+    let shown = frame(&mut stage, false, draw);
+    let worst = farthest(&own.pixels, &shown.pixels);
+    assert!(worst.0 <= 1, "{worst:?} levels off, x, y");
+}
+
+/// The tiles held together are no more texels than the window has pixels, where a segment has no room
+/// for the clip of the next shadow as well.
+///
+/// Red-check: count the tile of that shadow alone in `Order::content`.
+#[test]
+fn shadows_past_the_table_of_clips_are_counted_with_their_sheet() {
+    let (mut painter, items) = lowered_onto(WINDOW, |painter| {
+        for at in 0..400_u32 {
+            let (column, row) = (f64::from(at % 25), f64::from(at / 25));
+            let width = 14.0 + f64::from(at) / 32.0;
+            let area = Rect::from_xywh(column * 24.0, row * 27.0, width, 20.0);
+            painter.save();
+            let around = RRect::from_rect_circular(area.inflate(2.0, 2.0), 5.0);
+            painter.clip_rrect(around, Clip::AntiAlias);
+            painter.draw_shadow(&bubble(area), Color::BLACK, 2.0);
+            painter.restore();
+        }
+    });
+    let graph = painter.replay_resources.frame_graph();
+    let attachment = (crate::pixel_space::AttachmentOrigin::ROOT, WINDOW);
+    let mut held = Vec::new();
+    for item in &items {
+        if let DrawItem::PathShadow(op) = item
+            && op.stage.is_some()
+        {
+            let (tiles, _) = graph.path_shadows(op.stage, attachment);
+            let texels = tiles.iter().map(|tile| tile.tile.extent);
+            held.push(texels.map(|(width, height)| width * height).sum::<u32>());
+        }
+    }
+    painter.release_frame_graph_for_test();
+    let segments = (items.iter()).filter(|item| matches!(item, DrawItem::Segment(_)));
+    assert!(
+        segments.count() > 2,
+        "the clips fill the table of a segment"
+    );
+    assert!(
+        held.iter().all(|texels| *texels <= WINDOW.0 * WINDOW.1)
+            && held.iter().sum::<u32>() > WINDOW.0 * WINDOW.1,
+        "{held:?}"
+    );
 }

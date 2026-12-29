@@ -157,21 +157,24 @@ impl ShadowTile {
             .intersect(&visible)
             .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0)?;
         let wanted = Self::texel_of(blur);
-        // Past what the blur reaches every pass writes zero. A coarser texel is read between it and the
-        // next, which is to be the tile's too.
-        let edge = [0, 1].map(|axis| {
-            if wanted[axis] > 1.0 {
-                wanted[axis]
-            } else {
-                0.0
-            }
-        });
-        let padded = grown(output, reach_of(blur)).intersect(&grown(reached, edge))?;
-        let left = padded.left().floor();
-        let top = padded.top().floor();
-        let size = [padded.right().ceil() - left, padded.bottom().ceil() - top];
         let limit = f64::from(max_extent.max(1));
-        let texel = [0, 1].map(|axis| wanted[axis].max((size[axis] / limit).ceil()));
+        // Past what the blur reaches every pass writes zero. A coarser texel is read between it and the
+        // next, which is to be the tile's too. A tile no texture holds takes a texel as coarse as it needs.
+        let mut texel = wanted;
+        let ([left, top], size) = loop {
+            let edge = texel.map(|texel| if texel > 1.0 { texel } else { 0.0 });
+            let padded = grown(output, reach_of(blur)).intersect(&grown(reached, edge))?;
+            let corner = [padded.left().floor(), padded.top().floor()];
+            let size = [
+                padded.right().ceil() - corner[0],
+                padded.bottom().ceil() - corner[1],
+            ];
+            let needed = [0, 1].map(|axis| texel[axis].max((size[axis] / limit).ceil()));
+            if needed == texel {
+                break (corner, size);
+            }
+            texel = needed;
+        };
         let count = [0, 1].map(|axis| (size[axis] / texel[axis]).ceil().clamp(1.0, limit));
         let sigma_texels = [0, 1].map(|axis| sigma[axis] / texel[axis]);
         Some(Self {

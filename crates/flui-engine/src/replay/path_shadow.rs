@@ -23,7 +23,6 @@ use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use flui_painting::paint::BlurStyle;
-use smallvec::SmallVec;
 
 use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec};
 use crate::{
@@ -133,12 +132,14 @@ const _: () = assert!(size_of::<BlurTile>() == 36);
 pub(super) struct ShadowInstances {
     masks: Vec<MaskPlace>,
     blurs: Vec<BlurTile>,
+    /// The meshes of the silhouettes no tiles draw, in the order of the tiles.
+    meshes: Vec<(wgpu::Buffer, wgpu::Buffer)>,
 }
 
 impl ShadowInstances {
     #[cfg(all(test, feature = "testing"))]
     pub(super) fn capacity(&self) -> usize {
-        self.masks.capacity() + self.blurs.capacity()
+        self.masks.capacity() + self.blurs.capacity() + self.meshes.capacity()
     }
 }
 
@@ -341,12 +342,16 @@ impl ShadowPasses<'_> {
         sheet: &ShadowSheet,
         items: &[DrawItem],
         of_sheet: impl Fn() -> Tiles,
-        ShadowInstances { masks, blurs }: &mut ShadowInstances,
+        instances: &mut ShadowInstances,
     ) {
+        let ShadowInstances {
+            masks,
+            blurs,
+            meshes,
+        } = instances;
         masks.clear();
         blurs.clear();
-        // The meshes of the silhouettes no tiles draw, in the order of the tiles.
-        let mut meshes = SmallVec::<[(wgpu::Buffer, wgpu::Buffer); 1]>::new();
+        meshes.clear();
         for placed in of_sheet() {
             let op = cast_by(items, placed);
             masks.push(MaskPlace::new(&op.silhouette, placed, sheet.size));
@@ -387,7 +392,7 @@ impl ShadowPasses<'_> {
         {
             let mut pass = begin(self.encoder, "Path Shadow Mask Pass", &mask);
             pass.set_vertex_buffer(1, places.slice(..));
-            let mut meshes = meshes.iter();
+            let mut meshes = meshes.drain(..);
             // The pages of path tiles bound, `None` while a mesh is.
             let mut bound = None;
             for (place, placed) in (0_u32..).zip(of_sheet()) {
@@ -549,6 +554,16 @@ impl GpuReplay {
         ctx: &mut ReplayContext<'_>,
     ) -> Result<()> {
         let attachment = (self.attachment_origin, ctx.viewport_size);
+        if (ctx
+            .replay_resources
+            .frame_graph()
+            .path_shadows(op.stage, attachment)
+            .1)
+            .is_empty()
+        {
+            // None of them shows: no pipeline is built for it.
+            return Ok(());
+        }
         let pipeline = ctx.pipelines.path_shadow(ctx.device).clone();
         let ReplayContext {
             device,
@@ -828,5 +843,18 @@ mod tests {
             .expect("a visible shadow has a tile");
         assert!(tile.extent.0 <= 64 && tile.extent.1 <= 64, "{tile:?}");
         assert!(tile.texel[0] > 1.0 && tile.texel[1] > 1.0, "{tile:?}");
+    }
+
+    /// A tile only the device's limit makes coarse ends a texel past what the blur reaches too, so its
+    /// last pixel is read from no other tile of the sheet.
+    #[test]
+    fn a_tile_the_device_makes_coarse_ends_a_texel_later() {
+        let silhouette = Rect::from_ltrb(50.0, -200.0, 90.0, 2016.0);
+        let visible = Rect::from_ltrb(0.0, 0.0, 200.0, 3000.0);
+        let tile = ShadowTile::plan(silhouette, on_device([8.0, 8.0]), [0.0, 0.0], visible, 2048)
+            .expect("a visible shadow has a tile");
+        assert_eq!((tile.texel, tile.output.bottom()), ([1.0, 2.0], 2041.0));
+        let end = tile.corner[1] + f64::from(tile.extent.1) * tile.texel[1];
+        assert!(end >= tile.output.bottom() + tile.texel[1], "{tile:?}");
     }
 }

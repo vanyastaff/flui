@@ -235,7 +235,7 @@ fn a_frame_lowers_every_filter_and_shadow_onto_one_aliased_graph() {
                 u32::try_from(index).expect("BUG: a test frame has few passes"),
             ))
         })
-        .find(|pass| pass.reads.contains(&down.texture()))
+        .find(|pass| graph.reads_of(pass).contains(&down.texture()))
         .expect("a composite pass reads the shadow's tile");
     assert!(
         composite
@@ -258,9 +258,11 @@ fn assert_stored_only_for_later_readers(graph: &crate::graph::RenderGraph) -> us
             let TextureBacking::Transient(_) = textures[attachment.target.0 as usize].kind else {
                 continue;
             };
-            let read_later = schedule.passes[position + 1..]
-                .iter()
-                .any(|later| graph.pass(later.id).reads.contains(&attachment.target));
+            let read_later = schedule.passes[position + 1..].iter().any(|later| {
+                graph
+                    .reads_of(graph.pass(later.id))
+                    .contains(&attachment.target)
+            });
             let expected = if read_later {
                 wgpu::StoreOp::Store
             } else {
@@ -439,7 +441,7 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
                     u32::try_from(index).expect("BUG: a test frame has few passes"),
                 ))
             })
-            .find(|pass| pass.reads.contains(&texture))
+            .find(|pass| graph.reads_of(pass).contains(&texture))
             .expect("a composite reads the stage's last texture")
     };
     assert!(
@@ -613,7 +615,7 @@ fn backdrop_reads_lower_onto_one_aliased_graph() {
             })
             .expect("a pass writes the copy");
         assert_eq!(pass.kind, crate::graph::PassKind::Copy);
-        let [read] = pass.reads.as_slice() else {
+        let [read] = graph.reads_of(pass) else {
             panic!("a copy reads one texture");
         };
         *read

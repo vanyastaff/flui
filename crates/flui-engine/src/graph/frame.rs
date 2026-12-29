@@ -234,6 +234,8 @@ pub(crate) struct FrameGraph {
     pub(crate) keeps_composites_apart: bool,
     /// The textures of the contents that segments draw, by their number.
     shown_contents: Vec<Option<ContentTexture>>,
+    /// The textures the segment being lowered shows. Empty between segments.
+    held: Vec<TextureHandle>,
     /// The tiles of the path shadows of the frame, and the textures they lie in.
     shadow_tiles: Vec<SheetTile>,
     shadow_sheets: Vec<ShadowSheet>,
@@ -633,12 +635,14 @@ impl FrameGraphBuilder<'_> {
         segment: &mut SealedSegment,
         context: LowerContext,
     ) {
-        let mut held = SmallVec::<[TextureHandle; 8]>::new();
+        let mut held = std::mem::take(&mut self.frame.held);
         // Of any other backing the composite is laid out on its own.
         if self.frame.joins_composites() && context.backing == Some(context.size) {
             self.show_panes(items, segment, &mut held);
         }
-        self.hold_until_drawn(segment, held, context.attachment);
+        self.hold_until_drawn(segment, &mut held, context.attachment);
+        held.clear();
+        self.frame.held = held;
     }
 
     /// The part of [`Self::show_beneath`] that is of the panes. Adds the textures they show to `held`.
@@ -646,7 +650,7 @@ impl FrameGraphBuilder<'_> {
         &mut self,
         items: &[DrawItem],
         segment: &mut SealedSegment,
-        held: &mut SmallVec<[TextureHandle; 8]>,
+        held: &mut Vec<TextureHandle>,
     ) {
         let plans = &self.frame.plans;
         let mut reads_what_is_drawn = false;
@@ -681,12 +685,12 @@ impl FrameGraphBuilder<'_> {
         }
     }
 
-    /// Declares the read that keeps `textures`, and that of each content `segment` draws, from being drawn over until
-    /// it is.
+    /// Declares the read that keeps `textures`, and that of each content `segment` draws, from being drawn
+    /// over until it is.
     fn hold_until_drawn(
         &mut self,
         segment: &SealedSegment,
-        mut textures: SmallVec<[TextureHandle; 8]>,
+        textures: &mut Vec<TextureHandle>,
         attachment: TextureHandle,
     ) {
         for image in &*segment.external_images {
@@ -697,11 +701,16 @@ impl FrameGraphBuilder<'_> {
                 textures.push(shown.step.texture);
             }
         }
+        self.read_together(textures, attachment);
+    }
+
+    /// Declares a pass into `attachment` that reads `textures`, where there are any.
+    pub(crate) fn read_together(&mut self, textures: &[TextureHandle], attachment: TextureHandle) {
         if !textures.is_empty() {
             self.frame
                 .graph
                 .add_pass("Textures Of A Segment", PassKind::Composite, |pass| {
-                    for texture in textures {
+                    for &texture in textures {
                         pass.read(texture);
                     }
                     pass.write_color(attachment, None);

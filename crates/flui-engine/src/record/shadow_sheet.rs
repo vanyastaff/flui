@@ -24,7 +24,8 @@ const SAME_PLACE: f64 = 1.0 / 256.0;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SheetTile {
     pub(crate) tile: ShadowTile,
-    /// The shadow it is of, counted from the first one of its sheets among the items.
+    /// The shadow it is of, counted among the items from the first one of its sheets, and while they are
+    /// recorded from the first item.
     pub(crate) item: u32,
     /// Its sheet, counted from the first one of its plan.
     pub(crate) sheet: u32,
@@ -99,8 +100,13 @@ pub(crate) fn twin<'a>(
         .map(|at| latest + at)
 }
 
+/// How many texels of a sheet may lie empty where its tiles are fewer: what the three passes of another
+/// sheet cost, as `layer_share` weighs a pass.
+const EMPTY: f64 = 131_072.0;
+
 /// Gives each of `tiles` its place, in rows of falling height, and adds the sizes of the sheets they
-/// take to `sheets`: one, unless they are more than a texture of `max_extent` holds. `order` is room to
+/// take to `sheets`: one, unless they are more than a texture of `max_extent` holds, or of shapes so
+/// unlike that more than half of it, and more than [`EMPTY`] texels, would lie empty. `order` is room to
 /// sort them in.
 pub(crate) fn lay_out(
     tiles: &mut [SheetTile],
@@ -128,6 +134,7 @@ pub(crate) fn lay_out(
     });
     let first = sheets.len();
     let (mut corner, mut row) = ([0; 2], 0);
+    let mut held = 0.0;
     sheets.push((0, 0));
     for &at in &*order {
         let placed = &mut tiles[at as usize];
@@ -136,14 +143,23 @@ pub(crate) fn lay_out(
             corner = [0, corner[1] + row];
             row = 0;
         }
-        if corner[1] + down > max_extent {
+        let texels = area(placed);
+        let grown = sheets.last().map_or((0, 0), |sheet| {
+            (
+                sheet.0.max(corner[0] + across),
+                sheet.1.max(corner[1] + down),
+            )
+        });
+        let empty = f64::from(grown.0) * f64::from(grown.1) - (held + texels);
+        if grown.1 > max_extent || empty > (held + texels).max(EMPTY) {
             sheets.push((0, 0));
-            (corner, row) = ([0; 2], 0);
+            (corner, row, held) = ([0; 2], 0, 0.0);
         }
         placed.sheet = (sheets.len() - 1 - first) as u32;
         placed.at = corner;
         corner[0] += across;
         row = row.max(down);
+        held += texels;
         if let Some(sheet) = sheets.last_mut() {
             *sheet = (sheet.0.max(corner[0]), sheet.1.max(corner[1] + down));
         }
@@ -224,5 +240,15 @@ mod tests {
         assert_eq!(laid_out(&[(60, 60); 3], 64), [(60, 60); 3]);
         assert_eq!(laid_out(&[(32, 64), (64, 64), (32, 64)], 64).len(), 2);
         assert_eq!(laid_out(&[(64, 1), (1, 64)], 64).len(), 2);
+    }
+
+    /// A wide tile and a tall one would leave the texture of both empty.
+    #[test]
+    fn tiles_of_unlike_shapes_take_a_sheet_each() {
+        assert_eq!(
+            laid_out(&[(1200, 32), (32, 780)], 8192),
+            [(32, 780), (1200, 32)]
+        );
+        assert_eq!(laid_out(&[(200, 32), (32, 180)], 8192).len(), 1);
     }
 }

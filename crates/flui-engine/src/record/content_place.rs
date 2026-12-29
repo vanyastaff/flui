@@ -266,7 +266,10 @@ impl Order<'_> {
                 return at - 1;
             }
             self.open = None;
-            self.texels = texels;
+            // A sheet that goes on holds all its tiles until its last shadow is shown.
+            if self.sheet.is_none() {
+                self.texels = texels;
+            }
         }
         self.waiting.push(quads);
         let follows_a_pane = matches!(

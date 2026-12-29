@@ -77,7 +77,7 @@ pub fn draw_image_for_testing(
 /// `measure` with a step closure that lowers a frame's stages (an image
 /// filter's input, its blur, morphology and colour matrix, and a path
 /// shadow's tile, and a layer's content and its colour matrix and gamma
-/// filters), compiles them, materializes the aliased slots and releases
+/// filters, and the contents a segment shows together), compiles them, materializes the aliased slots and releases
 /// them (ADR-0429).
 ///
 /// # Panics
@@ -138,6 +138,8 @@ pub fn measure_warm_render_graph<R>(
         let _ = builder.filter_chain(input, &passes, &steps, target);
         let content = builder.filter_input((96, 96));
         let _ = builder.layer_chain(content, &layer_filters, (96, 96), target);
+        let shown = [(); 24].map(|()| builder.filter_input((32, 32)).texture());
+        builder.read_together(&shown, target);
         frame.finish(&mut pool).expect("valid frame graph");
         frame.release();
     };

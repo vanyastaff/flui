@@ -107,7 +107,7 @@ cache, as no chunk that opens a draw item of its own is.
 The lowering of the frame plans a `ShadowTile`, each of whose reach, texel, sigma in texels
 and tap radius is per axis: the shadow's bounds grown along each axis by its reach
 (`ceil(3 sigma) + 1`) and cut by the attachment and the scissor, and padded by the reach again
-up to what the blur reaches, so every tap of a visible pixel lies in the tile or on a texel that is
+up to what the blur reaches (and a texel more where that is coarser than a pixel), so every tap of a visible pixel lies in the tile or on a texel that is
 zero. An axis whose sigma is above `MAX_SIGMA_TEXELS` (8) runs at a coarser texel, a whole number
 of device pixels, as does a tile past the device's texture limit, so a pass takes at most 49 taps.
 The pass across blurs at the x sigma and texel, the pass down at the y ones
@@ -118,14 +118,15 @@ filter `RenderGraph`:
 |---|---|---|---|
 | mask | `Render2d` | the silhouette's tiles and their sheet, or its triangles | `R8Unorm` transient |
 | blur across | `Filter` | mask | `R8Unorm` transient |
-| blur down | `Filter` | blur across | the tile (imported, exported) |
+| blur down | `Filter` | blur across | the sheet the segment shows, a transient of the frame's format |
 
 The shadows one segment shows take these passes together, their tiles side by side in a sheet
 ([ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md) §4).
-The two transients come from the layer pool and alias; the graph gives each write its load and
+The transients come from the layer pool and alias; the graph gives each write its load and
 store. The tile holds premultiplied white times coverage. A quad of the segment around the shadow
 shows it at the offset, tinted by the colour, under the recorded clip and scissor; `composite_group_texture`
 draws one that a mask cuts or another mode than `SrcOver` mixes.
+
 ### §3 Pipelines
 
 `PathShadowPipeline` (a mask of tiles, a mask of triangles and both blurs, four pipelines of two modules) is the entry

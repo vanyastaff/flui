@@ -76,7 +76,7 @@ pub(crate) fn share_all(items: &mut Vec<DrawItem>, pixels: PixelBox, pool: &mut 
 
 struct Sharing<'a> {
     pool: &'a mut SegmentPool,
-    /// How many layers of the frame have their quads in a segment.
+    /// How many layers, filters and path shadows of the frame have their quads in a segment.
     shown: u32,
 }
 
