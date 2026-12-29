@@ -126,3 +126,59 @@ fn a_truncation_whose_value_panics_leaves_a_vector_that_grows() {
         assert_eq!(paged.len(), 5);
     }
 }
+
+/// Fails where the first page asks for room at other sizes than a `Vec` does, so that a small vector
+/// pays for a page or a growing one asks at each push.
+#[test]
+fn the_first_page_doubles_up_to_a_page() {
+    let mut paged: PagedVec<usize> = PagedVec::new();
+    let mut rooms = Vec::new();
+    for value in 0..=PAGE {
+        paged.push(value);
+        rooms.push(paged.capacity());
+    }
+    rooms.dedup();
+    assert_eq!(rooms, [4, 8, 16, 32, 64, 128, PAGE, PAGE * 2]);
+
+    paged.truncate(1);
+    paged.shrink_to_fit();
+    paged.push(1);
+    assert_eq!(paged.capacity(), 4, "one value grows as the first does");
+}
+
+/// Fails where an index of a slab names another slot than `get` does, or a slot past the largest
+/// link is taken for an error of the caller.
+#[test]
+fn a_slab_is_indexed_by_its_slots() {
+    let mut slab = PagedSlab::new();
+    for value in [10, 20, 30] {
+        slab.insert(value);
+    }
+    assert_eq!([slab[0], slab[1], slab[2]], [10, 20, 30]);
+    slab[1] = 21;
+    assert_eq!([slab[0], slab[1], slab[2]], [10, 21, 30]);
+    assert_eq!(slab.try_remove(usize::MAX), None);
+}
+
+/// Fails where the vector prints as something other than the list of its values.
+#[test]
+fn a_paged_vector_prints_as_a_list() {
+    let mut paged = PagedVec::new();
+    paged.push(1);
+    paged.push(2);
+    assert_eq!(format!("{paged:?}"), "[1, 2]");
+}
+
+/// Fails where a cut on or beside the edge of a page keeps a page too many or too few.
+#[test]
+fn a_cut_beside_an_edge_keeps_the_pages_it_needs() {
+    for kept in [1, 2] {
+        for len in [PAGE * kept - 1, PAGE * kept, PAGE * kept + 1] {
+            let mut paged = PagedVec::new();
+            (0..PAGE * 3).for_each(|value| paged.push(value));
+            paged.truncate(len);
+            assert!(paged.iter().copied().eq(0..len), "cut at {len}");
+            assert_eq!(paged.capacity(), len.div_ceil(PAGE) * PAGE, "cut at {len}");
+        }
+    }
+}

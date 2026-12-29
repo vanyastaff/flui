@@ -477,8 +477,13 @@ mod tests {
             "the free list hands the slot back"
         );
         assert_ne!(reused, a, "under the next generation");
+        assert!(
+            slab.iter().map(|(id, _)| id).eq([reused, b]),
+            "a walk names each live node by the id that reaches it, in the order of the slots"
+        );
 
         let lease = slab.lease();
+        assert_eq!(lease.capacity(), 2, "the slots, and no more");
         let entered = lease.enter(b).expect("BUG: b is live");
         assert_eq!(entered.id(), b);
         assert_eq!(
