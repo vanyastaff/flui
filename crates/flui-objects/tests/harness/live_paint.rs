@@ -4,8 +4,16 @@
 
 use std::rc::Rc;
 
-use flui_painting::styling::Color;
-use flui_painting::{PaintRecord, PaintSource, PaintValue, RecordField};
+use flui_objects::{RenderColoredBox, RenderDecoratedBox};
+use flui_painting::styling::{
+    Border, BorderSide, BorderStyle, BoxDecoration, Color, FillAndBorder,
+};
+use flui_painting::{DrawOp, PaintRecord, PaintSource, PaintValue, RecordField};
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::layout::Mounted;
+use flui_rendering::testing::{FrameRun, RenderTester, TreeNode, box_node, update_render_object};
+
+use super::loose;
 
 /// A source that paints one value.
 pub(crate) type OneValue<T> = PaintSource<(T,)>;
@@ -74,3 +82,108 @@ pub(crate) const SHADOW: RecordField<1> = RecordField;
 
 /// The elevation of a [`SurfaceSource`].
 pub(crate) const ELEVATION: RecordField<2> = RecordField;
+
+/// A decorated box whose fill and border are read from `source`, over a child of 40 by 40.
+fn live_box(source: &Rc<OneValue<FillAndBorder>>) -> TreeNode {
+    box_node(Mounted::new(
+        RenderDecoratedBox::new(BoxDecoration::with_color(Color::BLACK))
+            .with_fill_and_border(live(source)),
+    ))
+    .child(box_node(RenderColoredBox::red(40.0, 40.0)))
+}
+
+/// `fill`, over which stands a border of `side` and one pixel.
+fn bordered(fill: Color, side: Color) -> FillAndBorder {
+    FillAndBorder {
+        fill,
+        border: Some(Border::all(BorderSide::new(side, 1.0, BorderStyle::Solid))),
+    }
+}
+
+/// How often the box draws a rect of `fill` and a band of `side`.
+fn drawn(run: &FrameRun, fill: Color, side: Color) -> (usize, usize) {
+    let commands = run.draw_list();
+    (
+        commands.count(|op| matches!(op, DrawOp::Rect { paint, .. } if paint.color == fill)),
+        commands.count(|op| matches!(op, DrawOp::DRRect { paint, .. } if paint.color == side)),
+    )
+}
+
+/// A decorated box paints the fill and the border its source holds in place of its decoration's,
+/// repaints at each change with one subscription, and lays nothing out for it.
+///
+/// Red-check: leave the live value out of the decoration that is painted, and the source is not
+/// drawn.
+/// ```diff
+/// src/proxy/decorated_box.rs
+/// -                .map(|live| live.source().get());
+/// +                .and_then(|_| None);
+/// ```
+pub(super) fn harness_decorated_box_live_fill_and_border_repaint_without_layout() {
+    let (white, grey) = (Color::WHITE, Color::rgb(90, 90, 90));
+    let (blue, green) = (Color::rgb(0, 0, 255), Color::rgb(0, 255, 0));
+    let source = one_value(bordered(white, grey));
+    let mut run = RenderTester::mount(live_box(&source))
+        .with_constraints(loose(200.0))
+        .run_frame();
+    assert_eq!(drawn(&run, white, grey), (1, 1));
+    assert_eq!(drawn(&run, Color::BLACK, Color::BLACK), (0, 0));
+    assert_eq!(source.listeners(), 1);
+
+    let before = run.owner().counters();
+    assert!(set(&source, bordered(blue, green)));
+    run.pump();
+    let after = run.owner().counters();
+    assert_eq!(drawn(&run, blue, green), (1, 1));
+    assert_eq!(drawn(&run, white, grey), (0, 0));
+    assert_eq!(after.nodes_laid_out, before.nodes_laid_out);
+
+    assert!(set(
+        &source,
+        FillAndBorder {
+            fill: blue,
+            border: None
+        }
+    ));
+    run.pump();
+    assert_eq!(drawn(&run, blue, green), (1, 0), "the border goes");
+}
+
+/// A box given another source follows that one alone, and one given the source it has keeps its
+/// subscription; a fixed value ends it.
+///
+/// Red-check: compare two live values by anything but their source and field, and the box stays
+/// with the first one.
+pub(super) fn harness_decorated_box_swapped_live_value_follows_the_new_source() {
+    let first = one_value(bordered(Color::WHITE, Color::BLACK));
+    let blue = Color::rgb(0, 0, 255);
+    let second = one_value(bordered(blue, Color::BLACK));
+    let mut run = RenderTester::mount(live_box(&first))
+        .with_constraints(loose(200.0))
+        .run_frame();
+    let root = run.root();
+    let give = |run: &mut FrameRun, value: PaintValue<FillAndBorder>| {
+        let mut impact = RenderUpdateImpact::NONE;
+        update_render_object::<Mounted<RenderDecoratedBox>>(run.owner_mut(), root, |node| {
+            impact = node.update(
+                &mut RenderDecoratedBox::new(BoxDecoration::with_color(Color::BLACK))
+                    .with_fill_and_border(value),
+            );
+            impact
+        });
+        impact
+    };
+    assert!(give(&mut run, live(&first)).is_none(), "the same source");
+    assert_eq!(first.listeners(), 1);
+    assert_eq!(give(&mut run, live(&second)), RenderUpdateImpact::PAINT);
+    assert_eq!([first.listeners(), second.listeners()], [0, 1]);
+    run.pump();
+    assert_eq!(drawn(&run, blue, Color::BLACK), (1, 1));
+
+    let green = Color::rgb(0, 255, 0);
+    let fixed = PaintValue::Fixed(bordered(green, Color::BLACK));
+    assert_eq!(give(&mut run, fixed), RenderUpdateImpact::PAINT);
+    assert_eq!(second.listeners(), 0);
+    run.pump();
+    assert_eq!(drawn(&run, green, Color::BLACK), (1, 1));
+}

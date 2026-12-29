@@ -317,6 +317,7 @@ struct CheckboxColors {
 impl PaintedStyle for CheckboxColors {
     /// The box's fill, the mark's colour and the box's outline.
     type Painted = (Color, Color, BorderSide);
+    type Composed = ();
 
     const UNRESOLVED: Self::Painted = (
         Color::TRANSPARENT,
@@ -325,7 +326,7 @@ impl PaintedStyle for CheckboxColors {
     );
 
     /// `Error` is folded in here, since the controller never holds it.
-    fn resolve(&self, states: WidgetStates) -> Self::Painted {
+    fn resolve(&self, states: WidgetStates) -> (Self::Painted, ()) {
         let states = if self.is_error {
             states.with_state(WidgetState::Error)
         } else {
@@ -349,7 +350,7 @@ impl PaintedStyle for CheckboxColors {
             .and_then(|theme| theme.side.as_ref())
             .and_then(|property| property.resolve(&states))
             .unwrap_or_else(|| checkbox_default_side(scheme, states));
-        (fill, check, side)
+        ((fill, check, side), ())
     }
 }
 

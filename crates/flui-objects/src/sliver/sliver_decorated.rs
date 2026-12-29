@@ -114,6 +114,7 @@ impl RenderDecoratedSliver {
             paint_decoration(
                 ctx,
                 &self.decoration,
+                None,
                 rect,
                 DecorationPaintOptions::default(),
             );

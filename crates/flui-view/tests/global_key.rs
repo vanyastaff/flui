@@ -17,12 +17,11 @@ use flui_foundation::{ElementId, ValueKey, ViewKey};
 #[cfg(debug_assertions)]
 use flui_rendering::{PipelineCell, pipeline::PipelineOwner, protocol::BoxProtocol};
 use flui_view::__runtime::{BuildOwner, ElementTree};
-use flui_view::element::StatefulElement;
 use flui_view::{
     BoxedView, BuildContext, GlobalKey, IntoView, KeyLookup, StatefulView, StatelessView, View,
     ViewExt, ViewState,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::first_build::{BuildLog, Keyed, Row, Trees};
@@ -65,7 +64,7 @@ struct KeyedCounterState {
     /// Sentinel value seeded on `init_state` then mutated by tests. If
     /// the state migrates, the sentinel survives; if it's a fresh state,
     /// the default value `0` is observed.
-    sentinel: u64,
+    sentinel: Cell<u64>,
 }
 
 impl KeyedCounterState {
@@ -74,7 +73,7 @@ impl KeyedCounterState {
     }
 
     fn sentinel(&self) -> u64 {
-        self.sentinel
+        self.sentinel.get()
     }
 }
 
@@ -84,7 +83,7 @@ impl StatefulView for KeyedCounter {
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
         KeyedCounterState {
             count: self.initial,
-            sentinel: 0,
+            sentinel: Cell::new(0),
         }
     }
 }
@@ -152,29 +151,9 @@ fn fresh_tree() -> (Rc<RefCell<ElementTree>>, Rc<RefCell<BuildOwner>>) {
 
 /// Mutate the sentinel on the matching keyed element's state. Returns
 /// `true` if the state was reachable + mutated.
-fn set_sentinel(
-    tree: &Rc<RefCell<ElementTree>>,
-    key: &GlobalKey<KeyedCounterState>,
-    value: u64,
-) -> bool {
-    let KeyLookup::Mounted(id) = key.current_element() else {
-        return false;
-    };
-    let mut tree_guard = tree.borrow_mut();
-    let Some(node) = tree_guard.get_mut(id) else {
-        return false;
-    };
-    let element = node.element_mut();
-    let downcast: &mut StatefulElement<KeyedCounter> =
-        match (element as &mut dyn std::any::Any).downcast_mut::<StatefulElement<KeyedCounter>>() {
-            Some(e) => e,
-            None => return false,
-        };
-    let Some(state) = downcast.state_mut() else {
-        return false;
-    };
-    state.sentinel = value;
-    true
+fn set_sentinel(key: &GlobalKey<KeyedCounterState>, value: u64) -> bool {
+    key.with_current_state(|state| state.sentinel.set(value))
+        .is_some()
 }
 
 // ============================================================================
@@ -228,7 +207,7 @@ pub(crate) fn global_key_state_migrates_to_new_parent_slot() {
     owner.borrow_mut().build_scope(&mut tree.borrow_mut());
     // Make state mutation observable via sentinel.
     let _registry = flui_view::testing::activate_global_key_registry(&tree, &owner);
-    assert!(set_sentinel(&tree, &key, 0xCAFE_BABE));
+    assert!(set_sentinel(&key, 0xCAFE_BABE));
 
     // Soft-remove from parent A — should push to inactive,
     // not slab-remove.
@@ -337,7 +316,7 @@ impl StatefulView for OtherKeyedCounter {
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
         KeyedCounterState {
             count: 0,
-            sentinel: 0,
+            sentinel: Cell::new(0),
         }
     }
 }

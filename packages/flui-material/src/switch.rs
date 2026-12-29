@@ -269,6 +269,7 @@ struct SwitchStyle {
 
 impl PaintedStyle for SwitchStyle {
     type Painted = SwitchEnds;
+    type Composed = ();
 
     const UNRESOLVED: SwitchEnds = SwitchEnds {
         off: SwitchColors::NONE,
@@ -277,11 +278,12 @@ impl PaintedStyle for SwitchStyle {
 
     /// Both ends of the toggle, for the other states of `states`: the painter
     /// interpolates between them, so a toggle changes no colour here.
-    fn resolve(&self, states: WidgetStates) -> SwitchEnds {
-        SwitchEnds {
+    fn resolve(&self, states: WidgetStates) -> (Self::Painted, ()) {
+        let ends = SwitchEnds {
             off: self.resolve_end(states.without_state(WidgetState::Selected)),
             on: self.resolve_end(states.with_state(WidgetState::Selected)),
-        }
+        };
+        (ends, ())
     }
 }
 

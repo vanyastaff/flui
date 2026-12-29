@@ -926,7 +926,7 @@ impl MenuItem {
     }
 
     /// The item, first of a group of them where `starts` says so.
-    pub(super) fn group_start(mut self, starts: bool) -> Self {
+    pub(crate) fn group_start(mut self, starts: bool) -> Self {
         self.starts_group = starts;
         self
     }

@@ -124,8 +124,8 @@ left stale. `RenderToolbarItems` still clips its paint from such a flag (its gap
   offset), and `perform_layout` is `begin`, `lay_out`, `commit(ctx, ..)`; `paint` clips only
   when `clip(behavior, size)` is `Some`, and `describe_approximate_paint_clip` returns the same
   value for every child. The bool fields and their resets are gone.
-- **The public accessor stays.** `has_visual_overflow()` on each object returns the record's
-  bool, and `RenderAnimatedInset` gains one. Its meaning is unchanged where a layout succeeds;
+- **The public accessor stays.** `has_visual_overflow()` on an object that holds a record returns the record's
+  bool; a box written as its configuration (ADR-0521) has none. Its meaning is unchanged where a layout succeeds;
   after a layout that fails, that a descendant degraded or whose size the walk refused, it
   reports `true`, the state `begin` wrote. `flui-testing` reads it
   (`crates/flui-testing/src/widgets.rs`); `flui-rendering`'s `docs/TESTING.md` shows how a test

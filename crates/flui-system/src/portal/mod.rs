@@ -761,6 +761,7 @@ pub(crate) fn providers(reach: Reach) -> Providers {
         grants: Provision::provided(move |ctx: &ProviderContext<'_>| {
             Ok::<_, Unsupported>(Grants::new(grants::PortalGrants::new(grants(ctx)), ctx))
         }),
+        spelling: Provision::provided(crate::spelling::linux::provide),
         status_icons: Provision::provided(move |ctx: &ProviderContext<'_>| {
             let portal = status_icons(ctx);
             let app = portal.reach.borrow().app_id.clone();
