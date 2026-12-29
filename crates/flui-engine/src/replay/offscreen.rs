@@ -205,9 +205,7 @@ impl GpuReplay {
         }
 
         let offscreen = fold_layer_filter_chain(&layer.filters, layer.stage, content, ctx);
-        let beneath_a_segment =
-            (ctx.replay_resources.frame_graph()).layer_is_beneath_a_segment(layer.stage);
-        if beneath_a_segment {
+        if layer.shown_as.is_some() {
             return Ok(());
         }
 

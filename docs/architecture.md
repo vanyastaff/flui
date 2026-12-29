@@ -121,7 +121,7 @@ impl RenderBox for RenderCustomSingleChildLayoutBox {
 }
 ```
 
-A box of one child is moving to a second form, which has no arity and no `perform_layout`: a struct of what it is configured with, whose `Render::Children` names the kind of children and whose one `BoxLayout::layout` body lays the child out and answers every question about the size ([ADR-0521](adr/ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)). `RenderPadding` and `RenderAlign` are written so.
+A box of one child, or of several that it lays out in their order, is moving to a second form, which has no arity and no `perform_layout`: a struct of what it is configured with, whose `Render::Children` names the kind of children and whose one `BoxLayout::layout` body lays the children out and answers every question about the size ([ADR-0521](adr/ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)). `RenderPadding`, `RenderAlign` and, over two children, `RenderMask` are written so.
 
 ## ID Offset Pattern
 

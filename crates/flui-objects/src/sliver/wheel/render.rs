@@ -1,7 +1,7 @@
 //! [`RenderSliverWheel`]: lazily built items around a cylinder, each placed under its pose.
 
 use flui_foundation::Variable;
-use flui_foundation::geometry::{Axis, Matrix4, Offset, Rect, Size};
+use flui_foundation::geometry::{Axis, Matrix4, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_rendering::{
     RenderError, RenderUpdateImpact,
@@ -10,7 +10,7 @@ use flui_rendering::{
     lazy::{IndexBand, LazyDemand},
     parent_data::SliverMultiBoxAdaptorParentData,
     protocol::ChildLayout,
-    traits::{RenderSliver, SemanticsClip},
+    traits::RenderSliver,
 };
 
 use super::geometry::WheelGeometry;
@@ -386,13 +386,5 @@ impl RenderSliver for RenderSliverWheel {
 
     fn visits_child_for_semantics(&self, child_slot: usize, _size: Size) -> bool {
         self.shown.publishes(child_slot)
-    }
-
-    fn describe_approximate_paint_clip(&self, child_slot: usize, _size: Size) -> Option<Rect> {
-        self.shown.clip_of(child_slot)
-    }
-
-    fn describe_semantics_clip(&self, child_slot: usize, _size: Size) -> Option<SemanticsClip> {
-        self.shown.clip_of(child_slot).map(SemanticsClip::Bounds)
     }
 }

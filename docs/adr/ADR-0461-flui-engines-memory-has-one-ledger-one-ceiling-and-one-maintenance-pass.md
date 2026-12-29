@@ -134,7 +134,7 @@ Each charge has one class:
 - **Pinned:** what the open frame reads, the layer textures the pool lends it, and what every
   frame binds, the glyph atlas's pages at their first size.
 - **Cache:** what a later frame reuses and could rebuild: recordings, paths, images, the glyph
-  pages' growth past their first size, colour LUTs, 3D meshes, the still 3D scenes' images each
+  pages' growth past their first size, colour LUTs, 3D meshes and environment maps, the still 3D scenes' images each
   window keeps (ADR-0473), the clip masks of the last draws (ADR-0499 §6).
 - **Transient:** what only saves an allocation: the buffer and uniform pools, the gradient-stop
   ramp texture, the layer texture pool's idle textures, the 3D

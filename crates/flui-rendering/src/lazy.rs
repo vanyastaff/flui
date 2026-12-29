@@ -45,6 +45,7 @@
 //! }
 //! ```
 
+use flui_foundation::ShortSort as _;
 use std::fmt;
 use std::ops::Range;
 
@@ -415,7 +416,7 @@ impl<K: LazyKey> LazyDemand<K> {
         }
         let grew = self.declined.len() > held;
         if grew {
-            self.declined.sort_unstable();
+            self.declined.sort_short();
         }
         grew
     }
@@ -499,7 +500,7 @@ impl<'d, K: LazyKey> DemandPass<'d, K> {
             return false;
         }
         demand.named.retain(|&key| region.contains(key));
-        demand.named.sort_unstable();
+        demand.named.sort_short();
         demand.named.dedup();
         std::mem::swap(&mut demand.wanted, &mut demand.named);
         if demand.region != Some(region) {

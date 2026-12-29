@@ -2,6 +2,7 @@
 //! it leave in the window, after a frame in which that fraction crossed one
 //! of its thresholds.
 
+use flui_foundation::ShortSort as _;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -230,7 +231,7 @@ impl VisibilityThresholds {
             return Err(VisibilityThresholdsError::OutOfRange { threshold });
         }
         let mut sorted = thresholds.to_vec();
-        sorted.sort_by(f64::total_cmp);
+        sorted.sort_short_by(f64::total_cmp);
         sorted.dedup();
         Ok(Self(Rc::from(sorted)))
     }

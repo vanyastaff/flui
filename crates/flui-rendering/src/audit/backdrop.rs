@@ -19,6 +19,7 @@
 //! shape can make a text not checked, never judged against the wrong colour.
 
 use flui_foundation::RenderId;
+use flui_foundation::ShortSort as _;
 use flui_foundation::geometry::{Matrix4, Point, RRect, Rect};
 use flui_layer::{Chunk, Entry, EntryAddress, EntryIndex, Layer, SceneNodeId, SceneVersion};
 use flui_painting::paint::{BlendMode, ClipOp, Paint, PaintStyle};
@@ -794,6 +795,16 @@ impl Walk<'_> {
                         self.paint_other(Some(transform.transform_rect(&local)), &current);
                     }
                 }
+                DrawOp::MeshGradient { rect, mesh, .. } => {
+                    let unit = command.payload(*mesh).bounds();
+                    let local = Rect::from_ltrb(
+                        rect.left() + unit.left() * rect.width(),
+                        rect.top() + unit.top() * rect.height(),
+                        rect.left() + unit.right() * rect.width(),
+                        rect.top() + unit.bottom() * rect.height(),
+                    );
+                    self.paint_other(Some(transform.transform_rect(&local)), &current);
+                }
                 // Its sprites land where their own transforms put them: anywhere its clip leaves.
                 DrawOp::ImageRegion { .. } | DrawOp::Atlas { .. } => {
                     self.paint_other(None, &current);
@@ -1103,7 +1114,7 @@ fn intersect_unions(a: &[Rect<f64>], b: &[Rect<f64>]) -> SmallVec<[Rect<f64>; 4]
         .filter(|rect| !rect.is_empty())
         .collect();
     if out.len() > MAX_SURE_RECTS {
-        out.sort_by(|a, b| b.area().total_cmp(&a.area()));
+        out.sort_short_by(|a, b| b.area().total_cmp(&a.area()));
         out.truncate(MAX_SURE_RECTS);
     }
     out

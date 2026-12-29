@@ -254,7 +254,7 @@ impl FramePainter {
             blend: composite.group.blend(),
             filters,
             composite_clip: composite.clip,
-            ends_a_rect: false,
+            shown_as: None,
             shared: None,
             stage: None,
         }

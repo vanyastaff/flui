@@ -1,5 +1,7 @@
 //! One segment's draws added to another's, after the frame that recorded both is complete.
 
+use smallvec::SmallVec;
+
 use super::{
     CachedImageDraw, DrawSegment, ExternalImage, GradientRun, RecordedRun, ResidentMeshBatch,
     ScissorRegion, ShaderFill, TessellatedBatch,
@@ -56,6 +58,7 @@ const _: fn(&DrawSegment) = |segment| {
         resident_mesh_batches: _,
         runs: _,
         takes_stripes: _,
+        has_edges: _,
         // Told between the panes of a recording, which is over.
         parted: _,
         // Given when the frame is lowered.
@@ -147,6 +150,7 @@ impl DrawSegment {
         self.append_runs(other, &bases);
         self.append_geometry(other, stops);
         self.takes_stripes |= other.takes_stripes;
+        self.has_edges = (self.has_edges.zip(other.has_edges)).map(|(one, two)| one || two);
         true
     }
 
@@ -186,9 +190,9 @@ impl DrawSegment {
 
     /// The entry of the table each entry of `other`'s stands at here, `None` where the table has no
     /// room for all of them.
-    fn take_clips(&mut self, other: &Self) -> Option<Vec<u32>> {
+    fn take_clips(&mut self, other: &Self) -> Option<SmallVec<[u32; 16]>> {
         let held = self.clip_table.len();
-        let mut taken = vec![0];
+        let mut taken = SmallVec::from_slice(&[0]);
         for id in 1..other.clip_table.len() as u32 {
             let entry = other
                 .clip_table
@@ -298,7 +302,14 @@ impl DrawSegment {
                 bases.shadows,
             ),
         ] {
-            spans.extend_unbounded(more.iter().map(|span| ScissorRegion {
+            let mut more = more.iter().peekable();
+            // By the rule a recording goes by (`DrawSegment::push_scissor_span`).
+            if let Some(last) = spans.last_mut()
+                && let Some(first) = more.next_if(|first| first.scissor == last.scissor)
+            {
+                last.count += first.count;
+            }
+            spans.extend_unbounded(more.map(|span| ScissorRegion {
                 start: span.start + base as u32,
                 ..span.clone()
             }));

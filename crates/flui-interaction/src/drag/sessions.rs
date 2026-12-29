@@ -198,6 +198,9 @@ pub(crate) struct DragSessions {
     /// The session a keyboard or assistive cut or copy holds for the next
     /// paste: at most one per runtime, as a clipboard holds one content.
     pub(crate) held: Option<(usize, DragSessionId)>,
+    /// Set by `DragOwner::stop` so callbacks during teardown cannot admit new
+    /// presentations, sessions, or incoming offers.
+    pub(crate) stopped: bool,
 }
 
 impl DragSessions {
@@ -212,6 +215,7 @@ impl DragSessions {
             incoming: Vec::new(),
             offers: Vec::new(),
             held: None,
+            stopped: false,
         }
     }
 

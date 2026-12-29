@@ -459,7 +459,8 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
   composite ([ADR-0542]). What one pass alone touches comes from the attachments the 2D passes take in turn, which
   hold no memory on a tile-based GPU; what a later pass reads the scenes keep. The passes record on the encode
   worker, identical instances are drawn together, and the image of a still scene stays in the window's cache
-  ([ADR-0432], [ADR-0434], [ADR-0435], [ADR-0473]).
+  ([ADR-0432], [ADR-0434], [ADR-0435], [ADR-0473]). A metal mirrors the light's environment map, a cube the
+  application filtered and the engine uploads once ([ADR-0569]).
 
 ### Damage and the retained image
 
@@ -613,11 +614,11 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | Clips | [ADR-0489], [ADR-0499] |
 | Coverage and blending | [ADR-0057], [ADR-0103], [ADR-0527] |
 | Shapes, paths, shadows | [ADR-0427], [ADR-0428], [ADR-0466], [ADR-0512], [ADR-0515], [ADR-0520], [ADR-0555] |
-| Gradients | [ADR-0066], [ADR-0116], [ADR-0470], [ADR-0509], [ADR-0522], [ADR-0525] |
+| Gradients | [ADR-0066], [ADR-0116], [ADR-0470], [ADR-0509], [ADR-0522], [ADR-0525], [ADR-0571] |
 | Images | [ADR-0115], [ADR-0431], [ADR-0457], [ADR-0474], [ADR-0477], [ADR-0501], [ADR-0559] |
 | Text | [ADR-0067], [ADR-0309], [ADR-0413], [ADR-0416], [ADR-0430], [ADR-0471], [ADR-0476], [ADR-0528] |
 | Layers, filters, backdrops | [ADR-0099], [ADR-0230], [ADR-0437], [ADR-0447], [ADR-0468], [ADR-0506] |
-| 3D scenes | [ADR-0434], [ADR-0435], [ADR-0473], [ADR-0542] |
+| 3D scenes | [ADR-0434], [ADR-0435], [ADR-0473], [ADR-0542], [ADR-0569] |
 | External surfaces | [ADR-0444] |
 | Surfaces, colour, pacing, backends | [ADR-0063], [ADR-0244], [ADR-0256], [ADR-0356], [ADR-0404], [ADR-0462], [ADR-0495], [ADR-0500] |
 | Goldens | [ADR-0400] |
@@ -707,6 +708,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0522]: ../../docs/adr/ADR-0522-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md
 [ADR-0524]: ../../docs/adr/ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md
 [ADR-0525]: ../../docs/adr/ADR-0525-a-gradients-colours-are-even-points-a-pixel-mixes-two-of.md
+[ADR-0571]: ../../docs/adr/ADR-0571-a-mesh-gradient-is-its-points-on-the-gpu-and-the-vertex-stage-places-its-patches.md
 [ADR-0527]: ../../docs/adr/ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md
 [ADR-0528]: ../../docs/adr/ADR-0528-text-takes-the-stripes-of-its-display-where-its-place-is-opaque.md
 [ADR-0530]: ../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md
@@ -716,3 +718,4 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0555]: ../../docs/adr/ADR-0555-a-path-filled-by-an-image-or-a-program-is-the-tiles-a-solid-one-is.md
 [ADR-0559]: ../../docs/adr/ADR-0559-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md
 [ADR-0562]: ../../docs/adr/ADR-0562-a-recording-of-a-long-text-holds-the-lines-in-a-window-around-the-target.md
+[ADR-0569]: ../../docs/adr/ADR-0569-a-scene-reflects-an-environment-map-filtered-once-on-the-cpu-into-a-cube-of-one-level-for-each-roughness.md

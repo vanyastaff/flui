@@ -2,6 +2,7 @@
 //! was drawn from them, and how room is made on it and given back (ADR-0511).
 //! No GPU object is here; [`super::page_texture`] brings a texture to these.
 
+use flui_foundation::ShortSort as _;
 use std::cmp::Reverse;
 
 use smallvec::SmallVec;
@@ -244,7 +245,7 @@ impl Dropped {
         } else if !self.blocks.contains(&cells) {
             self.blocks.push(cells);
             self.blocks
-                .sort_by_key(|&[columns, rows]| Reverse(columns * rows));
+                .sort_short_by_key(|&[columns, rows]| Reverse(columns * rows));
         }
     }
 }
@@ -587,7 +588,7 @@ impl<K: Copy> Page<K> {
                 read.push((tile.read, id));
             }
         }
-        read.sort_unstable();
+        read.sort_short();
         let (mut count, mut room, mut texels) = (0, unread, 0);
         for (at, &(share, _)) in read.iter().enumerate() {
             if room >= wanted {
@@ -684,7 +685,7 @@ impl<K: Copy> Page<K> {
     fn shrink_to(&self, grid: Grid, before: DrawTick) -> Option<Shrink> {
         let room = grid.cells().saturating_sub((grid.cells() / 8).max(1));
         let mut newest_first: SmallVec<[(TileId, &Tile<K>); 64]> = self.held().collect();
-        newest_first.sort_by_key(|(_, tile)| Reverse(tile.read_at));
+        newest_first.sort_short_by_key(|(_, tile)| Reverse(tile.read_at));
         let mut shrink = Shrink {
             grid,
             moves: SmallVec::new(),
@@ -710,7 +711,7 @@ impl<K: Copy> Page<K> {
             }
         }
         // The large ones first, while there is a block of cells for them.
-        moving.sort_by_key(|(_, tile)| Reverse(tile.block.area()));
+        moving.sort_short_by_key(|(_, tile)| Reverse(tile.block.area()));
         for (id, tile) in moving {
             let Block { columns, rows, .. } = tile.block;
             match grid.free_place([columns, rows], taken) {
@@ -741,7 +742,7 @@ impl<K: Copy> Page<K> {
         let mut ages: SmallVec<[DrawTick; 64]> = std::iter::once(DrawTick::default())
             .chain(self.held().map(|(_, tile)| tile.read_at))
             .collect();
-        ages.sort_unstable();
+        ages.sort_short();
         // The later the bound, the more may go.
         let kept = ages.partition_point(|age| self.shrink_to(next, age.next()).is_none());
         ages.get(kept)

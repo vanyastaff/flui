@@ -65,8 +65,8 @@ fn drawn(
 /// A wheel without a fade is one pass whatever the turn: no pose costs an offscreen. With one, the
 /// items off the centre share a group, drawn into an offscreen of its own, and at most two more on
 /// the way to it share a second. At rest the pass that clears the page draws the group and the opaque
-/// item over it. On the way the page is cleared first, and as the group is as large as the page, which
-/// is as much as one segment may hold, it is composited alone and the rest in one more pass.
+/// item over it. On the way the group is as large as the page, which is as much as one segment may
+/// hold, so the rest is drawn in one more pass.
 #[test]
 fn a_wheel_frame_opens_an_offscreen_for_its_fade_alone() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -78,7 +78,7 @@ fn a_wheel_frame_opens_an_offscreen_for_its_fade_alone() {
         assert_eq!(passes, 1, "{eighths}/8 of the way, no fade");
         let (faded, passes) = drawn(&renderer, 0.5, offset);
         let offscreens = if eighths == 0 { 1 } else { 2 };
-        let on_the_page = if eighths == 0 { 1 } else { 3 };
+        let on_the_page = if eighths == 0 { 1 } else { 2 };
         assert_eq!(passes, offscreens + on_the_page, "{eighths}/8 of the way");
         // An item above the centre lets the white page through.
         assert_ne!(px(&opaque, 64, 30), WHITE, "precondition: an item is there");

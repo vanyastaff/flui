@@ -490,12 +490,12 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
         &mut ez_painter,
         |painter| {
             four_opaque_boxes(painter);
-            // A translucent layer holding two overlapping rects cannot be
-            // elided, so it ends the Early-Z segment at one sample and the
+            // A layer that is multiplied with the page is composited in a pass
+            // of its own, so it ends the Early-Z segment at one sample and the
             // following path opens its own four-sample pass.
             painter.save_layer(
                 Some(Rect::from_xywh(104.0, 8.0, 16.0, 16.0)),
-                &Paint::fill(Color::rgba(255, 255, 255, 128)),
+                &Paint::fill(Color::rgba(255, 255, 255, 128)).with_blend_mode(BlendMode::Multiply),
             );
             painter.draw_rect(
                 Rect::from_xywh(104.0, 8.0, 12.0, 12.0),

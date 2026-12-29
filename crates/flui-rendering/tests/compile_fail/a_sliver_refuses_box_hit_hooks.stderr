@@ -7,7 +7,7 @@ error[E0080]: evaluation panicked: a render object with a `clip`, a `hit_shape`,
  ::: src/layout/node.rs
   |
   | /             assert!(
-  | |                 T::HOOKS.clip.is_none()
+  | |                 matches!(T::HOOKS.cut, Cut::Nothing)
   | |                     && T::HOOKS.hit_shape.is_none()
   | |                     && T::HOOKS.hit_self.is_none()
 ... |
@@ -20,7 +20,7 @@ note: erroneous constant encountered
   |
   | /         const {
   | |             assert!(
-  | |                 T::HOOKS.clip.is_none()
+  | |                 matches!(T::HOOKS.cut, Cut::Nothing)
   | |                     && T::HOOKS.hit_shape.is_none()
 ... |
   | |             );
@@ -42,7 +42,7 @@ error[E0080]: evaluation panicked: a render object with a `clip`, a `hit_shape`,
  ::: src/layout/node.rs
   |
   | /             assert!(
-  | |                 T::HOOKS.clip.is_none()
+  | |                 matches!(T::HOOKS.cut, Cut::Nothing)
   | |                     && T::HOOKS.hit_shape.is_none()
   | |                     && T::HOOKS.hit_self.is_none()
 ... |
@@ -65,7 +65,7 @@ error[E0080]: evaluation panicked: a render object with a `clip`, a `hit_shape`,
  ::: src/layout/node.rs
   |
   | /             assert!(
-  | |                 T::HOOKS.clip.is_none()
+  | |                 matches!(T::HOOKS.cut, Cut::Nothing)
   | |                     && T::HOOKS.hit_shape.is_none()
   | |                     && T::HOOKS.hit_self.is_none()
 ... |
@@ -88,7 +88,7 @@ error[E0080]: evaluation panicked: a render object with a `clip`, a `hit_shape`,
  ::: src/layout/node.rs
   |
   | /             assert!(
-  | |                 T::HOOKS.clip.is_none()
+  | |                 matches!(T::HOOKS.cut, Cut::Nothing)
   | |                     && T::HOOKS.hit_shape.is_none()
   | |                     && T::HOOKS.hit_self.is_none()
 ... |
@@ -111,7 +111,7 @@ error[E0080]: evaluation panicked: a render object with a `clip`, a `hit_shape`,
  ::: src/layout/node.rs
   |
   | /             assert!(
-  | |                 T::HOOKS.clip.is_none()
+  | |                 matches!(T::HOOKS.cut, Cut::Nothing)
   | |                     && T::HOOKS.hit_shape.is_none()
   | |                     && T::HOOKS.hit_self.is_none()
 ... |
