@@ -1,4 +1,4 @@
-//! A gradient over a grid of points through the painter (ADR-0569): the segments it is recorded into,
+//! A gradient over a grid of points through the painter (ADR-0571): the segments it is recorded into,
 //! and what the most of it costs.
 
 use super::clip_frames::Stage;
@@ -85,4 +85,19 @@ fn a_mesh_of_many_patches_takes_fewer_steps() {
     assert!((1 << 19..=1 << 20).contains(&taken), "{taken} vertices");
     let few = vertices(&mesh(), 64.0);
     assert!((100..10_000).contains(&few), "{few} vertices");
+}
+
+/// A mesh over a box without area takes no room among the stops.
+#[test]
+fn a_mesh_over_nothing_records_nothing() {
+    let mut stage = Stage::new((64, 64));
+    let frame = stage.next_frame(|painter| {
+        for over in [(0.0, 20.0), (20.0, 0.0), (0.0, 0.0)] {
+            let over = Rect::from_xywh(4.0, 4.0, over.0, over.1);
+            painter.draw_mesh_gradient(&mesh(), over, &Paint::fill(Color::WHITE));
+        }
+        assert_eq!(painter.current_segment.current_gradient_stops.len(), 0);
+        assert!(painter.current_segment.shader_fills.is_empty());
+    });
+    frame.expect("the frame draws");
 }

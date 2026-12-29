@@ -1,4 +1,4 @@
-# ADR-0569: A mesh gradient is its points on the GPU, and the vertex stage places its patches
+# ADR-0571: A mesh gradient is its points on the GPU, and the vertex stage places its patches
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29

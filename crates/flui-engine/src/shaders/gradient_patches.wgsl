@@ -1,4 +1,4 @@
-// A gradient over a grid of coloured points (ADR-0569): the vertex stage reads the points out of the
+// A gradient over a grid of coloured points (ADR-0571): the vertex stage reads the points out of the
 // stops of the frame and places the vertices of each patch, so a draw carries no vertices at all.
 //
 // Prepended with `include/clip.wgsl` and what it reads, the gradient's stops at group 1 and

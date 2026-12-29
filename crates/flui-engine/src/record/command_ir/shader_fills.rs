@@ -139,7 +139,7 @@ pub(crate) enum ShaderFillGeometry {
     /// The tiles the path cache keeps at `slot`, whose pieces are its coverage (ADR-0555).
     Tiles(PlacedPath),
     /// The patches of a gradient over a grid of points, which lie in the bounds and are placed by
-    /// the vertex stage (ADR-0569).
+    /// the vertex stage (ADR-0571).
     Patches,
 }
 

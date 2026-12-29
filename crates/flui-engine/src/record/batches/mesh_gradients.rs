@@ -1,4 +1,4 @@
-//! A gradient over a grid of coloured points (`Canvas::draw_mesh_gradient`, ADR-0569): its points
+//! A gradient over a grid of coloured points (`Canvas::draw_mesh_gradient`, ADR-0571): its points
 //! as `gradient_patches.wgsl` reads them, and how finely the vertex stage cuts its patches.
 
 use std::iter::zip;

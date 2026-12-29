@@ -729,7 +729,7 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
         FRAGMENT_FOLDED,
         FRAGMENT_ISOLATED,
     ];
-    /// A gradient over a grid of coloured points (`pipelines::fragment_program`, ADR-0569).
+    /// A gradient over a grid of coloured points (`pipelines::fragment_program`, ADR-0571).
     GRADIENT_PATCHES = assembly![
         CLIP_CARRIED,
         gradient_lookup!(1, 0),
