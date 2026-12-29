@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
-use flui_platform::TargetPlatform;
+use flui_platform::{TargetPlatform, menu};
 
 use super::actions::ActionChain;
 use super::gesture_alternatives::{GestureCommand, MenuItem};
@@ -96,6 +96,37 @@ impl MenuEntry {
             }
         }
         commands
+    }
+
+    /// `entries` for a menu the system draws, each command as `draw` makes it
+    /// of those of [`commands`](Self::commands), one after another.
+    pub(crate) fn for_system<C>(
+        entries: &[Self],
+        draw: &mut dyn FnMut(&GestureCommand) -> menu::MenuCommand<C>,
+    ) -> Vec<menu::MenuEntry<C>> {
+        let mut drawn = Vec::with_capacity(entries.len());
+        let mut starts_group = false;
+        for entry in entries {
+            let next = match &entry.0 {
+                Entry::Separator => {
+                    starts_group = !drawn.is_empty();
+                    continue;
+                }
+                Entry::Command(command) => draw(command).into(),
+                Entry::Submenu(label, entries) => {
+                    let entries = Self::for_system(entries, draw);
+                    if entries.is_empty() {
+                        continue;
+                    }
+                    menu::MenuEntry::submenu(&**label, entries)
+                }
+            };
+            if std::mem::take(&mut starts_group) {
+                drawn.push(menu::MenuEntry::Separator);
+            }
+            drawn.push(next);
+        }
+        drawn
     }
 }
 

@@ -1,5 +1,5 @@
-//! What reaches the popups of this UI runtime's windows from outside them (ADR-0536 §4, §9): a
-//! report of a window, and a press in another window of the application.
+//! What reaches this UI runtime's windows from outside them: a report of a popup, a press in another
+//! window of the application (ADR-0536 §4, §9), and the system's menu bar (ADR-0557 §8, §9).
 
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, PresentationId};
@@ -23,13 +23,44 @@ impl UiRuntime {
         id: flui_foundation::PopupId,
         event: flui_platform::popup::PopupEvent,
     ) {
-        let Some(state) = self.presentations.get(presentation) else {
-            return;
-        };
-        let window = state.window_control.borrow().clone();
-        if let Some(window) = window {
+        if let Some(window) = self.window_of(presentation) {
             self.enter(|_| window.popup(id, event));
         }
+    }
+
+    /// The user did `event` in the system's menu bar with the menus of
+    /// `presentation`'s window: tell what gave them
+    /// ([`WindowHandle::claim_menu_bar`]), inside this UI runtime's owner scope.
+    ///
+    /// [`WindowHandle::claim_menu_bar`]: flui_view::WindowHandle::claim_menu_bar
+    pub fn handle_menu_bar(
+        &self,
+        presentation: PresentationId,
+        event: flui_platform::menu::MenuBarEvent,
+    ) {
+        if let Some(window) = self.window_of(presentation) {
+            self.enter(|_| window.menu_bar(event));
+        }
+    }
+
+    /// Whether entry `id` of those menus can be chosen now, as what gave them
+    /// answers. No where the presentation closed or its window has none.
+    #[must_use]
+    pub fn is_menu_entry_enabled(
+        &self,
+        presentation: PresentationId,
+        id: flui_platform::menu::MenuEntryId,
+    ) -> bool {
+        self.window_of(presentation)
+            .is_some_and(|window| self.enter(|_| window.is_menu_entry_enabled(id)))
+    }
+
+    fn window_of(
+        &self,
+        presentation: PresentationId,
+    ) -> Option<std::rc::Rc<flui_view::__runtime::WindowSource>> {
+        let state = self.presentations.get(presentation)?;
+        state.window_control.borrow().clone()
     }
 
     /// The popups open in the windows of this UI runtime but that of `pressed`: what a press there

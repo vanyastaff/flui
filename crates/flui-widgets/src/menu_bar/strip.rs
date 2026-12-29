@@ -29,6 +29,7 @@ use flui_view::{
     BoxedView, InheritedView, RebuildHandle, RebuildReason, WindowSubscription, impl_inherited_view,
 };
 
+use super::system::SystemBar;
 use super::{BarMenu, MenuBar, MenuBarStyle};
 use crate::anchored_box::AnchoredBox;
 use crate::interaction::actions::{ActionChain, EnclosingActions, chain_at};
@@ -50,7 +51,7 @@ use crate::{
 };
 
 /// What a mounted bar keeps, shared with its handlers.
-struct Bar {
+pub(super) struct Bar {
     session: Rc<MenuSession>,
     /// The navigator of the menus alone.
     navigator: NavigatorHandle,
@@ -66,6 +67,8 @@ struct Bar {
     moving: Cell<Option<Move>>,
     /// The actions the pages of the content call their own.
     marks: Rc<PageMarks>,
+    /// The system's menu bar, where the menus stand there and no strip is shown.
+    pub(super) system: Option<SystemBar>,
 }
 
 /// A move of the focus the bar makes itself.
@@ -102,7 +105,7 @@ impl User {
 }
 
 /// The keys bound to each command of each menu.
-type BoundKeys = Rc<[Box<[Vec<SingleActivator>]>]>;
+pub(super) type BoundKeys = Rc<[Box<[Vec<SingleActivator>]>]>;
 
 /// What the last build of the bar put together.
 struct Shown {
@@ -192,6 +195,19 @@ impl Bar {
         }));
     }
 
+    pub(super) fn primary_focus(&self) -> Option<Rc<FocusNode>> {
+        self.focus.borrow().primary_focus()
+    }
+
+    pub(super) fn shown_marks(&self) -> ShownMarks {
+        self.marks.shown()
+    }
+
+    /// The bindings at the bar's own place.
+    pub(super) fn own_chain(&self) -> Option<ActionChain> {
+        self.shown.borrow().chain.clone()
+    }
+
     fn watch_focus(self: &Rc<Self>) -> Subscription {
         let bar = Rc::downgrade(self);
         let focus = Rc::clone(&self.focus.borrow());
@@ -268,8 +284,6 @@ impl Bar {
             )
         };
         let entries = &menus.get(index)?.entries;
-        let user = self.user_node();
-        let at = user.as_ref().and_then(|node| chain_at(node));
 
         let nth = Cell::new(0);
         let menu = menu_items(entries.iter(), own.as_ref(), |_command| {
@@ -280,24 +294,11 @@ impl Bar {
         let pages = before
             .as_ref()
             .map_or_else(|| self.marks.shown(), |user| user.pages.clone());
-        // The focus on a scope is on no widget: what is inside comes first.
-        let scope = user.as_ref().filter(|node| node.is_scope());
-        let inside = scope.map_or_else(ShownMarks::default, |scope| pages.inside(scope));
+        let place = Place::new(self.user_node(), pages);
         let commands = menus.get(index)?.commands().enumerate();
         let items = menu.items.iter().zip(commands);
         let items = items.map(|(item, (entry, command))| {
-            let mut item = item.clone();
-            if let (Some(node), Some(at)) = (&user, &at) {
-                item = item.at_node(node, at);
-            }
-            let mark = inside.binding(item.intent_type()).or_else(|| {
-                // Bound nowhere below the bar: the page's own action counts.
-                let elsewhere = (!item.acts_at_node()).then_some(&pages);
-                elsewhere.and_then(|pages| pages.binding(item.intent_type()))
-            });
-            if let Some(mark) = mark {
-                item = item.at_mark(mark);
-            }
+            let mut item = place.of(item.clone());
             let could_run = before
                 .as_ref()
                 .and_then(|user| user.could_run(index, entry, command));
@@ -540,6 +541,9 @@ impl Bar {
     }
 
     fn strip_key(self: &Rc<Self>, event: &KeyEvent) -> KeyEventResult {
+        if self.system.is_some() {
+            return KeyEventResult::Ignored;
+        }
         let platform = self.shown.borrow().platform;
         let apple = matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS);
         let shows_menus = !self.shown.borrow().menus.is_empty();
@@ -614,6 +618,49 @@ impl Bar {
     }
 }
 
+/// Where an entry of the bar acts: at the node the user works at, or where
+/// nothing around that is bound to it, where the page says.
+pub(super) struct Place {
+    node: Option<(Rc<FocusNode>, ActionChain)>,
+    /// The marks in the scope that has the focus, where a scope has it.
+    inside: ShownMarks,
+    pages: ShownMarks,
+}
+
+impl Place {
+    pub(super) fn new(node: Option<Rc<FocusNode>>, pages: ShownMarks) -> Self {
+        // The focus on a scope is on no widget: what is inside comes first.
+        let scope = node.as_ref().filter(|node| node.is_scope());
+        let inside = scope.map_or_else(ShownMarks::default, |scope| pages.inside(scope));
+        let node = node.and_then(|node| {
+            let at = chain_at(&node)?;
+            Some((node, at))
+        });
+        Self {
+            node,
+            inside,
+            pages,
+        }
+    }
+
+    /// `item`, acting there.
+    pub(super) fn of(&self, mut item: MenuItem) -> MenuItem {
+        if let Some((node, at)) = &self.node {
+            item = item.at_node(node, at);
+        }
+        let mark = self.inside.binding(item.intent_type()).or_else(|| {
+            // Bound nowhere below the bar: the page's own action counts.
+            let elsewhere = (!item.acts_at_node()).then_some(&self.pages);
+            elsewhere.and_then(|pages| pages.binding(item.intent_type()))
+        });
+        let item = match mark {
+            Some(mark) => item.at_mark(mark),
+            None => item,
+        };
+        item.off_unbound()
+    }
+}
+
 /// The keys bound to each command of `menus` on `platform`, menu by menu. A
 /// key belongs to the first command that has it: no later one hears it, also
 /// where the first leaves its repeats.
@@ -655,7 +702,8 @@ impl StatefulView for MenuBar {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let navigator = NavigatorHandle::new(ctx.build_phase());
-        let bar = Rc::new(Bar {
+        let bar = Rc::new_cyclic(|bar| Bar {
+            system: SystemBar::claim(ctx, bar),
             session: Rc::new(MenuSession::watched_by(ctx.rebuild_handle())),
             navigator,
             focus: RefCell::new(ctx.focus_manager()),
@@ -736,22 +784,28 @@ impl ViewState<MenuBar> for MenuBarState {
 
     fn dispose(&mut self) {
         self.bar.focus.borrow().release_unfocused_keys(&self.keys);
+        if let Some(system) = &self.bar.system {
+            system.leave();
+        }
         self.bar.session.close_current();
         drop(self.bar.open.take());
     }
 
     fn build(&self, view: &MenuBar, ctx: &dyn BuildContext) -> impl IntoView {
         let strings = BoxedWidgetsLocalizations::of(ctx);
-        let menus = view.arranged(|menu| Rc::from(strings.menu_title(menu)));
+        let in_system = self.bar.system.is_some();
+        let menus = view.arranged(in_system, |menu| Rc::from(strings.menu_title(menu)));
         let chain = EnclosingActions::depend_on(ctx);
         let platform = PlatformConvention::of(ctx);
         let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
         let keys = bound_keys(&menus, platform);
         let outgoing = {
             let mut shown = self.bar.shown.borrow_mut();
-            let kept = menus.len().min(shown.titles.len());
+            // The system writes the titles of its own bar.
+            let count = if in_system { 0 } else { menus.len() };
+            let kept = count.min(shown.titles.len());
             let left_over = shown.titles.split_off(kept);
-            shown.titles.resize_with(menus.len(), || Title {
+            shown.titles.resize_with(count, || Title {
                 node: FocusNode::with_debug_label("menu title"),
                 anchor: SubtreeAnchor::new(),
             });
@@ -769,8 +823,12 @@ impl ViewState<MenuBar> for MenuBarState {
         let commands = menus.iter().flat_map(BarMenu::commands);
         let bound = keys.iter().flatten().cloned();
         self.unbound.report(commands.zip(bound), platform);
+        if in_system {
+            self.publish_after_the_frame();
+        }
         let titles: Vec<BoxedView> = menus
             .iter()
+            .filter(|_| !in_system)
             .enumerate()
             .map(|(index, menu)| self.title(index, menu, &view.style))
             .collect();
@@ -804,6 +862,31 @@ impl ViewState<MenuBar> for MenuBarState {
 }
 
 impl MenuBarState {
+    /// Give the system the menus just built: once the frame is through, since
+    /// one that is not leaves the bar as it was.
+    fn publish_after_the_frame(&self) {
+        let bar = Rc::downgrade(&self.bar);
+        let publish = move |_: &_| {
+            let Some(bar) = bar.upgrade() else {
+                return;
+            };
+            let (menus, keys) = {
+                let shown = bar.shown.borrow();
+                (Rc::clone(&shown.menus), Rc::clone(&shown.keys))
+            };
+            if let Some(system) = &bar.system {
+                system.publish(&menus, &keys);
+            }
+        };
+        let scheduled = self
+            .post_frame
+            .as_ref()
+            .map(|frame| frame.schedule(publish));
+        if !matches!(scheduled, Some(Ok(()))) {
+            tracing::debug!("a menu bar whose window is closing gives the system no menus");
+        }
+    }
+
     /// The strip beside its titles. A press there closes an open menu, as one
     /// on the content does: no barrier of the menu stands over the strip.
     fn backdrop(&self, surface: Color) -> impl IntoView + use<> {

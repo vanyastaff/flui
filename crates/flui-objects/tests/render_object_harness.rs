@@ -5359,6 +5359,133 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
     check(RenderAnimatedClipRSuperellipse::new, clip_superellipses_at);
 }
 
+/// A painter's ink follows a track until it rests, from the origin of the box whatever transform
+/// the painter left; then the painter is told and draws in the resting colour, though it states the
+/// same track. Where a painter panics as it is told, the other is told and both paint again. A
+/// bounded drawing and a canvas apart from a scene take the resting colour at once.
+///
+/// Red-check: leave the report out of a paint, and the tint stays.
+/// ```diff
+/// src/proxy/custom_paint.rs
+/// -            CustomPaintContext::paint_with(ctx, background.as_ref(), self.settled);
+/// +            CustomPaintContext::paint_with(ctx, background.as_ref(), None);
+/// ```
+/// Red-check: take the save and the restore out of `CustomPaintContext::draw_apart`, and the ink
+/// after the settled one stands at 5.
+/// Red-check: leave out the mark a panic would lose, and the painters are not painted again.
+/// ```diff
+/// src/proxy/custom_paint.rs
+///          let impact = flui_rendering::RenderUpdateImpact::PAINT;
+///          let mut failure = FirstPanic::new();
+///          for painter in [&self.painter, &self.foreground_painter]
+///              .into_iter()
+///              .flatten()
+///          {
+///              failure.contain(|| painter.motion_settled(at));
+///          }
+/// -        if failure.is_held()
+/// +        if false
+/// ```
+fn harness_custom_paint_states_the_track_of_a_painters_colour() {
+    use flui_layer::testing::inspect::tints_at;
+    use flui_layer::{ColorTrack, CubicBezier, CubicBezierTrack, TrackTime};
+
+    const INK: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
+
+    #[derive(Debug)]
+    struct Lamp {
+        track: ColorTrack,
+        bounded: bool,
+        told: Rc<std::cell::RefCell<Vec<TrackTime>>>,
+        fails: bool,
+    }
+    impl CustomPainter for Lamp {
+        fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+            let ink = |canvas: &mut Canvas, color| canvas.draw_rect(INK, &Paint::fill(color));
+            if self.bounded {
+                ctx.draw_within(INK, |ctx| ctx.draw_in_moving_color(&self.track, ink));
+            } else {
+                ctx.canvas().translate(5.0, 0.0);
+                ctx.draw_in_moving_color(&self.track, |canvas, color| {
+                    ink(canvas, color);
+                    canvas.translate(5.0, 0.0);
+                });
+                // Nothing of the above is left for what the painter draws next.
+                ctx.canvas().draw_rect(INK, &Paint::fill(Color::RED));
+            }
+        }
+        fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+            false
+        }
+        fn motion_settled(&self, at: TrackTime) {
+            self.told.borrow_mut().push(at);
+            assert!(!self.fails, "a painter fails as it is told");
+        }
+    }
+
+    let start = TrackTime::from_nanos(2_000_000_000);
+    let whole = Duration::from_millis(100);
+    let way = |from, to| {
+        CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, from, to)
+            .expect("a track")
+            .into()
+    };
+    let dims = ColorTrack::new([way(1.0, 0.0), way(0.0, 0.0), way(0.0, 0.0), way(1.0, 1.0)]);
+    let (half, end) = (start.saturating_add(whole / 2), start.saturating_add(whole));
+    let mount = |bounded: bool, fails: bool| {
+        let told = Rc::default();
+        let lamp = |fails| {
+            Rc::new(Lamp {
+                track: dims.clone(),
+                bounded,
+                told: Rc::clone(&told),
+                fails,
+            })
+        };
+        let object =
+            RenderCustomPaint::new(Some(lamp(fails)), Some(lamp(false)), Size::new(20.0, 20.0));
+        let run = RenderTester::mount(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(box_node(object)),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        (run, told)
+    };
+    let tints = |run: &FrameRun| tints_at(run.layer_tree().expect("a painted frame"), half);
+    let ink = |run: &FrameRun| {
+        (run.draw_list().iter())
+            .filter_map(|command| match &command.op {
+                DrawOp::Rect { rect, paint } => {
+                    let shown = command.transform.transform_rect(rect);
+                    Some((shown.left(), paint.color))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for fails in [false, true] {
+        let (mut run, told) = mount(false, fails);
+        assert_eq!(tints(&run), [dims.color_at(half); 2]);
+        let beside = |ink| [(0.0, ink), (0.0, Color::RED), (0.0, ink), (0.0, Color::RED)];
+        assert_eq!(ink(&run), beside(Color::WHITE));
+        assert_eq!(run.owner_mut().settle_tracks(half), 0, "on its way");
+        let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run.owner_mut().settle_tracks(end)
+        }));
+        assert_eq!(settled.is_err(), fails);
+        assert_eq!(*told.borrow(), [end; 2]);
+        run.pump();
+        assert_eq!(tints(&run), [], "the colour alone");
+        assert_eq!(ink(&run), beside(Color::BLACK));
+        assert_eq!(run.owner_mut().settle_tracks(end), 0, "told once");
+    }
+
+    let (run, _) = mount(true, false);
+    assert_eq!(tints(&run), []);
+    assert_eq!(ink(&run), [(0.0, Color::BLACK); 2]);
+}
+
 /// The colour of a container follows a track in its place until it rests, through two paints, one
 /// that states it and one that takes it off; without a colour there is nothing to draw it on.
 fn harness_container_states_the_track_of_its_colour() {
@@ -19642,6 +19769,10 @@ fn family_semantics() {
             (
                 "animated_backdrop_blur_states_its_sample_and_its_track",
                 harness_animated_backdrop_blur_states_its_sample_and_its_track,
+            ),
+            (
+                "custom_paint_states_the_track_of_a_painters_colour",
+                harness_custom_paint_states_the_track_of_a_painters_colour,
             ),
             (
                 "container_states_the_track_of_its_colour",

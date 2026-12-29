@@ -680,6 +680,7 @@ impl Popup {
                     is_enabled,
                     mark,
                     is_default,
+                    ..
                 } => {
                     label = menu_text(says);
                     item.fMask |= MIIM_ID | MIIM_STATE | MIIM_STRING;

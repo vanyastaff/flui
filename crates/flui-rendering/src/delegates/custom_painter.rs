@@ -8,6 +8,7 @@ use std::{any::Any, fmt::Debug};
 
 use flui_foundation::Listenable;
 use flui_foundation::geometry::{Offset, Size};
+use flui_layer::TrackTime;
 use flui_semantics::SemanticsRegion;
 
 use super::CustomPaintContext;
@@ -116,6 +117,14 @@ pub trait CustomPainter: Any + Debug {
     /// Defaults to `None` (a static painter that never self-invalidates).
     fn repaint(&self) -> Option<std::rc::Rc<dyn Listenable>> {
         None
+    }
+
+    /// The raster side drew each motion track the painter stated
+    /// ([`CustomPaintContext::draw_in_moving_color`]) that rests by `at`; the host paints again
+    /// after it. A painter that keeps its motion drops the run here, and a run stated since may
+    /// still be under way, so it compares with `at`.
+    fn motion_settled(&self, at: TrackTime) {
+        let _ = at;
     }
 
     /// Hit test at the given position.

@@ -152,7 +152,7 @@ pub use lifecycle::{
     HostNoticeSubscription, LifecycleClosed, LifecycleHandle, LifecycleSubscription,
 };
 pub use window_handle::{
-    PopupPlace, ScreenHold, ShowPopupError, WindowClosed, WindowHandle, WindowPopup,
+    PopupPlace, ScreenHold, ShowPopupError, WindowClosed, WindowHandle, WindowMenuBar, WindowPopup,
     WindowSubscription,
 };
 // Opening windows beyond the first, owned by the code that opens them

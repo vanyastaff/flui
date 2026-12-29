@@ -222,6 +222,7 @@ mod media_query_fields;
 mod menu_anchor;
 #[path = "menu_bar.rs"]
 mod menu_bar;
+mod menu_bar_system;
 #[path = "menu_entries.rs"]
 mod menu_entries;
 #[path = "menu_page_actions.rs"]
