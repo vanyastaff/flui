@@ -281,6 +281,12 @@ pub(super) struct ClipParts {
 /// A media type and its bytes.
 pub(super) type Media = (Mime, Arc<[u8]>);
 
+/// Whether `uri` names a file by its path; a scheme is written in either case.
+fn is_of_a_file(uri: &str) -> bool {
+    uri.get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+}
+
 /// The clip a write of `text` and the representations `beside` it makes, and
 /// the bytes among them, which a clip carries as URIs of their own. The last
 /// of a type stands for it. An empty text with something beside it is left
@@ -294,7 +300,7 @@ pub(super) fn parts_of(text: String, beside: Vec<TransferPayload>) -> (ClipParts
             parts.uris = uris
                 .into_iter()
                 .filter_map(|uri| match uri {
-                    TransferUri::Uri(uri) if !uri.starts_with("file:") => Some(uri),
+                    TransferUri::Uri(uri) if !is_of_a_file(&uri) => Some(uri),
                     _ => None,
                 })
                 .collect();

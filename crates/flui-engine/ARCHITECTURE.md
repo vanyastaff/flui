@@ -455,12 +455,13 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
 - **The frame's graph** (`FrameGraph` over `RenderGraph`, [ADR-0414], [ADR-0429]) orders the passes of filters,
   shadows, offscreens and blends before replay, and lends their textures. Clip masks and a blend's copy of its
   destination come from the pool instead.
-- **A 3D scene runs a plan of up to four passes**: a shadow map, the opaque draws, the translucent ones and their
+- **A 3D scene runs a plan of up to four passes**: its shadows, the opaque draws, the translucent ones and their
   composite ([ADR-0542]). What one pass alone touches comes from the attachments the 2D passes take in turn, which
   hold no memory on a tile-based GPU; what a later pass reads the scenes keep. The passes record on the encode
   worker, identical instances are drawn together, and the image of a still scene stays in the window's cache
   ([ADR-0432], [ADR-0434], [ADR-0435], [ADR-0473]). A metal mirrors the light's environment map, a cube the
   application filtered and the engine uploads once ([ADR-0569]).
+  Every light that casts a shadow draws it into tiles of one depth atlas, a point light into six ([ADR-0573]).
 
 ### Damage and the retained image
 
@@ -477,6 +478,7 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
   and `GpuContext::standing_image` lends the view. A frame of a new size is drawn into an image of its own, and the
   old one stays lent until that frame is committed. A fault leaves the image lent and its next frame whole; one a
   browser tells after the frame has the next frame drawn into another image.
+  A test's window is drawn this way too (`testing::WindowRenderers`, [ADR-0406] §5), over its scene's background.
 - **The present names the rectangles** the frame redrew, measured against the last present.
 - **A clear writes the window's background** ([ADR-0469]).
 
@@ -584,9 +586,10 @@ what is still held stays counted.
 | Slots on wgpu's no-op backend, with scripted acquisitions | a window's frame up to its present, and what each answer of its surface does to it |
 | `tests/window_present.rs`, on an X server of its own | what a window shows after a frame, over the driver's own swap chain: its pixels, its size, that it hears of a present before it, and the frame's time on the GPU (Linux) |
 | `src/tests`, with `testing` | pixels read back from a local adapter, against the exact area, a reference drawing or the general route |
+| `testing::WindowRenderer`, on a standing slot | the image a window keeps, against the same scene drawn by a renderer that kept nothing |
 | The `golden` target | a frame of each render domain, on the one adapter `goldens.toml` names |
 | `painter_warm_path_allocation`, `warm_frame_allocations` | that recording, graph and tick of a warm frame allocate nothing outside wgpu |
-| `perf` | the GPU work of a warm frame against its baseline |
+| `perf` | the GPU work of a warm frame, and what a window's renderer walks, records, replays and draws for a scene of 1 000 chunks, against their baselines |
 | `benches/` | where the thresholds of `region_cost` and `edge_rects` stand, and the time of a first frame |
 
 - `FLUI_REQUIRE_GPU=1` makes a missing adapter a failure instead of a skip; `WGPU_BACKEND` names the backend.
@@ -621,7 +624,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | 3D scenes | [ADR-0434], [ADR-0435], [ADR-0473], [ADR-0542], [ADR-0569] |
 | External surfaces | [ADR-0444] |
 | Surfaces, colour, pacing, backends | [ADR-0063], [ADR-0244], [ADR-0256], [ADR-0356], [ADR-0404], [ADR-0462], [ADR-0495], [ADR-0500] |
-| Goldens | [ADR-0400] |
+| Goldens, a test's window | [ADR-0400], [ADR-0406] |
 
 [ADR-0006]: ../../docs/adr/ADR-0006-c-ir-record-replay-seam.md
 [ADR-0057]: ../../docs/adr/ADR-0057-coverage-correct-blending-is-capability-gated.md
@@ -651,6 +654,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0388]: ../../docs/adr/ADR-0388-a-slot-frames-gpu-time-is-read-from-two-timestamp-passes.md
 [ADR-0400]: ../../docs/adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md
 [ADR-0404]: ../../docs/adr/ADR-0404-the-webs-webgl2-fallback-is-a-feature-an-application-names.md
+[ADR-0406]: ../../docs/adr/ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md
 [ADR-0413]: ../../docs/adr/ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md
 [ADR-0414]: ../../docs/adr/ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md
 [ADR-0416]: ../../docs/adr/ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md
@@ -719,3 +723,4 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0559]: ../../docs/adr/ADR-0559-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md
 [ADR-0562]: ../../docs/adr/ADR-0562-a-recording-of-a-long-text-holds-the-lines-in-a-window-around-the-target.md
 [ADR-0569]: ../../docs/adr/ADR-0569-a-scene-reflects-an-environment-map-filtered-once-on-the-cpu-into-a-cube-of-one-level-for-each-roughness.md
+[ADR-0573]: ../../docs/adr/ADR-0573-every-light-of-a-3d-scene-that-casts-a-shadow-draws-it-into-its-tiles-of-one-depth-atlas.md

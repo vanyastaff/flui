@@ -13,7 +13,7 @@ use flui_objects::RenderParagraph;
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
 use flui_painting::typography::{
-    InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextOverflow, TextSpan,
+    InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextOverflow, TextSpan, TextWrap,
 };
 use flui_painting::{DrawOp, TextLayoutError};
 use flui_rendering::constraints::BoxConstraints;
@@ -428,7 +428,7 @@ pub(super) fn harness_paragraph_places_a_child_after_a_truncated_one() {
         widget(),
         words(" z"),
     ])
-    .with_wrap(false)
+    .with_wrap(TextWrap::NoWrap)
     .with_max_lines(Some(1))
     .with_overflow(TextOverflow::StartEllipsis);
     let run = shown(text, chips.to_vec(), 120.0);
@@ -588,7 +588,7 @@ pub(super) fn harness_paragraph_dry_layout_includes_inline_children() {
 
 /// A child may take the width the paragraph may, whether its lines break or not, and any height.
 pub(super) fn harness_paragraph_bounds_a_child_by_its_own_width_when_it_does_not_wrap() {
-    for wrap in [true, false] {
+    for wrap in [TextWrap::Wrap, TextWrap::NoWrap] {
         for (width, taken) in [(80.0, 80.0), (f64::INFINITY, 200.0)] {
             let chip = Chip::new(200.0, 10.0);
             let asked = chip.asked();
@@ -597,9 +597,9 @@ pub(super) fn harness_paragraph_bounds_a_child_by_its_own_width_when_it_does_not
             assert_eq!(
                 asked.under.get(),
                 Some(BoxConstraints::new(0.0, width, 0.0, f64::INFINITY)),
-                "wrap {wrap} in {width}"
+                "{wrap:?} in {width}"
             );
-            assert_eq!(rect_of(&run, "c0").width(), taken, "wrap {wrap} in {width}");
+            assert_eq!(rect_of(&run, "c0").width(), taken, "{wrap:?} in {width}");
         }
     }
 }

@@ -248,6 +248,23 @@ impl<'ctx> ProvisionalProbe<'ctx> {
     pub(crate) fn provisional(&self) -> bool {
         self.events.get() > self.baseline
     }
+
+    /// Records on `state`, whose layout was just committed, whether that layout holds a builder
+    /// that was not built, by the events since the probe was taken.
+    ///
+    /// A relayout boundary is as large before the build as after it, and the mark of the build
+    /// stops there, so a node above that reads its size alone would not be laid out again to
+    /// publish what it held back. The events of its pass go no further, and it is marked for a
+    /// parent that reads its baseline (`RenderFlags::HOLDS_UNBUILT`).
+    pub(crate) fn settle<P: Protocol>(self, state: &crate::storage::RenderState<P>) {
+        let holds_unbuilt = self.provisional();
+        let ends_here = holds_unbuilt && state.is_relayout_boundary();
+        if ends_here {
+            self.events.set(self.baseline);
+        }
+        state.record_provisional_layout(holds_unbuilt && !ends_here);
+        state.record_holds_unbuilt(ends_here);
+    }
 }
 
 /// Where a node laid out by a walk records that it committed a demand: the pipeline's set of

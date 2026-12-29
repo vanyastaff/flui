@@ -10,12 +10,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use flui_protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
-use flui_protocol::method::{Authority, Method as _, ServedBy, SessionClose};
+use flui_protocol::method::{
+    AppLaunch, AppProcess, Authority, Method as _, ServedBy, SessionClose,
+};
+use flui_protocol::process::ProcessState;
 use flui_protocol::report::Report;
 use flui_protocol::session::{
-    ClientRole, Closed, Empty, Epoch, Holds, Qualified, RunMark, WindowHolds,
+    ClientRole, Closed, Empty, Epoch, Holds, LaunchParams, Qualified, RunMark, WindowHolds,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::calls::Call;
 use super::traces::Traces;
@@ -27,6 +30,12 @@ use crate::{Driver, Error, Interrupt};
 /// How long a call waits for an app that has not bound its endpoint yet (still building, or
 /// restarting), and for the driver's seat.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
+
+/// How long an app that was launched, and whose process did not end, has to serve its first connection.
+const STARTING: Duration = Duration::from_secs(120);
+
+/// How often a launch asks meanwhile whether the process ended.
+const LAUNCH_LOOK: Duration = Duration::from_secs(1);
 
 /// How long one try to connect takes at most, before the app's address is asked for again.
 const TRY: Duration = Duration::from_millis(500);
@@ -294,6 +303,9 @@ impl<H: Host> Session<H> {
         if row.name == SessionClose::NAME {
             return self.let_the_app_go();
         }
+        if row.name == AppLaunch::NAME {
+            return self.launch(arguments);
+        }
         if row.name == "session.holds" {
             return (self.holds(), News::default());
         }
@@ -337,14 +349,174 @@ impl<H: Host> Session<H> {
         }
     }
 
-    /// Closes the two connections, as `session.close` asks. The app releases what the calls left in it
-    /// and runs on, and the next call connects anew. A wait under way has a connection of its own, and
+    /// Has the host start the app, once none answers, and connects to it: what `app.launch` asks.
+    /// A person's own run is never replaced, and an app launched before ends by `session.close`.
+    fn launch(&mut self, arguments: &Arguments) -> (Outcome, News) {
+        let asked = Instant::now();
+        let params = self.launchable(arguments);
+        let let_go = params.is_ok();
+        let launched = params.and_then(|params| self.start_the_app(&params));
+        for role in ROLES {
+            // `call` adds the time since.
+            self.seats.of(role).last_call = asked;
+        }
+        if let_go {
+            // The handles of a run before went with it, and the model asked for the new one.
+            self.news.lost = None;
+        }
+        let news = News {
+            lost: self.news.lost.take(),
+            kept_in: self.news.kept_in.take(),
+            trace_failed: self.news.trace_failed.take(),
+            let_go,
+        };
+        (launched, news)
+    }
+
+    /// What to launch, where no app answers.
+    fn launchable(&mut self, arguments: &Arguments) -> Result<LaunchParams, ErrorObject> {
+        let params = serde_json::from_value(arguments.for_run(None)?).map_err(|why| {
+            let why = format!("the parameters of `app.launch` were not read: {why}");
+            ErrorObject::new(ErrorCode::InvalidArgument, why)
+        })?;
+        let answers = self.answers();
+        if self.interrupt.is_raised() {
+            // A try that was given up says nothing of the app.
+            return Err(crate::connection::not_sent(AppLaunch::NAME).to_wire());
+        }
+        if answers {
+            let why = "an app of this project runs already, and the other tools reach it: \
+                       `session_close` ends one that `app_launch` started, and one that a person \
+                       started is theirs to end";
+            return Err(ErrorObject::new(ErrorCode::Busy, why).retry(Retry::Never));
+        }
+        Ok(params)
+    }
+
+    fn start_the_app(&mut self, params: &LaunchParams) -> Outcome {
+        for role in ROLES {
+            self.close(role);
+        }
+        self.host.launch(params, &self.interrupt)?;
+        let role = self
+            .traces
+            .as_ref()
+            .map_or(ClientRole::Observer, Traces::role);
+        let attached = self
+            .dial_the_launched(role)
+            .and_then(|()| self.attached(role));
+        attached.map_err(|error| {
+            self.close(role);
+            let ended = self.last_words(&error);
+            // Nobody would end an app its caller was told did not start.
+            self.host.end_launched();
+            ended.unwrap_or(error)
+        })
+    }
+
+    /// Why the app just launched is `gone`, once its host heard of its end, which may be a moment after
+    /// the connection's.
+    fn last_words(&mut self, error: &ErrorObject) -> Option<ErrorObject> {
+        let deadline = Instant::now() + LAUNCH_LOOK;
+        while error.code == ErrorCode::Gone && !self.interrupt.is_raised() {
+            let ended = self.why_it_ended();
+            if ended.is_some() || Instant::now() >= deadline {
+                return ended;
+            }
+            thread::sleep(PAUSE);
+        }
+        None
+    }
+
+    /// Opens the connection of `role` to the app just started, which may take its time to serve one: a
+    /// page has yet to load. One whose process ended says so in its last words.
+    fn dial_the_launched(&mut self, role: ClientRole) -> Result<(), ErrorObject> {
+        let deadline = Instant::now() + STARTING;
+        loop {
+            let Err(error) = self.dial(role, AppLaunch::NAME, LAUNCH_LOOK) else {
+                return Ok(());
+            };
+            if self.interrupt.is_raised() || error.retry == Retry::Never {
+                return Err(error);
+            }
+            if let Some(ended) = self.why_it_ended() {
+                return Err(ended);
+            }
+            if Instant::now() >= deadline {
+                return Err(error);
+            }
+            thread::sleep(PAUSE);
+        }
+    }
+
+    /// Why the app just launched is no longer there, in its own last words; `None` where it runs, or
+    /// the host does not know.
+    fn why_it_ended(&mut self) -> Option<ErrorObject> {
+        let state = self
+            .host
+            .run(AppProcess::NAME, json!({}), &self.interrupt)
+            .ok()?;
+        let state: ProcessState = serde_json::from_value(state).ok()?;
+        if state.running {
+            return None;
+        }
+        let how = match (state.code, state.signal) {
+            (Some(code), _) => format!(" with code {code}"),
+            (None, Some(signal)) => format!(" by signal {signal}"),
+            (None, None) => String::new(),
+        };
+        let mut message = format!("the application was built, and its process ended{how}");
+        for line in &state.stderr {
+            message.push('\n');
+            message.push_str(line);
+        }
+        Some(ErrorObject::new(ErrorCode::Platform, message))
+    }
+
+    /// Whether an app answers where the host names one: any answer is one, a refusal too.
+    fn answers(&mut self) -> bool {
+        if ROLES.into_iter().any(|role| self.is_open(role)) {
+            return true;
+        }
+        let Ok(app) = self.host.app() else {
+            return false;
+        };
+        let role = ClientRole::Observer;
+        match Driver::connect(&app.endpoint, &app.token, role, TRY, &self.interrupt) {
+            Ok(_) => true,
+            Err(error) => {
+                !matches!(error, Error::Io(_) | Error::Protocol { .. }) && !is_gone(&error)
+            }
+        }
+    }
+
+    /// What the connection of `role`, just opened, is to.
+    fn attached(&mut self, role: ClientRole) -> Outcome {
+        let connection = self.seats.of(role).connection.as_mut();
+        let connection = connection.expect("BUG: it was dialed");
+        let run = connection.hello().epoch.mark();
+        let attached = connection
+            .interruptible(&self.interrupt, Driver::attached)
+            .map_err(|error| refusal(&error, run))?;
+        serde_json::to_value(attached)
+            .map(|value| Answer {
+                value,
+                image: None,
+                run: Some(run),
+            })
+            .map_err(|error| ErrorObject::new(ErrorCode::Platform, error.to_string()))
+    }
+
+    /// Closes the two connections, as `session.close` asks, and ends an app this server started. One
+    /// that ran already releases what the calls left in it and runs on, and the next call connects anew. A
+    /// wait under way has a connection of its own, and
     /// goes on.
     fn let_the_app_go(&mut self) -> (Outcome, News) {
         for role in ROLES {
             self.close(role);
         }
         self.news.lost.take_if(|lost| *lost == Lost::Connection);
+        self.host.end_launched();
         let answer = serde_json::to_value(Closed::default())
             .map(|value| Answer {
                 value,
@@ -472,7 +644,7 @@ impl<H: Host> Session<H> {
             // could not go again.
             if !self.is_open(*role) {
                 *role = self.role(row);
-                self.dial(*role, row.name)?;
+                self.dial(*role, row.name, CONNECT_WAIT)?;
             }
             let connection = self.seats.of(*role).connection.as_mut();
             let connection = connection.expect("BUG: it is open or was dialed above");
@@ -589,8 +761,13 @@ impl<H: Host> Session<H> {
     }
 
     /// Opens the connection of `role` for a call of `method`.
-    fn dial(&mut self, role: ClientRole, method: &str) -> Result<(), ErrorObject> {
-        let (connection, trace) = self.reach(role, method, CONNECT_WAIT)?;
+    fn dial(
+        &mut self,
+        role: ClientRole,
+        method: &str,
+        within: Duration,
+    ) -> Result<(), ErrorObject> {
+        let (connection, trace) = self.reach(role, method, within)?;
         self.seats.of(role).connection = Some(connection);
         self.news.kept_in = trace;
         Ok(())

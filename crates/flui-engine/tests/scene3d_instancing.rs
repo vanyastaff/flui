@@ -17,8 +17,8 @@ use flui_painting::{
     Canvas,
     paint::Image,
     scene3d::{
-        Camera3d, DirectionalLight3d, EnvironmentLight3d, EnvironmentMap, Mesh3d, MeshInstance3d,
-        PbrMaterial, PointLight3d, Scene3d, SpotLight3d,
+        AlphaMode, Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d,
+        EnvironmentMap, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d, Scene3d, SpotLight3d,
     },
     styling::Color,
 };
@@ -172,7 +172,7 @@ fn lit_quads(count: usize) -> flui_layer::Scene {
     let camera = Camera3d::perspective([0.0, 0.0, 3.0], [0.0, 0.0, 0.0], 50.0_f64.to_radians());
     let quad = Mesh3d::quad(0.05, 0.05);
     let opaque = PbrMaterial::from_color(Color::WHITE, 0.8);
-    let mut translucent = opaque.clone().alpha_blend(true);
+    let mut translucent = opaque.clone().alpha_mode(AlphaMode::Blend);
     translucent.base_color[3] = 0.5;
     let mut scene = Scene3d::new(camera)
         .with_lights(Vec::new())
@@ -352,4 +352,106 @@ fn a_face_turned_away_from_the_camera_draws_no_surface() {
         one + 5 * 6,
         "each further face adds its six levels"
     );
+}
+
+/// A lamp above a cube casts its shadows in one pass, whatever its number of tiles, and draws the
+/// cube only into the face that looks down at it; a warm frame creates no bind group.
+///
+/// Red-check: draw every mesh into every view, five calls more.
+/// ```diff
+/// src/replay/scene3d/shadows.rs
+/// -        !outside.contains(&true)
+/// +        true
+/// ```
+#[test]
+fn a_lamp_draws_its_shadows_in_one_pass_and_a_mesh_in_the_faces_that_see_it() {
+    let Some(gpu) = gpu_or_skip() else {
+        return;
+    };
+    let lit = |casts: bool| {
+        let lamp = PointLight3d::new([0.0, 3.0, 0.0], [1.0; 3], 9.0).shadows(casts);
+        let scene = Scene3d::new(Camera3d::default())
+            .with_lights(Vec::new())
+            .punctual_light(lamp)
+            .with_instance(MeshInstance3d::new(
+                Mesh3d::cube(1.0),
+                PbrMaterial::from_color(Color::WHITE, 0.5),
+                Matrix4::IDENTITY,
+            ));
+        let mut canvas = Canvas::new();
+        canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), scene);
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        let scene = builder.build();
+        let mut painter = painter(&gpu);
+        let _ = frame(&gpu, &mut painter, &scene);
+        let (work, warm_groups) = frame(&gpu, &mut painter, &scene);
+        assert_eq!(warm_groups, 0, "a warm frame creates no bind group");
+        work
+    };
+    let (without, with) = (lit(false), lit(true));
+    assert_eq!(with.render_passes, without.render_passes + 1, "{with:?}");
+    assert_eq!(with.draws, without.draws + 1, "{with:?}");
+}
+
+/// `count` cards side by side; those of one picture draw in one call. The picture of card `n` is
+/// `pictures[n % pictures.len()]`.
+fn card_row(count: usize, pictures: &[Image]) -> flui_layer::Scene {
+    let mut cards = CardScene3d::new();
+    for index in 0..count {
+        #[expect(clippy::cast_precision_loss, reason = "a few cards")]
+        let place = Matrix4::translation(index as f64 * 10.0 - 100.0, 0.0, 0.0);
+        let picture = pictures[index % pictures.len()].clone();
+        cards = cards.with_card(Card3d::from_image(picture, 8.0, 8.0, place));
+    }
+    let mut canvas = Canvas::new();
+    canvas.draw_card_scene3d(Rect::from_xywh(0.0, 0.0, 256.0, 256.0), cards);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    builder.build()
+}
+
+/// Twenty cards that show one picture draw in the call one card draws in and bind the group it
+/// binds, and a warm frame of them creates no bind group. Cards that take turns between two
+/// pictures draw one by one, from the two groups kept for them.
+///
+/// Red-check: make a group for every card, or give each a run of its own.
+/// ```diff
+/// src/replay/scene3d/bindings.rs
+/// -        if let Some(cached) = self.cards.get_mut(card) {
+/// +        if let Some(cached) = self.cards.get_mut(card).filter(|_| false) {
+/// ```
+/// ```diff
+/// src/replay/scene3d/card_batches.rs
+/// -            Some(run) if run.group == group && run.double_sided == double_sided => {
+/// +            Some(run) if run.group == group && run.double_sided != double_sided => {
+/// ```
+#[test]
+fn cards_of_one_picture_draw_in_one_call_from_a_kept_bind_group() {
+    let Some(gpu) = gpu_or_skip() else {
+        return;
+    };
+    let pictures = [90, 200].map(|level| Image::from_rgba8(2, 2, vec![level; 16]));
+    let frames = |count: usize, pictures: &[Image]| {
+        let mut painter = painter(&gpu);
+        let row = card_row(count, pictures);
+        let (_, cold) = frame(&gpu, &mut painter, &row);
+        let (work, warm) = frame(&gpu, &mut painter, &row);
+        (work, cold, warm)
+    };
+    let (one, cold, warm) = frames(1, &pictures[..1]);
+    assert_eq!((cold, warm), (1, 0), "groups of one card");
+    let (twenty, cold, warm) = frames(20, &pictures[..1]);
+    assert_eq!(
+        (cold, warm),
+        (1, 0),
+        "groups of twenty cards of one picture"
+    );
+    assert_eq!(twenty.draws, one.draws);
+    assert_eq!(twenty.bind_group_binds, one.bind_group_binds);
+    assert_eq!(twenty.bind_group_creations, one.bind_group_creations);
+
+    let (turns, cold, warm) = frames(20, &pictures);
+    assert_eq!((cold, warm), (2, 0), "groups of cards of two pictures");
+    assert_eq!(turns.draws, one.draws + 19);
 }

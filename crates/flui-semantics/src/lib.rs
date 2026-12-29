@@ -60,6 +60,7 @@ mod configuration;
 mod document_selection;
 mod identity;
 mod inspect;
+mod native_view;
 mod node;
 mod numeric_range;
 mod owner;
@@ -100,6 +101,7 @@ pub use collection::{
 pub use configuration::{DeclaredCustomAction, ForcedMerge, SemanticsConfiguration};
 pub use document_selection::{DocumentPosition, DocumentSelection};
 pub use identity::AccessibilityNodeId;
+pub use native_view::grafted_native_view;
 pub use node::SemanticsNode;
 pub use numeric_range::{NumericRange, NumericRangeError};
 pub use owner::{
@@ -107,7 +109,7 @@ pub use owner::{
     SemanticsDiagnostic, SemanticsOwner, SemanticsUpdateCallback, TextRunsWithheld, TreeDefect,
     report_diagnostic,
 };
-pub use properties::{HeadingLevel, SemanticsSortKey};
+pub use properties::HeadingLevel;
 pub use reading_order::reading_order;
 pub use regions::{
     InterleavedRegion, SemanticsIdentityExhausted, SemanticsIdentitySource, SemanticsRegion,

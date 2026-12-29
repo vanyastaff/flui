@@ -78,213 +78,214 @@ impl Schedule {
 pub(crate) fn compile_graph(
     textures: &[TextureNode],
     passes: &[PassNode],
+    reads: &[TextureHandle],
     scratch: &mut CompileScratch,
     out: &mut Schedule,
 ) -> Result<(), CompileError> {
     out.clear();
-    let tex_count = textures.len();
-    let pass_count = passes.len();
-    if pass_count == 0 {
+    if passes.is_empty() {
         return Ok(());
     }
-
-    for pass in passes {
-        for &read_tex in &pass.reads {
-            if (read_tex.0 as usize) >= tex_count {
-                return Err(CompileError::InvalidTexture(read_tex));
-            }
-        }
-        for cw in &pass.color_writes {
-            if (cw.target.0 as usize) >= tex_count {
-                return Err(CompileError::InvalidTexture(cw.target));
-            }
-        }
-    }
-
-    scratch.last_writer.clear();
-    scratch.last_writer.resize(tex_count, None);
-    scratch.pred_edges.clear();
-    scratch.pred_ranges.clear();
-
-    let push_pred = |pred: usize, edge_start: usize, pred_edges: &mut Vec<usize>| {
-        if !pred_edges[edge_start..].contains(&pred) {
-            pred_edges.push(pred);
-        }
+    let declared = Declared {
+        textures,
+        passes,
+        reads,
     };
+    declared.check_handles()?;
+    scratch.link_passes(declared)?;
+    scratch.cull_passes(declared);
+    scratch.note_touches(declared);
+    scratch.schedule_passes(declared, out);
+    scratch.place_transients(declared, out);
+    Ok(())
+}
 
-    // Build RAW (write -> read) and WAW (write -> write) predecessor edges in
-    // declaration order; every recorded predecessor index is strictly below `pass_idx`.
-    for (pass_idx, pass) in passes.iter().enumerate() {
-        let edge_start = scratch.pred_edges.len();
-        for &read_tex in &pass.reads {
-            if pass.color_writes.iter().any(|cw| cw.target == read_tex) {
-                return Err(CompileError::CycleDetected);
-            }
-            let slot = read_tex.0 as usize;
-            if let Some(writer) = scratch.last_writer[slot] {
-                push_pred(writer, edge_start, &mut scratch.pred_edges);
-            } else if matches!(textures[slot].kind, TextureBacking::Transient(_)) {
-                return Err(CompileError::UnwrittenTransient(read_tex));
-            }
-        }
+/// A graph as it was declared.
+#[derive(Clone, Copy)]
+struct Declared<'a> {
+    textures: &'a [TextureNode],
+    passes: &'a [PassNode],
+    reads: &'a [TextureHandle],
+}
 
-        let mut record_write = |slot: usize| {
-            if let Some(prev_writer) = scratch.last_writer[slot]
-                && prev_writer != pass_idx
-            {
-                push_pred(prev_writer, edge_start, &mut scratch.pred_edges);
-            }
-            scratch.last_writer[slot] = Some(pass_idx);
-        };
-
-        for cw in &pass.color_writes {
-            record_write(cw.target.0 as usize);
-        }
-        scratch
-            .pred_ranges
-            .push(edge_start..scratch.pred_edges.len());
+impl<'a> Declared<'a> {
+    /// The textures `pass` reads.
+    fn reads(self, pass: &PassNode) -> &'a [TextureHandle] {
+        &self.reads[pass.reads.clone()]
     }
 
-    // Backwards dead-pass culling from exported textures in one reverse pass.
-    scratch.live_pass.clear();
-    scratch.live_pass.resize(pass_count, false);
-
-    for (tex_idx, tex) in textures.iter().enumerate() {
-        if matches!(tex.kind, TextureBacking::Imported { exported: true })
-            && let Some(writer) = scratch.last_writer[tex_idx]
-        {
-            scratch.live_pass[writer] = true;
-        }
+    /// The textures `pass` reads, then those it writes.
+    fn touches(self, pass: &'a PassNode) -> impl Iterator<Item = TextureHandle> + 'a {
+        let writes = pass.color_writes.iter().map(|write| write.target);
+        self.reads(pass).iter().copied().chain(writes)
     }
 
-    for pass_idx in (0..pass_count).rev() {
-        if scratch.live_pass[pass_idx] {
-            let range = scratch.pred_ranges[pass_idx].clone();
-            for &pred in &scratch.pred_edges[range] {
-                scratch.live_pass[pred] = true;
-            }
-        }
+    fn is_transient(self, slot: usize) -> bool {
+        matches!(self.textures[slot].kind, TextureBacking::Transient(_))
     }
 
-    // Surviving passes execute in declaration order: replay encodes passes in
-    // the order the lowering declared them, and liveness, aliasing and
-    // load/store synthesis below hold for that order.
-    scratch.first_touch_step.clear();
-    scratch.first_touch_step.resize(tex_count, None);
-    scratch.last_touch_step.clear();
-    scratch.last_touch_step.resize(tex_count, None);
-
-    let mut exec_step = 0usize;
-    for (pass_idx, pass) in passes.iter().enumerate() {
-        if !scratch.live_pass[pass_idx] {
-            continue;
-        }
-        let mut note_touch = |tex: TextureHandle| {
-            let slot = tex.0 as usize;
-            if scratch.first_touch_step[slot].is_none() {
-                scratch.first_touch_step[slot] = Some(exec_step);
-            }
-            scratch.last_touch_step[slot] = Some(exec_step);
-        };
-        for &read_tex in &pass.reads {
-            note_touch(read_tex);
-        }
-        for cw in &pass.color_writes {
-            note_touch(cw.target);
-        }
-        exec_step += 1;
+    fn check_handles(self) -> Result<(), CompileError> {
+        (self.passes.iter().flat_map(|pass| self.touches(pass)))
+            .find(|texture| texture.0 as usize >= self.textures.len())
+            .map_or(Ok(()), |texture| Err(CompileError::InvalidTexture(texture)))
     }
+}
 
-    scratch.has_initialized.clear();
-    scratch.has_initialized.resize(tex_count, false);
-
-    for (pass_idx, pass) in passes.iter().enumerate() {
-        if !scratch.live_pass[pass_idx] {
-            continue;
-        }
-        let step = out.passes.len();
-        let mut color_attachments = SmallVec::new();
-        for cw in &pass.color_writes {
-            let slot = cw.target.0 as usize;
-            let load = if let Some(color) = cw.clear_color {
-                wgpu::LoadOp::Clear(color)
-            } else if !scratch.has_initialized[slot]
-                && matches!(textures[slot].kind, TextureBacking::Transient(_))
-            {
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-            } else {
-                wgpu::LoadOp::Load
-            };
-            scratch.has_initialized[slot] = true;
-
-            let store = match textures[slot].kind {
-                TextureBacking::Imported { exported: true } => wgpu::StoreOp::Store,
-                TextureBacking::Imported { exported: false } | TextureBacking::Transient(_) => {
-                    let needed_later =
-                        scratch.last_touch_step[slot].is_some_and(|last_touch| last_touch > step);
-                    if needed_later {
-                        wgpu::StoreOp::Store
-                    } else {
-                        wgpu::StoreOp::Discard
-                    }
+impl CompileScratch {
+    /// Builds the edges from each pass to those before it whose texture it reads or writes over, in
+    /// declaration order: every predecessor's index is below the pass's own.
+    fn link_passes(&mut self, declared: Declared<'_>) -> Result<(), CompileError> {
+        self.last_writer.clear();
+        self.last_writer.resize(declared.textures.len(), None);
+        self.pred_edges.clear();
+        self.pred_ranges.clear();
+        for (pass_idx, pass) in declared.passes.iter().enumerate() {
+            let edge_start = self.pred_edges.len();
+            for &read in declared.reads(pass) {
+                if pass.color_writes.iter().any(|write| write.target == read) {
+                    return Err(CompileError::CycleDetected);
                 }
-            };
-            color_attachments.push(CompiledColorAttachment {
-                target: cw.target,
-                load,
-                store,
+                let slot = read.0 as usize;
+                if let Some(writer) = self.last_writer[slot] {
+                    self.add_predecessor(writer, edge_start);
+                } else if declared.is_transient(slot) {
+                    return Err(CompileError::UnwrittenTransient(read));
+                }
+            }
+            for write in &pass.color_writes {
+                let before = self.last_writer[write.target.0 as usize].replace(pass_idx);
+                if let Some(writer) = before.filter(|&writer| writer != pass_idx) {
+                    self.add_predecessor(writer, edge_start);
+                }
+            }
+            self.pred_ranges.push(edge_start..self.pred_edges.len());
+        }
+        Ok(())
+    }
+
+    /// Adds `pred` to the edges of the pass whose edges begin at `edge_start`, once.
+    fn add_predecessor(&mut self, pred: usize, edge_start: usize) {
+        if !self.pred_edges[edge_start..].contains(&pred) {
+            self.pred_edges.push(pred);
+        }
+    }
+
+    /// Marks the passes an exported texture depends on, in one walk from the last pass back.
+    fn cull_passes(&mut self, declared: Declared<'_>) {
+        self.live_pass.clear();
+        self.live_pass.resize(declared.passes.len(), false);
+        for (texture, writer) in declared.textures.iter().zip(&self.last_writer) {
+            if matches!(texture.kind, TextureBacking::Imported { exported: true })
+                && let Some(writer) = *writer
+            {
+                self.live_pass[writer] = true;
+            }
+        }
+        for pass_idx in (0..declared.passes.len()).rev() {
+            if self.live_pass[pass_idx] {
+                let range = self.pred_ranges[pass_idx].clone();
+                for &pred in &self.pred_edges[range] {
+                    self.live_pass[pred] = true;
+                }
+            }
+        }
+    }
+
+    /// Notes the first and the last step that touches each texture. The passes that are left run in
+    /// declaration order: replay encodes passes in the order the lowering declared them, and
+    /// liveness, aliasing and the load and store operations hold for that order.
+    fn note_touches(&mut self, declared: Declared<'_>) {
+        for touched in [&mut self.first_touch_step, &mut self.last_touch_step] {
+            touched.clear();
+            touched.resize(declared.textures.len(), None);
+        }
+        let live = (declared.passes.iter().zip(&self.live_pass)).filter(|(_, live)| **live);
+        for (step, (pass, _)) in live.enumerate() {
+            for texture in declared.touches(pass) {
+                let slot = texture.0 as usize;
+                self.first_touch_step[slot].get_or_insert(step);
+                self.last_touch_step[slot] = Some(step);
+            }
+        }
+    }
+
+    /// Schedules the passes that are left, each with what its attachments load and store.
+    fn schedule_passes(&mut self, declared: Declared<'_>, out: &mut Schedule) {
+        self.has_initialized.clear();
+        self.has_initialized.resize(declared.textures.len(), false);
+        for (pass_idx, pass) in declared.passes.iter().enumerate() {
+            if !self.live_pass[pass_idx] {
+                continue;
+            }
+            let step = out.passes.len();
+            let color_attachments = (pass.color_writes.iter())
+                .map(|write| {
+                    let slot = write.target.0 as usize;
+                    let has_content = std::mem::replace(&mut self.has_initialized[slot], true)
+                        || !declared.is_transient(slot);
+                    let load = match write.clear_color {
+                        Some(color) => wgpu::LoadOp::Clear(color),
+                        None if has_content => wgpu::LoadOp::Load,
+                        None => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    };
+                    let is_exported = matches!(
+                        declared.textures[slot].kind,
+                        TextureBacking::Imported { exported: true }
+                    );
+                    let is_needed_later =
+                        self.last_touch_step[slot].is_some_and(|last| last > step);
+                    CompiledColorAttachment {
+                        target: write.target,
+                        load,
+                        store: if is_exported || is_needed_later {
+                            wgpu::StoreOp::Store
+                        } else {
+                            wgpu::StoreOp::Discard
+                        },
+                    }
+                })
+                .collect::<SmallVec<_>>();
+            out.passes.push(CompiledPass {
+                id: PassId(pass_idx as u32),
+                label: pass.label,
+                kind: pass.kind,
+                color_attachments,
             });
         }
-
-        out.passes.push(CompiledPass {
-            id: PassId(pass_idx as u32),
-            label: pass.label,
-            kind: pass.kind,
-            color_attachments,
-        });
     }
 
-    for (tex_idx, tex) in textures.iter().enumerate() {
-        if !matches!(tex.kind, TextureBacking::Transient(_)) {
-            continue;
-        }
-        let (Some(first_step), Some(last_step)) = (
-            scratch.first_touch_step[tex_idx],
-            scratch.last_touch_step[tex_idx],
-        ) else {
-            continue;
-        };
-        out.transients.push(LivenessInterval {
-            texture: TextureHandle(tex_idx as u32),
-            first_step,
-            last_step,
-            physical_slot: usize::MAX,
-        });
-    }
-
-    out.transients
-        .sort_unstable_by_key(|interval| interval.first_step);
-    scratch.physical_slots.clear();
-    for interval in &mut out.transients {
-        let TextureBacking::Transient(desc) = textures[interval.texture.0 as usize].kind else {
-            unreachable!("BUG: only transient textures enter out.transients");
-        };
-        if let Some((slot_idx, (_, busy_until))) = scratch
-            .physical_slots
-            .iter_mut()
-            .enumerate()
-            .find(|(_, (slot_desc, busy_until))| {
-                *slot_desc == desc && *busy_until < interval.first_step
-            })
+    /// Places each transient texture in a physical one of its description that is free from its first
+    /// step on, a new one where none is.
+    fn place_transients(&mut self, declared: Declared<'_>, out: &mut Schedule) {
+        for (texture, (first, last)) in
+            (self.first_touch_step.iter().zip(&self.last_touch_step)).enumerate()
         {
-            *busy_until = interval.last_step;
-            interval.physical_slot = slot_idx;
-        } else {
-            let slot_idx = scratch.physical_slots.len();
-            scratch.physical_slots.push((desc, interval.last_step));
-            interval.physical_slot = slot_idx;
+            if let (true, Some(first_step), Some(last_step)) =
+                (declared.is_transient(texture), *first, *last)
+            {
+                out.transients.push(LivenessInterval {
+                    texture: TextureHandle(texture as u32),
+                    first_step,
+                    last_step,
+                    physical_slot: usize::MAX,
+                });
+            }
+        }
+        out.transients
+            .sort_unstable_by_key(|interval| interval.first_step);
+        self.physical_slots.clear();
+        for interval in &mut out.transients {
+            let kind = declared.textures[interval.texture.0 as usize].kind;
+            let TextureBacking::Transient(desc) = kind else {
+                unreachable!("BUG: only transient textures enter out.transients");
+            };
+            let free = (self.physical_slots.iter())
+                .position(|(held, busy_until)| *held == desc && *busy_until < interval.first_step);
+            interval.physical_slot = free.unwrap_or(self.physical_slots.len());
+            if free.is_none() {
+                self.physical_slots.push((desc, interval.last_step));
+            }
+            self.physical_slots[interval.physical_slot].1 = interval.last_step;
         }
     }
-
-    Ok(())
 }

@@ -16,7 +16,9 @@ mod animated_backdrop_blur;
 mod animated_blur;
 mod animated_clip;
 mod animated_container;
+pub(crate) mod animated_decorated_box;
 mod animated_lerp;
+pub(crate) mod animated_mesh_gradient;
 mod animated_opacity;
 mod animated_padding;
 mod animated_positioned;
@@ -29,6 +31,7 @@ pub(crate) mod implicitly_animated;
 mod logical_length;
 mod property_motion;
 mod repeating_motion;
+mod sent_motion;
 mod ticker_mode;
 mod tracked_motion;
 
@@ -40,7 +43,9 @@ pub use animated_clip::{
     AnimatedClip, AnimatedClipRRect, AnimatedClipRSuperellipse, AnimatedClipState,
 };
 pub use animated_container::{AnimatedContainer, AnimatedContainerState};
+pub use animated_decorated_box::{AnimatedDecoratedBox, AnimatedDecoratedBoxState};
 pub use animated_lerp::{AnimatedLerp, AnimatedLerpState};
+pub use animated_mesh_gradient::{AnimatedMeshGradient, AnimatedMeshGradientState};
 pub use animated_opacity::{AnimatedOpacity, AnimatedOpacityState};
 pub use animated_padding::{AnimatedPadding, AnimatedPaddingState};
 pub use animated_positioned::{AnimatedPositioned, AnimatedPositionedState};

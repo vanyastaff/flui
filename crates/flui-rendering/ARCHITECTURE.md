@@ -81,7 +81,7 @@ including a phase transition. The `hit_test_matrix` retains coordinate behavior.
 
 A subtree returns semantic fragments together with a preceding-sibling barrier.
 Assembly clears earlier contributions in presentation order before applying
-reading-order keys. Transparent wrappers forward the barrier; a formed boundary
+the reading ranks. Transparent wrappers forward the barrier; a formed boundary
 consumes its descendant barriers and forwards only its own directive. Filtered
 callback captures remain in the assembly operation's existing custody until the
 phase ends. A subtree whose barrier is not what it was is assembled together with
@@ -89,17 +89,15 @@ its siblings. `a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary`
 checks published content, updates and stale platform action refusal through real
 widgets. See ADR-0226.
 
-### Reading-order keys are resolved before fragment folding
+### Siblings stand by their reading rank, then as declared
 
-Semantics assembly stably orders keyed sibling fragments by group name and
-finite numeric order before merging labels or forming explicit children.
-Unkeyed fragments follow keyed ones and retain their declarative order. Signed
-zeroes compare equally. A keyed subtree is always assembled with its siblings, in
-declarative order, so removing or equalizing keys cannot retain an
-obsolete sorted order. Non-finite keys reject the draft before identity
-reservation or publication. The widget consumer
-`semantics_sort_keys_reorder_published_siblings_after_local_updates` and rendering
-row `nonfinite_reading_order_is_refused_before_publication` pin these contracts.
+The walk puts what the children of a node contribute in the order of `RenderObject::reading_rank`,
+lowest first, and equal ranks by slot, after the barriers are resolved and before it merges labels or
+forms explicit children (ADR-0575). The rank compares the
+direct children of one parent, so a wrapper that forms no node cannot pass it on. A kept subtree
+stands only while its rank is the recorded one. `PipelineOwner::reading_place` walks up over the same
+ranks and slots, with semantics on or off, for Tab. The widget consumer
+`reading_ranks_reorder_published_siblings_after_local_updates` and `tests/reading_rank.rs` pin both.
 
 ### A wrapper of one passed-through child is its configuration
 
@@ -219,6 +217,7 @@ baselines. A layout's read that crosses a relayout boundary records, in the
 owner's `BaselineReads`, the box asked and the line it answered. After a
 relayout root's walk the pipeline reads the line again for each recorded box on
 the root's forwarding chain and marks the parent of each box whose line moved,
+or was read over a `LayoutBuilder` that had not run,
 so the boundary stops a mark only from readers whose line held
 (`baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader`).
 [ADR-0433](../../docs/adr/ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)
@@ -899,14 +898,18 @@ Two things this costs, both deliberate:
    `FragmentOp::PushTransform` inside `paint`**: only the field is patchable. A box whose
    clip lies outside its matrix has both fields, since the fixed nesting puts the transform
    innermost: `RenderFittedBox` states them by the hooks `clip` and `present`.
-2. **A translation at rest keeps the no-layer fast path** (`paint_effects`
-   reports no transform, `paint` applies a plain child offset), so the fork
+2. **A translation at rest keeps the no-layer fast path**: `paint_effects`
+   reports no transform and `RenderObject::own_move` says how far the whole node is shown from
+   where it lies, which the paint walk adds to the node's place. `drawn_transform` and
+   `apply_paint_transform` compose it by default, so no render object adds it to a draw call or a
+   child's offset. The move is the innermost of the node's own effects, as a transform is: a clip or
+   a group of the node stays where the node lies. So the fork
    between a layer and an offset is a layer-count change and the setters report
    `PAINT` across it, as they do across singular and non-singular. A transform
    states its motion with its matrix (`PaintTransform`, `Motion`, ADR-0425 §2),
    and a moving translation keeps its layer, because patching it on every frame
-   is cheaper than repainting the moved subtree; `flui-objects`'
-   `transform_owns_layer` owns the fork. This is what keeps a static
+   is cheaper than repainting the moved subtree; `PaintTransform::needs_layer`,
+   `move_without_layer` and `is_collapsed` own the fork. This is what keeps a static
    `Transform.translate` from paying for a layer.
 
 **Tests:** pixel equivalence against a forced repaint,
@@ -1675,6 +1678,21 @@ the glyphs. The walk keeps its own stack.
 
 **Test.** `text_contrast.rs` in `tests/`.
 
+### Where an element stands is measured on what is drawn, and taken apart by who placed it
+
+**Rule.** `PipelineOwner::standing` (ADR-0582) takes its boxes from the last frame's commands, each
+given to the render object that recorded it (`audit::backdrop::drawn_by_each`, the walk of the
+contrast audit), and its causes from the laid-out boxes as the window shows them
+(`presented_nodes`). A distance between two centres is the sum, over the steps up the tree, of a
+child's centre from its parent's, so the terms add up whatever paints or transforms in between and a
+render object an application writes needs no code for it.
+`PipelineOwner::labels_off_centre`, the rule `off_centre` (ADR-0238 §10), judges by the same reading, and
+only against a box the control draws or fills: a laid-out box nobody sees, such as
+the room for a finger around a tab, has no middle to be off.
+
+**Test.** `scenario_layout` in `flui-testing`: `the_terms_add_up_however_the_wrappers_nest`,
+`an_odd_gap_names_what_keeps_it`; `screen_audit`: `a_label_off_the_middle_of_its_control_is_found`.
+
 ### Multi-source design references in this crate
 
 The structural shape of individual components in this crate is designed for Rust and informed by several Rust-side references:
@@ -2024,7 +2042,7 @@ The paint walk mints each painted node's `TextSource` the same way and passes it
 `paint_raw` into its `PaintContext`, whose `text()` lends it only when the render object asks,
 so a render object can shape in paint what it draws. `CustomPainter::paint` receives a
 `CustomPaintContext` (`src/delegates/custom_paint_context.rs`) that `RenderCustomPaint` builds
-from its own `PaintContext`: the canvas, the size and the node's text loan. The painter's canvas is
+from its own `PaintContext`: the canvas, the size, the device pixel ratio and the node's text loan. The painter's canvas is
 taken from the recorder, in a save of its own, when it is first used, so one that bounds all it draws
 (`CustomPaintContext::draw_within`) costs a hidden row no canvas and no shaping. A painter that draws
 a chart label lays a `TextPainter` out through it, as Flutter's painter does in
@@ -2266,8 +2284,8 @@ restoration.
 At the node hook the walk inverts `hit_test_transform` once: the inverse goes
 onto the result (`HitTestResult::with_inverse_transform`) and maps the
 position, so the node's `hit_test` receives its position in the transformed
-space. `RenderTransform`, `RenderContainer` and
-`RenderAnimatedTransform` hit-test that position directly and invert nothing;
+space. `RenderTransform`, `RenderAnimatedTransform` and a configuration shown through a matrix (the
+hook `transform`, as `RenderContainer` has) hit-test that position directly and invert nothing;
 an animated transform reads its sample once per visit, in `hit_test_transform`.
 
 The default `RenderBox::hit_test` follows the arity: a leaf is hit inside its

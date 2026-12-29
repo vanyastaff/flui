@@ -576,6 +576,7 @@ impl ViewState<TextField> for MaterialTextFieldState {
                 InputDecorator::new(decoration)
                     .focused(focused)
                     .child_names_itself()
+                    .hint_wraps(!view.lines.is_one() && !view.obscure_text)
                     .is_empty(is_empty)
                     .child(editable),
             )

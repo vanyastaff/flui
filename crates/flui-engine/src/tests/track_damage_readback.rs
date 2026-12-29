@@ -7,18 +7,27 @@ use std::time::Duration;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{
-    Corners, Edges, Matrix4, Offset, Point, RRect, RSuperellipse, Rect,
+    Corners, DevicePixelRatio, Edges, Matrix4, Offset, Point, RRect, RSuperellipse, Rect,
 };
 use flui_layer::{
     BackdropFilterLayer, BlurTrack, BoundaryContent, Chunk, ClipMotion, ClipRRectLayer,
     ClipSuperellipseLayer, ClipTrack, ColorFilterLayer, ColorTrack, ContentBuilder, CubicBezier,
-    CubicBezierTrack, DamageRegion, Effect, FullReason, ImageFilterLayer, LayerClip, MotionTrack,
+    CubicBezierTrack, DamageRegion, DecorationMotionLayer, DecorationTrack, Effect, FullReason,
+    ImageFilterLayer, LayerClip, LayerFilter, LensTrack, MeshMotionLayer, MeshTrack, MotionTrack,
     OpacityLayer, RoundedShape, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring,
     SpringTrack, SurfaceKey, TrackTime, TransformLayer, TransformTrack,
 };
-use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, TileMode};
+use flui_painting::paint::{
+    BlendMode, Clip, FilterLength, GlassLens, ImageFilter, Paint, TileMode,
+};
 use flui_painting::typography::{TextSpan, TextStyle};
-use flui_painting::{Canvas, styling::Color};
+use flui_painting::{
+    Canvas,
+    styling::{
+        Border, BorderRadius, BorderRadiusExt, BorderSide, BorderStyle, BoxDecoration, BoxShadow,
+        Color, DecorationPaintOptions, Gradient, LinearGradient, MeshGradient,
+    },
+};
 
 use crate::frame::damage::FramePlan;
 use crate::tests::retained_capture::RetainedCapture;
@@ -441,7 +450,7 @@ fn inked(writer: &mut SceneWriter<'_>, color: Color, word: bool) -> Arc<Chunk> {
 /// is the frame that draws the same ink in the colour of that time, to the pixel.
 ///
 /// Red-check: read `color_filter()` in place of `color_filter_at` where the dispatcher enters the
-/// layer, and nothing moves; leave the ink its own colour in `try_elide_opacity_segment`, and it
+/// layer, and nothing moves; leave the ink its own colour in `fade` (`painter/opacity_elision.rs`), and it
 /// is white.
 #[test]
 fn a_tick_of_a_colour_draws_its_ink_in_that_colour() {
@@ -567,6 +576,38 @@ fn a_tick_of_glass_draws_what_a_full_frame_does() {
             let blur = BlurTrack::with_tile_mode(curve(from, to), TileMode::Mirror);
             let pane = Rect::from_xywh(x, 410.0, 50.0, 40.0);
             let glass = BackdropFilterLayer::new(blur, BlendMode::SrcOver, pane);
+            content.push_effect(Effect::from(glass), RenderId::new(1), 0);
+            content.pop_effect();
+        });
+    }
+}
+
+/// A pane whose corners, bevel and light move, over a blur that stands still and over one that moves
+/// and settles before it.
+///
+/// Red-check: leave the lens out of `BackdropFilterLayer::moves_between`, or show `rest` in `lens_at`.
+#[test]
+fn a_tick_of_a_lens_draws_what_a_full_frame_does() {
+    let still = GlassLens::new(4.0).bevel(FilterLength::new(4.0));
+    let lens = LensTrack::still(still)
+        .try_sent(GlassLens::new(f64::INFINITY), START, curve(1.0, 0.0))
+        .expect("a run");
+    let clear = LayerFilter::from(ImageFilter::blur(FilterLength::ZERO));
+    let brief = Duration::from_millis(40);
+    let brief = CubicBezierTrack::try_new(CubicBezier::LINEAR, START, brief, 6.0, 0.0)
+        .expect("a curve track");
+    for filter in [
+        clear,
+        BlurTrack::with_tile_mode(brief.into(), TileMode::Mirror).into(),
+    ] {
+        tick_to_rest(1, |content, writer| {
+            for bar in 0..6 {
+                let bar = Rect::from_xywh(300.0 + 20.0 * f64::from(bar), 400.0, 10.0, 80.0);
+                content.chunk(fill(11, writer, bar, Color::WHITE));
+            }
+            let pane = Rect::from_xywh(300.0, 410.0, 110.0, 60.0);
+            let glass = BackdropFilterLayer::new(filter.clone(), BlendMode::SrcOver, pane)
+                .with_lens(Some(lens.clone()));
             content.push_effect(Effect::from(glass), RenderId::new(1), 0);
             content.pop_effect();
         });
@@ -717,5 +758,165 @@ fn a_tick_of_sides_holds_the_corners_that_stand() {
     let card = LayerClip::from(opens.at_rest());
     for clips in [[card.clone(), opens.clone()], [opens, card]] {
         tick_clips(1, Matrix4::IDENTITY, page, &clips, Clip::AntiAlias);
+    }
+}
+
+/// Boxes whose decoration moves: a fill that becomes a gradient under a border and a shadow, on its
+/// way back from a change of mind, and one that goes to nothing at all.
+///
+/// Red-check: record the decoration at rest in place of the one at the tick, and nothing moves; bound
+/// the layer by its box, and what is left of the shadow of the tick before stays.
+#[test]
+fn a_tick_of_a_decoration_draws_what_a_full_frame_does() {
+    let plain = BoxDecoration::with_color(Color::WHITE);
+    let shadow = |across| BoxShadow::new(Color::RED, Offset::new(across, 20.0), 8.0, 4.0);
+    let side = BorderSide::new(Color::GREEN, 9.0, BorderStyle::Solid).with_stroke_align(1.0);
+    let ramp = [Color::BLUE, Color::GREEN];
+    let lit = BoxDecoration::with_gradient(Gradient::Linear(LinearGradient::diagonal(ramp)))
+        .set_border(Some(Border::all(side)))
+        .set_border_radius(Some(BorderRadius::circular(24.0)))
+        .set_box_shadow(Some(vec![shadow(40.0)]));
+    let sent = |from: &BoxDecoration, to: &BoxDecoration| {
+        DecorationTrack::still(from.clone())
+            .try_sent(to.clone(), START, curve(1.0, 0.0))
+            .expect("a fade")
+    };
+    // Half of its way is over at the start.
+    let (zero, whole) = (TrackTime::ZERO, Duration::from_millis(10));
+    let there = CubicBezierTrack::try_new(CubicBezier::LINEAR, zero, whole, 1.0, 0.0);
+    let turned = DecorationTrack::still(plain.clone())
+        .try_sent(lit.clone(), zero, there.expect("a curve track"))
+        .expect("a fade")
+        .try_sent(
+            plain.set_box_shadow(Some(vec![shadow(-40.0)])),
+            START,
+            curve(1.0, 0.0),
+        )
+        .expect("a fade");
+    let midway = turned.decoration_at(START);
+    assert!(midway.border.is_some() && midway.gradient.is_some());
+    let boxes = [
+        (turned, Rect::from_xywh(150.0, 100.0, 160.0, 120.0)),
+        (
+            sent(&lit, &BoxDecoration::new()),
+            Rect::from_xywh(700.0, 800.0, 100.0, 60.0),
+        ),
+    ];
+    let ratio = DevicePixelRatio::ONE;
+    let moving = |content: &mut ContentBuilder, writer: &mut SceneWriter<'_>| {
+        for (owner, (track, rect)) in (1..).zip(&boxes) {
+            let layer = DecorationMotionLayer::new(track.clone(), *rect, ratio);
+            let reach = layer.reach();
+            content.push_effect(Effect::from(layer), RenderId::new(owner), 0);
+            content.chunk(fill(10 + owner, writer, reach, Color::TRANSPARENT));
+            content.pop_effect();
+        }
+    };
+    tick_to_rest(2, moving);
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let picture = |write: &dyn Fn(&mut ContentBuilder, &mut SceneWriter<'_>), at| {
+        let mut owner = SceneOwner::new();
+        let root = owner.current().root();
+        let _first = publish(&mut owner, root, write);
+        let scene = Scene::from_version(owner.current().clone());
+        let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        let first = DamageRegion::Full(FullReason::FirstFrame);
+        draw(&mut capture, &scene, first, at);
+        capture.read_rgba().expect("readback")
+    };
+    for at in [after(40), TrackTime::REST] {
+        let still = picture(
+            &|content, writer| {
+                for (owner, (track, rect)) in (1..).zip(&boxes) {
+                    let mut canvas = Canvas::new();
+                    let options = DecorationPaintOptions::default();
+                    let shown = track.decoration_at(at);
+                    shown.paint(&mut canvas, *rect, ratio, options);
+                    content.chunk(Arc::new(Chunk::new(
+                        RenderId::new(10 + owner),
+                        0,
+                        writer.next_content_version().expect("a content version"),
+                        canvas.finish(),
+                    )));
+                }
+            },
+            at,
+        );
+        assert!(
+            picture(&moving, at) == still,
+            "at {at:?}: another decoration"
+        );
+    }
+}
+
+/// Two boxes of a mesh gradient, one of whose points goes across and whose colours turn over, one
+/// on its way back from a change of mind.
+///
+/// Red-check: draw the mesh a command names where a layer moves it, or keep the recording of a
+/// chunk under such a layer, and nothing moves.
+#[test]
+fn a_tick_of_a_mesh_draws_what_a_full_frame_does() {
+    let mesh = |color, x| {
+        MeshGradient::try_even(3, [Color::BLUE, color, Color::WHITE].repeat(3))
+            .expect("three rows of three")
+            .with_point_at(1, 1, Point::new(x, 0.5))
+    };
+    let track = MeshTrack::still(mesh(Color::RED, 0.1))
+        .try_sent(mesh(Color::GREEN, 0.9), START, curve(1.0, 0.0))
+        .and_then(|track| track.try_sent(mesh(Color::RED, 0.4), START, curve(1.0, 0.0)))
+        .expect("one grid");
+    let boxes = [
+        Rect::from_xywh(100.0, 100.0, 160.0, 120.0),
+        Rect::from_xywh(700.0, 800.0, 200.0, 60.0),
+    ];
+    let gradient = |owner, writer: &mut SceneWriter<'_>, mesh: &MeshGradient, rect| {
+        let mut canvas = Canvas::new();
+        canvas.with_clip_rect(rect, |canvas| {
+            canvas.draw_mesh_gradient(mesh, rect, &Paint::fill(Color::WHITE));
+        });
+        Arc::new(Chunk::new(
+            RenderId::new(owner),
+            0,
+            writer.next_content_version().expect("a content version"),
+            canvas.finish(),
+        ))
+    };
+    let stand_in = MeshGradient::try_even(2, [Color::BLACK; 4]).expect("two rows of two");
+    let moving = |content: &mut ContentBuilder, writer: &mut SceneWriter<'_>| {
+        for (owner, rect) in (1..).zip(boxes) {
+            let layer = Effect::from(MeshMotionLayer::new(track.clone()));
+            content.push_effect(layer, RenderId::new(owner), 0);
+            content.chunk(gradient(10 + owner, writer, &stand_in, rect));
+            content.pop_effect();
+        }
+    };
+    tick_to_rest(2, moving);
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let picture = |write: &dyn Fn(&mut ContentBuilder, &mut SceneWriter<'_>), at| {
+        let mut owner = SceneOwner::new();
+        let root = owner.current().root();
+        let _first = publish(&mut owner, root, write);
+        let scene = Scene::from_version(owner.current().clone());
+        let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        let first = DamageRegion::Full(FullReason::FirstFrame);
+        draw(&mut capture, &scene, first, at);
+        capture.read_rgba().expect("readback")
+    };
+    for at in [after(40), TrackTime::REST] {
+        let still = picture(
+            &|content, writer| {
+                for (owner, rect) in (1..).zip(boxes) {
+                    content.chunk(gradient(10 + owner, writer, &track.mesh_at(at), rect));
+                }
+            },
+            at,
+        );
+        assert!(picture(&moving, at) == still, "at {at:?}: another mesh");
     }
 }

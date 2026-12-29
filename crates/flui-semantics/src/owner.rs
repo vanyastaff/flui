@@ -10,7 +10,7 @@ use std::{
 
 use flui_foundation::geometry::Rect;
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{RenderId, SemanticsId};
+use flui_foundation::{NativeViewId, RenderId, SemanticsId};
 use flui_protocol::tree::TreeRevision;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -713,6 +713,8 @@ struct PublishedState {
     /// What each published node offered beyond its payload; a node with
     /// nothing to record has no entry.
     offers: FxHashMap<accesskit::NodeId, OfferRecord>,
+    /// The published nodes a native view stands at, with the raw value of its id.
+    native_views: FxHashMap<accesskit::NodeId, u64>,
     /// The lists an incremental publish fills, kept empty between flushes.
     scratch: PublishScratch,
 }
@@ -737,7 +739,12 @@ impl PublishedState {
     /// every label and property the adapter just received — on the full
     /// publish path that clone was the single largest added cost.
     fn mirror_of(update: crate::TreeUpdate) -> Self {
+        let native_views = update.nodes.iter().filter_map(|(id, node)| {
+            let view = crate::grafted_native_view(node)?;
+            Some((*id, view))
+        });
         Self {
+            native_views: native_views.collect(),
             root: update
                 .tree
                 .as_ref()
@@ -782,10 +789,23 @@ impl PublishedState {
         }
     }
 
+    /// Takes in the nodes of a delivered fragment.
+    fn update_nodes(&mut self, nodes: impl Iterator<Item = (accesskit::NodeId, accesskit::Node)>) {
+        for (id, node) in nodes {
+            if let Some(view) = crate::grafted_native_view(&node) {
+                self.native_views.insert(id, view);
+            } else {
+                self.native_views.remove(&id);
+            }
+            self.nodes.insert(id, node);
+        }
+    }
+
     /// Forgets a node the adapter dropped.
     fn forget(&mut self, id: accesskit::NodeId) {
         self.nodes.remove(&id);
         self.offers.remove(&id);
+        self.native_views.remove(&id);
     }
 }
 
@@ -1095,6 +1115,16 @@ impl SemanticsOwner {
             .map(|(translation, _)| translation.update)
     }
 
+    /// Whether the tree published last holds the node of the native view `view`: whether an
+    /// assistive technology may find what is in the view. `None` while none is published.
+    ///
+    /// A view under a modal barrier or an excluded subtree has no node there.
+    #[must_use]
+    pub fn publishes_native_view(&self, view: NativeViewId) -> Option<bool> {
+        let published = &self.published.as_ref()?.native_views;
+        Some(published.values().any(|raw| *raw == view.get()))
+    }
+
     /// Returns a mutable reference to the semantics tree.
     #[inline]
     pub fn tree_mut(&mut self) -> &mut SemanticsTree {
@@ -1266,8 +1296,8 @@ impl SemanticsOwner {
     }
 
     /// The texts of the document that holds the text `anchor` names, as their
-    /// anchors in the order the last publication reads them, sort keys and
-    /// all: what an adapter's range over the document covers. `None` when no
+    /// anchors in the order the last publication reads them, by where they are laid
+    /// out: what an adapter's range over the document covers. `None` when no
     /// published text declares `anchor`, or no document holds it.
     #[must_use]
     pub fn document_texts(
@@ -2654,7 +2684,7 @@ impl SemanticsOwner {
         // reference, so the update has no further use for them.
         self.agent_tree.publish(&update);
         let delivered = update.nodes.len();
-        state.nodes.extend(update.nodes.drain(..));
+        state.update_nodes(update.nodes.drain(..));
         let _ = self.tree.take_removed_accessibility_ids();
         for id in &dropped {
             state.forget(*id);

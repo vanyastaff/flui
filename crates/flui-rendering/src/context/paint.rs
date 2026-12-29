@@ -52,9 +52,11 @@ use std::sync::Arc;
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
 use flui_layer::{
-    ColorTrack, FollowerLayer, LayerFilter, LeaderLayer, MotionTrack, TransformTrack,
+    ColorTrack, DecorationMotionLayer, DecorationTrack, FollowerLayer, LayerFilter, LeaderLayer,
+    LensTrack, MeshTrack, MotionTrack, TransformTrack,
 };
-use flui_painting::paint::{BlendMode, Clip, GlassLens, Shader};
+use flui_painting::paint::{BlendMode, Clip, Paint, Shader};
+use flui_painting::styling::{Color, MeshGradient};
 use flui_painting::{Canvas, DamageExtent, DisplayList, MeasuringCanvas, RecordingCanvas};
 
 use crate::delegates::InkMotion;
@@ -187,6 +189,10 @@ pub enum FragmentScope {
     },
     /// Gives everything drawn inside the colour of a track, in place of its own (ADR-0439 §2).
     Tint(ColorTrack),
+    /// Moves the points and colours of the mesh gradients drawn inside by a track (ADR-0439 §2).
+    MoveMesh(MeshTrack),
+    /// Draws the moving decoration of a box in place of what is drawn inside (ADR-0439 §2).
+    MoveDecoration(DecorationMotionLayer),
     /// Composites everything drawn inside as one group at the alpha of a track (ADR-0439 §2).
     Fade(Arc<MotionTrack>),
     /// Moves everything drawn inside by a track in the node's own space (ADR-0439 §2).
@@ -207,7 +213,7 @@ pub enum FragmentScope {
         /// The shared backdrop sampled instead of the live one, if grouped.
         group: Option<flui_layer::BackdropGroupKey>,
         /// The pane of glass the filtered backdrop is seen through, if any.
-        lens: Option<GlassLens>,
+        lens: Option<LensTrack>,
     },
     /// Annotated region (`RenderAnnotatedRegion`) — attaches `value` to
     /// this node's box for readers of the composited scene.
@@ -420,6 +426,14 @@ impl FragmentRecorder {
         self.device_pixel_ratio = device_pixel_ratio;
         self.anchor = anchor;
         self.anchor_read.set(false);
+    }
+
+    /// Moves the recording [`Self::begin`] started, before the node paints, to `origin`, where
+    /// `anchor` is what the node reads of its paint anchor.
+    pub(crate) fn move_to(&mut self, origin: Offset, anchor: Option<PaintAnchor>) {
+        debug_assert!(!self.open, "BUG: a node is moved before it paints");
+        self.origin = origin;
+        self.anchor = anchor;
     }
 
     /// Whether the node since [`Self::begin`] read its paint anchor.
@@ -944,6 +958,35 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
+    /// Shows the mesh `track` has at each time in the box `rect`, cut to it, stated once and drawn by
+    /// the raster side at each tick (ADR-0439 §2).
+    pub fn draw_moving_mesh(&mut self, track: MeshTrack, rect: Rect<f64>) {
+        // The layer gives the command its points. This mesh fills the box, so that what the command
+        // is known to draw holds what any other shows of it.
+        let stand_in =
+            MeshGradient::try_even(2, [Color::WHITE; 4]).expect("BUG: two rows of two make a mesh");
+        self.rec.push_scope(FragmentScope::MoveMesh(track));
+        self.draw_within(rect, |canvas: &mut Canvas| {
+            canvas.with_clip_rect(rect, |canvas| {
+                canvas.draw_mesh_gradient(&stand_in, rect, &Paint::fill(Color::WHITE));
+            });
+        });
+        self.rec.pop_scope();
+    }
+
+    /// Paints the decoration `track` has at each time into `rect`, stated once and drawn by the raster
+    /// side at each tick (ADR-0439 §2).
+    pub fn draw_moving_decoration(&mut self, track: DecorationTrack, rect: Rect<f64>) {
+        let layer = DecorationMotionLayer::new(track, rect, self.device_pixel_ratio());
+        let reach = layer.reach();
+        self.rec.push_scope(FragmentScope::MoveDecoration(layer));
+        // The layer draws in place of this, which tells where.
+        self.draw_within(reach, |canvas: &mut Canvas| {
+            canvas.draw_rect(reach, &Paint::fill(Color::TRANSPARENT));
+        });
+        self.rec.pop_scope();
+    }
+
     /// Draws with `draw` ink of this node's own that moves by `motion`: recorded once and drawn by
     /// the raster side at each tick (ADR-0439 §2). [`InkMotion`] says in what order its parts apply.
     ///
@@ -960,7 +1003,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// — shifted to global space by the composer, matching every other
     /// `with_*` scope method.
     ///
-    /// A `filter` that is a [`BlurTrack`](flui_layer::BlurTrack) is stated once and drawn by the
+    /// A `filter` that is a [`BlurTrack`](flui_layer::BlurTrack) and a `lens` that is a [`LensTrack`] are stated once and drawn by the
     /// raster side at each tick (ADR-0439 §2).
     ///
     /// With a `group`, the filter samples the backdrop shared by every
@@ -971,7 +1014,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         filter: impl Into<LayerFilter>,
         blend_mode: BlendMode,
         group: Option<flui_layer::BackdropGroupKey>,
-        lens: Option<GlassLens>,
+        lens: Option<LensTrack>,
         f: impl FnOnce(&mut Self),
     ) {
         let bounds = Rect::from_origin_size(Point::ZERO, self.size);

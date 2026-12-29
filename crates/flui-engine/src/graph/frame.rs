@@ -42,12 +42,14 @@ use crate::{
         clip_chain::pixels_centred_in,
         command_ir::{
             AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, ExternalSource, FilterFrame,
-            FilterOp, ImageFilterPass, LayerFilter, LayerFilterChain, PathShadowOp,
-            PendingOpacityLayer, SealedSegment, ShownBackdrop, ShownLayer, blur_kernel,
+            FilterOp, ImageFilterPass, LayerFilterChain, PendingOpacityLayer, SealedSegment,
+            ShownBackdrop, ShownContent, blur_kernel,
         },
         morph_plan::MorphPlan,
+        shadow_sheet::{self, SheetTile},
         spatial::IsolatedSurface,
         stage_geometry::{ShadowTile, fused_pass_count, tight_attachment_bounds},
+        texel_map::TexelMap,
     },
     resources::texture_pool::TexturePool,
 };
@@ -66,7 +68,6 @@ pub(crate) struct Step {
 
 impl Step {
     /// The texture this step's pass writes.
-    #[cfg(feature = "testing")]
     pub(crate) fn texture(self) -> TextureHandle {
         self.texture
     }
@@ -139,12 +140,11 @@ enum StagePlan {
         /// One range of `steps` per entry of the op's `passes`.
         chain: Range<u32>,
     },
-    PathShadow {
-        /// The attachment origin and size the tile was cut by.
+    PathShadows {
+        /// The attachment origin and size the tiles were cut by.
         attachment: (AttachmentOrigin, (u32, u32)),
-        tile: Option<ShadowTile>,
-        /// Mask, blur across and blur down, when `tile` is `Some`.
-        steps: Range<u32>,
+        tiles: Range<u32>,
+        sheets: Range<u32>,
     },
     Layer {
         /// The pass the layer's content draws in and its texture.
@@ -165,12 +165,29 @@ enum StagePlan {
     },
 }
 
-/// The texture a segment draws the quads of a layer from.
+/// The texture a segment draws the quads of a content from.
 #[derive(Clone, Copy, Debug)]
-struct LayerTexture {
+struct ContentTexture {
     step: Step,
-    /// The texels it holds.
-    holds: Texels,
+    /// The root pixels it holds.
+    holds: TexelMap,
+}
+
+/// One texture of the tiles of path shadows.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ShadowSheet {
+    pub(crate) size: (u32, u32),
+    /// Its mask, its first blur, and the second, which writes the texture that shows.
+    pub(crate) steps: [Step; 3],
+}
+
+/// Room to lay out the shadows of one plan in. Empty between plans, but for `order`.
+#[derive(Default, Debug)]
+struct ShadowLayout {
+    order: Vec<u32>,
+    sizes: Vec<(u32, u32)>,
+    /// Each content a segment shows, the tile of its own, and the place of the one it shows.
+    shown: Vec<(ShownContent, ShadowTile, usize)>,
 }
 
 /// A read of the group being lowered.
@@ -215,8 +232,14 @@ pub(crate) struct FrameGraph {
     /// Leaves each pane of glass and each layer passes of its own where it stands, to compare with.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) keeps_composites_apart: bool,
-    /// The textures of the layers that segments draw, by their number.
-    shown_layers: Vec<Option<LayerTexture>>,
+    /// The textures of the contents that segments draw, by their number.
+    shown_contents: Vec<Option<ContentTexture>>,
+    /// The textures the segment being lowered shows. Empty between segments.
+    held: Vec<TextureHandle>,
+    /// The tiles of the path shadows of the frame, and the textures they lie in.
+    shadow_tiles: Vec<SheetTile>,
+    shadow_sheets: Vec<ShadowSheet>,
+    shadow_layout: ShadowLayout,
     /// The runs of the frame's backdrop chains.
     backdrops: Vec<BackdropRun>,
     /// The runs of the group being lowered and its reads. Empty between groups.
@@ -280,7 +303,9 @@ impl FrameGraph {
         self.chain.clear();
         self.pass_slots.clear();
         self.backdrops.clear();
-        self.shown_layers.clear();
+        self.shown_contents.clear();
+        self.shadow_tiles.clear();
+        self.shadow_sheets.clear();
         self.format = Some(format);
         self.max_extent = max_extent;
         FrameGraphBuilder { frame: self }
@@ -302,7 +327,9 @@ impl FrameGraph {
     /// Gives back every bound texture and what the backdrop chains hold.
     pub(crate) fn release(&mut self) {
         self.backdrops.clear();
-        self.shown_layers.clear();
+        self.shown_contents.clear();
+        self.shadow_tiles.clear();
+        self.shadow_sheets.clear();
         self.bindings.release();
     }
 
@@ -370,20 +397,20 @@ impl FrameGraph {
         )
     }
 
-    /// The tile of the path shadow lowered as `stage` and its mask, blur
-    /// across and blur down steps; `None` when no pixel of it shows.
+    /// The tiles of the path shadows lowered as `stage` and the sheets they lie in; none where no pixel
+    /// of them shows.
     ///
-    /// Replay passes the attachment it draws into: the lowering cut the tile
+    /// Replay passes the attachment it draws into: the lowering cut the tiles
     /// by the one it tracked, and the two are the same attachment.
-    pub(crate) fn path_shadow(
+    pub(crate) fn path_shadows(
         &self,
         stage: Option<StageId>,
         attachment: (AttachmentOrigin, (u32, u32)),
-    ) -> Option<(ShadowTile, [Step; 3])> {
-        let StagePlan::PathShadow {
+    ) -> (&[SheetTile], &[ShadowSheet]) {
+        let StagePlan::PathShadows {
             attachment: lowered,
-            tile,
-            steps,
+            tiles,
+            sheets,
         } = self.plan(stage)
         else {
             panic!("BUG: a path shadow op's stage is a path shadow plan");
@@ -392,9 +419,10 @@ impl FrameGraph {
             *lowered, attachment,
             "BUG: the frame lowering tracks the attachment replay draws a path shadow into"
         );
-        let tile = (*tile)?;
-        let steps = &self.steps[steps.start as usize..steps.end as usize];
-        Some((tile, [steps[0], steps[1], steps[2]]))
+        (
+            &self.shadow_tiles[tiles.start as usize..tiles.end as usize],
+            &self.shadow_sheets[sheets.start as usize..sheets.end as usize],
+        )
     }
 
     /// The content step of the layer lowered as `stage` and the steps of its
@@ -412,11 +440,28 @@ impl FrameGraph {
         )
     }
 
-    /// The last texture of `layer` and the texels it holds, `None` where none of it is in the
-    /// attachment.
-    pub(crate) fn shown_layer(&self, layer: ShownLayer) -> Option<(PassTarget, Texels)> {
-        let shown = (*self.shown_layers.get(layer.0 as usize)?)?;
-        Some((self.target(shown.step), shown.holds))
+    /// The step that writes the texture `source` shows and the root pixels it holds; `None` for an
+    /// application's texture, and where the frame made none: a content outside the attachment, or a
+    /// chain that failed closed.
+    pub(crate) fn shown(&self, source: &ExternalSource) -> Option<(Step, TexelMap)> {
+        match source {
+            ExternalSource::Application(..) => None,
+            ExternalSource::Backdrop(shown) => {
+                let run = &self.backdrops[shown.run as usize];
+                Some((self.filtered(run), run.holds?.map()))
+            }
+            ExternalSource::Content(content, _) => {
+                let shown = (*self.shown_contents.get(content.0 as usize)?)?;
+                Some((shown.step, shown.holds))
+            }
+        }
+    }
+
+    /// Has what shows `content` draw nothing: its chain failed closed.
+    pub(crate) fn withhold(&mut self, content: ShownContent) {
+        if let Some(shown) = self.shown_contents.get_mut(content.0 as usize) {
+            *shown = None;
+        }
     }
 
     /// The runs the backdrop read lowered as `stage` captures the backdrop
@@ -452,13 +497,6 @@ impl FrameGraph {
             run.copy,
             &self.steps[run.effect.start as usize..run.effect.end as usize],
         )
-    }
-
-    /// The last texture of the run `run` and the texels it holds, `None`
-    /// where its chain failed closed.
-    pub(crate) fn filtered_backdrop(&self, run: u32) -> Option<(PassTarget, Texels)> {
-        let run = &self.backdrops[run as usize];
-        Some((self.target(self.filtered(run)), run.holds?))
     }
 
     /// The step that writes the last texture of `run`.
@@ -565,7 +603,7 @@ impl FrameGraphBuilder<'_> {
             match &mut items[at] {
                 DrawItem::Backdrop(_) => self.backdrop(items, at, context),
                 DrawItem::Filter(op) => self.filter(op, context),
-                DrawItem::PathShadow(op) => self.path_shadow(op, context),
+                DrawItem::PathShadow(_) => self.path_shadow(items, at, context),
                 DrawItem::OpacityLayer(layer) => self.layer(layer, context),
                 DrawItem::AdvancedShape(op) => self.advanced_shape(op, context),
                 DrawItem::Spatial(op) => {
@@ -589,7 +627,7 @@ impl FrameGraphBuilder<'_> {
 
     /// Has `segment` draw what the panes of glass that end `items` show, under its own draws and in
     /// its pass, in place of a pass for each. A pane that captures the backdrop of its group reads what
-    /// was drawn before it, so nothing earlier goes past it. The layers among them draw in no pass of
+    /// was drawn before it, so nothing earlier goes past it. The contents among them draw in no pass of
     /// `items`.
     fn show_beneath(
         &mut self,
@@ -597,12 +635,14 @@ impl FrameGraphBuilder<'_> {
         segment: &mut SealedSegment,
         context: LowerContext,
     ) {
-        let mut held = SmallVec::<[TextureHandle; 8]>::new();
+        let mut held = std::mem::take(&mut self.frame.held);
         // Of any other backing the composite is laid out on its own.
         if self.frame.joins_composites() && context.backing == Some(context.size) {
             self.show_panes(items, segment, &mut held);
         }
-        self.hold_until_drawn(segment, held, context.attachment);
+        self.hold_until_drawn(segment, &mut held, context.attachment);
+        held.clear();
+        self.frame.held = held;
     }
 
     /// The part of [`Self::show_beneath`] that is of the panes. Adds the textures they show to `held`.
@@ -610,14 +650,12 @@ impl FrameGraphBuilder<'_> {
         &mut self,
         items: &[DrawItem],
         segment: &mut SealedSegment,
-        held: &mut SmallVec<[TextureHandle; 8]>,
+        held: &mut Vec<TextureHandle>,
     ) {
         let plans = &self.frame.plans;
         let mut reads_what_is_drawn = false;
         let panes = (items.iter().rev())
-            .filter(
-                |item| !matches!(item, DrawItem::OpacityLayer(layer) if layer.shown_as.is_some()),
-            )
+            .filter(|item| !item.is_shown_by_a_segment())
             .map_while(|item| match item {
                 DrawItem::Backdrop(op) if !op.ends_a_rect => Some(op),
                 _ => None,
@@ -647,27 +685,32 @@ impl FrameGraphBuilder<'_> {
         }
     }
 
-    /// Declares the read that keeps `textures`, and that of each layer `segment` draws, from being drawn over until
-    /// it is.
+    /// Declares the read that keeps `textures`, and that of each content `segment` draws, from being drawn
+    /// over until it is.
     fn hold_until_drawn(
         &mut self,
         segment: &SealedSegment,
-        mut textures: SmallVec<[TextureHandle; 8]>,
+        textures: &mut Vec<TextureHandle>,
         attachment: TextureHandle,
     ) {
         for image in &*segment.external_images {
-            if let ExternalSource::Layer(layer, _) = image.texture
-                && let Some(Some(shown)) = self.frame.shown_layers.get(layer.0 as usize)
+            if let ExternalSource::Content(content, _) = image.texture
+                && let Some(Some(shown)) = self.frame.shown_contents.get(content.0 as usize)
                 && textures.last() != Some(&shown.step.texture)
             {
                 textures.push(shown.step.texture);
             }
         }
+        self.read_together(textures, attachment);
+    }
+
+    /// Declares a pass into `attachment` that reads `textures`, where there are any.
+    pub(crate) fn read_together(&mut self, textures: &[TextureHandle], attachment: TextureHandle) {
         if !textures.is_empty() {
             self.frame
                 .graph
                 .add_pass("Textures Of A Segment", PassKind::Composite, |pass| {
-                    for texture in textures {
+                    for &texture in textures {
                         pass.read(texture);
                     }
                     pass.write_color(attachment, None);
@@ -809,7 +852,7 @@ impl FrameGraphBuilder<'_> {
     }
 
     /// A layer draws its items into a content transient cut to its bounds,
-    /// runs one filter pass per entry of its chain and composites the last
+    /// runs the filters its quad does not apply, eight to a pass, and composites the last
     /// texture into the attachment of `context`. A layer whose bounds miss
     /// the attachment declares nothing: replay skips it before it reads a
     /// stage.
@@ -833,22 +876,16 @@ impl FrameGraphBuilder<'_> {
         );
         let stage = self.layer_chain(content, &layer.filters, size, context.attachment);
         layer.stage = Some(stage);
-        if let Some(ShownLayer(shown)) = layer.shown_as {
+        if let Some(shown) = layer.shown_as {
             let (content, filters) = self.frame.layer(layer.stage);
-            let step = filters.last().copied().unwrap_or(content);
-            let shown = shown as usize;
-            let layers = &mut self.frame.shown_layers;
-            layers.resize(layers.len().max(shown + 1), None);
-            layers[shown] = Some(LayerTexture {
-                step,
-                holds: Texels::of(FilterFrame { origin, dim: size }),
-            });
+            let last = filters.last().copied().unwrap_or(content);
+            let holds = Texels::of(FilterFrame { origin, dim: size });
+            self.show(shown, last, holds.map());
         }
     }
 
-    /// Declares one filter step for a single entry of `filters`, or one fused
-    /// step per chunk of [`crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS`]
-    /// entries for multi-stage chains, over `content` and the composite of the
+    /// Declares one step per chunk of [`crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS`]
+    /// entries of `filters` over `content`, and the composite of the
     /// last texture into `attachment`.
     pub(crate) fn layer_chain(
         &mut self,
@@ -859,18 +896,8 @@ impl FrameGraphBuilder<'_> {
     ) -> StageId {
         let first = self.frame.steps.len() as u32;
         let mut current = content.texture;
-        if filters.len() == 1 {
-            let label = match filters[0] {
-                LayerFilter::ColorMatrix(_) => "Layer Color Matrix",
-                LayerFilter::Mode { .. } => "Layer Mode Filter",
-                LayerFilter::Gamma(_) => "Layer Gamma",
-            };
-            current = self.filter_step(label, current, size).texture;
-        } else if filters.len() > 1 {
-            let passes = fused_pass_count(filters.len());
-            for _ in 0..passes {
-                current = self.filter_step("Layer Color Chain", current, size).texture;
-            }
+        for _ in 0..fused_pass_count(filters.len()) {
+            current = self.filter_step("Layer Color Chain", current, size).texture;
         }
         self.frame
             .graph
@@ -943,7 +970,16 @@ impl FrameGraphBuilder<'_> {
                 backing: Some(op.fb_dim),
             },
         );
-        op.stage = Some(self.filter_chain(input, &op.passes, &steps, context.attachment));
+        let stage = self.filter_chain(input, &op.passes, &steps, context.attachment);
+        op.stage = Some(stage);
+        if let Some(content) = op.shown_as {
+            let (input, steps) = self.frame.filter(op.stage);
+            let last = (0..op.passes.len())
+                .rev()
+                .find_map(|at| steps.pass(at).last());
+            let last = last.copied().unwrap_or(input);
+            self.show(content, last, op.makes().map());
+        }
     }
 
     /// Declares a filter's input transient and the pass its content draws in.
@@ -988,72 +1024,162 @@ impl FrameGraphBuilder<'_> {
         })
     }
 
-    fn path_shadow(&mut self, op: &mut PathShadowOp, context: LowerContext) {
-        let tile =
-            ShadowTile::visible_tile(op, context.origin, context.size, self.frame.max_extent);
-        op.stage = Some(self.shadow_tile(tile, (context.origin, context.size), context.attachment));
+    /// Declares the passes of the shadow `items[first]` and of all that share them: those a segment
+    /// shows under the number of its sheet. A shadow whose passes an earlier one draws declares
+    /// nothing.
+    fn path_shadow(&mut self, items: &mut [DrawItem], first: usize, context: LowerContext) {
+        let shadow_of = |item: &'_ DrawItem| match item {
+            DrawItem::PathShadow(op) => op.shown_as,
+            _ => None,
+        };
+        let sheet = shadow_of(&items[first]);
+        if sheet.is_some_and(|shown| shown.content != shown.sheet) {
+            return;
+        }
+        let op_of = |at: usize| match &items[at] {
+            DrawItem::PathShadow(op) => op,
+            _ => panic!("BUG: a tile is of a path shadow"),
+        };
+        let mut layout = std::mem::take(&mut self.frame.shadow_layout);
+        let made = self.frame.shadow_tiles.len();
+        let last = if sheet.is_some() {
+            items.len()
+        } else {
+            first + 1
+        };
+        let max_extent = self.frame.max_extent;
+        for (at, item) in items.iter().enumerate().take(last).skip(first) {
+            let DrawItem::PathShadow(op) = item else {
+                continue;
+            };
+            match (sheet, op.shown_as) {
+                (Some(_), None) => continue,
+                // Sheets come one after another: what is of the next ends this one.
+                (Some(of), Some(shown)) if of.sheet != shown.sheet => break,
+                _ => {}
+            }
+            let tile = ShadowTile::visible_tile(op, context.origin, context.size, max_extent);
+            let Some(tile) = tile else {
+                continue;
+            };
+            let tiles = &mut self.frame.shadow_tiles;
+            let cast_by = |tile: &SheetTile| op_of(first + tile.item as usize);
+            let twin = shadow_sheet::twin(&tiles[made..], (op, &tile), cast_by);
+            let place = twin.unwrap_or(tiles.len() - made);
+            if twin.is_none() {
+                tiles.push(SheetTile::new(tile, (at - first) as u32));
+            }
+            if let Some(shown) = op.shown_as {
+                layout.shown.push((shown.content, tile, place));
+            }
+        }
+        let stage = self.shadow_sheets(made, &mut layout, context);
+        self.frame.shadow_layout = layout;
+        if let DrawItem::PathShadow(op) = &mut items[first] {
+            op.stage = Some(stage);
+        }
     }
 
-    /// Declares a path shadow's mask, its two blur passes into the tile and
-    /// the tinted composite into `attachment`.
-    pub(crate) fn shadow_tile(
+    /// Lays out the shadow tiles from `made` on, declares the passes of their sheets, and names the
+    /// textures of the contents of `layout`.
+    fn shadow_sheets(
         &mut self,
-        tile: Option<ShadowTile>,
-        cut_by: (AttachmentOrigin, (u32, u32)),
+        made: usize,
+        layout: &mut ShadowLayout,
+        context: LowerContext,
+    ) -> StageId {
+        let max_extent = self.frame.max_extent;
+        let tiles = &mut self.frame.shadow_tiles[made..];
+        shadow_sheet::lay_out(tiles, max_extent, &mut layout.order, &mut layout.sizes);
+        let first = self.frame.shadow_sheets.len();
+        for size in layout.sizes.drain(..) {
+            let sheet = self.shadow_sheet(size, context.attachment);
+            self.frame.shadow_sheets.push(sheet);
+        }
+        for (content, tile, place) in layout.shown.drain(..) {
+            let shown = self.frame.shadow_tiles[made + place];
+            let sheet = self.frame.shadow_sheets[first + shown.sheet as usize];
+            self.show(content, sheet.steps[2], shown.shown_as(&tile, sheet.size));
+        }
+        self.push_plan(StagePlan::PathShadows {
+            attachment: (context.origin, context.size),
+            tiles: made as u32..self.frame.shadow_tiles.len() as u32,
+            sheets: first as u32..self.frame.shadow_sheets.len() as u32,
+        })
+    }
+
+    /// Declares the plan of one shadow with `tile`, composited into `attachment` of the origin and size
+    /// `cut_by`.
+    #[cfg(feature = "testing")]
+    pub(crate) fn lone_shadow(
+        &mut self,
+        tile: ShadowTile,
+        (origin, size): (AttachmentOrigin, (u32, u32)),
         attachment: TextureHandle,
     ) -> StageId {
-        let first = self.frame.steps.len() as u32;
-        if let Some(tile) = tile {
-            let mask = self.transient("Path Shadow Mask", tile.extent, COVERAGE_FORMAT);
-            let mask_pass =
-                self.frame
-                    .graph
-                    .add_pass("Path Shadow Mask Pass", PassKind::Render2d, |pass| {
-                        pass.write_color(mask, Some(wgpu::Color::TRANSPARENT));
-                    });
-            self.frame.steps.push(Step {
-                pass: mask_pass,
-                texture: mask,
+        let mut layout = std::mem::take(&mut self.frame.shadow_layout);
+        let made = self.frame.shadow_tiles.len();
+        self.frame.shadow_tiles.push(SheetTile::new(tile, 0));
+        let context = LowerContext {
+            origin,
+            size,
+            attachment,
+            backing: None,
+        };
+        let stage = self.shadow_sheets(made, &mut layout, context);
+        self.frame.shadow_layout = layout;
+        stage
+    }
+
+    /// Declares the mask of a sheet of path shadows, its two blur passes and the composite into
+    /// `attachment`.
+    fn shadow_sheet(&mut self, size: (u32, u32), attachment: TextureHandle) -> ShadowSheet {
+        let format = self.format();
+        let mut step = |label, kind, format, reads: &[Step]| {
+            let texture = self.transient(label, size, format);
+            let pass = self.frame.graph.add_pass(label, kind, |pass| {
+                for step in reads {
+                    pass.read(step.texture);
+                }
+                pass.write_color(texture, Some(wgpu::Color::TRANSPARENT));
             });
-            let blurred = self.transient("Path Shadow First Blur", tile.extent, COVERAGE_FORMAT);
-            let first_pass = self.frame.graph.add_pass(
-                "Path Shadow First Blur Pass",
-                PassKind::Filter,
-                |pass| {
-                    pass.read(mask)
-                        .write_color(blurred, Some(wgpu::Color::TRANSPARENT));
-                },
-            );
-            self.frame.steps.push(Step {
-                pass: first_pass,
-                texture: blurred,
+            Step { pass, texture }
+        };
+        let mask = step(
+            "Path Shadow Mask Pass",
+            PassKind::Render2d,
+            COVERAGE_FORMAT,
+            &[],
+        );
+        let blurred = step(
+            "Path Shadow First Blur Pass",
+            PassKind::Filter,
+            COVERAGE_FORMAT,
+            &[mask],
+        );
+        let shadow = step(
+            "Path Shadow Second Blur Pass",
+            PassKind::Filter,
+            format,
+            &[blurred, mask],
+        );
+        self.frame
+            .graph
+            .add_pass("Path Shadow Composite", PassKind::Composite, |pass| {
+                pass.read(shadow.texture).write_color(attachment, None);
             });
-            let format = self.format();
-            let shadow = self.transient("Path Shadow Second Blur Pass", tile.extent, format);
-            let second_pass = self.frame.graph.add_pass(
-                "Path Shadow Second Blur Pass",
-                PassKind::Filter,
-                |pass| {
-                    pass.read(blurred)
-                        .read(mask)
-                        .write_color(shadow, Some(wgpu::Color::TRANSPARENT));
-                },
-            );
-            self.frame.steps.push(Step {
-                pass: second_pass,
-                texture: shadow,
-            });
-            self.frame
-                .graph
-                .add_pass("Path Shadow Composite", PassKind::Composite, |pass| {
-                    pass.read(shadow).write_color(attachment, None);
-                });
+        ShadowSheet {
+            size,
+            steps: [mask, blurred, shadow],
         }
-        self.push_plan(StagePlan::PathShadow {
-            attachment: cut_by,
-            tile,
-            steps: first..self.frame.steps.len() as u32,
-        })
+    }
+
+    /// Names the texture `step` writes as that of `content`.
+    fn show(&mut self, ShownContent(content): ShownContent, step: Step, holds: TexelMap) {
+        let contents = &mut self.frame.shown_contents;
+        let content = content as usize;
+        contents.resize(contents.len().max(content + 1), None);
+        contents[content] = Some(ContentTexture { step, holds });
     }
 
     /// Imports an attachment the frame graph does not own.

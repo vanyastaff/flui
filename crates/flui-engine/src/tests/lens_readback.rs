@@ -212,8 +212,8 @@ fn cornered(lens: GlassLens, radii: [[f64; 2]; 4]) -> GlassLens {
         bottom_right,
         bottom_left,
     })
-    .bevel(parts.bevel)
-    .depth(parts.depth)
+    .bevel(parts.bevel.expect("stated by `lens`"))
+    .depth(parts.depth.expect("stated by `lens`"))
     .dispersion(parts.dispersion)
     .light(parts.light)
 }
@@ -284,6 +284,50 @@ fn a_lens_is_held_to_its_pane() {
             };
             model.check(&format!("{curve:?}, a radius of {radius}"), &glass, &flat);
         }
+    }
+}
+
+/// A bevel nobody stated follows the pane, a fifth of its shorter side up to 20 logical pixels, and
+/// the depth follows the bevel, so most of a low pane is flat. Under a map they grow with it.
+#[test]
+fn an_unstated_bevel_leaves_a_low_pane_flat() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let flat = shown(&renderer, []);
+    let low = Rect::from_xywh(20.0, 30.0, 100.0, 40.0);
+    for (over, scale, lens, bevel, depth) in [
+        (low, 1.0, GlassLens::new(0.0), 8.0, 14.4),
+        (low, 2.0, GlassLens::new(0.0), 8.0, 14.4),
+        (low, 0.25, GlassLens::new(0.0), 5.0, 9.0),
+        (
+            low,
+            1.0,
+            GlassLens::new(0.0).bevel(FilterLength::new(4.0)),
+            4.0,
+            7.2,
+        ),
+    ] {
+        let lens = lens.dispersion(UnitAmount::ZERO).light(RimLight::NONE);
+        let own = Rect::from_ltrb(
+            over.left() / scale,
+            over.top() / scale,
+            over.right() / scale,
+            over.bottom() / scale,
+        );
+        let map = Layer::from(TransformLayer::at_rest(Matrix4::scaling(scale, scale, 1.0)));
+        let clear = ImageFilter::blur(FilterLength::ZERO);
+        let glass = BackdropFilterLayer::new(clear, BlendMode::SrcOver, own);
+        let glass = shown(&renderer, [map, Layer::from(glass.with_lens(Some(lens)))]);
+        let model = Model {
+            over,
+            radii: [[0.0; 2]; 4],
+            power: 4,
+            bevel,
+            depth,
+            dispersion: 0.0,
+        };
+        model.check(&format!("a scale of {scale}"), &glass, &flat);
     }
 }
 
@@ -413,28 +457,88 @@ fn the_rim_that_faces_the_light_is_lit() {
         .from_angle(-std::f64::consts::FRAC_PI_2)
         .strength(UnitAmount::ONE)
         .width(FilterLength::new(4.0));
-    let lens = GlassLens::new(20.0).depth(FilterLength::ZERO);
-    let lit = shown(renderer, [Layer::from(pane(Some(lens.light(light))))]);
-    let plain = shown(
-        renderer,
-        [Layer::from(pane(Some(lens.light(RimLight::NONE))))],
-    );
-    let gain = |x: u32, y: u32| {
-        let at = (y * PAGE.0 + x) as usize;
-        let sum = |pixel: [u8; 4]| pixel.map(i32::from).iter().sum::<i32>();
-        sum(lit[at]) - sum(plain[at])
+    // As wide with no bevel, on square corners.
+    for lens in [
+        GlassLens::new(20.0),
+        GlassLens::new(0.0).bevel(FilterLength::ZERO),
+    ] {
+        let lens = lens.depth(FilterLength::ZERO);
+        let lit = shown(renderer, [Layer::from(pane(Some(lens.light(light))))]);
+        let plain = shown(
+            renderer,
+            [Layer::from(pane(Some(lens.light(RimLight::NONE))))],
+        );
+        let gain = |x: u32, y: u32| {
+            let at = (y * PAGE.0 + x) as usize;
+            let sum = |pixel: [u8; 4]| pixel.map(i32::from).iter().sum::<i32>();
+            sum(lit[at]) - sum(plain[at])
+        };
+        let mean = |over: &dyn Fn(u32) -> i32| (0..20).map(over).sum::<i32>() / 20;
+        let top = mean(&|n| gain(70 + n, 17));
+        let bottom = mean(&|n| gain(70 + n, 98));
+        let left = mean(&|n| gain(21, 48 + n));
+        assert!(top > 150, "{top} at the top");
+        assert!(
+            bottom > 40 && bottom < top * 3 / 4,
+            "{bottom} at the bottom"
+        );
+        assert!(left.abs() <= 3, "{left} at the left");
+        assert_eq!(gain(80, 60), 0);
+    }
+}
+
+/// A light wider than the pane falls off by its own width, not by that of the pane.
+///
+/// Red-check: hold the width of the light to the pane in `PaneLens::over`.
+#[test]
+fn a_light_wider_than_the_pane_falls_off_slowly() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
     };
-    let mean = |over: &dyn Fn(u32) -> i32| (0..20).map(over).sum::<i32>() / 20;
-    let top = mean(&|n| gain(70 + n, 17));
-    let bottom = mean(&|n| gain(70 + n, 98));
-    let left = mean(&|n| gain(21, 48 + n));
-    assert!(top > 150, "{top} at the top");
-    assert!(
-        bottom > 40 && bottom < top * 3 / 4,
-        "{bottom} at the bottom"
-    );
-    assert!(left.abs() <= 3, "{left} at the left");
-    assert_eq!(gain(80, 60), 0);
+    let lens = GlassLens::new(0.0)
+        .bevel(FilterLength::ZERO)
+        .depth(FilterLength::ZERO);
+    let light = RimLight::DEFAULT
+        .from_angle(-std::f64::consts::FRAC_PI_2)
+        .strength(UnitAmount::ONE)
+        .width(FilterLength::new(400.0));
+    let [lit, plain] = [light, RimLight::NONE]
+        .map(|light| shown(&renderer, [Layer::from(pane(Some(lens.light(light))))]));
+    // How far towards white the light takes the page.
+    let share = |x: u32, y: u32| {
+        let at = (y * PAGE.0 + x) as usize;
+        let short = |pixel: [u8; 4]| {
+            pixel
+                .map(|part| 255.0 - f64::from(part))
+                .iter()
+                .sum::<f64>()
+        };
+        1.0 - short(lit[at]) / short(plain[at]).max(1.0)
+    };
+    let mean = |y| (70..90).map(|x| share(x, y)).sum::<f64>() / 20.0;
+    // Smoothstep of 20 in 400 is 0.007, and of 20 in the 84 of the pane 0.14.
+    assert!(mean(38) > 0.96, "{} well inside", mean(38));
+}
+
+/// The width of the light is not that of the bevel: on sharp corners too it leaves the bend alone.
+///
+/// Red-check: take the direction of the bend from the rim the light lies on.
+#[test]
+fn a_wide_light_leaves_the_bend_as_it_is() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let renderer = &renderer;
+    let lens = GlassLens::new(0.0)
+        .bevel(FilterLength::new(6.0))
+        .depth(FilterLength::new(20.0));
+    let under = |width| {
+        let light = RimLight::DEFAULT
+            .strength(UnitAmount::ZERO)
+            .width(FilterLength::new(width));
+        shown(renderer, [Layer::from(pane(Some(lens.light(light))))])
+    };
+    assert!(under(1.5) == under(30.0), "another bend");
 }
 
 /// A pane turned with its layer bends the page along its own sides.

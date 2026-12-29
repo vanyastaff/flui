@@ -12,6 +12,8 @@
 //! one an opaque page covers, offers nothing anywhere. A barrier pops only its
 //! own route: once that route has popped and is leaving, or while a page
 //! pushed over it enters, neither its tap nor its click pops another route.
+//! A tap on a barrier that is not dismissible plays the system's alert, where
+//! the system has one, and pops nothing.
 //! A text selection's popup is presented by the same menu route as a context
 //! menu, which names its barrier; the scenario tester cannot open that popup.
 
@@ -19,12 +21,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_foundation::TextDirection;
-use flui_objects::RenderSemanticsAnnotations;
-use flui_platform::TargetPlatform;
+use flui_platform::capability::ProviderContext;
+use flui_platform::sound::{SoundCapability, SystemSound, SystemSounds};
+use flui_platform::testing::RecordedSounds;
+use flui_platform::{TargetPlatform, Unsupported};
 use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
 use flui_protocol::tree::Node;
 use flui_protocol::wire::{ActionName, Role};
-use flui_rendering::layout::Mounted;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher};
 use flui_view::BoxedView;
 use flui_view::prelude::*;
@@ -195,28 +198,13 @@ fn a_dismissible_barrier_publishes_only_where_screen_readers_dismiss_through_it(
     }
 }
 
-/// A barrier that is not dismissible offers no action and has no node, and
-/// the popup's page is not ordered before it: no semantics annotation on
-/// screen carries a sort key.
+/// A barrier that is not dismissible offers no action and has no node.
 #[test]
 fn a_barrier_that_is_not_dismissible_offers_no_action() {
     let (mut t, page) = mounted(TargetPlatform::Android);
     let _result = show(&mut t, &page, popup());
     t.expect(&find::button("Dismiss"), matcher::gone());
     assert_eq!(invocable(&mut t), Vec::<Option<String>>::new());
-    let keyed = t
-        .frame()
-        .read_all::<Mounted<RenderSemanticsAnnotations>, bool>(|annotations| {
-            annotations
-                .configuration()
-                .configuration()
-                .sort_key()
-                .is_some()
-        })
-        .into_iter()
-        .filter(|(_, keyed)| *keyed)
-        .count();
-    assert_eq!(keyed, 0, "nothing orders the popup's page");
     assert!(!page.is_current(), "the popup stays up");
     t.finish();
 }
@@ -676,4 +664,142 @@ fn a_barrier_builder_is_kept_across_rebuilds_and_skipped_offstage() {
         "the rebuilt barrier went through the builder"
     );
     t.finish();
+}
+
+/// The app in a window whose system has `sounds`.
+fn mounted_with_sounds(sounds: &RecordedSounds) -> (Tester, PageHandle) {
+    mounted_around_with_sounds(sounds, |app| app)
+}
+
+/// [`mounted_with_sounds`], with what `around` puts around the app.
+fn mounted_around_with_sounds(
+    sounds: &RecordedSounds,
+    around: impl FnOnce(BoxedView) -> BoxedView,
+) -> (Tester, PageHandle) {
+    let slot = PageSlot::default();
+    let sounds = sounds.clone();
+    let t = Tester::mount_in(
+        around(app(&slot).boxed()),
+        TestWindow::new(WindowSpec::new(800, 600)).capability::<SoundCapability>(
+            move |_: &ProviderContext<'_>| Ok::<_, Unsupported>(SystemSounds::new(sounds.clone())),
+        ),
+    );
+    let page = slot
+        .borrow()
+        .clone()
+        .expect("the home page built on its route");
+    (t, page)
+}
+
+/// A tap on the barrier of a popup the user has to answer plays the system's
+/// alert, one for each tap, and the popup stays. A tap that dismisses a popup
+/// plays nothing, nor does one on a page.
+#[test]
+fn a_tap_a_barrier_refuses_plays_the_systems_alert() {
+    let sounds = RecordedSounds::default();
+    let (mut t, page) = mounted_with_sounds(&sounds);
+    // The page is an opaque route, whose barrier is no question to answer.
+    tap_the_corner(&mut t);
+    assert_eq!(sounds.take_played(), []);
+
+    let _refusing = show(&mut t, &page, popup());
+    for _ in 0..2 {
+        tap_the_corner(&mut t);
+        assert_eq!(sounds.take_played(), [SystemSound::Alert]);
+        t.expect(&find::text("Popup body"), matcher::exists());
+    }
+    t.finish();
+
+    let (mut t, page) = mounted_with_sounds(&sounds);
+    let _dismissed = show(&mut t, &page, popup().barrier_dismissible(true));
+    tap_the_corner(&mut t);
+    t.wait_settled();
+    t.expect(&find::text("Popup body"), matcher::gone());
+    assert_eq!(sounds.take_played(), []);
+    t.finish();
+}
+
+/// The tap a barrier refuses is no action assistive technology or an agent is
+/// offered, where the system has an alert to answer it with.
+#[test]
+fn a_barrier_that_plays_the_alert_offers_no_action() {
+    let sounds = RecordedSounds::default();
+    // A click that no node of its own keeps goes to the region around it.
+    let region = |app| {
+        Semantics::new()
+            .container(true)
+            .label("Application")
+            .child(app)
+            .boxed()
+    };
+    let (mut t, page) = mounted_around_with_sounds(&sounds, region);
+    let _refusing = show(&mut t, &page, popup());
+    assert_eq!(invocable(&mut t), Vec::<Option<String>>::new());
+    tap_the_corner(&mut t);
+    assert_eq!(sounds.take_played(), [SystemSound::Alert]);
+    t.finish();
+}
+
+/// A popup that was answered refuses nothing more: a tap on its barrier while
+/// it leaves is silent.
+#[test]
+fn a_leaving_barrier_refuses_in_silence() {
+    let sounds = RecordedSounds::default();
+    let (mut t, page) = mounted_with_sounds(&sounds);
+    let slot = PageSlot::default();
+    let own = Rc::clone(&slot);
+    let result = page
+        .push_popup(PopupRoute::<u32>::new(
+            move |ctx, _animation, _secondary| {
+                *own.borrow_mut() = PageHandle::of(ctx);
+                Center::new()
+                    .child(Text::new("Popup body"))
+                    .into_view()
+                    .boxed()
+            },
+        ))
+        .expect("the home page is mounted");
+    t.wait_settled();
+    let popup = slot.borrow().clone().expect("the popup built on its route");
+    popup.maybe_pop();
+    assert!(result.is_completed(), "the popup was answered");
+    t.pump();
+    t.expect(&find::text("Popup body"), matcher::exists());
+    tap_the_corner(&mut t);
+    assert_eq!(sounds.take_played(), []);
+    t.finish();
+}
+
+/// Where no alert can be played, on a phone or in an application without the
+/// system's sounds, a barrier hears no tap itself: a tap recognizer around the
+/// navigator gets it, as it does the tap on a page.
+#[test]
+fn a_barrier_with_no_alert_to_play_leaves_the_tap_to_what_is_around_it() {
+    let phone = RecordedSounds::only(&[SystemSound::Click]);
+    for sounds in [Some(phone.clone()), None] {
+        let slot = PageSlot::default();
+        let heard = Rc::new(std::cell::Cell::new(0));
+        let count = Rc::clone(&heard);
+        let around = flui_widgets::GestureDetector::new()
+            .on_tap(move |_ctx| count.set(count.get() + 1))
+            .child(app(&slot));
+        let window = TestWindow::new(WindowSpec::new(800, 600));
+        let window = match sounds {
+            Some(sounds) => window.capability::<SoundCapability>(move |_: &ProviderContext<'_>| {
+                Ok::<_, Unsupported>(SystemSounds::new(sounds.clone()))
+            }),
+            None => window,
+        };
+        let mut t = Tester::mount_in(around, window);
+        let page = slot
+            .borrow()
+            .clone()
+            .expect("the home page built on its route");
+        let _result = show(&mut t, &page, popup());
+        tap_the_corner(&mut t);
+        assert_eq!(heard.get(), 1);
+        t.expect(&find::text("Popup body"), matcher::exists());
+        t.finish();
+    }
+    assert_eq!(phone.take_played(), []);
 }

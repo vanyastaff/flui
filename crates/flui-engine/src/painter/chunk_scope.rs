@@ -145,10 +145,11 @@ impl FramePainter {
     /// one matches, `policy` allows it and every glyph and image it names is
     /// still placed at the generation it drew (ADR-0461 §3), and otherwise
     /// answers the scope its commands record in, which captures the recording
-    /// for the cache when the chunk can be kept at all: no external texture, a
+    /// for the cache when the chunk can be kept at all: no external texture, no native view, a
     /// finite planar transform in range, a live resource epoch, and a key drawn
     /// on enough frames to be admitted ([`Admission`]), outside a mesh surface,
-    /// whose subtree records anew each time it is walked. The scissor and SDF
+    /// whose subtree records anew each time it is walked, and a layer that moves a mesh, whose
+    /// subtree shows otherwise at each tick with the same commands. The scissor and SDF
     /// clip it is entered under are not in the key: a recording takes the
     /// entry's at the splice (ADR-0306 §2). One that left out text past its
     /// window is made again where such text can show (ADR-0562), and one with a
@@ -170,8 +171,10 @@ impl FramePainter {
         self.note_chunk_boundary();
         if policy == CachePolicy::Bypass
             || !chunk.textures().is_empty()
+            || chunk.draws_a_native_view()
             || self.suppressed_layer_depth != 0
             || self.mesh_surfaces.is_recording()
+            || self.moving_mesh().is_some()
         {
             return self.record_settled(None);
         }

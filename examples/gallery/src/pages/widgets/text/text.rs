@@ -1,7 +1,8 @@
 use flui::foundation::TextDirection;
 use flui::painting::styling::LinearGradient;
 use flui::painting::typography::{
-    FontStyle, FontWeight, Hyphens, TextAlign, TextDecoration, TextOverflow, TextSpan, TextStyle,
+    BaselineShift, FontStyle, FontWeight, Hyphens, TextAlign, TextDecoration, TextIndent,
+    TextOverflow, TextSpan, TextStyle, TextWrap,
 };
 use flui::prelude::*;
 
@@ -149,8 +150,49 @@ pub(super) const PAGE: Page = Page {
             name: "A line with no room, under each overflow",
             build: || {
                 stage::cases(240.0, &OVERFLOWS, |overflow| {
-                    Text::new(PARAGRAPH).wrap(false).overflow(overflow).boxed()
+                    Text::new(PARAGRAPH)
+                        .wrap(TextWrap::NoWrap)
+                        .overflow(overflow)
+                        .boxed()
                 })
+            },
+        },
+        Story {
+            name: "A heading, wrapped and balanced",
+            build: || {
+                stage::cases(
+                    240.0,
+                    &[
+                        ("TextWrap::Wrap", TextWrap::Wrap),
+                        ("TextWrap::Balance", TextWrap::Balance),
+                    ],
+                    |wrap| {
+                        Text::new("Every line is about as long as the others are")
+                            .wrap(wrap)
+                            .boxed()
+                    },
+                )
+            },
+        },
+        Story {
+            name: "Paragraphs whose lines stand in",
+            build: || {
+                stage::cases(
+                    240.0,
+                    &[
+                        ("TextIndent::FirstLine(2.0)", TextIndent::FirstLine(2.0)),
+                        (
+                            "TextIndent::EachParagraph(2.0)",
+                            TextIndent::EachParagraph(2.0),
+                        ),
+                        ("TextIndent::Hanging(2.0)", TextIndent::Hanging(2.0)),
+                    ],
+                    |indent| {
+                        Text::new(format!("{PARAGRAPH}\n{PARAGRAPH}"))
+                            .indent(indent)
+                            .boxed()
+                    },
+                )
             },
         },
         Story {
@@ -194,6 +236,22 @@ pub(super) const PAGE: Page = Page {
                     ),
                     TextSpan::styled("colored ", TextStyle::new().with_color(swatch::SUBJECT)),
                     TextSpan::styled("and large", TextStyle::new().with_font_size(24.0)),
+                ])))
+            },
+        },
+        Story {
+            name: "A footnote mark, a subscript and a phrase shifted by hand",
+            build: || {
+                let shifted = |text: &'static str, shift| {
+                    TextSpan::styled(text, TextStyle::new().with_baseline_shift(shift))
+                };
+                stage::left(Text::rich(TextSpan::with_children(vec![
+                    TextSpan::new("A claim"),
+                    shifted("7", BaselineShift::Superscript),
+                    TextSpan::new(" about H"),
+                    shifted("2", BaselineShift::Subscript),
+                    TextSpan::new("O, "),
+                    shifted("raised", BaselineShift::Em(0.25)),
                 ])))
             },
         },

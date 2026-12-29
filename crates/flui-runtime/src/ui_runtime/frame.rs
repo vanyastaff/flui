@@ -666,7 +666,7 @@ impl UiRuntime {
         // After every build of the frame: a `LayoutBuilder` or the focus
         // settle above can mount or remove a Router or a `PopScope`.
         presentation.sync_system_navigation();
-        presentation.show_popups();
+        presentation.show_laid_out();
         // Paint buffers its patch in the presentation's scene, and the root
         // around the pipeline's frame node and the debug overlays joins it in
         // the same patch. A semantics error drops the patch: the pipeline,
@@ -755,6 +755,7 @@ impl UiRuntime {
         };
 
         presentation.enter_segment_phase(SegmentPhase::Tail);
+        presentation.show_native_views_to_readers();
 
         // Production<->headless convergence point: the lazy-sliver safety net.
         // The fixpoint above already serviced child requests between its

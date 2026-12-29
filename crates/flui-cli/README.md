@@ -90,6 +90,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 |---------|--------------|
 | `flui create [NAME]` | Scaffold a project from a template. Prompts when `NAME` is omitted and a terminal is attached. |
 | `flui run` | Build and run with hot reload; hot-keys while running. |
+| `flui check` | Explore the app of the project for a short time and print one report: a score, the failures with the steps that reach them, the slow steps with the view that took the time, the screen defects. See [Checking an app in one run](#checking-an-app-in-one-run). |
 | `flui mcp` | MCP server over stdio that lets an AI agent read and drive an app started with `flui run --agent`. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui drive <group> <member>` | Make one call of an app started with `flui run --agent`: read its tree, tap, type, wait, audit, reload. See [From the command line](#from-the-command-line). |
 | `flui inspect` | Open a window beside an app started with `flui run --agent` that shows its trees, its picture and the properties of what you click; with `--trace DIR`, the window of a trace that a session left, step by step. See [Looking into a running app](#looking-into-a-running-app). |
@@ -295,7 +296,7 @@ The agent's client launches `flui mcp` in the same project; an application `flui
 made registers it in `.mcp.json`:
 
 ```json
-{ "mcpServers": { "flui": { "command": "flui", "args": ["mcp", "--caps", "control"] } } }
+{ "mcpServers": { "flui": { "command": "flui", "args": ["mcp", "--caps", "control,layout"] } } }
 ```
 
 `flui mcp` finds the session from the nearest `target/flui-agent.json`
@@ -311,23 +312,33 @@ lists the core ones, and `--caps` adds groups:
 | Group | Tools |
 |-------|-------|
 | core | `window_list`, `window_snapshot` (the accessibility tree), `window_screenshot` (an image), `window_log` (panics a view or a callback contained, dropped frames), `element_locate`, `element_tap`, `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `element_perform_action`, `audit_screen` (what is wrong with the screen: content with no room, cut text, a control nobody can reach, name or read), `wait_until`, `session_close` (let the app go) |
-| `control` | `app_reload`, `app_process`, `app_explore` (looks for what nobody tried), `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `window_dialog`, `dialog_set_answerer` and `dialog_answer` (a dialog of the system, answered in its place), `app_build`, `app_config` and the overlays |
+| `control` | `app_launch` (builds and starts the app, where you allow it), `app_reload`, `app_process`, `app_explore` (looks for what nobody tried), `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `window_dialog`, `dialog_set_answerer` and `dialog_answer` (a dialog of the system, answered in its place), `app_build`, `app_config` and the overlays |
 | `input` | the other gestures (a drag, a swipe, a pinch, a long press), raw input, `element_actionability` and the input journal |
 | `inspect` | the widget, render and layer trees |
 | `pixels` | `window_rendered_screenshot` |
 | `record` | `window_announcements` |
 | `perf` | `perf_start` and `perf_stop` |
+| `layout` | `layout_explain`: how far a label is off the centre of its button, or one element from another, the gaps to its neighbours, and which padding, alignment or spacing did it, with its line |
 
 A tool that reaches past the app is listed only where you allow it: with `--caps control --allow files`
 `dialog_answer_path` answers an open file dialog with paths of the machine the app runs on, any of
 them, for the app to read or write. Without it a model answers a dialog with files it writes in the call.
 
+With `--caps control --allow launch` a model needs no app that runs: `app_launch` starts `flui run --agent`
+in the directory the server was started in, on the device it names (`desktop`, or one `flui devices`
+lists), and answers once the app runs, with the windows it shows. A build that fails answers with the
+compiler's errors and leaves nothing running, so the model mends the source and launches again; an app
+that ends as it starts answers with its last lines. The model names no program and no arguments, and
+starts nothing while a `flui run --agent` of yours serves the project. The app it started ends with
+`session_close` and with the server. The project's build scripts and the app run with your rights, as
+under `flui run`.
+
 `--tools` and `--exclude-tools` choose tools by name, and `--read-only` leaves out
 all that change the app. Reads go over an observer's connection, so the driver's
 seat is taken by the first call that acts; a connection with no call for
 `--idle-timeout` (5 minutes) that left nothing in the app is closed, and the seat
-is free again. A model that is done frees it at once with `session_close`: the app runs on, and
-the next call connects again. `flui mcp --help` lists the flags.
+is free again. A model that is done frees it at once with `session_close`: the app runs on, unless
+`app_launch` started it, and the next call connects again. `flui mcp --help` lists the flags.
 
 Calls are made in the order they came, each once the one before it was answered, so a read finds
 what the act before it did. `wait_until`, `wait_settled` and `wait_frames` hold up none of the calls
@@ -618,6 +629,103 @@ recording, the JSON Lines `flui-native` replays, its header naming every device
 its rows read; `<dir>/index.json` names each file's stream, backend, rows and
 lost rows. A stream that lost rows keeps a `gap` line where it lost them, and a
 replay refuses the file there.
+
+## Checking an app in one run
+
+`flui check` answers what is wrong with an application and where it is slow, with no test written and
+no app running beforehand. It builds the project, starts the app and explores it as
+[`flui drive explore`](#finding-what-nobody-tried) does. After each step it asks the app what the
+step cost (`perf.stop`) and what is wrong with the screen it led to (`audit.screen`). A step the
+exploration hurries past, without waiting for the app, is measured together with the one after
+it. The step a run of the app ends with, such as the one that fails, is not measured, nor are the
+first frames of a window a step opens: its span begins once the step is over. It prints
+one report:
+
+```bash
+flui check                       # 200 steps or 45 seconds of steps, whichever ends first
+flui check --for 2m --seed 7     # longer, by other steps
+flui check --example gallery     # an example, with the features it requires
+flui check --min-score 80        # exits 1 under 80, for a script
+flui check --save base.json      # keeps the report
+flui check --against base.json   # what is new since, and exits 1 for that alone
+flui --json check                # the whole report as one `check.report` event
+```
+
+The report of an application with a panic behind one of its buttons, less the lines that say how
+often the steps failed:
+
+```text
+acceptance_app_faults: 70 of 100, failing
+108 steps, 4 screens, 482 frames in 41 s
+
+  Failures  20/40  1 found
+  Speed     30/30  frames ran 0.0 ms late a second (smooth under 5, disturbing from 10)
+                   95 of 100 frames under 6.5 ms, the longest 15.3 ms
+                   a step's window named no one refresh period: its frames are judged against 60 Hz
+  Screen    20/30  2 defects
+
+FAILURES
+callback_panic: injected fault: pressing Save note panics
+  1. tap button "Save note"
+```
+
+The score has three parts:
+
+| Part | Points | What costs them |
+|------|--------|-----------------|
+| Failures | 40 | 20 for each failure of the exploration: a panic, a hang, a failure in the log, input left held. The steps that reach it are shortened, as `flui drive explore` shortens them. |
+| Speed | 30 | The time frames ran past their refresh period for each second measured. Under 5 ms a second all 30 stay and at 10 ms half are left, the two bounds Apple gives for its hitch time ratio; at 20 ms none are. A span keeps its 64 longest frames: where a step presented more and all of those ran late, the report says the late time is a floor. A span that names no one refresh period is judged against 60 Hz, and the report says so. |
+| Screen | 30 | 5 for each defect `audit.screen` finds on a screen the steps led to: a control with no name, too small a target, text cut or of low contrast, a control no key reaches. A defect is one rule in one wording, however many elements and screens show it. The rules an audit could not run are named. |
+
+A part that could not be judged (speed where no frame was measured, the screen where the app
+answered no audit) is left out, and the score is taken over the others. 90 and above is `good`,
+50 and above `needs work`, under 50 `critical`, and a run with a failure is `failing` whatever
+its score.
+
+Under the score each finding has the step that shows it and the place it points at:
+
+- **Slow steps** name the step by its number among those of the check, what it did, how late its
+  frames ran, and the view whose builds took the longest in it with the line that creates it.
+- **Most build time** lists the views by the time their builds took over the whole run. A view of
+  the application that built three times or more because its parent did, and was never skipped,
+  is named with what lets it be skipped: `#[derive(ViewValue)]` on a field's type, `PartialEq` on
+  an enum, `should_skip_rebuild` in a hand-written `View`. A view of a crate named `flui` or
+  `flui_…` other than the package checked is taken for the framework's and not named.
+- **Screen defects** carry the rule, what `audit.screen` says of it, the step after which it
+  first showed, how many of the audits showed it and the most elements one of them showed it on.
+- **Controls that did nothing** are the taps after which no code ran and the tree stayed as it was.
+
+The last line is the command that takes the same steps again. The same seed takes the same steps
+only while the application stays as it is. `--for` bounds the steps; a failure found is then
+shortened for as long again at most, each failure for itself.
+
+`--save FILE` keeps the report, and `--against FILE` holds a later check of the same application
+against it: before a change and after it, or on every run of a branch against the one of `main`.
+
+```text
+SINCE THE EARLIER CHECK, WHICH SCORED 95
+  frames ran 0.2 ms late a second, 0.0 ms then
+  new failure: callback_panic: injected fault: pressing Save note panics
+  defect not seen this time: target_size: this button's hit region is 62.92 × 16.8 logical px, …
+```
+
+Such a check exits 1 for a failure or a kind of defect the earlier one had not, and not for those it
+had; `--min-score` holds beside it. A failure is told as `flui drive explore` tells one from another.
+A kind of defect is a rule and its wording without the place, the size and the colours of the
+control, so a button that moved is not a new one. Where the wording names the control by its role
+alone, as `unnamed` does, one more button of the kind is no new kind: it is shown as "on more
+elements" when one screen holds more of them than before, and fails nothing. A text a rule quotes is
+part of the kind, so one the application takes from changing data reads as new.
+
+A change that leads the steps to a screen the earlier check never reached shows that screen's old
+defects as new, and what was "not seen this time" need not be mended. The rules a check never ran are
+named and not compared. The frame times are shown and fail nothing: they are the machine's as much as
+the application's. A check that ended early exits 1 and keeps no report, and `--save` does not take the file
+`--against` reads: keep a new one with a run of its own once what is new is accepted.
+
+The times are those of the build `flui run` makes, a development build, and each build of a view is
+timed while the check runs, so a frame costs more here than in a release: a time is not to be
+quoted as the app's.
 
 ## Frame times across runs
 
@@ -1215,7 +1323,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `create.start`, `create.file`, `create.done` | `create` (also with `--dry-run`) |
 | `run.start`, `run.build.start`, `run.build.done`, `run.dylib {exports}` (on Windows, the symbols the development dylib of an image session exports), `run.image {cargo}` (an image an image session built, `false` when its recorded compile built it without cargo), `run.app.start`, `run.app.log`, `run.app.exit`, `run.explore.build.start`, `run.explore.build.done` (the build an agent's `app_explore` explores), `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms, reason}` (the report `app_reload` answers with: `{"applied": {"tier": …, "behind"?: {"named": […], "omitted": n}, "kept"?: [{"file", "body"}]}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
 | `run.web.serve {url, dir}`, `run.web.open {browser, url, agent?}` | `run --device browser:…` |
-| `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
+| `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}`, `run.agent.taken {session}` | `run --agent` (`taken` where `flui mcp` asked for a run and another serves the project; `forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |
 | `build.plan` | `build ios --dry-run` and `build macos --dry-run`: the signing plan, between `build.start` and a `build.done` with `"dry_run": true` |
 | `test.start {captures, every_step}`, `test.plan {tests, at_once}` (the programs are built; documentation examples are not among `tests`), `test.case {package?, target, executable?, name, outcome, reason?, duration_ms?, attempts?}` (a test that ended: `"passed"`, `"failed"`, `"timed_out"` or `"ignored"`, with the reason its attribute gives; `attempts` when it ran more than once; a documentation example and a test for another machine have no `package` and no `duration_ms`), `test.failure {package?, target, executable?, name, output, truncated}` (what a failed test printed, its last 64 KiB), `test.done {ok, exit_code?, overtaken?, duration_ms, targets, passed, failed, ignored, filtered_out, failed_before?}` (`targets` is 0 when the tests did not build, or a save reached none; in a watch there is no `exit_code`, `overtaken` says that a save or a key ended the run, and `failed_before` counts the tests that still fail out of a save's reach), `test.coverage {report, lines, ran, files}` (`--coverage`: how many lines hold code and how many of them ran, and as much of each of `files`, `{file, lines, ran, missed}`, where `missed` is the first and the last line of each stretch that did not), `test.watch {packages}` (a `--watch` waits for a save), `test.change {files}` (a save starts a run), `test.written {files}` (a change of these started none: they are taken for files the tests write) | `test` |

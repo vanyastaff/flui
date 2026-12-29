@@ -11,6 +11,7 @@ use crate::{
     paint::{Image, Path, VertexBlendMode},
     styling::Color,
 };
+use flui_foundation::NativeViewId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Rect};
 
 use super::Canvas;
@@ -247,6 +248,12 @@ impl Canvas {
         );
     }
 
+    /// Leaves a hole over `dst` where the system's view `view` shows through
+    /// ([`DrawOp::NativeView`], ADR-0577). What is drawn afterwards lies over the view.
+    pub fn draw_native_view(&mut self, view: NativeViewId, dst: Rect<f64>) {
+        self.record(DrawOp::NativeView { view, dst });
+    }
+
     /// Draws the shadow of a path lifted by `elevation`: its silhouette blurred by a
     /// Gaussian of one elevation, half an elevation down, at 32% of the alpha of `color`
     /// (ADR-0428). A box decoration's shadow is [`Self::draw_box_shadow`].
@@ -472,7 +479,7 @@ impl Canvas {
     /// Draws a `3D-in-2D` PBR [`Scene3d`](crate::scene3d::Scene3d) into `dst`.
     ///
     /// The scene is drawn into an image of its own, with a depth buffer, the
-    /// samples it asks for and a shadow map where a light casts one, and the
+    /// samples it asks for and the shadows its lights cast, and the
     /// image is composited into the 2D canvas under the current clip stack and
     /// layer effects.
     pub fn draw_scene3d(&mut self, dst: Rect<f64>, scene: crate::scene3d::Scene3d) {

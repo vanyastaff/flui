@@ -3,9 +3,10 @@
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Rect};
 use flui_layer::{
-    BoundaryContent, Entry, EntryAddress, EntryIndex, Layer, SceneNodeId, SceneVersion, TrackTime,
+    BoundaryContent, DecorationMotionLayer, Entry, EntryAddress, EntryIndex, Layer, MeshTrack,
+    SceneNodeId, SceneVersion, TrackTime,
 };
-use flui_painting::styling::Color;
+use flui_painting::styling::{Color, MeshGradient};
 use flui_painting::{DrawCommandBuf, DrawOp};
 
 /// Draw commands of a presented scene, in paint order, each placed in the window: what
@@ -209,20 +210,26 @@ pub struct ShownCommand {
     /// The bounds, in the window, of what the clip layers it stands in leave; `None` under no clip
     /// layer. A clip its own chunk records is a command.
     pub clip: Option<Rect>,
+    /// Of a mesh gradient in motion, the mesh shown in place of the one the command holds.
+    pub mesh: Option<MeshGradient>,
 }
 
 /// How the layers above an entry show it.
 #[derive(Clone, Copy)]
-struct Place {
+struct Place<'a> {
     space: Matrix4,
     opacity: f64,
     tint: Option<Color>,
     clip: Option<Rect>,
+    /// The motion of the mesh gradients in it.
+    mesh: Option<&'a MeshTrack>,
+    /// What draws in place of the commands in it.
+    decoration: Option<&'a DecorationMotionLayer>,
 }
 
-impl Place {
+impl<'a> Place<'a> {
     /// What `layer` makes of it, its tracks read at `at`.
-    fn under(self, layer: &Layer, at: Option<TrackTime>) -> Self {
+    fn under(self, layer: &'a Layer, at: Option<TrackTime>) -> Self {
         let mut place = self;
         let clip = match layer {
             Layer::Transform(layer) => {
@@ -251,6 +258,14 @@ impl Place {
                 if let Some(track) = layer.track() {
                     place.tint = Some(track.color_at(at.unwrap_or(TrackTime::REST)));
                 }
+                None
+            }
+            Layer::MeshMotion(layer) => {
+                place.mesh = Some(layer.track());
+                None
+            }
+            Layer::DecorationMotion(layer) => {
+                place.decoration = Some(layer);
                 None
             }
             _ => None,
@@ -318,10 +333,14 @@ fn walk(
         content: &'a BoundaryContent,
         effects: Vec<(EntryIndex, &'a Layer)>,
         next_effect: usize,
-        origin: Place,
-        spaces: Vec<Option<Place>>,
+        origin: Place<'a>,
+        spaces: Vec<Option<Place<'a>>>,
     }
-    let open = |node: SceneNodeId, above: Place| {
+    fn open<'a>(
+        version: &'a SceneVersion,
+        node: SceneNodeId,
+        above: Place<'a>,
+    ) -> Option<Open<'a>> {
         let held = version.node(node)?;
         let offset = held.placement().offset();
         let content: &BoundaryContent = held.content();
@@ -336,16 +355,18 @@ fn walk(
             },
             spaces: Vec::with_capacity(content.entries().len()),
         })
-    };
+    }
 
     let root = Place {
         space: Matrix4::IDENTITY,
         opacity: 1.0,
         tint: None,
         clip: None,
+        mesh: None,
+        decoration: None,
     };
     let mut commands = Vec::new();
-    let mut stack: Vec<Open<'_>> = open(node, root).into_iter().collect();
+    let mut stack: Vec<Open<'_>> = open(version, node, root).into_iter().collect();
     while let Some(top) = stack.last_mut() {
         let Some(entry) = top.content.entries().get(top.spaces.len()) else {
             stack.pop();
@@ -388,14 +409,20 @@ fn walk(
                 if let Some(under) = under
                     && selects(chunk.owner())
                 {
-                    commands.extend(chunk.commands().iter().map(|command| {
+                    let at = at.unwrap_or(TrackTime::REST);
+                    let decoration = under.decoration.map(|layer| layer.picture_at(at));
+                    let drawn = decoration.as_ref().unwrap_or(chunk.commands());
+                    commands.extend(drawn.iter().map(|command| {
                         let mut command = command.to_buf();
                         command.transform = under.space * command.transform;
+                        let is_mesh = matches!(command.op, DrawOp::MeshGradient { .. });
+                        let track = under.mesh.filter(|_| is_mesh);
                         ShownCommand {
                             command,
                             opacity: under.opacity,
                             tint: under.tint,
                             clip: under.clip,
+                            mesh: track.map(|track| track.mesh_at(at)),
                         }
                     }));
                 }
@@ -407,7 +434,7 @@ fn walk(
             }
         };
         if let Some((child, under)) = child
-            && let Some(child) = open(child, under)
+            && let Some(child) = open(version, child, under)
         {
             stack.push(child);
         }

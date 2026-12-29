@@ -45,7 +45,7 @@ use windows::Win32::{
 };
 use windows::core::{PCWSTR, w};
 
-use super::layers::WindowLayers;
+use super::native_views::composition_of;
 use super::proc::{WindowContext, with_window_context};
 use crate::owner::panic_boundary::{self, AfterPanic};
 use crate::owner::window_delivery::{NativeFate, Retirement, WindowDelivery};
@@ -620,7 +620,7 @@ impl SurfaceTarget for PopupTarget {
     }
 
     fn layers(&self) -> Option<Box<dyn flui_platform::SurfaceLayers>> {
-        match WindowLayers::try_new(self.hwnd()?) {
+        match composition_of(self.hwnd()?).layers() {
             Ok(layers) => Some(Box::new(layers)),
             Err(error) => {
                 tracing::warn!(%error, "a popup's swap chains go on its window itself");

@@ -60,17 +60,26 @@ between. Alpha goes by a curve of its own, and two slopes add up inside a patch,
 keeps the colour in the range of all the points and `0.0..=1.0`: it is never brighter than its alpha
 allows. A Catmull-Rom spline, which Compose uses, overshoots into colours nobody chose.
 
+The vertex stage turns the colour into linear light, still multiplied by its alpha, and the fragment stage
+encodes it: an Intel UHD 770 spent 0.9 of the 2.6 ms of a 1920 by 1080 page on the way from Oklab at each
+pixel. The light is smooth whatever the space. An encoded colour is not to be mixed between vertices: on a
+straight way from one saturated colour to another a channel leaves sRGB and comes back, the encoding bends
+without bound there, and at 24 steps it is off by up to 16 steps of eight bits, the light by one.
+
 **§3 The points on the GPU.** Six texels a point stand among the gradient stops of the segment
 (ADR-0525): place, four handles, two lengths, colour and two slopes. A draw is an instance a patch
 of one triangle strip with no vertex buffer; `gradient_patches.wgsl` reads the four corners and
 evaluates the patch at the place the vertex number names. The weights are exactly zero and one at the
 ends, so two patches place the vertices of the side they share bit for bit alike.
 
-**§4 The steps.** The engine counts the steps a patch side takes from the second differences of its
-control points: a place within an eighth of a device pixel and a colour within half a step of eight
-bits, no cell under two pixels, at most 64. One count serves the draw, so patches agree along the side
-they share; a draw takes 2^20 vertices at most, so a mesh of thousands of patches takes fewer steps
-along each.
+**§4 The steps.** The engine counts the steps a patch side takes from the second derivatives of its
+patch across, down and along the diagonal the cells are cut by: a colour, once its light is encoded,
+within half a step of eight bits, an outer side of the grid that bends within an eighth of a device pixel,
+and a place inside, which only the colour shows, within half a pixel. The light is read at five places
+along each side of a patch, so the count is an estimate: where a channel passes zero between two saturated
+colours it is off by up to six steps of eight bits. No cell is under two pixels, and a side takes at
+most 64. One count serves the draw, so patches agree along the side they share; a draw takes 2^20 vertices
+at most, so a mesh of thousands of patches takes fewer steps along each.
 
 **§5 The edge.** The vertices of the grid's outer sides are moved a pixel out along the normal. At a
 point of the grid the two patches beside it see different normals, so the engine works out one way, half
@@ -83,7 +92,8 @@ option to leave the edge hard.
 **§6 The widget.** `MeshGradientBox` fills its box, fitted to the pixels as any box is
 ([ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md) §4), behind its
 child and cuts the gradient there.
-`Lerp` for `MeshGradient` moves point by point, so `AnimatedLerp` animates it.
+`Lerp` for `MeshGradient` moves point by point, so `AnimatedLerp` animates it. Its points and colours
+follow motion tracks without a frame of the tree through a `MeshMotionLayer` (ADR-0439 §2).
 
 ### Consequences
 

@@ -2,8 +2,8 @@
 //! raycaster, and 3D-projected 2D card definitions.
 //!
 //! Covers both directions of FLUI's unified 2D/3D pipeline:
-//! - **3D-in-2D** ([`Scene3d`]): PBR microfacet meshes, directional lights with
-//!   shadow maps, point and spot lights, image-based light,
+//! - **3D-in-2D** ([`Scene3d`]): PBR microfacet meshes, directional, point
+//!   and spot lights that cast shadows, image-based light,
 //!   `.glb` assets, and live 2D [`DisplayList`](crate::DisplayList)
 //!   surfaces, drawn into an image of the scene's own at one or four samples.
 //! - **2D-in-3D** ([`CardScene3d`], [`Card3d`]): 2D `DisplayList` and `Image`
@@ -11,6 +11,7 @@
 //!   transforms with hardware `Depth32Float` Z-testing, order-independent
 //!   transparency, and optional [`FragmentShader`](crate::paint::FragmentShader)s.
 
+mod alpha;
 mod bvh;
 mod camera;
 mod environment_map;
@@ -23,6 +24,7 @@ mod scene;
 mod shown;
 mod surface;
 
+pub use alpha::AlphaMode;
 pub use bvh::{CardHit, MeshBvh, MeshHit, Ray3d, SceneHit};
 pub use camera::{Camera3d, Projection3d};
 pub use environment_map::EnvironmentMap;

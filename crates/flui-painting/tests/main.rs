@@ -382,6 +382,8 @@ mod image_placement;
 mod image_profile;
 #[path = "ktx2_decode.rs"]
 mod ktx2_decode;
+#[path = "logical_anchors.rs"]
+mod logical_anchors;
 #[path = "long_text.rs"]
 mod long_text;
 #[path = "mesh_gradient.rs"]
@@ -404,8 +406,16 @@ mod recording;
 mod rich_text_example;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
+#[path = "scene3d_cutout_rays.rs"]
+mod scene3d_cutout_rays;
 #[path = "scene3d_environment_map.rs"]
 mod scene3d_environment_map;
+#[path = "scene3d_glb_layout.rs"]
+mod scene3d_glb_layout;
+#[path = "scene3d_glb_lights.rs"]
+mod scene3d_glb_lights;
+#[path = "scene3d_glb_maps.rs"]
+mod scene3d_glb_maps;
 
 #[test]
 fn scene3d_contract() {
@@ -642,6 +652,10 @@ fn text_overflow_contract() {
             (
                 "a_drag_of_a_cut_label_shapes_nothing",
                 to::a_drag_of_a_cut_label_shapes_nothing,
+            ),
+            (
+                "a_drag_over_letters_set_back_hides_what_a_fresh_label_does",
+                to::a_drag_over_letters_set_back_hides_what_a_fresh_label_does,
             ),
         ],
     );
@@ -2034,6 +2048,14 @@ fn decoration_contract() {
                 "a_decorations_gradient_paints_over_an_opaque_paint",
                 decoration_unit::a_decorations_gradient_paints_over_an_opaque_paint,
             ),
+            (
+                "a_fill_becomes_a_gradient_without_going_out",
+                decoration_unit::a_fill_becomes_a_gradient_without_going_out,
+            ),
+            (
+                "decorations_of_the_same_parts_blend_evenly",
+                decoration_unit::decorations_of_the_same_parts_blend_evenly,
+            ),
         ],
     );
 }
@@ -2236,6 +2258,10 @@ fn text_decorations_contract() {
             (
                 "trailing_whitespace_and_breaks_are_not_decorated",
                 td::trailing_whitespace_and_breaks_are_not_decorated,
+            ),
+            (
+                "an_underline_runs_straight_under_a_script",
+                td::an_underline_runs_straight_under_a_script,
             ),
             (
                 "a_decoration_only_change_repaints_without_relayout",
@@ -2918,6 +2944,217 @@ fn long_text_contract() {
             (
                 "ink_that_reaches_into_view_is_painted",
                 lt::ink_that_reaches_into_view_is_painted,
+            ),
+        ],
+    );
+}
+
+#[path = "text_language.rs"]
+mod text_language;
+
+/// A text is drawn in the forms of its language (ADR-0574).
+#[test]
+fn text_language_contract() {
+    use text_language as tl;
+    run_cases(
+        "text language",
+        &[
+            (
+                "a_language_picks_its_glyph_forms",
+                tl::a_language_picks_its_glyph_forms,
+            ),
+            (
+                "a_language_is_part_of_what_a_text_is_found_by",
+                tl::a_language_is_part_of_what_a_text_is_found_by,
+            ),
+            (
+                "a_language_moves_no_line_end",
+                tl::a_language_moves_no_line_end,
+            ),
+            ("a_tag_is_parsed_or_refused", tl::a_tag_is_parsed_or_refused),
+            (
+                "a_painter_is_set_a_language",
+                tl::a_painter_is_set_a_language,
+            ),
+            #[cfg(feature = "serde")]
+            (
+                "a_style_is_written_with_its_language",
+                tl::a_style_is_written_with_its_language,
+            ),
+        ],
+    );
+}
+
+/// Gradients and decoration images whose anchors follow the text direction (ADR-0579 §2).
+#[test]
+fn logical_anchors_contract() {
+    run_cases(
+        "logical_anchors",
+        &[
+            (
+                "a_gradient_resolves_the_anchors_that_follow_the_text",
+                logical_anchors::a_gradient_resolves_the_anchors_that_follow_the_text,
+            ),
+            (
+                "a_gradient_of_either_kind_of_anchor_becomes_one_of_both",
+                logical_anchors::a_gradient_of_either_kind_of_anchor_becomes_one_of_both,
+            ),
+            (
+                "a_decoration_image_resolves_its_alignment",
+                logical_anchors::a_decoration_image_resolves_its_alignment,
+            ),
+        ],
+    );
+}
+
+#[path = "baseline_shift.rs"]
+mod baseline_shift;
+
+/// Text off the baseline of its line stands where its font says and parts no lines (ADR-0580).
+#[test]
+fn baseline_shift_contract() {
+    use baseline_shift as bs;
+    run_cases(
+        "baseline shift",
+        &[
+            (
+                "a_script_stands_where_its_font_says",
+                bs::a_script_stands_where_its_font_says,
+            ),
+            (
+                "a_font_that_says_no_script_is_not_asked",
+                bs::a_font_that_says_no_script_is_not_asked,
+            ),
+            (
+                "a_script_does_not_move_the_lines",
+                bs::a_script_does_not_move_the_lines,
+            ),
+            (
+                "a_script_asks_the_font_it_is_drawn_in",
+                bs::a_script_asks_the_font_it_is_drawn_in,
+            ),
+            (
+                "a_script_asks_the_face_of_its_weight",
+                bs::a_script_asks_the_face_of_its_weight,
+            ),
+            (
+                "a_cut_line_is_as_high_as_the_whole",
+                bs::a_cut_line_is_as_high_as_the_whole,
+            ),
+            (
+                "a_shift_by_hand_is_interpolated",
+                bs::a_shift_by_hand_is_interpolated,
+            ),
+            (
+                "a_paragraph_shifts_what_no_span_does",
+                bs::a_paragraph_shifts_what_no_span_does,
+            ),
+            (
+                "a_shift_that_is_no_number_is_refused",
+                bs::a_shift_that_is_no_number_is_refused,
+            ),
+        ],
+    );
+}
+#[path = "text_wrap.rs"]
+mod text_wrap;
+
+/// The lines of a balanced text are about as long as each other (ADR-0581).
+#[test]
+fn text_wrap_contract() {
+    use text_wrap as tw;
+    run_cases(
+        "text_wrap",
+        &[
+            (
+                "balanced_lines_are_as_many_and_as_short_as_they_can_be",
+                tw::balanced_lines_are_as_many_and_as_short_as_they_can_be,
+            ),
+            (
+                "balanced_lines_stay_while_the_box_has_as_many",
+                tw::balanced_lines_stay_while_the_box_has_as_many,
+            ),
+            (
+                "some_lines_are_not_balanced",
+                tw::some_lines_are_not_balanced,
+            ),
+            (
+                "balanced_lines_are_no_higher",
+                tw::balanced_lines_are_no_higher,
+            ),
+            (
+                "a_lower_box_balances_as_a_fresh_layout_does",
+                tw::a_lower_box_balances_as_a_fresh_layout_does,
+            ),
+            (
+                "a_text_an_ellipsis_leaves_whole_is_balanced",
+                tw::a_text_an_ellipsis_leaves_whole_is_balanced,
+            ),
+            (
+                "balanced_lines_are_aligned_in_their_box",
+                tw::balanced_lines_are_aligned_in_their_box,
+            ),
+            (
+                "a_dragged_heading_is_balanced_by_sums",
+                tw::a_dragged_heading_is_balanced_by_sums,
+            ),
+            (
+                "a_dragged_balanced_text_is_what_a_fresh_one_is",
+                tw::a_dragged_balanced_text_is_what_a_fresh_one_is,
+            ),
+        ],
+    );
+}
+#[path = "text_indent.rs"]
+mod text_indent;
+
+/// Lines that stand in from the side they start at (ADR-0584).
+#[test]
+fn text_indent_contract() {
+    use text_indent as ti;
+    run_cases(
+        "text_indent",
+        &[
+            (
+                "an_indent_moves_the_lines_it_names",
+                ti::an_indent_moves_the_lines_it_names,
+            ),
+            (
+                "an_indent_is_from_the_side_the_text_starts_at",
+                ti::an_indent_is_from_the_side_the_text_starts_at,
+            ),
+            (
+                "an_indented_text_fits_the_widths_it_says",
+                ti::an_indented_text_fits_the_widths_it_says,
+            ),
+            ("a_cut_line_stands_in", ti::a_cut_line_stands_in),
+            (
+                "the_caret_of_an_empty_text_stands_in",
+                ti::the_caret_of_an_empty_text_stands_in,
+            ),
+            (
+                "a_dragged_indented_paragraph_asks_nothing_of_parley",
+                ti::a_dragged_indented_paragraph_asks_nothing_of_parley,
+            ),
+            (
+                "an_indent_that_is_no_length_is_refused",
+                ti::an_indent_that_is_no_length_is_refused,
+            ),
+            (
+                "the_narrowest_box_has_room_for_what_stands_in",
+                ti::the_narrowest_box_has_room_for_what_stands_in,
+            ),
+            (
+                "an_empty_line_stands_in_past_a_narrow_box",
+                ti::an_empty_line_stands_in_past_a_narrow_box,
+            ),
+            (
+                "a_text_is_kept_apart_from_the_same_one_with_another_indent",
+                ti::a_text_is_kept_apart_from_the_same_one_with_another_indent,
+            ),
+            (
+                "balanced_and_hyphenated_lines_stand_in",
+                ti::balanced_and_hyphenated_lines_stand_in,
             ),
         ],
     );

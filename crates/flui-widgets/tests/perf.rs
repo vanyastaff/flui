@@ -21,7 +21,7 @@
 //! checks that over the list scrolls, the frames that build and drop the most;
 //! the other scenarios rely on the same code paths but are not repeated.
 //!
-//! `perf.yml`'s `perf-gates` job, run on request, runs the target again in release with
+//! `perf.yml`'s `perf-gates` job, run every night over main and on request, runs the target again in release with
 //! `FLUI_PERF_INSTRUCTIONS=callgrind`, and each window's instructions are held
 //! to the `instructions` line of its file (ADR-0396 §3). A `perf_scaling_`
 //! scenario runs the same change on a small and a large tree and holds both

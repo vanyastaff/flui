@@ -38,7 +38,7 @@ use crate::{BuildManifest, dynlib, timing};
 pub struct ImageReloadHook {
     manifest: PathBuf,
     /// Every image mapped, in order; the last is the one a restart runs.
-    images: Vec<Arc<MappedImage>>,
+    images: Vec<Rc<MappedImage>>,
     /// The manifest the last read found, so that reading it again unchanged maps nothing, and
     /// the stamp it had then.
     read: Option<BuildManifest>,
@@ -134,7 +134,7 @@ impl ImageReloadHook {
             revision = version.revision.get(),
             "hot reload: image mapped"
         );
-        self.images.push(Arc::new(image));
+        self.images.push(Rc::new(image));
         Some(version)
     }
 }
@@ -151,10 +151,6 @@ fn manifest_stamp(path: &Path) -> (PathBuf, Option<std::time::SystemTime>) {
 }
 
 impl DevReloadHook for ImageReloadHook {
-    fn draws_scenes(&self) -> bool {
-        false
-    }
-
     fn attach(&mut self, wake: ReloadWake) {
         self.detach();
         let _first = self.refresh();
@@ -225,7 +221,7 @@ impl DevReloadHook for ImageReloadHook {
         // The images up to this one: an address of an image mapped after it is newer code, which
         // reads as current, as the development dylib's does.
         Some(Rc::new(LentImage {
-            image: Arc::clone(&self.images[at]),
+            image: Rc::clone(&self.images[at]),
             mapped: self.images[..=at].to_vec(),
         }))
     }

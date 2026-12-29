@@ -63,6 +63,8 @@ mod anchored_placement;
 )]
 #[path = "animated_icon.rs"]
 mod animated_icon;
+#[path = "animated_lens.rs"]
+mod animated_lens;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -244,6 +246,9 @@ mod modal_barrier;
 mod modal_route;
 #[path = "motion.rs"]
 mod motion;
+#[path = "moving_decoration.rs"]
+mod moving_decoration;
+mod native_view;
 #[path = "navigator.rs"]
 mod navigator;
 #[expect(
@@ -394,6 +399,7 @@ mod swipe_actions;
 mod symbol_effect;
 #[path = "system_gesture_exclusion.rs"]
 mod system_gesture_exclusion;
+mod tab_order;
 #[path = "table.rs"]
 mod table;
 #[path = "tap_region.rs"]

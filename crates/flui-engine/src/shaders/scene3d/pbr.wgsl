@@ -1,5 +1,5 @@
-// Cook-Torrance GGX metallic-roughness PBR shader with 4-tap PCF directional
-// shadows, point and spot lights, tangent-space normal mapping,
+// Cook-Torrance GGX metallic-roughness PBR shader with 4-tap PCF
+// shadows (ADR-0573), point and spot lights, tangent-space normal mapping,
 // spherical-harmonic image-based light through the split-sum DFG table, and
 // ACES tone mapping (ADR-0435). Each draw covers a batch of instances; a mesh
 // instance's transform and material factors arrive as per-instance vertex
@@ -7,6 +7,9 @@
 
 const PI: f32 = 3.141592653589793;
 const MAX_PUNCTUAL_LIGHTS: u32 = 8u;
+const MAX_DIRECTIONAL_LIGHTS: u32 = 4u;
+// Texels a surface the light only grazes is lifted by beyond the one every surface is.
+const SHADOW_GRAZING_LIFT: f32 = 2.0;
 
 // One point or spot light (`GpuPunctualLight`, `scene3d/uniforms.rs`).
 struct PunctualLight {
@@ -20,21 +23,33 @@ struct PunctualLight {
     cone: vec4<f32>,
 }
 
+// Where the shadow of a light is in `shadow_atlas` (`GpuLightShadow`, `scene3d/uniforms.rs`).
+struct LightShadow {
+    // The columns of the light's view-projection, or two tile origins each for a cube.
+    view: array<vec4<f32>, 4>,
+    // xy = where the tile starts, zw = its extent, as shares of the atlas
+    tile: vec4<f32>,
+    // x = kind (0 none, 1 one view, 2 the six faces of a cube), y = side of a texel at a distance
+    // of one (0 for a directional light), z, w = depth of a face at a distance d along it: z - w / d
+    params: vec4<f32>,
+}
+
 struct Scene3dUniforms {
     view_proj: mat4x4<f32>,
-    light_view_proj: mat4x4<f32>,
     // xyz = world camera position, w = output encoding (0 = SDR Unorm sRGB-encoded, 1 = hardware sRGB linear, 2 = HDR Rgba16Float extended-sRGB)
     camera_pos: vec4<f32>,
-    // x = shadow map bound, y = directional lights drawn (0..4), z = punctual lights drawn (0..8),
-    // w = last level of `environment_map` (0 = the scene has none)
+    // x = directional lights drawn (0..4), y = punctual lights drawn (0..8),
+    // z = last level of `environment_map` (0 = the scene has none)
     counts: vec4<u32>,
     // The environment's radiance as nine SH coefficients times its intensity (`RadianceSh9`'s order).
     radiance_sh: array<vec4<f32>, 9>,
-    // xyz = unit vector from surface toward light, w = uses_shadow_map (1.0 or 0.0)
+    // xyz = unit vector from surface toward light
     light_dirs: array<vec4<f32>, 4>,
     // xyz = linear light color * intensity
     light_colors: array<vec4<f32>, 4>,
     punctual: array<PunctualLight, MAX_PUNCTUAL_LIGHTS>,
+    // Of the directional lights, then of the punctual ones.
+    shadows: array<LightShadow, 12>,
     // x = window headroom over SDR white (`1.0` with no presentation blit), read by `image_sample`.
     // y = the intensity of `environment_map`.
     headroom: vec4<f32>,
@@ -43,7 +58,7 @@ struct Scene3dUniforms {
 @group(0) @binding(0)
 var<uniform> scene_u: Scene3dUniforms;
 @group(0) @binding(1)
-var shadow_map: texture_depth_2d;
+var shadow_atlas: texture_depth_2d;
 @group(0) @binding(2)
 var shadow_sampler: sampler_comparison;
 // The split-sum DFG table: (A, B) at (n.v, perceptual roughness), `scene3d/dfg.rs`.
@@ -51,7 +66,7 @@ var shadow_sampler: sampler_comparison;
 var dfg_table: texture_2d<f32>;
 @group(0) @binding(4)
 var clamped_sampler: sampler;
-// The scene's surroundings, level `i` blurred by the lobe of roughness `i / counts.w` (ADR-0569).
+// The scene's surroundings, level `i` blurred by the lobe of roughness `i / counts.z` (ADR-0569).
 @group(0) @binding(5)
 var environment_map: texture_cube<f32>;
 
@@ -65,6 +80,12 @@ var mr_tex: texture_2d<f32>;
 // of `base_color_tex` (`include/image_sample.wgsl`).
 @group(1) @binding(5)
 var normal_tex: texture_2d<f32>;
+// sRGB-encoded, a factor of the emissive radiance.
+@group(1) @binding(6)
+var emissive_tex: texture_2d<f32>;
+// r = how much of its surroundings the point sees.
+@group(1) @binding(7)
+var occlusion_tex: texture_2d<f32>;
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
@@ -79,18 +100,23 @@ struct InstanceIn {
     @location(5) model_col1: vec4<f32>,
     @location(6) model_col2: vec4<f32>,
     @location(7) model_col3: vec4<f32>,
+    // w = how much of `occlusion_tex` is applied
     @location(8) normal_col0: vec4<f32>,
+    // w = how alpha is read: 0 as it is, 1 against the cutoff, 2 so at the first level and as a share
+    // of the texels that are there after it, 3 not at all
     @location(9) normal_col1: vec4<f32>,
+    // w = the cutoff
     @location(10) normal_col2: vec4<f32>,
     @location(11) base_color: vec4<f32>,
-    // x = metallic, y = roughness, z = has_normal_map, w = base texture mode (0 none, 1 sRGB image, 2 premultiplied live surface)
+    // x = metallic, y = roughness, z = normal map scale (0 = no map), w = base texture mode (0 none, 1 sRGB image, 2 premultiplied live surface)
     @location(12) pbr_params: vec4<f32>,
     // xyz = linear emissive, w = has_mr_map
     @location(13) emissive: vec4<f32>,
 }
 
 struct VertexOut {
-    @builtin(position) clip_pos: vec4<f32>,
+    // The light of a cut-out is drawn where its depth is the one its coverage was drawn with.
+    @builtin(position) @invariant clip_pos: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) world_tangent: vec4<f32>,
@@ -98,6 +124,8 @@ struct VertexOut {
     @location(4) @interpolate(flat) base_color: vec4<f32>,
     @location(5) @interpolate(flat) pbr_params: vec4<f32>,
     @location(6) @interpolate(flat) emissive: vec4<f32>,
+    // x = how much of `occlusion_tex` is applied, y = how alpha is read, z = the cutoff
+    @location(7) @interpolate(flat) factors: vec3<f32>,
 }
 
 fn srgbToLinear(rgb: vec3<f32>) -> vec3<f32> {
@@ -130,6 +158,13 @@ fn fSchlick(u: f32, f0: vec3<f32>) -> vec3<f32> {
     let m = clamp(1.0 - u, 0.0, 1.0);
     let m2 = m * m;
     return f0 + (vec3<f32>(1.0) - f0) * (m2 * m2 * m);
+}
+
+// How much of the reflection reaches a point that sees `open` of its surroundings, by Lagarde's fit
+// ("Physically Based Rendering in Filament", specular occlusion): a rough surface loses as much of it
+// as of its diffuse light, a smooth one less head-on and more at a grazing view.
+fn openToReflection(nDotV: f32, open: f32, alpha_roughness: f32) -> f32 {
+    return clamp(pow(nDotV + open, exp2(-16.0 * alpha_roughness - 1.0)) - 1.0 + open, 0.0, 1.0);
 }
 
 fn safeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -175,25 +210,84 @@ fn directBrdf(
     return d * vis * f + kD * diffuse_color * (1.0 / PI);
 }
 
-fn sampleShadowPcf(world_pos: vec3<f32>, nDotL: f32) -> f32 {
-    let light_clip = scene_u.light_view_proj * vec4<f32>(world_pos, 1.0);
-    if (light_clip.w <= 0.0) {
+// How much of the light of slot `index` reaches the surface at `world_pos`, from 0 to 1. `normal` is
+// that of the surface before its normal map, and `nDotL` the cosine to the light, `distance` away.
+fn sampleShadow(index: u32, world_pos: vec3<f32>, normal: vec3<f32>, nDotL: f32, distance: f32) -> f32 {
+    let kind = scene_u.shadows[index].params.x;
+    if (kind < 0.5) {
         return 1.0;
     }
-    let ndc = light_clip.xyz / light_clip.w;
-    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) {
+    let tile = scene_u.shadows[index].tile;
+    let params = scene_u.shadows[index].params;
+    // A texel of a light at a point covers more of the world the farther it is, so the surface is
+    // read a texel's width off itself, more where the light grazes it.
+    let lift = normal * (params.y * distance * (1.0 + SHADOW_GRAZING_LIFT * (1.0 - nDotL)));
+    let position = world_pos + lift;
+    var origin = tile.xy;
+    var local: vec2<f32>;
+    var depth: f32;
+    if (kind > 1.5) {
+        let offset = position - scene_u.punctual[index - MAX_DIRECTIONAL_LIGHTS].position.xyz;
+        let face = shadowFace(offset);
+        let origins = scene_u.shadows[index].view[face.index / 2u];
+        origin = select(origins.xy, origins.zw, (face.index & 1u) == 1u);
+        let atlas_width = f32(textureDimensions(shadow_atlas).x);
+        // The tile's side at a distance of one.
+        let spread = params.y * tile.z * atlas_width;
+        let along = max(face.along, 1e-6);
+        local = vec2<f32>(0.5) + vec2<f32>(face.across.x, -face.across.y) / (along * spread);
+        depth = params.z - params.w / along;
+    } else {
+        let view = scene_u.shadows[index].view;
+        let clip = mat4x4<f32>(view[0], view[1], view[2], view[3]) * vec4<f32>(position, 1.0);
+        if (clip.w <= 0.0) {
+            return 1.0;
+        }
+        let ndc = clip.xyz / clip.w;
+        local = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        depth = ndc.z;
+        if (params.y == 0.0) {
+            depth = depth - max(0.0025 * (1.0 - nDotL), 0.0008);
+        }
+    }
+    if (any(local < vec2<f32>(0.0)) || any(local > vec2<f32>(1.0)) || depth < 0.0 || depth > 1.0) {
         return 1.0;
     }
-    let bias = max(0.0025 * (1.0 - nDotL), 0.0008);
-    let ref_z = ndc.z - bias;
-    let shadow_dims = max(vec2<f32>(textureDimensions(shadow_map)), vec2<f32>(1.0));
-    let texel = vec2<f32>(1.0) / shadow_dims;
-    let s0 = textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-0.5, -0.5) * texel, ref_z);
-    let s1 = textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.5, -0.5) * texel, ref_z);
-    let s2 = textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-0.5, 0.5) * texel, ref_z);
-    let s3 = textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.5, 0.5) * texel, ref_z);
-    return 0.25 * (s0 + s1 + s2 + s3);
+    let texel = vec2<f32>(1.0) / vec2<f32>(textureDimensions(shadow_atlas));
+    // The filter stays inside the tile: past its edge is another light's.
+    let low = origin + 0.5 * texel;
+    let high = origin + tile.zw - 0.5 * texel;
+    let uv = origin + local * tile.zw;
+    var lit = 0.0;
+    for (var tap = 0u; tap < 4u; tap = tap + 1u) {
+        let corner = vec2<f32>(f32(tap & 1u), f32(tap >> 1u)) - vec2<f32>(0.5);
+        let at = clamp(uv + corner * texel, low, high);
+        lit = lit + textureSampleCompareLevel(shadow_atlas, shadow_sampler, at, depth);
+    }
+    return 0.25 * lit;
+}
+
+struct ShadowFace {
+    index: u32,
+    // The distance along the axis the face looks along.
+    along: f32,
+    // To the right and up in the face, at that distance.
+    across: vec2<f32>,
+}
+
+// The face of the cube around a light that `offset` from it falls in (`CUBE`, `scene3d/shadows.rs`).
+fn shadowFace(offset: vec3<f32>) -> ShadowFace {
+    let size = abs(offset);
+    if (size.x >= size.y && size.x >= size.z) {
+        let ahead = offset.x > 0.0;
+        return ShadowFace(select(1u, 0u, ahead), size.x, vec2<f32>(select(-offset.z, offset.z, ahead), offset.y));
+    }
+    if (size.y >= size.z) {
+        let ahead = offset.y > 0.0;
+        return ShadowFace(select(3u, 2u, ahead), size.y, vec2<f32>(select(-offset.x, offset.x, ahead), offset.z));
+    }
+    let ahead = offset.z > 0.0;
+    return ShadowFace(select(5u, 4u, ahead), size.z, vec2<f32>(select(offset.x, -offset.x, ahead), offset.y));
 }
 
 @vertex
@@ -217,29 +311,45 @@ fn vs_main(in: VertexIn, instance: InstanceIn) -> VertexOut {
     out.base_color = instance.base_color;
     out.pbr_params = instance.pbr_params;
     out.emissive = instance.emissive;
+    out.factors = vec3<f32>(instance.normal_col0.w, instance.normal_col1.w, instance.normal_col2.w);
     return out;
 }
 
-// Shades a fragment and answers its premultiplied, output-encoded colour.
-// The three texture samples come first, before any branch on a per-fragment
+// `texel` of the base colour with its colour multiplied by its alpha, which is one where the material
+// ignores it.
+//
+// `pbr_params.w` encodes base texture format:
+//   0.0 = no base texture (white 1.0 linear)
+//   1.0 = straight sRGB image texture (interpolated with its hidden colours; decode sRGB)
+//   2.0 = premultiplied sRGB image or live 2D surface (unpremultiply + decode sRGB)
+//   3.0 = premultiplied linear live 2D surface on a hardware *_Srgb format (unpremultiply only)
+fn premultipliedBase(in: VertexOut, texel: vec4<f32>) -> vec4<f32> {
+    let raw = vec4<f32>(texel.rgb, select(texel.a, 1.0, in.factors.y > 2.5));
+    return select(vec4<f32>(raw.rgb * raw.a, raw.a), raw, in.pbr_params.w > 1.5);
+}
+
+// The base colour as the sampler of the materials reads it.
+fn sampledBase(in: VertexOut) -> vec4<f32> {
+    return premultipliedBase(in, textureSample(base_color_tex, mat_sampler, in.uv));
+}
+
+// Shades a fragment whose base colour is `premul_base`, and answers its premultiplied,
+// output-encoded colour.
+// The texture samples come first, before any branch on a per-fragment
 // value, so their implicit derivatives are taken in uniform control flow.
-fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
-    let raw_base = textureSample(base_color_tex, mat_sampler, in.uv);
+fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> vec4<f32> {
     let mr_sample = textureSample(mr_tex, mat_sampler, in.uv);
     let nrm_sample = textureSample(normal_tex, mat_sampler, in.uv);
+    let glow_sample = textureSample(emissive_tex, mat_sampler, in.uv);
+    let open_sample = textureSample(occlusion_tex, mat_sampler, in.uv);
 
-    // `pbr_params.w` encodes base texture format:
-    //   0.0 = no base texture (white 1.0 linear)
-    //   1.0 = straight sRGB image texture (interpolated with its hidden colours; decode sRGB)
-    //   2.0 = premultiplied sRGB image or live 2D surface (unpremultiply + decode sRGB)
-    //   3.0 = premultiplied linear live 2D surface on a hardware *_Srgb format (unpremultiply only)
-    let premul_base = select(vec4<f32>(raw_base.rgb * raw_base.a, raw_base.a), raw_base, in.pbr_params.w > 1.5);
     let raw_tex = image_sample(premul_base, in.uv, mat_sampler, scene_u.headroom.x);
     let straight_tex = raw_tex.rgb / max(raw_tex.a, 1e-5);
     let needs_srgb_decode = in.pbr_params.w > 0.5 && in.pbr_params.w < 2.5;
     let tex_linear = select(straight_tex, srgbToLinear(straight_tex), needs_srgb_decode);
     let base_linear = srgbToLinear(in.base_color.rgb) * tex_linear;
-    let alpha = clamp(in.base_color.a * raw_tex.a, 0.0, 1.0);
+    // A cut-out covers a sample or does not, and its shape is drawn by who calls.
+    let alpha = select(clamp(in.base_color.a * raw_tex.a, 0.0, 1.0), 1.0, in.factors.y > 0.5);
     if (alpha <= 1e-4) {
         discard;
     }
@@ -256,12 +366,14 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     if (!is_front) {
         n = -n;
     }
-    if (in.pbr_params.z > 0.5) {
+    let surface_n = n;
+    if (in.pbr_params.z != 0.0) {
         let ortho_fallback = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.9);
         let t = safeNormalize(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz), ortho_fallback);
         let b = cross(n, t) * in.world_tangent.w;
         let tsn = nrm_sample.xyz * 2.0 - vec3<f32>(1.0);
-        n = safeNormalize(t * tsn.x + b * tsn.y + n * tsn.z, n);
+        let tilt = tsn.xy * in.pbr_params.z;
+        n = safeNormalize(t * tilt.x + b * tilt.y + n * tsn.z, n);
     }
 
     let v = safeNormalize(scene_u.camera_pos.xyz - in.world_pos, vec3<f32>(0.0, 0.0, 1.0));
@@ -270,22 +382,19 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     let f0 = mix(vec3<f32>(0.04), base_linear, metallic);
     let diffuse_color = base_linear * (1.0 - metallic);
 
-    var radiance = in.emissive.xyz;
+    var radiance = in.emissive.xyz * srgbToLinear(glow_sample.rgb);
     // The DFG table is read at an explicit level, so the read needs no
     // derivative and may follow the branches above.
     let dfg = textureSampleLevel(dfg_table, clamped_sampler, vec2<f32>(nDotV, perceptual_roughness), 0.0).rg;
 
     for (var i: u32 = 0u; i < 4u; i = i + 1u) {
-        if (i >= scene_u.counts.y) {
+        if (i >= scene_u.counts.x) {
             break;
         }
         let l_dir = safeNormalize(scene_u.light_dirs[i].xyz, vec3<f32>(0.0, 1.0, 0.0));
         let nDotL = clamp(dot(n, l_dir), 0.0, 1.0);
         if (nDotL > 0.0) {
-            var shadow = 1.0;
-            if (scene_u.counts.x != 0u && scene_u.light_dirs[i].w > 0.5) {
-                shadow = sampleShadowPcf(in.world_pos, nDotL);
-            }
+            let shadow = sampleShadow(i, in.world_pos, surface_n, nDotL, 1.0);
             let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color);
             radiance = radiance + brdf * scene_u.light_colors[i].xyz * (nDotL * shadow);
         }
@@ -294,7 +403,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     // Point and spot lights: inverse-square falloff windowed to zero at the
     // range, and the square of the cone's ramp in cos(angle) (ADR-0435 §2).
     for (var i: u32 = 0u; i < MAX_PUNCTUAL_LIGHTS; i = i + 1u) {
-        if (i >= scene_u.counts.z) {
+        if (i >= scene_u.counts.y) {
             break;
         }
         let light = scene_u.punctual[i];
@@ -306,8 +415,15 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
         let window = clamp(1.0 - reach * reach, 0.0, 1.0);
         let falloff = window * window / max(distance_sq, 1e-4);
         let ramp = clamp(dot(light.direction.xyz, -l_dir) * light.cone.x + light.cone.y, 0.0, 1.0);
+        let strength = nDotL * falloff * ramp * ramp;
+        if (strength <= 0.0) {
+            continue;
+        }
+        let shadow = sampleShadow(
+            MAX_DIRECTIONAL_LIGHTS + i, in.world_pos, surface_n, nDotL, sqrt(distance_sq),
+        );
         let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color);
-        radiance = radiance + brdf * light.color.xyz * (nDotL * falloff * ramp * ramp);
+        radiance = radiance + brdf * light.color.xyz * (strength * shadow);
     }
 
     // Image-based light: diffuse from the irradiance at the normal, specular
@@ -317,9 +433,9 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     let env_irradiance = evalRadianceSh(n, 2.0 / 3.0, 0.25);
     let r_dir = reflect(-v, n);
     var env_reflected: vec3<f32>;
-    if (scene_u.counts.w > 0u) {
+    if (scene_u.counts.z > 0u) {
         // At an explicit level, so the read needs no derivative.
-        let level = perceptual_roughness * f32(scene_u.counts.w);
+        let level = perceptual_roughness * f32(scene_u.counts.z);
         env_reflected = textureSampleLevel(environment_map, clamped_sampler, r_dir, level).rgb
             * scene_u.headroom.y;
     } else {
@@ -331,7 +447,9 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     }
     let env_spec = env_reflected * fr;
     let env_diff = env_irradiance * diffuse_color * (vec3<f32>(1.0) - fr);
-    radiance = radiance + env_diff + env_spec;
+    // A point in a crease sees less of the surroundings, and of a lamp as much as any.
+    let open = 1.0 + in.factors.x * (open_sample.r - 1.0);
+    radiance = radiance + env_diff * open + env_spec * openToReflection(nDotV, open, alpha_roughness);
 
     let out_mode = scene_u.camera_pos.w;
     var encoded: vec3<f32>;
@@ -350,7 +468,111 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
 
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    return shadePremultiplied(in, is_front);
+    return shadePremultiplied(in, is_front, sampledBase(in));
+}
+
+// What a cut-out reads of its texture, and how far past the first level, in levels, at most one.
+struct CutoutTexel {
+    base: vec4<f32>,
+    past: f32,
+}
+
+// The texel of a cut-out. Which levels it is of decides what its alpha means, and how many texels
+// long a sampler reads is the device's choice, so where the levels hold shares they are named here:
+// two places along a pixel that is longer than wide on the texture, each of the level of half its
+// length or of its width. The first level is of the image, and those after it are premultiplied.
+fn cutoutTexel(in: VertexOut) -> CutoutTexel {
+    let size = vec2<f32>(textureDimensions(base_color_tex));
+    let across = dpdx(in.uv);
+    let down = dpdy(in.uv);
+    let steps = vec2<f32>(length(across * size), length(down * size));
+    let long = max(steps.x, steps.y);
+    let wide = min(steps.x, steps.y);
+    let level = log2(max(max(0.5 * long, wide), 1.0));
+    // Nothing for a pixel as long as wide, a quarter of it for one twice as long or more.
+    let apart = select(down, across, steps.x > steps.y) * min(0.25, 0.5 * (1.0 - wide / max(long, 1e-6)));
+    let near = 0.5 * (premultipliedBase(in, textureSampleLevel(base_color_tex, mat_sampler, in.uv - apart, 0.0))
+        + premultipliedBase(in, textureSampleLevel(base_color_tex, mat_sampler, in.uv + apart, 0.0)));
+    let far = 0.5 * (textureSampleLevel(base_color_tex, mat_sampler, in.uv - apart, max(level, 1.0))
+        + textureSampleLevel(base_color_tex, mat_sampler, in.uv + apart, max(level, 1.0)));
+    let past = min(level, 1.0);
+    let sampled = sampledBase(in);
+    if (in.factors.y > 1.5 && in.factors.y < 2.5) {
+        return CutoutTexel(mix(near, far, past), past);
+    }
+    return CutoutTexel(sampled, 0.0);
+}
+
+// The share of the pixel a cut-out covers, one where its alpha is at least the cutoff: a ramp a
+// pixel wide about the place where it is. Where the alpha changes by more in a pixel than from the
+// cutoff to nothing or to that of a full texel, the ramp ends there, so an empty texel covers
+// nothing and a full one all of a pixel.
+//
+// The levels after the first hold that share as their alpha (`fs_covered` in
+// mipmap_downsample.wgsl), so there the ramp goes from nothing to a full texel, and between the
+// first two levels it is between the two. It takes derivatives, so it is called before any branch.
+fn cutoutShare(in: VertexOut, texel: CutoutTexel) -> f32 {
+    // That of a full texel.
+    let whole = in.base_color.a;
+    let alpha = whole * texel.base.a;
+    let change = length(vec2<f32>(dpdx(alpha), dpdy(alpha)));
+    let cutoff = mix(in.factors.z, 0.5 * whole, texel.past);
+    let ramp = mix(min(change, 2.0 * min(cutoff, whole - cutoff)), whole, texel.past);
+    let there = select(0.0, 1.0, alpha >= cutoff);
+    return select(there, clamp((alpha - cutoff) / ramp + 0.5, 0.0, 1.0), ramp > 1e-4 * whole);
+}
+
+// The part of a pixel's samples a cut-out covers. Devices turn an alpha into samples each in its own
+// way, by rounding it or by the place. Past the first level it is a whole number of the four samples,
+// which all of them read alike, the rest of the share given to that part of the pixels.
+fn cutoutCoverage(in: VertexOut, texel: CutoutTexel) -> f32 {
+    let share = cutoutShare(in, texel);
+    let samples = floor(share * 4.0 + orderedShare(in.clip_pos.xy)) * 0.25;
+    return mix(share, samples, texel.past);
+}
+
+@fragment
+fn fs_cutout_coverage(in: VertexOut) -> @location(0) vec4<f32> {
+    let coverage = cutoutCoverage(in, cutoutTexel(in));
+    if (coverage <= 0.0) {
+        discard;
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, coverage);
+}
+
+// The light of a cut-out, where its depth stands. Another surface may lie at that depth in its
+// holes, which the coverage tells apart.
+@fragment
+fn fs_cutout_light(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    let texel = cutoutTexel(in);
+    let coverage = cutoutCoverage(in, texel);
+    let shaded = shadePremultiplied(in, is_front, texel.base);
+    if (coverage <= 0.0) {
+        discard;
+    }
+    return shaded;
+}
+
+// The share from which on the pixel at `at` is covered, one of sixteen in a square of four: of a wide
+// surface covered in part, that part of its pixels is.
+fn orderedShare(at: vec2<f32>) -> f32 {
+    let place = vec2<u32>(at) & vec2<u32>(3u);
+    let turn = place.x ^ place.y;
+    let rank = ((turn & 1u) << 3u) | ((place.y & 1u) << 2u) | (turn & 2u) | (place.y >> 1u);
+    return (f32(rank) + 0.5) / 16.0;
+}
+
+// A cut-out at one sample: a pixel is covered or not. Past the first level a pixel holds many
+// texels, and is covered where its share is more than that of its place.
+@fragment
+fn fs_cutout(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    let texel = cutoutTexel(in);
+    let share = cutoutShare(in, texel);
+    let shaded = shadePremultiplied(in, is_front, texel.base);
+    if (share < mix(0.5, orderedShare(in.clip_pos.xy), texel.past)) {
+        discard;
+    }
+    return shaded;
 }
 
 // Both targets blend alike: `rgb` adds, `a` multiplies by what the source leaves
@@ -365,7 +587,7 @@ struct WboitOut {
 // projective cards use, so the result does not depend on draw order.
 @fragment
 fn fs_wboit(in: VertexOut, @builtin(front_facing) is_front: bool) -> WboitOut {
-    let pm = shadePremultiplied(in, is_front);
+    let pm = shadePremultiplied(in, is_front, sampledBase(in));
     let z = clamp(in.clip_pos.z, 0.0, 1.0);
     let one_minus_z = 1.0 - z * 0.9;
     let z_factor = one_minus_z * one_minus_z * one_minus_z;

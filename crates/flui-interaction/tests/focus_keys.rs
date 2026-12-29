@@ -1337,6 +1337,10 @@ fn keyboard_focus_contracts() {
             focus_is_visible_after_keyboard_and_assistive_moves,
         ),
         (
+            "a focused node tells what brought the focus",
+            a_focused_node_tells_what_brought_the_focus,
+        ),
+        (
             "a modality change notifies the focused node",
             modality_change_notifies_the_focused_node,
         ),
@@ -1859,6 +1863,26 @@ fn focus_is_visible_after_keyboard_and_assistive_moves() {
     );
 }
 
+fn a_focused_node_tells_what_brought_the_focus() {
+    let (manager, nodes, _attachments) = manager_with_nodes(2);
+    assert_eq!(nodes[0].focus_cause(), None);
+    let _ = nodes[0].request_focus();
+    assert_eq!(nodes[0].focus_cause(), Some(FocusCause::Programmatic));
+    let heard = Rc::new(Cell::new(None));
+    let _subscription = nodes[1].subscribe({
+        let (heard, node) = (Rc::clone(&heard), Rc::downgrade(&nodes[1]));
+        move || heard.set(node.upgrade().and_then(|node| node.focus_cause()))
+    });
+    assert!(manager.focus_next());
+    assert_eq!(heard.get(), Some(FocusCause::Traversal), "a listener reads");
+    assert_eq!(nodes[0].focus_cause(), None);
+    assert!(manager.focus_previous());
+    assert_eq!(nodes[0].focus_cause(), Some(FocusCause::TraversalBack));
+    // The root scope goes round.
+    assert!(nodes[0].previous_focus());
+    assert_eq!(nodes[1].focus_cause(), Some(FocusCause::TraversalBack));
+}
+
 fn modality_change_notifies_the_focused_node() {
     let (manager, nodes, _attachments) = manager_with_nodes(1);
     assert!(manager.focus_next());
@@ -1957,4 +1981,50 @@ fn a_tap_ends_as_a_handler_of_its_release_panics() {
     let release = std::panic::AssertUnwindSafe(|| manager.dispatch_key_event(&alt(KeyState::Up)));
     assert!(std::panic::catch_unwind(release).is_err());
     assert!(!manager.is_tap(&alt(KeyState::Up)));
+}
+
+/// `ReadingOrderPolicy` goes by the reading place alone. What has none, a drawn node of a
+/// [`RectOnly`] or one nothing positions, follows in the order of attachment, wherever it is drawn.
+#[test]
+fn tab_goes_by_place_and_then_by_attachment() {
+    use flui_foundation::ReadingPlace;
+    use flui_foundation::geometry::Rect;
+    use flui_interaction::focus::{FocusPosition, RectOnly};
+
+    struct InSlot(usize);
+    impl FocusPosition for InSlot {
+        fn rect(&self) -> Option<Rect<f64>> {
+            None
+        }
+
+        fn reading_place(&self) -> Option<ReadingPlace> {
+            let mut place = ReadingPlace::default();
+            place.enter_child(self.0, 0);
+            Some(place)
+        }
+    }
+
+    let manager = FocusManager::new();
+    let nodes =
+        ["drawn first", "third", "unplaced", "first", "second"].map(FocusNode::with_debug_label);
+    let _attachments = nodes
+        .each_ref()
+        .map(|node| manager.root_scope().attach_node(node).expect("attach"));
+    nodes[0].set_position(Rc::new(RectOnly(|| {
+        Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
+    })));
+    for (node, slot) in [(1, 3), (3, 1), (4, 2)] {
+        nodes[node].set_position(Rc::new(InSlot(slot)));
+    }
+    let visited: Vec<_> = manager
+        .traversal_order()
+        .iter()
+        .map(|node| {
+            nodes
+                .iter()
+                .position(|other| Rc::ptr_eq(other, node))
+                .expect("a node of this test")
+        })
+        .collect();
+    assert_eq!(visited, [3, 4, 1, 0, 2]);
 }

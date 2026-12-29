@@ -40,8 +40,9 @@ use flui_platform::capability::{
     CapabilityRegistrar, Plugin, ProviderContext, Resolver, WindowRef,
 };
 use flui_platform::launch::Launcher;
-use flui_platform::testing::WordListChecker;
+use flui_platform::sound::SystemSounds;
 pub use flui_platform::testing::{LaunchRequest, ScriptedLauncher};
+use flui_platform::testing::{RecordedSounds, WordListChecker};
 
 use crate::autostart::{Autostart, AutostartBackend, AutostartRequest, AutostartResult};
 use crate::dialog::{
@@ -536,6 +537,7 @@ pub struct ScriptedSystem {
     notifications: ScriptedNotifications,
     status_icons: ScriptedStatusArea,
     spelling: WordListChecker,
+    sounds: RecordedSounds,
 }
 
 impl Default for ScriptedSystem {
@@ -576,6 +578,7 @@ impl ScriptedSystem {
             notifications: ScriptedNotifications::default(),
             status_icons: ScriptedStatusArea::default(),
             spelling: WordListChecker::default(),
+            sounds: RecordedSounds::default(),
         }
     }
 
@@ -664,6 +667,14 @@ impl ScriptedSystem {
         self
     }
 
+    /// Play the system's sounds on `sounds`; until then it has every sound and nobody reads
+    /// what it played.
+    #[must_use]
+    pub fn with_sounds(mut self, sounds: RecordedSounds) -> Self {
+        self.sounds = sounds;
+        self
+    }
+
     /// The status area the plugin provides over.
     #[must_use]
     pub fn status_icons(&self) -> &ScriptedStatusArea {
@@ -688,6 +699,7 @@ impl Plugin for ScriptedSystem {
         let notifications = self.notifications.clone();
         let status_icons = self.status_icons.clone();
         let spelling = self.spelling.clone();
+        let sounds = self.sounds.clone();
         Providers {
             launcher: Provision::provided(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Launcher::new(launcher.clone(), ctx))
@@ -733,6 +745,9 @@ impl Plugin for ScriptedSystem {
             }),
             spelling: Provision::provided(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(crate::spelling::of_the_runtime(ctx, || spelling.clone()))
+            }),
+            sounds: Provision::provided(move |_: &ProviderContext<'_>| {
+                Ok::<_, Unsupported>(SystemSounds::new(sounds.clone()))
             }),
         }
         .register(registrar);

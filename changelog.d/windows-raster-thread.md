@@ -8,9 +8,9 @@
 - **`flui-app`**: on Windows an application's windows are drawn on one raster thread, as on Wayland, so encoding a frame and handing it to the GPU no longer holds the thread that takes input.
 - **`flui-engine`**: `RasterBackend` gains `frame_not_presented`, `tick_has_room` and `tick_not_presented`, all required.
 - **Breaking, `flui-engine`**: `DETACH_DEADLINE` is `WEDGED_AFTER`, five seconds in place of two: how long a raster thread gets nothing done before an owner that waits for it gives it up.
-- **Breaking, `flui-view`**: `DevReloadHook::draws_scenes` is a required method: a hook answers whether its `scene_frame` draws. An application whose hook says so draws its windows on the thread that runs its loop.
+- **`flui-app`**: an application with a scene hook draws its windows on the thread that runs its loop.
 
 ### Fixed
 
-- **`flui-app`**: a scene plugin (`flui_hot_reload::ScenePluginHook`, installed with `AppConfig::dev_reload`) draws in a window of the Wayland host, which drew the widget tree in its place.
+- **`flui-app`**: a scene plugin (`flui_hot_reload::ScenePluginHook`, installed with `AppConfig::dev_scene`) draws in a window of the Wayland host, which drew the widget tree in its place.
 - Linux and Windows: a window that opens or closes while the raster thread draws for over two seconds, as a first frame that builds its pipelines does, no longer stops the drawing of every window.

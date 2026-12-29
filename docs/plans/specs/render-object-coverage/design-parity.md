@@ -376,9 +376,8 @@ Option<&Paint>` the opacity and the filter quality. `Image` has a builder for ea
 - **Offsets and layout.** The offset index of [design.md](design.md): a `Virtualizer` driven
   through `walk_virtualizer_band` with the authored extent source. For an index the walk
   reaches that the index has not been told, the source asks the delegate, validates the
-  answer (finite, not negative; otherwise the layout fails with a contract violation, which
-  names no index:
-  [gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error))
+  answer (finite, not negative; otherwise the layout fails with an error that
+  names the item and its answer)
   and stores it. The child is laid out tight on the main axis at the stored extent, read back
   with `extent_of`, never recovered from two offsets and never replaced by the child's own
   size. An item whose answer is zero takes no room, so the walk neither builds it nor counts
@@ -1320,8 +1319,8 @@ strategy is keyed by `usize` and retains one contiguous band.
 
 ## W17. Native views
 
-Not designed here; the gap says it needs an owner decision. What the ADR must settle is R17's
-table. The shape this spec recommends it consider:
+Decided by [ADR-0577](../../../adr/ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md).
+What this spec recommended it consider:
 
 - **One render object.** `RenderPlatformView` *(proposed)* for every host, not one per OS as in
   Flutter: OS types stay in `flui-native` (ADR-0082, ADR-0151), and the object holds a typed

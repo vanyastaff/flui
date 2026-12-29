@@ -6,9 +6,8 @@
 //! what an [`Effect`] holds. The per-variant types live in the sibling modules
 //! and are re-exported from the crate root.
 //!
-//! An external texture is a draw in a picture (`DrawOp::Texture`, ADR-0233),
-//! not a layer. A native view inside the UI has no form in the scene yet
-//! (`docs/gaps.md`, "No native views inside the UI").
+//! An external texture (`DrawOp::Texture`, ADR-0233) and a view of the system
+//! (`DrawOp::NativeView`, ADR-0577) are draws in a picture, not layers.
 
 mod annotated_region;
 mod backdrop_filter;
@@ -18,11 +17,13 @@ mod clip_rrect;
 mod clip_shape;
 mod clip_superellipse;
 mod color_filter;
+mod decoration_motion;
 mod effect;
 mod filter;
 mod follower;
 mod image_filter;
 mod leader;
+mod mesh_motion;
 mod mesh_surface;
 mod offset;
 mod opacity;
@@ -42,6 +43,7 @@ pub use clip_rrect::ClipRRectLayer;
 pub use clip_shape::{LayerClip, RoundedShape};
 pub use clip_superellipse::ClipSuperellipseLayer;
 pub use color_filter::ColorFilterLayer;
+pub use decoration_motion::DecorationMotionLayer;
 pub use effect::{Effect, EffectReach};
 pub use filter::LayerFilter;
 use flui_foundation::geometry::{Offset, Point, Rect};
@@ -49,6 +51,7 @@ use flui_painting::paint::Clip;
 pub use follower::{FollowerLayer, LeaderClip};
 pub use image_filter::ImageFilterLayer;
 pub use leader::{LeaderLayer, LeaderPart, LeaderParts};
+pub use mesh_motion::MeshMotionLayer;
 pub use mesh_surface::MeshSurfaceLayer;
 pub use offset::OffsetLayer;
 pub use opacity::{GroupComposite, OpacityLayer};
@@ -113,6 +116,10 @@ pub enum Layer {
     Opacity(OpacityLayer),
     /// Recolours the subtree.
     ColorFilter(ColorFilterLayer),
+    /// Moves the points and colours of the subtree's mesh gradients.
+    MeshMotion(MeshMotionLayer),
+    /// Draws the moving decoration of a box in place of its subtree.
+    DecorationMotion(DecorationMotionLayer),
     /// Filters the subtree's pixels (blur, dilate, erode).
     ImageFilter(ImageFilterLayer),
     /// Masks the subtree with a shader.
@@ -139,7 +146,7 @@ impl Layer {
     /// The rectangle this layer defines, for the variants that define one.
     ///
     /// Transform-like and effect-only containers (`Offset`, `Transform`,
-    /// `Opacity`, `ColorFilter`, `ImageFilter`) have no bounds of their own,
+    /// `Opacity`, `ColorFilter`, `MeshMotion`, `DecorationMotion`, `ImageFilter`) have no bounds of their own,
     /// and a `Follower`'s depend on composite-time resolution.
     #[must_use]
     pub fn bounds(&self) -> Option<Rect<f64>> {
@@ -159,6 +166,8 @@ impl Layer {
             | Layer::Transform(_)
             | Layer::Opacity(_)
             | Layer::ColorFilter(_)
+            | Layer::MeshMotion(_)
+            | Layer::DecorationMotion(_)
             | Layer::ImageFilter(_)
             | Layer::Follower(_)
             | Layer::OverPopups(_) => None,
@@ -175,8 +184,10 @@ impl Layer {
             Layer::Transform(layer) => layer.track().map(TransformTrack::settles_at),
             Layer::Opacity(layer) => layer.track().map(MotionTrack::settles_at),
             Layer::ColorFilter(layer) => layer.track().map(ColorTrack::settles_at),
+            Layer::MeshMotion(layer) => Some(layer.track().settles_at()),
+            Layer::DecorationMotion(layer) => Some(layer.track().settles_at()),
             Layer::ImageFilter(layer) => layer.track().map(BlurTrack::settles_at),
-            Layer::BackdropFilter(layer) => layer.track().map(BlurTrack::settles_at),
+            Layer::BackdropFilter(layer) => layer.settles_at(),
             Layer::ClipRRect(layer) if layer.is_clipping() => {
                 layer.track().map(ClipTrack::settles_at)
             }
@@ -227,6 +238,8 @@ impl Layer {
             | Layer::ClipPath(_)
             | Layer::ClipSuperellipse(_)
             | Layer::ColorFilter(_)
+            | Layer::MeshMotion(_)
+            | Layer::DecorationMotion(_)
             | Layer::ShaderMask(_)
             | Layer::BackdropFilter(_)
             | Layer::Follower(_)
@@ -281,6 +294,8 @@ impl Layer {
             Layer::Transform(_) => "Transform",
             Layer::Opacity(_) => "Opacity",
             Layer::ColorFilter(_) => "ColorFilter",
+            Layer::MeshMotion(_) => "MeshMotion",
+            Layer::DecorationMotion(_) => "DecorationMotion",
             Layer::ImageFilter(_) => "ImageFilter",
             Layer::ShaderMask(_) => "ShaderMask",
             Layer::BackdropFilter(_) => "BackdropFilter",
@@ -313,6 +328,8 @@ impl Layer {
             (Layer::Transform(a), Layer::Transform(b)) => a == b,
             (Layer::Opacity(a), Layer::Opacity(b)) => a == b,
             (Layer::ColorFilter(a), Layer::ColorFilter(b)) => a == b,
+            (Layer::MeshMotion(a), Layer::MeshMotion(b)) => a == b,
+            (Layer::DecorationMotion(a), Layer::DecorationMotion(b)) => a == b,
             (Layer::ImageFilter(a), Layer::ImageFilter(b)) => a == b,
             (Layer::ShaderMask(a), Layer::ShaderMask(b)) => a == b,
             (Layer::BackdropFilter(a), Layer::BackdropFilter(b)) => a == b,
@@ -377,6 +394,8 @@ layer_from_impls! {
         Transform => TransformLayer;
         Opacity => OpacityLayer;
         ColorFilter => ColorFilterLayer;
+        MeshMotion => MeshMotionLayer;
+        DecorationMotion => DecorationMotionLayer;
         ImageFilter => ImageFilterLayer;
         Leader => LeaderLayer;
         OverPopups => OverPopupsLayer;

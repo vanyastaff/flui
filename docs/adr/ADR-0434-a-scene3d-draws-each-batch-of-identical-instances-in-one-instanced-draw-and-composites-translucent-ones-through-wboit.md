@@ -2,9 +2,13 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
-- **Revised:** 2026-12-29: §1, textured opaque batches are drawn from the farthest.
+- **Revised:** 2026-12-29: §1, painted batches are drawn from the farthest; §2, the matrices
+  of the shadow views lie in the region (ADR-0573); §2 and §3, cards too are instances with kept groups.
 - **Supersedes:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   §3 only (per-instance uniforms at dynamic offsets, a bind group per material created each frame)
+- **Superseded-by:** [ADR-0583](ADR-0583-a-material-states-how-its-alpha-is-read-and-a-cut-out-settles-its-depth-before-it-is-shaded.md)
+  for §1 (what sets batches apart, the order of the opaque pass) and §4 (which materials are
+  translucent) only
 - **Related:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md)
   (3D scenes as commands of a canvas), [ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md)
   (the passes of a scene and their targets), [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
@@ -61,15 +65,16 @@ Chosen: option 2 for instances, WBOIT for translucency.
 ### §1 Batches
 
 `InstanceBatcher` (`scene3d/batches.rs`) groups a scene's instances by
-`BatchKey { mesh, translucent, material, double_sided }`, the derived order putting a mesh's
+`BatchKey { mesh, kind, material, double_sided }`, the derived order putting a mesh's
 batches side by side. Each batch is one `draw_indexed(0..index_count, 0, 0..n)` in its pass; the
-shadow pass, which reads the model matrix alone, draws each mesh once over the run of its batches.
+shadow pass, which reads the model matrix alone, draws each mesh once over the run of its batches but
+those of cut-outs (ADR-0583 §3).
 The instance buffer is bound from the batch's first record, so every draw's instance range starts
 at zero and no backend needs `first_instance`.
 
-The opaque pass draws the batches without a base colour texture first, then the others from the
-farthest: an opaque material writes depth where its texture covers a pixel in part (a soft edge of a
-live surface, a cut-out of an image), and what is behind has to be there by then. The instances of such
+The opaque pass draws the solid batches first, the cut-outs, then the painted ones from the
+farthest: a painted material writes depth where its texture covers a pixel in part (a soft edge of a
+live surface or of an image), and what is behind has to be there by then. The instances of such
 a batch lie from the farthest as well. The distance of an instance is that of its mesh's middle along the
 camera's sight, and that of a batch is its farthest. Meshes are ordered as wholes, so an order that
 differs from pixel to pixel, as of two that cross or of a small one over the far part of a large one, and
@@ -85,19 +90,22 @@ pub(super) struct FrameData { buffer: Option<wgpu::Buffer>, capacity: u64, curso
 impl FrameData { fn write(&mut self, &Device, &Queue, bytes: &[u8]) -> Region }
 ```
 
-A scene writes `Scene3dUniforms` padded to 512 bytes, then its `MeshInstance`s in batch order,
+A scene writes `Scene3dUniforms`, the matrix of each view its lights cast shadows from (256 bytes
+apart, ADR-0573), then its `MeshInstance`s in batch order,
 with one `queue.write_buffer` into a `VERTEX | UNIFORM | COPY_DST` buffer that persists across
 frames; its cursor rewinds after the frame's final submit. The scene uniforms bind at a dynamic
-offset (the shadow pass binds their first 128 bytes), the instances as vertex buffer 1. A region
+offset, as each matrix does in the shadow pass, the instances as vertex buffer 1. A region
 that does not fit replaces the buffer with one large enough for the frame so far; instances past
-the device's buffer limit (at most `u32::MAX` bytes) are not drawn.
+the device's buffer limit (at most `u32::MAX` bytes) are not drawn. A `CardScene3d` writes a region for each of
+its passes, one `CardInstance` per card: neighbours that show one picture and have as many sides draw in one
+call (`scene3d/card_batches.rs`).
 
 ### §3 Bind groups kept across frames
 
 `BindGroupCache` (`scene3d/bindings.rs`) creates each group on the replaying thread the first time
 its resources meet and reuses it while they stay the same: the shadow group keyed by the frame
-buffer, the scene group by the buffer and shadow view, a material group by its three views, the
-WBOIT resolve group by its two views. Material groups unused for 60 frames go, and every group a
+buffer, the scene group by the buffer and shadow view, a material group by its three views, a card group by
+its picture, the WBOIT resolve group by its two views. Material and card groups unused for 60 frames go, and every group a
 frame did not bind goes once more than 256 remain. The scene and resolve groups go with the shadow
 map and WBOIT targets they name when those are evicted as idle, and the groups over a replaced
 frame buffer go at the next scene, so no kept group holds an evicted attachment or a replaced
@@ -105,7 +113,7 @@ buffer alive. The recording receives clones and creates none.
 
 ### §4 Translucent instances through WBOIT
 
-An instance whose material blends or whose base alpha is below one joins a translucent batch.
+An instance whose material is translucent (ADR-0583 §1) joins a translucent batch.
 After the opaque pass, a WBOIT accumulation pass draws those batches with the PBR shader's
 `fs_wboit` into two targets, testing the opaque depth without writing it, with the weight
 `CardScene3d` uses: `Rgba16Float` holds the summed weighted colour and, in alpha, the share of
@@ -140,7 +148,7 @@ two targets; where those formats cannot multisample, a scene with translucent in
   4x.
 - `soft_surface_readback::a_soft_surface_shows_the_face_behind_it`.
 - `scene3d::batches::tests::interleaved_instances_are_placed_contiguous_per_batch_and_mesh`,
-  `scene3d::resources::tests::a_dropped_shadow_map_or_wboit_target_drops_the_groups_over_it`
+  `scene3d::resources::tests::a_dropped_shadow_atlas_or_wboit_target_drops_the_groups_over_it`
   and `scene3d::resources::tests::a_replaced_frame_buffer_drops_the_groups_over_it`.
 
 ## Pros and cons of the options

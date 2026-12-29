@@ -201,8 +201,8 @@ impl GpuContext {
   first. Neither that cache's bound nor `MemoryPressureLevel::Critical` lets one go; a registration that no
   longer asks for its key does, whether the program was unregistered or registered again with fewer draws.
   The bound on programs bounds what is kept: a program's draws ask for no more than a pipeline for each mode
-  a blend state expresses and one that keeps coverage apart, under each geometry and use, in each format a
-  context draws to.
+  a blend state expresses and one that keeps coverage apart, under each geometry and use, and one more for a
+  rectangle and a mask that nothing but a scissor cuts (ADR-0510 §6), in each format a context draws to.
 - Where those pipelines are found, who builds them and when is ADR-0513 §5's.
 - `HeadlessRenderer::register_fragment_program` and `unregister_fragment_program` forward to the
   context. `RasterBackend` and `RasterCommand::{RegisterFragmentProgram, UnregisterFragmentProgram}`

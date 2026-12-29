@@ -6,8 +6,9 @@ use flui_painting::glyphs::{FontRasterizer, GlyphRasterizer};
 use flui_painting::paint::PathCommand;
 use flui_painting::styling::Color;
 use flui_painting::typography::{
-    DecorationThickness, FontStyle, FontWeight, TextAlign, TextDecoration, TextDecorationLines,
-    TextDecorationSkipInk, TextDecorationStyle, TextOverflow, TextSpan, TextStyle,
+    BaselineShift, DecorationThickness, FontStyle, FontWeight, TextAlign, TextDecoration,
+    TextDecorationLines, TextDecorationSkipInk, TextDecorationStyle, TextOverflow, TextSpan,
+    TextStyle, TextWrap,
 };
 use flui_painting::{
     Canvas, DisplayList, DrawOp, FontCollection, LongTextPainter, TextContext, TextMeasurement,
@@ -146,6 +147,7 @@ pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {
     let bold = style()
         .with_font_weight(FontWeight::BOLD)
         .with_decoration(TextDecoration::UNDERLINE);
+    let shifted = |shift: BaselineShift| TextStyle::new().with_baseline_shift(shift);
     let bold_slanted = bold.clone().with_font_style(FontStyle::Italic);
     let rows = [
         ("tails", underlined("agpjx Quay"), 4000.0, 1.0, 3),
@@ -172,6 +174,18 @@ pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {
         ),
         ("thick", decorated("agpjx Quay", thick), 4000.0, 2.0, 3),
         (
+            "a raised tail and lowered digits",
+            painter(
+                TextSpan::styled("ax", style().with_decoration(TextDecoration::UNDERLINE))
+                    .with_child(TextSpan::styled("y", shifted(BaselineShift::Superscript)))
+                    .with_child(TextSpan::styled("23", shifted(BaselineShift::Subscript)))
+                    .with_child(TextSpan::new(" xm")),
+            ),
+            4000.0,
+            1.0,
+            2,
+        ),
+        (
             "a second line, centred",
             underlined("a quay beyond\nmy").with_text_align(TextAlign::Center),
             4000.0,
@@ -182,7 +196,7 @@ pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {
             "cut at its start",
             underlined("nothing of this and happy days")
                 .with_overflow(TextOverflow::StartEllipsis)
-                .with_wrap(false),
+                .with_wrap(TextWrap::NoWrap),
             900.0,
             1.0,
             3,

@@ -240,6 +240,10 @@ impl FramePainter {
         filters: LayerFilters,
         composite_clip: Option<GroupClip>,
     ) {
+        let half = self.native_views.take_half();
+        let composite = half.map_or(composite, |half| {
+            GroupComposite::new(composite.alpha(), half.blend())
+        });
         if self.suppressed_layer_depth != 0 || self.compositor.depth() >= 64 {
             self.suppressed_layer_depth = self.suppressed_layer_depth.saturating_add(1);
             self.current_segment
@@ -316,6 +320,7 @@ impl FramePainter {
             filters: chain,
             image_filter,
             composite_clip,
+            half,
         });
     }
 

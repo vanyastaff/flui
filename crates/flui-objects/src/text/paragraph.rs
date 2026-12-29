@@ -41,7 +41,7 @@ use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{
     Hyphens, InlineSpan, LineMetrics, PlaceholderSpan, SharedText, TextAffinity, TextAlign,
-    TextBox, TextOverflow, TextPosition, TextSpan,
+    TextBox, TextIndent, TextLanguage, TextOverflow, TextPosition, TextSpan, TextWrap,
 };
 use flui_painting::{
     Canvas, Invalidation, PaintValue, TextConstraints, TextPainter, paint::Paint,
@@ -567,6 +567,21 @@ impl RenderParagraph {
             .link_bounds(&self.shown_glyphs(size), link)
     }
 
+    /// Where link `link` is read among the paragraph's children: the slot of the child it is read
+    /// before, and its place among the texts read there, in a box of `shown`. Without a size, or
+    /// before layout, it is where the link stands with its whole text shown. `None` for an index
+    /// past the links that have a route.
+    #[must_use]
+    pub fn link_place(&self, link: usize, shown: Option<Size>) -> Option<(usize, usize)> {
+        let shown = shown
+            .filter(|_| self.painter.has_layout())
+            .map(|size| self.shown_glyphs(size));
+        let interaction = self.interaction();
+        interaction
+            .runs
+            .link_place(shown.as_ref(), interaction.link_routes.len(), link)
+    }
+
     /// Whether the paragraph publishes its links as accessible nodes of
     /// their own: some link has a route.
     fn routes_links(&self) -> bool {
@@ -601,10 +616,16 @@ impl RenderParagraph {
         self
     }
 
-    /// Sets whether lines break where the box is too narrow for them, and not
-    /// at hard breaks alone (builder form).
+    /// Sets which lines stand in from the side they start at, and how far (builder form).
     #[must_use]
-    pub fn with_wrap(mut self, wrap: bool) -> Self {
+    pub fn with_indent(mut self, indent: TextIndent) -> Self {
+        self.painter.set_indent(indent);
+        self
+    }
+
+    /// Sets where lines end beside the hard breaks (builder form).
+    #[must_use]
+    pub fn with_wrap(mut self, wrap: TextWrap) -> Self {
         self.painter.set_wrap(wrap);
         self
     }
@@ -664,7 +685,7 @@ impl RenderParagraph {
     ) -> flui_rendering::RenderUpdateImpact {
         let previous = self.painter.font_weight_adjustment();
         self.painter.set_font_weight_adjustment(adjustment);
-        if previous == adjustment {
+        if previous == self.painter.font_weight_adjustment() {
             flui_rendering::RenderUpdateImpact::NONE
         } else {
             flui_rendering::RenderUpdateImpact::LAYOUT
@@ -738,6 +759,17 @@ impl RenderParagraph {
         flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
+    /// The language of the text no span names one for: the ambient one.
+    pub fn set_language(
+        &mut self,
+        language: Option<TextLanguage>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        if self.painter.set_language(language) == Invalidation::None {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
+    }
+
     /// Updates the maximum line count. `Some(0)` is no limit, as `None` is.
     pub fn set_max_lines(&mut self, max_lines: Option<u32>) -> flui_rendering::RenderUpdateImpact {
         let previous = self.painter.max_lines();
@@ -775,9 +807,13 @@ impl RenderParagraph {
         text_invalidation_impact(self.painter.set_hyphens(hyphens), true)
     }
 
-    /// Sets whether lines break where the box is too narrow for them, and not
-    /// at hard breaks alone.
-    pub fn set_wrap(&mut self, wrap: bool) -> flui_rendering::RenderUpdateImpact {
+    /// Sets which lines stand in from the side they start at, and how far.
+    pub fn set_indent(&mut self, indent: TextIndent) -> flui_rendering::RenderUpdateImpact {
+        text_invalidation_impact(self.painter.set_indent(indent), true)
+    }
+
+    /// Sets where lines end beside the hard breaks.
+    pub fn set_wrap(&mut self, wrap: TextWrap) -> flui_rendering::RenderUpdateImpact {
         text_invalidation_impact(self.painter.set_wrap(wrap), true)
     }
 
@@ -924,6 +960,8 @@ impl Inspect for RenderParagraph {
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("text_align", &self.painter.text_align());
         out.field("text_direction", &self.painter.text_direction());
+        let language = self.painter.language().map(|language| language.to_string());
+        out.field("language", &language);
         out.field("wrap", &self.painter.wrap());
         out.field(
             "selection_start",
@@ -943,6 +981,8 @@ impl Inspect for RenderParagraph {
         out.field("max_lines", &self.painter.max_lines());
         out.field("overflow", &self.painter.overflow());
         out.field("hyphens", &self.painter.hyphens());
+        out.field("indent", &self.painter.indent());
+        out.field("indent_em", &self.painter.indent().em());
         // The plain text lets a test find a paragraph by its content without walking the
         // `InlineSpan` tree, and the style lets it read a resolved text color back out. The text
         // is borrowed from the span: one run is the `text` field, several are the `text_runs`

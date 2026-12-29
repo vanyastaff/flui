@@ -13,7 +13,8 @@ application does and survives the application restarting.
 ## Steps
 
 1. Start the application in a terminal of its own: `flui run --agent`. It keeps running and
-   rebuilds on each save.
+   rebuilds on each save. Where `app_launch` is listed (the person started the server with
+   `--allow launch`), it does that in one call, and answers with the errors of a build that fails.
 2. `window_snapshot` returns the accessibility tree, a line for each element:
    `- button "Save" [ref=e12@7f2m] [actions=invoke]` is its role, its name, the handle a tool takes and
    what it accepts. A large tree is cut at its deepest elements, and a line says how many are
@@ -55,6 +56,9 @@ application does and survives the application restarting.
 7. `window_screenshot` shows what the window looks like, for a check of layout or colour. A pixel of
    it is a point of the window, the unit a tool's point and rectangle are in; where its `scale` is
    not 1, divide by it, and one of a `region` starts at the corner of the `region` it answers with.
+   Do not measure a distance on it: `layout_explain` with an element answers how far its label is off the
+   centre and how large the gaps to its neighbours are, and which padding, alignment or spacing did it,
+   with the line to change. With `to` it answers where one element stands against another.
 8. After editing the sources, `app_reload` rebuilds and applies the build, and says whether it
    failed and why.
 9. When something does not work, `window_log` has the panics a view or a callback contained, and

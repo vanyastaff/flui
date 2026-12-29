@@ -1593,12 +1593,17 @@ fn overshoot_to_zero(
 
 /// The one container's committed size and the size of its decorated area inside the margin.
 fn container_sizes(t: &mut Tester) -> (Size, Size) {
-    let [(geometry, inner)] = <[_; 1]>::try_from(
+    let [(geometry, margin)] = <[_; 1]>::try_from(
         t.frame()
-            .read_all::<RenderContainer, Size>(RenderContainer::inner_size),
+            .read_all::<Mounted<RenderContainer>, EdgeInsets>(|node| node.configuration().margin()),
     )
     .expect("one container");
-    (geometry.size.expect("the container is laid out"), inner)
+    let size = geometry.size.expect("the container is laid out");
+    let decorated = Size::new(
+        size.width - margin.horizontal_total(),
+        size.height - margin.vertical_total(),
+    );
+    (size, decorated)
 }
 
 /// An overshooting padding (16 → 0 along a back-out curve) never pushes the
@@ -1774,7 +1779,9 @@ pub(crate) fn animated_container_keeps_an_unchanged_collapsed_transform_on_resta
         // A collapsed matrix paints no layer, so read the render object.
         let [(_, shown)] = <[_; 1]>::try_from(
             t.frame()
-                .read_all::<RenderContainer, Option<Matrix4>>(RenderContainer::transform),
+                .read_all::<Mounted<RenderContainer>, Option<Matrix4>>(|node| {
+                    node.configuration().transform()
+                }),
         )
         .expect("one container");
         assert_eq!(shown.map(|m| m.m), Some(collapsed.m), "frame {frame}");

@@ -12,7 +12,7 @@ use flui_platform::ScreenOrientation;
 use js_sys::{Promise, Reflect};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::HtmlCanvasElement;
+use web_sys::Element;
 
 #[wasm_bindgen]
 extern "C" {
@@ -50,18 +50,18 @@ pub(super) fn has_orientation_lock() -> bool {
     orientation().is_some()
 }
 
-/// Whether `canvas` itself is what fills the screen, and no element of the page
+/// Whether `element` itself is what fills the screen, and no element of the page
 /// around it.
-fn fills_the_screen(canvas: &HtmlCanvasElement) -> bool {
-    let element = canvas
+pub(super) fn fills_the_screen(element: &Element) -> bool {
+    let filling = element
         .owner_document()
         .and_then(|document| document.fullscreen_element());
-    element.is_some_and(|element| element == *AsRef::<web_sys::Element>::as_ref(canvas))
+    filling.as_ref() == Some(element)
 }
 
-fn leave(canvas: &HtmlCanvasElement) {
-    if fills_the_screen(canvas)
-        && let Some(document) = canvas.owner_document()
+fn leave(element: &Element) {
+    if fills_the_screen(element)
+        && let Some(document) = element.owner_document()
     {
         document.exit_fullscreen();
     }
@@ -70,30 +70,30 @@ fn leave(canvas: &HtmlCanvasElement) {
 /// What a window's page asked and has no answer to yet.
 #[derive(Debug, Default)]
 pub(super) struct PageScreen {
-    /// The canvas is to fill the screen. No event of the page changes this: one
+    /// The page is to fill the screen. No event of the page changes this: one
     /// may answer an exit asked for before, or tell of another element.
     wants_fullscreen: Rc<Cell<bool>>,
     held: Cell<Option<ScreenOrientation>>,
 }
 
 impl PageScreen {
-    /// Have `canvas` fill the screen. Granted after the page changed its mind, it
+    /// Have `element` fill the screen. Granted after the page changed its mind, it
     /// leaves again.
     ///
     /// # Errors
     /// What the browser throws at the request; a refusal comes later, by
     /// `fullscreenerror`.
-    pub(super) fn enter_fullscreen(&self, canvas: &HtmlCanvasElement) -> Result<(), JsValue> {
-        let answer = canvas
+    pub(super) fn enter_fullscreen(&self, element: &Element) -> Result<(), JsValue> {
+        let answer = element
             .unchecked_ref::<Filling>()
             .request_fullscreen()?
             .dyn_into::<Promise>();
         self.wants_fullscreen.set(true);
         if let Ok(answer) = answer {
-            let (canvas, wanted) = (canvas.clone(), Rc::clone(&self.wants_fullscreen));
+            let (element, wanted) = (element.clone(), Rc::clone(&self.wants_fullscreen));
             wasm_bindgen_futures::spawn_local(async move {
                 match JsFuture::from(answer).await {
-                    Ok(_) if !wanted.get() => leave(&canvas),
+                    Ok(_) if !wanted.get() => leave(&element),
                     Ok(_) => {}
                     Err(refusal) => {
                         tracing::debug!(?refusal, "the browser does not make the page fullscreen");
@@ -110,9 +110,9 @@ impl PageScreen {
     }
 
     /// The window retires: nothing of its own stays on the screen.
-    pub(super) fn retire(&self, canvas: &HtmlCanvasElement) {
+    pub(super) fn retire(&self, element: &Element) {
         self.withdraw_fullscreen();
-        leave(canvas);
+        leave(element);
         self.let_go();
     }
 

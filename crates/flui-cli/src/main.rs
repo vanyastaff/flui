@@ -245,6 +245,11 @@ enum Commands {
         #[arg(long, conflicts_with = "scene")]
         agent: bool,
 
+        /// Started by `flui mcp` for a model: ends once its input closes, and starts
+        /// nothing where another `flui run --agent` serves the project
+        #[arg(long, requires = "agent", hide = true)]
+        for_model: bool,
+
         /// Do not show rebuilds over the running app's windows. A debug run
         /// on this desktop otherwise shows that a rebuild runs and where it
         /// failed, through the app's local agent
@@ -273,7 +278,8 @@ enum Commands {
 
     /// Serve a running app to an AI agent over MCP (stdio)
     ///
-    /// Start the app with `flui run --agent`; the MCP client launches
+    /// Start the app with `flui run --agent`, or let the model start it with
+    /// `--caps control --allow launch`; the MCP client launches
     /// `flui mcp` in the same project. The tools are the methods of the agent
     /// protocol, `window_snapshot` for `window.snapshot`: with no flag those
     /// that read a window and its log, find and act on elements, wait and
@@ -461,7 +467,8 @@ enum Commands {
         #[arg(long)]
         goldens: bool,
 
-        /// Take the frame of each golden that differs, or has no picture yet, as its picture
+        /// Take the frame of each golden that differs, or has no picture yet, as its picture, and the
+        /// layout of each screen held to a file as that file
         #[arg(long, conflicts_with_all = ["goldens", "watch"])]
         bless: bool,
 
@@ -583,6 +590,46 @@ enum Commands {
     Emulators {
         #[command(subcommand)]
         subcommand: EmulatorSubcommand,
+    },
+
+    /// Find what is wrong with the app and where it is slow, in one run
+    ///
+    /// Builds the app, starts it and explores it by itself: taps, typing,
+    /// scrolling. Prints a score from 0 to 100 and under it the failures with
+    /// the steps that reach them, the steps whose frames ran late with the view
+    /// that took the time, and the defects of each screen. Exits 1 when it
+    /// found a failure.
+    Check {
+        /// Check this example of the package in place of its binary
+        #[arg(long, value_name = "NAME", conflicts_with = "package")]
+        example: Option<String>,
+        /// Check the binary of this package of the workspace
+        #[arg(short, long, value_name = "NAME")]
+        package: Option<String>,
+        /// Choose the steps from this seed
+        #[arg(long, value_name = "N", default_value_t = 0)]
+        seed: u64,
+        /// Take at most this many steps
+        #[arg(long, value_name = "N", default_value_t = 200)]
+        steps: u32,
+        /// Take no step once this time went by, such as `30s` or `2m`; a failure
+        /// found is then shortened for as long again at most
+        #[arg(long = "for", value_name = "TIME", default_value = "45s", value_parser = commands::mcp::time)]
+        lasting: std::time::Duration,
+        /// Fail when the score, from 0 to 100, is under this
+        #[arg(long, value_name = "SCORE", value_parser = clap::value_parser!(u8).range(0..=100))]
+        min_score: Option<u8>,
+        /// Compare with the report an earlier check kept in this file, and fail
+        /// for a failure or a kind of defect that one had not, in place of
+        /// every failure
+        #[arg(long, value_name = "FILE")]
+        against: Option<PathBuf>,
+        /// Keep the report in this file, for a later `--against`
+        #[arg(long, value_name = "FILE")]
+        save: Option<PathBuf>,
+        /// What the app is started with
+        #[arg(last = true, value_name = "ARGS")]
+        args: Vec<String>,
     },
 
     /// Frame performance across runs
@@ -1085,6 +1132,7 @@ fn main() {
             no_open,
             headless,
             agent,
+            for_model,
             no_build_overlay,
             register_associations,
             trail,
@@ -1113,6 +1161,7 @@ fn main() {
                             headless,
                         },
                         agent,
+                        for_model,
                         build_overlay: !no_build_overlay,
                         asks: commands::run::AppAsks {
                             register_associations,
@@ -1264,6 +1313,27 @@ fn main() {
             EmulatorSubcommand::Launch { name } => commands::emulators::execute_launch(&name),
         },
 
+        Commands::Check {
+            example,
+            package,
+            seed,
+            steps,
+            lasting,
+            min_score,
+            against,
+            save,
+            args,
+        } => commands::check::execute(&commands::check::CheckArgs {
+            example,
+            package,
+            seed,
+            steps,
+            lasting,
+            min_score,
+            against,
+            save,
+            args,
+        }),
         Commands::Perf { subcommand } => match subcommand {
             PerfSubcommand::Record {
                 output,

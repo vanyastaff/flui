@@ -199,7 +199,7 @@ mod tests {
 
     use super::{AuthoredSpans, FontCollection, MemoryPressureLevel, TextContext};
     use crate::parley_text::ParagraphSpec;
-    use crate::typography::{SharedText, TextOverflow, TextStyle};
+    use crate::typography::{SharedText, TextOverflow, TextStyle, TextWrap};
     use flui_foundation::TextDirection;
 
     fn owned(texts: &[&str]) -> AuthoredSpans {
@@ -293,11 +293,13 @@ mod tests {
                 min_width: 0.0,
                 text_align: crate::typography::TextAlign::Start,
                 line_height: None,
+                language: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                wrap: true,
+                wrap: TextWrap::Wrap,
                 overflow: TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
+                indent: crate::typography::TextIndent::None,
                 max_height: None,
             })
             .expect("valid fixture shapes")

@@ -217,8 +217,7 @@ composition machinery to build. The cost is that every contract the levels
 would have inherited has to be re-proved here, and that is where this object's
 defects have actually come from: an absent level and a zero-inset level are
 not the same thing for hit-testing (which is why `padding` is `Option` and the
-child-recursion gate is conditional — see **Hit-testing** below), and the
-layered-range predicate now exists in two places. A composed
+child is asked under a condition; see **Hit-testing** below). A composed
 shape would make those classes unrepresentable rather than tested-for. It is a
 legitimate future reshape, not a defect in this one.
 Render-level composition fixes `Container` and not the general class, so any
@@ -259,16 +258,17 @@ Three properties follow:
   it back below one. **What node count never buys, in either regime, is
   node weight**: `RenderContainer` carries every field — alignment, padding,
   margin, color, decoration, additional constraints, transform, plus the
-  committed child offset/size/baselines — whether or not that option is
+  place of the child and the area it is aligned in, whether or not that option is
   set, so it is heavier than whichever single-purpose object the stack
   would have used, in every configuration including identity. The reason
   for this shape is the stable slot, not a cheaper or lighter
   `Container`.
 
-**Intrinsics:** a tight additional width or height answers before the child
-is queried. Without that short-circuit a
-`LayoutBuilder` (or any child that rejects speculative intrinsic queries)
-would be asked even though the result is discarded.
+**Intrinsics:** the one body of the container (ADR-0521 §2) answers a question about the content
+too. A tight additional width or height turns the asked axis into a number (`Room::within`), so the
+child is asked for a dry layout at that width and never for an intrinsic along it, and a
+`LayoutBuilder`, or any child that refuses such a question, stands for an empty one.
+`a_container_of_one_width_answers_over_a_child_that_does_not` holds it.
 
 **Parent-data transparency:** a widget-stack identity `Container` (every option
 absent) would build to the child itself, so `Row → Container → Expanded` and
@@ -313,7 +313,7 @@ different kinds of gap, not one undifferentiated "not yet":
   branch) sits between `ColoredBox` and `DecoratedBox`:
   it clips the padding, color and child, and explicitly does **not** clip
   the decoration (`DecoratedBox` wraps the already-clipped `current`
-  afterward, unclipped). `RenderContainer::paint` records decoration, color
+  afterward, unclipped). The `paint` hook of `RenderContainer` records decoration, color
   and child as one fragment, so a `PaintEffects.clip` here would clip the
   decoration too — wrong. Adding this needs a paint-level re-split (a second
   recorded fragment, or a clip scoped to a sub-range of one), not a new
@@ -323,13 +323,11 @@ different kinds of gap, not one undifferentiated "not yet":
   behind), and a hit arm —
   `DecoratedBox`'s own doc states a foreground decoration participates in
   `hitTestSelf` exactly like the background one does.
-- **`transformAlignment` is additive but not local.** It needs an
+- **`transformAlignment` is additive.** It needs an
   `alignment: Option<Alignment>` field folded into the pivot the way
   [`RenderTransform::effective_transform`] already combines one with its own
-  base matrix, and that combined value would have to move together through
-  `apply_paint_transform`, `hit_test_transform`, `paint_translation`,
-  `skip_paint` and `owns_effect_layer` — every site that reads `self.transform`
-  today.
+  base matrix, in the `transform` hook, which gives picture, hits and coordinates one matrix and
+  knows the size.
 - **`isAntiAlias` is additive and narrow.** In the stack it is a
   `ColoredBox`-only flag; nothing else in the stack reads it. FLUI's own color fill
   (`ctx.canvas().draw_rect(rect, &Paint::fill(color))`) always anti-aliases
@@ -338,9 +336,9 @@ different kinds of gap, not one undifferentiated "not yet":
   not a structural gap.
 
 What of a `BoxDecoration` border lies inside the box is folded into the padding
-(`_paddingIncludingDecoration`): `RenderContainer` resolves the border at the ratio its layout
-context answers (`Border::resolve`, ADR-0425 §5) and adds `ResolvedBorder::insets` to its
-padding in layout, dry layout, its dry baseline and its intrinsics, so the child meets the inner
+(`_paddingIncludingDecoration`): `RenderContainer` resolves the border at the ratio its
+`Cx::device_pixel_ratio` answers (`Border::resolve`, ADR-0425 §5) and adds `ResolvedBorder::insets` to its
+padding in its one body, for a layout and a question alike, so the child meets the inner
 edge of the band its paint draws at the same ratio, and a change of ratio lays it out again. A
 container whose decoration has no border reads no ratio
 (`harness_container_insets_its_child_by_its_resolved_border`,
@@ -358,13 +356,12 @@ stacked `DecoratedBox`: the same differential probes the exclusive max edges of
 the chrome. No test pins the decorated box's own paint rect inside the margin
 (the level a stacked `DecoratedBox` exposes and a single node does not expose
 as a separate render object), the state stability of an unkeyed child as each
-optional property toggles (on `Container` and `AnimatedContainer`), tight
-additional constraints answering an intrinsic without querying a `LayoutBuilder`
-child, or baselines adding the child's offset.
+optional property toggles (on `Container` and `AnimatedContainer`), or baselines adding the
+child's offset.
 
 **Hit-testing gates the child behind the SAME boxes the stack does — only
-when a level exists to gate on, and none always does.** `RenderContainer::
-hit_test` tests the child before the decoration/color path (a child hittable
+when a level exists to gate on, and none always does.** `RenderContainer`
+is hit behind its child, before the decoration and the color (a child hittable
 in a cut-out the decoration's rounded corners exclude must stay reachable),
 but ordering is not the only thing that has to match the stack: the stack
 inserts `Padding`/`ColoredBox`/`DecoratedBox`/`ConstrainedBox`/`Align`
@@ -375,7 +372,7 @@ precisely when `padding` is unset (FLUI's `BoxDecoration` never contributes
 a padding of its own, so a decoration alone can't supply one either). With
 NONE of those five set, the composed shape is `Padding(margin) → child`
 with nothing between them, and nothing gates a hit-test there either — a
-`RenderContainer` that always applied the `inner_size` gate regardless would
+`RenderContainer` that always asked its child inside the decorated area alone would
 reject a tap the real stack accepts. `padding` is therefore `Option
 <EdgeInsets>` on `RenderContainer`, not a plain `EdgeInsets` defaulting to
 zero: `None` (unset) and `Some(EdgeInsets::ZERO)` (explicitly zero) are
@@ -383,7 +380,7 @@ geometrically identical but hit-test differently, since an explicit zero
 inset still gets a real (zero-inset) level.
 
 Once at least one of those five IS set, every level that exists reports the
-same margin-offset `inner_size` box and rejects a position outside it
+same box, the decorated area inside the margin, and rejects a position outside it
 (`is_within_own_size`) before ever reaching the child, and when an alignment
 is set specifically, the stack additionally inserts an `Align` level gating
 on the narrower CONTENT box (inside the margin AND the padding) — a gate
@@ -402,9 +399,10 @@ against the same margin with a real padding level added (the identical tap does
 NOT). `padding` is `Option<EdgeInsets>` on `ContainerStackCase` for the same
 reason it is on `RenderContainer` — a composed tree that always inserted a
 zero-inset `Padding` level would silently endorse the difference instead of
-detecting it. No test pins the narrower content-box gate (padding with alignment
-set does not expose an overflowing child, and the same padding without alignment
-does not narrow the gate).
+detecting it. The hook `hit_child` states both gates, and the content box is the area the body
+aligned the child in (`Laid::place_in`, read by `Shown::child_area`).
+`harness_container_hits_its_child_across_its_inset_box` pins that one: padding with an alignment does
+not expose an overflowing child.
 
 ### `ParentDataView` ancestry is checked at attach, with catalog diagnostic labels
 
@@ -845,6 +843,17 @@ A child that fades out leaves semantics as the fade begins and the scene when it
 `motion_tracks::a_curve_draws_the_same_as_a_track_and_as_an_animation` compares them refresh by
 refresh, `motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity` pins the spring
 and `motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track` the choice.
+
+`AnimatedMeshGradient` and the lens of `AnimatedBackdropBlur` own a `SentMotion`
+(`src/animated/sent_motion.rs`), which states the motion by a `MeshTrack` or a `LensTrack`, whose runs add up: a new target adds the run
+that fades the old one out, beside what is left of the runs under way, so each point or number keeps its place and
+speed and arrives with the new run
+(`mesh_gradient_box::an_animated_mesh_gradient_states_its_motion_once`,
+`animated_lens::a_lens_states_its_motion_once`). Where the tree has to move the value, it goes from
+the one shown to the new one, as `AnimatedLerp` does.
+`AnimatedDecoratedBox` owns one too, over a `DecorationTrack`, which blends whole decorations by the same
+`BoxDecoration::lerp` the tree uses
+(`moving_decoration::an_animated_decorated_box_states_its_motion_once`).
 
 ### Implicit retarget captures the displayed sample before changing easing
 
@@ -2200,9 +2209,9 @@ edits but not the caller's own, and `set_value` on a text form field seen by
 (constraints passed through) beside one zero-size focus stop per link; a text without
 links stays one element. Each stop hosts a node whose rect is the
 link's glyph bounds from the committed layout, kept within the paragraph's box
-(`Focus::rect_provider`, `RenderParagraph::link_bounds`; a last line's box can end a
-rounding error past the paragraph, which would put the link in one row with whatever
-touches it). Tab therefore reaches links in reading order among every other control, at any
+(`RenderParagraph::link_bounds`; a last line's box can end a
+rounding error past the paragraph) and whose reading place is before the inline child that follows
+it (ADR-0575). Tab therefore reaches links in reading order among every other control, at any
 text scale, and the reveal on focus scrolls the link, not the paragraph, into view.
 
 A link is one link across rebuilds by what it links to and which occurrence of that target
@@ -2915,6 +2924,8 @@ registers the same on its key node
 (`a_held_scroll_key_ends_its_sequence_when_its_release_goes_elsewhere`,
 `viewer_key_sequence_ends_when_focus_moves_before_the_release`). A key that cannot move
 the scrollable returns `Ignored`, so it bubbles to the enclosing scrollable's own sequence.
+A list wheel is a control and so a Tab stop: its position node publishes the focus and has the ring
+(`tab_stops_at_each_wheel_and_the_arrows_turn_the_one_it_stops_at`).
 
 `PageView` is a `Scrollable` with a `PageSnap` policy over a `SliverFillViewport`, padded at its
 ends by a `SliverFractionalPadding` (below). With a
@@ -3816,8 +3827,10 @@ A `PopScope<T>` hears the value the page leaves with, lent as `&T` (ADR-0443
 route's, and, for a shell that leaves with its run's last entry, those of the
 pages its `Outlet`s show, innermost first; a refusal of the shell's reaches both
 too. A `go` that takes a whole run off tells the scopes of every page of the run, from
-the top one down, then the shell's; in a branched run `Branches` shows, not of every slot
-([gap](../../docs/gaps.md#accepted-adr-sections-not-built-yet)). Each runs under
+the top one down, then the shell's. No page stands for a slot of `Branches`, so the Router
+tells the scopes in the slots an edit pops from a branched run that stays, as it syncs that run
+(`RunRecord::left_slots`); a slot another takes the place of hears nothing, as any page a `go`
+replaces. Each runs under
 one `FirstPanic`, so a scope that panics keeps neither the next one nor the
 result from its turn. A scope of another type than its page returns hears no
 value and is logged as it mounts; its veto holds. Pinned by `tests/pop_scope.rs`.
@@ -3891,7 +3904,7 @@ late `autofocus` does not take it back. The route's key actions answer `BackInte
 at the bottom of the stack) and, for a dismissible barrier, `DismissIntent`, so Escape never
 pops a page. Under the Android, iOS and macOS conventions a popup's dismissible barrier is also one
 semantics node, a button named by the localized "Dismiss" ("Dismiss menu" for a menu), read after
-the page (the page carries a sort key, the barrier none), whose click is the barrier's tap. The
+the page (the page carries a reading rank, the barrier none), whose click is the barrier's tap. The
 name is resolved where the barrier is built, from the localizations above the navigator, so a route
 holds which string to read and no string. The barrier's tap pops its own route through the route's
 `PageHandle`, which refuses while another route is on top and once the route has popped, so neither
@@ -3899,7 +3912,7 @@ a covered barrier nor a leaving one pops another route. From its pop on, a dismi
 publishes no node (`TransitionHandle::is_active`, the edge Flutter's barrier reads as
 `isForwardOrCompleted`), where Flutter 3.50.1 keeps the node with its label and drops only its
 pointer actions; unlike Flutter's, it keeps absorbing pointers until the route is removed. Elsewhere Escape is the screen reader's way
-out and the barrier publishes nothing. The route keys sit around the route's scope, not inside it, so they answer with the focus on
+out and the barrier publishes nothing. A tap on a barrier that is not dismissible plays the system's alert (`SoundCapability`) until the route pops, unless an opaque page covers it. The route keys sit around the route's scope, not inside it, so they answer with the focus on
 the scope itself, as it is on a page with nothing focusable (an `ErrorView` in place of a page
 whose build failed). `SimpleRoute` is the instant, scope-less bootstrap route: it has no scope to
 disable or restore, so none of this applies to it, and an app that wants keyboard
@@ -4872,10 +4885,13 @@ their own, as Flutter's `RichText` reads it in `createRenderObject` and
 `updateRenderObject` (`basic.dart:6665` and
 `:6687`): a direction change reconfigures the same render object
 (`a_text_run_reads_the_ambient_direction_unless_it_names_one`), and a run that names a
-direction takes no dependency (`a_named_direction_takes_no_dependency_on_the_ambient_one`). A `RichText` built
+direction takes no dependency on it (`a_named_direction_takes_no_dependency_on_the_ambient_one`). They
+take the language of the nearest `Localizations` from the same `Directionality`, or from
+`Localizations` where another `Directionality` stands between (ADR-0574 §2,
+`texts_are_drawn_in_the_language_of_the_locale`). A `RichText` built
 directly reads no `MediaQuery` and lays its spans out at their authored sizes unless it
 is given a sizing, as Flutter's defaults to `TextScaler.noScaling` (`basic.dart:6535`),
-so the ambient direction is its only dependency; `Text` lays out at the `MediaQuery`'s
+so the ambient direction and language are its only dependencies; `Text` lays out at the `MediaQuery`'s
 sizing, or at the presentation's with no `MediaQuery` above
 (`media_text_scaling_changes_the_laid_out_text`,
 `the_system_text_scale_grows_each_span_once`). Native settings never enter

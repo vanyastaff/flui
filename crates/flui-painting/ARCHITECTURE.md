@@ -23,11 +23,11 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; the boxes of either's placeholders (`text_painter/placeholders.rs`); `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
 | App font collection | `text_layout/collection.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread; which of them join is `collection/host_faces.rs`), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `FallbackOrder` (the one writer of its fallback lists); constructed by the composition root |
 | Per-UI runtime text context | `text_layout/context.rs` | `TextContext`, one UI runtime's Parley font and layout contexts over the `FontCollection`, used through `&mut`; constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
-| Parley shaping | `parley_text/{shape,inline_box,shape_cache,shape_cache/{charge,kept_paragraph,kept_text,sightings},line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{box_rects,cutting,display,kept_line,label,line_boxes,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, the boxes among them, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
+| Parley shaping | `parley_text/{shape,inline_box,shape_cache,shape_cache/{charge,kept_paragraph,kept_text,sightings},line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{balance,box_rects,cutting,display,kept_line,label,line_boxes,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, the boxes among them, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line. One tailoring: a U+FFFC, the character of a placeholder, is a grapheme and a word of its own (ADR-0452 §9). Parley has a box as one, and a shaping split on each side makes a U+FFFC with no box one too. `line_break_between` says whether a line may break beside one, by UAX #14, which a paragraph with boxes answers Parley's breaker with |
 | Raster side | `glyphs/{mod,key,registry,rasterizer,outline_span,color_glyph,colr,svg,bitmap,msdf}.rs`, `glyphs/svg/{document,convert,raster}.rs`, `glyphs/msdf/texels.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances, and which glyphs draw in colour), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, `SVG ` glyphs through a bounded subset interpreter (ADR-0476), bitmap strikes, and 3-channel MSDF; `color_image`, where a key's colour image lies without drawing it), `ColorImage`, `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
 | Paint values | `paint/{style,path,shader,effects,effect_parameter,device_kernel,blur,blur_kernel,local_reach,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, `hit_test`, and SVG path data read and written), shaders (gradients of a `ColorRamp`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs; their numbers are `FilterLength`, `FilterAmount` and `UnitAmount`, which hold no NaN and no infinity, and `ImageFilter::device_sigma` and `device_radius` map their lengths to the device for the engine and the scene alike, ADR-0447), images (pixels in `ImagePixels::Rgba8`, or `Rgba16Float` for one wider than sRGB, or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
-| Scene 3D | `scene3d.rs`, `scene3d/{camera,mesh,bvh,glb,light,placement,radiance,environment_map,scene,shown}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos binary glTF 2.0 `.glb` loader and encoder), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (where it shows an instance and the surface on it, and how large, `placement.rs` and `shown.rs`; `PbrMaterial`, directional lights, at most `MAX_PUNCTUAL_LIGHTS` point and spot lights as `PunctualLight3d`, and an `EnvironmentLight3d` of `RadianceSh9` spherical-harmonic radiance, projected from an equirectangular image on the CPU, ADR-0435, and the `EnvironmentMap` its surfaces reflect, filtered from one, ADR-0569), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
+| Scene 3D | `scene3d.rs`, `scene3d/{camera,mesh,bvh,glb,glb/lights,light,placement,radiance,environment_map,scene,shown}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos binary glTF 2.0 `.glb` loader, with the lights of `KHR_lights_punctual`, and encoder), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (where it shows an instance and the surface on it, and how large, `placement.rs` and `shown.rs`; `PbrMaterial`, directional lights, at most `MAX_PUNCTUAL_LIGHTS` point and spot lights as `PunctualLight3d`, and an `EnvironmentLight3d` of `RadianceSh9` spherical-harmonic radiance, projected from an equirectangular image on the CPU, ADR-0435, and the `EnvironmentMap` its surfaces reflect, filtered from one, ADR-0569), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
 | Painted values | `paint_value.rs` | `PaintValue<T>`: a value a render object paints, `Fixed` by its view or `Live`, a `LiveValue` that reads one field of its owner's `PaintSource` (a `PaintRecord` in a `flui_foundation::Hosted`) at paint; the field is a `RecordField<I>` of the record's tuple, read by this crate's sealed `PaintField`, so no application code runs at paint (`paint_field_is_sealed`); values that read one source share its subscription, which the render object holds while attached (ADR-0423 §3) |
 | Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha, extended-range sRGB encoding, `display_p3` for a wide colour; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, `ColorRamp` (decision 13) and the gradients that hold one, shadows |
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
@@ -347,6 +347,17 @@ it, or wider than its box, has no such range while a line of it wraps, since the
 of its line does not tell where the line ends. Whether a letter is spaced back is walked
 once a shaping, and at each breaking where a span sets its letters or words closer than
 the font does, since a line edge shapes the letters beside it on their own.
+
+Balanced lines (`TextWrap::Balance`, ADR-0581) are the lines of a narrower box: `parley_text/shape/balance.rs`
+finds its width, where the paragraph is laid out with Parley's breaker (`balanced_width`) and where it is moved
+to another box with sums (`ParagraphLayout::count_lines`). `StableWidths` speaks of the box, not of the width
+the lines are broken at, which `Counted::width` holds. It reaches down to the balanced width for lines that are
+counted alone: they are all as high, where others may be balanced in one box and too high in the next.
+
+An indent (`TextIndent`, ADR-0584) takes its room from the lines it names: a line ends where it is wider than
+the box less its indent, in Parley and in the sums alike. The box a line needs is `box_for`
+(`parley_text/indent.rs`), the least one for which that difference holds, since the sum of the two rounds
+otherwise. A label has no indent, so the shaping keeps it beside the layout and a text of one line pays nothing.
 
 Where an ellipsis may stand for some of the text (`TextOverflow`, ADR-0503), the paragraph also holds a
 `Cutting` (`parley_text/shape/cutting.rs`): the ellipsis, shaped once for a style and shared by the
@@ -1261,15 +1272,19 @@ paint and carets, so one set of lists, FLUI's, decides the face everywhere.
 - Parley appends the Han fallback to every cluster's fallback families
   (fontique `Query::set_fallbacks`), so such a character may measure in the Han
   fallback face.
-- Only each script's default key is set, with no locale: the Parley path
-  passes none. A change that passes one must set locale keys too.
-- The Han list is picked for the whole process from the host locale, by its
+- fontique keeps a list of its own for some languages of a script (Persian, Marathi, Yiddish), and
+  answers for one nobody wrote with none of the script's faces, so each is written with the script's
+  list (`language_lists`). A language fontique adds fails
+  `every_language_fontique_tells_apart_is_written`.
+- The default Han list is picked for the whole process from the host locale, by its
   language, script and region subtags: `ja-JP` gets the Japanese faces,
-  `zh-Hant` and `zh-TW` Taiwan's, `zh-HK` and `zh-MO` Hong Kong's, and every
+  `zh-Hant` and `zh-TW` Taiwan's, `zh-HK`, `zh-MO` and Cantonese (`yue`) Hong Kong's, and every
   other locale the Simplified Chinese ones. cosmic-text matched the tag whole,
   so a host reporting `ja-JP` (every real one: `sys_locale` gives a region)
-  got Simplified Chinese glyph forms; FLUI does not keep that. A document's
-  own language does not pick the list.
+  got Simplified Chinese glyph forms; FLUI does not keep that. A text whose
+  language has Han faces of its own starts with those ahead of that list (ADR-0574 §3). The host is
+  asked in its own locale only, so where FLUI's table names no faces, as on Android, Japanese and
+  Korean start with the ones the host draws kana and hangul with, and Chinese keeps the host's list.
 - Android's platform common list is empty, so the collection falls back to the
   sans-serif family alone there; unverified, since Android is clippy-only here.
 - A family name fontdb records in another language only (fontique keeps the
@@ -1307,8 +1322,13 @@ host names exactly among them, never are),
 `the_sans_serif_family_ends_every_script_fallback`,
 `the_emoji_generic_starts_with_the_colour_faces`,
 `the_host_answer_precedes_the_tables`,
-`platform_tables_match_the_recorded_lists` and
-`a_platform_chain_picks_han_by_locale` (`src/text_layout/fallback_chain.rs`),
+`platform_tables_match_the_recorded_lists`,
+`a_platform_chain_picks_han_by_locale`,
+`a_han_character_is_drawn_in_a_face_of_its_language` (`src/text_layout/collection/tests.rs`),
+`every_language_fontique_tells_apart_is_written`,
+`a_language_with_no_faces_of_its_own_keeps_its_scripts`,
+`han_of_a_language_starts_with_its_faces` and
+`a_language_is_shaped_under_the_tag_of_its_faces` (`src/text_layout/fallback_chain.rs`),
 `a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection`
 (`src/parley_text/shape/tests.rs`),
 the table `family_resolution` (`src/text_layout/collection/tests.rs`: the rule's
@@ -1613,6 +1633,11 @@ fixture has no outline deltas, so the test makes no width or rasterization claim
 `an_invalid_open_type_tag_is_refused_when_built` pins that a tag the shaper would refuse is
 refused when the author builds it, and `invalid_font_variations_do_not_replace_valid_settings`
 that a non-finite axis value leaves the valid settings in place.
+
+A phrase off the baseline (`BaselineShift`, ADR-0580) is a font size, a line height of zero and a length of
+Parley's `VerticalAlign`, computed for each shifted span as the text is shaped (`parley_text/shape/shifted.rs`)
+from the `OS/2` table of its first face. The strut and the line boxes of an explicit height read the size the
+style states, not the smaller one.
 
 ## Open items
 

@@ -29,6 +29,7 @@ mod layer_walk_readback;
 mod lens_readback;
 mod mesh_gradient_readback;
 mod mesh_surface_readback;
+pub(crate) mod native_view_readback;
 mod painter_reports;
 mod paragraph_readback;
 mod popup_readback;
@@ -122,11 +123,17 @@ mod sample_pass_readback;
 #[cfg(feature = "testing")]
 mod scene3d_composite_readback;
 #[cfg(feature = "testing")]
+mod scene3d_cutout_readback;
+#[cfg(feature = "testing")]
 mod scene3d_images_readback;
 #[cfg(feature = "testing")]
 mod scene3d_lights_readback;
 #[cfg(feature = "testing")]
+mod scene3d_materials_readback;
+#[cfg(feature = "testing")]
 mod scene3d_readback;
+#[cfg(feature = "testing")]
+mod scene3d_shadows_readback;
 #[cfg(feature = "testing")]
 mod sdf_line_readback;
 #[cfg(feature = "testing")]

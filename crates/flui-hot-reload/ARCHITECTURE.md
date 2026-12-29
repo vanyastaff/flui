@@ -53,17 +53,17 @@ plugin-backed values safe.
 ### The host drives reload through a hook it does not name
 
 `flui-app` has no edge to this crate (ADR-0311 §6). The crate implements
-`flui_sdk::view::dev_reload::DevReloadHook` twice, and the application installs
-one with `AppConfig::dev_reload`. Both sit behind the `host-hook` feature, which
+a hook of each kind in `flui_sdk::view::dev_reload`, which an application installs
+with `AppConfig::dev_reload` or `AppConfig::dev_scene`. Both sit behind the `host-hook` feature, which
 only compiles the hooks: `flui-sdk` is a normal dependency of every build (ADR-0311 §6), so
 a scene plugin on the default features links the SDK but builds no hook. The
 modules are also compiled under `cfg(test)`, so their unit tests run without
 the feature:
 
-- `ImageReloadHook` (`src/image/hook.rs`) maps each image the `BuildManifest`
+- `ImageReloadHook` (`src/image/hook.rs`), a `DevReloadHook`, maps each image the `BuildManifest`
   (`src/manifest.rs`) names and reports `Loaded` with the version it names;
   its section below states the rest.
-- `ScenePluginHook` (`src/hook.rs`) owns the `HotReloadDriver`. `scene_frame` builds the frame's
+- `ScenePluginHook` (`src/hook.rs`), a `DevSceneHook`, owns the `HotReloadDriver`. `scene_frame` builds the frame's
   scene and lends it to the host's renderer; the scene borrows the driver and
   is dropped before the call returns. The unsafe `scene_frame` caller must
   additionally guarantee the renderer retains no cloned image-dependent
@@ -116,7 +116,7 @@ separate `build_scene` operation, which returns a `PluginScene<'_>` that
 borrows the driver: `poll`, which may unload the image, does not compile while
 a scene lives. What a borrow cannot hold is a clone of a scene payload
 (`Arc<dyn Any>`, `Arc<dyn Fn>`) taken through it, so `build_scene` stays
-`unsafe` with that one obligation, the same one `DevReloadHook::scene_frame`
+`unsafe` with that one obligation, the same one `DevSceneHook::scene_frame`
 states. The hook polls, builds once, lends the scene to the renderer and
 retires it before returning; a reload builds no scene of its own. The driver
 and host hook boundaries follow ADR-0108. The consumer test
@@ -179,8 +179,8 @@ restarts the process instead) and then forgets the library, since an element, a 
 vtable an image made may run its code until the process exits (ADR-0111). The adopter table is
 read only once the library can no longer close, so a panic in it unwinds through mapped code.
 
-The hook is `Send` (`DevReloadHook` requires it), so a mapped image is plain data behind an
-`Arc`, and the `ImageCode` it lends a build owner (`image::LentImage`) holds that image and the
+The hook stays on the thread of the loop that built it, so a mapped image is plain data behind an
+`Rc`, and the `ImageCode` it lends a build owner (`image::LentImage`) holds that image and the
 images mapped up to it: an address in that image is current, one in an earlier image is behind,
 and one in no image it knows is current, both the development dylib's, which no reload replaces,
 and an image mapped after it, whose code is newer. The watcher compares the image the manifest

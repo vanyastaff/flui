@@ -315,8 +315,11 @@ impl PipelineOwner {
         // It is the map the matrix makes of the plane: the renderer keeps no depth from one
         // layer to the next (ADR-0437), and a depth left in the inverse would move the entries
         // of a subtree under a second turn out of the plane.
-        let hit_transform = render_object
-            .hit_test_transform(own_size, walk.time())
+        //
+        // The fill of a hole is painted where its node lies, so a hole has no transform.
+        let hit_transform = (!hole)
+            .then(|| render_object.hit_test_transform(own_size, walk.time()))
+            .flatten()
             .map(|transform| transform.flattened());
         // A resolved follower offset rides the SAME transform-stack
         // lifecycle as `hit_test_transform` (flui-rendering ARCHITECTURE.md, follower hit-testing) — the same

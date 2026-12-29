@@ -132,14 +132,14 @@ fn an_audit_finds_each_planted_violation_on_its_element() {
 #[test]
 fn a_rule_the_agent_cannot_run_makes_the_audit_cannot_verify() {
     let (ui_runtime, window, _sink) = planted();
-    let report = audit(&ui_runtime, &window, &[AuditRule::FocusOrder]);
+    let report = audit(&ui_runtime, &window, &[AuditRule::NoAlternative]);
     assert_eq!(report.verdict, Verdict::CannotVerify, "{report:#?}");
     assert!(
         report.checked.is_empty() && report.findings.is_empty(),
         "{report:#?}"
     );
     let listed: Vec<AuditRule> = report.not_checked.iter().map(|entry| entry.rule).collect();
-    assert_eq!(listed, vec![AuditRule::FocusOrder], "{report:#?}");
+    assert_eq!(listed, vec![AuditRule::NoAlternative], "{report:#?}");
     assert_eq!(
         report.not_checked[0].reason, "this app's agent does not run this rule",
         "the reason is given"
@@ -150,23 +150,21 @@ fn a_rule_the_agent_cannot_run_makes_the_audit_cannot_verify() {
         every.checked,
         vec![
             AuditRule::Unnamed,
+            AuditRule::FocusOrder,
             AuditRule::TargetSize,
             AuditRule::TextContrast,
             AuditRule::ContentOverflow,
             AuditRule::TextCut,
             AuditRule::Unreachable,
-            AuditRule::NoKeyboard
+            AuditRule::NoKeyboard,
+            AuditRule::OffCentre,
         ],
         "{every:#?}"
     );
     let listed: Vec<AuditRule> = every.not_checked.iter().map(|entry| entry.rule).collect();
     assert_eq!(
         listed,
-        vec![
-            AuditRule::FocusOrder,
-            AuditRule::NoAlternative,
-            AuditRule::AlternativeDiffers
-        ],
+        vec![AuditRule::NoAlternative, AuditRule::AlternativeDiffers],
         "{every:#?}"
     );
     assert_eq!(

@@ -49,6 +49,7 @@ impl crate::host::Text<ViewRef> for IosTextSizing {
             window.marker,
             window.delivery.clone(),
             window.accessibility.clone(),
+            Rc::clone(&window.keyboard_moves),
         );
         window.view.addSubview(&responder);
         // The accessibility adapter follows the field through this view only
@@ -145,6 +146,13 @@ impl crate::text::TextInput for WindowText {
 
     fn fence_sizing(&self) {
         self.authority.borrow().store(false, Ordering::Release);
+    }
+
+    /// Nothing becomes the first responder of a window that is not shown.
+    fn window_shown(&self) {
+        if let Some(marker) = MainThreadMarker::new() {
+            self.responder.get(marker).client().sync_field();
+        }
     }
 
     /// The window closed: no capture of it stays current, the client lets

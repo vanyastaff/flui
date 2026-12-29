@@ -1,5 +1,5 @@
 //! The pipelines of 3D scenes and 2D cards for one target `TextureFormat`, by the pass that draws
-//! with them: the shadow map, the meshes, the cards and the WBOIT composite.
+//! with them: the shadows, the meshes, the cards and the WBOIT composite.
 
 use smallvec::{SmallVec, smallvec};
 
@@ -14,7 +14,8 @@ use crate::{
 
 use super::{
     DEPTH_FORMAT, WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT,
-    uniforms::{GpuVertex3d, MESH_INSTANCE_SIZE},
+    cutouts::CutoutPipelines,
+    uniforms::{CARD_INSTANCE_SIZE, GpuVertex3d, MESH_INSTANCE_SIZE},
 };
 
 /// The pipelines of every pass of a scene.
@@ -24,11 +25,17 @@ pub(crate) struct Scene3dPipelines {
     pub(super) meshes: MeshPipelines,
     pub(super) cards: CardPipelines,
     pub(super) composite: CompositePipeline,
+    /// Built with the first scene that has a cut-out, or ahead of it.
+    pub(super) cutouts: Option<CutoutPipelines>,
     /// Averages a level of a live surface from the one before it.
     pub(super) surface_levels: wgpu::RenderPipeline,
 }
 
 impl Scene3dPipelines {
+    /// The textures the fragment stage of a mesh reads: the shadow atlas, the DFG table and the
+    /// environment of the scene, the five maps of its material and the gain map of its base colour.
+    pub(crate) const SAMPLED_TEXTURES: u32 = 9;
+
     /// The pipelines over targets of `color_format`, or `None` where the device cannot blend into
     /// it.
     pub(crate) fn try_new(
@@ -47,8 +54,25 @@ impl Scene3dPipelines {
             meshes: MeshPipelines::new(gpu, color_format),
             cards: CardPipelines::new(gpu, color_format),
             composite: CompositePipeline::new(gpu, color_format),
+            cutouts: None,
             surface_levels: premultiplied_pipeline(gpu, color_format),
         })
+    }
+
+    /// Builds the pipelines of cut-outs over targets of `color_format`, unless they are.
+    pub(crate) fn ensure_cutouts(
+        &mut self,
+        gpu: PipelineDevice<'_>,
+        color_format: wgpu::TextureFormat,
+    ) {
+        if self.cutouts.is_none() {
+            self.cutouts = Some(CutoutPipelines::new(
+                gpu,
+                color_format,
+                &self.meshes,
+                &self.shadow,
+            ));
+        }
     }
 }
 
@@ -63,7 +87,7 @@ pub(super) struct SidedPipelines {
 
 impl SidedPipelines {
     /// The two `build` answers for the faces each culls.
-    fn new(build: impl Fn(Option<wgpu::Face>) -> wgpu::RenderPipeline) -> Self {
+    pub(super) fn new(build: impl Fn(Option<wgpu::Face>) -> wgpu::RenderPipeline) -> Self {
         Self {
             single: build(Some(wgpu::Face::Back)),
             double: build(None),
@@ -80,11 +104,11 @@ impl SidedPipelines {
     }
 }
 
-/// Depths from the light, one sample, into a shadow map.
+/// Depths from a light, one sample, into a shadow atlas.
 #[derive(Clone)]
 pub(super) struct ShadowPipeline {
     pub(super) group: GroupLayout,
-    pub(super) pipeline: wgpu::RenderPipeline,
+    pub(super) pipelines: SidedPipelines,
 }
 
 impl ShadowPipeline {
@@ -98,29 +122,24 @@ impl ShadowPipeline {
             &[uniform_at_offset(0, wgpu::ShaderStages::VERTEX)],
         );
         let layout = gpu.pipeline_layout("FLUI Scene3d Shadow PL", &[Some(&group)]);
-        let pipeline = gpu.render_pipeline(
-            &layout,
-            &PipelineDescriptor {
-                label: "FLUI Scene3d Shadow Pipeline",
-                vertex: Stage::new(&shader, "vs_main"),
-                buffers: &[
-                    Some(vertices(&wgpu::vertex_attr_array![0 => Float32x3])),
-                    Some(instances(&SHADOW_INSTANCE_ATTRIBUTES)),
-                ],
-                fragment: None,
-                primitive: triangles(Some(wgpu::Face::Back)),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    bias: wgpu::DepthBiasState {
-                        constant: 2,
-                        slope_scale: 2.0,
-                        clamp: 0.0,
-                    },
-                    ..depth(true)
-                }),
-                multisample: wgpu::MultisampleState::default(),
-            },
-        );
-        Self { group, pipeline }
+        let pipelines = SidedPipelines::new(|cull| {
+            gpu.render_pipeline(
+                &layout,
+                &PipelineDescriptor {
+                    label: "FLUI Scene3d Shadow Pipeline",
+                    vertex: Stage::new(&shader, "vs_main"),
+                    buffers: &[
+                        Some(vertices(&wgpu::vertex_attr_array![0 => Float32x3])),
+                        Some(instances(&SHADOW_INSTANCE_ATTRIBUTES)),
+                    ],
+                    fragment: None,
+                    primitive: triangles(cull),
+                    depth_stencil: Some(shadow_depth()),
+                    multisample: wgpu::MultisampleState::default(),
+                },
+            )
+        });
+        Self { group, pipelines }
     }
 }
 
@@ -146,7 +165,6 @@ pub(super) struct MeshSampledPipelines {
 
 impl MeshPipelines {
     fn new(gpu: PipelineDevice<'_>, color_format: wgpu::TextureFormat) -> Self {
-        let shader = gpu.shader("FLUI Scene3d PBR Shader", crate::shaders::SCENE3D_PBR);
         let scene_group = gpu.bind_group_layout(
             "FLUI Scene3d Scene BGL",
             &[
@@ -170,42 +188,26 @@ impl MeshPipelines {
                 range_map,
                 range_params,
                 texture(5, FILTERABLE),
+                texture(6, FILTERABLE),
+                texture(7, FILTERABLE),
             ],
         );
-        let layout = gpu.pipeline_layout(
-            "FLUI Scene3d PBR PL",
-            &[&scene_group, &material_group].map(Some),
-        );
-
         let build = |samples: u32, cull: Option<wgpu::Face>, phase: Phase| {
             let (label, entry_point) = match phase {
                 Phase::Opaque => ("FLUI Scene3d PBR Pipeline", "fs_main"),
                 Phase::Translucent => ("FLUI Scene3d PBR WBOIT Pipeline", "fs_wboit"),
             };
-            gpu.render_pipeline(
-                &layout,
-                &PipelineDescriptor {
+            mesh_pipeline(
+                gpu,
+                [&scene_group, &material_group],
+                &MeshPipelineState {
                     label,
-                    vertex: Stage::new(&shader, "vs_main"),
-                    buffers: &[
-                        Some(vertices(&wgpu::vertex_attr_array![
-                            0 => Float32x3,
-                            1 => Float32x3,
-                            2 => Float32x4,
-                            3 => Float32x2,
-                        ])),
-                        Some(instances(&PBR_INSTANCE_ATTRIBUTES)),
-                    ],
-                    fragment: Some((
-                        Stage::new(&shader, entry_point),
-                        &phase.targets(color_format),
-                    )),
-                    primitive: triangles(cull),
-                    depth_stencil: Some(phase.depth()),
-                    multisample: wgpu::MultisampleState {
-                        count: samples,
-                        ..Default::default()
-                    },
+                    entry_point,
+                    targets: &phase.targets(color_format),
+                    depth: phase.depth(),
+                    samples,
+                    alpha_to_coverage: false,
+                    cull,
                 },
             )
         };
@@ -236,6 +238,54 @@ impl MeshPipelines {
     }
 }
 
+/// What sets a pipeline of lit meshes apart from the others.
+pub(super) struct MeshPipelineState<'a> {
+    pub(super) label: &'a str,
+    /// Of the fragment stage.
+    pub(super) entry_point: &'a str,
+    pub(super) targets: &'a [Option<wgpu::ColorTargetState>],
+    pub(super) depth: wgpu::DepthStencilState,
+    pub(super) samples: u32,
+    /// Whether the alpha of the first target says which samples are covered.
+    pub(super) alpha_to_coverage: bool,
+    pub(super) cull: Option<wgpu::Face>,
+}
+
+/// A pipeline of `scene3d/pbr.wgsl` over the instances of a scene, binding `groups`: that of the
+/// scene, then that of a material.
+pub(super) fn mesh_pipeline(
+    gpu: PipelineDevice<'_>,
+    groups: [&GroupLayout; 2],
+    state: &MeshPipelineState<'_>,
+) -> wgpu::RenderPipeline {
+    let shader = gpu.shader("FLUI Scene3d PBR Shader", crate::shaders::SCENE3D_PBR);
+    let layout = gpu.pipeline_layout("FLUI Scene3d PBR PL", &groups.map(Some));
+    gpu.render_pipeline(
+        &layout,
+        &PipelineDescriptor {
+            label: state.label,
+            vertex: Stage::new(&shader, "vs_main"),
+            buffers: &[
+                Some(vertices(&wgpu::vertex_attr_array![
+                    0 => Float32x3,
+                    1 => Float32x3,
+                    2 => Float32x4,
+                    3 => Float32x2,
+                ])),
+                Some(instances(&PBR_INSTANCE_ATTRIBUTES)),
+            ],
+            fragment: Some((Stage::new(&shader, state.entry_point), state.targets)),
+            primitive: triangles(state.cull),
+            depth_stencil: Some(state.depth.clone()),
+            multisample: wgpu::MultisampleState {
+                count: state.samples,
+                alpha_to_coverage_enabled: state.alpha_to_coverage,
+                ..Default::default()
+            },
+        },
+    )
+}
+
 /// 2D cards seen through a camera, one sample.
 #[derive(Clone)]
 pub(super) struct CardPipelines {
@@ -254,9 +304,8 @@ impl CardPipelines {
         let group = gpu.bind_group_layout(
             "FLUI Scene3d Card BGL",
             &[
-                uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
-                sampler(1, wgpu::SamplerBindingType::Filtering),
-                texture(2, FILTERABLE),
+                sampler(0, wgpu::SamplerBindingType::Filtering),
+                texture(1, FILTERABLE),
                 range_map,
                 range_params,
             ],
@@ -272,7 +321,7 @@ impl CardPipelines {
                 &PipelineDescriptor {
                     label,
                     vertex: Stage::new(&shader, "vs_main"),
-                    buffers: &[],
+                    buffers: &[Some(card_instances(&CARD_INSTANCE_ATTRIBUTES))],
                     fragment: Some((
                         Stage::new(&shader, entry_point),
                         &phase.targets(color_format),
@@ -361,7 +410,7 @@ impl Phase {
 }
 
 /// The scene's depth, tested for the nearest and written if `writes`.
-fn depth(writes: bool) -> wgpu::DepthStencilState {
+pub(super) fn depth(writes: bool) -> wgpu::DepthStencilState {
     wgpu::DepthStencilState {
         format: DEPTH_FORMAT,
         depth_write_enabled: Some(writes),
@@ -371,8 +420,21 @@ fn depth(writes: bool) -> wgpu::DepthStencilState {
     }
 }
 
+/// The depth of a shadow atlas, written a little behind what casts, so that a surface does not
+/// shade itself.
+pub(super) fn shadow_depth() -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        bias: wgpu::DepthBiasState {
+            constant: 2,
+            slope_scale: 2.0,
+            clamp: 0.0,
+        },
+        ..depth(true)
+    }
+}
+
 /// A target that premultiplied colour is drawn over.
-fn premultiplied(format: wgpu::TextureFormat) -> wgpu::ColorTargetState {
+pub(super) fn premultiplied(format: wgpu::TextureFormat) -> wgpu::ColorTargetState {
     target(format, wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
 }
 
@@ -418,7 +480,7 @@ const PBR_INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_a
 ];
 
 /// The shadow pass reads the model matrix alone.
-const SHADOW_INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+pub(super) const SHADOW_INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
     4 => Float32x4,
     5 => Float32x4,
     6 => Float32x4,
@@ -426,7 +488,7 @@ const SHADOW_INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr
 ];
 
 /// The buffer of a mesh's vertices, of which a shader reads `attributes`.
-fn vertices(attributes: &[wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'_> {
+pub(super) fn vertices(attributes: &[wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'_> {
     wgpu::VertexBufferLayout {
         array_stride: size_of::<GpuVertex3d>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Vertex,
@@ -434,8 +496,28 @@ fn vertices(attributes: &[wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'_
     }
 }
 
+/// The transform, the parameters, the part of its texture and the headroom of a card.
+const CARD_INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    0 => Float32x4,
+    1 => Float32x4,
+    2 => Float32x4,
+    3 => Float32x4,
+    4 => Float32x4,
+    5 => Float32x4,
+    6 => Float32,
+];
+
+/// The buffer of a pass's cards, of which a shader reads `attributes`.
+fn card_instances(attributes: &[wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'_> {
+    wgpu::VertexBufferLayout {
+        array_stride: CARD_INSTANCE_SIZE,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes,
+    }
+}
+
 /// The buffer of a batch's instances, of which a shader reads `attributes`.
-fn instances(attributes: &[wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'_> {
+pub(super) fn instances(attributes: &[wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'_> {
     wgpu::VertexBufferLayout {
         array_stride: MESH_INSTANCE_SIZE,
         step_mode: wgpu::VertexStepMode::Instance,
@@ -444,7 +526,7 @@ fn instances(attributes: &[wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'
 }
 
 /// Triangles whose front is counterclockwise, without the faces of `cull`.
-fn triangles(cull: Option<wgpu::Face>) -> wgpu::PrimitiveState {
+pub(super) fn triangles(cull: Option<wgpu::Face>) -> wgpu::PrimitiveState {
     wgpu::PrimitiveState {
         topology: wgpu::PrimitiveTopology::TriangleList,
         cull_mode: cull,

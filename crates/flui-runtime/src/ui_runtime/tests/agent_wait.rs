@@ -145,13 +145,14 @@ fn a_frame_count_keeps_frames_coming_and_counts_the_ones_after_the_request() {
 #[test]
 fn a_wait_that_runs_out_answers_unsatisfied_at_its_deadline_without_a_frame() {
     let (ui_runtime, clock, window, _sink) = shown();
-    let idle_wake = ui_runtime.next_wake();
+    assert_eq!(ui_runtime.next_wake(), None, "a still window has no wake");
     let mut reply = wait(&ui_runtime, &window, appears("Missing"), Some(50));
     let _report = ui_runtime.drain_commands();
     assert!(reply.try_take().is_none());
-    assert!(
-        ui_runtime.next_wake() < idle_wake,
-        "the deadline is a wake before the idle one, so a window that draws nothing still times out"
+    assert_eq!(
+        ui_runtime.next_wake(),
+        Some(clock.now() + Duration::from_millis(50)),
+        "the deadline is a wake, so a window that draws nothing still times out"
     );
 
     clock.advance(Duration::from_millis(30));
@@ -169,7 +170,7 @@ fn a_wait_that_runs_out_answers_unsatisfied_at_its_deadline_without_a_frame() {
     assert_eq!(outcome.observation.count, 0);
     assert_eq!(
         ui_runtime.next_wake(),
-        idle_wake,
+        None,
         "an answered wait leaves no wake behind"
     );
 }
@@ -396,9 +397,22 @@ fn a_window_that_closes_first_answers_its_waits_gone() {
 
 #[test]
 fn a_timer_the_window_waits_on_is_named_with_when_it_is_due() {
-    let (ui_runtime, _clock, window, _sink) = shown();
-    // The test window cannot answer the native gesture-geometry query, so the owner keeps
-    // its retry as a timer: a window with one is not settled.
+    // A window that fails its gesture-geometry query is asked again at a time of its own: a
+    // runtime that waits for it is not settled.
+    let failing = Rc::new(
+        flui_platform::testing::MockWindow::new().with_gesture_geometry(Err(
+            flui_platform::PreferenceQueryError::failed(
+                "the test's window has no answer".to_owned(),
+            ),
+        )),
+    );
+    let clock = flui_scheduler::ClockSource::Manual(ManualClock::new());
+    let ui_runtime = UiRuntime::for_test_on(Rc::clone(&failing) as Rc<_>, clock);
+    let _presses = counter(&ui_runtime, None);
+    let window = ui_runtime
+        .leased_window(ui_runtime.presentation_id())
+        .expect("the ui_runtime hosts its primary presentation");
+    frame(&ui_runtime, &mut ScriptedSink::always_presents());
     let mut reply = wait(&ui_runtime, &window, Condition::Settled, Some(0));
     let _ = ui_runtime.drain_owner_inbox();
 

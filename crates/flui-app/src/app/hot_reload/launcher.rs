@@ -6,7 +6,10 @@
 
 use flui_view::dev_reload::DevReloadHook;
 
-use super::hand_over::{self, EntryFailure, HandedRun};
+use super::{
+    DevReloadFactory,
+    hand_over::{self, EntryFailure, HandedRun},
+};
 use crate::app::LaunchError;
 
 /// The run `hook`'s entry hands over, with `hook` installed as its reload hook.
@@ -21,6 +24,7 @@ pub(crate) fn first_run(mut hook: impl DevReloadHook) -> Result<HandedRun, Launc
         EntryFailure::Launch(error) => error,
         EntryFailure::Panicked | EntryFailure::NoApplication => LaunchError::NoApplication,
     })?;
-    run.config = std::mem::take(&mut run.config).dev_reload(hook);
+    // The hook that ran the entry holds the image it mapped, so the loop takes it and not another.
+    run.config.dev_reload = Some(DevReloadFactory::of_one(hook));
     Ok(run)
 }

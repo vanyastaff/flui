@@ -54,6 +54,7 @@ use parley::layout::BreakReason;
 use smallvec::SmallVec;
 
 use super::glyph_fills::SpanFill;
+use super::indent::Indent;
 use super::inline_box::{self, InlineBoxSpec};
 use super::line_ends::LineEnds;
 use super::once_bool::OnceBool;
@@ -64,7 +65,10 @@ use super::shape::{
 use crate::display_list::{InkBox, PlacedGradient, ShapedParagraph};
 use crate::styling::Gradient;
 use crate::text_layout::TextLayoutError;
-use crate::typography::{Hyphens, SharedText, TextAlign, TextFill, TextOverflow, TextStyle};
+use crate::typography::{
+    Hyphens, SharedText, TextAlign, TextFill, TextIndent, TextLanguage, TextOverflow, TextStyle,
+    TextWrap,
+};
 
 use charge::{Charge, KeptTotals};
 use kept_paragraph::KeptParagraph;
@@ -140,8 +144,19 @@ const STYLE_BYTES: usize = 128;
 #[derive(Clone)]
 enum Form {
     /// As Parley set them. Boxed, since most shapings are labels.
-    Lines(Box<Layout<Unpainted>>),
+    Lines {
+        layout: Box<Layout<Unpainted>>,
+        /// How far the lines stand in, as the layout was told. A label stands at its side.
+        indent: Indent,
+    },
     Label(Label),
+}
+
+impl Form {
+    fn unindented(layout: Box<Layout<Unpainted>>) -> Self {
+        let indent = Indent::NONE;
+        Self::Lines { layout, indent }
+    }
 }
 
 /// What shaping a paragraph produced and nothing changes afterwards: its
@@ -208,7 +223,7 @@ impl Shaping {
     /// A shaping of no text, to be made in `layout`.
     pub(super) fn over(layout: Box<Layout<Unpainted>>) -> Self {
         Self {
-            form: Form::Lines(layout),
+            form: Form::unindented(layout),
             has_broken: false,
             room: 0,
             parted: 0,
@@ -230,8 +245,24 @@ impl Shaping {
     /// The lines as Parley set them; `None` where they are a label.
     pub(super) fn layout(&self) -> Option<&Layout<Unpainted>> {
         match &self.form {
-            Form::Lines(layout) => Some(layout),
+            Form::Lines { layout, .. } => Some(layout),
             Form::Label(_) => None,
+        }
+    }
+
+    /// How far the lines stand in.
+    pub(super) fn indent(&self) -> Indent {
+        match &self.form {
+            Form::Lines { indent, .. } => *indent,
+            Form::Label(_) => Indent::NONE,
+        }
+    }
+
+    /// Has the lines of the layout stand in by `amount`, once they are broken.
+    pub(super) fn stand_in(&mut self, amount: Indent) {
+        amount.set(self.layout_mut());
+        if let Form::Lines { indent, .. } = &mut self.form {
+            *indent = amount;
         }
     }
 
@@ -241,7 +272,7 @@ impl Shaping {
 
     /// Has the next text shaped in `layout`.
     pub(super) fn shape_in(&mut self, layout: Box<Layout<Unpainted>>) {
-        self.form = Form::Lines(layout);
+        self.form = Form::unindented(layout);
     }
 
     /// The layout, while the lines are broken and placed.
@@ -256,7 +287,7 @@ impl Shaping {
 
     pub(super) fn label(&self) -> Option<&Label> {
         match &self.form {
-            Form::Lines(_) => None,
+            Form::Lines { .. } => None,
             Form::Label(label) => Some(label),
         }
     }
@@ -264,10 +295,10 @@ impl Shaping {
     /// The layout, to shape into or to break: one with nothing in it takes the place of a label.
     pub(super) fn layout_mut(&mut self) -> &mut Layout<Unpainted> {
         if let Form::Label(_) = self.form {
-            self.form = Form::Lines(Box::default());
+            self.form = Form::unindented(Box::default());
         }
         match &mut self.form {
-            Form::Lines(layout) => layout,
+            Form::Lines { layout, .. } => layout,
             Form::Label(_) => unreachable!("BUG: a label gave its place to a layout"),
         }
     }
@@ -279,7 +310,7 @@ impl Shaping {
         self.ends = OnceLock::new();
         self.spans.shrink_to_fit();
         match std::mem::replace(&mut self.form, Form::Label(label)) {
-            Form::Lines(layout) => Some(layout),
+            Form::Lines { layout, .. } => Some(layout),
             Form::Label(_) => None,
         }
     }
@@ -344,8 +375,9 @@ impl Shaping {
             text: &text,
             hyphens: self.hyphens,
         };
-        let narrowest = narrowest_with_hyphens(self.layout_mut(), of, widths);
-        self.content_widths = (narrowest, widths.1);
+        let indent = self.indent();
+        let narrowest = narrowest_with_hyphens(self.layout_mut(), of, indent, widths);
+        self.content_widths = indent.with_room((narrowest, widths.1));
         Ok(true)
     }
 
@@ -372,7 +404,7 @@ impl Shaping {
         self.spans.shrink_to_fit();
         // A clone of a `Vec` takes the room its items need.
         match &mut self.form {
-            Form::Lines(layout) => {
+            Form::Lines { layout, .. } => {
                 let fitting = layout.clone();
                 Some(std::mem::replace(layout, fitting))
             }
@@ -470,7 +502,9 @@ struct TextKey {
     font_weight_adjustment: i32,
     line_height: Option<f32>,
     hyphens: Hyphens,
+    indent: TextIndent,
     direction: TextDirection,
+    language: Option<TextLanguage>,
 }
 
 /// What ends the lines of a shaped text and places them, beside the box.
@@ -478,7 +512,7 @@ struct TextKey {
 struct LineRules {
     text_align: TextAlign,
     max_lines: Option<usize>,
-    wrap: bool,
+    wrap: TextWrap,
     /// Which ellipsis cuts them, if one does: whatever else becomes of the text past the
     /// box is the painter's.
     ellipsis: Option<TextOverflow>,
@@ -502,7 +536,9 @@ impl TextKey {
             font_weight_adjustment,
             line_height,
             hyphens,
+            indent,
             direction,
+            language,
             // Where they stand is told by the kept shaping, as the text is ([`KeptParagraph::is_of`]),
             // and their sizes by its layout ([`KeptParagraph::is_by`]).
             inline_boxes: _,
@@ -526,7 +562,9 @@ impl TextKey {
             font_weight_adjustment,
             line_height,
             hyphens,
+            indent,
             direction,
+            language,
         }
     }
 
@@ -540,13 +578,17 @@ impl TextKey {
             font_weight_adjustment,
             line_height,
             hyphens,
+            indent,
             direction,
+            language,
         } = self;
         font_size.to_bits() == spec.font_size.to_bits()
             && *font_weight_adjustment == spec.font_weight_adjustment
             && line_height.map(f32::to_bits) == spec.line_height.map(f32::to_bits)
             && *direction == spec.direction
             && *hyphens == spec.hyphens
+            && *indent == spec.indent
+            && *language == spec.language
             && shapes_alike(default_style.as_ref(), spec.default_style)
             && spans.len() == spec.spans.len()
             && spans
@@ -680,6 +722,9 @@ impl SpecHashes {
         hasher.write_u32(spec.line_height.map_or(u32::MAX, f32::to_bits));
         hasher.write_u8(spec.direction as u8);
         spec.hyphens.hash(&mut hasher);
+        std::mem::discriminant(&spec.indent).hash(&mut hasher);
+        hasher.write_u32(spec.indent.em().to_bits());
+        spec.language.hash(&mut hasher);
         let text = hasher.finish();
         LineRules::of(spec).hash(&mut hasher);
         for placed in spec.inline_boxes {
@@ -1145,7 +1190,7 @@ mod tests {
     use crate::text_layout::{FontCollection, TextContext};
     use crate::typography::{
         FontWeight, Hyphens, PlaceholderAlignment, PlaceholderDimensions, SharedText, TextAlign,
-        TextOverflow, TextStyle,
+        TextIndent, TextOverflow, TextStyle, TextWrap,
     };
 
     fn spec(spans: &[(SharedText, Option<TextStyle>)]) -> ParagraphSpec<'_> {
@@ -1159,11 +1204,13 @@ mod tests {
             min_width: 0.0,
             text_align: TextAlign::Start,
             line_height: None,
+            language: None,
             direction: TextDirection::Ltr,
             max_lines: None,
-            wrap: true,
+            wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            indent: TextIndent::None,
             max_height: None,
         }
     }

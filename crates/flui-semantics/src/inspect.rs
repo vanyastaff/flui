@@ -11,18 +11,18 @@
 //! accessibility id, no anchor, no dirty flag.
 //!
 //! Not described yet, so a change to one alone moves no record: relations, the collection and
-//! its collection and index origins, table shape and cell position, the size of a set, the sort
-//! key and sort direction, the numeric range, the scroll direction, text content, the document
-//! selection and the hosted runs.
+//! its collection and index origins, table shape and cell position, the size of a set, the
+//! sort direction, the numeric range, the scroll direction, text content, the document
+//! selection, the hosted runs and the focus node.
 
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use flui_foundation::SemanticsId;
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
 use flui_foundation::inspect::{
     Fields, Inspect, InspectId, InspectTree, Link, Links, NodeView, ToValue, Value,
 };
+use flui_foundation::{NativeViewId, TextDirection};
 
 use crate::properties::HeadingLevel;
 use crate::states::{AutoComplete, Current, HasPopup, Invalid, Toggled};
@@ -108,6 +108,8 @@ impl Inspect for SemanticsConfiguration {
         out.field("language", &self.language())
             .default(&None::<&str>);
         out.field("url", &self.url()).default(&None::<&str>);
+        out.field("native_view", &self.native_view().map(NativeViewId::get))
+            .default(&None::<u64>);
         let direction = self.text_direction().map(|direction| Value::Variant {
             ty: "TextDirection",
             name: match direction {

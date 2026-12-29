@@ -8,6 +8,8 @@
   the one trigger to leave it.
 - **Amended:** 2026-11-03 — decision 7 starts `targetSdk` at 36, the level Google Play requires
   of new apps and updates from 2026-08-31, and states what that level changes for a FLUI app.
+- **Superseded-by:** [ADR-0577](ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md) §6 for the
+  order of elements in decision 16 while a window holds native views
 - **Supersedes:** [ADR-0247](ADR-0247-android-java-view.md) in three places: item 1, where it embeds
   the dex in the native library with `include_bytes!` and has every packager ship that copy (the
   sources, the checked-in dex, the digest gate and "no JDK, no build script" stand); item 2, except
@@ -654,8 +656,9 @@ and `android_lifecycle_mapping_delivers_every_memory_call` (`flui-native`).
 - **Not implemented.** Nothing in this ADR has run; the code changes land as separate changes
   after this ADR, and a platform's row in `docs/platform-parity.md` moves only after a run on that
   platform (see Confirmation).
-- **Revisit when.** Native views (a web view, a map, video) inside the UI arrive
-  (decision 9): the next step is then a decision of its own, `GameActivity`
+- **Revisit when.** Native views (a web view, a map, video) inside the UI, which
+  [ADR-0577](ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md)
+  brings to the other hosts, are to reach Android (decision 9): the next step is then a decision of its own, `GameActivity`
   when `flui build`'s Gradle-free path is no longer a hard requirement and an own Activity with
   own glue when it is.
 - **Open questions with their runs.** `windowSoftInputMode`, a full `UITextInput` conformance

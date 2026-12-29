@@ -1,5 +1,6 @@
 //! What reaches this UI runtime's windows from outside them: a report of a popup, a press in another
-//! window of the application (ADR-0536 §4, §9), and the system's menu bar (ADR-0557 §8, §9).
+//! window of the application (ADR-0536 §4, §9), a report of a native view (ADR-0577 §5) and the
+//! system's menu bar (ADR-0557 §8, §9).
 
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, PresentationId};
@@ -25,6 +26,22 @@ impl UiRuntime {
     ) {
         if let Some(window) = self.window_of(presentation) {
             self.enter(|_| window.popup(id, event));
+        }
+    }
+
+    /// The window of `presentation` reported `event` of its native view `id`: tell what shows the
+    /// view ([`WindowHandle::open_native_view`]), inside this UI runtime's owner scope. A
+    /// presentation that closed or has no window hears nothing.
+    ///
+    /// [`WindowHandle::open_native_view`]: flui_view::WindowHandle::open_native_view
+    pub fn handle_native_view(
+        &self,
+        presentation: PresentationId,
+        id: flui_foundation::NativeViewId,
+        event: flui_platform::native_view::NativeViewEvent,
+    ) {
+        if let Some(window) = self.window_of(presentation) {
+            self.enter(|_| window.native_view(id, event));
         }
     }
 

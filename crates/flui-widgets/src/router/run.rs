@@ -27,7 +27,7 @@ use smallvec::SmallVec;
 
 use super::__derive::Nest;
 use super::level::{LevelHost, RouteValue, RunRouter};
-use super::placement::Follows;
+use super::placement::{Follows, PagesInside};
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterScope};
 use super::stack_core::StackCore;
@@ -151,6 +151,9 @@ pub(super) struct RunRecord {
     /// The scopes in the shell of each slot its `Branches` mounts, whose page is
     /// the one around the `Branches`.
     pub(super) parts: Vec<(RecordId, Weak<PartScopes>)>,
+    /// What was in the slots an edit popped, for their scopes to hear once
+    /// `Branches` follows.
+    pub(super) left_slots: PagesInside,
     pub(super) id: RecordId,
 }
 
@@ -165,6 +168,7 @@ impl RunRecord {
             awaiting: None,
             slots: Vec::new(),
             parts: Vec::new(),
+            left_slots: PagesInside::new(),
             id: RecordId(Rc::new(())),
         }
     }

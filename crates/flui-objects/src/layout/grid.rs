@@ -243,15 +243,11 @@ fn place(
             rows: spec.row_span.get(),
         })?;
         if let Some(&(other, _)) = named.iter().find(|(_, named)| named.overlaps(&area)) {
-            tracing::warn!(
-                first = other,
-                second = child,
-                "RenderGrid: children {other} and {child} name overlapping cells"
-            );
-            return Err(RenderError::contract_violation(
-                "RenderGrid",
-                "two children name overlapping cells; layering inside a cell is a Stack's job",
-            ));
+            return Err(RenderError::OverlappingChildren {
+                render_object: "RenderGrid",
+                first: other,
+                second: child,
+            });
         }
         columns = columns.max(area.column_end());
         named.push((child, area));

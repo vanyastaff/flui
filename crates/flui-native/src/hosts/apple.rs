@@ -111,7 +111,7 @@ impl Host for Apple {
     #[cfg(target_os = "macos")]
     type Drag = MacOSLoop;
     #[cfg(target_os = "ios")]
-    type Drag = Absent<position::Drag>;
+    type Drag = IOSLoop;
 
     #[cfg(target_os = "macos")]
     type Haptics = MacHaptics;

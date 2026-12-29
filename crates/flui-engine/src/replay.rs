@@ -113,15 +113,6 @@ impl ReplayContext<'_> {
     }
 }
 
-struct CapturedExternalBinding {
-    // Weak identity avoids keeping an unregistered allocation alive past GPU
-    // completion while preventing allocation-pointer ABA while the cache entry lives.
-    allocation: crate::resources::external_textures::ExternalWeakAllocation,
-    binding: wgpu::BindGroup,
-    charge: Option<Arc<crate::device::domain::PreparedPermit>>,
-    last_enrolled_epoch: Option<u64>,
-}
-
 fn segment_gradient_stop_rows(
     segment: &crate::record::command_ir::DrawSegment,
     max_rows: u32,
@@ -207,16 +198,9 @@ pub(super) struct GpuReplay {
     /// Images, composited layers, offscreen reads and 3D cards (`samplers::LINEAR`).
     pub(super) linear_sampler: wgpu::Sampler,
     nearest_sampler: wgpu::Sampler,
-    external_linear_sampler: wgpu::Sampler,
-    // Frame-local strong leases prevent pointer reuse while bindings are cached.
-    external_bindings: rustc_hash::FxHashMap<
-        (usize, crate::resources::external_textures::ExternalSampling),
-        CapturedExternalBinding,
-    >,
-    /// The conversion rows of each Y'CbCr matrix and range a frame drew, in
-    /// a uniform buffer made once (ADR-0444).
-    yuv_conversions:
-        rustc_hash::FxHashMap<crate::pipelines::external_yuv::YuvConversionKey, wgpu::Buffer>,
+
+    /// The bindings of the textures made outside the texture cache.
+    external_images: flush::external_images::ExternalImages,
 
     // ── Per-frame texture-instance scratch batch ─────────────────────────────
     /// Per-frame scratch batch for texture instances.
@@ -233,8 +217,8 @@ pub(super) struct GpuReplay {
     pub(super) edges: edge_rects::EdgePolicy,
     /// Scratch room for what the fills of the segment being flushed bind.
     shader_fills: Vec<flush::shader_fills::PreparedFill>,
-    /// The filtered backdrops the panes of the segment being flushed show.
-    beneath_bindings: Vec<flush::BeneathBinding>,
+    /// Scratch room for what the passes of path shadows draw.
+    shadow_instances: path_shadow::ShadowInstances,
 }
 
 // `submit` and all flush methods accept `device`, `queue`, `pipelines`,
@@ -274,6 +258,8 @@ impl GpuReplay {
             initial_height,
         );
 
+        let linear_sampler = device.create_sampler(&crate::pipelines::samplers::LINEAR);
+        let nearest_sampler = device.create_sampler(&crate::pipelines::samplers::NEAREST);
         let identity_clip_entries = [crate::record::clip_slot::ClipSlot::NONE;
             crate::record::clip_table::MAX_SEGMENT_CLIPS];
         let identity_clip_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -303,13 +289,14 @@ impl GpuReplay {
             output_headroom: 1.0,
             filter_attachment_depth: 0,
             quads: quad::QuadMeshes::new(device),
-            linear_sampler: device.create_sampler(&crate::pipelines::samplers::LINEAR),
-            nearest_sampler: device.create_sampler(&crate::pipelines::samplers::NEAREST),
-            external_linear_sampler: device
-                .create_sampler(&crate::pipelines::samplers::EXTERNAL_LINEAR),
-            external_bindings: rustc_hash::FxHashMap::default(),
-            beneath_bindings: Vec::new(),
-            yuv_conversions: rustc_hash::FxHashMap::default(),
+            external_images: flush::external_images::ExternalImages::new(
+                device,
+                nearest_sampler.clone(),
+                linear_sampler.clone(),
+            ),
+            linear_sampler,
+            nearest_sampler,
+            shadow_instances: path_shadow::ShadowInstances::default(),
             texture_batch: InstanceBatch::new(1024),
             glyph_bindings: None,
             edges: edge_rects::EdgePolicy::on(&device.adapter_info()),
@@ -363,7 +350,8 @@ impl GpuReplay {
         self.early_z.retained_scratch_capacity()
             + self.gradient_stops.scratch_capacity()
             + self.clips.retained_scratch_capacity()
-            + self.external_bindings.capacity()
+            + self.external_images.capacity()
+            + self.shadow_instances.capacity()
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -384,13 +372,12 @@ impl GpuReplay {
     pub(crate) fn reclaim(&mut self) {
         self.clips.reclaim();
         self.image_bindings.reclaim();
-        self.external_bindings.clear();
-        self.external_bindings.shrink_to_fit();
+        self.external_images.reclaim();
         self.glyph_bindings = None;
         self.gradient_stops.release_scratch();
         self.early_z.release_scratch();
         self.shader_fills = Vec::new();
-        self.beneath_bindings = Vec::new();
+        self.shadow_instances = path_shadow::ShadowInstances::default();
         self.unclipped_path_bind_group = None;
     }
 
@@ -398,16 +385,7 @@ impl GpuReplay {
         // Release the cloned glyph atlas bind group so a subsequent atlas grow
         // or Critical reset drops the old GPU pages immediately.
         self.glyph_bindings = None;
-        self.beneath_bindings.clear();
-        self.external_bindings.retain(|_, captured| {
-            if captured.allocation.is_alive() {
-                captured.charge = None;
-                captured.last_enrolled_epoch = None;
-                true
-            } else {
-                false
-            }
-        });
+        self.external_images.finish_frame();
         self.clips.finish_frame();
         self.gradient_stops.finish_frame();
     }
@@ -476,8 +454,7 @@ impl GpuReplay {
         initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> Result<()> {
         self.clips.begin_submit();
-        self.external_bindings
-            .retain(|_, captured| captured.allocation.is_alive());
+        self.external_images.drop_unleased();
         let max_rows = device.limits().max_texture_dimension_2d;
         let total_stop_rows = count_gradient_stop_rows(items, max_rows);
         self.gradient_stops.reserve_frame_rows(

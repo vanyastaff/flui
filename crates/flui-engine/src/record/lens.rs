@@ -35,17 +35,18 @@ impl PaneLens {
         // What a point reads lies inside the pane while it is no further in than its middle.
         let most = shape.half_across();
         let dispersion = f64::from(parts.dispersion.get());
+        let (bevel, depth) = parts.rim_over(bounds.width().min(bounds.height()));
         let (angle, strength, width) = parts.light.parts();
         let width = width.get() * scale;
         let (sin, cos) = angle.sin_cos();
         Some(Self {
             shape,
-            bevel: (parts.bevel.get() * scale).clamp(1e-3, most.max(1e-3)) as f32,
-            depth: (parts.depth.get() * scale).min(most / (1.0 + dispersion)) as f32,
+            bevel: (bevel * scale).clamp(1e-3, most.max(1e-3)) as f32,
+            depth: (depth * scale).min(most / (1.0 + dispersion)) as f32,
             dispersion: dispersion as f32,
             light: [cos as f32, sin as f32],
             strength: if width > 0.0 { strength.get() } else { 0.0 },
-            light_width: width.max(1e-3) as f32,
+            light_width: width.clamp(1e-3, 1e9) as f32,
         })
     }
 

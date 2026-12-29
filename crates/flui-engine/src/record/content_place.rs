@@ -1,0 +1,373 @@
+//! Draws the composites of layers, filters and path shadows among the draws of the segments around
+//! them (ADR-0429 §4).
+//!
+//! Such an item reads nothing of the attachment it is composited into, so what it makes, its content, can
+//! be drawn before the pass that everything around it shares. What stands on both sides of it is one
+//! segment then, with the quads of the content between.
+
+use std::ops::Range;
+
+use smallvec::SmallVec;
+
+use super::{
+    batches::SegmentPool,
+    command_ir::{
+        BackdropOp, DrawItem, DrawSegment, FilterOp, Onto, PathShadowOp, PendingOpacityLayer,
+        PlacedQuads, SealedSegment, ShownContent, ShownQuads, ShownShadow,
+    },
+    layer_share::pixels_of,
+    shadow_sheet::{self, SheetTile},
+    stage_geometry::ShadowTile,
+};
+
+/// Puts the layers, filters and path shadows of `items` in the range `held` before the segment that draws their quads, and
+/// answers where the range ends then. `tail` is the segment drawn after `items`, and `on` the
+/// attachment. The contents are numbered from `next`.
+///
+/// The textures of the contents one segment draws are held until it does. They are as many texels as the
+/// attachment has pixels at the most, or those of one content; of shadows the tiles are counted, whose
+/// sheet may leave as many empty ([`lay_out`](super::shadow_sheet::lay_out)).
+pub(crate) fn place_contents(
+    items: &mut Vec<DrawItem>,
+    held: Range<usize>,
+    tail: Option<&mut SealedSegment>,
+    on: Onto,
+    pool: &mut SegmentPool,
+    next: &mut u32,
+) -> usize {
+    // Two segments side by side are one as well: a layer spliced into its parent ends in one.
+    let mut follows_a_segment = false;
+    let has_work = items[held.clone()].iter().any(|item| {
+        let is_segment = matches!(item, DrawItem::Segment(_));
+        let joins = std::mem::replace(&mut follows_a_segment, is_segment) && is_segment;
+        joins
+            || matches!(
+                item,
+                DrawItem::OpacityLayer(_) | DrawItem::Filter(_) | DrawItem::PathShadow(_)
+            )
+    });
+    let joins_the_tail = follows_a_segment && tail.is_some();
+    if !(has_work || joins_the_tail) {
+        return held.end;
+    }
+    let after = items.split_off(held.end);
+    let mut part = std::mem::take(&mut pool.moved);
+    part.extend(items.drain(held.start..));
+    pool.shadow_tiles.clear();
+    let mut order = Order {
+        items,
+        first: held.start,
+        open: None,
+        waiting: SmallVec::new(),
+        texels: 0.0,
+        on,
+        pool,
+        next,
+        sheet: None,
+    };
+    for item in part.drain(..) {
+        match item {
+            DrawItem::Segment(segment) => order.segment(segment),
+            DrawItem::OpacityLayer(layer) => order.layer(layer),
+            DrawItem::Filter(filter) => order.filter(filter),
+            DrawItem::PathShadow(shadow) => order.shadow(shadow),
+            DrawItem::Backdrop(pane) => order.pane(pane),
+            other => order.apart(other),
+        }
+    }
+    order.end(tail);
+    pool.moved = part;
+    let end = items.len();
+    items.extend(after);
+    end
+}
+
+/// How many samples the draws of a segment ask of its pass. All of a pass has as many, and none of one
+/// at four samples is told apart by depth (ADR-0454 §3), so what asks for one stays out of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Samples {
+    /// It holds the quads of contents alone.
+    Any,
+    One,
+    Four,
+}
+
+impl Samples {
+    fn of(segment: &mut SealedSegment) -> Self {
+        if segment.draws_tessellated_edges() {
+            Self::Four
+        } else {
+            Self::One
+        }
+    }
+
+    /// What a pass of both opens at, where one may draw them.
+    fn with(self, other: Self) -> Option<Self> {
+        match (self, other) {
+            (Self::Any, one) | (one, Self::Any) => Some(one),
+            (one, two) => (one == two).then_some(one),
+        }
+    }
+}
+
+struct Order<'a> {
+    items: &'a mut Vec<DrawItem>,
+    /// Where the range begins in `items`.
+    first: usize,
+    /// Where the last item is a segment that takes the draws that follow, how its pass opens.
+    open: Option<Samples>,
+    /// The contents whose quads the next segment draws first: a pane of glass stands before them.
+    waiting: SmallVec<[ShownQuads; 1]>,
+    /// How many texels the contents hold whose quads the open segment, or the next, draws.
+    texels: f64,
+    on: Onto,
+    pool: &'a mut SegmentPool,
+    next: &'a mut u32,
+    /// The content of the first path shadow among what the open segment, or the next, draws.
+    sheet: Option<ShownContent>,
+}
+
+impl Order<'_> {
+    fn segment(&mut self, mut segment: SealedSegment) {
+        let samples = Samples::of(&mut segment);
+        if !self.waiting.is_empty() {
+            if segment.show_contents(&self.waiting, true) {
+                self.waiting.clear();
+            } else {
+                self.settle();
+                self.hold_none();
+            }
+        } else if let Some(both) = self.open.and_then(|open| open.with(samples))
+            && let Some(DrawItem::Segment(open)) = self.items.last_mut()
+            && open.append(&segment)
+        {
+            self.pool.recycle_draw_items([DrawItem::Segment(segment)]);
+            self.open = Some(both);
+            return;
+        } else {
+            self.hold_none();
+        }
+        self.items.push(DrawItem::Segment(segment));
+        self.open = Some(samples);
+    }
+
+    fn layer(&mut self, mut layer: PendingOpacityLayer) {
+        let held = pixels_of(layer.target()).cut_to(self.on.pixels);
+        let Some(quads) = layer.placed_quads(Onto {
+            pixels: held,
+            ..self.on
+        }) else {
+            self.apart(DrawItem::OpacityLayer(layer));
+            return;
+        };
+        let content = self.number();
+        layer.shown_as = Some(content);
+        self.content(DrawItem::OpacityLayer(layer), content, quads, held.area());
+    }
+
+    fn filter(&mut self, mut filter: Box<FilterOp>) {
+        let Some(mut quads) = filter.placed_quads(self.on) else {
+            self.apart(DrawItem::Filter(filter));
+            return;
+        };
+        filter.color_in_its_quad(&mut quads);
+        let content = self.number();
+        filter.shown_as = Some(content);
+        let (width, height) = filter.makes().size();
+        let texels = f64::from(width) * f64::from(height);
+        self.content(DrawItem::Filter(filter), content, quads, texels);
+    }
+
+    /// The shadows whose textures are held together share their passes: the first of them stands before
+    /// all that show one.
+    fn shadow(&mut self, mut shadow: PathShadowOp) {
+        let Some(quads) = shadow.placed_quads(self.on) else {
+            self.apart(DrawItem::PathShadow(shadow));
+            return;
+        };
+        let output = quads.first().map(|quad| quad.output);
+        let tile = output.and_then(|output| {
+            ShadowTile::plan(
+                shadow.device_bounds,
+                shadow.blur,
+                shadow.offset,
+                output,
+                u32::MAX,
+            )
+        });
+        // One that looks as another of the sheet does shows its tile.
+        let new = tile.filter(|tile| {
+            let cast_by = |placed: &SheetTile| match &self.items[placed.item as usize] {
+                DrawItem::PathShadow(op) => op,
+                _ => panic!("BUG: a tile is of a path shadow"),
+            };
+            shadow_sheet::twin(&self.pool.shadow_tiles, (&shadow, tile), cast_by).is_none()
+        });
+        let texels = new.map_or(0.0, |tile| {
+            f64::from(tile.extent.0) * f64::from(tile.extent.1)
+        });
+        self.make_room(texels);
+        let content = self.number();
+        let sheet = *self.sheet.get_or_insert(content);
+        shadow.shown_as = Some(ShownShadow {
+            content,
+            sheet,
+            output,
+        });
+        let at = self.content(DrawItem::PathShadow(shadow), content, quads, texels);
+        if let Some(tile) = new {
+            let placed = SheetTile::new(tile, at as u32);
+            self.pool.shadow_tiles.push(placed);
+        }
+    }
+
+    fn number(&mut self) -> ShownContent {
+        let content = ShownContent(*self.next);
+        *self.next += 1;
+        content
+    }
+
+    /// Ends the segment that takes what follows where its contents and `texels` more are too many to
+    /// hold.
+    fn make_room(&mut self, texels: f64) {
+        // What takes no texels is a tile that is held already.
+        if texels > 0.0 && self.texels > 0.0 && self.texels + texels > self.on.pixels.area() {
+            self.settle();
+            self.open = None;
+            self.hold_none();
+        }
+    }
+
+    /// Nothing drawn so far is shown by what follows.
+    fn hold_none(&mut self) {
+        self.texels = 0.0;
+        self.sheet = None;
+        self.pool.shadow_tiles.clear();
+    }
+
+    /// Adds `item`, which makes `content` of so many `texels`, before the segment that draws `quads`, and
+    /// answers its place.
+    fn content(
+        &mut self,
+        item: DrawItem,
+        content: ShownContent,
+        quads: PlacedQuads,
+        texels: f64,
+    ) -> usize {
+        if quads.is_empty() {
+            return self.unseen(item);
+        }
+        self.make_room(texels);
+        self.texels += texels;
+        let quads = ShownQuads { content, quads };
+        self.items.push(item);
+        let at = self.items.len() - 1;
+        if self.open.is_some()
+            && let Some(DrawItem::Segment(open)) = self.items[self.first..at].last_mut()
+        {
+            if open.show_contents(std::slice::from_ref(&quads), false) {
+                self.items.swap(at - 1, at);
+                return at - 1;
+            }
+            self.open = None;
+            // A sheet that goes on holds all its tiles until its last shadow is shown.
+            if self.sheet.is_none() {
+                self.texels = texels;
+            }
+        }
+        self.waiting.push(quads);
+        let follows_a_pane = matches!(
+            self.items[self.first..at].last(),
+            Some(DrawItem::Backdrop(_))
+        );
+        if self.waiting.len() == 1 && !follows_a_pane {
+            self.settle();
+            self.open = Some(Samples::Any);
+        }
+        at
+    }
+
+    /// Adds an item that shows nothing, but whose failure replay is to report, and answers its place.
+    fn unseen(&mut self, item: DrawItem) -> usize {
+        self.items.push(item);
+        let at = self.items.len() - 1;
+        if self.open.is_some() && at > self.first {
+            self.items.swap(at - 1, at);
+            return at - 1;
+        }
+        at
+    }
+
+    /// A pane takes the backdrop of the segment before it. The contents that wait go past one that reads
+    /// what others captured and covers none of them.
+    fn pane(&mut self, pane: BackdropOp) {
+        let covers = |waiting: &ShownQuads| {
+            let written = pane.written().map(pixels_of);
+            (waiting.quads.iter())
+                .any(|quad| written.is_some_and(|pane| pane.meets(pixels_of(quad.output))))
+        };
+        let shown = self.on.pixels.rect();
+        let captures = |item: &DrawItem| {
+            matches!(item, DrawItem::Backdrop(earlier)
+                if pane.is_in_the_group_of(earlier) && shown.is_some_and(|shown| earlier.captures_in(shown)))
+        };
+        let is_led = pane.group.is_some() && self.items[self.first..].iter().rev().any(captures);
+        if !is_led || self.waiting.iter().any(covers) {
+            self.settle();
+        }
+        if self.waiting.is_empty() {
+            self.hold_none();
+        }
+        self.items.push(DrawItem::Backdrop(pane));
+        self.open = None;
+    }
+
+    /// Adds an item that draws in passes of its own.
+    fn apart(&mut self, item: DrawItem) {
+        self.settle();
+        self.items.push(item);
+        self.open = None;
+        self.hold_none();
+    }
+
+    fn end(mut self, tail: Option<&mut SealedSegment>) {
+        let Some(tail) = tail else {
+            self.settle();
+            return;
+        };
+        if !self.waiting.is_empty() {
+            if !tail.show_contents(&self.waiting, true) {
+                self.settle();
+            }
+        } else if self
+            .open
+            .is_some_and(|open| open.with(Samples::of(tail)).is_some())
+            && let Some(DrawItem::Segment(open)) = self.items.last_mut()
+            && open.append(tail)
+        {
+            std::mem::swap(open, tail);
+            self.pool.recycle_draw_items(self.items.pop());
+        }
+    }
+
+    /// Has a segment of their own draw the quads that wait.
+    fn settle(&mut self) {
+        let mut waiting = std::mem::take(&mut self.waiting).into_iter();
+        let mut next = waiting.next();
+        while let Some(first) = next {
+            let mut segment = self.empty_segment();
+            let is_shown = segment.show_contents(&[first], false);
+            assert!(
+                is_shown,
+                "BUG: an empty segment has room for the shapes that cut one content"
+            );
+            next = waiting.find(|one| !segment.show_contents(std::slice::from_ref(one), false));
+            self.items.push(DrawItem::Segment(segment.seal_boxed()));
+        }
+    }
+
+    fn empty_segment(&mut self) -> Box<DrawSegment> {
+        let budget = crate::record::budget::RecordingBudget::default_frame();
+        self.pool.successor(budget)
+    }
+}

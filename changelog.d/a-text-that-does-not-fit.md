@@ -1,6 +1,6 @@
 ### Added
 
-- **`flui-widgets`**: `Text` and `RichText` take `overflow(TextOverflow)` and `wrap(bool)`. What a box
+- **`flui-widgets`**: `Text` and `RichText` take `overflow(TextOverflow)` and `wrap(TextWrap)`. What a box
   cannot show is painted past it (`Visible`, as before), clipped at its edge (`Clip`), or left out with
   an ellipsis at the end, the start or the middle of the line (`Ellipsis`, `StartEllipsis`,
   `MiddleEllipsis`). An ellipsis keeps as many lines as the box is high for, with no line limit named.

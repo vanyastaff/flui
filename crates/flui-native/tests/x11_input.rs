@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use cursor_icon::CursorIcon;
+#[cfg(all(debug_assertions, feature = "native-capture"))]
 use flui_foundation::{IdMint, PressId};
 use flui_native::testing::keyboard_layout;
 use flui_native::testing::x11::run_for;
@@ -555,6 +556,14 @@ impl flui_platform::WindowHandler for PanicsAtTheRelease {
     }
     fn is_menu_entry_enabled(&self, id: flui_platform::menu::MenuEntryId) -> bool {
         self.0.is_menu_entry_enabled(id)
+    }
+
+    fn native_view(
+        &self,
+        id: flui_foundation::NativeViewId,
+        event: flui_platform::native_view::NativeViewEvent,
+    ) {
+        self.0.native_view(id, event);
     }
 
     fn popup_input(

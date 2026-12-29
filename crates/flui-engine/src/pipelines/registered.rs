@@ -25,6 +25,7 @@ use crate::{
         FillOutput, ProgramGeometry, ProgramModule, ProgramPipelineKey, ProgramUse,
         create_program_pipeline, program_shader,
     },
+    shaders::keys::ShaderGeometryKind,
 };
 
 /// A fragment program and the draws of it a context builds pipelines for
@@ -36,7 +37,8 @@ use crate::{
 /// The context builds one pipeline for each blend mode a draw of the program uses, but for the
 /// modes that share one: an advanced mode reads its destination in a composite of its own, so the
 /// program is drawn under `SrcOver`, and every mode whose coverage does not fold into the alpha
-/// is drawn with the two kept apart.
+/// is drawn with the two kept apart. A rectangle and a mask under `SrcOver` have a second one, for
+/// where nothing but a scissor cuts them (ADR-0510 §6).
 #[derive(Clone, Debug)]
 pub struct ProgramDraws {
     program: FragmentProgram,
@@ -196,11 +198,12 @@ impl ProgramDraws {
         if self.mask {
             for &mode in &self.blend_modes {
                 // The layer a mask lies in cuts it, so it covers whole pixels.
-                add(
-                    smallvec![FillOutput::of_whole_pixels(mode)],
-                    ProgramGeometry::Quad,
-                    ProgramUse::Mask,
-                );
+                let mut outputs: SmallVec<_> =
+                    FillOutput::unclipped(mode, ShaderGeometryKind::Quad)
+                        .into_iter()
+                        .collect();
+                outputs.push(FillOutput::of_whole_pixels(mode));
+                add(outputs, ProgramGeometry::Quad, ProgramUse::Mask);
             }
         }
         keys
@@ -528,11 +531,22 @@ mod tests {
         );
         assert_eq!(
             ProgramDraws::new(program("default")).pipelines().as_slice(),
-            [(
-                FillOutput::Folded(BlendMode::SrcOver),
-                ProgramGeometry::Quad,
-                ProgramUse::Paint
-            )],
+            [
+                FillOutput::UnclippedOver,
+                FillOutput::Folded(BlendMode::SrcOver)
+            ]
+            .map(|output| (output, ProgramGeometry::Quad, ProgramUse::Paint)),
+        );
+        // A layer blends an advanced mode itself, and its mask is asked of the clipped pipeline alone.
+        let masks = ProgramDraws::new(program("mask"))
+            .blend_modes([BlendMode::Multiply])
+            .quad(false)
+            .mask(true);
+        assert!(
+            !masks
+                .pipelines()
+                .iter()
+                .any(|(output, ..)| *output == FillOutput::UnclippedOver)
         );
     }
 
@@ -554,18 +568,17 @@ mod tests {
                     .mesh(true),
             )
             .expect("an empty list takes a program");
-        assert_eq!(list.pipeline_keys().len(), 6);
+        assert_eq!(list.pipeline_keys().len(), 7);
         let narrow = list
             .with(ProgramDraws::new(wide.clone()))
             .expect("a replacement is taken");
         assert_eq!(
             narrow.pipeline_keys().into_iter().collect::<Vec<_>>(),
-            [(
-                id,
-                FillOutput::Folded(BlendMode::SrcOver),
-                ProgramGeometry::Quad,
-                ProgramUse::Paint
-            )],
+            [
+                FillOutput::UnclippedOver,
+                FillOutput::Folded(BlendMode::SrcOver)
+            ]
+            .map(|output| (id, output, ProgramGeometry::Quad, ProgramUse::Paint)),
         );
         assert!(narrow.without(wide.id()).0.is_empty());
 

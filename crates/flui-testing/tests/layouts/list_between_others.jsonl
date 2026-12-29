@@ -1,0 +1,14 @@
+{"depth":0,"role":"window","at":[0,0,400,600]}
+{"depth":1,"role":"label","name":"Title","at":[16,16,28,17]}
+{"depth":1,"role":"label","name":"List","at":[16,48,80,377]}
+{"depth":2,"role":"button","name":"Item 0","at":[24,56,64,30]}
+{"depth":2,"role":"button","name":"Item 1","at":[24,93,64,30]}
+{"depth":2,"role":"button","name":"Item 2","at":[24,130,64,30]}
+{"depth":2,"role":"button","name":"Item 3","at":[24,167,64,30]}
+{"depth":2,"role":"button","name":"Item 4","at":[24,204,64,29]}
+{"depth":2,"role":"button","name":"Item 5","at":[24,240,64,30]}
+{"depth":2,"role":"button","name":"Item 6","at":[24,277,64,30]}
+{"depth":2,"role":"button","name":"Item 7","at":[24,314,64,30]}
+{"depth":2,"role":"button","name":"Item 8","at":[24,351,64,30]}
+{"depth":2,"role":"button","name":"Item 9","at":[24,388,64,29]}
+{"depth":1,"role":"button","name":"Save","at":[16,440,54,30]}

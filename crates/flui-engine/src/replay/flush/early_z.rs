@@ -24,7 +24,7 @@ use std::ops::Range;
 use flui_painting::paint::BlendMode;
 
 use super::{
-    DrawRun, DrawSegment, OpenPass, ScissorRect, clip_stretch,
+    DrawRun, DrawSegment, OpenPass,
     coverage::run_needs_portable,
     ordered::{PreparedSegment, QuadReplayState},
     run_clip::run_clip,
@@ -42,7 +42,6 @@ use crate::{
         glyph_quad::CompactGlyphInstance,
         instancing::{
             CompactOpaqueRectInstance, CompactRoundedRectInstance, RectInstance, ShadowInstance,
-            pack_texel_scissor,
         },
     },
     replay::{GpuReplay, ReplayContext, quad},
@@ -50,8 +49,11 @@ use crate::{
         glyph_atlas::GlyphBindings,
         uniform_pool::{DynamicUniformBinding, RingBlock},
     },
-    shaders::keys::PipelineKey,
 };
+
+mod layout;
+
+use layout::{Batch, BatchDraw, PassPlace, Step};
 
 /// Scratch arenas owned by [`super::GpuReplay`] for Painter's-Order Early-Z
 /// passes (ADR-0427 §3). The depth a pass tests against is one of the
@@ -240,107 +242,10 @@ fn solid_part(inst: &RectInstance) -> Option<[f32; 4]> {
     (width > 0.0 && height > 0.0).then_some([left, top, width, height])
 }
 
-/// The compact instances a draw takes, and the pipeline that goes with them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Batch {
-    Rounded,
-    Glyph,
-    LinearGradient,
-    Shadow,
-}
-
-/// Draws of the pass's own instances.
-#[derive(Clone, Debug)]
-struct BatchDraw {
-    batch: Batch,
-    /// The first run they are of.
-    run: usize,
-    instances: Range<u32>,
-    /// Whether a draw among them names a slot of the clip table.
-    slots: bool,
-    /// The scissor of the pass, which instances that carry their own leave whole.
-    scissor: TexelRect,
-}
-
-/// Draws of one run that go by the pipelines of the ordered pass, in the twins of them that test
-/// the depth of this one.
-#[derive(Clone, Debug)]
-struct OrdinaryDraws {
-    run: usize,
-    draws: Range<usize>,
-    /// The depth of them all.
-    depth: f32,
-}
-
-/// What the pass draws at a time, in the order it was painted in.
-#[derive(Clone, Debug)]
-enum Step {
-    Compact(BatchDraw),
-    Ordinary(OrdinaryDraws),
-}
-
-/// Adds `draw` to what the pass draws: to its last draw where one call draws
-/// both.
-fn add_draw(steps: &mut Vec<Step>, draw: BatchDraw) {
-    if draw.instances.is_empty() {
-        return;
-    }
-    if let Some(Step::Compact(last)) = steps.last_mut()
-        && last.batch == draw.batch
-        && last.slots == draw.slots
-        && last.scissor == draw.scissor
-        && last.instances.end == draw.instances.start
-    {
-        last.instances.end = draw.instances.end;
-        return;
-    }
-    steps.push(Step::Compact(draw));
-}
-
-/// Adds the draws of `instances`, each its clip's id and its `[x, y, width,
-/// height]`, which lie in the arena of `whole.batch` from `whole.instances.start` on and hold
-/// their own scissors: one draw where none of them names a slot (`whole.slots`), else one a
-/// stretch ([`clip_stretch`]).
-fn add_stretches(
-    steps: &mut Vec<Step>,
-    whole: &BatchDraw,
-    instances: impl ExactSizeIterator<Item = (u32, [f32; 4])>,
-) {
-    let first = whole.instances.start as usize;
-    let mut add = |range: Range<usize>, slots| {
-        add_draw(
-            steps,
-            BatchDraw {
-                instances: range.start as u32..range.end as u32,
-                slots,
-                ..whole.clone()
-            },
-        );
-    };
-    if !whole.slots {
-        add(first..first + instances.len(), false);
-        return;
-    }
-    let areas = instances.map(|(clip, [_, _, width, height])| (clip != 0, width * height));
-    for stretch in clip_stretch::split(first, areas) {
-        add(stretch.draws, stretch.slots);
-    }
-}
-
 /// Whether the pass has instances of its own for `rect`.
 fn is_compact_rect(rect: &RectInstance) -> bool {
     // Most boxes are, and by the shorter of the two rules.
     is_compact_rounded_rect(rect) || is_strictly_opaque_rect(rect)
-}
-
-/// How many of the boxes `rects` begins with are all compact ([`is_compact_rect`]) or all not.
-fn stretch_len(rects: &[RectInstance]) -> usize {
-    let is_compact = rects.first().is_some_and(is_compact_rect);
-    let end = rects
-        .iter()
-        .skip(1)
-        .position(|rect| is_compact_rect(rect) != is_compact);
-    end.map_or(rects.len(), |at| at + 1)
 }
 
 /// Whether the compact pipelines draw `run` under `clip`: all of it, or of a run of boxes those
@@ -357,6 +262,23 @@ fn has_compact_draws(segment: &DrawSegment, run: &DrawRun, clip: ClipForm) -> bo
     }
 }
 
+/// Whether the pass draws `runs` of `segment` by its own instances alone, and they are enough of them: a
+/// few boxes, or a box and another run.
+fn draws_compactly(device: &wgpu::Device, segment: &DrawSegment, runs: &[RecordedRun]) -> bool {
+    let boxes = |recorded: &RecordedRun| match &recorded.kind {
+        DrawRun::Rect(range) => range.clone(),
+        _ => 0..0,
+    };
+    let count: usize = runs.iter().map(|run| boxes(run).len()).sum();
+    count > 0
+        && (count >= 4 || runs.len() >= 2)
+        && runs.iter().all(|run| {
+            has_compact_draws(segment, &run.kind, run_clip(device, segment, run))
+                // A run of boxes may hold some that go by the ordered pass's pipelines.
+                && segment.rect_batch.instances[boxes(run)].iter().all(is_compact_rect)
+        })
+}
+
 /// Whether each gradient of `run` is laid over what is beneath it and fills a box, not a mesh.
 fn draws_plain_boxes(segment: &DrawSegment, run: &DrawRun) -> bool {
     segment
@@ -365,8 +287,9 @@ fn draws_plain_boxes(segment: &DrawSegment, run: &DrawRun) -> bool {
 }
 
 /// Whether the pass draws `recorded`, by its own instances or by a twin of the ordered pass's
-/// pipelines, of which there are those for a draw over what is beneath it (`SrcOver`) that needs
-/// neither four samples nor its coverage apart.
+/// pipelines, of which there is one for every draw that needs neither four samples nor its
+/// coverage apart and fills no shape through a shader of its own. Its blend mode does not matter: a pixel a later opaque box covers ends in the
+/// colour of that box, whatever was mixed there before.
 fn is_drawn_among_occluders(
     device: &wgpu::Device,
     segment: &DrawSegment,
@@ -384,17 +307,18 @@ fn is_drawn_among_occluders(
         | DrawRun::Glyph(_)
         | DrawRun::PlacedGlyph(_)
         | DrawRun::GradientGlyph(_)
-        | DrawRun::ExternalImage(_) => true,
+        | DrawRun::ExternalImage(_)
+        | DrawRun::PathTiles(_)
+        | DrawRun::CachedImage(_) => true,
         DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
-            draws_plain_boxes(segment, run)
+            segment
+                .gradient_spans(run)
+                .all(|(_, span)| span.mesh.is_none())
         }
-        DrawRun::PathTiles(range) => segment.resident_mesh_batches[range.clone()]
-            .iter()
-            .all(|batch| batch.pipeline_key == PipelineKey::alpha_blend()),
-        DrawRun::CachedImage(range) => segment.cached_images[range.clone()]
-            .iter()
-            .all(|draw| draw.filter.is_none() && draw.mode == BlendMode::SrcOver),
-        DrawRun::Tess(_) | DrawRun::ResidentMesh(_) | DrawRun::ShaderFill(_) => false,
+        DrawRun::Tess(_)
+        | DrawRun::ResidentMesh(_)
+        | DrawRun::ReadingImage(_)
+        | DrawRun::ShaderFill(_) => false,
     }
 }
 
@@ -412,11 +336,6 @@ fn cut_by_scissor(
     let bottom = (y + height).min(root(origin.y, scissor.y() + scissor.height()));
     (left < right && top < bottom).then_some([left, top, right - left, bottom - top])
 }
-
-/// The stretches a run of boxes is drawn in, those of the pass's own instances and those of the
-/// ordered pass's in turn, before the rest of it is one draw, whose opaque boxes hide what is painted
-/// before it, not each other.
-const MOST_STRETCHES: usize = 4;
 
 fn area([_, _, width, height]: [f32; 4]) -> f32 {
     width * height
@@ -450,11 +369,12 @@ const LEAST_HIDDEN_SHARE: f32 = 32.0;
 /// the change between the two kinds of draws costs.
 const LEAST_HIDDEN_AREA: f32 = 4096.0;
 
-/// Whether the opaque boxes of `segment` after its first, whose areas are added up as if none met
+/// Whether the opaque boxes of `runs` of `segment` after the first, whose areas are added up as if none met
 /// another and each lay on something, cover enough of `size` for a depth to pay
 /// ([`LEAST_HIDDEN_SHARE`]).
 fn hides_enough(
     segment: &DrawSegment,
+    runs: &[RecordedRun],
     clip_of: impl Fn(&RecordedRun) -> ClipForm,
     size: (u32, u32),
     origin: AttachmentOrigin,
@@ -462,7 +382,7 @@ fn hides_enough(
     let share = size.0 as f32 * size.1 as f32 / LEAST_HIDDEN_SHARE;
     let mut left = share.max(LEAST_HIDDEN_AREA);
     let mut is_first = true;
-    for recorded in &segment.runs {
+    for recorded in runs {
         let DrawRun::Rect(range) = &recorded.kind else {
             is_first = false;
             continue;
@@ -490,226 +410,6 @@ fn hides_enough(
 }
 
 impl EarlyZState {
-    /// Fills the arenas with the compact instances of `segment`'s runs and
-    /// lists the draws of the pass. Every run is one [`is_drawn_among_occluders`] is
-    /// true of. `base_stop` is where the stops of the segment's gradients begin.
-    fn lay_out(
-        &mut self,
-        segment: &DrawSegment,
-        clip_of: impl Fn(&RecordedRun) -> ClipForm,
-        size: (u32, u32),
-        whole: TexelRect,
-        origin: AttachmentOrigin,
-        base_stop: u32,
-    ) {
-        self.clear_batches();
-        let texels = |scissor: ScissorRect| scissor_texels(scissor, size, origin);
-        // Decreasing depths in (0.0, 1.0) in the order the runs are drawn in.
-        // A box takes two, its own and one before it for its solid part.
-        let steps = 2 * segment.rect_batch.len() + segment.runs.len();
-        let depth_of = |step: usize| 1.0 - (step as f32) / ((steps + 2) as f32);
-        let mut step = 0_usize;
-        let mut next_depth = || {
-            step += 1;
-            depth_of(step)
-        };
-        for (index, recorded) in segment.runs.iter().enumerate() {
-            let clip = clip_of(recorded);
-            let run = &recorded.kind;
-            let batch_of = |batch, first: usize| BatchDraw {
-                batch,
-                run: index,
-                instances: first as u32..first as u32,
-                slots: clip == ClipForm::Slot,
-                scissor: whole,
-            };
-            if !has_compact_draws(segment, run, clip) {
-                self.steps.push(Step::Ordinary(OrdinaryDraws {
-                    run: index,
-                    draws: run.range(),
-                    depth: next_depth(),
-                }));
-                continue;
-            }
-            match run {
-                DrawRun::Rect(range) => {
-                    let mut start = range.start;
-                    let rects = &segment.rect_batch.instances;
-                    for number in 0.. {
-                        if start == range.end {
-                            break;
-                        }
-                        let draws = start..start + stretch_len(&rects[start..range.end]);
-                        start = draws.end;
-                        if number == MOST_STRETCHES && draws.end < range.end {
-                            let rest = draws.start..range.end;
-                            // Behind the rest of the run, whose boxes all lie at one depth.
-                            for (piece, region) in
-                                spans_within(&segment.rect_scissors, rest.clone())
-                            {
-                                let Some(scissor) = texels(region.scissor) else {
-                                    continue;
-                                };
-                                for rect in &segment.rect_batch.instances[piece] {
-                                    if let Some(bounds) = occluder(rect, scissor, origin) {
-                                        self.opaque_rects.push(CompactOpaqueRectInstance {
-                                            bounds,
-                                            color: rect.color,
-                                            depth_z: next_depth(),
-                                        });
-                                    }
-                                }
-                            }
-                            self.steps.push(Step::Ordinary(OrdinaryDraws {
-                                run: index,
-                                draws: rest,
-                                depth: next_depth(),
-                            }));
-                            break;
-                        }
-                        if !is_compact_rect(&rects[draws.start]) {
-                            self.steps.push(Step::Ordinary(OrdinaryDraws {
-                                run: index,
-                                draws,
-                                depth: next_depth(),
-                            }));
-                            continue;
-                        }
-                        let first = self.rounded_rects.len();
-                        for (piece, region) in spans_within(&segment.rect_scissors, draws) {
-                            let Some(scissor) = texels(region.scissor) else {
-                                continue;
-                            };
-                            let packed = pack_texel_scissor(Some(scissor));
-                            for rect in &segment.rect_batch.instances[piece] {
-                                let depth_z = next_depth();
-                                if is_strictly_opaque_rect(rect) {
-                                    if let Some(bounds) =
-                                        cut_by_scissor(rect.bounds, scissor, origin)
-                                    {
-                                        self.opaque_rects.push(CompactOpaqueRectInstance {
-                                            bounds,
-                                            color: rect.color,
-                                            depth_z,
-                                        });
-                                    }
-                                    continue;
-                                }
-                                // Nearer than the box itself, so it is not shaded twice, and
-                                // farther than whatever stands on it. The first box painted has
-                                // nothing beneath it to hide.
-                                let solid = (depth_z < depth_of(1))
-                                    .then(|| solid_part(rect))
-                                    .flatten()
-                                    .and_then(|part| worth_hiding(part, scissor, origin));
-                                if let Some(bounds) = solid {
-                                    self.opaque_rects.push(CompactOpaqueRectInstance {
-                                        bounds,
-                                        color: rect.color,
-                                        depth_z: next_depth(),
-                                    });
-                                }
-                                self.rounded_rects.push(CompactRoundedRectInstance {
-                                    bounds: rect.bounds,
-                                    color: rect.color,
-                                    corner_radii: rect.corner_radii,
-                                    depth_z,
-                                    stroke_width: rect.stroke_width,
-                                    clip_id: rect.clip_id,
-                                    scissor: packed,
-                                });
-                            }
-                        }
-                        let rects = self.rounded_rects[first..].iter();
-                        let rects = rects.map(|rect| (rect.clip_id, rect.bounds));
-                        add_stretches(&mut self.steps, &batch_of(Batch::Rounded, first), rects);
-                    }
-                }
-                DrawRun::Glyph(range) => {
-                    let depth_z = next_depth();
-                    let first = self.glyphs.len();
-                    for (piece, region) in spans_within(&segment.glyph_scissors, range.clone()) {
-                        let Some(scissor) = texels(region.scissor) else {
-                            continue;
-                        };
-                        let packed = pack_texel_scissor(Some(scissor));
-                        self.glyphs
-                            .extend(segment.glyph_batch.instances[piece].iter().map(|&glyph| {
-                                CompactGlyphInstance {
-                                    glyph,
-                                    depth_z,
-                                    scissor: packed,
-                                }
-                            }));
-                    }
-                    let glyphs = self.glyphs[first..].iter();
-                    let glyphs = glyphs.map(|compact| {
-                        let ([x, y], [width, height]) = (compact.glyph.at, compact.glyph.size);
-                        let bounds = [x, y, f32::from(width), f32::from(height)];
-                        (compact.glyph.clip_id(), bounds)
-                    });
-                    add_stretches(&mut self.steps, &batch_of(Batch::Glyph, first), glyphs);
-                }
-                DrawRun::LinearGradient(_) => {
-                    let depth_z = next_depth();
-                    for (piece, span) in segment.gradient_spans(run) {
-                        let Some(scissor) = texels(span.scissor) else {
-                            continue;
-                        };
-                        let first = self.linear_gradients.len();
-                        self.linear_gradients.extend(
-                            segment.linear_gradient_batch.instances[piece]
-                                .iter()
-                                .map(|gradient| {
-                                    let mut gradient = *gradient;
-                                    gradient.stop_offset += base_stop;
-                                    gradient.transform_translate[2] = depth_z;
-                                    gradient
-                                }),
-                        );
-                        let instances = first as u32..self.linear_gradients.len() as u32;
-                        add_draw(
-                            &mut self.steps,
-                            BatchDraw {
-                                instances,
-                                scissor,
-                                ..batch_of(Batch::LinearGradient, first)
-                            },
-                        );
-                    }
-                }
-                DrawRun::Shadow(range) => {
-                    let depth_z = next_depth();
-                    for (piece, region) in spans_within(&segment.shadow_scissors, range.clone()) {
-                        let Some(scissor) = texels(region.scissor) else {
-                            continue;
-                        };
-                        let first = self.shadows.len();
-                        self.shadows
-                            .extend(segment.shadow_batch.instances[piece].iter().map(|shadow| {
-                                let mut shadow = *shadow;
-                                shadow.flags_and_depth[1] = depth_z.to_bits();
-                                shadow
-                            }));
-                        let instances = first as u32..self.shadows.len() as u32;
-                        add_draw(
-                            &mut self.steps,
-                            BatchDraw {
-                                instances,
-                                scissor,
-                                ..batch_of(Batch::Shadow, first)
-                            },
-                        );
-                    }
-                }
-                _ => unreachable!("BUG: a run without compact instances is drawn by its own"),
-            }
-        }
-        // Front to back: hardware Hi-Z rejects what an opaque rectangle hides
-        // before a fragment shader runs.
-        self.opaque_rects.reverse();
-    }
-
     /// Whether a run of the kind `of` accepts is drawn from the arenas of the ordered pass.
     pub(super) fn draws_from_arena(
         &self,
@@ -753,23 +453,7 @@ impl GpuReplay {
         target: crate::device::RenderTarget<'_>,
         initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> crate::error::Result<bool> {
-        let has_compact = |recorded: &RecordedRun| {
-            let clip = run_clip(ctx.device, segment, recorded);
-            has_compact_draws(segment, &recorded.kind, clip)
-        };
-        // A run of rectangles may hold some that go by the ordered pass's pipelines.
-        let is_compact = |recorded: &RecordedRun| match &recorded.kind {
-            DrawRun::Rect(range) => segment.rect_batch.instances[range.clone()]
-                .iter()
-                .all(is_compact_rect),
-            _ => true,
-        };
-        if !self.early_z.takes_segments()
-            || segment.rect_batch.is_empty()
-            || (segment.rect_batch.len() < 4 && segment.runs.len() < 2)
-            || !segment.runs.iter().all(has_compact)
-            || !segment.runs.iter().all(is_compact)
-        {
+        if !self.early_z.takes_segments() || !draws_compactly(ctx.device, segment, &segment.runs) {
             return Ok(false);
         }
         self.prepare_viewport_binding(ctx.device, ctx.pipelines, ctx.resources)?;
@@ -783,7 +467,8 @@ impl GpuReplay {
         } else {
             self.prepare_gradient_stops(segment, ctx)?
         };
-        let pass = self.prepare_occluder_pass(segment, depth, base_stop, ctx);
+        let runs = 0..segment.runs.len();
+        let pass = self.prepare_occluder_pass(segment, runs, depth, base_stop, ctx);
         self.draw_occluder_pass(
             segment,
             &pass,
@@ -796,44 +481,45 @@ impl GpuReplay {
         Ok(true)
     }
 
-    /// The depth for a pass that draws `segment` by compact instances and ordinary draws, where
-    /// it can and its occluders hide enough; `None` leaves it to the ordered pass.
+    /// The depth for a pass that draws `runs` of `segment` by compact instances and ordinary draws, where
+    /// it can and they all are compact or its occluders hide enough; `None` leaves it to the ordered pass.
     pub(super) fn take_occluder_depth(
         &self,
         segment: &DrawSegment,
+        runs: Range<usize>,
         ctx: &mut ReplayContext<'_>,
     ) -> Option<wgpu::TextureView> {
         let device = ctx.device;
         let clip_of = |run: &RecordedRun| run_clip(device, segment, run);
+        let runs = &segment.runs[runs];
         let is_drawn = self.early_z.takes_segments()
-            && segment
-                .runs
-                .iter()
-                .all(|run| is_drawn_among_occluders(device, segment, run));
-        (is_drawn && hides_enough(segment, clip_of, ctx.viewport_size, self.attachment_origin))
-            .then(|| take_depth(ctx))
-            .flatten()
+            && (runs.iter()).all(|run| is_drawn_among_occluders(device, segment, run));
+        let (size, origin) = (ctx.viewport_size, self.attachment_origin);
+        let is_drawn = is_drawn
+            && (draws_compactly(device, segment, runs)
+                || hides_enough(segment, runs, clip_of, size, origin));
+        is_drawn.then(|| take_depth(ctx)).flatten()
     }
 
-    /// Lays out the pass that draws `segment` against `depth` and uploads its own instances.
+    /// Lays out the pass that draws `runs` of `segment`, the first ones, against `depth` and uploads its own
+    /// instances.
     pub(super) fn prepare_occluder_pass(
         &mut self,
         segment: &DrawSegment,
+        runs: Range<usize>,
         depth: wgpu::TextureView,
         base_stop: u32,
         ctx: &mut ReplayContext<'_>,
     ) -> OccluderPass {
         let size = ctx.viewport_size;
-        let whole = TexelRect::whole(size).expect("BUG: an attachment with a depth has texels");
-        let clip_of = |run: &RecordedRun| run_clip(ctx.device, segment, run);
-        self.early_z.lay_out(
-            segment,
-            clip_of,
+        let place = PassPlace {
             size,
-            whole,
-            self.attachment_origin,
-            base_stop,
-        );
+            whole: TexelRect::whole(size).expect("BUG: an attachment with a depth has texels"),
+            origin: self.attachment_origin,
+        };
+        let clip_of = |run: &RecordedRun| run_clip(ctx.device, segment, run);
+        self.early_z
+            .lay_out(segment, runs, clip_of, place, base_stop);
         #[cfg(all(test, feature = "testing"))]
         {
             self.early_z.passes += 1;

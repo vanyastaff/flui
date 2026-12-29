@@ -70,6 +70,7 @@ use objc2_ui_kit::{
 };
 use rustc_hash::FxHashSet;
 
+use crate::drag::apple::UIKitDrops;
 use crate::error::PlatformError;
 use crate::host;
 use crate::owner::app_delivery::AppDelivery;
@@ -81,6 +82,7 @@ use crate::{
     owner::DirectOwnerHooks, owner::OwnerHooks, owner::OwnerPlatform, platform::AppHandler,
     platform::Platform,
 };
+use flui_platform::transfer::data::DragTransport;
 use flui_platform::{SessionEndAnswer, SessionEndPhase, SystemPreferences, WindowId};
 
 use crate::host_window::HostWindow;
@@ -349,7 +351,7 @@ pub(crate) trait SceneWindow: HostWindow {
 pub(crate) trait SceneWindows {
     /// A new window `id`, which wakes the owner through `signal` over `turn`,
     /// names its screen through `displays`, hands its view's touches to
-    /// `touches` and delivers to `handler`.
+    /// `touches` and its drops to `drops`, and delivers to `handler`.
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument is a part the scene window shares with the loop, passed by its one caller"
@@ -362,6 +364,7 @@ pub(crate) trait SceneWindows {
         turn: &Rc<OwnerTurnSlot>,
         displays: Arc<dyn HostDisplays>,
         touches: Box<dyn ViewTouches>,
+        drops: &Rc<UIKitDrops>,
         handler: SceneDelivery,
     ) -> Rc<dyn SceneWindow>;
 }
@@ -400,6 +403,8 @@ pub struct ViewRef {
     pub(crate) accessibility: crate::owner::accessibility_slot::AccessibilitySlot,
     /// The window's delivery, which the keyboard's edits are told to.
     pub(crate) delivery: std::rc::Weak<crate::owner::window_delivery::WindowDelivery>,
+    /// Tells the window that the first responder is FLUI's own now, or no longer.
+    pub(crate) keyboard_moves: Rc<dyn Fn()>,
 }
 
 impl std::fmt::Debug for ViewRef {
@@ -512,6 +517,8 @@ pub struct IOSLoop {
     notices: Rc<dyn NoticeChannel>,
     /// Makes the touches of each window's view, as the table names them.
     view_touches: fn() -> Box<dyn ViewTouches>,
+    /// The drags over the windows and what was dropped on them.
+    drops: Rc<UIKitDrops>,
     /// The loop is the main thread's: it lives in the delegate's
     /// thread-local state and never moves.
     _owner_local: std::marker::PhantomData<Rc<()>>,
@@ -608,6 +615,7 @@ impl IOSLoop {
             _screen_observer: NativeOwner::new(screen_observer, marker),
             notices: H::notices(&app),
             view_touches: H::view_touches,
+            drops: Rc::default(),
             _owner_local: std::marker::PhantomData,
         })
     }
@@ -1096,6 +1104,13 @@ impl host::Preferences<IOSLoop> for IOSLoop {
     }
 }
 
+/// The drag position: the drops the windows share.
+impl host::Drag<IOSLoop> for IOSLoop {
+    fn data_transfer(owner: &IOSLoop) -> Rc<dyn DragTransport> {
+        Rc::clone(&owner.drops) as Rc<dyn DragTransport>
+    }
+}
+
 /// UIKit tells the application delegate, which is the loop's, that the process
 /// is about to terminate and that memory is low, and the scene delegate that
 /// the application left the screen; the background task begun then is what a
@@ -1365,6 +1380,7 @@ impl IOSLoop {
                 &self.turn,
                 Arc::clone(&self.displays),
                 (self.view_touches)(),
+                &self.drops,
                 SceneDelivery {
                     handler,
                     frames: self.frames.clone(),
@@ -1739,18 +1755,19 @@ impl IOSLoop {
                     installation.origin = None;
                     return;
                 }
-                window.publish(origin.attachment, marker);
+                // The window is installed and on screen: a field that panics
+                // as it comes there or a panicking observation neither skips
+                // the next step nor rolls the installation back, and the first
+                // panic resumes after them all.
+                let mut failure = flui_foundation::panic::FirstPanic::new();
+                failure.contain(|| window.publish(origin.attachment, marker));
                 if self.current(&origin).is_none() {
-                    return;
+                    return failure.resume();
                 }
                 if window.resource_generation() != resource_generation {
                     installation.origin = None;
-                    return;
+                    return failure.resume();
                 }
-                // The window is installed and on screen: a panicking
-                // observation neither skips the next one nor rolls the
-                // installation back, and the first panic resumes after both.
-                let mut failure = flui_foundation::panic::FirstPanic::new();
                 match scene.activationState() {
                     UISceneActivationState::Background => {
                         failure

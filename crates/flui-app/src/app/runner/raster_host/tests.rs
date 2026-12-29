@@ -470,7 +470,7 @@ const TEN: flui_foundation::geometry::Size<f64> = flui_foundation::geometry::Siz
 /// alone, with a patch elsewhere it redraws both, a retirement damages the
 /// user as a frame does, and a texture no chunk draws damages nothing.
 ///
-/// Red-check: drop the texture damage from `RasterHost::submit` and the
+/// Red-check: hand `RasterBase::damage_for` no texture in `RasterHost::submit` and the
 /// empty patch reaches the backend `Unchanged`, so the new image is never
 /// drawn.
 fn a_texture_frame_damages_only_its_users() {
@@ -529,7 +529,7 @@ fn a_texture_frame_damages_only_its_users() {
 /// would.
 ///
 /// Red-check: union the texture damage without asking
-/// `RasterBase::thresholded` again and the frame reaches the backend as a
+/// `DamageMode::thresholded` again in `RasterBase::damage_for` and the frame reaches the backend as a
 /// region over more than half the surface.
 fn a_texture_frame_over_most_of_the_surface_draws_in_full() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
@@ -570,7 +570,7 @@ fn a_texture_frame_over_most_of_the_surface_draws_in_full() {
 /// stays the frame's own and the host's scratch stays untouched.
 ///
 /// Red-check: drop the `Full` test before the texture union in
-/// `RasterHost::submit` and the scratch holds the user's footprint.
+/// `RasterBase::damage_for` and the scratch holds the user's footprint.
 fn a_full_frame_reads_no_texture_users() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
     let texture = registry.register().expect("a texture id");

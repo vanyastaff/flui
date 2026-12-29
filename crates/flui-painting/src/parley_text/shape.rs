@@ -16,12 +16,15 @@ use parley::Alignment;
 
 use super::caret::PlacedLines;
 use super::glyph_fills::GlyphFills;
+use super::indent::{After, box_for};
 use super::inline_box::{self, InlineBoxSpec};
 use super::shape_cache::{KeptShaping, LentParagraph, Shaping};
 use super::stable_widths::{StableWidths, steps_back};
 use crate::display_list::{OwnFill, ShapedFamily, ShapedParagraph, SpanDescription};
 use crate::text_layout::TextLayoutResult;
+use crate::typography::TextWrap;
 
+mod balance;
 mod bold_advance;
 mod box_rects;
 mod breaking;
@@ -36,12 +39,14 @@ mod label;
 mod line_boxes;
 mod line_ink;
 mod shaper;
+mod shifted;
 mod shown;
 mod spec;
 mod style_properties;
 mod text_box;
 mod validity;
 mod widths;
+use balance::{is_balanced, narrowest_width};
 pub(super) use breaking::longest_line;
 use breaking::{allocated, break_above, break_width, trim_hard_breaks};
 use cutting::Cutting;
@@ -89,8 +94,8 @@ pub struct ParagraphLayout {
     dropped: bool,
     /// Whether its lines are the ones of that paragraph, so that it is painted as they were.
     stands_as_lent: bool,
-    /// Whether lines break at the width of the box.
-    wrap: bool,
+    /// Where the lines end.
+    wrap: TextWrap,
     /// What cuts the lines to the box; `None` where no ellipsis does.
     pub(super) cutting: Option<Box<Cutting>>,
     /// Where the kept text ends: at the end of the last kept line (its hard
@@ -275,17 +280,18 @@ impl ParagraphLayout {
     /// takes every soft break (the widest unbreakable run) and max takes
     /// none (the single-line width). Independent of the width it was broken
     /// at and of `max_lines`. Where an ellipsis may stand for some of the text, the
-    /// narrowest has room for it, or for the whole text where that is narrower.
+    /// narrowest has room for it on a line that stands in, or for the whole text where that is
+    /// narrower.
     #[must_use]
     pub fn content_widths(&self) -> (f64, f64) {
         if self.shaping.text.is_empty() {
-            return (0.0, 0.0);
+            let caret = f64::from(self.shaping.indent().of_line(After::Nothing));
+            return (caret, caret);
         }
         let (min, max) = self.shaping.content_widths;
-        let ellipsis = self
-            .cutting
-            .as_ref()
-            .map_or(0.0, |cutting| cutting.ellipsis_width);
+        let ellipsis = self.cutting.as_ref().map_or(0.0, |cutting| {
+            box_for(cutting.ellipsis_width, self.shaping.indent().amount())
+        });
         let min = min.max(ellipsis.min(max));
         (f64::from(min), f64::from(max))
     }

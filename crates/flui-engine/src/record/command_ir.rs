@@ -32,12 +32,16 @@ mod clip_slots;
 mod external;
 mod filter;
 mod parted;
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+pub(crate) mod printed;
 mod shader_fills;
 pub(crate) mod shared_scissors;
 mod shared_target;
 mod silhouette;
 
-pub(crate) use external::{ExternalImage, ExternalSource, ShownBackdrop, ShownLayer, ShownQuads};
+pub(crate) use external::{
+    ExternalImage, ExternalSource, Onto, PlacedQuads, ShownBackdrop, ShownContent, ShownQuads,
+};
 pub(crate) use filter::{
     BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,
     ImageFilterSpec, LayerFilter, LayerFilterChain, MorphOp, ProgramFilterPass, ProjectivePass,
@@ -731,7 +735,11 @@ pub(crate) enum DrawRun {
     /// (ADR-0512).
     PathTiles(std::ops::Range<usize>),
     CachedImage(std::ops::Range<usize>),
+    /// Quads over textures made outside the segment, mixed by the blender.
     ExternalImage(std::ops::Range<usize>),
+    /// Quads of the same arena, each mixed with a copy of what is under it, which the pass before
+    /// theirs leaves (ADR-0429 §4). None of a run lies on another.
+    ReadingImage(std::ops::Range<usize>),
     /// Fills by image shaders and fragment programs.
     ShaderFill(std::ops::Range<usize>),
     /// Letters on whole device pixels, in one colour each or a colour image.
@@ -767,6 +775,7 @@ impl DrawRun {
             | Self::PathTiles(range)
             | Self::CachedImage(range)
             | Self::ExternalImage(range)
+            | Self::ReadingImage(range)
             | Self::ShaderFill(range)
             | Self::Glyph(range)
             | Self::PlacedGlyph(range)
@@ -802,6 +811,7 @@ impl DrawRun {
             Self::PathTiles(_) => Self::PathTiles(range),
             Self::CachedImage(_) => Self::CachedImage(range),
             Self::ExternalImage(_) => Self::ExternalImage(range),
+            Self::ReadingImage(_) => Self::ReadingImage(range),
             Self::ShaderFill(_) => Self::ShaderFill(range),
             Self::Glyph(_) => Self::Glyph(range),
             Self::PlacedGlyph(_) => Self::PlacedGlyph(range),
@@ -860,6 +870,7 @@ impl DrawSegment {
             | DrawRun::Shadow(_)
             | DrawRun::CachedImage(_)
             | DrawRun::ExternalImage(_)
+            | DrawRun::ReadingImage(_)
             | DrawRun::ShaderFill(_)
             | DrawRun::Glyph(_)
             | DrawRun::PlacedGlyph(_)
@@ -1161,15 +1172,19 @@ impl DrawSegment {
     /// Visits the hardware scissor of every piece of `run` that replay draws:
     /// each fragment the run writes passes one of them. `None` is the whole
     /// attachment.
-    pub(crate) fn visit_scissors(&self, run: &DrawRun, visit: &mut dyn FnMut(ScissorRect)) {
+    pub(crate) fn visit_scissors(
+        &self,
+        run: &DrawRun,
+        visit: &mut dyn FnMut(std::ops::Range<usize>, ScissorRect),
+    ) {
         fn pieces<T: InstanceSpan>(
             spans: &[T],
             range: &std::ops::Range<usize>,
             scissor: fn(&T) -> ScissorRect,
-            visit: &mut dyn FnMut(ScissorRect),
+            visit: &mut dyn FnMut(std::ops::Range<usize>, ScissorRect),
         ) {
-            for (_, span) in spans_within(spans, range.clone()) {
-                visit(scissor(span));
+            for (piece, span) in spans_within(spans, range.clone()) {
+                visit(piece, scissor(span));
             }
         }
         let region = |region: &ScissorRegion| region.scissor;
@@ -1185,33 +1200,36 @@ impl DrawSegment {
                 pieces(&self.placed_glyph_scissors, range, region, visit);
             }
             DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
-                for (_, span) in self.gradient_spans(run) {
-                    visit(span.scissor);
+                for (piece, span) in self.gradient_spans(run) {
+                    visit(piece, span.scissor);
                 }
             }
             DrawRun::Tess(range) => {
-                for batch in &self.tess_batches[range.clone()] {
-                    visit(batch.scissor);
+                for (at, batch) in range.clone().zip(&self.tess_batches[range.clone()]) {
+                    visit(at..at + 1, batch.scissor);
                 }
             }
             DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range) => {
-                for batch in &self.resident_mesh_batches[range.clone()] {
-                    visit(batch.scissor);
+                for (at, batch) in range
+                    .clone()
+                    .zip(&self.resident_mesh_batches[range.clone()])
+                {
+                    visit(at..at + 1, batch.scissor);
                 }
             }
             DrawRun::CachedImage(range) => {
-                for draw in &self.cached_images[range.clone()] {
-                    visit(draw.scissor);
+                for (at, draw) in range.clone().zip(&self.cached_images[range.clone()]) {
+                    visit(at..at + 1, draw.scissor);
                 }
             }
-            DrawRun::ExternalImage(range) => {
-                for image in &self.external_images[range.clone()] {
-                    visit(image.scissor);
+            DrawRun::ExternalImage(range) | DrawRun::ReadingImage(range) => {
+                for (at, image) in range.clone().zip(&self.external_images[range.clone()]) {
+                    visit(at..at + 1, image.scissor);
                 }
             }
             DrawRun::ShaderFill(range) => {
-                for fill in &self.shader_fills[range.clone()] {
-                    visit(fill.scissor);
+                for (at, fill) in range.clone().zip(&self.shader_fills[range.clone()]) {
+                    visit(at..at + 1, fill.scissor);
                 }
             }
         }
@@ -1647,12 +1665,22 @@ pub(crate) struct AdvancedShapeOp {
     pub(crate) stage: Option<StageId>,
 }
 
+/// How a segment shows a path shadow.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ShownShadow {
+    pub(crate) content: ShownContent,
+    /// The content of the shadow whose turn draws the tiles of all that share their passes.
+    pub(crate) sheet: ShownContent,
+    /// The root pixels it writes, whole ones; `None` where none.
+    pub(crate) output: Option<Rect<f64>>,
+}
+
 /// A path's drop shadow: its silhouette blurred by a Gaussian and composited
 /// tinted at its offset (ADR-0428), for a path no analytic shadow instance
 /// fits.
 ///
 /// CPU data only, like [`AdvancedShapeOp`]: the GPU passes and their textures
-/// are made at replay (`GpuReplay::render_path_shadow`).
+/// are made at replay (`GpuReplay::replay_path_shadows`).
 #[derive(Clone)]
 pub(crate) struct PathShadowOp {
     /// The shape the mask is cut from.
@@ -1669,6 +1697,9 @@ pub(crate) struct PathShadowOp {
     pub(crate) blur_style: flui_painting::paint::BlurStyle,
     /// Blend mode used when compositing the blurred tile onto the target.
     pub(crate) blend_mode: flui_painting::paint::BlendMode,
+    /// Where a segment draws its quad (`record::content_place`), so that its own turn draws the tiles
+    /// alone.
+    pub(crate) shown_as: Option<ShownShadow>,
     /// The scissor active when the shadow was recorded.
     pub(crate) scissor: ScissorRect,
     /// The clip the composite applies, `None` when the shadow was unclipped.
@@ -1716,6 +1747,21 @@ pub(crate) enum DrawItem {
     Filter(Box<FilterOp>),
     /// `3D-in-2D` PBR viewport (`Scene3d`) or `2D-in-3D` perspective card group (`CardScene3d`).
     Spatial(crate::record::spatial::SpatialOp),
+}
+
+impl DrawItem {
+    /// Whether a segment draws what the item makes (`record::content_place`), so its own turn leaves the
+    /// attachment as it is.
+    pub(crate) fn is_shown_by_a_segment(&self) -> bool {
+        match self {
+            Self::OpacityLayer(layer) => layer.shown_as.is_some(),
+            Self::Filter(op) => op.shown_as.is_some(),
+            Self::PathShadow(op) => op.shown_as.is_some(),
+            Self::Segment(_) | Self::Backdrop(_) | Self::AdvancedShape(_) | Self::Spatial(_) => {
+                false
+            }
+        }
+    }
 }
 
 /// Backdrop input is independent of the output clip and damage write region.
@@ -1810,6 +1856,8 @@ pub(crate) struct PendingOpacityLayer {
     /// the paint's mode, Porter-Duff or advanced, for `saveLayer` with an
     /// explicit one.
     pub(crate) blend: BlendMode,
+    /// The last of its filters, where the quad that shows it applies them (`record::layer_share`).
+    pub(crate) coloring: Option<Box<crate::record::image_source::ImageColoring>>,
     /// Color-filter chain applied to the rendered layer before compositing.
     ///
     /// Forwarded from [`SavedLayer::filters`](crate::record::compositor::SavedLayer::filters) at restore time. Empty chain =
@@ -1825,9 +1873,11 @@ pub(crate) struct PendingOpacityLayer {
     /// attached to the composite's `TextureInstance` in `flush_opacity_layer`,
     /// so the clip's coverage multiplies the finished group exactly once.
     pub(crate) composite_clip: Option<GroupClip>,
-    /// Its number where a segment draws its quads (`record::layer_place`), so that its own turn draws
+    /// Which half of a layer with a native view in it this is, if one.
+    pub(crate) half: Option<super::compositor::GroupHalf>,
+    /// Its number where a segment draws its quads (`record::content_place`), so that its own turn draws
     /// nothing into the attachment.
-    pub(crate) shown_as: Option<ShownLayer>,
+    pub(crate) shown_as: Option<ShownContent>,
     /// The target it draws in, once the frame is recorded, of a layer that may draw with others.
     pub(crate) shared: Option<SharedTarget>,
     /// The frame graph stages the lowering declared for the layer

@@ -32,12 +32,14 @@
 //! | `RenderAnimatedBlur` | `harness_animated_blur_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedClipRRect` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedClipRSuperellipse` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
+//! | `RenderAnimatedMeshGradient` | `harness_animated_mesh_gradient_*` | yes | yes | yes | yes | track, cut at its box |
 //! | `RenderAnimatedTransform` | `harness_animated_transform_*` | yes | yes | yes | yes | tick dirty-marking, cached sample |
 //! | `RenderAnimatedAlign` | `harness_animated_align_*` | yes | yes | no | yes | tick relayout, refused value |
 //! | `RenderAnimatedSizeFactor` | `harness_animated_size_factor_*` | yes | yes | no | yes | tick relayout, queries, overshoot |
 //! | `RenderAnimatedInset` | `harness_animated_inset_*` | yes | yes | yes | yes | tick relayout, queries, shown clip |
-//! | `RenderAnimatedDecoratedBox` | `harness_animated_decorated_box_*` | yes | yes | yes | yes | tick repaint |
+//! | `RenderAnimatedDecoratedBox` | `harness_animated_decorated_box_*` | yes | yes | yes | yes | tick repaint, track |
 //! | `RenderPaintAnchor` | `harness_paint_anchor_*`, `harness_skeleton_band_*` | yes | yes | yes | — | anchor offset across a boundary |
+//! | `RenderNativeView` | `harness_native_view_*` | yes | yes | yes | yes | hole over the stand-in, semantics |
 //! | `RenderOverPopups` | `harness_over_popups_*` | yes | yes | yes | no | over the pages of popups |
 //! | `RenderPopup` | `popup::*` | yes | yes | yes | no | past the window: clips, fades, semantics, regions |
 //! | `RenderSkeleton` | `harness_skeleton_*` | yes | — | yes | — | tick repaint, shared band |
@@ -216,6 +218,8 @@ mod lazy_demand;
 mod live_paint;
 #[path = "harness/mesh_gradient.rs"]
 mod mesh_gradient;
+#[path = "harness/native_view.rs"]
+mod native_view;
 #[path = "harness/one_child_boxes.rs"]
 mod one_child_boxes;
 #[path = "harness/overflow_bar.rs"]
@@ -289,7 +293,7 @@ use flui_painting::{Canvas, DrawOp, PaintValue, paint::Paint};
 use flui_painting::{
     paint::{Clip, FilterLength, ImageFilter, Path, Shader},
     styling::{BorderSide, BorderStyle, BoxDecoration, Color, TableBorder},
-    typography::{TextSpan, TextStyle},
+    typography::{TextSpan, TextStyle, TextWrap},
 };
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::layout::{Mounted, Render, Targets, Through};
@@ -367,12 +371,14 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderAnimatedBlur",
     "RenderAnimatedClipRRect",
     "RenderAnimatedClipRSuperellipse",
+    "RenderAnimatedMeshGradient",
     "RenderAnimatedTransform",
     "RenderAnimatedAlign",
     "RenderAnimatedSizeFactor",
     "RenderAnimatedInset",
     "RenderAnimatedDecoratedBox",
     "RenderPaintAnchor",
+    "RenderNativeView",
     "RenderOverPopups",
     "RenderPopup",
     "RenderSkeleton",
@@ -2917,6 +2923,40 @@ fn harness_paragraph_in_another_size_changes_its_semantics_too() {
     );
 }
 
+/// A weight adjustment past what a text keeps is the largest it keeps, and the same one again
+/// changes nothing.
+fn harness_a_weight_adjustment_past_the_largest_is_set_once() {
+    use flui_painting::typography::TextStyle;
+    use flui_rendering::RenderUpdateImpact;
+
+    let mut paragraph = RenderParagraph::new(TextSpan::new("words"), TextDirection::Ltr);
+    let mut field = RenderEditable::new("words", TextStyle::default(), TextDirection::Ltr);
+    for adjustment in [i32::MAX, i32::MIN] {
+        for (name, set) in [
+            (
+                "a paragraph",
+                paragraph.set_font_weight_adjustment(adjustment),
+            ),
+            ("a field", field.set_font_weight_adjustment(adjustment)),
+        ] {
+            assert_ne!(set, RenderUpdateImpact::NONE, "{name}: {adjustment}");
+        }
+        for (name, again) in [
+            (
+                "a paragraph",
+                paragraph.set_font_weight_adjustment(adjustment),
+            ),
+            ("a field", field.set_font_weight_adjustment(adjustment)),
+        ] {
+            assert_eq!(
+                again,
+                RenderUpdateImpact::NONE,
+                "{name}: {adjustment} again"
+            );
+        }
+    }
+}
+
 /// A paragraph's selection paints one box per selected line, behind the
 /// glyphs, and nothing for no range, an empty range, a range past the text
 /// or a transparent colour.
@@ -4249,7 +4289,7 @@ fn assert_container_matches_stack(spec: ContainerStackCase) {
     if let Some(transform) = transform {
         container = container.with_transform(transform);
     }
-    let collapsed = RenderTester::mount(box_node(container).child(build_child()))
+    let collapsed = RenderTester::mount(box_node(Mounted::new(container)).child(build_child()))
         .with_constraints(constraints)
         .run_frame();
 
@@ -4487,7 +4527,7 @@ fn harness_container_matches_the_widget_stack_it_collapses() {
     // padding deflation unclamped.
     //
     // What this specifically pins is REACHABILITY, not an independent check
-    // of the fork's behavior: `RenderContainer::perform_layout` calls the
+    // of the fork's behavior: the body of `RenderContainer` calls the
     // same `Room::fill` a real `RenderAlign` does, with
     // the exact same derived constraints, so a bug inside that shared
     // function is wrong identically on both sides of the diff below and a
@@ -4522,12 +4562,12 @@ fn harness_container_matches_the_widget_stack_it_collapses() {
     // that 83 gives the child's absolute offset (7, 90); the outer box is
     // margin(3×2) + padding(4×2) + content (30×186) = 44×200.
     let unbounded = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderContainer::new()
                 .with_margin(unbounded_case.margin)
                 .with_padding(unbounded_case.padding.expect("case sets padding"))
                 .with_alignment(unbounded_case.alignment.expect("case sets alignment")),
-        )
+        ))
         .child(
             box_node(RenderColoredBox::new(
                 [0.0, 0.0, 1.0, 1.0],
@@ -4573,7 +4613,7 @@ fn harness_container_matches_the_widget_stack_it_collapses() {
 
     // The mirror case, with exactly one property added: a real `padding`
     // level. Now `Container.build` inserts `Padding(padding)` between
-    // `Padding(margin)` and the child, and its own box (`inner_size`) gates
+    // `Padding(margin)` and the child, and its own box (the decorated area) gates
     // the same overflowing child before it is ever reached — so the overflow
     // must NOT leak into the margin band here. This is the "inside the
     // margin band (right)" / "(bottom)" probes' load-bearing case: the
@@ -4599,7 +4639,7 @@ fn harness_container_matches_the_widget_stack_it_collapses() {
 /// `LimitedBox(0, 0, child: ConstrainedBox(expand))`: it fills the space it is
 /// given, and collapses where that space is unbounded.
 fn harness_container_childless_fills_bounded_and_collapses_unbounded() {
-    let bounded = RenderTester::mount(box_node(RenderContainer::new()))
+    let bounded = RenderTester::mount(box_node(Mounted::new(RenderContainer::new())))
         .with_constraints(loose(200.0))
         .run_layout();
     assert_eq!(
@@ -4607,7 +4647,7 @@ fn harness_container_childless_fills_bounded_and_collapses_unbounded() {
         Size::new(200.0, 200.0),
     );
 
-    let unbounded = RenderTester::mount(box_node(RenderContainer::new()))
+    let unbounded = RenderTester::mount(box_node(Mounted::new(RenderContainer::new())))
         .with_constraints(BoxConstraints::new(0.0, f64::INFINITY, 0.0, f64::INFINITY))
         .run_layout();
     assert_eq!(
@@ -4617,7 +4657,7 @@ fn harness_container_childless_fills_bounded_and_collapses_unbounded() {
     );
 
     // A half-unbounded axis resolves independently of the other.
-    let half = RenderTester::mount(box_node(RenderContainer::new()))
+    let half = RenderTester::mount(box_node(Mounted::new(RenderContainer::new())))
         .with_constraints(BoxConstraints::new(0.0, 300.0, 0.0, f64::INFINITY))
         .run_layout();
     assert_eq!(half.box_geometry(half.root()), Size::new(300.0, 0.0),);
@@ -4631,11 +4671,11 @@ fn bordered_container() -> TreeNode {
 /// The same container with `side` on each of its sides.
 fn container_with_side(side: BorderSide) -> TreeNode {
     let border = flui_painting::styling::Border::all(side);
-    box_node(
+    box_node(Mounted::new(
         RenderContainer::new()
             .with_decoration(BoxDecoration::new().set_border(Some(border)))
             .with_padding(EdgeInsets::all(2.0)),
-    )
+    ))
     .child(box_node(RenderColoredBox::green(20.0, 10.0)).label("child"))
 }
 
@@ -4755,8 +4795,10 @@ fn harness_a_ratio_change_lays_out_the_nodes_that_read_it() {
     );
 
     let mut plain = RenderTester::mount(
-        box_node(RenderContainer::new().with_padding(EdgeInsets::all(2.0)))
-            .child(box_node(RenderColoredBox::green(20.0, 10.0))),
+        box_node(Mounted::new(
+            RenderContainer::new().with_padding(EdgeInsets::all(2.0)),
+        ))
+        .child(box_node(RenderColoredBox::green(20.0, 10.0))),
     )
     .with_constraints(loose(200.0))
     .run_frame();
@@ -4803,9 +4845,11 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
         ),
         ("none to a turn", None, Some(turn), false),
     ] {
-        let mut container = RenderContainer::new();
-        let _ = container.set_transform(from);
-        let impact = container.set_transform(to);
+        let of = |matrix: Option<Matrix4>| match matrix {
+            Some(matrix) => RenderContainer::new().with_transform(matrix),
+            None => RenderContainer::new(),
+        };
+        let impact = Mounted::new(of(from)).update(&mut of(to));
         let expected = if patched {
             RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
         } else {
@@ -4826,8 +4870,10 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
 /// painted and nothing is hit.
 fn harness_container_singular_transform_paints_and_hits_nothing() {
     let run = RenderTester::mount(
-        box_node(RenderContainer::new().with_transform(Matrix4::scaling(0.0, 1.0, 1.0)))
-            .child(box_node(RenderColoredBox::blue(20.0, 20.0)).label("child")),
+        box_node(Mounted::new(
+            RenderContainer::new().with_transform(Matrix4::scaling(0.0, 1.0, 1.0)),
+        ))
+        .child(box_node(RenderColoredBox::blue(20.0, 20.0)).label("child")),
     )
     .with_size(Size::new(100.0, 100.0))
     .run_frame();
@@ -4852,11 +4898,11 @@ fn harness_container_singular_transform_paints_and_hits_nothing() {
 /// of these but the first.
 fn harness_container_hits_its_child_across_its_inset_box() {
     let run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderContainer::new()
                 .with_margin(EdgeInsets::all(2.0))
                 .with_padding(EdgeInsets::all(3.0)),
-        )
+        ))
         .child(box_node(RenderColoredBox::blue(20.0, 20.0)).label("child")),
     )
     .with_size(Size::new(100.0, 100.0))
@@ -4904,12 +4950,12 @@ fn harness_container_hits_its_child_across_its_inset_box() {
     // Aligned, the child sits at the centre of the 90×90 content box, and a slop of 60 makes it
     // answer for the whole box and the padding around it. The padding still gates it.
     let aligned = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderContainer::new()
                 .with_margin(EdgeInsets::all(2.0))
                 .with_padding(EdgeInsets::all(3.0))
                 .with_alignment(Alignment::CENTER),
-        )
+        ))
         .child(
             box_node(Mounted::new(RenderHitSlop::new(EdgeInsets::all(60.0), 0.0)))
                 .label("slop")
@@ -4975,7 +5021,7 @@ fn harness_a_transform_of_no_depth_shows_and_hits_its_child() {
             ("RenderTransform", box_node(RenderTransform::new(matrix))),
             (
                 "RenderContainer",
-                box_node(RenderContainer::new().with_transform(matrix)),
+                box_node(Mounted::new(RenderContainer::new().with_transform(matrix))),
             ),
             (
                 "RenderFlow",
@@ -5952,11 +5998,11 @@ fn harness_container_states_the_track_of_its_colour() {
     use flui_layer::{ColorTrack, CubicBezier, CubicBezierTrack, Layer, TrackTime};
     use flui_rendering::RenderUpdateImpact as Impact;
 
-    fn change(run: &mut FrameRun, of: impl Fn(&mut RenderContainer) -> Impact) -> Impact {
+    fn change(run: &mut FrameRun, of: impl Fn(RenderContainer) -> RenderContainer) -> Impact {
         let id = run.id("container");
         let impact = Cell::new(Impact::NONE);
-        update_render_object::<RenderContainer>(run.owner_mut(), id, |node| {
-            impact.set(of(node));
+        update_render_object::<Mounted<RenderContainer>>(run.owner_mut(), id, |node| {
+            impact.set(node.update(&mut of(node.configuration().clone())));
             impact.get()
         });
         run.pump();
@@ -5975,9 +6021,11 @@ fn harness_container_states_the_track_of_its_colour() {
     let mut run = RenderTester::mount(
         box_node(RenderFlex::row()).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderContainer::new().with_color(Color::BLACK))
-                    .label("container")
-                    .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
+                box_node(Mounted::new(
+                    RenderContainer::new().with_color(Color::BLACK),
+                ))
+                .label("container")
+                .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
             ),
         ),
     )
@@ -5994,15 +6042,18 @@ fn harness_container_states_the_track_of_its_colour() {
     };
     assert_eq!(tints(&run), []);
     let state = |track: Option<ColorTrack>| {
-        move |node: &mut RenderContainer| node.set_color_track(track.clone())
+        move |node: RenderContainer| node.with_color_track(track.clone())
     };
     assert_eq!(change(&mut run, state(Some(dims(1.0)))), Impact::PAINT);
     assert_eq!(tints(&run), [dims(1.0)]);
     assert_eq!(change(&mut run, state(Some(dims(1.0)))), Impact::NONE);
-    assert_eq!(change(&mut run, |node| node.set_color(None)), Impact::PAINT);
+    assert_eq!(
+        change(&mut run, |node| node.with_color(None)),
+        Impact::PAINT
+    );
     assert_eq!(tints(&run), [], "no colour, no ink");
     assert_eq!(change(&mut run, state(Some(dims(0.5)))), Impact::NONE);
-    let _ = change(&mut run, |node| node.set_color(Some(Color::BLACK)));
+    let _ = change(&mut run, |node| node.with_color(Some(Color::BLACK)));
     assert_eq!(tints(&run), [dims(0.5)]);
 
     let half = start.saturating_add(whole / 2);
@@ -8068,6 +8119,66 @@ fn harness_animated_decorated_box_tick_repaints_without_layout() {
     );
 }
 
+fn harness_animated_decorated_box_states_its_track_until_it_settles() {
+    use flui_layer::{CubicBezier, CubicBezierTrack, DecorationTrack, Layer, TrackTime};
+    use flui_objects::RenderRepaintBoundary;
+
+    let start = TrackTime::from_nanos(2_000_000_000);
+    let whole = Duration::from_millis(100);
+    let [red, blue] = [Color::RED, Color::BLUE].map(BoxDecoration::with_color);
+    let fade = CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, 1.0, 0.0);
+    let track = DecorationTrack::still(red)
+        .try_sent(blue.clone(), start, fade.expect("a track"))
+        .expect("a fade");
+    let source = Rc::new(flui_animation::ConstantAnimation::new(blue));
+    let stated = |track| RenderAnimatedDecoratedBox::new(Rc::clone(&source) as _).with_track(track);
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(RenderRepaintBoundary))
+            .child(box_node(Mounted::new(stated(Some(track.clone())))).label("box")),
+    )
+    .with_size(Size::new(40.0, 40.0))
+    .run_frame();
+    let tracks = |run: &FrameRun| {
+        let tree = run.layer_tree().expect("a painted frame");
+        tree.iter()
+            .filter_map(|(_, node)| match node.layer() {
+                Layer::DecorationMotion(layer) => Some(layer.track().clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let boxed = run.id("box");
+    assert_eq!(tracks(&run), std::slice::from_ref(&track));
+    assert!(run.hit(20.0, 20.0).contains(&boxed));
+
+    let change =
+        |run: &mut FrameRun,
+         of: &dyn Fn(&mut Mounted<RenderAnimatedDecoratedBox>) -> RenderUpdateImpact| {
+            let mut asked = RenderUpdateImpact::NONE;
+            let owner = run.owner_mut();
+            update_render_object::<Mounted<RenderAnimatedDecoratedBox>>(owner, boxed, |node| {
+                asked = of(node);
+                asked
+            });
+            run.pump();
+            asked
+        };
+    let asked = change(&mut run, &|node| settled_at(node, start));
+    assert_eq!(asked, RenderUpdateImpact::NONE, "on its way");
+    let asked = change(&mut run, &|node| settled_at(node, TrackTime::REST));
+    assert_eq!(asked, RenderUpdateImpact::PAINT);
+    assert_eq!(tracks(&run), []);
+    let fills = run.draw_list().rects();
+    assert_eq!(
+        fills.iter().map(|(_, color)| *color).collect::<Vec<_>>(),
+        [Color::BLUE]
+    );
+    let again = change(&mut run, &|node| {
+        node.update(&mut stated(Some(track.clone())))
+    });
+    assert_eq!(again, RenderUpdateImpact::NONE, "drawn to its end once");
+}
+
 fn harness_animated_decorated_box_releases_proxy_after_tree_drop() {
     let controller = ticking_controller(100, 0.5);
     let parent: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller);
@@ -9821,7 +9932,8 @@ fn harness_container_paints_its_colours_behind_its_child() {
         .with_margin(EdgeInsets::all(2.0))
         .with_padding(EdgeInsets::all(3.0));
     let run = RenderTester::mount(
-        box_node(container).child(box_node(RenderColoredBox::blue(40.0, 40.0)).label("child")),
+        box_node(Mounted::new(container))
+            .child(box_node(RenderColoredBox::blue(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
     .run_frame();
@@ -11919,7 +12031,7 @@ fn harness_toolbar_items_hide_what_does_not_fit_behind_the_button() {
     assert_descendant_properties(
         &run.render_snapshot(),
         "RenderToolbarItems",
-        &["expanded", "text_direction"],
+        &["expanded", "text_direction", "row_height"],
     );
     assert_eq!(
         run.render_snapshot()
@@ -11930,6 +12042,62 @@ fn harness_toolbar_items_hide_what_does_not_fit_behind_the_button() {
         Ok(3),
         "how many items the layout put in the row is a fact of the node"
     );
+}
+
+/// The row's height caps its children, whatever they ask for; the column gives them all of it,
+/// and an expanded toolbar whose items all fit is still a row.
+fn harness_toolbar_items_a_row_is_capped_and_a_column_is_not() {
+    let asks = |label: &'static str, width: f64| {
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::new(width, f64::INFINITY, 48.0, f64::INFINITY),
+        )))
+        .label(label)
+    };
+    let tester = |row_height: f64, expanded: bool, max_width: f64| {
+        RenderTester::mount(
+            box_node(
+                RenderToolbarItems::new(ToolbarItemsSplit::new())
+                    .with_row_height(row_height)
+                    .with_expanded(expanded),
+            )
+            .child(asks("a", 30.0))
+            .child(asks("b", 30.0))
+            .child(asks("c", 30.0))
+            .child(asks("more", 10.0)),
+        )
+        .with_constraints(BoxConstraints::new(0.0, max_width, 0.0, 200.0))
+    };
+    // The cap, whether expanded, the room, and the height of the toolbar.
+    for (row_height, expanded, max_width, height) in [
+        (44.0, false, 70.0, 44.0),
+        (44.0, false, 200.0, 44.0),
+        (44.0, true, 70.0, 96.0),
+        (44.0, true, 200.0, 44.0),
+        (60.0, false, 70.0, 48.0),
+        (f64::INFINITY, false, 70.0, 48.0),
+        (f64::NAN, false, 70.0, 48.0),
+        (-1.0, false, 70.0, 48.0),
+        // The first item gives up the button's room, and keeps the row's height.
+        (44.0, false, 35.0, 44.0),
+    ] {
+        let mut run = tester(row_height, expanded, max_width).run_frame();
+        let case = format!("a row of {row_height}, expanded {expanded}, in {max_width}");
+        let root = run.root();
+        assert_eq!(run.box_geometry(root).height, height, "{case}");
+        let constraints = BoxConstraints::new(0.0, max_width, 0.0, 200.0);
+        assert_eq!(run.dry_layout(root, constraints).height, height, "{case}");
+        assert_eq!(run.max_intrinsic_height(root, max_width), height, "{case}");
+    }
+
+    let mut run = tester(f64::INFINITY, false, 70.0).run_frame();
+    let root = run.root();
+    flui_rendering::testing::update_render_object::<RenderToolbarItems>(
+        run.owner_mut(),
+        root,
+        |object| object.set_row_height(44.0),
+    );
+    run.pump();
+    assert_eq!(run.box_geometry(root).height, 44.0, "a new cap lays out");
 }
 
 /// Every command stays reachable: a first item too wide beside the button
@@ -18082,6 +18250,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     layout_geometry,
     lazy_demand,
     live_paint,
+    native_view,
     mesh_gradient,
     one_child_boxes,
     overflow_bar,
@@ -20078,6 +20247,10 @@ fn family_text_and_image() {
                 harness_paragraph_in_another_size_changes_its_semantics_too,
             ),
             (
+                "a_weight_adjustment_past_the_largest_is_set_once",
+                harness_a_weight_adjustment_past_the_largest_is_set_once,
+            ),
+            (
                 "paragraph_paints_its_selection_behind_the_glyphs",
                 harness_paragraph_paints_its_selection_behind_the_glyphs,
             ),
@@ -20353,6 +20526,10 @@ fn family_clips_and_effects() {
             (
                 "animated_decorated_box_releases_proxy_after_tree_drop",
                 harness_animated_decorated_box_releases_proxy_after_tree_drop,
+            ),
+            (
+                "animated_decorated_box_states_its_track_until_it_settles",
+                harness_animated_decorated_box_states_its_track_until_it_settles,
             ),
             (
                 "animated_inset_clips_a_child_outside_its_box",
@@ -20875,6 +21052,10 @@ fn family_multi_child() {
             (
                 "toolbar_items_keep_every_command_reachable",
                 harness_toolbar_items_keep_every_command_reachable,
+            ),
+            (
+                "toolbar_items_a_row_is_capped_and_a_column_is_not",
+                harness_toolbar_items_a_row_is_capped_and_a_column_is_not,
             ),
         ],
     );
@@ -21439,6 +21620,14 @@ fn family_sliver_layout_builder() {
                 sliver_layout_builder::harness_sliver_layout_builder_unbuilt_holds_the_range_over_every_pass,
             ),
             (
+                "layout_builder_unbuilt_holds_the_range_over_every_pass",
+                sliver_layout_builder::harness_layout_builder_unbuilt_holds_the_range_over_every_pass,
+            ),
+            (
+                "layout_builder_unbuilt_in_a_box_of_a_fixed_size_holds_no_range",
+                sliver_layout_builder::harness_layout_builder_unbuilt_in_a_box_of_a_fixed_size_holds_no_range,
+            ),
+            (
                 "sliver_constraints_report_the_logical_scroll_direction",
                 sliver_layout_builder::harness_sliver_constraints_report_the_logical_scroll_direction,
             ),
@@ -21565,6 +21754,35 @@ fn family_sliver_decorated() {
             (
                 "decorated_sliver_follows_the_constraints_over_a_degraded_child",
                 sliver_decorated::harness_decorated_sliver_follows_the_constraints_over_a_degraded_child,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_native_view() {
+    run_family(
+        "native_view",
+        &[
+            (
+                "native_view_is_a_hole_over_what_stands_in_for_it",
+                native_view::harness_native_view_is_a_hole_over_what_stands_in_for_it,
+            ),
+            (
+                "native_view_takes_the_pointer_and_the_screen_reader_from_its_stand_in",
+                native_view::harness_native_view_takes_the_pointer_and_the_screen_reader_from_its_stand_in,
+            ),
+            (
+                "native_view_has_the_presses_nothing_over_it_takes",
+                native_view::harness_native_view_has_the_presses_nothing_over_it_takes,
+            ),
+            (
+                "native_view_has_a_bounded_number_of_parts",
+                native_view::harness_native_view_has_a_bounded_number_of_parts,
+            ),
+            (
+                "native_view_has_no_press_its_ancestors_keep",
+                native_view::harness_native_view_has_no_press_its_ancestors_keep,
             ),
         ],
     );
@@ -22196,6 +22414,10 @@ fn family_paragraph_overflow() {
             (
                 "paragraph_clips_the_blanks_that_show",
                 paragraph_overflow::harness_paragraph_clips_the_blanks_that_show,
+            ),
+            (
+                "paragraph_places_a_cut_link_by_what_is_shown",
+                paragraph_overflow::harness_paragraph_places_a_cut_link_by_what_is_shown,
             ),
             (
                 "paragraph_opens_a_link_by_its_glyphs_alone",
@@ -23113,7 +23335,7 @@ fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations
         TextSpan::new("> ").with_child(TextSpan::new(text)),
         TextDirection::Ltr,
     )
-    .with_wrap(false);
+    .with_wrap(TextWrap::NoWrap);
     let _ = paragraph.set_selection_color(Color::BLUE);
     let links = [LayerLink::new(), LayerLink::new()];
     let select = |p: &mut RenderParagraph, range: Option<std::ops::Range<usize>>| {
@@ -23465,6 +23687,10 @@ fn family_mesh_gradient() {
             (
                 "mesh_gradient_paints_again_for_another_mesh",
                 mesh_gradient::harness_mesh_gradient_paints_again_for_another_mesh,
+            ),
+            (
+                "animated_mesh_gradient_states_its_mesh_and_its_track",
+                mesh_gradient::harness_animated_mesh_gradient_states_its_mesh_and_its_track,
             ),
         ],
     );

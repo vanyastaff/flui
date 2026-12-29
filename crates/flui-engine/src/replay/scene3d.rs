@@ -12,10 +12,12 @@
 mod ahead;
 mod batches;
 mod bindings;
+mod cutouts;
 mod dfg;
 mod environments;
 #[cfg(all(test, feature = "testing"))]
 pub(crate) use dfg::sample_dfg;
+mod card_batches;
 mod cards;
 mod frame_data;
 mod instances;
@@ -28,6 +30,8 @@ mod pbr;
 mod pipelines;
 mod recording;
 mod resources;
+mod shadow_atlas;
+mod shadows;
 mod uniforms;
 mod visibility;
 
@@ -55,7 +59,6 @@ use crate::{
     },
 };
 
-const SHADOW_MAP_SIZE: u32 = 1024;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The WBOIT accumulation target: the weighted premultiplied colour summed in
 /// `rgb`, and in `a` how much of what is behind still shows.
@@ -173,7 +176,7 @@ impl GpuReplay {
                     card_surfaces,
                     cards,
                 },
-            ) => ResolvedImage::Pooled(self.render_card_scene3d_to_transient(
+            ) => ResolvedImage::Pooled(self.render_card_scene3d(
                 group,
                 card_surfaces,
                 cards,
@@ -212,6 +215,7 @@ impl GpuReplay {
                     clip: op.clip.as_ref(),
                     scissor: op.scissor,
                     foreground_is_coverage: false,
+                    never_clamps: false,
                 },
                 ctx,
                 target,
@@ -369,20 +373,21 @@ pub(super) struct ColorTexture {
     /// Whether its colours are multiplied by their alpha, or every texel is opaque: the sampler
     /// then interpolates them without the colour of a transparent texel.
     pub(super) is_premultiplied: bool,
+    /// Whether the levels after the first hold how much of a cut-out is there.
+    pub(super) holds_shares: bool,
 }
 
-/// The texture of `image` as a colour, `None` where it did not load: the one an image shader
-/// tiles, premultiplied but where the texels cannot be (ADR-0501 §1).
+/// The texture of `key` as a colour, `None` where it did not load: the one an image shader tiles,
+/// premultiplied but where the texels cannot be (ADR-0501 §1), or what else a material asks for.
 pub(super) fn load_color_texture(
     resources: &mut GpuResources,
-    image: &Image,
+    key: TextureKey,
 ) -> Option<ColorTexture> {
-    load_whole(resources, TextureKey::standalone(image, true), |cached| {
-        ColorTexture {
-            view: cached.view.clone(),
-            range: cached.range.clone(),
-            is_premultiplied: cached.route() == TexelRoute::Sampled,
-        }
+    load_whole(resources, key, |cached| ColorTexture {
+        view: cached.view.clone(),
+        range: cached.range.clone(),
+        is_premultiplied: cached.route() == TexelRoute::Sampled,
+        holds_shares: cached.holds_shares,
     })
 }
 

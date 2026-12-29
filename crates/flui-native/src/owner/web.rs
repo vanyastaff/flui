@@ -350,6 +350,9 @@ pub struct CanvasRef {
     pub(crate) slots: HostSlots,
     /// Whether the canvas's registration accepts.
     pub(crate) accepting: Accepting,
+    /// The canvas's listeners that a pointer brings, which the text input's
+    /// join.
+    pub(crate) heard: Rc<listener::HeardOnCanvas>,
     /// The key route the canvas's input keeps, which a key the editor takes
     /// reaches the window by.
     pub(crate) keys: Rc<dyn CanvasKeys>,
@@ -358,6 +361,8 @@ pub struct CanvasRef {
     /// The field the semantics host mirrors where the tree's focus is, which
     /// the text input edits through.
     pub(crate) field: Rc<FocusedField>,
+    /// What the `id`s of the native views' elements begin with.
+    pub(crate) views: Rc<str>,
 }
 
 impl std::fmt::Debug for CanvasRef {

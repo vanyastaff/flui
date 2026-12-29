@@ -4,15 +4,15 @@ use crate::{
     device::RenderTarget,
     error::{Error, Result},
     filters::advanced_blend::{AdvancedBlendOp, flush_advanced_layer},
-    pipelines::variants::{coverage_must_not_fold, needs_portable},
+    pipelines::variants::needs_portable,
     pixel_space::RootRect,
     record::{
-        blur_plan::Texels,
         clip_chain::{ClipChain, ClipForm},
         clip_slot::ClipSlot,
         command_ir::{GroupClip, ScissorRect},
         instancing::TextureInstance,
         lens::PaneLens,
+        texel_map::TexelMap,
         texel_read::TexelRead,
     },
     resources::uniform_pool::RingBlock,
@@ -34,6 +34,8 @@ pub(crate) struct GroupCompositeSpec<'a> {
     pub clip: Option<&'a GroupClip>,
     pub scissor: crate::record::command_ir::ScissorRect,
     pub foreground_is_coverage: bool,
+    /// Whether the sum of a `Plus` stays in range, so that its coverage folds into the source.
+    pub never_clamps: bool,
 }
 
 impl GpuReplay {
@@ -56,6 +58,7 @@ impl GpuReplay {
             clip,
             scissor,
             foreground_is_coverage,
+            never_clamps,
         } = spec;
         let unclipped = ClipChain::default();
         let chain = clip.map_or(&unclipped, |clip| &clip.chain);
@@ -76,8 +79,11 @@ impl GpuReplay {
         let sources = BlendSources::of(ctx.device);
         let is_cut = matches!(form, ClipForm::Slot | ClipForm::Mask);
         let reads_destination = !sources.draws_in_place(mode)
-            || (foreground_is_coverage && coverage_must_not_fold(mode))
-            || (is_cut && chain.has_antialias() && needs_portable(ctx.device, mode));
+            || (foreground_is_coverage && crate::shaders::keys::coverage_must_not_fold(mode))
+            || (is_cut
+                && chain.has_antialias()
+                && !never_clamps
+                && needs_portable(ctx.device, mode));
         let form = match form {
             ClipForm::Slot if reads_destination => ClipForm::Mask,
             form => form,
@@ -181,7 +187,7 @@ impl GpuReplay {
     /// no segment follows it.
     pub(crate) fn composite_pane(
         &mut self,
-        (texture, held): (&wgpu::TextureView, Texels),
+        (texture, held): (&wgpu::TextureView, TexelMap),
         lens: &PaneLens,
         (output, reads): (Rect<f64>, Rect<f64>),
         (clip, scissor): (&GroupClip, ScissorRect),

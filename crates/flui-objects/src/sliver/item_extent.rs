@@ -63,8 +63,9 @@ impl ItemExtentDimensions {
 /// dimensions while [`depends_on_dimensions`](Self::depends_on_dimensions) answers true. An
 /// item a smaller count removes is asked again when a larger count adds it back.
 ///
-/// An answer must be finite and not negative. Any other answer fails the layout with a
-/// contract violation, and the index and the answer go to a `tracing` error event.
+/// An answer must be finite and not negative. Any other answer fails the layout with
+/// [`RenderError::RefusedExtent`](flui_rendering::RenderError::RefusedExtent), which names the
+/// index and the answer.
 pub trait ItemExtentDelegate: Any + fmt::Debug {
     /// The main-axis extent of the item at `index`, in logical pixels.
     fn extent(&self, index: usize, dimensions: &ItemExtentDimensions) -> f64;
@@ -82,13 +83,13 @@ pub trait ItemExtentDelegate: Any + fmt::Debug {
 }
 
 /// An authored source of extents, as the shared walk asks it: the answer for an index, and the
-/// refusal a layout fails with when that answer is not finite or is negative.
+/// render object a refused answer is charged to.
 pub(crate) trait ExtentAnswers {
     /// The main-axis extent of the item at `index`, in logical pixels.
     fn extent(&self, index: usize, dimensions: &ItemExtentDimensions) -> f64;
 
-    /// The render object whose layout a refused answer fails, and why it fails.
-    fn refusal(&self) -> (&'static str, &'static str);
+    /// The render object whose layout a refused answer fails.
+    fn owner(&self) -> &'static str;
 }
 
 /// A varied-extent list's delegate as an [`ExtentAnswers`].
@@ -99,14 +100,10 @@ impl ExtentAnswers for ItemAnswers<'_> {
         self.0.extent(index, dimensions)
     }
 
-    fn refusal(&self) -> (&'static str, &'static str) {
-        ("RenderSliverVariedExtentList", REFUSED_EXTENT)
+    fn owner(&self) -> &'static str {
+        "RenderSliverVariedExtentList"
     }
 }
-
-/// Why an answer of the delegate was refused: it was not finite, or it was negative.
-pub(crate) const REFUSED_EXTENT: &str =
-    "its item extent delegate answered an extent that is not finite or is negative";
 
 /// The answer of `answers` for `index`, or the refusal of one that is not finite or is
 /// negative, charged to the render object `answers` names.
@@ -119,14 +116,9 @@ pub(crate) fn asked_extent(
     if extent.is_finite() && extent >= 0.0 {
         return Ok(extent);
     }
-    let (owner, refused) = answers.refusal();
-    tracing::error!(
-        owner,
+    Err(flui_rendering::RenderError::RefusedExtent {
+        render_object: answers.owner(),
         index,
         extent,
-        "an authored extent is not finite or is negative"
-    );
-    Err(flui_rendering::RenderError::contract_violation(
-        owner, refused,
-    ))
+    })
 }

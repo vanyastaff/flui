@@ -800,11 +800,12 @@ crate's tests for a type that keeps a record without running the shared row.
 ### A transform states whether it is moving
 
 **Rule:** a transform states its motion with its matrix (ADR-0425 §2): `Moving`
-while a run or a gesture holds it, `AtRest` otherwise. `transform_owns_layer`
-(`layout/transform.rs`) is the one owner of the fork between a layer and a
-plain child offset, and `RenderTransform` and `RenderContainer`
-answer through it. A child shown by a `present` hook (ADR-0521 §6) is at rest and follows the
-same rule. A translation at rest is a child offset,
+while a run or a gesture holds it, `AtRest` otherwise. `PaintTransform::needs_layer`
+(`crates/flui-rendering/src/traits/paint_effects.rs`) is the one owner of the fork between a layer
+and a plain move, which `RenderObject::own_move` reports to the paint walk: `RenderTransform` and
+the hook `transform` of `RenderContainer` (ADR-0521 §6) answer through it, and
+`RenderAnimatedTransform` keeps a layer for a translation at rest too. A child shown by a `present`
+hook is at rest and follows the same rule. A translation at rest is a child offset,
 with no layer, so a static `Transform.translate` costs nothing. A moving
 translation keeps a layer, because without one each frame repaints the moved
 subtree. Neither a collapsed matrix nor the identity is ever a layer.
@@ -865,7 +866,7 @@ of the motion, so the enclosing boundary is painted once as a motion starts and 
 step of that reach differs, and never between
 (`harness_animated_blur_states_its_sample_and_its_track`).
 `RenderAnimatedBackdropBlur` reads its strength alike and records a backdrop scope in its paint, so it is stated and settled by a
-paint of the boundary, and at zero reads no backdrop (`harness_animated_backdrop_blur_states_its_sample_and_its_track`).
+paint of the boundary, and with no lens reads no backdrop at zero (`harness_animated_backdrop_blur_states_its_sample_and_its_track`).
 `RenderAnimatedClip` does it for the sides and the corners it cuts its child to (`InsetClip`), by arcs or by a superellipse; both blurs
 and it keep the value, the track and its settling in a `Tracked` field (`harness_animated_clip_states_its_sample_and_its_track`).
 
@@ -1178,10 +1179,9 @@ else about the walk differs between the sources.
   with `set_measured`. The resident is laid out tight on the main axis at the
   stored extent, read back with `Virtualizer::extent_of`, never recovered as the
   difference of two offsets and never replaced by the child's size, so a stand-in
-  changes no extent either. A refused answer is a contract violation: the layout
-  pipeline poisons the list and serves its last committed geometry, and the
-  index and the answer go to a `tracing` error event
-  ([gaps](../../docs/gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)).
+  changes no extent either. A refused answer is a `RenderError::RefusedExtent`, which
+  names the index and the answer: the layout pipeline poisons the list and serves
+  its last committed geometry.
 
 The delegate reads `ItemExtentDimensions`, the viewport's main-axis extent and
 the cross-axis extent. The scroll offset and the extent of the slivers before
@@ -1286,8 +1286,7 @@ else of the tree.
   whose default answers nowhere), and the settlement follows it there. Extents
   are asked as the varied-extent list asks them
   (`EAGER_EXTENT_LIMIT`, the same refusal of an answer that is not finite or is
-  negative, charged to `RenderTreeSliver`;
-  [gaps](../../docs/gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)).
+  negative, charged to `RenderTreeSliver`).
 - **A reveal moves rows without changing the index.** `set_reveals` takes up to
   `MAX_TREE_REVEALS` (32) blocks, each a range of rows and an animation of the
   fraction it shows; the rest are shown whole. A block's hidden extent is

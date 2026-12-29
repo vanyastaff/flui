@@ -82,7 +82,7 @@ grep -rhoE '^(abstract |base |final |sealed |interface |mixin )*class Render[A-Z
 | No object needed | 1 | `RenderProxyBox`: a base class Dart can instantiate. A FLUI proxy implements the trait and has no base object |
 | Covered by a different design | 7 | `RenderBlockSemantics`, `RenderPerformanceOverlay`, `RenderSemanticsGestureHandler`, `RenderNestedScrollViewViewport`, `RenderSliverOverlapAbsorber`, `RenderSliverOverlapInjector`, `RenderTapRegionSurface` (R18) |
 | Absent, built by this spec | 7 | `RenderSliverClipRect`, `RenderSliverClipRRect` (R3), `RenderDecoratedSliver` (R4), `RenderSliverVariedExtentList` (R5), `RenderTreeSliver` (R6), `RenderTapRegion` (R12), `RenderListWheelViewport` (R15) |
-| Absent, waiting for an owner decision | 5 | `RenderAndroidView`, `RenderUiKitView`, `RenderAppKitView`, `PlatformViewRenderBox`, `RenderWebImage` (R17) |
+| Absent, built by ADR-0577 as one object, `RenderNativeView` | 5 | `RenderAndroidView`, `RenderUiKitView`, `RenderAppKitView`, `PlatformViewRenderBox`, `RenderWebImage` (R17) |
 
 The abstract `RenderTwoDimensionalViewport` is outside the count and inside the scope (R16), and
 so are the render objects Flutter keeps private behind public widgets
@@ -116,7 +116,7 @@ Two tiers. Tier A is Flutter parity, in the order the tasks build it:
 6. tap regions (R12);
 7. inline children in `RenderParagraph` and `RenderEditable` (R13, R14);
 8. the list wheel and the two-axis viewport (R15, R16);
-9. native views, which wait for an owner decision (R17);
+9. native views, host by host (R17, ADR-0577);
 10. the record of what stays covered by a different design (R18).
 
 Tier B is beyond Flutter (R19–R26): geometry and visibility observers, sticky rows in lazy lists,
@@ -373,10 +373,8 @@ Flutter's record:
   scenario; it is not the bound on an unbounded window.
 - After an eager layout, or a layout of the window, a layout costs O(log n) in the item count
   plus the items in the window, not O(n). Restoring a scroll offset costs the same.
-- A non-finite or negative answer fails the layout with a contract violation, not a panic and
-  not a published geometry; the error names no index
-  ([gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)),
-  and the index and the answer go to a `tracing` error event.
+- A non-finite or negative answer fails the layout with an error, not a panic and
+  not a published geometry; the error names the item and its answer.
 - A row of zero extent takes no room, so it is never built, and the number of answers one
   layout asks over a run of zero extents is bounded.
 - Extents that are known only by laying an item out are not this list's job: `SliverList`
@@ -1169,10 +1167,9 @@ hit testing):
 ### R17. A native view sits in the UI
 
 `RenderAndroidView`, `RenderUiKitView`, `RenderAppKitView`, `PlatformViewRenderBox` and
-`RenderWebImage` in Flutter. In FLUI this is the open gap "No native views inside the UI (web
-view, map, video)" ([gaps.md](../../../gaps.md)), which says it needs an owner decision.
-
-This spec does not decide it. It requires, before any code:
+`RenderWebImage` in Flutter. The owner decided for them on 2026-12-29, and
+[ADR-0577](../../../adr/ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md)
+says how. This spec required, before any code:
 
 - the owner's decision that native views enter the contract, and for which hosts;
 - the ADR named in the design, which decides how a native view sits in the scene, composites

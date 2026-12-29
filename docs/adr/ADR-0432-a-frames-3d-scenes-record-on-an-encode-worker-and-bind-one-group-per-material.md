@@ -96,7 +96,7 @@ the replaying thread once the frame's other recordings are placed.
 A prepared scene's live surfaces stay out of the layer pool until the split (`held_live`), since
 every buffer after it runs after the recordings that sample them; a scene recorded in place
 releases only the surfaces it added. Its resolved texture stays with the replay until the walk
-composites it. The shadow map and the depth and MSAA attachments are shared by every scene of the
+composites it. A shadow atlas and the depth and MSAA attachments are shared by every scene of the
 frame; their buffers run one after another and each pass clears what it writes first.
 
 ### §3 One bind group per material

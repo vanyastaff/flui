@@ -6,7 +6,7 @@ name: CI
 # something was merged since the last green one, and on a manual run: the nested,
 # feature-gated and compile-fail suites, wasm32, the platform typechecks, the
 # sizes, miri (ADR-0375, ADR-0484, ADR-0493); perf.yml holds the perf baselines
-# on request. This
+# over main every night and on request (ADR-0572). This
 # workflow compiles no other target for a pull request: what a change breaks there
 # shows in main's full lane, and nightly-platforms.yml runs each host's suites.
 # advisories.yml checks the RustSec database daily.
@@ -343,15 +343,7 @@ jobs:
       # requests can each take "the next free one" and both merge green.
       - name: No two ADRs share a number
         if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          numbers=$(git ls-files 'docs/adr/ADR-*.md' | sed -n 's|^docs/adr/ADR-\([0-9]\{4\}\).*|\1|p')
-          [ -n "$numbers" ] || { echo "::error::docs/adr holds no record"; exit 1; }
-          if dups=$(sort <<< "$numbers" | uniq -d | grep .); then
-            echo "::error::ADR numbers used more than once: $(tr '\n' ' ' <<< "$dups")"
-            git ls-files 'docs/adr/ADR-*.md' | grep -F -f <(sed 's/^/ADR-/; s/$/-/' <<< "$dups")
-            exit 1
-          fi
+        run: tools/adr-numbers.sh
 
       # A compile_fail doctest passes on any compile error, a typo or a moved
       # path included: stable rustdoc does not check the code after
@@ -454,6 +446,7 @@ jobs:
           actionlint || failed=1
           tools/main-runs.test.sh || failed=1
           tools/pull-request-runs.test.sh || failed=1
+          tools/perf-culprit.test.sh || failed=1
           tools/pull-request-runs.sh --check || failed=1
           exit "$failed"
 
@@ -661,7 +654,7 @@ jobs:
     # The readbacks have no part of their own, which would compile wgpu three
     # times, 9 minutes of it (2026-12-23): `-p flui-engine` and `-p flui` each
     # resolve its features apart from the workspace.
-    # The perf scenarios run in perf.yml, on request only.
+    # The perf scenarios run in perf.yml, over main every night and on request (ADR-0572).
     strategy:
       fail-fast: false
       matrix:
@@ -858,7 +851,7 @@ jobs:
       # in test-nested and test-trybuild. nextest gives each test its own
       # process, so a test that mutates a genuinely process-global resource
       # needs a lock scoped to its module (AGENTS.md). The perf binaries run
-      # only in perf.yml, on request (ADR-0396 §2), and the wide lane leaves
+      # only in perf.yml, nightly and on request (ADR-0572), and the wide lane leaves
       # out the driver's `x11_desktop::`, `orca::` and `input_methods::` cases, which
       # the full lane runs. What the "GPU readbacks" and "Goldens" steps below run is left to
       # them. The two parts split each run by nextest's count partition.

@@ -6,6 +6,7 @@
 - **Revised:** 2026-12-25: §1's op carries no mapping to the root, which was the identity in every one (ADR-0102 §3).
 - **Revised:** 2026-12-28: §1's op holds the tiles the path cache keeps for the path, and triangles for
   what those refuse, so the mask of §2 is anti-aliased and §3 has a pipeline for each.
+- **Revised:** 2026-12-29: §2, the shadows one segment shows share their passes, and it draws their composites
 - **Superseded-by:** [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md) for §2 the graph the passes join (the frame graph) and the tile (a transient of that graph)
 - **Superseded-by:** [ADR-0545](ADR-0545-a-draws-blur-is-measured-in-its-own-space-and-the-map-carries-it-whole.md)
   for §1's deviation of each axis and §2's two axis passes, where a blur leans across the device's axes:
@@ -103,10 +104,10 @@ cache, as no chunk that opens a draw item of its own is.
 
 ### §2 Replay
 
-`GpuReplay::render_path_shadow` plans a `ShadowTile`, each of whose reach, texel, sigma in texels
+The lowering of the frame plans a `ShadowTile`, each of whose reach, texel, sigma in texels
 and tap radius is per axis: the shadow's bounds grown along each axis by its reach
-(`ceil(3 sigma) + 1`) and cut by the attachment and the scissor, moved back to the silhouette and
-padded by the reach again, so every tap of a visible pixel lies in the tile and a texel past it is
+(`ceil(3 sigma) + 1`) and cut by the attachment and the scissor, and padded by the reach again
+up to what the blur reaches (and a texel more where that is coarser than a pixel), so every tap of a visible pixel lies in the tile or on a texel that is
 zero. An axis whose sigma is above `MAX_SIGMA_TEXELS` (8) runs at a coarser texel, a whole number
 of device pixels, as does a tile past the device's texture limit, so a pass takes at most 49 taps.
 The pass across blurs at the x sigma and texel, the pass down at the y ones
@@ -117,11 +118,14 @@ filter `RenderGraph`:
 |---|---|---|---|
 | mask | `Render2d` | the silhouette's tiles and their sheet, or its triangles | `R8Unorm` transient |
 | blur across | `Filter` | mask | `R8Unorm` transient |
-| blur down | `Filter` | blur across | the tile (imported, exported) |
+| blur down | `Filter` | blur across | the sheet the segment shows, a transient of the frame's format |
 
-The two transients come from the layer pool and alias; the graph gives each write its load and
-store. The tile holds premultiplied white times coverage, and `composite_group_texture`
-draws it at the offset, tinted by the colour, under the recorded clip and scissor.
+The shadows one segment shows take these passes together, their tiles side by side in a sheet
+([ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md) §4).
+The transients come from the layer pool and alias; the graph gives each write its load and
+store. The tile holds premultiplied white times coverage. A quad of the segment around the shadow
+shows it at the offset, tinted by the colour, under the recorded clip and scissor; `composite_group_texture`
+draws one that a mask cuts, or that the blender cannot mix by its mode as coverage (ADR-0429 §4).
 
 ### §3 Pipelines
 
@@ -138,7 +142,7 @@ outruns the warm-up builds it through `PipelineDevice::on_frame` and counts it.
   composite does not read, and a wide blur costs a bounded number of taps.
 - Good, because a warm frame allocates nothing and builds no pipeline: the buffers are recycled,
   the transients pooled, and the pipelines prebuilt.
-- Bad, because a path shadow is three passes and a composite where the copies were one batch, and
+- Bad, because the path shadows of a segment are three passes where the copies were one batch, and
   its chunk is recorded again each frame. No frame time has been measured on any device.
 - Bad, because a path the tiles refuse, and one drawn without anti-aliasing, whose tiles have whole pixels,
   keep a mask of whole texels:
@@ -164,7 +168,7 @@ outruns the warm-up builds it through `PipelineDevice::on_frame` and counts it.
 - `shape_shadow_readback::a_wide_path_blur_samples_each_axis_at_its_own_texel`: the tiles are cut for a
   coarser texel.
 - `shader_tiles_readback::a_shaded_or_a_blurred_path_has_its_tiles_in_a_frame_of_triangles`.
-- `replay::path_shadow::tests`: the tile's padding, cut, refusal of non-finite input and coarser
+- `replay::path_shadow::tests`: the tile's bounds, cut, refusal of non-finite input and coarser
   texel.
 - `warm_frame_allocations` records a path shadow and asserts no allocation and no pipeline build;
   `building_every_deferred_pipeline_leaves_none_to_build` and the warm-up tests count the entry.
@@ -203,5 +207,5 @@ outruns the warm-up builds it through `PipelineDevice::on_frame` and counts it.
 
 - Vello draws a blurred rounded rectangle analytically (`blurred_rounded_rect.rs`) and has no
   blurred arbitrary path; it is the analytic instance's counterpart, not this one's.
-- The cost per shadow is three render passes and a composite over a tile of the shadow's visible
+- The cost per shadow is a tile in three render passes, which it shares, and a quad over the shadow's visible
   part plus `2 × (ceil(3 sigma) + 1)` texels on each axis; no device has timed it.

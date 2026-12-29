@@ -18,11 +18,18 @@ pub(crate) enum Feature {
     Follower,
     /// An annotated region.
     Annotation,
+    /// A native view (ADR-0577).
+    NativeView,
 }
 
 impl Feature {
-    pub(crate) const ALL: [Self; 4] =
-        [Self::Closure, Self::Track, Self::Follower, Self::Annotation];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Closure,
+        Self::Track,
+        Self::Follower,
+        Self::Annotation,
+        Self::NativeView,
+    ];
 }
 
 /// The nodes whose content holds one of each [`Feature`], by slot, attached or not.

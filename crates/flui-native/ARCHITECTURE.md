@@ -651,8 +651,8 @@ trait depends on `flui-platform` instead.
   each parser of foreign bytes to its fuzz target). A child
   file is a module's tests, the mechanism of one OS object
   (`drag::windows::com`, OLE's COM objects), or a split past 3 000 lines. A
-  position a platform does not have is `Absent`: drag on
-  iOS, accessibility on the Web,
+  position a platform does not have is `Absent`: accessibility on
+  the Web.
   Android's clipboard is `ClipboardManager`, reached
   through JNI from the clipboard's thread.
 
@@ -3986,19 +3986,22 @@ as the chain is full.
 
 ### A Win32 window composes its swap chains from a thread of its own
 
-**Rule:** a window's DirectComposition tree lives on one thread for its whole life, and what asks for a
-layer or shows one talks to that thread.
+**Rule:** a window's DirectComposition tree lives on one thread for its whole life, and what shows a
+layer or moves a native view talks to that thread.
 
 **Context:** a DX12 window goes from one swap chain to the next through layers
 ([ADR-0500](../../docs/adr/ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md)). The raster
 slot holds them and may run on any thread, while the tree's COM interfaces are not `Send` and ADR-0323
 §3 lets the list of `unsafe impl Send` only shrink.
 
-**Choice:** `window::windows::layers::WindowLayers`, the host's `SurfaceLayers`, is a channel to a
-thread `flui-window-layers` that owns the tree. A layer is a surface handle, which any thread makes and
-which goes to that thread to be shown; `show` returns once the commit is made. A window has one tree at
-a time, since DirectComposition takes one target for a window, and dropping the layers joins the thread,
-so the next tree finds the window free.
+**Choice:** `window::windows::layers::Composition`, one for a window and one for a popup, is a channel to
+a thread `flui-window-layers` that owns the tree and ends with it. `WindowLayers`, the host's
+`SurfaceLayers`, is the renderer's hold on it. A layer is a surface handle, which any thread makes and
+which goes to that thread to be shown; `show` returns once the commit is made. The visuals of the native
+views ([ADR-0577](../../docs/adr/ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md)
+§4) are under the layer in the same tree, and `show` places them in the same commit. A window has one
+tree at a time, since DirectComposition takes one target for a window: dropping the layers takes the
+tree out of the window before it returns, so the next one finds the window free.
 
 **Rejected:** the tree on the window's own thread, which a raster thread would wait for inside a modal
 size loop; and an `unsafe impl Send` over interfaces Microsoft calls thread-safe.

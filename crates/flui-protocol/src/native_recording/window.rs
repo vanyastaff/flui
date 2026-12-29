@@ -274,6 +274,16 @@ pub struct Capabilities {
         )
     )]
     pub menu_bar: Capability,
+    /// Showing views of the system, a web page or a map, inside its interface; read as
+    /// [`menu_bar`](Self::menu_bar) is.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "Capability::platform_absence",
+            skip_serializing_if = "Capability::is_platform_absence"
+        )
+    )]
+    pub native_views: Capability,
     /// Reporting that its frames reached the screen.
     pub reports_presentation: Capability,
     /// Reporting where the soft keyboard covers it; a recording made before

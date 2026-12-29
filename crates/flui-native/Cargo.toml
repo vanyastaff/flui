@@ -112,6 +112,11 @@ windows = { workspace = true, features = [
     # The layers a window's swap chains go on (`window::windows::layers`,
     # ADR-0500).
     "Win32_Graphics_DirectComposition",
+    # The colour under its native views (`window::windows::backing`,
+    # ADR-0577).
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
     # The system font fallback, `IDWriteFontFallback::MapCharacters`
     # (`fonts::windows`, ADR-0271 §3).
     "Win32_Graphics_DirectWrite",
@@ -165,6 +170,8 @@ windows = { workspace = true, features = [
 # `#[implement]` (the COM objects the text services hand TSF) expands to
 # `::windows_core` paths.
 windows-core = { workspace = true }
+# The transform of a native view (`window::windows::layers`).
+windows-numerics = { workspace = true }
 # One instance per session: the first instance serves a named pipe on the
 # IO runtime, and a later launch writes its frame to it. `net` is tokio's named
 # pipes (with `mio` and `socket2`, which the Linux graph already has).
@@ -227,6 +234,8 @@ objc2-app-kit = { workspace = true, features = [
     "NSAccessibility",
     "NSWorkspace",
     "NSScreen",
+    # What a native view shows before its first picture (ADR-0577 §4).
+    "NSBox",
     "NSPasteboard",
     # Drops on a window (`drag::apple`).
     "NSDragging",
@@ -546,6 +555,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSUserActivity",
     # An expiring clipboard item's expiration date.
     "NSDate",
+    # A drop: its items' providers and their loads.
+    "NSError",
+    "NSItemProvider",
+    "NSProgress",
 ] }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIFont",
@@ -594,9 +607,16 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIWindowSceneGeometryPreferencesIOS",
     "UITouch",
     "UIView",
+    # Whether a native view's field is edited (ADR-0577 §6).
+    "UITextField",
+    "UITextView",
     "UIViewController",
     "UIWindow",
     "UIPasteboard",
+    # Drops (`drag::apple::ios`).
+    "UIDragItem",
+    "UIDragSession",
+    "UIDropInteraction",
     "UIColor",
     # `UIUserInterfaceIdiom`: whether the device shows a pointer.
     "UIDevice",
@@ -1083,7 +1103,8 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
 ] }
 # The AppKit activation case finds its other application by process id
 # (`NSRunningApplication.runningApplicationWithProcessIdentifier:`).
-objc2-app-kit = { workspace = true, features = ["libc"] }
+# A native view of the tests is a text field.
+objc2-app-kit = { workspace = true, features = ["libc", "NSControl", "NSText", "NSTextField"] }
 
 # Tier H, the hosts: it programs the OS cycles directly, so the tier forbids
 # only the render spine above it (`reach-forbid`). The `flui-semantics` edge

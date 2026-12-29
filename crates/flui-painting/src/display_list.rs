@@ -46,7 +46,9 @@ pub(crate) use glyph_fill::{OwnFill, PlacedFills, UNFILLED};
 pub(crate) use ink_box::{InkBox, InkReach};
 #[cfg(debug_assertions)]
 pub(crate) use inked::Inked;
-pub use paragraph::{FontBlob, FontFace, GridPlacement, ShapedGlyph, ShapedParagraph, ShapedRun};
+pub use paragraph::{
+    FontBlob, FontFace, GridPlacement, Letters, ShapedGlyph, ShapedParagraph, ShapedRun,
+};
 pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
 pub(crate) use paragraph::{INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS};
 use payload::StoredPayload;

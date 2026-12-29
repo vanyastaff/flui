@@ -5,8 +5,8 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Axis, AxisDirection};
+use flui_foundation::{FocusNodeId, NativeViewId, TextDirection};
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -18,7 +18,7 @@ use crate::{
     arguments::ArgumentForms,
     attributes::{RareAttributes, SemanticsAttributes},
     collection::{CellPosition, SetSize, SortDirection, TableShape},
-    properties::{HeadingLevel, SemanticsSortKey, UNBLOCKED_USER_ACTIONS_MASK, join_strings},
+    properties::{HeadingLevel, UNBLOCKED_USER_ACTIONS_MASK, join_strings},
     relation::{SemanticsAnchor, SemanticsRelation},
     role::{LiveSetting, SemanticsRole},
     states::{AutoComplete, Current, HasPopup, Invalid, States, Toggled},
@@ -115,6 +115,8 @@ pub struct SemanticsConfiguration {
     /// holds a null pointer for it.
     rare: Option<Box<RareParts>>,
     index_origin: Option<crate::SemanticsIndexOrigin>,
+    /// The focus node this node stands for ([`Self::set_focus_node`]).
+    focus_node: Option<FocusNodeId>,
 
     /// Whether contributing children must form explicit semantics nodes.
     ///
@@ -189,6 +191,7 @@ impl PartialEq for SemanticsConfiguration {
             && self.blocks_previous_siblings == other.blocks_previous_siblings
             && self.declared_collection() == other.declared_collection()
             && self.index_origin == other.index_origin
+            && self.focus_node == other.focus_node
             && self.has_unlabelled_custom_action() == other.has_unlabelled_custom_action()
             && self.explicit_child_nodes == other.explicit_child_nodes
             && self.descendant_semantics_merge == other.descendant_semantics_merge
@@ -608,6 +611,18 @@ impl SemanticsConfiguration {
         self.attributes.states.focusable == Some(true)
     }
 
+    /// Names the node of the focus tree this node stands for, so that what the keyboard visits is
+    /// told from what the tree reads. It is published to no platform; a merge keeps the receiver's.
+    pub fn set_focus_node(&mut self, node: FocusNodeId) {
+        self.focus_node = Some(node);
+    }
+
+    /// The node of the focus tree this node stands for.
+    #[must_use]
+    pub fn focus_node(&self) -> Option<FocusNodeId> {
+        self.focus_node
+    }
+
     /// Declares whether this node has the keyboard focus.
     pub fn set_focused(&mut self, value: bool) {
         self.declare(|states| states.focused = Some(value));
@@ -916,6 +931,21 @@ impl SemanticsConfiguration {
     #[inline]
     pub fn url(&self) -> Option<&str> {
         self.attributes.rare().url.as_deref()
+    }
+
+    /// Says that this node is where the system's own view `view` stands (ADR-0577 §7): the host
+    /// puts what the view tells the screen reader in its place. The node keeps to itself, says
+    /// nothing of its own, and is lost in a forced merge.
+    pub fn set_native_view(&mut self, view: NativeViewId) {
+        self.attributes.rare_mut().native_view = Some(view);
+        self.is_semantics_boundary = true;
+        self.mark_annotated();
+    }
+
+    /// The view of the system that stands here.
+    #[inline]
+    pub fn native_view(&self) -> Option<NativeViewId> {
+        self.attributes.rare().native_view
     }
 
     /// Sets the words a screen reader says for this node's role in place of
@@ -1234,22 +1264,6 @@ impl SemanticsConfiguration {
                 handler,
                 own_id: *own_id,
             })
-    }
-
-    // ========================================================================
-    // Sort Key
-    // ========================================================================
-
-    /// Sets the sort key.
-    pub fn set_sort_key(&mut self, key: SemanticsSortKey) {
-        self.attributes.rare_mut().sort_key = Some(key);
-        self.mark_annotated();
-    }
-
-    /// Returns the sort key.
-    #[inline]
-    pub fn sort_key(&self) -> Option<&SemanticsSortKey> {
-        self.attributes.rare().sort_key.as_ref()
     }
 
     // ========================================================================
@@ -1694,6 +1708,7 @@ impl SemanticsConfiguration {
     /// - **Two identifiers.** A node publishes one, so a control named
     ///   otherwise than the node keeps its own node and the id its author
     ///   gave it.
+    /// - **A view of the system.** What it says is put in its node's place.
     /// - **A disabled control joining actions.** `joining` says it is disabled
     ///   and this configuration offers a user action: folded, the node would
     ///   read as disabled and refuse that action (`SemanticsOwner` refuses
@@ -1709,7 +1724,7 @@ impl SemanticsConfiguration {
             (self.identifier(), joining.identifier()),
             (Some(mine), Some(theirs)) if mine != theirs
         );
-        names_another || joining.disables_actions_of(self)
+        names_another || joining.native_view().is_some() || joining.disables_actions_of(self)
     }
 
     /// Whether this configuration says it is disabled while `other` offers a
@@ -1785,9 +1800,10 @@ impl SemanticsConfiguration {
             keyboard_shortcut: _,
             language: _,
             url: _,
+            // Kept apart by `keeps_apart`.
+            native_view: _,
             role_description: _,
             custom_actions: _,
-            sort_key: _,
             // One group, read by `declares_scroll_group`.
             scroll_position: _,
             scroll_axis_direction: _,
@@ -1848,7 +1864,7 @@ impl SemanticsConfiguration {
     ///   disabled) supplies every handler of it, and one it does not offer
     ///   is taken from nobody. Every other action keeps the first handler:
     ///   the receiver's, else the first contributor's. Assembly absorbs in
-    ///   reading order (sort key, then tree order). Eligibility is filtered
+    ///   reading order (reading rank, then tree order). Eligibility is filtered
     ///   first: if `other.blocks_user_actions == true`, only actions in the
     ///   `UNBLOCKED_USER_ACTIONS_MASK` mask cross, but a blocked handler
     ///   still makes its owner act on its subject.
@@ -1956,6 +1972,7 @@ impl SemanticsConfiguration {
                 }
             }
         }
+        self.focus_node = self.focus_node.or(other.focus_node);
         self.withhold_subjects(other.withheld_subjects());
         if other.has_unlabelled_custom_action() {
             self.rare_mut().unlabelled_custom_action = true;
@@ -2064,10 +2081,12 @@ impl SemanticsConfiguration {
                 keyboard_shortcut,
                 language,
                 url,
+                // A forced merge has one node for all its parts, which has words of its own, and
+                // no node with words is a view's.
+                native_view: _,
                 role_description,
                 // Appended above, with their handlers.
                 custom_actions: _,
-                sort_key,
                 scroll_position,
                 scroll_axis_direction,
                 scroll_extent_max,
@@ -2108,7 +2127,6 @@ impl SemanticsConfiguration {
             keep(&mut mine.language, language.as_ref());
             keep(&mut mine.url, url.as_ref());
             keep(&mut mine.role_description, role_description.as_ref());
-            keep(&mut mine.sort_key, sort_key.as_ref());
             keep(&mut mine.document_selection, document_selection.as_ref());
             keep(&mut mine.hosted_runs, hosted_runs.as_ref());
         }

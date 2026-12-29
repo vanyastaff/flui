@@ -3,7 +3,7 @@
 //! test names the order they are opened in; the client is a person's harness, which writes lines
 //! and reads lines.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::io::{self, BufReader, Read, Write};
 use std::sync::Arc;
@@ -22,7 +22,7 @@ use flui_driver::protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
 use flui_driver::protocol::framing::{BlobId, Frame};
 use flui_driver::protocol::inspect::InspectHandle;
 use flui_driver::protocol::method::{Authority, Leaves, METHODS, MethodEffect, Tier};
-use flui_driver::protocol::session::{Capabilities, ClientRole, Epoch};
+use flui_driver::protocol::session::{Capabilities, ClientRole, Epoch, LaunchParams};
 use flui_driver::protocol::trail::TrailEntryId;
 use flui_driver::protocol::tree::{ElementId, ElementRef, WindowId};
 use flui_driver::protocol::window::{CaptureSource, Pixels, Screenshot};
@@ -48,6 +48,10 @@ struct Run {
     /// Whether every connection goes to the first of them.
     one_app: bool,
     asked: Shared<Vec<(String, Value)>>,
+    /// What each launch comes to, the next first.
+    launches: Shared<VecDeque<Result<ScriptedAgent, ErrorObject>>>,
+    /// What `app.process` answers once the app ended.
+    ended: Shared<Option<Value>>,
     kept: Shared<Vec<Result<TraceSummary, String>>>,
 }
 
@@ -71,7 +75,20 @@ impl Host for Run {
         _interrupt: &Interrupt,
     ) -> Result<Value, ErrorObject> {
         self.asked.lock().push((method.to_owned(), params));
-        Ok(json!({ "state": "running" }))
+        let ended = self.ended.lock().clone();
+        Ok(ended.unwrap_or_else(|| json!({ "state": "running" })))
+    }
+
+    fn launch(&mut self, params: &LaunchParams, _interrupt: &Interrupt) -> Result<(), ErrorObject> {
+        let target = json!({ "target": params.target });
+        self.asked.lock().push(("app.launch".to_owned(), target));
+        let started = self.launches.lock().pop_front().expect("the test has one");
+        self.agents.lock().push(started?);
+        Ok(())
+    }
+
+    fn end_launched(&mut self) {
+        self.asked.lock().push(("ended".to_owned(), Value::Null));
     }
 
     fn kept(&mut self, trace: flui_driver::Result<TraceSummary>) {
@@ -140,6 +157,10 @@ pub(super) struct Client {
     stop: Interrupt,
     agents: Shared<Vec<ScriptedAgent>>,
     asked: Shared<Vec<(String, Value)>>,
+    /// What each launch comes to, the next first.
+    launches: Shared<VecDeque<Result<ScriptedAgent, ErrorObject>>>,
+    /// What `app.process` answers once the app ended.
+    ended: Shared<Option<Value>>,
     /// What came of the traces the server kept.
     pub(super) kept: Shared<Vec<Result<TraceSummary, String>>>,
     /// How many of its lines the server took.
@@ -175,12 +196,16 @@ impl Client {
         let taken = Arc::default();
         let agents = Arc::new(CrossThreadMutex::new(agents));
         let asked = Shared::default();
+        let launches = Shared::default();
+        let ended = Shared::default();
         let kept = Shared::default();
         let run = Run {
             agents: Arc::clone(&agents),
             dialed: 0,
             one_app,
             asked: Arc::clone(&asked),
+            launches: Arc::clone(&launches),
+            ended: Arc::clone(&ended),
             kept: Arc::clone(&kept),
         };
         let input = BufReader::new(Written {
@@ -202,6 +227,8 @@ impl Client {
             stop,
             agents,
             asked,
+            launches,
+            ended,
             kept,
             taken,
             last_id: 0,
@@ -552,8 +579,7 @@ fn every_tool_is_described_by_its_method() {
     assert_eq!(
         left_out,
         [
-            // Each reaches past the app, and the driver composes neither.
-            "app.launch",
+            // It reaches past the app, and nothing composes it yet.
             // Events and recordings are streams.
             "events.subscribe",
             "events.unsubscribe",
@@ -706,7 +732,11 @@ fn a_grant_that_names_what_it_does_not_give_is_refused() {
     assert_eq!(only("window_snapshot", Grant::default()), Ok(()));
     assert_eq!(only("clock_set", every_tier()), Ok(()));
     assert_eq!(only("session_close", Grant::default()), Ok(()));
-    assert_eq!(only("dialog_answer_path", everything()), Ok(()));
+    let files = Grant {
+        authorities: vec![Authority::Files],
+        ..every_tier()
+    };
+    assert_eq!(only("dialog_answer_path", files), Ok(()));
     let read_only = Grant {
         read_only: true,
         ..Grant::default()
@@ -719,7 +749,8 @@ fn a_grant_that_names_what_it_does_not_give_is_refused() {
         ),
         (only("snapshot", Grant::default()), "no tool is named"),
         (only("clock_set", Grant::default()), "`control`"),
-        (only("app_launch", every_tier()), "reaches past the app"),
+        (only("app_launch", every_tier()), "authority `launch`"),
+        (only("session_attach", every_tier()), "reaches past the app"),
         (only("recording_start", every_tier()), "flui record"),
         (only("events_subscribe", every_tier()), "journal"),
         (
@@ -744,7 +775,7 @@ fn a_grant_that_names_what_it_does_not_give_is_refused() {
         ),
         (
             Grant {
-                authorities: vec![Authority::Launch],
+                authorities: vec![Authority::Attach],
                 ..every_tier()
             }
             .check(),
@@ -1163,6 +1194,133 @@ fn elements_are_read_as_lines() {
     }
 }
 
+/// Where an element stands is read as a few lines: the distance, whose doing it is and the line to
+/// change, and of the gaps the odd one alone.
+#[test]
+fn where_an_element_stands_is_a_few_lines() {
+    let part = |node: &str, kind: &str, set: &str, line: u32| {
+        json!({
+            "node": node, "kind": kind, "set": set,
+            "made_at": { "file": "src/toolbar.rs", "line": line, "column": 9 },
+        })
+    };
+    let gap = |after: &str, before: &str, extra: Option<Value>| {
+        let spacing = json!({ "by": part("r12", "RenderFlex", "spacing=8", 20), "size": 8.0 });
+        let size = if extra.is_some() { 12.0 } else { 8.0 };
+        json!({
+            "after": after, "before": before, "size": size,
+            "parts": std::iter::once(spacing).chain(extra).collect::<Vec<_>>(),
+        })
+    };
+    let padded = json!({ "by": part("r40", "RenderPadding", "padding=left 4", 31), "size": 4.0 });
+    let answer = json!({
+        "frame": 412,
+        "element": "w1/e9",
+        "rect": { "x": 120.0, "y": 40.0, "width": 96.0, "height": 36.0 },
+        "placed": {
+            "content": part("r33", "RenderParagraph", "", 26),
+            "rect": { "x": 142.0, "y": 48.0, "width": 64.0, "height": 19.0 },
+            "against": part("r20", "RenderDecoratedBox", "", 24),
+            "around": { "x": 120.0, "y": 40.0, "width": 96.0, "height": 36.0 },
+            "insets": { "left": 22.0, "right": 10.0, "top": 8.0, "bottom": 9.0 },
+            "right": 6.0,
+            "down": -0.5,
+            "shifts": [
+                { "by": part("r31", "RenderPadding", "padding=left 16 right 4", 25),
+                  "right": 6.0, "down": 0.0 },
+                { "by": part("r32", "RenderAlign", "", 24), "right": 0.0, "down": -0.5 },
+            ],
+            "letters_below": 0.5,
+        },
+        "row": {
+            "parent": part("r12", "RenderFlex", "spacing=8", 20),
+            "gaps": [
+                gap("w1/e7", "w1/e8", None),
+                gap("w1/e8", "w1/e9", None),
+                gap("w1/e9", "w1/e10", Some(padded)),
+            ],
+            "at": 2,
+            "usual": 8.0,
+        },
+    });
+    let mut client = Client::start(
+        every_tier(),
+        vec![app(move |_, _| Reply::Result(answer.clone()))],
+    );
+    let answered = client.call("layout_explain", json!({ "element": "e9@0001" }));
+    assert_eq!(
+        text_of(&answered),
+        "e9@0001 at 120,40, 96 × 36 (frame 412)\n\
+         RenderParagraph r33 in RenderDecoratedBox r20: 6 right, 0.5 up\n\
+         \x20 inside its edges by left 22, right 10, top 8, bottom 9\n\
+         \x20 6 right by RenderPadding r31 (padding=left 16 right 4) at src/toolbar.rs:25:9\n\
+         \x20 0.5 up by RenderAlign r32 at src/toolbar.rs:24:9\n\
+         \x20 the letters stand 0.5 below the middle of their lines\n\
+         row in RenderFlex r12: gaps 8, 8, 12; it stands after 2 of them; most are 8\n\
+         \x20 12 between e9@0001 and e10@0001: 8 RenderFlex r12 (spacing=8) at \
+         src/toolbar.rs:20:9, 4 RenderPadding r40 (padding=left 4) at src/toolbar.rs:31:9\n"
+    );
+}
+
+/// What there is nothing to say of is said in as many words, gaps that are all alike are taken apart
+/// once, and more gaps than fit are counted.
+#[test]
+fn where_an_element_stands_is_said_when_nothing_is_wrong() {
+    let part = |node: &str| json!({ "node": node, "kind": "RenderFlex" });
+    let at = json!({ "x": 0.0, "y": 0.0, "width": 40.0, "height": 40.0 });
+    let gaps = |sizes: &[f64]| -> Vec<Value> {
+        let gap =
+            |size: &f64| json!({ "size": size, "parts": [{ "by": part("r1"), "size": size }] });
+        sizes.iter().map(gap).collect()
+    };
+    let reading = |extra: Value| {
+        let mut reading = json!({ "frame": 3, "element": "w1/e9", "rect": at });
+        for (name, value) in extra.as_object().expect("fields") {
+            reading[name] = value.clone();
+        }
+        reading
+    };
+    let first = "e9@0001 at 0,0, 40 × 40 (frame 3)\n";
+    let centred = json!({ "placed": {
+        "content": part("r5"), "rect": at, "against": part("r4"), "around": at,
+        "insets": { "left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0 },
+        "right": 0.0, "down": 0.0,
+    } });
+    let alike = json!({ "column": {
+        "parent": part("r1"), "gaps": gaps(&[8.0, 8.0]), "at": 0, "usual": 8.0,
+    } });
+    let uneven: Vec<f64> = (0..16).map(|size| 1000.0 + f64::from(size)).collect();
+    let uneven = json!({ "row": { "parent": part("r1"), "gaps": gaps(&uneven), "at": 0 } });
+    let said = |extra: Value| {
+        let answer = reading(extra);
+        let app = app(move |_, _| Reply::Result(answer.clone()));
+        let mut client = Client::start(every_tier(), vec![app]);
+        text_of(&client.call("layout_explain", json!({ "element": "e9@0001" }))).to_owned()
+    };
+    assert_eq!(
+        said(centred),
+        format!(
+            "{first}RenderFlex r5 in RenderFlex r4: in its centre\n  \
+             inside its edges by left 0, right 0, top 0, bottom 0\n"
+        )
+    );
+    let nothing = "nothing in it is drawn, or nothing is drawn around it\n";
+    assert_eq!(said(json!({})), format!("{first}{nothing}"));
+    assert_eq!(
+        said(alike),
+        format!(
+            "{first}{nothing}column in RenderFlex r1: gaps 8, 8; it stands after 0 of them\n  \
+             8 between one with no element and one with no element: 8 RenderFlex r1\n"
+        )
+    );
+    let all = said(uneven.clone());
+    assert_eq!(all.lines().count(), 19, "{all}");
+    let row = Row::find("layout.explain").expect("its row");
+    let few = row.text(&reading(uneven), Some(run(1).mark()), 600);
+    let few = few.expect("lines");
+    assert!(few.contains(" more gaps\n") && few.len() < 700, "{few}");
+}
+
 /// What does not fit leaves whole lines out. Entries that are alike are one line where they last ran,
 /// so the third of these ran before the second too: no number of a line that is written has the rest
 /// after it, and the part is read again from its start.
@@ -1396,7 +1554,7 @@ fn an_answer_of_an_unknown_form_is_passed_on_within_the_budget() {
 fn every_answer_that_holds_elements_is_written_as_lines() {
     for row in ROWS {
         let schema = row.answer_schema();
-        let holds = ["Node", "NodeInTree", "TrailEntry"]
+        let holds = ["Node", "NodeInTree", "TrailEntry", "LayoutPart"]
             .iter()
             .any(|part| schema["$defs"][part].is_object());
         assert_eq!(row.is_lines(), holds, "{}", row.name);
@@ -2569,6 +2727,17 @@ fn the_instructions_name_listed_tools_only() {
     ] {
         assert!(control.contains(tool), "{tool}: {control}");
     }
+    // What ends with `session_close` is said by whether the server may start one.
+    assert!(
+        core.contains("it runs on") && !core.contains("app_launch"),
+        "{core}"
+    );
+    let launching = said(everything());
+    assert!(
+        launching.contains("started with `app_launch`")
+            && launching.contains("`session_close` ends the app that `app_launch` started"),
+        "{launching}"
+    );
     let reading = said(Grant {
         read_only: true,
         ..Grant::default()
@@ -2824,6 +2993,14 @@ fn a_panic_of_the_host_ends_the_server() {
             panic!("the host broke")
         }
 
+        fn launch(&mut self, _: &LaunchParams, _: &Interrupt) -> Result<(), ErrorObject> {
+            unreachable!("nothing is launched")
+        }
+
+        fn end_launched(&mut self) {
+            unreachable!("nothing was launched")
+        }
+
         fn kept(&mut self, _trace: flui_driver::Result<TraceSummary>) {
             unreachable!("it keeps none")
         }
@@ -2916,6 +3093,8 @@ fn a_panic_of_a_stream_ends_the_server() {
     }
     let host = || Run {
         agents: Shared::default(),
+        launches: Shared::default(),
+        ended: Shared::default(),
         dialed: 0,
         one_app: false,
         asked: Shared::default(),
@@ -2999,6 +3178,14 @@ fn a_call_that_does_not_end_does_not_keep_the_server() {
             Ok(Value::Null)
         }
 
+        fn launch(&mut self, _: &LaunchParams, _: &Interrupt) -> Result<(), ErrorObject> {
+            unreachable!("nothing is launched")
+        }
+
+        fn end_launched(&mut self) {
+            unreachable!("nothing was launched")
+        }
+
         fn kept(&mut self, _trace: flui_driver::Result<TraceSummary>) {
             unreachable!("it keeps none")
         }
@@ -3032,7 +3219,7 @@ fn a_call_that_does_not_end_does_not_keep_the_server() {
 /// without.
 #[test]
 fn a_path_needs_the_files_authority() {
-    assert_eq!(authorities(), [Authority::Files]);
+    assert!(authorities().contains(&Authority::Files));
     let answer = json!({ "window": "w1@0001", "dialog": "d1@0001", "paths": ["/tmp/report.csv"] });
     let params = json!({ "name": "dialog_answer_path", "arguments": answer });
 
@@ -3128,4 +3315,105 @@ fn a_loss_a_cancelled_call_found_is_not_told_by_the_close() {
     let closed = client.call("session_close", json!({}));
     assert_eq!(closed["_meta"], Value::Null, "{closed}");
     assert_eq!(closed["structuredContent"], json!({}));
+}
+
+/// A model with no app running starts the project's, drives it, and ends it as it lets it go.
+#[test]
+fn a_model_launches_the_app_and_ends_it() {
+    let mut client = Client::start(everything(), Vec::new());
+    client.launches.lock().push_back(Ok(app(|_, _| read())));
+    let launched = client.call("app_launch", json!({ "target": "desktop" }));
+    assert_eq!(launched["isError"], false, "{launched}");
+    assert_eq!(
+        launched["_meta"],
+        Value::Null,
+        "nothing was lost: {launched}"
+    );
+    let window = &launched["structuredContent"]["windows"][0];
+    assert_eq!(window, "w1@0001", "{launched}");
+    assert_eq!(client.role(0), Some(ClientRole::Observer), "it only looked");
+    let log = client.call("window_log", json!({ "window": window }));
+    assert_eq!(log["isError"], false, "{log}");
+    client.call("session_close", json!({}));
+    let asked = client.asked.lock().clone();
+    let names: Vec<&str> = asked.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["app.launch", "ended"]);
+    assert_eq!(asked[0].1, json!({ "target": "desktop" }));
+}
+
+/// An app that did not start is said why, and an app that answers is nobody's to replace, whoever
+/// started it. A model names a device and no program.
+#[test]
+fn a_launch_is_refused_with_its_reason() {
+    let desktop = json!({ "target": "desktop" });
+    let mut client = Client::start(everything(), Vec::new());
+    let unbuilt = ErrorObject::new(ErrorCode::Platform, "error[E0425]: cannot find `x`");
+    client.launches.lock().push_back(Err(unbuilt));
+    let refused = client.refused("app_launch", desktop.clone());
+    assert_eq!(refused["code"], "platform", "{refused}");
+    assert!(
+        refused["message"].to_string().contains("E0425"),
+        "{refused}"
+    );
+    let program = json!({ "target": "desktop", "artifact": "/bin/sh" });
+    let refused = client.refused("app_launch", program);
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
+
+    let mut client = Client::start(everything(), vec![app(|_, _| read())]);
+    let refused = client.refused("app_launch", desktop);
+    assert_eq!(refused["code"], "busy", "{refused}");
+    assert_eq!(
+        refused["retry"], "never",
+        "it stays, however often it is asked"
+    );
+    assert_eq!(client.asked.lock().as_slice(), []);
+}
+
+/// An app that ends between its first connection and its first window says why in its own words, and
+/// nothing is left of it.
+#[test]
+fn a_launched_app_that_ends_at_once_leaves_its_last_words() {
+    let mut client = Client::start(everything(), Vec::new());
+    let gone = ScriptedAgent::start(&["window.list"], Box::new(|_, _| Reply::Close))
+        .expect("the stand-in binds its endpoint");
+    client.launches.lock().push_back(Ok(gone));
+    let ended = json!({ "running": false, "code": 101, "stderr": ["no first window"] });
+    *client.ended.lock() = Some(ended);
+    let refused = client.refused("app_launch", json!({ "target": "desktop" }));
+    assert_eq!(refused["code"], "platform", "{refused}");
+    let why = refused["message"].as_str().expect("a message");
+    assert!(
+        why.contains("code 101") && why.contains("no first window"),
+        "{why}"
+    );
+    let asked = client.asked.lock().clone();
+    assert_eq!(asked.last().map(|(name, _)| name.as_str()), Some("ended"));
+}
+
+/// The connection a launch opened is not idle, however long the model edited before it asked.
+#[test]
+fn a_launch_after_a_long_edit_keeps_its_connection() {
+    let idle_timeout = Duration::from_secs(1);
+    let mut client = Client::start(
+        Grant {
+            idle_timeout: Some(idle_timeout),
+            ..everything()
+        },
+        Vec::new(),
+    );
+    client
+        .launches
+        .lock()
+        .push_back(Ok(app(|name, _| match name {
+            "session.holds" => Reply::Result(json!({ "windows": [], "app_subscriptions": [] })),
+            _ => read(),
+        })));
+    std::thread::sleep(idle_timeout);
+    let launched = client.call("app_launch", json!({ "target": "desktop" }));
+    assert_eq!(launched["isError"], false, "{launched}");
+    // Time enough to close one taken for idle, and less than makes it so.
+    std::thread::sleep(idle_timeout / 4);
+    let window = &launched["structuredContent"]["windows"][0];
+    let log = client.call("window_log", json!({ "window": window }));
+    assert_eq!(log["isError"], false, "{log}");
 }

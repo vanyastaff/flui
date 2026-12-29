@@ -2212,13 +2212,14 @@ pub(crate) fn a_shared_style_compares_as_one_made_alike() {
 #[cfg(feature = "serde")]
 pub(crate) fn a_style_serializes_as_its_properties() {
     use flui_painting::styling::Color;
-    use flui_painting::typography::{TextDecoration, TextStyle};
+    use flui_painting::typography::{BaselineShift, TextDecoration, TextStyle};
     let style = TextStyle::new()
         .with_color(Color::RED)
         .with_font_size(14.0)
         .with_word_spacing(2.0)
         .with_font_family("Roboto")
-        .with_decoration(TextDecoration::UNDERLINE);
+        .with_decoration(TextDecoration::UNDERLINE)
+        .with_baseline_shift(BaselineShift::Em(0.25));
     let value = serde_json::to_value(&style).expect("a style serializes");
     let names: Vec<&str> = value
         .as_object()
@@ -2242,6 +2243,8 @@ pub(crate) fn a_style_serializes_as_its_properties() {
         "font_variations",
         "shadows",
         "decoration",
+        "language",
+        "baseline_shift",
     ];
     expected.sort_unstable();
     let mut names = names;

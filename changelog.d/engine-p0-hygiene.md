@@ -18,7 +18,7 @@
   reads the newest snapshot without allocating.
 - **`flui-testing`**: `FrameReport::raster` and `FrameReport::gpu_time` hold the raster counters
   and GPU time of the frame a pump settled, and `FrameReport::record_snapshot` copies them from a
-  `FrameSnapshot`. They are not baseline counts: `FrameReport::counters` lists none of them.
+  `FrameSnapshot`.
   `HeadlessHost::report_raster_counters` makes the headless sink report counters for the next
   frame it presents, as a sink over a raster backend does.
 - **`flui-devtools`**: `ProducedFrame::raster`, and the timeline's produced-frame event carries

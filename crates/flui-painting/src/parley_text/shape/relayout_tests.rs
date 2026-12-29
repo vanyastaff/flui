@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use crate::typography::{Hyphens, SharedText, TextAlign, TextOverflow, TextStyle};
+use crate::typography::{
+    Hyphens, SharedText, TextAlign, TextIndent, TextOverflow, TextStyle, TextWrap,
+};
 use flui_foundation::TextDirection;
 
 use parley::Layout;
@@ -25,11 +27,13 @@ fn spec(spans: &Spans, max_width: f32) -> ParagraphSpec<'_> {
         min_width: 0.0,
         text_align: TextAlign::Start,
         line_height: None,
+        language: None,
         direction: TextDirection::Ltr,
         max_lines: None,
-        wrap: true,
+        wrap: TextWrap::Wrap,
         overflow: TextOverflow::Visible,
         hyphens: Hyphens::Manual,
+        indent: TextIndent::None,
         max_height: None,
     }
 }
@@ -95,7 +99,7 @@ fn letters_set_closer_are_asked_at_each_breaking() {
 
 /// The widest line a paragraph reports is the widest of the lines it keeps, as
 /// they are set: trailing spaces hang, letters are spaced and justified lines
-/// are stretched.
+/// are stretched. An indent is a part of its line.
 #[test]
 fn the_widest_line_is_the_widest_kept_line() {
     const PROSE: &str = "A paragraph long enough to wrap onto several lines at a narrow width.";
@@ -104,12 +108,67 @@ fn the_widest_line_is_the_widest_kept_line() {
         .with_word_spacing(3.0);
     let cut = "a\nlonger than it\nand the longest line";
     let mut ctx = TextContext::new(&FontCollection::new());
-    for (name, text, style, text_align, max_lines) in [
-        ("plain", PROSE, None, TextAlign::Start, None),
-        ("spaced", PROSE, Some(spaced), TextAlign::Start, None),
-        ("justified", PROSE, None, TextAlign::Justify, None),
-        ("centred", PROSE, None, TextAlign::Center, None),
-        ("cut", cut, None, TextAlign::Start, Some(2)),
+    let (visible, ellipsis) = (TextOverflow::Visible, TextOverflow::Ellipsis);
+    let (none, hanging) = (TextIndent::None, TextIndent::Hanging(2.0));
+    let (first, each) = (TextIndent::FirstLine(2.0), TextIndent::EachParagraph(2.0));
+    for (name, text, style, text_align, (max_lines, overflow), indent) in [
+        (
+            "plain",
+            PROSE,
+            None,
+            TextAlign::Start,
+            (None, visible),
+            none,
+        ),
+        (
+            "spaced",
+            PROSE,
+            Some(spaced),
+            TextAlign::Start,
+            (None, visible),
+            none,
+        ),
+        (
+            "justified",
+            PROSE,
+            None,
+            TextAlign::Justify,
+            (None, visible),
+            none,
+        ),
+        (
+            "centred",
+            PROSE,
+            None,
+            TextAlign::Center,
+            (None, visible),
+            none,
+        ),
+        ("cut", cut, None, TextAlign::Start, (Some(2), visible), none),
+        (
+            "standing in",
+            PROSE,
+            None,
+            TextAlign::Start,
+            (None, visible),
+            hanging,
+        ),
+        (
+            "justified, standing in",
+            PROSE,
+            None,
+            TextAlign::Justify,
+            (None, visible),
+            first,
+        ),
+        (
+            "cut, standing in",
+            cut,
+            None,
+            TextAlign::Justify,
+            (Some(2), ellipsis),
+            each,
+        ),
     ] {
         let spans = [(text.into(), style)];
         for width in [96.0, 140.0, 320.0] {
@@ -124,16 +183,22 @@ fn the_widest_line_is_the_widest_kept_line() {
                     min_width: width,
                     text_align,
                     line_height: None,
+                    language: None,
                     direction: TextDirection::Ltr,
                     max_lines,
-                    wrap: true,
-                    overflow: TextOverflow::Visible,
+                    wrap: TextWrap::Wrap,
+                    overflow,
                     hyphens: Hyphens::Manual,
+                    indent,
                     max_height: None,
                 })
                 .expect("the fixture shapes");
             let lines = layout.line_metrics();
-            let widest = lines.iter().map(|line| line.width).fold(0.0, f64::max);
+            let widest = lines.iter().map(|line| match text_align {
+                TextAlign::Center => line.width,
+                _ => line.right(),
+            });
+            let widest = widest.fold(0.0, f64::max);
             let reported = layout.metrics().max_line_width;
             assert!(
                 (reported - widest).abs() < 0.01,

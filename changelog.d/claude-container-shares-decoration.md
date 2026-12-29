@@ -1,6 +1,6 @@
 ### Added
 
-- `RenderContainer::set_shared_decoration` in `flui-objects`, which keeps a decoration held elsewhere instead of a copy of it.
+- `RenderContainer::with_decoration` in `flui-objects` takes a decoration held elsewhere in an `Arc`, and keeps that instead of a copy of it.
 
 ### Changed
 

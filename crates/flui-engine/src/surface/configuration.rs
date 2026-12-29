@@ -103,6 +103,12 @@ impl Configured {
         self.color.output() == OutputEncoding::Identity
     }
 
+    /// Whether the window system shows what lies under the surface where a frame leaves it
+    /// transparent.
+    pub(super) fn shows_alpha(&self) -> bool {
+        self.chain.config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied
+    }
+
     /// Whether a frame renders into the retained target and reaches the
     /// surface through the presentation blit.
     pub(super) fn needs_intermediate(&self) -> bool {
@@ -156,6 +162,36 @@ pub(crate) struct SurfaceOffer {
     pub(crate) hdr: wgpu::DisplayHdrInfo,
     /// Whether the adapter renders and blends the working format.
     pub(crate) working_renderable: bool,
+}
+
+impl SurfaceOffer {
+    /// The offer without the formats that hold alpha in two bits, for a window whose surface shows
+    /// what lies under it: an antialiased edge has four steps in them.
+    pub(crate) fn without_two_bit_alpha(&self) -> Self {
+        let is_kept = |format: wgpu::TextureFormat| format != wgpu::TextureFormat::Rgb10a2Unorm;
+        let wgpu::SurfaceCapabilities {
+            formats,
+            format_capabilities,
+            present_modes,
+            alpha_modes,
+            usages,
+        } = &self.capabilities;
+        Self {
+            capabilities: wgpu::SurfaceCapabilities {
+                formats: (formats.iter().copied())
+                    .filter(|&format| is_kept(format))
+                    .collect(),
+                format_capabilities: (format_capabilities.iter().copied())
+                    .filter(|offered| is_kept(offered.format))
+                    .collect(),
+                present_modes: present_modes.clone(),
+                alpha_modes: alpha_modes.clone(),
+                usages: *usages,
+            },
+            hdr: self.hdr.clone(),
+            working_renderable: self.working_renderable,
+        }
+    }
 }
 
 /// Configure `surface` with `config` and answer the configuration the surface
@@ -281,7 +317,7 @@ pub(super) fn derive_surface_config(
     height: u32,
     latency: FrameLatency,
     color: ColorRequest,
-    may_show_material: bool,
+    needs_alpha: bool,
 ) -> Result<(wgpu::SurfaceConfiguration, ResolvedSurfaceColor)> {
     let surface_caps = &offer.capabilities;
     let surface_color = ResolvedSurfaceColor::resolve(
@@ -325,11 +361,11 @@ pub(super) fn derive_surface_config(
         height,
         // The slot's swap mode resolved against the surface (ADR-0462 §1).
         present_mode,
-        // Chosen from what the surface offers and whether the window can
-        // draw a material, both fixed while the surface is held, so a held
-        // surface never changes it: DX12 cannot change the alpha mode of a
-        // swapchain it holds (ADR-0469 §3).
-        alpha_mode: alpha_mode(&surface_caps.alpha_modes, may_show_material),
+        // Whether the window needs alpha changes while the surface is held as its first
+        // native view comes and its last one goes (ADR-0577 §3). DX12 cannot change the
+        // alpha mode of a swapchain it holds, but only a window on layers is offered
+        // one there, and it gets a new chain for each configuration.
+        alpha_mode: alpha_mode(&surface_caps.alpha_modes, needs_alpha),
         view_formats: vec![],
         // The window's `FrameLatency` (ADR-0347), `Balanced` unless the window asked for
         // `Low`. The value only takes effect at `Surface::configure`: a configuration is
@@ -343,17 +379,14 @@ pub(super) fn derive_surface_config(
     Ok((config, surface_color))
 }
 
-/// The alpha mode of a surface that offers `offered`, for a window that can
-/// draw a material behind its content when `may_show_material` (ADR-0469 §3):
+/// The alpha mode of a surface that offers `offered`; `needs_alpha` for a window that can
+/// draw a material behind its content (ADR-0469 §3) or holds native views (ADR-0577 §3):
 /// `PreMultiplied` there when offered, else `Opaque` when offered, else
 /// `Auto`. The engine writes premultiplied alpha, so `PostMultiplied` is never
 /// chosen, nor `Inherit`, which leaves alpha's meaning to the window system.
-fn alpha_mode(
-    offered: &[wgpu::CompositeAlphaMode],
-    may_show_material: bool,
-) -> wgpu::CompositeAlphaMode {
+fn alpha_mode(offered: &[wgpu::CompositeAlphaMode], needs_alpha: bool) -> wgpu::CompositeAlphaMode {
     use wgpu::CompositeAlphaMode::{Auto, Opaque, PreMultiplied};
-    if may_show_material && offered.contains(&PreMultiplied) {
+    if needs_alpha && offered.contains(&PreMultiplied) {
         PreMultiplied
     } else if offered.contains(&Opaque) {
         Opaque

@@ -2,7 +2,9 @@
 //! whose image it holds, and whether a publication's damage applies to it.
 
 use super::{DamageRegion, FullReason, ResyncReason};
-use crate::scene::{ScenePublication, SceneVersionId, SurfaceKey};
+use flui_painting::paint::TextureId;
+
+use crate::scene::{RedrawScratch, ScenePublication, SceneVersionId, SurfaceKey};
 
 use super::DamageMode;
 
@@ -39,9 +41,42 @@ impl RasterBase {
         self.mode = mode;
     }
 
-    /// The damage to draw `publication` with on `surface`.
+    /// The damage to draw `publication` with on `surface`, whose external textures of `textures`
+    /// have a new image or were retired since the last frame drawn.
+    ///
+    /// Beside what the publication damaged, the new images change the pixels of what draws them and
+    /// of nothing else ([`SceneVersion::texture_damage`], ADR-0304 §9). Damage already full has
+    /// nothing to add and reads no texture; the union is held to the threshold the publication's own
+    /// damage was. It works in `scratch`, which the caller keeps between frames.
+    ///
+    /// [`SceneVersion::texture_damage`]: crate::SceneVersion::texture_damage
     #[must_use]
-    pub fn damage_for(&self, publication: &ScenePublication, surface: SurfaceKey) -> DamageRegion {
+    pub fn damage_for(
+        &self,
+        publication: &ScenePublication,
+        surface: SurfaceKey,
+        textures: impl IntoIterator<Item = TextureId>,
+        scratch: &mut RedrawScratch,
+    ) -> DamageRegion {
+        let own = self.publication_damage(publication, surface);
+        if let DamageRegion::Full(_) = own {
+            return own;
+        }
+        match publication
+            .scene
+            .texture_damage(textures, surface.size, scratch)
+        {
+            DamageRegion::Unchanged => own,
+            users => self.mode.thresholded(own.union(users), surface.size),
+        }
+    }
+
+    /// What `publication` itself damages in the image shown.
+    fn publication_damage(
+        &self,
+        publication: &ScenePublication,
+        surface: SurfaceKey,
+    ) -> DamageRegion {
         let DamageMode::On { .. } = self.mode else {
             return DamageRegion::Full(FullReason::DamageOff);
         };
@@ -60,16 +95,7 @@ impl RasterBase {
         if base.lineage() != shown.version.lineage() || base.seq() > shown.version.seq() {
             return DamageRegion::Full(FullReason::Resync(ResyncReason::BaseMismatch));
         }
-        self.thresholded(publication.damage, surface.size)
-    }
-
-    /// `damage` as this raster side draws it on a surface of `surface`
-    /// pixels ([`DamageMode::thresholded`]). [`Self::damage_for`] answers a publication's
-    /// own damage through it; the raster side asks it again of what it adds
-    /// to that damage (a texture frame's, ADR-0304 §9).
-    #[must_use]
-    pub fn thresholded(&self, damage: DamageRegion, surface: (u32, u32)) -> DamageRegion {
-        self.mode.thresholded(damage, surface)
+        self.mode.thresholded(publication.damage, surface.size)
     }
 
     /// The image of `version`, drawn on `surface`, is on
@@ -108,7 +134,7 @@ mod tests {
         .expect("non-empty rect");
         let region = DamageRegion::Region(Region::new(rect));
         assert_eq!(
-            base.thresholded(region, (100, 100)),
+            base.mode.thresholded(region, (100, 100)),
             DamageRegion::Full(FullReason::AboveThreshold)
         );
     }

@@ -20,10 +20,34 @@
 
 use flui_foundation::geometry::Rect;
 use flui_layer::GroupComposite;
+use flui_painting::paint::BlendMode;
 
 use crate::record::command_ir::{
     DrawItem, DrawSegment, GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain,
 };
+
+/// One of the two recordings of a layer that holds a native view, in the order they are composited
+/// (ADR-0577 §2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GroupHalf {
+    /// How much the layer hides of what is under it, the view included: the view is an opaque box,
+    /// and the composite takes that much of the target away, alpha too.
+    Covered,
+    /// What the interface draws in the layer: the view is a hole. The composite adds it to what the
+    /// other half left, which has room for it: the sum never clamps, at any coverage, but under a
+    /// shape of `SrcOut` or `Xor` right over the view, which covers less than it draws.
+    Drawn,
+}
+
+impl GroupHalf {
+    /// The mode the half of a layer composites with that is itself composited over what is there.
+    pub(crate) const fn blend(self) -> BlendMode {
+        match self {
+            Self::Covered => BlendMode::DstOut,
+            Self::Drawn => BlendMode::Plus,
+        }
+    }
+}
 
 /// The recording a layer interrupted, which goes on once the layer closes.
 pub(crate) struct ParentRecording {
@@ -74,6 +98,8 @@ pub(crate) struct SavedLayer {
     /// the hardware scissor, which already applied to every draw inside the offscreen and is
     /// binary. `None` means the composite needs no clip beyond its region.
     pub(crate) composite_clip: Option<GroupClip>,
+    /// Which half of a layer with a native view in it this is, if one.
+    pub(crate) half: Option<GroupHalf>,
 }
 
 /// How a closed layer's content is drawn onto its parent.
@@ -83,6 +109,8 @@ pub(crate) struct LayerComposite {
     pub(crate) filters: LayerFilterChain,
     /// The clip of the composite ([`SavedLayer::composite_clip`]).
     pub(crate) clip: Option<GroupClip>,
+    /// [`SavedLayer::half`].
+    pub(crate) half: Option<GroupHalf>,
 }
 
 /// What becomes of the content of a closed layer ([`LayerCompositor::pop_layer`]).
@@ -281,6 +309,7 @@ impl LayerCompositor {
             filters,
             image_filter,
             composite_clip,
+            half,
         } = self.layer_stack.pop()?;
         // An empty layer composites nothing only when its mode leaves the
         // destination alone under a transparent source. A destination-
@@ -302,6 +331,7 @@ impl LayerCompositor {
                 group: composite,
                 filters,
                 clip: composite_clip,
+                half,
             })
         } else {
             ClosedLayer::Spliced

@@ -9,7 +9,7 @@ use crate::{
     context::{BoxHitTestContext, BoxLayoutContext},
     parent_data::ParentData,
     protocol::BoxProtocol,
-    traits::{HitTestOutcome, PaintEffects, RenderObject},
+    traits::{HitTestOutcome, PaintEffects, RenderObject, with_move},
 };
 
 // ============================================================================
@@ -455,12 +455,13 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         None
     }
 
-    /// Whether this render object should suppress all child painting. Whatever
+    /// Whether this render object, laid out at `size`, should suppress all child painting. Whatever
     /// changes the answer marks the node for paint.
     ///
     /// Default: `false`. See
     /// [`RenderObject::skip_paint`].
-    fn skip_paint(&self) -> bool {
+    fn skip_paint(&self, size: flui_foundation::geometry::Size) -> bool {
+        let _ = size;
         false
     }
 
@@ -476,24 +477,38 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         PaintEffects::NONE
     }
 
+    /// How far this box's whole drawing, its children included, is shown from where the box
+    /// lies, by a plain move that is worth no layer.
+    ///
+    /// Default: `None`. See [`RenderObject::own_move`].
+    fn own_move(
+        &self,
+        size: flui_foundation::geometry::Size,
+    ) -> Option<flui_foundation::geometry::Offset> {
+        let _ = size;
+        None
+    }
+
     /// The transform this box's own drawing is placed under, in its local space.
     ///
-    /// Default: [`Self::paint_effects`]'s transform, with its track at rest. See
-    /// [`RenderObject::drawn_transform`]: override when `paint` moves the box's own drawing as a
-    /// plain offset instead of a layer.
+    /// Default: [`Self::paint_effects`]'s transform, with its track at rest, over
+    /// [`Self::own_move`]. See [`RenderObject::drawn_transform`] for when to override.
     fn drawn_transform(
         &self,
         size: flui_foundation::geometry::Size,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        <Self as RenderBox>::paint_effects(self, size).matrix_at_rest()
+        with_move(
+            <Self as RenderBox>::paint_effects(self, size).matrix_at_rest(),
+            <Self as RenderBox>::own_move(self, size),
+        )
     }
 
     /// Composes onto `transform` the mapping from child `child`'s local space
     /// into this box's local space.
     ///
-    /// Default: [`paint_effects`](Self::paint_effects)'s transform followed by
-    /// a translation by the child's committed paint offset — the paint
-    /// pipeline's own composition. See [`RenderObject::apply_paint_transform`]
+    /// Default: [`paint_effects`](Self::paint_effects)'s transform, then
+    /// [`own_move`](Self::own_move), then a translation by the child's committed paint offset:
+    /// the paint pipeline's own composition. See [`RenderObject::apply_paint_transform`]
     /// for when to override, and for the right-multiplication convention.
     fn apply_paint_transform(
         &self,
@@ -503,7 +518,10 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         transform: &mut flui_foundation::geometry::Matrix4,
     ) {
         let _ = child;
-        if let Some(matrix) = <Self as RenderBox>::paint_effects(self, size).matrix_at_rest() {
+        if let Some(matrix) = with_move(
+            <Self as RenderBox>::paint_effects(self, size).matrix_at_rest(),
+            <Self as RenderBox>::own_move(self, size),
+        ) {
             *transform *= matrix;
         }
         *transform *=
@@ -610,6 +628,13 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     /// Default: `false`. See [`RenderObject::excludes_semantics_subtree`].
     fn excludes_semantics_subtree(&self) -> bool {
         false
+    }
+
+    /// Where this child is read among its siblings.
+    ///
+    /// Default: `0`. See [`RenderObject::reading_rank`].
+    fn reading_rank(&self) -> i32 {
+        0
     }
 
     /// Whether the child in `child_slot` reaches the semantics tree at all.
@@ -906,12 +931,19 @@ where
         <T as RenderBox>::popup(self)
     }
 
-    fn skip_paint(&self) -> bool {
-        <T as RenderBox>::skip_paint(self)
+    fn skip_paint(&self, size: flui_foundation::geometry::Size) -> bool {
+        <T as RenderBox>::skip_paint(self, size)
     }
 
     fn paint_effects(&self, size: flui_foundation::geometry::Size) -> PaintEffects {
         <T as RenderBox>::paint_effects(self, size)
+    }
+
+    fn own_move(
+        &self,
+        size: flui_foundation::geometry::Size,
+    ) -> Option<flui_foundation::geometry::Offset> {
+        <T as RenderBox>::own_move(self, size)
     }
 
     fn drawn_transform(
@@ -996,6 +1028,10 @@ where
 
     fn excludes_semantics_subtree(&self) -> bool {
         <T as RenderBox>::excludes_semantics_subtree(self)
+    }
+
+    fn reading_rank(&self) -> i32 {
+        <T as RenderBox>::reading_rank(self)
     }
 
     fn describe_approximate_paint_clip(

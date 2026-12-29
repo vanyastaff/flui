@@ -14,7 +14,10 @@
 use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock};
 
-use crate::typography::{Hyphens, InlineSpan, TextAlign, TextBaseline, TextOverflow, TextStyle};
+use crate::typography::{
+    Hyphens, IndentedLines, InlineSpan, TextAlign, TextBaseline, TextIndent, TextLanguage,
+    TextOverflow, TextStyle, TextWrap,
+};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
@@ -100,21 +103,30 @@ pub struct TextPainter {
     /// The default text direction.
     pub(super) text_direction: Option<TextDirection>,
 
+    /// The language of the text no span names one for.
+    pub(super) language: Option<TextLanguage>,
+
     /// An authored authority replaces presentation inheritance, including fixed.
     pub(super) text_sizing: Option<TextSizing>,
-    pub(super) font_weight_adjustment: i32,
+    /// A weight is at most 1000, so what a larger adjustment asks for is within its range.
+    pub(super) font_weight_adjustment: i16,
 
     /// Maximum number of lines before truncation.
     pub(super) max_lines: Option<NonZeroU32>,
 
-    /// Whether lines break where the box is too narrow for them.
-    pub(super) wrap: bool,
+    /// Where lines end beside the hard breaks.
+    pub(super) wrap: TextWrap,
 
     /// What is left out where the box is too small, and what stands for it.
     pub(super) overflow: TextOverflow,
 
     /// Whether a line that ends at a soft hyphen shows one.
     pub(super) hyphens: Hyphens,
+
+    /// Which lines stand in from the side they start at; how far is the field after it.
+    indented: IndentedLines,
+    /// In font sizes.
+    indent_em: f32,
 
     /// The layout every query reads, once the text is laid out as it stands.
     pub(super) layout_cache: Option<TextLayoutCache>,
@@ -227,12 +239,15 @@ impl TextPainter {
             text: None,
             text_align: TextAlign::Start,
             text_direction: None,
+            language: None,
             text_sizing: None,
             font_weight_adjustment: 0,
             max_lines: None,
-            wrap: true,
+            wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            indented: IndentedLines::None,
+            indent_em: 0.0,
             layout_cache: None,
             next_shaping: NextShaping::default(),
         }
@@ -251,6 +266,13 @@ impl TextPainter {
     #[must_use]
     pub fn with_text_direction(mut self, direction: TextDirection) -> Self {
         self.set_text_direction(Some(direction));
+        self
+    }
+
+    /// Sets the language of the text no span names one for.
+    #[must_use]
+    pub fn with_language(mut self, language: impl Into<Option<TextLanguage>>) -> Self {
+        self.set_language(language.into());
         self
     }
 
@@ -283,9 +305,9 @@ impl TextPainter {
         self
     }
 
-    /// Sets whether lines break where the box is too narrow for them.
+    /// Sets where lines end beside the hard breaks.
     #[must_use]
-    pub fn with_wrap(mut self, wrap: bool) -> Self {
+    pub fn with_wrap(mut self, wrap: TextWrap) -> Self {
         self.set_wrap(wrap);
         self
     }
@@ -301,6 +323,13 @@ impl TextPainter {
     #[must_use]
     pub fn with_hyphens(mut self, hyphens: Hyphens) -> Self {
         self.set_hyphens(hyphens);
+        self
+    }
+
+    /// Sets which lines stand in from the side they start at, and how far.
+    #[must_use]
+    pub fn with_indent(mut self, indent: TextIndent) -> Self {
+        self.set_indent(indent);
         self
     }
 
@@ -336,6 +365,13 @@ impl TextPainter {
         self.text_direction
     }
 
+    /// The language of the text no span names one for.
+    #[inline]
+    #[must_use]
+    pub fn language(&self) -> Option<TextLanguage> {
+        self.language
+    }
+
     /// The legacy authored linear factor; fixed or exact authority reports 1.0.
     #[inline]
     #[must_use]
@@ -359,11 +395,10 @@ impl TextPainter {
         self.max_lines.map(NonZeroU32::get)
     }
 
-    /// Whether lines break where the box is too narrow for them, and not at hard
-    /// breaks alone.
+    /// Where lines end beside the hard breaks.
     #[inline]
     #[must_use]
-    pub fn wrap(&self) -> bool {
+    pub fn wrap(&self) -> TextWrap {
         self.wrap
     }
 
@@ -379,6 +414,13 @@ impl TextPainter {
     #[must_use]
     pub fn hyphens(&self) -> Hyphens {
         self.hyphens
+    }
+
+    /// Which lines stand in from the side they start at, and how far.
+    #[inline]
+    #[must_use]
+    pub fn indent(&self) -> TextIndent {
+        self.indented.by(self.indent_em)
     }
 
     // ===== Setters =====
@@ -444,6 +486,17 @@ impl TextPainter {
         Invalidation::Layout
     }
 
+    /// Sets the language of the text no span names one for, which picks the glyph forms of its
+    /// font and the faces of its Han characters (ADR-0574).
+    pub fn set_language(&mut self, language: Option<TextLanguage>) -> Invalidation {
+        if self.language == language {
+            return Invalidation::None;
+        }
+        self.language = language;
+        self.mark_needs_layout();
+        Invalidation::Layout
+    }
+
     /// Sets the text direction.
     pub fn set_text_direction(&mut self, direction: Option<TextDirection>) {
         if self.text_direction != direction {
@@ -469,6 +522,8 @@ impl TextPainter {
 
     /// Changes the resolved weight policy and discards the previous layout.
     pub fn set_font_weight_adjustment(&mut self, adjustment: i32) {
+        let most = if adjustment < 0 { i16::MIN } else { i16::MAX };
+        let adjustment = i16::try_from(adjustment).unwrap_or(most);
         if self.font_weight_adjustment != adjustment {
             self.font_weight_adjustment = adjustment;
             self.mark_needs_layout();
@@ -477,8 +532,8 @@ impl TextPainter {
 
     /// The signed adjustment used to resolve authored weights for shaping.
     #[must_use]
-    pub const fn font_weight_adjustment(&self) -> i32 {
-        self.font_weight_adjustment
+    pub fn font_weight_adjustment(&self) -> i32 {
+        i32::from(self.font_weight_adjustment)
     }
 
     /// Sets the maximum number of lines.
@@ -494,8 +549,8 @@ impl TextPainter {
         }
     }
 
-    /// Sets whether lines break where the box is too narrow for them.
-    pub fn set_wrap(&mut self, wrap: bool) -> Invalidation {
+    /// Sets where lines end beside the hard breaks.
+    pub fn set_wrap(&mut self, wrap: TextWrap) -> Invalidation {
         if self.wrap == wrap {
             return Invalidation::None;
         }
@@ -528,6 +583,16 @@ impl TextPainter {
             return Invalidation::None;
         }
         self.hyphens = hyphens;
+        self.mark_needs_layout();
+        Invalidation::Layout
+    }
+
+    /// Sets which lines stand in from the side they start at, and how far.
+    pub fn set_indent(&mut self, indent: TextIndent) -> Invalidation {
+        if self.indent() == indent {
+            return Invalidation::None;
+        }
+        (self.indented, self.indent_em) = IndentedLines::of(indent);
         self.mark_needs_layout();
         Invalidation::Layout
     }

@@ -54,6 +54,7 @@ use self::embedded::bind_unbound_generics;
 ))]
 use self::embedded::register_embedded_faces;
 use self::host_faces::{Registration, feed_host_faces};
+use super::fallback_chain::{Han, HostHan};
 use super::host::{HostFaces, HostFonts};
 use crate::error::RegisterFontError;
 
@@ -72,6 +73,8 @@ struct FontCollectionInner {
     /// fontique's collection in shared mode. It never scans the host itself:
     /// host faces come from a [`HostFonts`] scan.
     collection: parley::fontique::Collection,
+    /// Whose Han faces the default lists of the collection start with.
+    host_han: HostHan,
     /// One source cache shared by every context built from the collection.
     source_cache: parley::fontique::SourceCache,
     /// One bit per icon face of [`embedded`]'s table whose absence from this
@@ -168,13 +171,20 @@ impl FontCollection {
     #[cfg(test)]
     pub(super) fn over(mut collection: parley::fontique::Collection) -> Self {
         collection.make_shared();
+        let host_han = HostHan::default();
         Self(Arc::new(FontCollectionInner {
             generation: AtomicU64::new(0),
             collection,
             source_cache: parley::fontique::SourceCache::new_shared(),
             reported_icon_faces: AtomicU8::new(0),
+            host_han,
             host_fed: AtomicBool::new(false),
         }))
+    }
+
+    /// The language whose Han faces the default lists start with, where the host names one.
+    pub(crate) fn host_han(&self) -> Option<Han> {
+        self.0.host_han.get()
     }
 
     /// How many handles hold this collection: every clone, including the one
@@ -351,10 +361,12 @@ impl FontCollectionInner {
             feature = "cupertino-icons"
         ))]
         register_embedded_faces(&mut collection);
+        let host_han = HostHan::default();
         if let Some(host) = host {
             // A private build starts at generation zero whatever it holds,
             // so whether the feed changed anything does not matter here.
             let _changed = feed_host_faces(&mut collection, host, registration);
+            let _changed = host_han.set(host.chain.own_han());
         }
         collection.make_shared();
         Self {
@@ -362,6 +374,7 @@ impl FontCollectionInner {
             collection,
             source_cache: SourceCache::new_shared(),
             reported_icon_faces: AtomicU8::new(0),
+            host_han,
             #[cfg(any(test, feature = "testing"))]
             host_fed: AtomicBool::new(host.is_some()),
         }

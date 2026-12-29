@@ -6,7 +6,7 @@ use std::rc::Rc;
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::RenderParagraph;
 use flui_painting::styling::Color;
-use flui_painting::typography::{Hyphens, TextAlign, TextOverflow};
+use flui_painting::typography::{Hyphens, TextAlign, TextIndent, TextOverflow, TextWrap};
 use flui_painting::{PaintValue, TextSizing};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
@@ -25,7 +25,9 @@ use crate::Directionality;
 /// It reads the ambient [`Directionality`] when it names no direction of its
 /// own, as Flutter's does, while it configures its render object
 /// (`basic.dart:6665` and `:6687`), so a direction change reconfigures the
-/// same render object.
+/// same render object. It is drawn in the language of the nearest
+/// [`Localizations`](crate::Localizations), except where a style names
+/// [another](flui_painting::typography::TextStyle::with_language) (ADR-0574).
 /// The ambient [`DefaultTextStyle`](crate::DefaultTextStyle), the
 /// [`MediaQuery`](flui_view::environment::MediaQuery) text sizing and weight
 /// adjustment, a [`SelectionArea`](crate::SelectionArea) and link handling
@@ -52,9 +54,10 @@ pub struct RichText {
     /// The authored direction; unset, the ambient one.
     pub(super) direction: Option<TextDirection>,
     pub(super) max_lines: Option<u32>,
-    pub(super) wrap: bool,
+    pub(super) wrap: TextWrap,
     pub(super) overflow: TextOverflow,
     pub(super) hyphens: Hyphens,
+    pub(super) indent: TextIndent,
     /// The sizing its spans are laid out at; `None` inherits the
     /// presentation's, which only [`Text`](crate::Text) asks for.
     pub(super) text_sizing: Option<TextSizing>,
@@ -77,9 +80,10 @@ impl RichText {
             align: TextAlign::Start,
             direction: None,
             max_lines: None,
-            wrap: true,
+            wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            indent: TextIndent::None,
             text_sizing: Some(TextSizing::fixed()),
             font_weight_adjustment: 0,
             live_color: None,
@@ -109,10 +113,11 @@ impl RichText {
         self
     }
 
-    /// Break lines where the box is too narrow for them, as it does unset, or
-    /// with `false` at the hard breaks of the text alone.
+    /// Where lines end beside the hard breaks of the text; unset, where the box has no room for
+    /// one more word ([`TextWrap::Wrap`]). A heading is broken into lines of about one length with
+    /// [`TextWrap::Balance`].
     #[must_use]
-    pub fn wrap(mut self, wrap: bool) -> Self {
+    pub fn wrap(mut self, wrap: TextWrap) -> Self {
         self.wrap = wrap;
         self
     }
@@ -130,6 +135,13 @@ impl RichText {
     #[must_use]
     pub fn hyphens(mut self, hyphens: Hyphens) -> Self {
         self.hyphens = hyphens;
+        self
+    }
+
+    /// Which lines stand in from the side they start at, and how far. Unset, none does.
+    #[must_use]
+    pub fn indent(mut self, indent: TextIndent) -> Self {
+        self.indent = indent;
         self
     }
 
@@ -167,6 +179,7 @@ impl RichText {
             | paragraph.set_wrap(self.wrap)
             | paragraph.set_overflow(self.overflow)
             | paragraph.set_hyphens(self.hyphens)
+            | paragraph.set_indent(self.indent)
             | paragraph.set_text_sizing(self.text_sizing.clone())
             | paragraph.set_font_weight_adjustment(self.font_weight_adjustment)
             | paragraph.set_live_color(self.live_color.as_deref().cloned())
@@ -181,6 +194,8 @@ impl RenderView for RichText {
         // Configured in place: each builder method moves the paragraph.
         let mut paragraph =
             RenderParagraph::new(self.content.span.clone(), self.resolved_direction(ctx));
+        let _: RenderUpdateImpact =
+            paragraph.set_language(Directionality::language_of_render_object(ctx));
         let _: RenderUpdateImpact = self.configure(&mut paragraph);
         paragraph
     }
@@ -192,6 +207,7 @@ impl RenderView for RichText {
     ) -> RenderUpdateImpact {
         paragraph.set_text(self.content.span.clone())
             | paragraph.set_text_direction(self.resolved_direction(ctx))
+            | paragraph.set_language(Directionality::language_of_render_object(ctx))
             | self.configure(paragraph)
     }
 

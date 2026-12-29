@@ -3,6 +3,7 @@
 
 use flui_material::{Divider, DividerThemeData, Theme, ThemeData};
 use flui_objects::RenderContainer;
+use flui_rendering::layout::Mounted;
 use flui_sdk::geometry::Size;
 use flui_sdk::painting::styling::{BorderSide, Color};
 use flui_testing::fixture::Constrain;
@@ -26,8 +27,9 @@ pub fn widget_color_override_wins_over_the_divider_theme() {
 
     let line = t
         .frame()
-        .read::<RenderContainer, Option<BorderSide>>(&find::root(), |line| {
-            line.decoration()
+        .read::<Mounted<RenderContainer>, Option<BorderSide>>(&find::root(), |line| {
+            line.configuration()
+                .decoration()
                 .and_then(|decoration| decoration.border)
                 .and_then(|border| border.bottom)
         })
@@ -51,17 +53,22 @@ pub fn the_line_is_a_border_side_as_wide_as_the_box_is_high() {
         )),
         TestWindow::new(WindowSpec::new(400, 400)),
     );
-    let (side, height, fill) = t
+    let (side, fill) = t
         .frame()
-        .read::<RenderContainer, _>(&find::root(), |line| {
-            let decoration = line.decoration().expect("a decorated line");
+        .read::<Mounted<RenderContainer>, _>(&find::root(), |line| {
+            let decoration = line.configuration().decoration().expect("a decorated line");
             (
                 decoration.border.and_then(|border| border.bottom),
-                line.inner_size().height,
                 decoration.color,
             )
         })
         .expect("Divider must compose one decorated line");
+    // It has no margin above or below, so its box is as high as the area it decorates.
+    let line = t
+        .frame()
+        .geometry::<Mounted<RenderContainer>>(&find::root())
+        .expect("one line");
+    let height = line.size.expect("laid out").height;
     let side = side.expect("the line is a bottom border side");
     assert!(
         (side.width - 2.0).abs() < f64::EPSILON && (height - 2.0).abs() < f64::EPSILON,
@@ -94,7 +101,9 @@ pub fn the_indents_follow_the_reading_direction() {
         );
         let margin = t
             .frame()
-            .read::<RenderContainer, _>(&find::root(), RenderContainer::margin)
+            .read::<Mounted<RenderContainer>, _>(&find::root(), |line| {
+                line.configuration().margin()
+            })
             .expect("Divider must compose one decorated line");
         assert_eq!((margin.left, margin.right), (left, right), "{direction:?}");
         t.finish();

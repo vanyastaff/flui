@@ -1,0 +1,68 @@
+error[E0080]: evaluation panicked: a render object with a `transform` hook has no `present`, `clip`, `clip_in_paint`, `popup`, `hit_area`, `semantics`, `adds_regions`, `claims_presses` or `passes_presses` hook: those are read where the box lies, not where the matrix shows it
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<Presents>>::hit_test_raw::{constant#2}` failed here
+  |
+ ::: src/layout/node.rs
+  |
+  | /             assert!(
+  | |                 T::HOOKS.transform.is_none()
+  | |                     || (T::HOOKS.present.is_none()
+  | |                         && matches!(T::HOOKS.cut, Cut::Nothing)
+... |
+  | |                  shows it"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: erroneous constant encountered
+ --> src/layout/node.rs
+  |
+  | /         const {
+  | |             assert!(
+  | |                 T::HOOKS.transform.is_none()
+  | |                     || (T::HOOKS.present.is_none()
+... |
+  | |             );
+  | |         }
+  | |_________^
+
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Presents>>::hit_test_raw`
+  --> tests/compile_fail/a_box_shown_through_a_matrix.rs:28:49
+   |
+28 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Presents {}));
+   |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0080]: evaluation panicked: a render object with a `transform` or a `hit_child` hook stands in a box tree alone: a sliver states a transform where it places a child, and is hit in its hit test extent
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::SliverProtocol> for flui_rendering::layout::Mounted<Turns>>::hit_test_raw::{constant#3}` failed here
+  |
+ ::: src/layout/node.rs
+  |
+  | /             assert!(
+  | |                 T::HOOKS.transform.is_none() && T::HOOKS.hit_child.is_none(),
+  | |                 "a render object with a `transform` or a `hit_child` hook stands in a box tree \
+  | |                  alone: a sliver states a transform where it places a child, and is hit in its hit \
+  | |                  test extent"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: erroneous constant encountered
+ --> src/layout/node.rs
+  |
+  | /         const {
+  | |             assert!(
+  | |                 T::HOOKS.transform.is_none() && T::HOOKS.hit_child.is_none(),
+  | |                 "a render object with a `transform` or a `hit_child` hook stands in a box tree \
+... |
+  | |             );
+  | |         }
+  | |_________^
+
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<SliverProtocol> for Mounted<Turns>>::hit_test_raw`
+  --> tests/compile_fail/a_box_shown_through_a_matrix.rs:29:52
+   |
+29 |     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Turns {}));
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

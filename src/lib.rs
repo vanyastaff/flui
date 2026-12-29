@@ -409,6 +409,14 @@ pub mod platform {
         WindowPosition, WindowReveal, WindowRevision, WindowRevisionExhausted, WindowState,
         WindowStateParts, WriteMode,
     };
+    /// What makes a view of the system for
+    /// [`NativeView`](crate::widgets::NativeView): a web page, a map.
+    pub mod native_view {
+        pub use flui_platform::native_view::{
+            FocusSide, MountedNativeView, NativeContainer, NativeViewError, NativeViewEvent,
+            NativeViewEvents, NativeViewMessage, NativeViewMounting, NativeViewSource, NotPlaced,
+        };
+    }
     /// Capabilities: what an application registers, and the contracts a provider and a host meet.
     pub mod capability {
         pub use flui_platform::capability::{

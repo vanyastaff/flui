@@ -1037,6 +1037,10 @@ fn with_render_editable<T>(
 ///
 /// Red-check: drop the field's `on_tap_up` request, and the tap asks the
 /// host nothing.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -detector = detector.on_tap_up(move |_ctx, _details| keyboard.run());
+/// ```
 pub(crate) fn a_tap_on_the_focused_field_asks_for_the_keyboard() {
     use flui_testing::text_store_host::StoreHostCall;
     use std::time::Duration;
@@ -1326,9 +1330,12 @@ pub(crate) fn an_obscured_field_never_hands_its_real_text_to_the_render_object()
 /// offset produces when set programmatically, so the assertion does not
 /// depend on this host's font metrics.
 ///
-/// Red-check: drop `controller.set_caret_byte_offset(offset)` from the
-/// pointer-down handler — the caret stays at the end, where
-/// `with_text` left it.
+/// Red-check: leave the caret unmoved in the press, and it stays at the end,
+/// where `with_text` left it.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -ctrl.move_caret_to(to, false);
+/// ```
 pub(crate) fn a_tap_places_the_caret_where_it_landed() {
     let controller = TextEditingController::with_text("hello world");
     let focus_node = FocusNode::with_debug_label("tapped field");
@@ -1460,9 +1467,15 @@ pub(crate) fn a_field_measures_and_hit_tests_the_current_text_scale() {
 /// input-method host (ADR-0142 item 4): the caret lands where the tap did,
 /// and the clipboard's text lands after the committed text.
 ///
-/// Red-checks: drop the commit from the pointer-down handler (the tap moves
-/// the caret inside a composition that is still open), or from the paste
-/// action (a paste is refused while composing).
+/// The window commits at every press before the field hears of it, and the
+/// field's pointer-down commits again, so neither alone breaks the press half.
+///
+/// Red-check: drop the commit from the paste action (a paste is refused while
+/// composing).
+/// ```diff
+/// src/text/editable_text/clipboard.rs
+/// -self.commit.run(&mut calls);
+/// ```
 pub(crate) fn a_pointer_down_and_a_paste_commit_the_composition_first() {
     use flui_testing::text_store_host::StoreHostCall;
 
@@ -1569,9 +1582,18 @@ pub(crate) fn a_selection_set_while_composing_shows_the_caret_the_input_method_h
 /// first it attaches before the source hears of its blur, and the source's
 /// own completion then carries a stale token.
 ///
-/// Red-check: drop the outgoing commit from `TextInputOwner::attach` — the
-/// earlier-destination rows keep the composing range and the typed
-/// character is refused.
+/// Red-check: drop the outgoing commit from `TextInputOwner::attach`, both
+/// the one in place and the one queued for a pull host: the earlier-destination
+/// rows keep the composing range and the typed character is refused.
+/// ```diff
+/// /crates/flui-interaction/src/text_input/mod.rs
+/// -self.complete_in_place(store, &mut calls);
+/// -// The outgoing store's commit may have closed the owner.
+/// +// The outgoing store's commit may have closed the owner.
+/// @@
+/// -.push_back(HostOp::Complete(Rc::clone(&replaced.client.store)));
+/// +.push_back(HostOp::Left(Rc::clone(&replaced.client.store)));
+/// ```
 pub(crate) fn moving_focus_off_a_composing_field_commits_it_in_either_mount_order() {
     use crate::common::harness::{Harness, mount_with_ime, mount_with_push_ime};
 
@@ -1644,8 +1666,13 @@ pub(crate) fn moving_focus_off_a_composing_field_commits_it_in_either_mount_orde
 /// recorded: the nested one is refused and moves nothing, and the outer one
 /// places the caret.
 ///
-/// Red-check: record the contact after the commit (the nested press is
-/// admitted as a second contact and moves the caret to where it landed).
+/// Red-check: let the window route pointer input sent from the commit of its
+/// own press (the nested press reaches the field and moves the caret).
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/input.rs
+/// -if pointer && self.press_commit.get() == Some(target_id) {
+/// +if false {
+/// ```
 pub(crate) fn a_press_reentered_by_its_commit_is_not_a_second_contact() {
     use std::cell::{Cell, RefCell};
     type Slot = Rc<RefCell<Option<&'static crate::common::harness::Harness>>>;
@@ -1690,8 +1717,12 @@ pub(crate) fn a_press_reentered_by_its_commit_is_not_a_second_contact() {
 /// A drag selects from where it started to where the pointer is, and the
 /// caret follows the pointer rather than the lower end.
 ///
-/// Red-check: drop the `set_selection(from, to)` in the pointer-move
-/// handler — the selection stays collapsed at the down position.
+/// Red-check: drop the `select_to` of the pointer-move handler, and the
+/// selection stays collapsed at the down position.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -ctrl.select_to(source_anchor, to);
+/// ```
 pub(crate) fn a_drag_selects_from_its_start_to_the_pointer() {
     let controller = TextEditingController::with_text("hello world");
     let focus_node = FocusNode::with_debug_label("dragged field");
@@ -1732,9 +1763,13 @@ pub(crate) fn a_drag_selects_from_its_start_to_the_pointer() {
 /// the arena); the second tap's own DOWN then widens that caret into
 /// the enclosing word.
 ///
-/// Red-check: skip wrapping `install_pointer_handlers`'s return value
-/// in `wrap_double_tap_word_select` — the selection stays collapsed
-/// after the second tap, same as the first.
+/// Red-check: leave the field unwrapped by `wrap_double_tap_word_select`, and
+/// the selection stays collapsed after the second tap, same as the first.
+/// ```diff
+/// src/text/editable_text/view_state.rs
+/// -let field = self.wrap_double_tap_word_select(field, view, gestures, drag_anchor);
+/// +let field = field.boxed();
+/// ```
 pub(crate) fn a_double_tap_selects_the_word_under_it() {
     let controller = TextEditingController::with_text("hello world");
     let focus_node = FocusNode::with_debug_label("double-tapped field");
@@ -2103,8 +2138,12 @@ pub(crate) mod text_store {
     /// frame fails before its commit anchor, the commit is still queued as
     /// the next key arrives, and the key lands after it.
     ///
-    /// Red-check: drop `run_deferred_before_app_edit` from the key handler —
+    /// Red-check: drop `run_deferred_before_app_edit` from the key handler, and
     /// the key lands while the commit is still queued and the text reads "b".
+    /// ```diff
+    /// src/text/editable_text.rs
+    /// -calls.run(|| store.run_deferred_before_app_edit());
+    /// ```
     pub(crate) fn typing_after_a_deferred_commit_lands_after_the_commit() {
         let controller = TextEditingController::new();
         let (mut harness, _focus) = focused(&controller);
@@ -2156,9 +2195,29 @@ pub(crate) mod text_store {
     /// synchronous lock it requests is granted and sees the session's
     /// result.
     ///
-    /// Red-check: call `on_changed` from the session's write-back, under the
-    /// lock — the nested request is refused; or compare the whole text — the
-    /// owner receives the preedit.
+    /// Red-check: call `on_changed` from the session's write-back, under the lock,
+    /// and the nested request is refused.
+    /// ```diff
+    /// src/text/text_store.rs
+    /// -.and_then(|after| self.edits.accept().map(|on_changed| (after, on_changed))),
+    /// +.and_then(|after| {
+    /// +    let mut calls = OwnerCalls::new();
+    /// +    if let Some(on_changed) = self.edits.accept() {
+    /// +        self.edits.deliver(on_changed, after.as_str(), &mut calls);
+    /// +    }
+    /// +    calls.resume();
+    /// +    None
+    /// +}),
+    /// ```
+    /// Red-check: compare the whole text, and the owner receives the preedit.
+    /// ```diff
+    /// src/text/text_store.rs
+    /// -.then(|| doc.committed());
+    /// +.then(|| doc.text.clone());
+    /// @@
+    /// -.filter(|after| *after != original.committed())
+    /// +.filter(|after| *after != original.text)
+    /// ```
     pub(crate) fn on_changed_runs_after_the_lock_is_released() {
         use flui_platform::text::store::{Composition, utf16::Utf16Range};
         type Seen = Result<(Utf16Offset, Option<Utf16Range>), TextStoreError>;
@@ -2213,9 +2272,27 @@ pub(crate) mod text_store {
     /// after a key edit and after a platform session: neither runs while
     /// the controller is borrowed.
     ///
-    /// Red-check: notify the listeners, or call `on_changed`, while the
-    /// controller's state is still borrowed — the owner's read panics with
-    /// `BorrowError`.
+    /// Red-check: notify the listeners of a key edit while the controller's state
+    /// is still borrowed, and the listener's read panics.
+    /// ```diff
+    /// src/text/controller.rs
+    /// -recovery.run(|| self.notifier.notify_listeners());
+    /// -}
+    /// -recovery.finish();
+    /// +recovery.run(|| {
+    /// +    let _held = self.inner.borrow_mut();
+    /// +    self.notifier.notify_listeners()
+    /// +});
+    /// +}
+    /// +recovery.finish();
+    /// ```
+    /// Red-check: the same for a platform session's notification.
+    /// ```diff
+    /// src/text/controller.rs
+    /// -pub(super) fn notify_changed(&self) {
+    /// +pub(super) fn notify_changed(&self) {
+    /// +    let _held = self.inner.borrow_mut();
+    /// ```
     pub(crate) fn the_owner_reads_the_controller_from_its_callbacks() {
         use flui_foundation::Listenable as _;
 
@@ -2264,8 +2341,19 @@ pub(crate) mod text_store {
     /// (ADR-0135, ADR-0142 item 4). The pull window is the one Windows
     /// offers.
     ///
-    /// Red-check: have the presentation's text-input owner skip its host —
+    /// Red-check: have the presentation's text-input owner skip its host, and
     /// the host hears nothing and serves no store.
+    /// ```diff
+    /// /crates/flui-interaction/src/text_input/mod.rs
+    /// -let Some(host) = self.pull_host() else {
+    /// -return;
+    /// -};
+    /// -let Some(op) = state.host_ops.pop_front() else {
+    /// +let Some(host) = self.pull_host().filter(|_| false) else {
+    /// +return;
+    /// +};
+    /// +let Some(op) = state.host_ops.pop_front() else {
+    /// ```
     pub(crate) fn focus_gain_and_loss_reach_the_store_host() {
         use flui_testing::text_store_host::StoreHostCall;
 
@@ -2359,8 +2447,12 @@ pub(crate) mod text_store {
     /// frame that unmounts it is dropped, and every later lock is refused
     /// (ADR-0142 item 4).
     ///
-    /// Red-check: have `dispose` only detach — the controller is still
+    /// Red-check: have `dispose` only detach, and the controller is still
     /// composing.
+    /// ```diff
+    /// src/text/editable_text/view_state.rs
+    /// -calls.run(|| controller.end_composition());
+    /// ```
     pub(crate) fn a_conversion_queued_for_an_unmounted_field_is_dropped() {
         let controller = TextEditingController::with_text("ab");
         let changed = Rc::new(RefCell::new(Vec::new()));
@@ -2425,8 +2517,12 @@ pub(crate) mod text_store {
     /// committed and the unmount commits nothing more; a field mounted again
     /// on the same controller and unmounted unfocused commits nothing either.
     ///
-    /// Red-check: have `dispose` only detach — the focused rows are still
+    /// Red-check: have `dispose` only detach, and the focused rows are still
     /// composing.
+    /// ```diff
+    /// src/text/editable_text/view_state.rs
+    /// -calls.run(|| controller.end_composition());
+    /// ```
     pub(crate) fn unmounting_a_composing_field_commits_the_preedit_once() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2527,9 +2623,9 @@ pub(crate) mod text_store {
     /// produced; the nested one settles inside the outer's and absorbs
     /// nothing of it.
     ///
-    /// Red-check: take the owed `on_changed` after the controller's
-    /// listeners run — the owner hears once; or deliver the live committed
-    /// text after the listeners — the owner hears "ab" twice.
+    /// It fails if `settle` runs the controller's listeners before the owed
+    /// `on_changed`, or delivers the live committed text after them: the owner
+    /// then hears the nested session's text out of order or twice.
     pub(crate) fn a_listener_session_inside_settle_is_its_own_on_changed() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -2585,7 +2681,14 @@ pub(crate) mod text_store {
     /// lock is released.
     ///
     /// Red-check: write the session back without comparing the controller's
-    /// generation — the text reads "ime" and the observer hears nothing.
+    /// generation, and the text reads "ime" and the observer hears nothing.
+    /// ```diff
+    /// src/text/controller.rs
+    /// -if !inner.generation.admits(generation) {
+    /// -return None;
+    /// -}
+    /// +let _ = generation;
+    /// ```
     pub(crate) fn an_app_edit_during_a_lock_is_not_overwritten() {
         use flui_platform::text::store::{TextChange, TextStoreObserver};
         struct Changes(Rc<RefCell<Vec<TextChange>>>);
@@ -2625,8 +2728,12 @@ pub(crate) mod text_store {
     /// notification once the layout exists, even when the caret rect ends up
     /// where it was: the cursor-area loop only sends a rect that moved.
     ///
-    /// Red-check: drop `settle_owed_layout` from `CursorAreaLoop::fire` — the
+    /// Red-check: drop `settle_owed_layout` from `CursorAreaLoop::fire`, and the
     /// observer hears nothing after the frame.
+    /// ```diff
+    /// src/text/editable_text/cursor_area.rs
+    /// -calls.run(|| store.settle_owed_layout());
+    /// ```
     pub(crate) fn a_no_layout_answer_is_followed_by_a_layout_notification() {
         use flui_platform::text::store::{TextStoreError, TextStoreObserver, utf16::Utf16Range};
         struct Layouts(Rc<std::cell::Cell<usize>>);
@@ -2672,9 +2779,13 @@ pub(crate) mod text_store {
     /// loop): the session was made against the replaced controller, so it is
     /// dropped, and neither controller receives it.
     ///
-    /// Red-check: drop the `is_same_controller` check in the store's
-    /// write-back — the replaced controller, whose generation did not move,
-    /// receives "ime".
+    /// Red-check: drop the `is_same_controller` check in the store's write-back,
+    /// and the replaced controller, whose generation did not move, receives "ime".
+    /// ```diff
+    /// src/text/text_store.rs
+    /// -if !self.alive.get() || !self.controller.borrow().is_same_controller(controller) {
+    /// +if !self.alive.get() {
+    /// ```
     pub(crate) fn swapping_the_controller_during_a_grant_drops_the_session() {
         let old = TextEditingController::with_text("old");
         let new = TextEditingController::with_text("new");
@@ -3477,11 +3588,16 @@ pub(crate) fn replacing_the_controller_retires_the_old_selection_contact() {
 /// follows a rebuild that changes any part of it (the Enter key's label as
 /// much as the purpose), and is independent of obscuring.
 ///
-/// Red-check: leave `did_update_view` reading the cell without replacing it
-/// — the store keeps reporting the first options after the swap. Comparing
+/// Red-check: leave `did_update_view` reading the cell without replacing it,
+/// and the store keeps reporting the first options after the swap. Comparing
 /// only the purpose there is caught by
 /// `a_push_platform_is_told_the_focused_fields_status` instead: the platform
 /// is not told of a new Enter key label.
+/// ```diff
+/// src/text/editable_text/view_state.rs
+/// -let was_text_input = self.text_input.replace(new_view.text_input);
+/// +let was_text_input = self.text_input.get();
+/// ```
 pub(crate) fn the_store_reports_the_text_input_the_field_was_built_with() {
     use flui_platform::text::store::{
         Autofill, Capitalization, Correction, EnterAction, TextInputOptions, TextInputPurpose,
@@ -3540,8 +3656,13 @@ pub(crate) fn the_store_reports_the_text_input_the_field_was_built_with() {
 /// asks of the input method changes: what an iOS keyboard turns into secure
 /// entry, its layout and its Return key.
 ///
-/// Red-check: drop the observer `attach_entered` installs — only the
+/// Red-check: drop the observer `attach_entered` installs, and only the
 /// attach-time status arrives.
+/// ```diff
+/// /crates/flui-interaction/src/text_input/mod.rs
+/// -calls.run_parking(&self.gate, || store.set_observer(Some(observer)));
+/// +drop(observer);
+/// ```
 pub(crate) fn a_push_platform_is_told_the_focused_fields_status() {
     use flui_platform::text::store::{
         EnterAction, TextInputOptions, TextInputPurpose, TextStoreStatus,
@@ -3623,11 +3744,32 @@ pub(crate) fn a_push_platform_is_told_the_focused_fields_status() {
 /// on-screen keyboard's action key as Enter, so the label acts the same
 /// everywhere.
 ///
-/// Red-checks, each failing its row: drop the focus move from the Enter arm
-/// (`Next then Previous`); claim Enter only when a callback is set (`Next
-/// without a callback`); move without asking whether the field still has the
-/// focus (`a callback that moves the focus`); act on a repeat (`a held
-/// Enter`).
+/// Red-check: drop the focus move from the Enter arm (`Next then Previous`).
+/// ```diff
+/// src/text/editable_text/key_handler.rs
+/// -if moves_focus && focus_node.has_primary_focus() {
+/// +if false {
+/// ```
+/// Red-check: claim Enter only when a callback is set (`Next without a
+/// callback`).
+/// ```diff
+/// src/text/editable_text/key_handler.rs
+/// -if callback.is_none() && !moves_focus {
+/// +if callback.is_none() {
+/// ```
+/// Red-check: move without asking whether the field still has the focus (`a
+/// callback that moves the focus`).
+/// ```diff
+/// src/text/editable_text/key_handler.rs
+/// -if moves_focus && focus_node.has_primary_focus() {
+/// +if moves_focus {
+/// ```
+/// Red-check: act on a repeat (`a held Enter`).
+/// ```diff
+/// src/text/editable_text/key_handler.rs
+/// -if event.state == KeyState::Down(KeyPress::AutoRepeat) {
+/// +if false {
+/// ```
 pub(crate) fn enter_moves_the_focus_as_the_fields_enter_key_says() {
     use std::cell::RefCell;
 
@@ -3822,6 +3964,14 @@ pub(crate) fn a_field_highlights_its_selection_with_the_inherited_style() {
 ///
 /// Red-check: lay the editable out left-to-right whatever the ambient
 /// direction, and the right-to-left caret stays at the left edge.
+/// ```diff
+/// src/text/editable_text/field_view.rs
+/// -let mut editable = self.build_render_object(crate::Directionality::of_render_object(ctx));
+/// +let mut editable = self.build_render_object(TextDirection::Ltr);
+/// @@
+/// -impact |= render_object.set_text_direction(crate::Directionality::of_render_object(ctx));
+/// +impact |= render_object.set_text_direction(TextDirection::Ltr);
+/// ```
 pub(crate) fn a_field_lays_its_line_out_in_the_ambient_direction() {
     use crate::media_query_fields::StaticChild;
     use flui_foundation::TextDirection;
@@ -3872,6 +4022,10 @@ pub(crate) fn a_field_lays_its_line_out_in_the_ambient_direction() {
 ///
 /// Red-check: leave the alignment out of the render view's update, and the
 /// caret stays at the right edge after the rebuild.
+/// ```diff
+/// src/text/editable_text/field_view.rs
+/// -impact |= render_object.set_text_align(self.text_align);
+/// ```
 pub(crate) fn a_field_lays_its_line_out_at_the_alignment_it_is_given() {
     use flui_painting::typography::TextAlign;
 
@@ -3921,6 +4075,14 @@ pub(crate) fn a_field_lays_its_line_out_at_the_alignment_it_is_given() {
 /// end-aligned, an empty field's caret stands at its right edge.
 ///
 /// Red-check: leave the forwarding out of either, and its caret stays at the left.
+/// ```diff
+/// src/text/text_field.rs
+/// -.text_align(view.text_align)
+/// ```
+/// ```diff
+/// src/form/raw_text_form_field.rs
+/// -.text_align(input.text_align)
+/// ```
 pub(crate) fn the_raw_fields_pass_their_alignment_on() {
     use flui_painting::typography::TextAlign;
     use flui_view::ViewExt;
@@ -3990,7 +4152,18 @@ pub(crate) fn a_read_only_field_offers_no_value_to_assistive_technology() {
 /// field is flipped while mounted, so the keys follow its current direction.
 ///
 /// Red-check: map Left to the step toward the start whatever the direction,
-/// or transpose any arm of the key mapping, and a row steps the wrong way.
+/// and a right-to-left row steps the wrong way.
+/// ```diff
+/// src/text/editable_text/key_handler.rs
+/// -(key == NamedKey::ArrowLeft) == (direction == TextDirection::Ltr);
+/// +key == NamedKey::ArrowLeft;
+/// ```
+/// Red-check: transpose an arm of the key mapping (here the word extensions).
+/// ```diff
+/// src/text/editable_text/key_handler.rs
+/// -(true, true, true) => controller.extend_selection_word_left(),
+/// +(true, true, true) => controller.extend_selection_word_right(),
+/// ```
 pub(crate) fn arrow_keys_step_toward_the_side_of_the_line_they_name() {
     use flui_foundation::TextDirection;
     use flui_platform::input::keyboard::NamedKey;

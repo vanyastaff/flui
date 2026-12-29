@@ -1,8 +1,8 @@
 //! A scene's mesh instances grouped into batches that each draw with one
 //! `draw_indexed` (ADR-0434).
 //!
-//! Instances that share a mesh, a material binding, a face mode and a blend
-//! class form one batch, and the batches are laid out in key order: a
+//! Instances that share a mesh, a material binding, a face mode and a kind of
+//! surface form one batch, and the batches are laid out in key order: a
 //! batch's instances sit contiguous in the scene's instance array, and every
 //! batch of one mesh is adjacent, so the shadow pass, which reads the model
 //! matrix alone, draws each mesh once over the run of its batches. The
@@ -14,16 +14,29 @@ use rustc_hash::FxHashMap;
 
 use super::bindings::MaterialBinding;
 
+/// How the instances of a batch are drawn. Cut-outs are last, so that the batches of a mesh that
+/// cast their whole shadow are adjacent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum SurfaceKind {
+    /// It covers every pixel it is on.
+    Solid,
+    /// It writes its depth, and a texel may cover a pixel in part.
+    Painted,
+    /// It is drawn into the WBOIT targets rather than the colour target, from both sides.
+    Translucent,
+    /// It is there where its alpha reaches a cutoff (ADR-0583).
+    Cutout,
+}
+
 /// What instances of one batch share. The derived order is the layout
 /// order: mesh first, so a mesh's batches are adjacent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct BatchKey {
     pub(super) mesh: NonZeroU64,
-    /// Drawn into the WBOIT targets rather than the colour target.
-    pub(super) translucent: bool,
+    pub(super) kind: SurfaceKind,
     /// The index of the batch's binding in [`InstanceBatcher::materials`].
     pub(super) material: u32,
-    /// Back faces drawn; translucent batches always draw them.
+    /// Back faces drawn; `false` for a translucent batch, which always draws them.
     pub(super) double_sided: bool,
 }
 
@@ -190,28 +203,28 @@ impl InstanceBatcher {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{SurfaceKind::*, *};
 
-    fn key(mesh: u64, material: u32, translucent: bool) -> BatchKey {
+    fn key(mesh: u64, material: u32, kind: SurfaceKind) -> BatchKey {
         BatchKey {
             mesh: NonZeroU64::new(mesh).expect("a test mesh id is non-zero"),
-            translucent,
+            kind,
             material,
             double_sided: false,
         }
     }
 
-    /// Interleaved instances of two meshes and two blend classes land in
+    /// Interleaved instances of two meshes and two kinds of surface land in
     /// contiguous ranges, mesh by mesh, each in scene order within its batch.
     #[test]
     fn interleaved_instances_are_placed_contiguous_per_batch_and_mesh() {
         let mut batcher = InstanceBatcher::default();
         let keys = [
-            key(2, 0, false),
-            key(1, 0, false),
-            key(2, 0, true),
-            key(1, 0, false),
-            key(2, 0, false),
+            key(2, 0, Solid),
+            key(1, 0, Solid),
+            key(2, 0, Translucent),
+            key(1, 0, Solid),
+            key(2, 0, Solid),
         ];
         for k in keys {
             batcher.push(k, None);
@@ -230,9 +243,9 @@ mod tests {
         assert_eq!(
             batches,
             [
-                (key(1, 0, false), 0..2),
-                (key(2, 0, false), 2..4),
-                (key(2, 0, true), 4..5),
+                (key(1, 0, Solid), 0..2),
+                (key(2, 0, Solid), 2..4),
+                (key(2, 0, Translucent), 4..5),
             ]
         );
     }
@@ -242,7 +255,7 @@ mod tests {
     #[test]
     fn textured_instances_are_placed_from_the_farthest_of_their_batch() {
         let mut batcher = InstanceBatcher::default();
-        let (plain, textured) = (key(1, 0, false), key(2, 1, false));
+        let (plain, textured) = (key(1, 0, Solid), key(2, 1, Solid));
         for (key, distance) in [
             (textured, Some(1.0)),
             (plain, None),

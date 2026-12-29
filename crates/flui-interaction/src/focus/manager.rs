@@ -108,6 +108,8 @@ use crate::close::{CloseMode, CloseTombstone};
 pub struct FocusManager {
     root_scope: Rc<FocusScopeNode>,
     primary_focus: RefCell<Option<Rc<FocusNode>>>,
+    /// What brought the primary focus where it is.
+    primary_cause: Cell<FocusCause>,
     /// The primary focus and its ancestors, nearest first, as their listeners last heard of them.
     /// A removal or a move changes the ancestors of a focused node without a transition, so what
     /// the next edge tells whom is read from here and not from the tree.
@@ -231,6 +233,7 @@ impl FocusManager {
         Rc::new_cyclic(|manager| Self {
             root_scope: FocusScopeNode::new_root(manager.clone()),
             primary_focus: RefCell::new(None),
+            primary_cause: Cell::new(FocusCause::Programmatic),
             told_path: RefCell::new(SmallVec::new()),
             listeners: Notifier::new(),
             global_key_handlers: RefCell::new(Vec::new()),
@@ -348,6 +351,11 @@ impl FocusManager {
     /// listener is running).
     pub(crate) fn is_notification_in_flight(&self) -> bool {
         self.notification_depth.get() > 0
+    }
+
+    /// What brought the primary focus where it is ([`FocusNode::focus_cause`]).
+    pub(crate) fn primary_cause(&self) -> FocusCause {
+        self.primary_cause.get()
     }
 
     /// Whether focus is currently shown ([`FocusNode::has_visible_focus`]).
@@ -660,13 +668,14 @@ impl FocusManager {
         cause: FocusCause,
         round: &mut PanicRecovery,
     ) {
-        let shows_focus = matches!(cause, FocusCause::Traversal | FocusCause::Assistive);
+        let shows_focus = cause.is_traversal() || cause == FocusCause::Assistive;
         let unchanged =
             Self::focus_identity_eq(self.primary_focus.borrow().as_ref(), node.as_ref());
         if unchanged {
             round.retire(node);
             // Tab wrapping back onto the only candidate still shows it.
             if shows_focus {
+                self.primary_cause.set(cause);
                 self.set_modality(InputModality::Keyboard);
             }
             return;
@@ -676,7 +685,8 @@ impl FocusManager {
         if shows_focus {
             self.modality.set(InputModality::Keyboard);
         }
-        if cause == FocusCause::Traversal {
+        self.primary_cause.set(cause);
+        if cause.is_traversal() {
             self.traversal_transitions.set(
                 self.traversal_transitions
                     .get()
@@ -1059,6 +1069,25 @@ impl FocusManager {
         self.traverse(TraversalDirection::Backward)
     }
 
+    /// The nodes Tab visits from where the focus is, in the order it visits them: those of the
+    /// primary node's enclosing traversal scope, of the root scope while nothing is focused. Links
+    /// a node overrides its neighbours with are not followed. Empty once the owner is closed.
+    pub fn traversal_order(&self) -> Vec<Rc<FocusNode>> {
+        if self.closed.get() {
+            return Vec::new();
+        }
+        let current = self.primary_focus().map(|node| node.traversal_unit());
+        self.traversal_scope(current.as_ref())
+            .sorted_traversal_order(None)
+    }
+
+    /// The scope Tab moves in from `current`, the traversal unit the focus is in.
+    fn traversal_scope(&self, current: Option<&Rc<FocusNode>>) -> Rc<FocusScopeNode> {
+        current
+            .and_then(|unit| unit.as_scope().or_else(|| unit.enclosing_scope()))
+            .unwrap_or_else(|| Rc::clone(&self.root_scope))
+    }
+
     fn traverse(&self, direction: TraversalDirection) -> bool {
         if self.closed.get() {
             return false;
@@ -1069,10 +1098,7 @@ impl FocusManager {
         }
         // Traversal moves between units: from inside one it continues after it.
         let current = self.primary_focus().map(|node| node.traversal_unit());
-        let scope = current
-            .as_ref()
-            .and_then(|node| node.as_scope().or_else(|| node.enclosing_scope()))
-            .unwrap_or_else(|| Rc::clone(&self.root_scope));
+        let scope = self.traversal_scope(current.as_ref());
         // A scope may temporarily hold primary focus while an explicit
         // first-focus intent waits for its first eligible descendant. Treat
         // that parked scope like "no cursor" so Tab enters its descendants.
@@ -1080,7 +1106,7 @@ impl FocusManager {
             .as_ref()
             .filter(|node| !Rc::ptr_eq(node, scope.as_focus_node()));
         let step = super::traversal::linear_step(self, cursor, &scope, direction);
-        FocusScopeNode::perform_with_manager(self, step)
+        FocusScopeNode::perform_with_manager(self, step, direction)
     }
 
     /// Move focus geometrically within its policy group and scope boundaries.
@@ -1099,16 +1125,16 @@ impl FocusManager {
         if self.closed.get() {
             return false;
         }
+        let order = match direction {
+            FocusDirection::Down | FocusDirection::Right => TraversalDirection::Forward,
+            FocusDirection::Up | FocusDirection::Left => TraversalDirection::Backward,
+        };
         let primary = self.primary_focus();
         let parked = primary.as_ref().and_then(|node| node.as_scope());
         let Some(current) = primary.filter(|_| parked.is_none()) else {
             let scope = parked.unwrap_or_else(|| Rc::clone(&self.root_scope));
-            let order = match direction {
-                FocusDirection::Down | FocusDirection::Right => TraversalDirection::Forward,
-                FocusDirection::Up | FocusDirection::Left => TraversalDirection::Backward,
-            };
             let step = super::traversal::linear_step(self, None, &scope, order);
-            return FocusScopeNode::perform_with_manager(self, step);
+            return FocusScopeNode::perform_with_manager(self, step, order);
         };
         let mut failure = FocusClosePanic::for_rejection(self.close_mode.mode());
         let step = failure
@@ -1116,7 +1142,7 @@ impl FocusManager {
             .unwrap_or_default();
         failure.retire(current);
         let step = failure.finish_with(step);
-        FocusScopeNode::perform_with_manager(self, step)
+        FocusScopeNode::perform_with_manager(self, step, order)
     }
 
     /// Install a presentation-lived handler before the focus-tree walk.
@@ -1718,7 +1744,7 @@ mod tests {
     use flui_foundation::geometry::Rect;
 
     use super::*;
-    use crate::focus::focus_scope::{FocusDetachOutcome, TraversalEdgeBehavior};
+    use crate::focus::focus_scope::{FocusDetachOutcome, RectOnly, TraversalEdgeBehavior};
 
     fn manager_with_nodes(count: usize) -> (Rc<FocusManager>, Vec<Rc<FocusNode>>) {
         let manager = FocusManager::new();
@@ -2008,7 +2034,7 @@ mod tests {
     }
 
     impl crate::focus::FocusTraversalPolicy for ClosingPolicy {
-        fn order(&self, _: &mut [Rc<FocusNode>], _: flui_foundation::TextDirection) {
+        fn order(&self, _: &mut [Rc<FocusNode>]) {
             let _ = &self.0;
         }
     }
@@ -2026,7 +2052,7 @@ mod tests {
             (&["manager listener"], None, "manager listener"),
             (&["global handler"], None, "global handler"),
             (&["key handler"], None, "key handler"),
-            (&["rect provider"], None, "rect provider"),
+            (&["position"], None, "position"),
             (&["context"], None, "context"),
             (&["policy"], None, "policy"),
             (
@@ -2034,7 +2060,7 @@ mod tests {
                 Some("node callback"),
                 "node callback",
             ),
-            (&["key handler", "rect provider"], None, "key handler"),
+            (&["key handler", "position"], None, "key handler"),
             (
                 &["manager listener", "global handler"],
                 None,
@@ -2076,11 +2102,11 @@ mod tests {
                 let _ = &owner;
                 KeyEventResult::Handled
             }));
-            let owner = capture("rect provider");
-            let rect_registration = nodes[1].register_rect_provider(Rc::new(move || {
+            let owner = capture("position");
+            let rect_registration = nodes[1].register_position(Rc::new(RectOnly(move || {
                 let _ = &owner;
                 None
-            }));
+            })));
             let context_registration = nodes[1].register_context(Rc::new(capture("context")));
             manager
                 .root_scope()
@@ -2108,7 +2134,7 @@ mod tests {
             }));
             let _ = catch_unwind(AssertUnwindSafe(|| manager.clear_global_key_handlers()));
             let _ = catch_unwind(AssertUnwindSafe(|| nodes[1].clear_on_key_event()));
-            let _ = catch_unwind(AssertUnwindSafe(|| nodes[1].clear_rect_provider()));
+            let _ = catch_unwind(AssertUnwindSafe(|| nodes[1].clear_position()));
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 nodes[1].register_context(Rc::new(())).relinquish();
             }));
@@ -2140,7 +2166,7 @@ mod tests {
                 "manager listener",
                 "global handler",
                 "key handler",
-                "rect provider",
+                "position",
                 "context",
                 "policy",
             ];
@@ -2256,7 +2282,7 @@ mod tests {
     }
 
     impl<T> crate::focus::FocusTraversalPolicy for RejectedPolicy<T> {
-        fn order(&self, _: &mut [Rc<FocusNode>], _: flui_foundation::TextDirection) {
+        fn order(&self, _: &mut [Rc<FocusNode>]) {
             panic!("closed scope accepted policy")
         }
     }
@@ -2284,10 +2310,10 @@ mod tests {
                     panic!("closed node accepted listener");
                 });
             }
-            3 => node.set_rect_provider(Rc::new(move || {
+            3 => node.set_position(Rc::new(RectOnly(move || {
                 let _ = &capture;
                 panic!("closed node accepted rectangle provider");
-            })),
+            }))),
             4 => {
                 assert!(!node.register_context(Rc::new(capture)).is_current());
             }

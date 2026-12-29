@@ -37,6 +37,9 @@ mod child_form;
 #[path = "chip.rs"]
 mod chip;
 
+#[path = "control_rings.rs"]
+mod control_rings;
+
 #[path = "data_table.rs"]
 mod data_table;
 
@@ -439,6 +442,14 @@ fn action_component_contracts() {
             chip::a_chip_names_its_delete_button_from_the_localizations,
         ),
         (
+            "control_rings::a control's ring is whole device pixels wide",
+            control_rings::a_controls_ring_is_whole_device_pixels_wide,
+        ),
+        (
+            "control_rings::a control's ring stands where its side is aligned",
+            control_rings::a_controls_ring_stands_where_its_side_is_aligned,
+        ),
+        (
             "list_tile::a selectable tile is an option whether or not selected",
             list_tile::a_selectable_tile_is_an_option_whether_or_not_selected,
         ),
@@ -806,6 +817,14 @@ fn text_input_contracts() {
             input_decorator::a_field_given_another_theme_repaints,
         ),
         (
+            "input_decorator::a labelled field keeps its height as its label floats",
+            input_decorator::a_labelled_field_keeps_its_height_as_its_label_floats,
+        ),
+        (
+            "input_decorator::a hint and a label stand on the reading side",
+            input_decorator::a_hint_and_a_label_stand_on_the_reading_side,
+        ),
+        (
             "selection_handles::a selection shows material drops pointing at its ends",
             selection_handles::a_selection_shows_material_drops_pointing_at_its_ends,
         ),
@@ -828,6 +847,10 @@ fn text_input_contracts() {
         (
             "selection_toolbar::the toolbar's more button opens a column whose commands run",
             selection_toolbar::the_toolbar_s_more_button_opens_a_column_whose_commands_run,
+        ),
+        (
+            "selection_toolbar::a press on a toolbar button is shown",
+            selection_toolbar::a_press_on_a_toolbar_button_is_shown,
         ),
         (
             "text_field::tapping the decorated area focuses the field and reaches the decorator",
@@ -885,6 +908,15 @@ fn overlay_contracts() {
         ("snack_bar_display_timer_pauses_while_hovered", snack_bar::snack_bar_display_timer_pauses_while_hovered),
         ("snack_bar::a_resting_snack_bar_schedules_no_frame_until_its_timeout", snack_bar::a_resting_snack_bar_schedules_no_frame_until_its_timeout),
         ("snack_bar::a_nested_scaffold_leaves_the_snack_bar_to_the_outer_one", snack_bar::a_nested_scaffold_leaves_the_snack_bar_to_the_outer_one),
+        ("drawer::an_open_drawer_has_the_focus_until_it_closes", drawer::an_open_drawer_has_the_focus_until_it_closes),
+        (
+            "drawer::a drawer swiped out focuses its field and then the page",
+            drawer::a_drawer_swiped_out_focuses_its_field_and_then_the_page,
+        ),
+        (
+            "drawer::a closed drawer takes no focus after a listener that panics",
+            drawer::a_closed_drawer_takes_no_focus_after_a_listener_that_panics,
+        ),
         ("drawer::drawer_settling_uses_the_captured_fling_profile", drawer::drawer_settling_uses_the_captured_fling_profile),
         ("drawer::open_drawer_settling_uses_the_captured_fling_profile", drawer::open_drawer_settling_uses_the_captured_fling_profile),
         ("drawer::a_drawer_release_keeps_finger_speed", drawer::a_drawer_release_keeps_finger_speed),

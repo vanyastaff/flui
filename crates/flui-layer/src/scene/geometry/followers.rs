@@ -2,11 +2,12 @@
 //! scene draws a leader (ADR-0276, ADR-0304 §4).
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
+use flui_painting::paint::BlendMode;
 use smallvec::SmallVec;
 
 use super::Geometry;
 use super::camera::projected;
-use super::links::{Link, Links};
+use super::links::{GridStep, Link, Links};
 use super::reach::{Reach, mapped};
 use crate::layer::Layer;
 use crate::link::{MAX_FOLLOWER_NESTING, invert};
@@ -38,6 +39,47 @@ enum Up {
 /// The node is not under the root, so nothing of it is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Unattached;
+
+/// Where an entry stands in the paint order of its scene: the slots down to its node, outermost
+/// first, and its own entry. The greater is painted later.
+pub(crate) type PaintOrder = SmallVec<[EntryIndex; 8]>;
+
+/// Where an entry drawn in place stands ([`Geometry::drawn_in_place`]).
+pub(crate) struct InPlace {
+    pub(crate) order: PaintOrder,
+    pub(crate) placement: LeaderPlacement,
+    /// The effects it is under, innermost first.
+    pub(crate) under: SmallVec<[Address; 8]>,
+    /// The way to it from the surface, outermost first.
+    pub(crate) steps: SmallVec<[GridStep; 8]>,
+}
+
+/// Whether what stands under `layer` is drawn somewhere else than at its place, or changed on
+/// its way there, so that a view of the system under the surface cannot stand for it.
+fn takes_pixels_elsewhere(layer: &Layer) -> bool {
+    match layer {
+        Layer::ColorFilter(_)
+        | Layer::ImageFilter(_)
+        | Layer::ShaderMask(_)
+        | Layer::MeshSurface(_)
+        | Layer::Popup(_)
+        | Layer::OverPopups(_) => true,
+        Layer::Opacity(layer) => layer.composite().blend() != BlendMode::SrcOver,
+        Layer::Picture(_)
+        | Layer::ClipRect(_)
+        | Layer::ClipRRect(_)
+        | Layer::ClipPath(_)
+        | Layer::ClipSuperellipse(_)
+        | Layer::Offset(_)
+        | Layer::Transform(_)
+        | Layer::BackdropFilter(_)
+        | Layer::Leader(_)
+        | Layer::Follower(_)
+        | Layer::MeshMotion(_)
+        | Layer::DecorationMotion(_)
+        | Layer::AnnotatedRegion(_) => false,
+    }
+}
 
 impl<'v> Geometry<'v> {
     /// The leader a follower of `link` resolves against: the last attached
@@ -226,6 +268,48 @@ impl<'v> Geometry<'v> {
         steps.insert(0, Up::Effect(at));
         let mut links = Links::new();
         rest.up_links(&steps, &mut links, 1);
+        Self::placed(&links)
+    }
+
+    /// The map from the space of the entry at `at` onto the surface at this reader's time, and
+    /// the part of the surface the clips over it leave it, as [`Self::leader_placement`] tells a
+    /// leader's; with its place in the scene's paint order. `None` where that refuses, for an
+    /// entry the root does not reach, and for one under a layer whose pixels are not drawn where
+    /// they stand or not as they are: a perspective, a filter, a shader's mask, a mesh, a popup.
+    pub(crate) fn drawn_in_place(self, at: Address) -> Option<InPlace> {
+        let steps = self.ancestry(at).ok()?;
+        let mut under = SmallVec::new();
+        let mut order = PaintOrder::from_elem(at.entry, 1);
+        for step in &steps {
+            match *step {
+                Up::Effect(at) => {
+                    if (self.record(at.node).content().effect_layer(at.entry))
+                        .is_none_or(takes_pixels_elsewhere)
+                    {
+                        return None;
+                    }
+                    under.push(at);
+                }
+                Up::Place(node) => order.extend(self.version.slot_of(node).map(|slot| slot.entry)),
+            }
+        }
+        order.reverse();
+        let mut links = Links::new();
+        self.up_links(&steps, &mut links, 1);
+        // What a camera shows is drawn flat, aside, and brought to its place as a picture.
+        if links.has_camera() {
+            return None;
+        }
+        Some(InPlace {
+            order,
+            placement: Self::placed(&links)?,
+            under,
+            steps: links.grid_steps().collect(),
+        })
+    }
+
+    /// What [`Self::leader_placement`] answers over the chain `links`.
+    fn placed(links: &Links<'_>) -> Option<LeaderPlacement> {
         // Each clip is mapped onto the surface by the steps outside it and
         // cut from what the clips outside it left, as the renderer applies
         // them, a clip under a rotation by the rect that covers it.
@@ -238,12 +322,12 @@ impl<'v> Geometry<'v> {
             .rposition(|link| matches!(link, Link::Popup(_)));
         for (index, link) in links.steps().iter().enumerate() {
             match *link {
-                Link::Clip(_) if page.is_some_and(|page| index < page) => {}
+                Link::Clip(..) if page.is_some_and(|page| index < page) => {}
                 Link::Popup(rect) => {
                     ctm = at_its_corner(&ctm).ok()?;
                     clip = Some(clip_on_surface(&ctm, rect)?);
                 }
-                Link::Clip(rect) => {
+                Link::Clip(rect, _) => {
                     let on_surface = clip_on_surface(&ctm, rect)?;
                     clip = Some(clip.map_or(on_surface, |outer| {
                         outer
@@ -254,7 +338,11 @@ impl<'v> Geometry<'v> {
                 }
                 Link::Hidden => return None,
                 Link::Swept(_) | Link::Filter(..) | Link::Extent(_) | Link::Everywhere => {}
-                Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
+                Link::Translate(_)
+                | Link::Matrix(..)
+                | Link::Resolved(_)
+                | Link::Carried(_)
+                | Link::Swung(_) => {
                     if let Some(map) = links.map(link) {
                         map.after(&mut ctm);
                     }
@@ -402,12 +490,16 @@ fn product_of<'v>(
         match link {
             Link::Hidden => return Err(Unresolved::Hidden),
             Link::Popup(_) => at_popup(&mut ctm)?,
-            Link::Clip(_)
+            Link::Clip(..)
             | Link::Swept(_)
             | Link::Filter(..)
             | Link::Extent(_)
             | Link::Everywhere => {}
-            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
+            Link::Translate(_)
+            | Link::Matrix(..)
+            | Link::Resolved(_)
+            | Link::Carried(_)
+            | Link::Swung(_) => {
                 if let Some(map) = links.map(link) {
                     map.after(&mut ctm);
                 }

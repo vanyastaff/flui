@@ -100,9 +100,9 @@ impl Inspect for Layer {
                         .group()
                         .map_or(Value::None, |key| Value::Shared(key.shared())),
                 );
-                if let Some(lens) = layer.lens() {
+                if let Some(lens) = layer.lens_at(TrackTime::REST) {
                     #[expect(deprecated, reason = "a lens is a composite with no typed value")]
-                    out.value("lens", Value::Debug(Untyped::new(lens)));
+                    out.value("lens", Value::Debug(Untyped::new(&lens)));
                 }
             }
             Layer::Leader(layer) => {
@@ -153,6 +153,16 @@ impl Inspect for Layer {
                 let [across, down] = layer.zoom();
                 out.field("zoom_across", &across);
                 out.field("zoom_down", &down);
+            }
+            Layer::MeshMotion(layer) => {
+                let rest = layer.track().rest();
+                out.field("columns", &rest.columns());
+                out.field("rows", &rest.rows());
+                out.field("moving", &!layer.track().is_still());
+            }
+            Layer::DecorationMotion(layer) => {
+                out.field("rect", &layer.rect()).unit(Unit::LogicalPx);
+                out.field("moving", &!layer.track().is_still());
             }
             Layer::OverPopups(_) => {}
             Layer::Popup(layer) => {

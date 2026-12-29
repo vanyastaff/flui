@@ -676,3 +676,50 @@ fn refusing_to_show(layers: FakeLayers) -> FakeLayers {
         ..layers
     }
 }
+
+/// The first native view of a window takes a new swap chain, for its alpha, and so a new layer.
+/// Its views are settled once the window shows that layer and not after the present before: until
+/// then the frame on the screen is the one before, with other holes. A frame whose layer the
+/// window refuses to show settles unseen (ADR-0577 §4).
+///
+/// Red-check: settle them right after the present, and they move before the frame is seen.
+///
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -        if is_seen {
+/// +        if is_seen || underway.owes_views {
+/// ```
+#[test]
+fn native_views_move_as_the_window_shows_the_layer_of_their_frame() {
+    use crate::testing::ToldOfNativeViews::{OfFrame, Settled};
+    use flui_platform::native_view::{NativeViewLayer, NativeViewTransforms};
+
+    for is_shown in [true, false] {
+        let mut window = LayeredWindow::with(
+            |layers| FakeLayers {
+                refuses_to_show: !is_shown,
+                ..layers
+            },
+            |slot| slot,
+        );
+        window.offers_every_mode();
+        let layer = NativeViewLayer::new(NativeViewTransforms::Upright);
+        window.host.hold_native_views(Some(layer));
+        let _answered = window.present();
+        let _added = window.asked.try_recv().expect("a layer of its own");
+        let told = window.host.take_told_of_native_views();
+        let [
+            OfFrame {
+                presents_before: 0, ..
+            },
+            Settled {
+                presented,
+                shown_before: 1,
+            },
+        ] = told.as_slice()
+        else {
+            panic!("one frame told of, settled as it was shown, not {told:?}");
+        };
+        assert_eq!(*presented, is_shown);
+    }
+}

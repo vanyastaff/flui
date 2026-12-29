@@ -17,6 +17,7 @@ use flui_protocol::report::{Check, Outcome, UnpassedCheck};
 use flui_protocol::session::{ClientRole, WindowParams};
 use flui_protocol::tree::WindowId;
 use flui_protocol::wait::{Condition, SettleScope, WaitEnd, WaitOutcome, WaitParams};
+use flui_rendering::pipeline::PipelineOwner;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
 use flui_view::{BoxedView, IntoView, ViewExt as _};
 
@@ -150,6 +151,9 @@ fn open(window: &TestWindow) -> HeadlessHost {
         }),
         window.registrations.clone(),
     );
+    if let Some(open) = window.renderer.clone() {
+        host.draw_with(open);
+    }
     // The mount pumps twice: a paint or destructor panic of its frames is raised by the test's first verb
     // ([`Headless::raise_contained_panic`]), not by the second pump.
     host.raise_contained_panics_elsewhere();
@@ -422,6 +426,31 @@ impl<S> Headless<S> {
         }
     }
 
+    /// The `semantics` check: what a screen reader was told of the window is what its render tree
+    /// says now. A window that runs no frames keeps the semantics of the last one it ran, so it is
+    /// not read.
+    fn stale_semantics(&self) -> Option<UnpassedCheck> {
+        let host = self.host.as_ref()?;
+        let runtime = host.try_ui_runtime()?;
+        if !runtime.runs_frames() {
+            return None;
+        }
+        let window = host.primary_window().presentation_id();
+        let pipeline = runtime
+            .presentation_widgets_for_test(window)
+            .pipeline_owner()?;
+        let parted = pipeline.with_mut(PipelineOwner::stale_semantics)?;
+        UnpassedCheck::try_from_check(Check::new(
+            "semantics",
+            Outcome::Failed {
+                reason: format!(
+                    "a render object changed what it says or where it stands and marked nothing, so \
+                     what the window published is stale: {parted}"
+                ),
+            },
+        ))
+    }
+
     /// The end checks of ADR-0400 §7 from the unmount on, in order; the settle and the audit
     /// are the caller's, a panic in the settle held in `first`.
     ///
@@ -612,6 +641,11 @@ impl Connection for Headless<Observed> {
         // the settle and the audit ran.
         self.ending = false;
         first.contain(|| self.raise_contained_panic());
+        // Describing the tree again runs the application's code, and a tree a panic broke is not read.
+        if checks.semantics && !first.is_held() && !self.window_closed() {
+            let stale = first.contain(|| self.stale_semantics());
+            unpassed.extend(stale.flatten());
+        }
         let lease = self.attached.lease.take();
         let first = self.teardown(first, lease, checks, &mut unpassed);
         let agent = self.attached.agent.take();
@@ -658,8 +692,8 @@ impl Ends for Headless<Unobserved> {
     }
 
     /// The end of ADR-0400 §7 a host with no agent can run: the settle, on the host's own list
-    /// and its loop; the unmount; the drops; the ledger; what is left behind. The audit is not
-    /// among them, since nothing reads the window's semantics: the tree a cost scenario measures
+    /// and its loop; the unmount; the drops; the ledger; what is left behind. Neither the audit nor
+    /// the published semantics are among them, since nothing collects them: the tree a cost scenario measures
     /// is audited by the scenario's test over an [`Observed`] connection.
     fn end(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
         let mut unpassed = Vec::new();

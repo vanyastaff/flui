@@ -12,7 +12,7 @@ use crate::{
     record::{
         backdrop_plan::{Attachment, Geometry, Plan},
         blur_plan::{MAX_PASSES, Texels},
-        command_ir::BackdropOp,
+        command_ir::{BackdropOp, ExternalSource},
     },
     replay::{GpuReplay, ReplayContext, filter_chain as chain},
 };
@@ -73,9 +73,10 @@ impl GpuReplay {
             return Ok(());
         };
         let graph = ctx.replay_resources.frame_graph();
-        let Some((filtered, held)) = graph.filtered_backdrop(shown.run) else {
+        let Some((filtered, held)) = graph.shown(&ExternalSource::Backdrop(shown)) else {
             return Ok(());
         };
+        let filtered = graph.target(filtered);
         if let (Some(lens), Some(reads)) = (&op.lens, shown.reads) {
             return self.composite_pane(
                 (&filtered.view, held),
@@ -104,6 +105,7 @@ impl GpuReplay {
                 clip: Some(&op.clip),
                 scissor: op.scissor,
                 foreground_is_coverage: false,
+                never_clamps: false,
             },
             &mut ctx.for_attachment((backing.width(), backing.height())),
             target,

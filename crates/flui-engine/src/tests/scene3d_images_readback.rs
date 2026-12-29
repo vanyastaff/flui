@@ -6,7 +6,8 @@ use flui_painting::{
     Canvas,
     paint::Image,
     scene3d::{
-        Card3d, CardScene3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d,
+        AlphaMode, Card3d, CardScene3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial,
+        Scene3d,
     },
     styling::Color,
 };
@@ -55,7 +56,7 @@ fn card(image: Image, opacity: f32) -> CardScene3d {
         .with_card(Card3d::from_image(image, side, side, Matrix4::IDENTITY).opacity(opacity))
 }
 
-fn mesh(image: Image, alpha_blend: bool) -> Scene3d {
+fn mesh(image: Image, alpha_mode: AlphaMode) -> Scene3d {
     unlit(front_orthographic())
         .with_lights(vec![DirectionalLight3d::new(
             [0.0, 0.0, -1.0],
@@ -67,7 +68,7 @@ fn mesh(image: Image, alpha_blend: bool) -> Scene3d {
             Mesh3d::quad(2.0, 2.0),
             PbrMaterial::from_color(Color::WHITE, 0.6)
                 .metallic(0.0)
-                .alpha_blend(alpha_blend)
+                .alpha_mode(alpha_mode)
                 .base_color_image(image),
             Matrix4::IDENTITY,
         ))
@@ -76,8 +77,8 @@ fn mesh(image: Image, alpha_blend: bool) -> Scene3d {
 /// A magnified cut-out on a card and on a material keeps its own colour along its edge: the
 /// colour its transparent texels carry shows nowhere.
 ///
-/// Red-check: load `TextureKey::as_given` in `load_color_texture`, and the edge takes the
-/// hidden green; answer `is_premultiplied: false` there, and the edge is darker than its colour.
+/// Red-check: answer `TextureKey::as_given` for a painted image in `color_key`, and the edge takes the
+/// hidden green; answer `is_premultiplied: false` in `load_color_texture`, and the edge is darker than its colour.
 #[test]
 fn a_cut_out_in_a_3d_scene_shows_no_hidden_colour_along_its_edge() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -106,10 +107,10 @@ fn a_cut_out_in_a_3d_scene_shows_no_hidden_colour_along_its_edge() {
             canvas.draw_card_scene3d(bounds, card(image, 0.5));
         }),
         ("a material", true, &|canvas, image| {
-            canvas.draw_scene3d(bounds, mesh(image, false));
+            canvas.draw_scene3d(bounds, mesh(image, AlphaMode::Painted));
         }),
         ("a blended material", true, &|canvas, image| {
-            canvas.draw_scene3d(bounds, mesh(image, true));
+            canvas.draw_scene3d(bounds, mesh(image, AlphaMode::Blend));
         }),
     ];
     let [red, green, blue] = shown;

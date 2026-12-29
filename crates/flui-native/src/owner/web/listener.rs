@@ -4,10 +4,11 @@
 //! registration accepts, for what a window and the features beside it listen
 //! for on and around the canvas.
 
-use std::rc::Rc;
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
 
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use web_sys::{Event, EventTarget};
+use web_sys::{Event, EventTarget, HtmlCanvasElement};
 
 use super::Accepting;
 use crate::owner::OpenWindowError;
@@ -68,8 +69,69 @@ pub(crate) struct CanvasListener {
     capture: bool,
     closure: Option<Closure<dyn Fn(Event)>>,
     // The JS wrapper has only a Weak reference. Even a refused detach cannot
-    // retain application captures or invoke the retired body.
-    _body: Rc<dyn Fn(Event)>,
+    // retain application captures or invoke the retired body. `None` where
+    // another listener keeps the body.
+    _body: Option<Rc<dyn Fn(Event)>>,
+}
+
+/// The pointer's listeners of a canvas, for the pane that takes the pointer in the canvas's place
+/// while the window holds native views (`window::web::native_views`).
+#[derive(Default)]
+pub(crate) struct HeardOnCanvas(RefCell<Vec<(&'static str, WeakBody)>>);
+
+/// The body of a listener that something else keeps.
+type WeakBody = Weak<dyn Fn(Event)>;
+
+impl HeardOnCanvas {
+    /// Has `canvas` hear `kind`, and the pane in its place where a pointer brings it: every
+    /// listener of the canvas goes this way, the window's own and those of a feature beside it.
+    ///
+    /// # Errors
+    /// What the browser reports when the listener cannot be added.
+    pub(crate) fn install(
+        &self,
+        canvas: &HtmlCanvasElement,
+        kind: &'static str,
+        accepting: &Accepting,
+        body: Rc<dyn Fn(Event)>,
+    ) -> Result<CanvasListener, OpenWindowError> {
+        self.note(kind, &body);
+        CanvasListener::install_body(canvas, kind, accepting, false, body)
+    }
+
+    /// The canvas hears `kind` with `body`; one that no pointer brings is not noted.
+    fn note(&self, kind: &'static str, body: &Rc<dyn Fn(Event)>) {
+        const BROUGHT_BY_A_POINTER: [&str; 6] = [
+            "pointer",
+            "lostpointer",
+            "wheel",
+            "contextmenu",
+            "drag",
+            "gesture",
+        ];
+        if kind == "drop"
+            || BROUGHT_BY_A_POINTER
+                .iter()
+                .any(|start| kind.starts_with(start))
+        {
+            self.0.borrow_mut().push((kind, Rc::downgrade(body)));
+        }
+    }
+
+    /// Has every one of them hear `pane` too, in the order the canvas got them, for as long as the
+    /// canvas has them.
+    ///
+    /// # Errors
+    /// What the browser reports when a listener cannot be added.
+    pub(crate) fn on(
+        &self,
+        pane: &EventTarget,
+        accepting: &Accepting,
+    ) -> Result<Vec<CanvasListener>, OpenWindowError> {
+        (self.0.borrow().iter())
+            .map(|(kind, body)| CanvasListener::attach(pane, kind, accepting, false, body, None))
+            .collect()
+    }
 }
 
 impl CanvasListener {
@@ -121,6 +183,19 @@ impl CanvasListener {
             "BUG: a listener keeps the only strong reference to its body"
         );
         let weak = Rc::downgrade(&body);
+        Self::attach(target, kind, accepting, capture, &weak, Some(body))
+    }
+
+    /// A listener that runs `body` while it lives, and keeps it where `kept` is it.
+    fn attach(
+        target: &EventTarget,
+        kind: &'static str,
+        accepting: &Accepting,
+        capture: bool,
+        body: &WeakBody,
+        kept: Option<Rc<dyn Fn(Event)>>,
+    ) -> Result<Self, OpenWindowError> {
+        let weak = Weak::clone(body);
         let accepting = accepting.clone();
         let closure = Closure::<dyn Fn(Event)>::new(move |event| {
             if accepting.get()
@@ -139,7 +214,7 @@ impl CanvasListener {
             kind,
             capture,
             closure: Some(closure),
-            _body: body,
+            _body: kept,
         };
         target
             .add_event_listener_with_callback_and_add_event_listener_options(

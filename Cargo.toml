@@ -241,6 +241,9 @@ windows-core = "0.62"
 # (`IIterable` from a `Vec`): the share sheet hands its files over in one. The
 # version `windows` 0.62 itself resolves, so no second copy.
 windows-collections = "0.3"
+# The matrices `DirectComposition` takes, which `windows` 0.62 names and does
+# not re-export. The version it resolves, so no second copy.
+windows-numerics = "0.3"
 
 # COLLECTIONS - Used by multiple crates
 smallvec = { version = "1.13", features = ["union", "const_generics", "const_new"] }
@@ -944,7 +947,8 @@ testing = [
 ]
 # Goldens and screenshots of a held frame (`flui::testing::golden`, ADR-0400 §6):
 # the kit's `golden` feature drawn by flui-engine's headless renderer, which its
-# `testing` feature makes the kit's `Rasterize`.
+# `testing` feature makes the kit's `Rasterize`, and a test's window drawn by the engine
+# (`golden::window_renderer`, ADR-0406 §5).
 golden = [
     "testing",
     "flui-testing?/golden",
@@ -1099,7 +1103,7 @@ path = "tests/wasm_consumer.rs"
 
 # The acceptance application's counted perf scenarios (ADR-0396 §5), held to
 # `perf/baseline/` when `FLUI_PERF_BASELINE` asks: the counts by `perf.yml`'s
-# `perf-counts` job, `instructions` by its `perf-gates` job, both run on request.
+# `perf-counts` job, `instructions` by its `perf-gates` job, both run over main every night and on request (ADR-0572).
 # A target of its own: it installs the kit's counting global allocator.
 [[test]]
 name = "perf"

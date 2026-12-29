@@ -42,7 +42,8 @@ pub(super) const PAGE: Page = Page {
                             ToolbarPageStep::Back => "Earlier",
                             ToolbarPageStep::Next => "Later",
                         };
-                        Padding::symmetric(8.0, 8.0).child(Text::new(glyph)).boxed()
+                        let glyph = Center::new().width_factor(1.0).child(Text::new(glyph));
+                        Padding::symmetric(8.0, 0.0).child(glyph).boxed()
                     })),
                 )
             },

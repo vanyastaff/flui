@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use flui_protocol::method::{Method as _, SessionClose};
+use flui_protocol::method::{AppLaunch, Method as _, SessionClose};
 use serde_json::{Map, Value, json};
 
 use super::budget;
@@ -23,14 +23,25 @@ use crate::trace::HANDLES;
 /// act is aimed at is said where the act is.
 const LONG: usize = 640;
 
-/// The parameters the server takes of `row`'s method, as the type has them: `session.close` has no
-/// `keep_app`, since the server only attaches, so there is no app of its own to keep.
+/// The parameters the server takes of `row`'s method, which may be fewer than the type has.
+/// `session.close` has no `keep_app`: an app the server started ends with it, and any other runs on.
+/// `app.launch` has the `target` alone: a model starts the project's app and names no program, and a
+/// call says its input path itself.
 pub(super) fn taken(row: &Row) -> Value {
     let mut schema = row.params_schema();
-    if row.name == SessionClose::NAME
-        && let Some(properties) = schema["properties"].as_object_mut()
+    let left_out: &[&str] = match row.name {
+        SessionClose::NAME => &["keep_app"],
+        AppLaunch::NAME => &["artifact", "args", "input", "isolation"],
+        _ => &[],
+    };
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        properties.retain(|name, _| !left_out.contains(&name.as_str()));
+    }
+    if row.name == AppLaunch::NAME
+        && let Some(schema) = schema.as_object_mut()
     {
-        properties.remove("keep_app");
+        // They are of the parameters left out.
+        schema.remove("$defs");
     }
     schema
 }
@@ -62,6 +73,14 @@ impl Written {
             at("/properties/window", &|window| {
                 window["description"] =
                     json!("The window (`w1@7f2m`); the app's only one when left out.");
+            });
+        }
+        if row.name == AppLaunch::NAME {
+            at("/properties/target", &|target| {
+                target["description"] = json!(
+                    "Where to run the project's app: `desktop` for this machine, or a device as \
+                     `flui devices` names it (`browser:chrome`, `emulator-5554`)."
+                );
             });
         }
         at("/properties/snapshot", &|snapshot| {

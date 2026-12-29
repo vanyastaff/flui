@@ -14,7 +14,8 @@ Write the test with `flui::testing::scenario::{Tester, find, matcher}` (ADR-0400
 the driver and an agent use (`Find<One>` for a verb aimed at one element, `Find<Many>` for a
 count), a read is a turn that runs no frame, an act goes through the window's own input path and
 ends with an owner turn, and `Tester::expect(&find, matcher)` waits on the virtual clock until the
-matcher holds. The end of the test (`finish`, or `Drop`) settles, audits, unmounts and checks that
+matcher holds. The end of the test (`finish`, or `Drop`) settles, audits, holds what a screen reader
+was told to the render tree, unmounts and checks that
 nothing was left behind, unless a failure is already on its way to the caller. In process,
 `Tester::frame` reads the frame through types (`flui::testing::frame`: a render object's geometry
 or a field it copies out at an element, the element's draw commands, the layer outline), which a
@@ -476,7 +477,7 @@ before diagnosing an intermittent leak. This command returns advisory exit code
   without the driver's `x11_desktop::`, `orca::` and `input_methods::` cases, which the full lane runs.
   Both parts leave the engine's unit tests, its warm-path binary, its thin-shape coverage and
   the goldens to the job's GPU steps, which run on the same two parts; the perf binaries run in
-  `perf.yml` on request; `test-nested` runs
+  `perf.yml`, every night over main and on request; `test-nested` runs
   `-p flui -p flui-cli` with `-E 'group(nested-cargo)'` and `test-trybuild`
   runs `-E 'group(trybuild)'` (ci.yml has the full lines). The full lane drops nothing: the three
   filtersets and `binary(perf)` are the whole suite; the wide lane also leaves out those three. A
@@ -960,6 +961,13 @@ of `crates/flui-widgets/tests/perf.rs` still count with the deprecated
 `LaidOut::pump_report`, which counts a frame alike
 (`measure_unobserved_matches_pump_report`).
 
+A window with a renderer (`TestWindow::drawn_by`) adds a section: what the renderer did over the same
+frames, the counts `Present::present` returned. `FrameReport::counters` lists them after the frame's
+own, so a scenario hands both to its hold in one call, and a failed hold names the moved ones under
+`raster (RasterCounters)`. A window with no renderer lists no raster key, and no list holds a timing,
+a level of the engine's memory or a count of content refused or drawn by a fallback.
+`Tester::measure` reports no raster section: its cost would count the renderer's heap with the frame's.
+
 `crates/flui-widgets/tests/perf.rs` drives a fixed app — a label over a lazy
 10 000-row list — through a one-screen scroll (measured once as the first after
 mount on the binding, and once after earlier scrolls through the UI runtime,
@@ -1000,6 +1008,13 @@ creations, the passes drawn at four samples and the passes downgraded to one),
 so a path that opens a pass of its own, or a frame without one that draws at
 four samples, moves a count
 ([ADR-0454](adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)).
+
+Its module `window_frames` holds what the renderer of a window (`flui_engine::testing::WindowRenderers`)
+does for a scene of 1 000 chunks, by the raster keys of a frame's report
+(`flui_testing::raster_counters`): the first frame, which records every chunk; one chunk recoloured,
+which is all its frame records; a panel recoloured under five rows of cells, which are replayed from
+what the renderer kept; and a list scrolled by its window's height, which records the rows that came
+into view.
 
 `tests/perf.rs`, the facade's own target, holds a whole application: the
 acceptance application of `tests/fixtures/acceptance_app/`, mounted through a
@@ -1043,8 +1058,21 @@ whose name is not in its list of scenarios. With a mode set and `FLUI_PERF_OUT`
 naming a directory, each scenario writes its counts there; `perf.yml`'s `perf-counts` job runs
 the perf binaries with `check` and then fails on a baseline file no scenario
 wrote a record for, and prints each record that moved, which is where a cost
-that fell shows. No pull request and no push to `main` runs it: it runs on
-request (`gh workflow run Perf --ref <branch>`). The files are blessed at opt-level 0 with the
+that fell shows. A check also writes `<scenario>.check` there: the differences it fails on, and an
+empty file when it passes. No pull request and no push to `main` runs the job: it runs over main
+every night and on request (`gh workflow run Perf --ref <branch>`,
+[ADR-0572](adr/ADR-0572-the-perf-baselines-are-held-over-main-every-night-and-a-miss-names-its-commit.md)).
+A miss over main keeps the issue "Perf counts moved on main" open, with each scenario's
+differences and the first commit at which it misses. `tools/perf-culprit.sh` finds that commit: it
+runs the check at commits between the last run that passed and the one that missed, halving the
+range on what the `.check` files say, and the same search runs locally:
+
+```bash
+PERF_CULPRIT_RUN='FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf' \
+  tools/perf-culprit.sh <a commit that held> <one that misses> <scenario>...
+```
+
+The files are blessed at opt-level 0 with the
 features of the command `flui_testing::perf::BLESS_COMMAND` names, which are `perf.yml`'s and the
 `test` job's without `flui/golden`: other features change what a frame builds, and the optimizer
 can remove an allocation, so a run with either differs. A
@@ -1513,6 +1541,11 @@ reproduces it: the same seed takes the same steps only while the application sta
 `flui drive explore` does the same to the application of a project from the command line, with no test written
 ([Finding what nobody tried](../crates/flui-cli/README.md#finding-what-nobody-tried)).
 
+`Explore::see_each_step` shows a caller the app as each run opens it and after every step the run goes
+on from, with the step's number, its window and whether the app was waited for, for what it measures
+or audits there: `flui check` asks the app after each such step what it cost and what is wrong with
+the screen ([Checking an app in one run](../crates/flui-cli/README.md#checking-an-app-in-one-run)).
+
 ### The order threads meet in
 
 `flui_foundation::testing::schedules::Schedules` runs a scenario of several threads many times, and
@@ -1755,6 +1788,8 @@ none of FLUI's drawing:
 |------------------|------------|
 | The semantics tree | `flui drive window snapshot` |
 | The widget, render and layer trees, and the properties of a node | `flui drive inspect widget-tree`, `render-tree`, `layer-tree`, with `--json` for the properties |
+| Where an element stands: how far its content is off the centre, the gaps to its neighbours, and which padding, alignment or spacing did it | `flui drive layout explain`, `Tester::explain` and `Tester::explain_against` in a test; `Tester::expect_centred` and `Tester::expect_even_gaps` fail with it |
+| What moved on a screen since a file was written, equal changes as one line | `t.settle().expect_layout("tests/layouts/name.jsonl")`; `FLUI_BLESS=1` writes the file |
 | The picture | `flui drive window screenshot -o shot.png` |
 | The code that led to a frame | `flui drive app trail` after the act, or an act's own answer, which holds it |
 | A click on the picture | `shown` of the render tree's nodes: of those whose `visible` holds the point, with nothing below them in the tree whose `visible` does, the one of the greatest `order` |
@@ -1769,8 +1804,29 @@ steps around the Command IR, and keeps recordings and an image between frames (A
 | Two captures: `Raster` equal, `Pixels` different, and `recompute` holds in both | the replay or a shader; across two adapters, the adapter. The full lane runs the readbacks on GL as well as Vulkan |
 | A frame's raster counts (`FrameReport::raster`) moved and its other counts did not | the engine's work for a frame; its pipelines built and recordings evicted are the context's work since the previous report |
 
-The `Raster` and `Pixels` seams wait for the renderer under test
-([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
+A capture holds `Pixels` at a window mounted with a renderer (`TestWindow::drawn_by`), a line a row
+of device pixels, so two images part at the topmost row that differs. Beside it stands `Raster`, what a
+renderer opened for the capture recorded to draw the scene whole: a line a draw with its place, colour
+and clip, so a wrong clip or colour is read there before it is looked for in a shader. The engine draws the window
+with `flui::testing::golden::window_renderer` (the facade's `golden` feature), on the machine's
+software adapter where it has one:
+
+```rust,ignore
+let window = TestWindow::new(spec).drawn_by(golden::window_renderer()?);
+let mut t = Tester::mount_in(view, window);
+t.recompute(); // the image kept against the scene drawn whole
+```
+
+Three things differ from an application's window. Every fill the tiles take is drawn by them,
+where a window otherwise keeps the route its last whole frame chose (ADR-0515), so the edges of its
+fills would depend on its history; a path drawn from triangles all the same (`Paint::shares_edges`)
+keeps the mesh of its first scale over a sixteenth of an octave, so `recompute` may part at its
+edges while it is scaled. A frame the engine drew around a panic is refused. Motion tracks are drawn
+at rest. Not covered: what only a surface has (acquiring, the copy, the present), the stripes of
+text on a display with subpixels, headroom, and the colour an opaque surface puts under a
+transparent scene.
+
+A crate below the facade opens the renderers with `flui_engine::testing::WindowRenderers`.
 
 **A failure on a device that the headless host does not show.** The device's input recording
 (ADR-0215) is replayed on the headless host, and the device's outline is the one its agent answers
@@ -1903,7 +1959,7 @@ facade's own cases are its `golden` target (`tests/golden.rs`, `a_held_frame_hol
 An author runs them by `flui test` and sets no variable:
 
 ```sh
-flui test --bless     # takes the pictures that are missing or differ, and prints what it took
+flui test --bless     # takes the pictures and layouts that are missing or differ, and prints them
 flui test             # verifies them; on a machine without the named adapter it says which it did not verify
 flui test --goldens   # as above, and an unverified picture fails the run: CI
 ```
@@ -1912,7 +1968,7 @@ The first bless writes `tests/goldens/goldens.toml` with the adapter it drew on.
 draws in software where the machine has one (lavapipe on Linux, WARP on Windows), because its
 frames do not depend on a graphics card, and a later run picks the adapter the record names among
 those the machine has. `flui test` fixes lavapipe's thread count and vector width, which are part
-of its name. The summary comes from the file `FLUI_GOLDENS_LOG` names, a line per held frame.
+of its name. The summary comes from the file `FLUI_GOLDENS_LOG` names, a line per held frame or layout.
 
 The screens of `examples/showcase` are goldens of its `showcase_it` suite (feature `golden`), so a
 change that moves one blesses its picture in the same pull request. `FLUI_SHOWCASE_SHOTS=<dir>`
@@ -2078,8 +2134,8 @@ needs. One row per job:
 | `test-trybuild` | `cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --features flui/material,flui/cupertino,flui/native -E 'group(trybuild)'`, then `cargo nextest run -p flui-native --test compiler_guards --locked --no-fail-fast` | compile-fail suites in three shards (`facade`, `core`, `view`) on three runners, because every trybuild project builds under Cargo's lock on `target/tests/trybuild` and suites on one runner wait for each other; a shard adds its `--test` list and its binaries' `binary_id` filter from the job's matrix, so it builds only its own test targets with the whole run's features; locally the command above runs every suite |
 | `test-features` | the job's `cargo nextest run` lines | — |
 | `doc` | `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps --locked --document-private-items --keep-going --features <every package's testing feature>` | the job reads the feature list from `cargo metadata`; its step shows how |
-| `perf-counts` | `FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run` over the `perf` binaries with the features of `BLESS_COMMAND` (the `test` job's without `flui/golden`), then a check that every baseline file got a record | `perf.yml`, run on request only (`gh workflow run Perf --ref <branch>`); no pull request or push to `main` runs it; the engine's scenarios count the GPU work of a frame on lavapipe, which the job installs, and `FLUI_REQUIRE_GPU=1` fails one that finds no adapter |
-| `perf-gates` | the job's `cargo nextest run --release --test perf` under `FLUI_PERF_INSTRUCTIONS=callgrind`, over every `perf` target but the 3 000-card messages resize, which holds the `instructions` lines | `perf.yml`, run on request only; needs valgrind (Linux); the other lines of the files are `perf-counts'` |
+| `perf-counts` | `FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run` over the `perf` binaries with the features of `BLESS_COMMAND` (the `test` job's without `flui/golden`), then a check that every baseline file got a record | `perf.yml`, over main every night and on request (`gh workflow run Perf --ref <branch>`, ADR-0572); no pull request or push to `main` runs it, and a miss over main is followed by `tools/perf-culprit.sh`, which names the commit; the engine's scenarios count the GPU work of a frame on lavapipe, which the job installs, and `FLUI_REQUIRE_GPU=1` fails one that finds no adapter |
+| `perf-gates` | the job's `cargo nextest run --release --test perf` under `FLUI_PERF_INSTRUCTIONS=callgrind`, over every `perf` target but the 3 000-card messages resize, which holds the `instructions` lines | `perf.yml`, over main every night and on request; needs valgrind (Linux); the other lines of the files are `perf-counts'` |
 | `size` | the job's step: `flui create --local` once, two `cargo build --release` runs (Linux and wasm32) with the facade's release ceiling (the build `flui build --release` makes, less its rewrites of the build machine's source paths) and their binaries' bytes, and the counter's element code bytes from `nm` of the same build linked again unstripped, against `perf/size.toml` | full lane only, CI only: two cold release builds and one more fat-LTO link on Linux x86_64, the baseline's host |
 | `deps` | `cargo deny --workspace --locked check bans licenses sources`, `cargo deny --workspace --locked check advisories`, then for each triple `cargo tree --locked --quiet --edges normal --prefix none --package flui --target <triple> \| awk 'NF >= 2 { print $1, $2 }' \| LC_ALL=C sort -u \| wc -l` against `perf/size.toml` | an unused or misplaced dependency is not this job's: cargo's `unused_dependencies` lint fails every build under `CARGO_BUILD_WARNINGS=deny`; every lane but `docs` runs it; the advisories step blocks on main and only reports on a pull request, because a new RustSec entry can fail a commit that passed the day before; `advisories.yml` runs the same step against main every day |
 | `doc-test` | `cargo test --workspace --locked --doc --no-fail-fast --features flui/testing,flui/material,flui/cupertino` | none |
@@ -2118,6 +2174,30 @@ main" issue open while a finding stands. `fuzz.yml` runs the fuzz targets every
 night ([Fuzzing](#fuzzing)).
 
 A change cannot be merged if any of these fail. If you encounter a flaky test, file a fix issue rather than retrying CI.
+
+### Before the merge
+
+A pull request's CI answers for main as it was when the run began. Among 267 merges of 27 to 29
+December 2026 the median one landed 23 minutes later, and main had moved under 233 of them. A second
+run before each merge would cost those minutes again and start the same race, so the author asks the
+crates of the change instead, on their own machine, right before the merge:
+
+```bash
+tools/merge-check.sh
+```
+
+It merges `origin/main` into a detached `HEAD`, leaves the branch where it was, and runs:
+
+- the ADR numbers and [the breaks that tests name](#a-break-a-test-names), over the whole tree;
+- every target of the changed packages, then their libraries and binaries without the features the
+  dev-dependencies turn on, on Linux and for the web;
+- for a change to `flui-native`, the crate with no feature, for Windows with its tests, and for macOS
+  and Android.
+
+It takes 2 to 8 minutes on four cores. A failure is fixed on the branch with main merged in, and that
+push runs the pull request's CI again. It does not ask what costs more than that, which stays the full
+lane's: iOS, the doctests, trybuild, the size gate, the GL readbacks and the wasm32 tests. A change to
+an item a doctest calls runs `cargo test --doc -p <crate>` for the crates that document it.
 
 ### Runtime and native compilation coverage
 

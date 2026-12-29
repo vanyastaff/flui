@@ -7,6 +7,8 @@
 - **Superseded-by:** [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
   for §3 only, where a container keeps its line
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) (owned `f64` geometry)
+- **Revised:** 2026-12-29: a line read over a `LayoutBuilder` that has not run is an answer of its own
+  (§2)
 - **Sources:** `flutter/flutter@3.50.1`, `androidx/androidx@bd68362782016681b60bc8f0a8824e02e823aae1`,
   cited inline
 
@@ -120,9 +122,11 @@ baseline macro, independently of its childless sizing policy.
 ### §2 A read across a relayout boundary is compared after the boundary relays out
 
 `distance_to_actual_baseline` (`crates/flui-rendering/src/pipeline/owner/subtree_arena.rs`)
-answers a `ChainLine`: the line and whether a box it entered is a relayout boundary. The layout
+answers a `ChainLine`: the line, whether a box it entered is a relayout boundary, and whether such a
+boundary holds a `LayoutBuilder` whose builder has not run. The layout
 callback records a read that crossed one as a `BaselineRead` (the box asked, the kind, the
-`ReadLine` it answered: the line's bits, no line, or a refusal), and the owner keeps them in
+`ReadLine` it answered: the line's bits, no line, a refusal, or a line not built yet), and the owner
+keeps them in
 `BaselineReads` (`crates/flui-rendering/src/pipeline/owner/baseline_reads.rs`), one entry per box
 asked, keyed by `RenderId`, replaced by the next read of the same box and kind across a boundary.
 A record can outlive what its reader last saw (a reader that stopped reading, or whose read no
@@ -139,6 +143,14 @@ reader out, and its read records again. The comparison runs after the walk's wor
 (ADR-0287), since it calls user code. A read that panics is a refusal, which no line equals, and
 its panic is discarded: the reader's layout asks again, and a panic there is the reader's own
 contained layout failure.
+
+A line read over a builder that has not run is not one to align on. The boundary carries
+`RenderFlags::HOLDS_UNBUILT` until a layout of it finds every builder below it run, the read makes
+the reader's pass provisional, so a viewport above it publishes no range from it, and the build
+marks the reader whether or not the line moved. A container that reads its children's lines to
+report its own (a column, a stack) is such a reader too, whatever its alignment: it is laid out once
+more when a builder below it runs for the first time.
+
 Removing or detaching a subtree evicts its records with its poison records.
 
 ### §3 Multi-child objects select the line their layout exposes
@@ -163,7 +175,7 @@ that policy is not adopted.
 
 - Good, because a line that moves below a boundary at the same size reaches its reader in the
   frame that moved it, through a chain of forwarding boxes included, and a relayout that keeps
-  the line costs the reader nothing.
+  the line costs the reader nothing, unless a builder below it had not run.
 - Good, because the record lives in the owner and holds only reads across a boundary: a node
   carries no field for it.
 - Bad, because a relayout root with a recorded read on its chain asks the box's

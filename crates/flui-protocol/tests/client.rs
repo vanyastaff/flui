@@ -59,7 +59,7 @@ fn a_call_s_failure_is_cannot_verify_only_when_the_target_lacks_something() {
 #[test]
 fn a_test_s_end_asks_every_check_by_default() {
     let checks = EndChecks::default();
-    assert!(checks.settle && checks.drop_ledger && checks.left_behind);
+    assert!(checks.settle && checks.semantics && checks.drop_ledger && checks.left_behind);
     assert_eq!(
         checks.audit,
         [
@@ -67,17 +67,21 @@ fn a_test_s_end_asks_every_check_by_default() {
             AuditRule::ContentOverflow,
             AuditRule::TextCut,
             AuditRule::Unreachable,
-            AuditRule::NoKeyboard
+            AuditRule::NoKeyboard,
+            AuditRule::FocusOrder,
+            AuditRule::OffCentre,
         ]
     );
     assert_eq!(checks.expected, []);
     let none = EndChecks::none();
-    assert!(!none.settle && !none.drop_ledger && !none.left_behind && none.audit.is_empty());
+    assert!(!none.settle && !none.semantics && !none.drop_ledger);
+    assert!(!none.left_behind && none.audit.is_empty());
     assert_eq!(
         EndChecks::none()
             .settle(true)
             .audit(vec![AuditRule::TextContrast]),
         EndChecks::default()
+            .semantics(false)
             .drop_ledger(false)
             .left_behind(false)
             .audit(vec![AuditRule::TextContrast])
