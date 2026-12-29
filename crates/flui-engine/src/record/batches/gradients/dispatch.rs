@@ -269,7 +269,7 @@ impl GradientDraw<'_> {
         if !recorded {
             return;
         }
-        target.order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
+        target.push_apart(DrawItem::AdvancedShape(AdvancedShapeOp {
             segment: isolated.seal(),
             mode,
             device_bounds,

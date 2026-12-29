@@ -240,10 +240,10 @@ fn another_interval_restates_the_cadence() {
 /// An application is not settled while a track moves, though its tree asks for no frame: the
 /// track is a ticker of its window that ends when it rests.
 ///
-/// Red-check: leave `tracks_rest_at` out of `UiRuntime::unsettled`.
+/// Red-check: leave `tracks_rest` out of `UiRuntime::unsettled`.
 /// ```diff
 /// src/ui_runtime/unsettled.rs
-/// -                    into.deadline(UnsettledReason::Ticker, Some(window), rest);
+/// -                            into.deadline(UnsettledReason::Ticker, window, rest);
 /// ```
 #[test]
 fn a_track_on_its_way_keeps_the_application_unsettled() {

@@ -62,12 +62,6 @@ mod text;
 
 // --- flat re-exports (layout) ---
 pub use layout::{
-    AnimatedSizeState, ColumnContent, CrossAxisAlignment, FitAxes, FlexDirection, GridParentData,
-    MAX_GRID_TRACKS, MainAxisAlignment, MainAxisSize, OverflowBarAlignment, OverflowBoxFit,
-    PositionedSpec, StackFit, TrackSize, TranslationFraction, VerticalDirection, WrapAlignment,
-    WrapCrossAlignment,
-};
-pub use layout::{
     AspectRatioFactor, BuildDuringLayoutCell, FractionFactor, HeaderShrink, HeaderShrinkCell,
     LayoutConstraintsCell, RenderAlign, RenderAnimatedAlign, RenderAnimatedInset,
     RenderAnimatedSize, RenderAnimatedSizeFactor, RenderAspectRatio, RenderBaseline,
@@ -80,6 +74,11 @@ pub use layout::{
     RenderTable, RenderTheater, RenderToolbarItems, RenderToolbarPages, RenderTransform,
     RenderWrap, SizeMotion, SizeMotionHandle, SliverBuildInput, SliverConstraintsCell,
     SliverLayoutDimensions, ToolbarDivider, ToolbarItemsSplit, ToolbarPagesReport, WrapSplit,
+};
+pub use layout::{
+    ColumnContent, CrossAxisAlignment, FitAxes, FlexDirection, GridParentData, MAX_GRID_TRACKS,
+    MainAxisAlignment, MainAxisSize, OverflowBarAlignment, OverflowBoxFit, PositionedSpec,
+    StackFit, TrackSize, TranslationFraction, VerticalDirection, WrapAlignment, WrapCrossAlignment,
 };
 
 // --- flat re-exports (shared by proxy and sliver) ---
@@ -139,10 +138,10 @@ pub use sliver::{
     RenderSliverClipRect, SliverClipGeometry,
 };
 pub use sliver::{
-    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, MAX_TREE_REVEALS,
-    RenderSliverVariedExtentList, RenderTreeSliver, RosterEdit, RosterId, RosterRevision,
-    StickyRows, StickyRowsError, TreeIndentation, TreeIndentationError, TreeReveal,
-    TreeRowDelegate,
+    EAGER_EXTENT_LIMIT, ItemAppearance, ItemEffect, ItemExtentDelegate, ItemExtentDimensions,
+    ItemProgress, MAX_TREE_REVEALS, RenderSliverVariedExtentList, RenderTreeSliver, RosterEdit,
+    RosterId, RosterRevision, StickyRows, StickyRowsError, TreeIndentation, TreeIndentationError,
+    TreeReveal, TreeRowDelegate,
 };
 pub use sliver::{
     FloatingHeaderMode, FloatingMode, FloatingPinnedMode, RenderSliverFloatingExtentHeader,

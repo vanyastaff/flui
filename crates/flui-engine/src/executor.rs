@@ -196,7 +196,7 @@ struct ExecutorSlot {
     /// What the window shows of a moving scene; `None` for one at rest or with no track, and
     /// while nobody sees the window.
     tracks_seen: Option<tracks::TracksSeen>,
-    /// The settle time of the tracks the owner was told last rest on the screen.
+    /// The latest settle time of the tracks the owner was last told rest on the screen.
     rest_told: Option<TrackTime>,
     /// What the owner was last asked to draw the scene the slot shows again for.
     asked_to_redraw: redraw::AskedToRedraw,

@@ -1152,6 +1152,30 @@ impl DrawBatcher {
             self.draw_path(target, state, &path(), paint);
         }
     }
+
+    /// Appends `instance` to the rect batch under the state's clip.
+    pub(super) fn push_rect_instance(
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        instance: crate::record::instancing::RectInstance,
+    ) {
+        let clip_id = Self::intern_state_clip(target, state);
+        let _ = target
+            .segment
+            .rect_batch
+            .add_budgeted(&mut target.segment.budget, instance.with_clip_id(clip_id));
+        target.segment.record_run(
+            super::super::command_ir::DrawRun::Rect(
+                target.segment.rect_batch.len().saturating_sub(1)..target.segment.rect_batch.len(),
+            ),
+            state.clip_chain_ref(),
+        );
+        DrawSegment::push_scissor_region(
+            &mut target.segment.budget,
+            &mut target.segment.rect_scissors,
+            state.current_scissor(),
+        );
+    }
 }
 
 #[cfg(test)]

@@ -4,9 +4,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use flui_foundation::ValueKey;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_interaction::events::PointerEvent;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::scene3d::{
     Camera3d, LayerSurface, Mesh3d, MeshInstance3d, MeshSurfaceId, PbrMaterial, PointLight3d,
@@ -14,12 +16,14 @@ use flui_painting::scene3d::{
 };
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
+use flui_semantics::SemanticsRole;
 use flui_testing::fixture::Constrain;
-use flui_testing::scenario::Tester;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{Tester, find, matcher};
 use flui_view::prelude::*;
 use flui_widgets::{
-    ColoredBox, GestureDetector, LayoutBuilder, Positioned, Scene3dView, SizedBox, Stack,
+    ColoredBox, GestureDetector, LayoutBuilder, Listener, Positioned, Scene3dView, Semantics,
+    SizedBox, Stack,
 };
 
 /// A sphere to the left (instance 0) and a unit cube in the middle (instance 1), seen from four
@@ -219,6 +223,51 @@ fn a_tap_on_a_button_drawn_on_a_mesh_reaches_the_button() {
     click(&mut t, 8.0, 8.0);
     assert_eq!(picks.borrow().len(), 1, "the background picks nothing");
     assert_eq!(presses.get(), 1, "the background reaches no button");
+    t.finish();
+}
+
+/// A pointer dragged over a turned face is, at the end, where the mesh shows it on the child and
+/// not as far as it went over the window (ADR-0438 §4).
+#[test]
+fn a_drag_over_a_turned_face_follows_the_pointer_on_the_child() {
+    let window = Size::new(400.0, 400.0);
+    let last: Rc<Cell<Option<Offset<f64>>>> = Rc::default();
+    let moved = Rc::clone(&last);
+    let child = Listener::new()
+        .behavior(HitTestBehavior::Opaque)
+        .on_pointer_move(move |_ctx, event| {
+            if let PointerEvent::Move(event) = event.local {
+                let at = event.current().position.get();
+                moved.set(Some(Offset::new(at.x, at.y)));
+            }
+        })
+        .child(SizedBox::expand());
+    let scene = surface_scene();
+    let mut t = Tester::mount(
+        Constrain::tight(window).child(Scene3dView::new(scene.clone()).surface(0, SURFACE, child)),
+    );
+    let ((x, y), from) = window_point_of(&scene, window, (20.0, 30.0));
+    let ((to_x, to_y), to) = window_point_of(&scene, window, (180.0, 170.0));
+    t.perform(
+        &Gesture::new()
+            .pointer(
+                Pointer::mouse(LogicalPoint::new(x, y))
+                    .down()
+                    .move_to(LogicalPoint::new(to_x, to_y), Duration::ZERO)
+                    .up(),
+            )
+            .build(),
+    );
+    let last = last.get().expect("the child sees the drag");
+    assert!(
+        (last.dx - to.x).abs() < 1e-2 && (last.dy - to.y).abs() < 1e-2,
+        "the drag from {from:?} ends at {to:?} of the child and not at {last:?}"
+    );
+    let as_far = (from.x + to_x - x, from.y + to_y - y);
+    assert!(
+        (as_far.0 - to.x).abs() > 5.0,
+        "the window's distance ends elsewhere: {as_far:?}"
+    );
     t.finish();
 }
 
@@ -446,5 +495,89 @@ fn a_second_child_for_an_instance_replaces_the_first() {
         ),
     );
     assert_eq!(built.get(), [false, true]);
+    t.finish();
+}
+
+/// A card on a mesh, turned over by a tap beside it, with a button at [`BUTTON_ORIGIN`].
+#[derive(Clone, StatefulView)]
+struct TurnedCard {
+    taps: Rc<Cell<u32>>,
+}
+
+struct TurnedCardState {
+    turn: Signal<f64>,
+}
+
+impl StatefulView for TurnedCard {
+    type State = TurnedCardState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> TurnedCardState {
+        TurnedCardState {
+            turn: ctx.signal(0.9),
+        }
+    }
+}
+
+impl ViewState<TurnedCard> for TurnedCardState {
+    fn build(&self, view: &TurnedCard, ctx: &dyn BuildContext) -> impl IntoView {
+        let turn = self.turn;
+        let taps = Rc::clone(&view.taps);
+        let now = turn.get(ctx);
+        let scene = Scene3d::new(Camera3d::perspective(
+            [0.0, 0.0, 4.0],
+            [0.0, 0.0, 0.0],
+            std::f64::consts::FRAC_PI_4,
+        ))
+        .with_instance(MeshInstance3d::new(
+            Mesh3d::quad(2.0, 2.0),
+            PbrMaterial::from_color(Color::WHITE, 0.5),
+            Matrix4::rotation_y(now),
+        ));
+        let button = Semantics::new()
+            .container(true)
+            .role(SemanticsRole::Button)
+            .label("Buy")
+            .child(
+                GestureDetector::new()
+                    .behavior(HitTestBehavior::Opaque)
+                    .on_tap(move |_ctx| taps.set(taps.get() + 1))
+                    .child(SizedBox::new(80.0, 40.0)),
+            );
+        let (left, top) = BUTTON_ORIGIN;
+        Stack::new((
+            GestureDetector::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_tap(move |ctx| turn.set(ctx, now + std::f64::consts::PI))
+                .child(SizedBox::expand()),
+            Scene3dView::new(scene).surface(
+                0,
+                SURFACE,
+                Stack::new((Positioned::new(button).left(left).top(top),)),
+            ),
+        ))
+    }
+}
+
+/// A button on a turned card is found where the card shows it, so a tap at the middle of its
+/// bounds reaches it, and a card that is turned away has none for assistive technology.
+#[test]
+fn a_button_on_a_turned_card_is_found_where_it_is_drawn() {
+    let taps: Rc<Cell<u32>> = Rc::default();
+    let mut t = Tester::mount(Constrain::tight(Size::new(400.0, 400.0)).child(TurnedCard {
+        taps: Rc::clone(&taps),
+    }));
+    let button = find::button("Buy");
+    let shown = t.rect(&button);
+    assert!(
+        shown.width < 1.3 * shown.height,
+        "a card turned by 0.9 shows its button, twice as wide as high, narrower: {shown:?}"
+    );
+    t.tap(&button);
+    assert_eq!(taps.get(), 1, "the tap lands on the button at {shown:?}");
+
+    click(&mut t, 8.0, 8.0);
+    t.expect(&button, matcher::gone());
+    click(&mut t, 8.0, 8.0);
+    assert_eq!(t.rect(&button), shown, "turned back, it is where it was");
     t.finish();
 }

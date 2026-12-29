@@ -2,13 +2,14 @@
 
 - **Status:** Implemented (2026-12-26)
 - **Date:** 2026-12-26
+- **Revised:** 2026-12-29: the part shown and its density are read from `flui_painting::scene3d::ShownPart`
 - **Related:**
   [ADR-0430](ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md)
   (the glyph route a card's text takes, and the gap this closes),
   [ADR-0437](ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md)
   §2 (a layer under a camera, whose input is sized from its output's preimage),
   [ADR-0438](ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md)
-  §3 (a mesh's surface, whose density stays its layer's),
+  §3 (a mesh's surface, whose density is that of ADR-0568),
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
   (the memory a surface is counted in)
 - **Sources:** `chromium/src` main on 2026-12-26, `cc/layers/layer_impl.cc:1009-1072` and
@@ -156,8 +157,9 @@ texels. Past the limit on a side it is recorded under the scale that fits it, wh
   draws by `uv` does not.
 - Neutral, because a card whose size is no whole number of device pixels has two densities a little
   apart, and its text is distance fields at rest too.
-- Neutral, because a mesh's surface keeps its layer's device scale (ADR-0438 §3): a mesh maps its
-  `uv` freely, so what it shows of a surface is a question for each of its triangles.
+- Neutral, because a mesh's live surface is rasterised whole: a mesh maps its `uv` freely, so what it shows of
+  a surface is a question for each of its triangles
+  ([ADR-0568](ADR-0568-a-meshs-live-surface-is-rasterised-at-the-size-the-camera-shows-it.md)).
 
 ### Confirmation
 

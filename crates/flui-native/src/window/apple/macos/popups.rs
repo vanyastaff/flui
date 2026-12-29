@@ -37,7 +37,7 @@ use raw_window_handle::{
 use super::{FluiWindow, MacOSWindow, MainWeakWindow, primary_screen_height};
 use crate::owner::apple::macos::observation::Observation;
 use crate::owner::apple::macos::popup_view::{FluiPopupPanel, FluiPopupView, create_panel};
-use crate::owner::apple::macos::{WindowRegistry, bounds_of, exec_async_on_owner, owner_queue};
+use crate::owner::apple::macos::{WindowRegistry, bounds_of, exec_async_on_owner};
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
 use crate::owner::window_delivery::{NativeFate, Retirement, WindowDelivery};
 use crate::window::apple::MainRetainedView;
@@ -172,7 +172,7 @@ impl PopupHost for MacOSWindow {
             return;
         }
         let window = self.redraw().window();
-        exec_async_on_owner(owner_queue(), move || {
+        exec_async_on_owner(move || {
             if let Some(window) = window.upgrade() {
                 window.settle_popups();
             }

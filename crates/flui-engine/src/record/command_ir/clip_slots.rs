@@ -57,7 +57,7 @@ impl DrawSegment {
                 .all(|draw| draw.instance.clip_and_read[0] != 0),
             DrawRun::ExternalImage(range) => self.external_images[range.clone()]
                 .iter()
-                .all(|(_, instance, _, _)| instance.clip_and_read[0] != 0),
+                .all(|image| image.instance.clip_and_read[0] != 0),
             DrawRun::ShaderFill(range) => self.shader_fills[range.clone()]
                 .iter()
                 .all(|fill| holds(&fill.clip)),
@@ -261,13 +261,9 @@ impl DrawSegment {
                 draw.instance.clip_and_read[0] = name.id;
             }),
             DrawRun::ExternalImage(_) => {
-                each(
-                    &mut self.external_images[range],
-                    name,
-                    |(_, instance, ..), name| {
-                        instance.clip_and_read[0] = name.id;
-                    },
-                );
+                each(&mut self.external_images[range], name, |image, name| {
+                    image.instance.clip_and_read[0] = name.id;
+                });
             }
             DrawRun::Tess(_) => each(&mut self.tess_batches[range], name, |batch, name| {
                 batch.clip = name.slot;

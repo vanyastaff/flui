@@ -6,6 +6,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_foundation::CreationSite;
+use flui_objects::ItemEffect;
 use flui_view::ViewSeq;
 use flui_view::element::{SemanticSetMapping, StaticChildren};
 use flui_view::prelude::StatelessView;
@@ -32,6 +33,8 @@ pub struct SliverFixedExtentList {
     semantics: Option<SemanticSetMapping>,
     /// The list's accessible name.
     semantics_label: Option<std::sync::Arc<str>>,
+    /// How an item is shown by its place in the viewport.
+    item_effect: Option<Rc<dyn ItemEffect>>,
     #[view(site)]
     site: CreationSite,
 }
@@ -66,6 +69,7 @@ impl SliverFixedExtentList {
             source: Source::Static(StaticChildren::new(children.into_boxed_vec())),
             semantics: None,
             semantics_label: None,
+            item_effect: None,
             site: CreationSite::here(),
         }
     }
@@ -89,6 +93,7 @@ impl SliverFixedExtentList {
             source: Source::Static(children),
             semantics: None,
             semantics_label: None,
+            item_effect: None,
             site: CreationSite::here(),
         }
     }
@@ -117,6 +122,7 @@ impl SliverFixedExtentList {
             },
             semantics: None,
             semantics_label: None,
+            item_effect: None,
             site: CreationSite::here(),
         }
     }
@@ -147,6 +153,20 @@ impl SliverFixedExtentList {
         self
     }
 
+    /// Show each child by its place in the viewport: a transform and an opacity from `effect`
+    /// ([`ItemEffect`]), which move nothing else. Scrolling builds nothing for it.
+    #[must_use]
+    pub fn item_effect(self, effect: impl ItemEffect) -> Self {
+        self.shared_item_effect(Rc::new(effect))
+    }
+
+    /// [`Self::item_effect`] with an effect the caller holds.
+    #[must_use]
+    pub(super) fn shared_item_effect(mut self, effect: Rc<dyn ItemEffect>) -> Self {
+        self.item_effect = Some(effect);
+        self
+    }
+
     /// The per-child main-axis extent.
     #[must_use]
     pub const fn item_extent(&self) -> f64 {
@@ -164,6 +184,7 @@ impl fmt::Debug for SliverFixedExtentList {
         };
         s.field("semantics", &self.semantics);
         s.field("semantics_label", &self.semantics_label);
+        s.field("item_effect", &self.item_effect);
         s.finish_non_exhaustive()
     }
 }
@@ -189,6 +210,10 @@ impl SliverFixedExtentList {
         // reference's `semanticIndexCallback` is not a property of either.
         let adaptor = match &self.semantics {
             Some(mapping) => adaptor.semantics(mapping.clone()),
+            None => adaptor,
+        };
+        let adaptor = match &self.item_effect {
+            Some(effect) => adaptor.shared_item_effect(Rc::clone(effect)),
             None => adaptor,
         };
         match &self.semantics_label {

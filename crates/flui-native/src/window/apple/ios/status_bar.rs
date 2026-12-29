@@ -1,13 +1,15 @@
-//! The status-bar style a window's content asks for.
+//! What UIKit asks a window's root view controller: the status-bar style its
+//! content wants, whether the bar and the home indicator are hidden, and which
+//! way up the screen may be.
 //!
-//! UIKit asks the window's root view controller for its
-//! `preferredStatusBarStyle` (view-controller-based appearance, the
-//! Info.plist default). The root controller is a [`FluiViewController`] that
-//! answers from a shared atomic; [`IOSSystemChrome`] stores a new style on the
-//! owner thread and asks UIKit to read it again.
+//! UIKit asks for `preferredStatusBarStyle` and the others (view-controller-based
+//! appearance, the Info.plist default). The root controller is a
+//! [`FluiViewController`] that answers from a shared atomic and from the window's
+//! [`SceneScreen`]; [`IOSSystemChrome`] stores a new style on the owner thread and
+//! asks UIKit to read it again.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Weak;
+use std::rc::{Rc, Weak};
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
@@ -20,12 +22,18 @@ use super::PointerLocks;
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::NSObjectProtocol;
-use objc2_ui_kit::{UIRectEdge, UIStatusBarStyle, UIViewController};
+use objc2_ui_kit::{
+    UIInterfaceOrientationMask, UIRectEdge, UIStatusBarStyle, UIViewController,
+    UIWindowSceneGeometryPreferencesIOS,
+};
 
-use flui_platform::{PlatformSystemChrome, SystemUiOverlayStyle};
+use flui_platform::{PlatformSystemChrome, SystemBar, SystemUiOverlayStyle};
 
 use crate::owner::apple::ios::NativeOwner;
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
+use crate::version::gate::Since;
+use crate::version::gate::apple::AppleVersion;
+use crate::window::apple::scene_screen::{GeometryRequests, OrientationLock, SceneScreen};
 
 /// No style delivered yet: UIKit's own default stands.
 const UNSET: u8 = 0;
@@ -55,6 +63,8 @@ fn status_bar_style(code: u8) -> UIStatusBarStyle {
 /// reach.
 pub struct FluiViewControllerIvars {
     style: Arc<AtomicU8>,
+    /// What the window asks of the screen.
+    screen: Rc<SceneScreen>,
     deferred_edges: Cell<UIRectEdge>,
     /// The lock owner the controller answers `prefersPointerLocked` from,
     /// and its window; `None` on a device that locks no pointer.
@@ -73,15 +83,15 @@ define_class!(
     // SAFETY:
     // - `UIViewController` has no subclassing requirements beyond those the
     //   superclass already satisfies.
-    // - The class does not implement `Drop`; its ivars are an `Arc`, a
-    //   `Cell` of a plain value and a `Weak`, destroyed inside the panic
+    // - The class does not implement `Drop`; its ivars are an `Arc`, an `Rc`,
+    //   a `Cell` of a plain value and a `Weak`, destroyed inside the panic
     //   boundary like every class's (`ContainedIvars`).
     //
     /// The root view controller, reporting the status-bar style the content
-    /// asked for and answering `preferredScreenEdgesDeferringSystemGestures`
-    /// from its ivars and `prefersPointerLocked` from the process's lock
-    /// owner. One class serves all
-    /// three: UIKit asks the root controller for each, and an Objective-C
+    /// asked for, what the window asks of the screen and
+    /// `preferredScreenEdgesDeferringSystemGestures` from its ivars, and
+    /// `prefersPointerLocked` from the process's lock owner. One class serves
+    /// them all: UIKit asks the root controller for each, and an Objective-C
     /// class name registers once per process.
     #[unsafe(super(UIViewController))]
     #[thread_kind = MainThreadOnly]
@@ -99,6 +109,47 @@ define_class!(
                 (),
                 AfterPanic::Answer(|()| UIStatusBarStyle::Default),
                 || status_bar_style(self.ivars().style.load(Ordering::Acquire)),
+            )
+        }
+
+        #[unsafe(method(prefersStatusBarHidden))]
+        fn prefers_status_bar_hidden(&self) -> bool {
+            os_entry(
+                "prefersStatusBarHidden",
+                (),
+                AfterPanic::Answer(|()| false),
+                || self.ivars().screen.wants_fullscreen(),
+            )
+        }
+
+        #[unsafe(method(prefersHomeIndicatorAutoHidden))]
+        fn prefers_home_indicator_auto_hidden(&self) -> bool {
+            os_entry(
+                "prefersHomeIndicatorAutoHidden",
+                (),
+                AfterPanic::Answer(|()| false),
+                || self.ivars().screen.wants_fullscreen(),
+            )
+        }
+
+        // A panic answers every orientation: an empty mask ends the process.
+        #[unsafe(method(supportedInterfaceOrientations))]
+        fn supported_interface_orientations(&self) -> UIInterfaceOrientationMask {
+            os_entry(
+                "supportedInterfaceOrientations",
+                (),
+                AfterPanic::Answer(|()| UIInterfaceOrientationMask::All),
+                || UIInterfaceOrientationMask(self.ivars().screen.supported()),
+            )
+        }
+
+        #[unsafe(method(prefersInterfaceOrientationLocked))]
+        fn prefers_interface_orientation_locked(&self) -> bool {
+            os_entry(
+                "prefersInterfaceOrientationLocked",
+                (),
+                AfterPanic::Answer(|()| false),
+                || self.ivars().screen.prefers_lock(),
             )
         }
 
@@ -138,6 +189,7 @@ impl FluiViewController {
     fn new(
         mtm: MainThreadMarker,
         style: Arc<AtomicU8>,
+        screen: Rc<SceneScreen>,
         deferred_edges: UIRectEdge,
         pointer_lock: Option<PreferredLock>,
     ) -> Retained<Self> {
@@ -145,6 +197,7 @@ impl FluiViewController {
             .alloc::<Self>()
             .set_ivars(ContainedIvars::new(FluiViewControllerIvars {
                 style,
+                screen,
                 deferred_edges: Cell::new(deferred_edges),
                 pointer_lock,
             }));
@@ -172,18 +225,74 @@ impl FluiViewController {
 /// the controller reporting both.
 pub(super) struct StatusBar {
     style: Arc<AtomicU8>,
+    /// What the window asks of the screen, which each controller attached
+    /// answers from.
+    screen: NativeOwner<Rc<SceneScreen>>,
     controller: NativeOwner<RefCell<Option<Retained<FluiViewController>>>>,
     /// What each controller attached reads its lock preference from.
     pointer_lock: NativeOwner<Option<PreferredLock>>,
 }
 
 impl StatusBar {
-    pub(super) fn new(mtm: MainThreadMarker, pointer_lock: Option<PreferredLock>) -> Arc<Self> {
+    pub(super) fn new(
+        mtm: MainThreadMarker,
+        screen: SceneScreen,
+        pointer_lock: Option<PreferredLock>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             style: Arc::new(AtomicU8::new(UNSET)),
+            screen: NativeOwner::new(Rc::new(screen), mtm),
             controller: NativeOwner::new(RefCell::new(None), mtm),
             pointer_lock: NativeOwner::new(pointer_lock, mtm),
         })
+    }
+
+    /// What the window asks of the screen.
+    pub(super) fn screen(&self, mtm: MainThreadMarker) -> &SceneScreen {
+        self.screen.get(mtm)
+    }
+
+    /// The window asks for the screen without its bars, or for them again: the
+    /// attached controller has UIKit read both preferences.
+    pub(super) fn refresh_bars(&self, mtm: MainThreadMarker) {
+        let controller = self.controller.get(mtm).borrow().clone();
+        if let Some(controller) = controller {
+            controller.setNeedsStatusBarAppearanceUpdate();
+            controller.setNeedsUpdateOfHomeIndicatorAutoHidden();
+        }
+    }
+
+    /// The window holds the screen another way: the attached controller has
+    /// UIKit read its orientations, and from iOS 16 its scene is asked to turn.
+    pub(super) fn refresh_orientation(&self, mtm: MainThreadMarker, version: AppleVersion) {
+        let controller = self.controller.get(mtm).borrow().clone();
+        let Some(controller) = controller else {
+            return;
+        };
+        let Some(_requests): Option<Since<GeometryRequests>> = version.since() else {
+            #[expect(
+                deprecated,
+                reason = "iOS 15 has no other way to have the orientations read again"
+            )]
+            UIViewController::attemptRotationToDeviceOrientation(mtm);
+            return;
+        };
+        controller.setNeedsUpdateOfSupportedInterfaceOrientations();
+        if version.since::<OrientationLock>().is_some() {
+            controller.setNeedsUpdateOfPrefersInterfaceOrientationLocked();
+        }
+        let scene = controller
+            .viewIfLoaded()
+            .and_then(|view| view.window())
+            .and_then(|window| window.windowScene());
+        if let Some(scene) = scene {
+            let wanted = UIInterfaceOrientationMask(self.screen(mtm).requested());
+            let preferences = UIWindowSceneGeometryPreferencesIOS::initWithInterfaceOrientations(
+                mtm.alloc(),
+                wanted,
+            );
+            scene.requestGeometryUpdateWithPreferences_errorHandler(&preferences, None);
+        }
     }
 
     /// Defer `edges` from now on, on the main thread `mtm` proves, where
@@ -207,6 +316,7 @@ impl StatusBar {
         let controller = FluiViewController::new(
             mtm,
             Arc::clone(&self.style),
+            Rc::clone(self.screen.get(mtm)),
             deferred_edges,
             self.pointer_lock.get(mtm).clone(),
         );
@@ -267,7 +377,11 @@ impl crate::host::Chrome<crate::owner::apple::ios::ViewRef> for IOSSystemChrome 
 }
 
 impl PlatformSystemChrome for IOSSystemChrome {
-    fn set_overlay_style(&self, style: SystemUiOverlayStyle) {
+    /// UIKit draws no navigation bar, and colours the home indicator itself.
+    fn set_overlay_style(&self, bar: SystemBar, style: SystemUiOverlayStyle) {
+        if bar != SystemBar::Status {
+            return;
+        }
         self.0.style.store(encode(style), Ordering::Release);
         if let Some(mtm) = MainThreadMarker::new() {
             self.0.refresh(mtm);

@@ -3,7 +3,8 @@
 //! When more than one rule decides what a lazy list shows, the rules run here in a fixed order
 //! over the one `PartsBuilder` its `SliverParts::begin` handed out:
 //!
-//! 1. *Band.* Every child the walk placed is shown, in the order the walk placed it. The list
+//! 1. *Band.* Every child the walk placed is shown through the list's effect ([`ItemEffects`]), in
+//!    the order the walk placed it, one the effect leaves without a place excepted. The list
 //!    hands over its placed children without the stuck header.
 //! 2. *Pinned.* The pinned residents outside the band are laid out and announced (ADR-0265),
 //!    without the index the sticky rule takes. Leaving it out is an economy: the sticky step
@@ -22,12 +23,13 @@
 use std::ops::Range;
 
 use flui_foundation::Variable;
-use flui_rendering::constraints::{SliverConstraints, SliverGeometry, child_paint_offset};
+use flui_rendering::constraints::{SliverGeometry, child_paint_offset};
 use flui_rendering::context::SliverLayoutContext;
 use flui_rendering::lazy::DemandPass;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::virtualization::Virtualizer;
 
+use super::item_effect::{ItemEffects, ItemsLaidOut};
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::Placed;
 use super::sticky_rows::StickyRows;
@@ -36,10 +38,10 @@ use crate::shown::PartsBuilder;
 
 /// What a lazy list's band walk leaves for the rest of its pass.
 pub(super) struct BandParts<'a> {
-    /// The constraints of the pass.
-    pub(super) constraints: &'a SliverConstraints,
-    /// The geometry the walk computed, which paint offsets are taken against.
-    pub(super) geometry: &'a SliverGeometry,
+    /// What an effect shows the placed children over: the constraints of the pass, and the
+    /// geometry the walk computed, which paint offsets are taken against.
+    pub(super) items: ItemsLaidOut<'a>,
+    pub(super) effects: &'a ItemEffects,
     /// The `[first, last)` band the walk retained.
     pub(super) band: Range<usize>,
     /// The children the walk positioned in the band, in slot order, without the stuck header:
@@ -91,7 +93,7 @@ impl BandParts<'_> {
 
         // Band.
         for child in self.placed {
-            pass.show(child.slot, None);
+            self.effects.show(child, &self.items, ctx, pass);
         }
 
         // Pinned, without the stuck header (an economy, see the module documentation).
@@ -126,7 +128,7 @@ impl BandParts<'_> {
         if outside {
             let anchor = (
                 virtualizer
-                    .query(&point(self.constraints.scroll_offset))
+                    .query(&point(self.items.constraints.scroll_offset))
                     .first,
                 0.0,
             );
@@ -135,7 +137,7 @@ impl BandParts<'_> {
                 virtualizer,
                 header,
                 Some(slot),
-                self.constraints,
+                self.items.constraints,
                 anchor,
                 pending_correction,
             )?;
@@ -145,10 +147,10 @@ impl BandParts<'_> {
             }
         }
         let extent = stored_extent(virtualizer, header);
-        let main = rows.stuck_offset(header, virtualizer, self.constraints);
+        let main = rows.stuck_offset(header, virtualizer, self.items.constraints);
         ctx.position_child(
             slot,
-            child_paint_offset(self.constraints, self.geometry, main, extent),
+            child_paint_offset(self.items.constraints, self.items.geometry, main, extent),
         );
         pass.show(slot, None);
         Ok(Stuck {
