@@ -691,7 +691,7 @@ slot a panicking `listen` left empty.
 ### An overflow clip is one answer, written when layout commits
 
 `RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`,
-`RenderAnimatedSize`, `RenderAnimatedInset` and
+`RenderAnimatedSize` and
 `RenderSingleChildViewport` keep whether they must clip to their size in one `OverflowClip`
 (`src/shown.rs`), and nothing else writes it. `perform_layout` begins with
 `begin`, runs the object's own `lay_out`, which returns its size with the
@@ -718,7 +718,8 @@ is `true` before the first layout and after a pass that commits no answer, and
 not a rectangle: the hook builds the rectangle from the size the walk hands it
 (ADR-0224).
 
-`RenderFittedBox` and `RenderConstraintsTransformBox` keep no such record: their node keeps where the
+`RenderFittedBox`, `RenderConstraintsTransformBox` and `RenderAnimatedInset` keep no such record:
+their node keeps where the
 child lies and whether that is known (`One<BoxProtocol, Kept>`, ADR-0521 §3), and their `clip` hook
 answers from it, with the same rule for a pass that fails, is degraded or is refused.
 
@@ -760,8 +761,6 @@ the fitted child outside the box unclipped. `RenderAnimatedSize` answers from wh
 child lies, not from the size it animates toward, which a refused resize leaves
 behind the child, and its tight fast path aligns the child too, so no offset
 kept from an earlier, larger child draws it outside the box.
-`RenderAnimatedInset` answers from the child's rectangle at its insets, which
-negative insets move outside the box.
 
 At `Clip::None` an overflowing child is painted and published in full, but a
 box hit test rejects a point outside the box's own size, so the child is hit
@@ -886,18 +885,14 @@ distinguishing a stale retained transform from successful rasterization.
 factor, a stack rectangle) or a decoration would otherwise rebuild its child
 subtree each tick, as a rebuild-per-tick builder does.
 
-**Choice:** `RenderAnimatedDecoratedBox` holds its decoration in a `Tracked` field (ADR-0521 §6), whose
-change marks paint. `RenderAnimatedAlign` and `RenderAnimatedInset`, whose value changes layout, each
-own their proxy and a cached sample (`src/animation_sample.rs`): the listener reads the animation,
-publishes a changed, admitted value and marks layout on that node only. Frame walks read the cache; a
-non-finite sample is refused and the last one stays; the listener holds the proxy weakly.
-`RenderAnimatedAlign` sizes itself by the function `RenderAlign` does (`extent_around`).
-`RenderAnimatedInset`
+**Choice:** each holds its value in a `Tracked` field (ADR-0521 §6), so a tick rebuilds nothing.
+`RenderAnimatedDecoratedBox` paints again; `RenderAnimatedAlign`, `RenderAnimatedSizeFactor` and
+`RenderAnimatedInset` lay out again, and their value is read before a layout alone. The first two
+have the body of `RenderAlign` (`align`). `RenderAnimatedInset`
 admits negative insets, which `RenderPadding` rejects, because a positioned
 stack child may sit partly outside its stack. Filling its stack slot exactly,
 it hides that overflow from the stack's clip, so it clips the child to its own
-bounds itself, from the `OverflowClip` answer of "An overflow clip is one
-answer, written when layout commits"
+bounds itself, by the hook `clip`
 (`harness_animated_inset_clips_a_child_outside_its_box`).
 
 **Tests:** `harness_animated_align_tick_moves_the_child`,

@@ -8,7 +8,7 @@ use flui_foundation::geometry::Size;
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_painting::Alignment;
 use flui_rendering::RenderResult;
-use flui_rendering::layout::{BoxLayout, KidsOf, One, Render, RenderConfig, Room};
+use flui_rendering::layout::{BoxLayout, Kid, KidsOf, One, Render, RenderConfig, Room};
 use flui_rendering::protocol::BoxProtocol;
 
 use super::shifted_box::aligned_offset;
@@ -100,22 +100,40 @@ impl Render for RenderAlign {
 
 impl BoxLayout for RenderAlign {
     fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
-        let extent = |content| extent_around(room, content, self.width_factor, self.height_factor);
-        let Some(child) = child else {
-            return Ok(extent(Size::ZERO));
-        };
-        // The lower bounds are the box's own to fill.
-        let child = child.layout(room.loosen())?;
-        let content = child.size();
-        let size = extent(content);
-        child.place(aligned_offset(self.alignment, size, content));
-        Ok(size)
+        align(
+            room,
+            child,
+            self.alignment,
+            self.width_factor,
+            self.height_factor,
+        )
     }
+}
+
+/// Lays `child` out in `room`, places it at `alignment` and answers the size of the box around it,
+/// which [`extent_around`] says by the factors.
+pub(super) fn align(
+    room: Room,
+    child: Option<Kid<'_>>,
+    alignment: Alignment,
+    width_factor: Option<f64>,
+    height_factor: Option<f64>,
+) -> RenderResult<Size> {
+    let extent = |content| extent_around(room, content, width_factor, height_factor);
+    let Some(child) = child else {
+        return Ok(extent(Size::ZERO));
+    };
+    // The lower bounds are the box's own to fill.
+    let child = child.layout(room.loosen())?;
+    let content = child.size();
+    let size = extent(content);
+    child.place(aligned_offset(alignment, size, content));
+    Ok(size)
 }
 
 /// The size a box that aligns `content` takes in `room`: along an axis that has an end and no
 /// factor all of it, else that of the content times the factor.
-pub(super) fn extent_around(
+fn extent_around(
     room: Room,
     content: Size,
     width_factor: Option<f64>,
@@ -132,4 +150,9 @@ pub(super) fn extent_around(
         width_factor.map_or(filled.width, |_| hugged.width),
         height_factor.map_or(filled.height, |_| hugged.height),
     )
+}
+
+/// `factor`, or `None` where it sizes nothing: below 0 or not finite.
+pub(super) fn usable_factor(factor: f64) -> Option<f64> {
+    (factor.is_finite() && factor >= 0.0).then_some(factor)
 }

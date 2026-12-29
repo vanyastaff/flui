@@ -1613,6 +1613,8 @@ fn router_and_widgets_app() {
             ("url_owner::a_cold_url_no_router_took_is_dropped_after_the_first_frame", crate::url_owner::a_cold_url_no_router_took_is_dropped_after_the_first_frame),
             ("url_owner::system_back_updates_window_state_and_honours_root_pop_scope", crate::url_owner::system_back_updates_window_state_and_honours_root_pop_scope),
             ("url_owner::system_location_request_applies_go_notifies_listeners_and_resyncs_on_guard_refusal", crate::url_owner::system_location_request_applies_go_notifies_listeners_and_resyncs_on_guard_refusal),
+            ("url_owner::a_frame_that_goes_nowhere_prints_no_location", crate::url_owner::a_frame_that_goes_nowhere_prints_no_location),
+            ("url_owner::a_query_updated_in_place_is_published", crate::url_owner::a_query_updated_in_place_is_published),
             ("url_owner::predictive_back_scrubs_transition_cancels_cleanly_commits_pop_and_respects_pop_scope", crate::url_owner::predictive_back_scrubs_transition_cancels_cleanly_commits_pop_and_respects_pop_scope),
             ("url_owner::predictive_back_handles_mid_gesture_push_nested_inner_veto_and_unbalanced_events", crate::url_owner::predictive_back_handles_mid_gesture_push_nested_inner_veto_and_unbalanced_events),
             ("url_owner::predictive_back_respects_navigation_blocker_and_mid_gesture_vetoes", crate::url_owner::predictive_back_respects_navigation_blocker_and_mid_gesture_vetoes),

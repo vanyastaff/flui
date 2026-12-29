@@ -7,7 +7,7 @@ use super::{textures::create_instanced_texture_pipeline, variants::BlendAssembly
 use crate::device::{
     pipeline_device::PipelineDevice,
     pipeline_table::GroupLayout,
-    samples::{PassDepth, Samples, StrokeDepth},
+    samples::{DepthUse, PassDepth, Samples},
 };
 
 /// The byte size of the conversion uniform: three Y'CbCr rows, three linear
@@ -50,7 +50,7 @@ pub(crate) fn planes_bind_group_layout(gpu: PipelineDevice<'_>) -> GroupLayout {
 }
 
 /// The Y'CbCr pipeline drawing into `surface_format` in a pass at `samples`
-/// and `stroke_depth`: `groups` are the viewport's, the planes'
+/// and `depth_use`: `groups` are the viewport's, the planes'
 /// ([`planes_bind_group_layout`]) and the clip table's, as the instanced
 /// texture pipeline has its own.
 pub(crate) fn create_pipeline(
@@ -58,7 +58,7 @@ pub(crate) fn create_pipeline(
     surface_format: wgpu::TextureFormat,
     groups: [&GroupLayout; 3],
     samples: Samples,
-    stroke_depth: StrokeDepth,
+    depth_use: DepthUse,
 ) -> wgpu::RenderPipeline {
     let layout = gpu.pipeline_layout("External YUV Pipeline Layout", &groups.map(Some));
     create_instanced_texture_pipeline(
@@ -72,7 +72,7 @@ pub(crate) fn create_pipeline(
         },
         "External YUV Pipeline",
         samples,
-        PassDepth::passthrough(stroke_depth),
+        PassDepth::passthrough(depth_use),
     )
 }
 

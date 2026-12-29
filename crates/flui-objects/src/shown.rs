@@ -4,7 +4,7 @@
 //!
 //! [`OverflowClip`] is the answer of a box that clips its children to its own size only while
 //! one of them lies outside it (`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`,
-//! `RenderAnimatedSize`, `RenderAnimatedInset`, `RenderSingleChildViewport`). A box written as its
+//! `RenderAnimatedSize`, `RenderSingleChildViewport`). A box written as its
 //! configuration (ADR-0521) keeps none: its node keeps where the child lies (`Kept`), and its hook
 //! `clip` answers from that through [`clip_to_box`]. [`SliverParts`] is the answer of a sliver
 //! that shows some of the children it lays out, whole or each under a clip of its own
