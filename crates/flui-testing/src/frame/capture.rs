@@ -89,12 +89,16 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<&str>>().join(" ")
 }
 
-/// Which image a capture holds at [`Seam::Pixels`].
+/// What a capture holds of a window's renderer.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum CapturedImage {
-    /// The one the window's renderer keeps.
+    /// At [`Seam::Pixels`] the image the window's renderer keeps, and at [`Seam::Raster`] what a
+    /// renderer that kept nothing records for the same scene.
+    KeptAndRecorded,
+    /// The image the window's renderer keeps, alone: what a recomputation compares with
+    /// [`Self::FromNothing`], whose recording is of the same scene and says nothing more.
     Kept,
-    /// The scene drawn whole by a renderer that kept nothing.
+    /// At [`Seam::Pixels`] the scene drawn whole by a renderer that kept nothing.
     FromNothing,
 }
 
@@ -227,7 +231,7 @@ where
     /// presented one. A connection whose test has ended holds no seam.
     #[must_use]
     pub fn capture(&self) -> FrameCapture {
-        self.capture_of_step(self.tester.journal_step(), CapturedImage::Kept)
+        self.capture_of_step(self.tester.journal_step(), CapturedImage::KeptAndRecorded)
     }
 
     /// [`Self::capture`], its header naming `step` of the journal: the step a verb that captures
@@ -305,19 +309,26 @@ impl<S> Headless<S> {
             hold(Seam::Scene, scene_record(version));
         }
         let drawn = match image {
-            CapturedImage::Kept => host.sink().kept_image(),
+            CapturedImage::KeptAndRecorded | CapturedImage::Kept => host.sink().kept_image(),
             CapturedImage::FromNothing => host.sink().image_from_nothing(),
         };
-        match drawn {
-            None => {}
-            Some(Ok(drawn)) => {
+        let recorded = match (&drawn, image) {
+            (Some(Ok(_)), CapturedImage::KeptAndRecorded) => host.sink().record_from_nothing(),
+            _ => None,
+        };
+        capture.header.renderer = match (drawn, recorded.transpose()) {
+            (None, _) => CapturedRenderer::Absent,
+            (Some(Err(reason)), _) | (Some(Ok(_)), Err(reason)) => {
+                CapturedRenderer::Refused(one_line(&reason))
+            }
+            (Some(Ok(drawn)), Ok(recorded)) => {
+                if let Some(recorded) = recorded {
+                    hold(Seam::Raster, recorded);
+                }
                 hold(Seam::Pixels, pixels_record(&drawn.image));
-                capture.header.renderer = CapturedRenderer::Drew(one_line(&drawn.adapter));
+                CapturedRenderer::Drew(one_line(&drawn.adapter))
             }
-            Some(Err(reason)) => {
-                capture.header.renderer = CapturedRenderer::Refused(one_line(&reason));
-            }
-        }
+        };
         capture
     }
 }

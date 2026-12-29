@@ -7,11 +7,16 @@ use std::sync::{
 };
 
 use flui_foundation::RasterCounters;
+use flui_foundation::geometry::RRect;
 use flui_layer::testing::{Present, WindowFrame};
-use flui_layer::{FullReason, SceneBackground, TextureUpdates};
+use flui_layer::{FullReason, SceneBackground, SceneBuilder, TextureUpdates};
 use flui_painting::{
-    paint::{FilterQuality, Image, PathFillType, TextureId},
+    FontCollection,
+    paint::{
+        FilterLength, FilterQuality, Image, ImageFilter, PathFillType, Shader, TextureId, TileMode,
+    },
     styling::OpaqueColor,
+    typography::{TextSpan, TextStyle},
 };
 
 use super::*;
@@ -19,6 +24,7 @@ use crate::testing::{WindowRenderer, WindowRenderers};
 use crate::tests::path_tiles_readback::polygon;
 use crate::tests::support::{
     INJECTED_AT_EVENT, PanicAtEvent, is_gpu_required, renderer_or_skip, resolve_unavailable_gpu,
+    shaped_paragraph,
 };
 
 const WHOLE: DamageRegion = DamageRegion::Full(FullReason::FirstFrame);
@@ -399,4 +405,127 @@ fn a_frame_that_unwound_is_not_the_next_one_s_refusal() {
     let version = Row::new([Color::GREEN; 4]).version();
     present(&mut window, &version, DamageRegion::Unchanged);
     assert_eq!(kept(&window), cold(&renderers, &version));
+}
+
+/// Letters, an image, a path, a gradient, a rounded box, a clip, a group and a blur, whose words,
+/// colour and corners are its own.
+fn page(fonts: &FontCollection, words: &str, color: Color, corners: usize) -> Scene {
+    let mut canvas = Canvas::new();
+    let words = TextSpan::new(words).with_style(TextStyle::new().with_font_size(12.0));
+    let words = shaped_paragraph(fonts, words);
+    canvas.draw_paragraph(&words, Offset::new(2.0, 2.0), color);
+    let corner = |at: usize| {
+        let angle = 0.3 + at as f64 * std::f64::consts::TAU / corners as f64;
+        (40.0 + 9.0 * angle.cos(), 40.0 + 9.0 * angle.sin())
+    };
+    let path = (0..corners).map(corner).collect::<Vec<(f64, f64)>>();
+    canvas.draw_path(&polygon(&path, PathFillType::NonZero), &Paint::fill(color));
+    canvas.draw_image(
+        Image::solid_color(4, 4, color),
+        Rect::from_xywh(4.0, 24.0, 8.0, 8.0),
+        None,
+    );
+    canvas.draw_rect(
+        Rect::from_xywh(20.0, 20.0, 12.0, 6.0),
+        &Paint::fill(Color::WHITE).with_shader(Shader::linear_gradient(
+            Offset::new(20.0, 0.0),
+            Offset::new(32.0, 0.0),
+            [color, Color::WHITE],
+            TileMode::Clamp,
+        )),
+    );
+    canvas.save_layer_opacity(None, 0.5);
+    canvas.clip_rrect(RRect::from_rect_circular(
+        Rect::from_xywh(8.0, 8.0, 20.0, 20.0),
+        5.0,
+    ));
+    canvas.draw_rect(Rect::from_xywh(6.0, 6.0, 9.0, 9.0), &Paint::fill(color));
+    canvas.draw_rect(Rect::from_xywh(10.0, 10.0, 9.0, 9.0), &Paint::fill(color));
+    canvas.restore();
+
+    let mut blurred = Canvas::new();
+    blurred.draw_rect(Rect::from_xywh(44.0, 8.0, 9.0, 9.0), &Paint::fill(color));
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    builder.push_image_filter(ImageFilter::blur(FilterLength::new(2.0)));
+    builder.add_picture(blurred.finish());
+    builder.pop();
+    builder.build()
+}
+
+/// What `renderer` records to draw `scene` whole.
+fn recorded(renderer: &mut WindowRenderer, scene: &Scene) -> String {
+    let textures = TextureUpdates::default();
+    renderer
+        .present_recorded(WindowFrame::new(scene.version(), WHOLE, &textures))
+        .expect("the frame draws")
+}
+
+/// A scene is recorded in one text by a renderer that drew nothing before and by one whose glyph
+/// atlas, image and path caches hold other scenes; and a renderer that records draws the image one
+/// that only draws does.
+///
+/// Red-check: print a glyph's texel, or the atlas texels an image is read at.
+#[test]
+fn a_raster_record_survives_what_was_drawn_before() {
+    let Some(renderers) = renderers_or_skip() else {
+        return;
+    };
+    let fonts = FontCollection::new();
+    let shown = page(&fonts, "Raster", Color::BLUE, 5);
+    let mut fresh = open(&renderers);
+    let expected = recorded(&mut fresh, &shown);
+    for drawn in [
+        "Glyph x6",
+        "PathTiles",
+        "CachedImage",
+        "LinearGradient",
+        "Layer opacity=0.5",
+        "Filter",
+        "pass Blur",
+        "  clip 1: ",
+    ] {
+        assert!(expected.contains(drawn), "no {drawn} in:\n{expected}");
+    }
+
+    let mut warm = open(&renderers);
+    for (words, color, corners) in [("other", Color::RED, 7), ("words", Color::GREEN, 6)] {
+        let other = recorded(&mut warm, &page(&fonts, words, color, corners));
+        assert_ne!(other, expected);
+    }
+    let again = recorded(&mut warm, &shown);
+    for (ours, theirs) in expected.lines().zip(again.lines()) {
+        assert_eq!(ours, theirs);
+    }
+    assert_eq!(expected.lines().count(), again.lines().count());
+    assert_eq!(kept(&warm), cold(&renderers, shown.version()));
+}
+
+/// One changed colour changes one line of the record, which holds the colour drawn.
+///
+/// Red-check: print the runs of a segment without their instances.
+#[test]
+fn a_raster_record_parts_at_the_draw_that_differs() {
+    let Some(renderers) = renderers_or_skip() else {
+        return;
+    };
+    let mut row = Row::new([Color::RED; 4]);
+    let textures = TextureUpdates::default();
+    let record = |version: &SceneVersion| {
+        open(&renderers)
+            .present_recorded(WindowFrame::new(version, WHOLE, &textures))
+            .expect("the frame draws")
+    };
+    let before = record(&row.version());
+    let _damage = row.recolor(2, Color::BLUE);
+    let after = record(&row.version());
+
+    let parted: Vec<(&str, &str)> = (before.lines().zip(after.lines()))
+        .filter(|(ours, theirs)| ours != theirs)
+        .collect();
+    let [(ours, theirs)] = parted.as_slice() else {
+        panic!("one line differs: {parted:?}\n{before}");
+    };
+    assert!(ours.contains("color: [1.0, 0.0, 0.0, 1.0]"), "{ours}");
+    assert!(theirs.contains("color: [0.0, 0.0, 1.0, 1.0]"), "{theirs}");
 }

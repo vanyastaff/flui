@@ -2,6 +2,7 @@
 //! capture holds of it, and a recomputation of it.
 
 use std::cell::{Cell, RefCell};
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 use flui_foundation::RasterCounters;
@@ -25,6 +26,10 @@ enum Fault {
     None,
     /// A frame over an image kept leaves it as it was.
     KeepsFirst,
+    /// Every colour is lowered to another, so it is recorded so and drawn so.
+    Lowers,
+    /// Every colour is recorded as it is and drawn as another.
+    Shades,
     /// A frame is refused, after half of it is drawn.
     Refuses,
 }
@@ -57,6 +62,7 @@ impl Screen {
                 size,
                 rgba: vec![0; (size.0 * size.1 * 4) as usize],
                 textures: Vec::new(),
+                recorded: String::new(),
             }))
         });
         Tester::mount_in(view, window)
@@ -71,6 +77,8 @@ struct Rectangles {
     size: (u32, u32),
     rgba: Vec<u8>,
     textures: Vec<(TextureId, [u8; 4])>,
+    /// A line a box of the last frame.
+    recorded: String,
 }
 
 impl Rectangles {
@@ -122,6 +130,7 @@ impl Present for Rectangles {
         if fault == Fault::Refuses {
             return Err("the device\nwas lost".into());
         }
+        self.recorded.clear();
         let mut counters = RasterCounters::default();
         for command in &DrawList::of_scene(Some(frame.version), |_| true) {
             let drawn = match &command.op {
@@ -136,16 +145,37 @@ impl Present for Rectangles {
                 _ => None,
             };
             if let Some((rect, pixel)) = drawn {
-                self.fill(frame.damage, command.transform.transform_rect(&rect), pixel);
+                let place = command.transform.transform_rect(&rect);
+                let recorded = other_if(fault == Fault::Lowers, pixel);
+                writeln!(self.recorded, "{place:?} {recorded:?}")?;
+                self.fill(
+                    frame.damage,
+                    place,
+                    other_if(fault == Fault::Shades, recorded),
+                );
                 counters.chunks_recorded += 1;
             }
         }
         Ok(counters)
     }
 
+    fn present_recorded(&mut self, frame: WindowFrame<'_>) -> Result<String, RasterizeError> {
+        self.present(frame)?;
+        Ok(self.recorded.clone())
+    }
+
     fn kept(&self) -> Result<RasterImage, RasterizeError> {
         let (width, height) = self.size;
         Ok(RasterImage::try_new(width, height, self.rgba.clone()).expect("the bytes of its size"))
+    }
+}
+
+/// `pixel`, or another colour.
+fn other_if(is_other: bool, [red, green, blue, alpha]: [u8; 4]) -> [u8; 4] {
+    if is_other {
+        [red, !green, blue, alpha]
+    } else {
+        [red, green, blue, alpha]
     }
 }
 
@@ -198,11 +228,12 @@ fn a_window_s_kept_image_is_its_scene_drawn_whole() {
         CapturedRenderer::Drew("rectangles, 1, memory".to_owned())
     );
 
+    let opened = screen.frames.borrow().len();
     let recomputed = t.recompute();
     assert_eq!(recomputed.held.last(), Some(&Seam::Pixels));
     assert_eq!(
         screen.frames.borrow().len(),
-        2,
+        opened + 1,
         "the frame computed whole is drawn by a renderer opened for it"
     );
 }
@@ -356,4 +387,57 @@ fn a_window_with_no_renderer_holds_no_image() {
     let capture = t.frame().capture();
     assert_eq!(capture.record(Seam::Pixels), None);
     assert_eq!(capture.taken_on().renderer, CapturedRenderer::Absent);
+}
+
+/// What a renderer records and what it draws have a record each: a colour lowered wrongly moves
+/// both and is blamed on `Raster`, one drawn wrongly is blamed on `Pixels`, and one the view
+/// chose is blamed above both. The record is of the scene drawn whole, by a renderer opened for
+/// it, whatever the window's own drew last.
+///
+/// Fails if the capture leaves out what was recorded, if it is taken from the window's own
+/// renderer, or if `Pixels` is not held to read `Raster`.
+#[test]
+fn what_the_renderer_recorded_is_told_from_what_it_drew() {
+    let taken = |first: Color, fault: Fault| {
+        let screen = Screen::new();
+        screen.fault.set(fault);
+        let mut t = screen.mount(boxes(first, RED));
+        t.replace_root(boxes(first, BLUE));
+        drop(t.settle());
+        t.frame().capture()
+    };
+    let sound = taken(RED, Fault::None);
+    let recorded = sound.record(Seam::Raster).expect("the scene is recorded");
+    assert_eq!(recorded.lines().count(), 2, "both boxes: {recorded}");
+
+    for (planted, blamed, moves) in [
+        (
+            taken(RED, Fault::Lowers),
+            Seam::Raster,
+            [Seam::Raster, Seam::Pixels].as_slice(),
+        ),
+        (taken(RED, Fault::Shades), Seam::Pixels, &[Seam::Pixels]),
+        (
+            taken(BLUE, Fault::None),
+            Seam::Configuration,
+            &[
+                Seam::Configuration,
+                Seam::Paint,
+                Seam::Scene,
+                Seam::Raster,
+                Seam::Pixels,
+            ],
+        ),
+    ] {
+        let parted = sound.divergence(&planted).expect("one size and scale");
+        assert!(parted.absent.is_empty(), "{:?}", parted.absent);
+        let [parted] = parted.blamed.as_slice() else {
+            panic!("one seam is blamed, not {:?}", parted.blamed);
+        };
+        assert_eq!(parted.seam, blamed, "{parted}");
+        let moved: Vec<Seam> = (sound.seams().iter().copied())
+            .filter(|seam| sound.record(*seam) != planted.record(*seam))
+            .collect();
+        assert_eq!(moved, moves);
+    }
 }

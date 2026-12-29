@@ -179,6 +179,9 @@ pub struct FramePainter {
     fills_to_follow: Option<FillRoute>,
     /// How the last frame drew its fills.
     fills_drawn: FillRoute,
+    /// What each `render` records, printed, once [`Self::print_recordings`] asks.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    printed: Option<crate::record::command_ir::printed::PrintedIr>,
 
     /// Recycled `DrawSegment` arenas a seal takes the next segment from, and
     /// `PathShadowOp` buffers. Beside `current_segment` rather than in the
@@ -371,6 +374,15 @@ impl FramePainter {
     /// they cost (ADR-0515).
     pub(crate) fn follow_fills(&mut self, route: Option<FillRoute>) {
         self.fills_to_follow = route;
+    }
+
+    /// Has each `render` add what it recorded to `into`, or none do; answers the text so far.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn print_recordings(
+        &mut self,
+        into: Option<crate::record::command_ir::printed::PrintedIr>,
+    ) -> Option<crate::record::command_ir::printed::PrintedIr> {
+        std::mem::replace(&mut self.printed, into)
     }
 
     /// How the last frame drew its fills.
@@ -648,6 +660,8 @@ impl FramePainter {
             partial_rects: Vec::new(),
             fills_to_follow: None,
             fills_drawn: FillRoute::default(),
+            #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+            printed: None,
             segment_pool: SegmentPool::new(),
             ramps: crate::record::ramps::Ramps::default(),
             blends,
@@ -957,6 +971,10 @@ impl FramePainter {
             .path_cache
             .prepare_resident_meshes(&mut uploads);
         encoder.count_uploaded_bytes(resident_uploaded);
+        #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+        if let Some(printed) = &mut self.printed {
+            printed.items(0, items);
+        }
         // The paths drawn as tiles: every fill of a frame that keeps them (ADR-0512), and in a
         // frame of triangles those in an image or a program (ADR-0555 §4) and those a shadow is
         // cut from (ADR-0428 §1) alone. The ledger may refuse a new page, and with it the frame; a

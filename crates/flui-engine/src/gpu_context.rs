@@ -114,6 +114,9 @@ pub struct GpuContext {
     // pointer rather than the full batch/cache state; `None` while checked out
     // or torn down during a device rebuild.
     painter: Option<Box<FramePainter>>,
+    /// What the next draw records, printed ([`Self::print_next_draw`]).
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    printed: Option<crate::record::command_ir::printed::PrintedIr>,
     /// Builds pipelines ahead of the frames: made by the first order, and let
     /// go with the device.
     warmup: Option<PipelineWarmup>,
@@ -339,6 +342,8 @@ impl GpuContext {
             requested: None,
             refusals: RebuildRefusals::default(),
             painter: None,
+            #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+            printed: None,
             warmup: None,
             warms_pipelines: true,
             capture_format: None,
@@ -452,6 +457,18 @@ impl GpuContext {
         )?;
         self.refresh_slot_memory();
         Ok(())
+    }
+
+    /// Has the next draw print the Command IR it records.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn print_next_draw(&mut self) {
+        self.printed = Some(crate::record::command_ir::printed::PrintedIr::default());
+    }
+
+    /// The text of the draw [`Self::print_next_draw`] asked for; `None` for one that unwound.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn take_printed(&mut self) -> Option<String> {
+        self.printed.take().map(|printed| printed.into_text())
     }
 
     /// The pixels of the image [`Self::attach_window_image`] attached under `slot`, tightly

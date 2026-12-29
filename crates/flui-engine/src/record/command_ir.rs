@@ -32,6 +32,8 @@ mod clip_slots;
 mod external;
 mod filter;
 mod parted;
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+pub(crate) mod printed;
 mod shader_fills;
 pub(crate) mod shared_scissors;
 mod shared_target;
