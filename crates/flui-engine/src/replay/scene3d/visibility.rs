@@ -14,8 +14,8 @@ use super::materials::is_translucent;
 /// can turn away whole is on a face of a few, and a closed solid never does.
 const MOST_TRIANGLES: usize = 64;
 
-/// The least cosine between a triangle's face and the way to the camera that counts as away from
-/// it: a triangle nearer to edge-on may round to either side on the device.
+/// The least determinant in `is_behind`, by the lengths it is made of, that counts as away from the
+/// camera: a triangle nearer to edge-on may round to either side on the device.
 const TURNED_AWAY: f64 = -1e-3;
 
 /// Whether each of `count` surfaces is seen: an instance that names it in `instance_surfaces` has
@@ -30,52 +30,46 @@ pub(super) fn surfaces_seen(
     if count == 0 {
         return seen;
     }
-    let camera = Camera {
-        view_projection: scene.camera().projection_matrix(aspect) * scene.camera().view_matrix(),
-    };
+    let view_projection = scene.camera().projection_matrix(aspect) * scene.camera().view_matrix();
     for (instance, surface) in scene.instances().iter().zip(instance_surfaces) {
         let Some(seen) = surface.and_then(|surface| seen.get_mut(usize::from(surface))) else {
             continue;
         };
-        *seen = *seen || camera.may_see(instance);
+        *seen = *seen || may_see(&view_projection, instance);
     }
     seen
 }
 
-struct Camera {
-    view_projection: Matrix4,
-}
-
-impl Camera {
-    fn may_see(&self, instance: &MeshInstance3d) -> bool {
-        let indices = instance.mesh.indices();
-        if indices.len() > 3 * MOST_TRIANGLES {
+/// Whether a triangle of `instance` may cover a pixel of the view that `view_projection` takes the
+/// world to.
+fn may_see(view_projection: &Matrix4, instance: &MeshInstance3d) -> bool {
+    let indices = instance.mesh.indices();
+    if indices.len() > 3 * MOST_TRIANGLES {
+        return true;
+    }
+    let vertices = instance.mesh.vertices();
+    let to_clip = *view_projection * instance.transform;
+    let culls = !instance.material.double_sided && !is_translucent(&instance.material);
+    // The sides of the view that every corner so far stands beyond.
+    let mut beyond = [true; 4];
+    let mut faces = false;
+    for triangle in indices.as_chunks::<3>().0 {
+        let corners = [0, 1, 2].map(|corner| {
+            let [x, y, z] = vertices[triangle[corner] as usize].position.map(f64::from);
+            transform(&to_clip, [x, y, z, 1.0])
+        });
+        for [x, y, _, w] in corners {
+            for (beyond, is_beyond) in beyond.iter_mut().zip([x < -w, x > w, y < -w, y > w]) {
+                *beyond &= is_beyond;
+            }
+        }
+        faces |= !culls || !is_behind(corners);
+        if faces && beyond == [false; 4] {
             return true;
         }
-        let vertices = instance.mesh.vertices();
-        let to_clip = self.view_projection * instance.transform;
-        let culls = !instance.material.double_sided && !is_translucent(&instance.material);
-        // The sides of the view that every corner so far stands beyond.
-        let mut beyond = [true; 4];
-        let mut faces = false;
-        for triangle in indices.as_chunks::<3>().0 {
-            let corners = [0, 1, 2].map(|corner| {
-                let [x, y, z] = vertices[triangle[corner] as usize].position.map(f64::from);
-                transform(&to_clip, [x, y, z, 1.0])
-            });
-            for [x, y, _, w] in corners {
-                for (beyond, is_beyond) in beyond.iter_mut().zip([x < -w, x > w, y < -w, y > w]) {
-                    *beyond &= is_beyond;
-                }
-            }
-            faces |= !culls || !is_behind(corners);
-            if faces && beyond == [false; 4] {
-                return true;
-            }
-        }
-        // What is not a number is beyond no side and turned no way, so it is seen.
-        faces && beyond == [false; 4]
     }
+    // What is not a number is beyond no side and turned no way, so it is seen.
+    faces && beyond == [false; 4]
 }
 
 /// Whether the camera sees the back of a triangle whose corners the projection takes to `corners`,
