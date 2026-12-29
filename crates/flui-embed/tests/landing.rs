@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_embed::InputHandled::{self, No, Yes};
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Offset, Point};
 use flui_interaction::events::{
     PanZoomEvent, PanZoomPhase, PanZoomTransform, PointerButtons, PointerEvent, PointerId,
     PointerKind, PointerPosition, PointerSource, make_cancel_event_for_id, make_down_event_for_id,
@@ -159,7 +159,7 @@ fn a_pinch_is_whose_it_began_on() {
             (went, PanZoomPhase::End),
         ] {
             let pointer = PointerSource::new(finger(9), PointerKind::Trackpad);
-            let at = PointerPosition::try_new(at.dx, at.dy).expect("a place");
+            let at = PointerPosition::try_new(Point::new(at.dx, at.dy)).expect("a place");
             let pinch = PanZoomEvent::new(pointer, EventTime::from_nanos(0), at, phase);
             assert_eq!(heard(&mut app, PointerEvent::PanZoom(pinch)), whose);
         }
