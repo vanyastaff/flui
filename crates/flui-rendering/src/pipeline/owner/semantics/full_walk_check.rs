@@ -1,5 +1,5 @@
-//! The debug check that a pass which kept subtrees of the last tree published what a walk of the
-//! whole tree gives.
+//! The debug check that the published semantics, the subtrees a pass kept included, are what a walk
+//! of the whole tree gives.
 
 use accesskit::{Affine, Node, NodeId, TreeUpdate};
 use flui_foundation::arena::FrameArena;
@@ -10,6 +10,7 @@ use rustc_hash::FxHashMap;
 
 use crate::storage::RenderTree;
 
+use super::super::PipelineOwner;
 use super::super::paint_poison::PaintPoison;
 use super::placing::{place, replace_tree};
 use super::regions::{AssemblyCallbacks, AssemblyRegions, RegionIdentities};
@@ -18,6 +19,37 @@ use super::{Walk, assemble_semantics_tree, reconcile_collections};
 /// How far apart, in logical pixels, the two trees may put an edge: rounding, which each node above
 /// it adds to.
 const TOLERANCE: f64 = 1.0 / 4096.0;
+
+impl PipelineOwner {
+    /// Checks the semantics tree the last frame published against a walk of the render tree as it
+    /// stands. They part where something the tree is built from changed and marked nothing, which no
+    /// pass can find: the pass that would compare the two never runs.
+    ///
+    /// Nothing is compared while semantics are off, while a mark waits for its pass, or where the
+    /// full-walk check is off ([`Self::set_semantics_full_walk_check`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics naming the first node the two publish differently.
+    pub fn check_published_semantics(&mut self) {
+        let waits =
+            self.semantics_root_vacated || !self.scheduler.nodes_needing_semantics().is_empty();
+        if !self.semantics_enabled || waits || !self.semantics_regions.checks_full_walk() {
+            return;
+        }
+        if let Some(owner) = self.semantics_owner.as_ref()
+            && !owner.tree().is_empty()
+        {
+            drop(check_against_a_full_walk(
+                &self.render_tree,
+                self.root_id,
+                owner,
+                &mut self.semantics_regions,
+                &self.paint_poison,
+            ));
+        }
+    }
+}
 
 /// Assembles the whole tree beside `owner`'s and compares what the two publish, in window
 /// coordinates: a difference is a condition under which a subtree must not be kept, and is not
@@ -79,14 +111,15 @@ pub(super) fn check_against_a_full_walk(
         .map(|((id, kept), (_, walked))| (id, kept, walked))
     {
         panic!(
-            "BUG: a kept subtree publishes what a walk of the whole tree would not, at {id:?}\n\
-             kept   {kept:?}\nwalked {walked:?}"
+            "BUG: the published semantics are not what a walk of the whole tree gives (a subtree \
+             kept, or a change that marked nothing), at {id:?}\n\
+             published {kept:?}\nwalked     {walked:?}"
         );
     }
     assert_eq!(
         kept.len(),
         walked.len(),
-        "BUG: a pass that kept subtrees published another number of nodes than a walk of the \
+        "BUG: the published semantics hold another number of nodes than a walk of the \
          whole tree would"
     );
     for (_, node) in full.tree().iter() {

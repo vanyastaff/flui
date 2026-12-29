@@ -600,7 +600,10 @@ the `TestError`s still alive. Every exit reads it:
   no `TestError` alive and a thread that is not panicking, run the end checks: an explicit
   `finish` is the test saying it is done, so an error it kept does not skip them. On a `VirtualClock` connection, in this order:
   settle (bounded as §3; a repeating cause freezes the frame at the limit and names it); audit
-  that frame (`EndChecks::RULES` by default, with those the test names by `Tester::expect_finding` expected to find something); unmount the
+  that frame (`EndChecks::RULES` by default, with those the test names by `Tester::expect_finding` expected to find something); hold
+  the semantics tree the window published to a walk of its render tree
+  (`PipelineOwner::check_published_semantics`, in debug builds, where the window runs frames), so that a
+  change that marked nothing fails as a panic naming the node; unmount the
   root view, keeping the window and the
   runtime; run drops; release the agent's lease, which queues the release of what it holds, and
   the doubles; run turns until §3's list holds nothing the release or the unmount queued; check
@@ -717,7 +720,8 @@ link-time test registry; a testing crate beside `flui-testing`.
   and one past its timeout never injects.
 - Tests of `flui-testing`: a read leaves the frame number unchanged; a caught panic followed by
   `Drop`, an error returned through `?` followed by `Drop`, and an expected error dropped before
-  a leaked ticker, each run or skip the end checks as §7 says and lose no failure; a leaked ticker
+  a leaked ticker, each run or skip the end checks as §7 says and lose no failure; a name that
+  changed and marked nothing fails the end (`a_name_nobody_published_fails_the_end`); a leaked ticker
   fails the end check while the runtime is still alive; a test that ends holding a key passes
   its end checks; `freeze_at` on an activity indicator gives a golden that reruns byte for byte; a
   chord after a `Gesture` that left a key down sends no second down; a golden off the canonical

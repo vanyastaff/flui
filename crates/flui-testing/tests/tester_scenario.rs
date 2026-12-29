@@ -2,7 +2,7 @@
 //! leaves a key a gesture holds as it was, and the end of a test runs or skips its checks as
 //! §7 says, losing no failure.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
@@ -1877,4 +1877,81 @@ fn several_that_match_exist_only_for_a_find_of_all() {
     let one = t.try_expect(&find::text("Row"), matcher::exists());
     assert!(matches!(one, Err(TestError::Unsatisfied { .. })), "{one:?}");
     t.finish();
+}
+
+/// A leaf that takes its name from a cell each time it is described, and marks nothing when the
+/// cell changes: the defect a cell shared between a view and its render object leaves.
+struct NamedByCell(Rc<Cell<&'static str>>);
+
+impl flui_foundation::inspect::Inspect for NamedByCell {
+    fn kind(&self) -> &'static str {
+        "NamedByCell"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for NamedByCell {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        _ctx: &mut flui_rendering::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(Size::new(40.0, 40.0))
+    }
+
+    fn describe_semantics_configuration(
+        &self,
+        config: &mut flui_semantics::SemanticsConfiguration,
+    ) {
+        config.set_semantics_boundary(true);
+        config.set_label(self.0.get());
+    }
+}
+
+#[derive(Clone)]
+struct CellName(Rc<Cell<&'static str>>);
+
+impl flui_view::RenderView for CellName {
+    type Protocol = flui_rendering::protocol::BoxProtocol;
+    type RenderObject = NamedByCell;
+
+    fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> NamedByCell {
+        NamedByCell(Rc::clone(&self.0))
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut NamedByCell,
+    ) -> flui_rendering::RenderUpdateImpact {
+        flui_rendering::RenderUpdateImpact::NONE
+    }
+}
+
+impl flui_view::View for CellName {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_leaf(self)
+    }
+}
+
+/// What a screen reader was told is held to the render tree at a test's end (ADR-0400 §7): a name
+/// that changed and marked nothing runs no pass, so no frame and no lookup of the test shows it.
+///
+/// Fails if the end stops reading what the window published.
+#[test]
+fn a_name_nobody_published_fails_the_end() {
+    let name = Rc::new(Cell::new("before"));
+    let mut t = Tester::mount(CellName(Rc::clone(&name)));
+    drop(t.settle());
+    name.set("after");
+    let ended = flui_foundation::panic::catch(|| t.try_finish());
+    let said = ended.expect_err("the window still says the old name");
+    let said = said.text().expect("a panic with a message");
+    assert!(
+        said.contains("before") && said.contains("after"),
+        "both names are told: {said}"
+    );
 }

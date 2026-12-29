@@ -17,6 +17,7 @@ use flui_protocol::report::{Check, Outcome, UnpassedCheck};
 use flui_protocol::session::{ClientRole, WindowParams};
 use flui_protocol::tree::WindowId;
 use flui_protocol::wait::{Condition, SettleScope, WaitEnd, WaitOutcome, WaitParams};
+use flui_rendering::pipeline::PipelineOwner;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
 use flui_view::{BoxedView, IntoView, ViewExt as _};
 
@@ -422,6 +423,28 @@ impl<S> Headless<S> {
         }
     }
 
+    /// Holds the window's published semantics to a walk of its render tree: what a screen reader
+    /// was told is what the tree says now. A window that runs no frames keeps the semantics of the
+    /// last one it ran, so it is not read.
+    fn check_published_semantics(&self) {
+        let Some(host) = &self.host else {
+            return;
+        };
+        let Some(runtime) = host
+            .try_ui_runtime()
+            .filter(|runtime| runtime.runs_frames())
+        else {
+            return;
+        };
+        let window = host.primary_window().presentation_id();
+        if let Some(pipeline) = runtime
+            .presentation_widgets_for_test(window)
+            .pipeline_owner()
+        {
+            pipeline.with_mut(PipelineOwner::check_published_semantics);
+        }
+    }
+
     /// The end checks of ADR-0400 §7 from the unmount on, in order; the settle and the audit
     /// are the caller's, a panic in the settle held in `first`.
     ///
@@ -607,6 +630,7 @@ impl Connection for Headless<Observed> {
         }
         if !self.window_closed() {
             unpassed.extend(checks.audited(self));
+            first.contain(|| self.check_published_semantics());
         }
         // A paint or destructor panic the test did not take fails its end, the settle's frames included, once
         // the settle and the audit ran.
