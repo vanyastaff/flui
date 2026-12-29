@@ -440,8 +440,8 @@ the offset at which a wheel centres the item that holds it, `slot · e`, and whe
 whole: its pose at the live offset lies inside the viewport from edge to edge. When it does not, both
 reveals move to that offset; when it does, focus moves nothing and an assistive reveal stops a wheel in
 motion on an item, as it stops a list. Neither reads the rectangle or the scroll position the request
-was measured at, which a move since the last frame has made old. The scope above is asked to reveal the wheel's own
-rectangle, which the item is then in the middle of.
+was measured at, which a move since the last frame has made old. The scope above is asked to reveal the
+wheel's own rectangle, which the item is then in the middle of.
 
 **What a platform is told.** A wheel's position is an item. The adjustable node beside its viewport
 (ADR-0157) carries the numeric value `selected item`, in the range `0 ..= n − 1` with a step of 1, on a

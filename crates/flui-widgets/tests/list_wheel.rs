@@ -1127,12 +1127,26 @@ fn an_assistive_reveal_judges_an_item_where_the_wheel_is_now() {
 
 #[test]
 fn an_empty_wheel_has_no_numeric_position() {
-    let laid = lay_out(
+    let mut laid = lay_out(
         ListWheelScrollView::builder(0, ITEM, named),
         tight(VIEW, VIEW),
     );
+    laid.enable_semantics();
+    laid.pump();
     let tree = laid.a11y_tree().expect("semantics are on");
     let slider = tree.find(Role::Slider).expect("the position");
     assert_eq!(slider.raw().numeric_value(), None);
     assert!(!slider.supports_action(Action::SetValue));
+}
+
+#[test]
+fn an_assistive_reveal_of_an_item_that_shows_stops_the_wheel() {
+    let controller = ListWheelController::with_initial_item(10);
+    let mut laid = named_target(&controller, 10, false);
+    let tree = laid.a11y_tree().expect("semantics are on");
+    let node = tree.find_by_label(TARGET).expect("it is announced").id();
+    turn(&controller, 50);
+    laid.pump_for(Duration::from_millis(1));
+    ask(&mut laid, node, Action::ScrollIntoView, None);
+    assert_eq!(controller.selected_item(), Some(10));
 }
