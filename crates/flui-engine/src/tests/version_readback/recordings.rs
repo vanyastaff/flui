@@ -50,6 +50,15 @@ fn triangle_at(at: Offset<f64>) -> flui_painting::paint::Path {
     path
 }
 
+/// A gradient over nine points, the middle one off its even place.
+fn paint_mesh_gradient(canvas: &mut Canvas, rect: Rect<f64>) {
+    let row = [Color::RED, Color::GREEN, Color::BLUE];
+    let mesh = flui_painting::styling::MeshGradient::try_even(3, [row; 3].as_flattened().to_vec())
+        .expect("three rows of three colours")
+        .with_point_at(1, 1, flui_foundation::geometry::Point::new(0.3, 0.6));
+    canvas.draw_mesh_gradient(&mesh, rect, &Paint::fill(Color::WHITE));
+}
+
 /// The triangle of [`paint_triangle`] in a gradient, whose mesh lies in the arena a fill by a
 /// shader draws its triangles from.
 fn paint_gradient_triangle(canvas: &mut Canvas, at: Offset<f64>) {
@@ -858,7 +867,7 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
     // (row, first chunk in frame one, in frame two, the kept chunk, its
     // rounded clip's radius in each frame, where there is one)
     type Radii = [Option<f64>; 2];
-    let rows: [(&str, Painting, Painting, Painting, Radii); 22] = [
+    let rows: [(&str, Painting, Painting, Painting, Radii); 23] = [
         (
             "a rect after a path, then after a rect",
             path,
@@ -906,6 +915,13 @@ fn a_recording_spliced_after_another_prefix_equals_one_recorded_there() {
                 );
                 paint_triangle(canvas, Offset::new(90.0, 40.0));
             },
+            [None; 2],
+        ),
+        (
+            "a gradient over a grid of points after a rect, then after a gradient",
+            rect,
+            gradient,
+            |canvas| paint_mesh_gradient(canvas, Rect::from_xywh(60.0, 60.0, 40.0, 30.0)),
             [None; 2],
         ),
         (
@@ -1371,6 +1387,12 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
             },
             (20.0, 20.0),
             (17.0, 26.0),
+        ),
+        row(
+            "a gradient over a grid of points",
+            |canvas| paint_mesh_gradient(canvas, Rect::from_xywh(0.0, 0.0, 40.0, 30.0)),
+            (10.0, 20.0),
+            (12.0, 29.0),
         ),
         row(
             "a gradient",

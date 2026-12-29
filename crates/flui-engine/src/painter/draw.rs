@@ -742,6 +742,25 @@ impl super::FramePainter {
         batcher.draw_vertices(&mut target, state, mesh, blend_mode, paint);
     }
 
+    /// Fill `rect` with a gradient over a grid of points, which are in units of it.
+    pub(crate) fn draw_mesh_gradient(
+        &mut self,
+        mesh: &flui_painting::styling::MeshGradient,
+        rect: flui_foundation::geometry::Rect<f64>,
+        paint: &flui_painting::paint::Paint,
+    ) {
+        let super::RecordBorrows {
+            mut target, state, ..
+        } = self.recording();
+        crate::record::batches::DrawBatcher::draw_mesh_gradient(
+            &mut target,
+            state,
+            mesh,
+            rect,
+            paint,
+        );
+    }
+
     /// Draw a registered external texture with explicit per-draw sampling.
     ///
     /// `FilterQuality::None` uses nearest; Low, Medium and High currently use

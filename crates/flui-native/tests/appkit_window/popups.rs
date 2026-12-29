@@ -41,13 +41,13 @@ fn released(id: u64) -> HandlerCall {
 }
 
 /// Where a page is on the content of its window, past its edge.
-const AT: Point<f64> = Point::new(300.0, 250.0);
+pub(super) const AT: Point<f64> = Point::new(300.0, 250.0);
 
 /// A window of 400 by 300 on the screen, with room around it.
-struct Shown(AppKitFixture);
+pub(super) struct Shown(pub(super) AppKitFixture);
 
 impl Shown {
-    fn open() -> Self {
+    pub(super) fn open() -> Self {
         let fixture = open_with(|platform| {
             let displays = platform.display_snapshot().expect("a display snapshot");
             let display = displays.primary().expect("a primary display").id;
@@ -61,7 +61,7 @@ impl Shown {
     }
 
     /// Show the popup `id`, its page of 180 by 90 at [`AT`], and run AppKit until it has a surface.
-    fn show(&self, id: u64) -> PopupSurface {
+    pub(super) fn show(&self, id: u64) -> PopupSurface {
         self.show_at(id, PopupGeneration::FIRST, AT, Size::new(180.0, 90.0))
     }
 
@@ -82,6 +82,11 @@ impl Shown {
         command(&self.0, WindowCommand::Popup(PopupCommand::Show(show)));
         assert!(run_until(|| self.surface(id).is_some()), "the menu opens");
         self.surface(id).expect("a surface")
+    }
+
+    pub(super) fn close(&self, id: u64) {
+        let close = PopupCommand::Close(popup(id));
+        command(&self.0, WindowCommand::Popup(close));
     }
 
     fn surface(&self, id: u64) -> Option<PopupSurface> {
@@ -135,7 +140,7 @@ impl Shown {
 
 /// The view behind the surface of a popup on the screen.
 #[expect(unsafe_code, reason = "the view behind a live popup's raw handle")]
-fn view_of(surface: &PopupSurface) -> Retained<NSView> {
+pub(super) fn view_of(surface: &PopupSurface) -> Retained<NSView> {
     let handle = (surface.target.window_handle()).expect("a popup on the screen");
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
         panic!("an AppKit popup hands out an AppKit handle");
@@ -144,7 +149,7 @@ fn view_of(surface: &PopupSurface) -> Retained<NSView> {
     unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }.expect("a view")
 }
 
-fn panel_of(view: &NSView) -> Retained<NSWindow> {
+pub(super) fn panel_of(view: &NSView) -> Retained<NSWindow> {
     view.window().expect("the view is in its panel")
 }
 
@@ -165,7 +170,7 @@ fn mouse(kind: NSEventType, window: &NSWindow, at: NSPoint) -> Retained<NSEvent>
 }
 
 /// The point `(x, y)` of the page, in the coordinates of the panel's events.
-fn on_page(view: &NSView, surface: &PopupSurface, x: f64, y: f64) -> NSPoint {
+pub(super) fn on_page(view: &NSView, surface: &PopupSurface, x: f64, y: f64) -> NSPoint {
     let height = view.bounds().size.height;
     NSPoint::new(surface.corner.x + x, height - surface.corner.y - y)
 }
@@ -294,8 +299,7 @@ pub(super) fn a_press_held_on_a_menu_ends_with_it() {
     let at = on_page(&view, &surface, 10.0, 10.0);
     view.mouseDown(&mouse(NSEventType::LeftMouseDown, &panel, at));
     shown.0.handler.take_calls();
-    let close = PopupCommand::Close(popup(7));
-    command(&shown.0, WindowCommand::Popup(close));
+    shown.close(7);
     let ended = || {
         let calls = shown.0.handler.calls();
         let cancelled = |call: &HandlerCall| {

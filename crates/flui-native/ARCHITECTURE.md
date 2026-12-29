@@ -642,7 +642,8 @@ trait depends on `flui-platform` instead.
   by Android and the Web), `accessibility::bridge` and `haptics::degradation`.
   A platform is one file. One whose decisions need no OS keeps them in a
   module of the file under `forbid(unsafe_code)`, named for what it decides
-  (`drag::windows::crossing`, what crosses OLE; `drag::android::clip`, what a
+  (`drag::windows::crossing`, what crosses OLE; `drag::apple::drops`, how a drag
+  over the AppKit views is offered and answered; `drag::android::clip`, what a
   clip offers, holds and answers; `drag::web::mapping`, how `DataTransfer`
   types and effects map); the file is compiled under `cfg(any(<os>, test))`
   and its OS side under `cfg(<os>)`, so every host tests that module (the Windows
@@ -650,7 +651,7 @@ trait depends on `flui-platform` instead.
   each parser of foreign bytes to its fuzz target). A child
   file is a module's tests, the mechanism of one OS object
   (`drag::windows::com`, OLE's COM objects), or a split past 3 000 lines. A
-  position a platform does not have is `Absent`: drag on macOS and
+  position a platform does not have is `Absent`: drag on
   iOS, accessibility on the Web,
   Android's clipboard is `ClipboardManager`, reached
   through JNI from the clipboard's thread.
