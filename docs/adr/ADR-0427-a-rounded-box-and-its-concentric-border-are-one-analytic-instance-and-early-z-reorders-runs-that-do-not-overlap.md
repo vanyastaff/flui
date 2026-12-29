@@ -13,7 +13,7 @@
   [ADR-0488](ADR-0488-a-sealed-segment-draws-each-run-with-the-last-of-its-kind-when-it-meets-no-draw-between-them.md)
   (how the runs of a segment are joined)
 - **Revised:** 2026-12-28 (§1: how a circle and an oval reach the instance, and which square corners
-  of a stroke are a band)
+  of a stroke are a band, and a fill bounded by both pairs of its sides)
 - **Sources:** `google/skia@main src/gpu/graphite/geom/BoundsManager.h` and
   `src/gpu/graphite/render/AnalyticRRectRenderStep.cpp`; `zed-industries/zed@gpui-0.2.0
   crates/gpui/src/scene.rs` (`BoundsTree`, `Quad`)
@@ -131,6 +131,14 @@ instance (`RectInstance::disc`). Under a similarity it is a box in device pixels
 pass draws it as it draws a rounded box, under a rounded clip too; under any other map it is the
 unit circle and the map stretches it, whose coverage `discCoverage` in `sdf.wgsl` takes chord by
 chord where it is under two pixels thick.
+
+A fill covers no more of a pixel than either pair of its sides leaves, measured on the screen, nor does a
+band at least a pixel wide across every side, its hole taking no more than its own sides leave
+(`sideCoverage` in `sdf.wgsl`, for circular, elliptical and superellipse corners).
+The field names the side nearest in the box's own units, which under a skew or an uneven scale may
+lie farther on the screen than the other: beside a corner its coverage alone drew the pixel whole.
+Under any other map the two agree. A band asks which map it is (`isUneven`), since two edges cost it
+more, and the early-Z shader, whose boxes are all upright, holds nothing of the sides.
 
 ### §2 Arcs read the clip table
 

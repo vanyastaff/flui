@@ -881,6 +881,14 @@ fn path_geometry_contract() {
                 path_geometry::a_quadratic_with_its_control_on_an_end_points_along_the_chord,
             ),
             (
+                "a_cubic_with_controls_on_an_end_points_at_the_next_control",
+                path_geometry::a_cubic_with_controls_on_an_end_points_at_the_next_control,
+            ),
+            (
+                "a_query_answers_where_a_cut_at_its_distance_ends",
+                path_geometry::a_query_answers_where_a_cut_at_its_distance_ends,
+            ),
+            (
                 "transform_maps_the_curves_and_refuses_perspective",
                 path_geometry::transform_maps_the_curves_and_refuses_perspective,
             ),
@@ -2132,6 +2140,10 @@ fn text_context_contract() {
             (
                 "two_ui_runtimes_shape_in_parallel",
                 text_context::two_ui_runtimes_shape_in_parallel,
+            ),
+            (
+                "runs_between_rows_are_the_ones_that_ink_there",
+                text_context::runs_between_rows_are_the_ones_that_ink_there,
             ),
             (
                 "a_face_registered_after_the_fork_shapes_in_every_ui_runtime",
