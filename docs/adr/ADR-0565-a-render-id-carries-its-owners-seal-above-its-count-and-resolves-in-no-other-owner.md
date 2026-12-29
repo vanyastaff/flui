@@ -389,10 +389,13 @@ impl PipelineOwner {
   `seed_count` refuses, with a panic, a count at or below the floor the lease was taken at,
   which an earlier arena may have minted. Slots it grows the ledger by carry the fresh first
   count, as `seed_generation` grows them at `Generation::FIRST`.
-- A table that indexes by slot outside the slab stores what tells the occupant: the id, as the
-  learned reaches do (`pipeline/owner/paint/reach.rs:516-517`, `:576-581`) and as
+- A table that indexes by slot outside the slab stores what tells the occupant: the id, as
   `SlotIndex::find` compares (`crates/flui-foundation/src/slot_table.rs:73-76`), or the
-  `SealedCount`. The local inbox stores a `Generation` today
+  `SealedCount`. A table that only its owner's walk asks, with ids that walk resolved, may store the
+  `Count` alone: the learned reaches keep a `Generation` since `c85178281`
+  (`pipeline/owner/paint/reach.rs:466-470`), and keep the child's `Count` in its place, 4 bytes as
+  now.
+  The local inbox stores a `Generation` today
   (`pipeline/local_invalidation.rs:27`, `:44-46`): it stores a `TaggedSealedCount`, whose tag is
   its two flags and its four mark bits, beside the epoch and stays 16 bytes, which its `const`
   assertion holds (`:41`). A later table cannot store less by mistake, since a sealed key
