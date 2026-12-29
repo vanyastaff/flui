@@ -306,8 +306,8 @@ fn resolved(
     prepare(text, boxes, sizing, context.spare_spans())
 }
 
-/// Resolve `text`'s spans and sizes under `sizing`, with `boxes` in it, copying the spans' texts
-/// into `spare`, the spans an earlier measurement gave back.
+/// Resolve `text`'s spans and sizes under `sizing`, with `boxes` in it, writing the spans
+/// into `spare`, the room an earlier measurement gave back.
 pub(super) fn prepare(
     text: &crate::typography::InlineSpan,
     boxes: Boxes,

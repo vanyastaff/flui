@@ -1084,7 +1084,7 @@ pub struct InlineContentBuilder { /* private */ }
 impl InlineContentBuilder {
     pub fn new() -> Self;
     /// Appends text in the current style.
-    pub fn text(&mut self, text: impl Into<String>) -> &mut Self;
+    pub fn text(&mut self, text: impl Into<SharedText>) -> &mut Self;
     /// Appends a span and its subtree as authored.
     pub fn span(&mut self, span: TextSpan) -> &mut Self;
     /// Appends a measured placeholder and the child that fills it.

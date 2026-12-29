@@ -63,7 +63,7 @@ pub(crate) fn a_label_holds_what_its_line_shows() {
         assert_eq!((heap.allocations, heap.reallocations), (4, 0), "{text:?}");
         heap.live_bytes
     });
-    assert!(short <= 456, "{short}");
+    assert!(short <= 416, "{short}");
     assert!(long - short <= 28 * 9, "{long} and {short}");
 }
 

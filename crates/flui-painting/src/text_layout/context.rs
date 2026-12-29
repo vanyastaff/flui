@@ -16,16 +16,16 @@ use crate::typography::{SharedText, TextStyle};
 const TRIM_MAX_AGE: u64 = 4;
 
 /// A measurement's resolved spans: each one's text, shared with the span it was authored in, and
-/// its style merged over its ancestors', in order. They stay on the heap, one span too: a span is
-/// a few hundred bytes, a measurement hands its spans on several times, and the
-/// context keeps their room for the next one ([`TextContext::keep_spans`]).
+/// its style merged over its ancestors', in order. A measurement hands its spans on several times, and
+/// the context keeps their room for the next one ([`TextContext::keep_spans`]).
 pub(crate) type AuthoredSpans = Vec<(SharedText, Option<TextStyle>)>;
 
 /// The longest text whose room is kept for the next one: a paragraph of a few lines fits.
 pub(crate) const SPARE_SPAN_TEXT: usize = 4096;
 
-/// The spans [`TextContext::keep_spans`] keeps room for at most: about 4 KB of them.
-pub(crate) const SPARE_SPANS: usize = 32;
+/// The spans [`TextContext::keep_spans`] keeps room for at most, 12 KB of them: a line of
+/// highlighted code is measured again in the room it had.
+pub(crate) const SPARE_SPANS: usize = 128;
 
 /// One UI runtime's text service: Parley's font and layout contexts over a clone
 /// of the app's [`FontCollection`].
