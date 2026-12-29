@@ -90,10 +90,12 @@ struct Drawing {
     epoch: FrameEpoch,
 }
 
-const ADDRESS: PresentationAddress = PresentationAddress {
-    ui_runtime_id: UiRuntimeId::new(1),
-    presentation_id: PresentationId::new(1),
-};
+fn address() -> PresentationAddress {
+    PresentationAddress {
+        ui_runtime_id: UiRuntimeId::new(1),
+        presentation_id: PresentationId::new(1),
+    }
+}
 
 impl Drawing {
     fn on(application: &Application) -> Self {
@@ -103,7 +105,7 @@ impl Drawing {
         let slot = sender.mint_slot().expect("a slot id");
         let attached = sender.send(RasterCommand::Attach {
             slot,
-            address: ADDRESS,
+            address: address(),
             target: SlotTarget::Offscreen {
                 size: DeviceSize::new(16, 16),
                 format: wgpu::TextureFormat::Rgba8Unorm,
@@ -125,7 +127,7 @@ impl Drawing {
         let sent = self.sender.send(RasterCommand::Frame {
             slot: self.slot,
             snapshot: SceneSnapshot::new(
-                FrameStamp::new(ADDRESS, self.epoch, SurfaceGeneration::ZERO),
+                FrameStamp::new(address(), self.epoch, SurfaceGeneration::ZERO),
                 DamageRegion::Full(FullReason::FirstFrame),
                 Scene::default(),
             ),
