@@ -3,7 +3,6 @@
 //! are found and pressed as assistive technology reads them.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -202,20 +201,23 @@ pub(crate) fn a_plain_page_button_centres_its_arrow_in_a_tall_toolbar() {
 /// +                ,
 /// ```
 pub(crate) fn a_page_button_s_look_is_given_its_states() {
-    let seen: Rc<RefCell<HashMap<ToolbarPageStep, WidgetStatesController>>> = Rc::default();
+    let seen: Rc<RefCell<Vec<(ToolbarPageStep, WidgetStatesController)>>> = Rc::default();
     let built = Rc::clone(&seen);
     let mut t = mount(
         ToolbarPages::new(items(5)).page_button(move |step, states, _ctx| {
-            built.borrow_mut().insert(step, states.clone());
+            built.borrow_mut().push((step, states.clone()));
             SizedBox::new(10.0, 20.0).boxed()
         }),
     );
     t.tap(&find::button("More"));
     let pressed = || {
         [ToolbarPageStep::Back, ToolbarPageStep::Next].map(|step| {
-            seen.borrow()[&step]
-                .value()
-                .contains_state(WidgetState::Pressed)
+            let seen = seen.borrow();
+            let (_, states) = seen
+                .iter()
+                .rfind(|(built, _)| *built == step)
+                .expect("both looks are built");
+            states.value().contains_state(WidgetState::Pressed)
         })
     };
     assert_eq!(pressed(), [false, false], "a tap leaves nothing pressed");

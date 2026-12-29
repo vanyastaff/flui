@@ -39,8 +39,10 @@
 //! and desktop looks are still to replace. The popup a secondary click opens
 //! stays the plain one. The toolbar is built in the overlay, so its colours
 //! follow the app's `CupertinoTheme`, not one a page wraps the selection in.
-//! A button is tinted while a contact is down on it, within the bar's
-//! corners, and a label wider than its page ends in an ellipsis. The fade and size
+//! A button is tinted while a tap on it is held, until the contact lifts or
+//! moves past the tap slop. The bar cuts its buttons to its rounded corners,
+//! where they take no touch either, as Flutter's shape does.
+//! A label wider than its page ends in an ellipsis. The fade and size
 //! transition between pages and the swipe that steps them are not drawn yet
 //! (issue #3960).
 
@@ -56,7 +58,6 @@ use flui_sdk::platform::{Brightness, TargetPlatform};
 use flui_sdk::rendering::{BoxConstraints, HitTestBehavior};
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::BoxedView;
-
 use flui_sdk::view::environment::{MediaQuery, PlatformConvention};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::{ControlTap, InteractiveNode};
@@ -122,8 +123,8 @@ const PRESSED: CupertinoDynamicColor = CupertinoDynamicColor::with_brightness(
 pub(crate) struct CupertinoSelectionMenu;
 
 /// One command of the toolbar: `child` centred in its padding, `label` heard,
-/// `item` performed on a tap, `pressed` painted behind it while a contact is
-/// down on it. It never takes the focus, so the field keeps it and its input
+/// `item` performed on a tap, `pressed` painted behind it while a tap on it is
+/// held. It never takes the focus, so the field keeps it and its input
 /// session.
 #[derive(Clone, StatefulView)]
 struct ToolbarButton {
@@ -198,8 +199,8 @@ impl CustomPainter for PressPainter {
 }
 
 /// A button's box with the highlight of its press behind it, without its role
-/// and tap: what the toolbar's page buttons draw, since [`ToolbarPages`] gives
-/// those their own.
+/// and tap: what a command and a page button draw, since [`ToolbarPages`] gives the latter
+/// its own.
 fn toolbar_button_look(
     child: BoxedView,
     states: &WidgetStatesController,

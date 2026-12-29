@@ -128,8 +128,8 @@ fn component_contracts() {
             selection_toolbar::a_toolbar_that_covers_the_selection_draws_no_arrow,
         ),
         (
-            "selection_toolbar::a pressed button is tinted until the finger leaves",
-            selection_toolbar::a_pressed_button_is_tinted_until_the_finger_leaves,
+            "selection_toolbar::a pressed button is tinted while its tap is held",
+            selection_toolbar::a_pressed_button_is_tinted_while_its_tap_is_held,
         ),
         (
             "selection_toolbar::a label wider than its page ends in an ellipsis",

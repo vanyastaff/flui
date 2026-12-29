@@ -556,8 +556,8 @@ pub fn a_narrow_toolbar_steps_between_pages_with_its_chevrons() {
     }
 }
 
-/// A finger down on a button darkens the whole of it, the page button too, and
-/// one that leaves clears it. The bar cuts the tint to its own corners.
+/// A tap held on a button tints the whole of it, the page button too, and
+/// a finger that moves away clears it. The bar cuts the tint to its own corners.
 ///
 /// Red-check: tint the buttons at rest; write the press of a command nowhere; follow it with no
 /// repaint; leave the corners uncut.
@@ -581,7 +581,7 @@ pub fn a_narrow_toolbar_steps_between_pages_with_its_chevrons() {
 /// -        .child(ClipRRect::circular(CORNER_RADIUS).child(pages));
 /// +        .child(pages);
 /// ```
-pub fn a_pressed_button_is_tinted_until_the_finger_leaves() {
+pub fn a_pressed_button_is_tinted_while_its_tap_is_held() {
     for (brightness, tint) in [
         (Brightness::Light, Color::rgba(0, 0, 0, 0x10)),
         (Brightness::Dark, Color::rgba(0xFF, 0xFF, 0xFF, 0x10)),
@@ -647,7 +647,7 @@ pub fn a_pressed_button_is_tinted_until_the_finger_leaves() {
             assert_eq!(
                 tinted(&mut t),
                 [],
-                "{brightness:?}: a finger that left {label} presses nothing"
+                "{brightness:?}: a finger that moved off {label} presses nothing"
             );
             finger.release(&mut t);
         }
