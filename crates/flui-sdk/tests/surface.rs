@@ -25,6 +25,8 @@
 //! `rendering::layout` is where a render object written as its configuration lives (ADR-0521).
 //! `rendering::Motion` and `rendering::PaintTransform` let a package state a transform's
 //! motion (ADR-0425 §2).
+//! `painting::ColorTrack` and `painting::TrackTime` are what a package's painter that states a
+//! moving colour names (ADR-0439 §2).
 //! `custom_recognizer` proves the extension surface with a recognizer written
 //! against the SDK alone, and `behavioural_widget` a gesture widget whose
 //! gesture and alternatives perform one intent, checked by
@@ -169,7 +171,7 @@ mod measured {
         ButtonChange as _, DragEndDetails as _, MultiTapCount as _, MultiTapCountError as _,
         PointerDispatch as _, PointerEvent as _,
     };
-    use flui_sdk::painting::CustomPainter as _;
+    use flui_sdk::painting::{ColorTrack as _, CustomPainter as _, TrackTime as _};
     use flui_sdk::platform::capability::{
         Activity as _, ActivityResult as _, DataRefused as _, IntentFrame as _,
         InvalidResultKey as _, JniFrame as _, ResultCode as _, ResultIntent as _, ResultKey as _,
@@ -677,6 +679,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_layer::LayerTree;",
         "pub use flui_layer::Scene;",
         "pub use flui_layer::SceneError;",
+        "pub use flui_layer::{ColorTrack, TrackTime};",
         "pub use flui_objects::CarouselLayout;",
         "pub use flui_objects::CrossAxisAlignment;",
         "pub use flui_objects::FloatingHeaderSnapConfiguration;",

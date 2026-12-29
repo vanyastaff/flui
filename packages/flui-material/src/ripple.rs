@@ -8,17 +8,20 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use flui_sdk::animation::{
-    AnimatedValue, AnimatedValueView, Animation, AnimationController, AnimationError,
-    AnimationStatus, Curve, DrivenController, MotionSpec, Vsync, curves,
+    Animation, AnimationController, AnimationStatus, Curve, DrivenController, MotionSpec, Vsync,
+    curves,
 };
 use flui_sdk::foundation::{ChangeNotifier, CreationSite, Listenable, Subscription};
-use flui_sdk::geometry::{Point, Rect, Size};
+use flui_sdk::geometry::{Point, Size};
 use flui_sdk::painting::paint::{Clip, ClipOp, Paint};
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::{CustomPaintContext, CustomPainter};
+use flui_sdk::painting::{CustomPaintContext, CustomPainter, TrackTime};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, InheritedView, RebuildHandle, impl_inherited_view};
-use flui_sdk::widgets::{WidgetState, WidgetStateProperty, WidgetStates, WidgetStatesController};
+use flui_sdk::widgets::{
+    ColorMotion, MotionScope, WidgetState, WidgetStateProperty, WidgetStates,
+    WidgetStatesController,
+};
 
 use crate::shape::MaterialShape;
 
@@ -88,7 +91,8 @@ impl Default for StateLayerAlpha {
 /// - **State layer.** One fill of the well's shape whose alpha follows the
 ///   interaction states through [`StateLayerAlpha`]: hover 0.08, focus 0.10,
 ///   pressed 0.10, dragged 0.16. Entering hover takes 15 ms, entering focus or
-///   a drag 45 ms, and leaving any state 150 ms, all linear. Its animation
+///   a drag 45 ms, and leaving any state 150 ms, all linear. The raster side
+///   draws the frames between ([`ColorMotion`]). Its motion
 ///   exists only while the layer shows or moves: it starts at the first
 ///   visible target and goes once the well is back at rest (Flutter's
 ///   `InkWell` makes its `InkHighlight` on the first state that shows one),
@@ -274,6 +278,23 @@ impl IndicationStyle {
     }
 }
 
+/// The place of the strongest interaction state of `states` among them, in the order of
+/// [`StateLayerAlpha`]; 0 for none.
+fn strength(states: WidgetStates) -> u8 {
+    [
+        WidgetState::Hovered,
+        WidgetState::FocusVisible,
+        WidgetState::Pressed,
+        WidgetState::Dragged,
+    ]
+    .into_iter()
+    .zip(1..)
+    .filter(|&(state, _)| states.contains_state(state))
+    .map(|(_, place)| place)
+    .last()
+    .unwrap_or(0)
+}
+
 /// The state layer's fade into `states`.
 fn enter_duration(states: WidgetStates) -> Duration {
     if states.contains_state(WidgetState::Dragged)
@@ -418,24 +439,17 @@ fn start_run(
 pub(crate) struct Indication {
     states: RefCell<WidgetStatesController>,
     style: RefCell<IndicationStyle>,
-    /// The state layer's alpha, `None` until its first visible target.
-    layer: RefCell<Option<AnimatedValue<f64>>>,
-    /// The layer's published alpha, readable while `layer` is borrowed
-    /// (its own listeners run inside a retarget).
-    layer_view: RefCell<Option<AnimatedValueView<f64>>>,
-    /// The alpha the layer is moving toward.
-    layer_target: Cell<f64>,
-    /// The colour of the layer's latest visible target; its alpha is
-    /// replaced by the animated one, so a fade-out keeps its hue.
-    layer_color: Cell<Option<Color>>,
+    /// The state layer's colour, `None` until its first visible target.
+    layer: RefCell<Option<ColorMotion>>,
+    /// The states whose colour the layer moves toward or shows; none where it shows nothing.
+    layer_states_shown: Cell<WidgetStates>,
     waves: RefCell<Vec<Wave>>,
-    /// The layer controller's repaint listener, held for its whole life.
-    /// Held for its drop; `None` until the layer starts.
+    /// The layer's repaint listener, held for its drop; `None` until the layer starts.
     layer_listening: RefCell<Option<Subscription>>,
     /// Contacts held on the well: pressed for the state layer while no
     /// wave carries the press.
     contacts: RefCell<Vec<NonZeroU64>>,
-    vsync: RefCell<Option<Vsync>>,
+    scope: RefCell<MotionScope>,
     /// Notified on every animation tick and style change.
     repaint: Rc<ChangeNotifier>,
     /// Rebuilds the well, so a press attaches the painter.
@@ -468,13 +482,11 @@ impl Indication {
             states: RefCell::new(states),
             style: RefCell::new(style),
             layer: RefCell::new(None),
-            layer_view: RefCell::new(None),
-            layer_target: Cell::new(0.0),
-            layer_color: Cell::new(None),
+            layer_states_shown: Cell::new(WidgetStates::default()),
             waves: RefCell::new(Vec::new()),
             layer_listening: RefCell::new(None),
             contacts: RefCell::new(Vec::new()),
-            vsync: RefCell::new(None),
+            scope: RefCell::default(),
             repaint: Rc::new(ChangeNotifier::new()),
             rebuild,
             painted: Cell::new(false),
@@ -483,30 +495,28 @@ impl Indication {
         })
     }
 
-    /// The state layer's alpha, made at its first visible target: a well
+    /// The state layer's colour, made at its first visible target: a well
     /// nobody hovers, focuses or presses holds no animation (Flutter's
     /// `InkWell` makes its `InkHighlight` in `updateHighlight`, on the first
     /// state that shows one).
-    fn start_layer(&self) -> Result<(), AnimationError> {
-        let vsync = self.vsync.borrow().clone();
-        let layer = AnimatedValue::builder(0.0, MotionSpec::default())
-            .debug_label("InkWell.state_layer")
-            .build_on(vsync.as_ref())?;
-        let view = layer.animation();
+    fn start_layer(&self) {
+        let layer = ColorMotion::new(
+            "InkWell.state_layer",
+            Color::TRANSPARENT,
+            &self.scope.borrow(),
+        );
         let notifier = Rc::clone(&self.repaint);
         let indication = Weak::clone(&self.this);
         // The listener lives as long as the layer's controller; it holds the
         // indication weakly.
-        let listening = view.listen(Rc::new(move || {
+        let listening = layer.listen(Rc::new(move || {
             notifier.notify_listeners();
             if let Some(indication) = indication.upgrade() {
                 indication.detach_when_idle();
             }
         }));
-        *self.layer_view.borrow_mut() = Some(view);
         *self.layer_listening.borrow_mut() = Some(listening);
         *self.layer.borrow_mut() = Some(layer);
-        Ok(())
     }
 
     fn schedule_rebuild(&self) {
@@ -515,17 +525,17 @@ impl Indication {
     }
 
     /// Whether anything is, or is about to be, visible: an idle well
-    /// attaches no painter and records nothing. Reads no `RefCell` that a
-    /// run's listener could be called under, except the wave queue, which a
-    /// borrow elsewhere reports as active.
+    /// attaches no painter and records nothing. A run's listener may be called
+    /// while the layer or the wave queue is borrowed, which reports as active.
     pub(crate) fn is_active(&self) -> bool {
-        self.layer_view.try_borrow().map_or(true, |view| {
-            view.as_ref().is_some_and(|view| view.value() > 0.0)
-        }) || self.layer_target.get() > 0.0
-            || self
-                .waves
-                .try_borrow()
-                .map_or(true, |waves| waves.iter().any(|wave| !wave.finished()))
+        self.layer.try_borrow().map_or(true, |layer| {
+            layer.as_ref().is_some_and(|layer| {
+                !layer.target().is_transparent() || !layer.value().is_transparent()
+            })
+        }) || self
+            .waves
+            .try_borrow()
+            .map_or(true, |waves| waves.iter().any(|wave| !wave.finished()))
     }
 
     /// When something has become visible on a well whose last build attached
@@ -555,13 +565,11 @@ impl Indication {
         }
     }
 
-    /// Drop the layer's animation, its view and its listener, each after
-    /// its slot's borrow ends.
+    /// Drop the layer's motion and its listener, each after its slot's borrow ends.
     fn release_layer(&self) {
         let listening = self.layer_listening.borrow_mut().take();
         drop(listening);
-        let view = self.layer_view.borrow_mut().take();
-        drop(view);
+        self.layer_states_shown.set(WidgetStates::default());
         let layer = self.layer.borrow_mut().take();
         if let Some(mut layer) = layer {
             layer.dispose();
@@ -593,25 +601,23 @@ impl Indication {
 
     /// The clock the indication runs on, `None` without a `VsyncScope`.
     pub(crate) fn vsync(&self) -> Option<Vsync> {
-        self.vsync.borrow().clone()
+        self.scope.borrow().vsync().cloned()
     }
 
-    /// Move every run to `vsync`.
-    pub(crate) fn bind(&self, vsync: Option<Vsync>) {
-        if let Some(layer) = self.layer.borrow_mut().as_mut()
-            && let Err(error) = layer.rebind(vsync.as_ref())
-        {
-            tracing::error!(%error, "InkWell state layer lost its frame registry");
+    /// Move every run to `scope`.
+    pub(crate) fn bind(&self, scope: MotionScope) {
+        if let Some(layer) = self.layer.borrow_mut().as_mut() {
+            layer.follow(&scope);
         }
         for wave in self.waves.borrow_mut().iter_mut() {
             let exit = wave.exit.as_mut().map(|exit| &mut exit.run);
             for run in std::iter::once(&mut wave.enter).chain(exit) {
-                if let Err(error) = run.rebind(vsync.as_ref()) {
+                if let Err(error) = run.rebind(scope.vsync()) {
                     tracing::error!(%error, "InkWell ripple lost its frame registry");
                 }
             }
         }
-        *self.vsync.borrow_mut() = vsync;
+        *self.scope.borrow_mut() = scope;
     }
 
     /// Replace the style, then move the state layer toward it.
@@ -624,46 +630,32 @@ impl Indication {
     pub(crate) fn sync(&self) {
         let ripples = self.style.borrow().ripples();
         let effective = self.layer_states(ripples);
-        let target = self.style.borrow().layer_color(effective);
-        let target_alpha = target.map_or(0.0, |color| f64::from(color.opacity()));
-        self.layer_target.set(target_alpha);
-        if let Some(color) = target {
-            self.layer_color.set(Some(color));
+        let target = (self.style.borrow().layer_color(effective))
+            .filter(|color| !color.is_transparent())
+            .unwrap_or(Color::TRANSPARENT);
+        // A layer at rest that stays invisible needs no motion yet.
+        if !target.is_transparent() && !self.disposed.get() && self.layer.borrow().is_none() {
+            self.start_layer();
         }
-        // A layer at rest that stays invisible needs no animation yet.
-        let started = if !self.disposed.get() && self.layer.borrow().is_none() && target_alpha > 0.0
+        if let Some(layer) = self.layer.borrow_mut().as_mut()
+            && layer.target() != target
         {
-            self.start_layer()
-        } else {
-            Ok(())
-        };
-        if let Err(error) = started {
-            tracing::warn!(%error, "InkWell state layer could not start");
-        }
-        let moved = {
-            let mut slot = self.layer.borrow_mut();
-            let Some(layer) = slot.as_mut() else {
-                drop(slot);
-                self.repaint.notify_listeners();
-                self.detach_when_idle();
-                return;
-            };
-            if (*layer.target() - target_alpha).abs() <= f64::EPSILON {
-                None
+            let entered = strength(effective) >= strength(self.layer_states_shown.get());
+            let duration = if entered && !target.is_transparent() {
+                enter_duration(effective)
             } else {
-                let duration = if target_alpha > layer.value() {
-                    enter_duration(effective)
+                STATE_EXIT
+            };
+            let motion = MotionSpec::default()
+                .duration(duration)
+                .curve(curves::LINEAR);
+            if layer.retarget(target, &motion) {
+                self.layer_states_shown.set(if target.is_transparent() {
+                    WidgetStates::default()
                 } else {
-                    STATE_EXIT
-                };
-                let motion = MotionSpec::default()
-                    .duration(duration)
-                    .curve(curves::LINEAR);
-                Some(layer.retarget(target_alpha, motion))
+                    effective
+                });
             }
-        };
-        if let Some(Err(error)) = moved {
-            tracing::warn!(%error, "InkWell state layer refused its target");
         }
         self.repaint.notify_listeners();
         self.detach_when_idle();
@@ -683,7 +675,7 @@ impl Indication {
             self.contacts.borrow_mut().push(pointer);
         }
         if ripples {
-            let vsync = self.vsync.borrow().clone();
+            let vsync = self.vsync();
             let (enter, listening) = start_run(
                 "InkWell.ripple",
                 WAVE_RADIUS,
@@ -733,7 +725,7 @@ impl Indication {
         self.contacts
             .borrow_mut()
             .retain(|&held| !matches(Some(held)));
-        let vsync = self.vsync.borrow().clone();
+        let vsync = self.vsync();
         let mut ending = Vec::new();
         {
             let waves = self.waves.borrow();
@@ -782,15 +774,12 @@ impl Indication {
         self.release_layer();
     }
 
-    /// The state layer's colour now, or `None` when it is invisible.
-    fn layer_paint(&self) -> Option<Color> {
-        let alpha = self
-            .layer
-            .borrow()
-            .as_ref()
-            .map_or(0.0, AnimatedValue::value);
-        let color = self.layer_color.get()?;
-        (alpha > 0.0).then(|| color.with_opacity(alpha))
+    /// The raster side drew the layer's runs that end by `at` to their end.
+    fn layer_settled(&self, at: TrackTime) {
+        if let Some(layer) = self.layer.borrow_mut().as_mut() {
+            layer.settle(at);
+        }
+        self.detach_when_idle();
     }
 
     /// Each visible wave's centre, radius and colour in a box of `size`.
@@ -832,30 +821,25 @@ pub(crate) struct IndicationPainter {
 impl CustomPainter for IndicationPainter {
     fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
         let size = ctx.size();
-        let canvas = ctx.canvas();
         if !(size.width.is_finite() && size.height.is_finite())
             || size.width <= 0.0
             || size.height <= 0.0
         {
             return;
         }
-        let layer = self.indication.layer_paint();
+        let shape = self.shape.to_rrect(size);
+        if let Some(layer) = self.indication.layer.borrow().as_ref() {
+            layer.draw(ctx, |canvas, color| {
+                canvas.draw_rrect(shape, &Paint::fill(color));
+            });
+        }
         let waves = self.indication.wave_paints(size);
-        if layer.is_none() && waves.is_empty() {
+        if waves.is_empty() {
             return;
         }
+        let canvas = ctx.canvas();
         canvas.save();
-        canvas.clip_rrect_with(
-            self.shape.to_rrect(size),
-            ClipOp::Intersect,
-            Clip::AntiAlias,
-        );
-        if let Some(color) = layer {
-            canvas.draw_rect(
-                Rect::from_ltwh(0.0, 0.0, size.width, size.height),
-                &Paint::fill(color),
-            );
-        }
+        canvas.clip_rrect_with(shape, ClipOp::Intersect, Clip::AntiAlias);
         for (center, radius, color) in waves {
             canvas.draw_circle(center, radius, &Paint::fill(color));
         }
@@ -870,6 +854,10 @@ impl CustomPainter for IndicationPainter {
 
     fn repaint(&self) -> Option<Rc<dyn Listenable>> {
         Some(Rc::clone(&self.indication.repaint) as Rc<dyn Listenable>)
+    }
+
+    fn motion_settled(&self, at: TrackTime) {
+        self.indication.layer_settled(at);
     }
 
     /// The feedback is decoration: hits belong to the child and the well.
