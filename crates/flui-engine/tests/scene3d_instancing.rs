@@ -15,9 +15,10 @@ use flui_foundation::{
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
+    paint::Image,
     scene3d::{
-        Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d, Scene3d,
-        SpotLight3d,
+        Camera3d, DirectionalLight3d, EnvironmentLight3d, EnvironmentMap, Mesh3d, MeshInstance3d,
+        PbrMaterial, PointLight3d, Scene3d, SpotLight3d,
     },
     styling::Color,
 };
@@ -120,6 +121,49 @@ fn a_thousand_identical_meshes_draw_once_per_pass_from_kept_bind_groups() {
         empty_work.render_passes + 1,
         "the shadow pass is the one pass a scene with instances adds"
     );
+}
+
+/// A frame of four scenes, two that reflect one environment map and two another, each pair with a
+/// sun that casts and without, makes its groups once: a warm frame creates none.
+///
+/// Red-check: leave the environment out of `SceneBinding`'s comparison and the cold frame makes
+/// two groups fewer; keep two scene groups in place of four and the warm frame makes them anew.
+#[test]
+fn a_warm_frame_of_two_environments_creates_no_bind_group() {
+    let Some(gpu) = gpu_or_skip() else {
+        return;
+    };
+    let cube = Mesh3d::cube(0.5);
+    let mut canvas = Canvas::new();
+    let mut left = 0.0;
+    for blue in [40, 200] {
+        let pixel = Image::from_rgba8(1, 1, vec![90, 90, blue, 255]);
+        let map = EnvironmentMap::try_from_equirect(&pixel).expect("a pixel is a panorama");
+        for casts in [false, true] {
+            let sun = DirectionalLight3d::new([-0.3, -0.9, -0.3], [1.0; 3], 3.0).shadows(casts);
+            let scene = Scene3d::new(Camera3d::default())
+                .with_lights(vec![sun])
+                .with_environment(EnvironmentLight3d::from_map(map.clone(), 1.0))
+                .with_instance(MeshInstance3d::new(
+                    cube.clone(),
+                    PbrMaterial::from_color(Color::WHITE, 0.2).metallic(1.0),
+                    Matrix4::IDENTITY,
+                ));
+            canvas.draw_scene3d(Rect::from_xywh(left, 0.0, 64.0, 64.0), scene);
+            left += 64.0;
+        }
+    }
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    let scene = builder.build();
+    let mut painter = painter(&gpu);
+    let (_, cold) = frame(&gpu, &mut painter, &scene);
+    assert_eq!(
+        cold, 6,
+        "four scene groups, a shadow group and a material group"
+    );
+    let (_, warm) = frame(&gpu, &mut painter, &scene);
+    assert_eq!(warm, 0, "a warm frame creates no bind group");
 }
 
 /// `count` copies of one quad on a 40-wide grid, alternate copies
