@@ -64,7 +64,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
                     ))))
                     .child(
                         box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
-                            box_node(RenderSizedOverflowBox::centered(50.0, 50.0))
+                            box_node(Mounted::new(RenderSizedOverflowBox::centered(50.0, 50.0)))
                                 .child(box_node(RenderColoredBox::red(120.0, 120.0)).label("cut")),
                         ),
                     ),

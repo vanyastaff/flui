@@ -808,11 +808,11 @@ pub(crate) fn providers(reach: Reach) -> Providers {
             });
             Notifications::try_new(backend, ctx)
         }),
-        // No portal shows a message box or a share sheet, and the jump list
-        // is Windows': refused for good, never faked.
+        // No portal shows a message box or a share sheet, and a desktop reads the
+        // actions of an icon from the desktop entry: refused for good, never faked.
         message_boxes: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         share: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-        jump_list: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+        quick_actions: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         os: Provision::provided(|ctx: &ProviderContext<'_>| {
             Ok::<_, Unsupported>(Os::new(os::LinuxOs::read(), ctx))
         }),

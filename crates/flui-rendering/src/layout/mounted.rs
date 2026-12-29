@@ -4,6 +4,7 @@ use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::panic::FirstPanic;
 use flui_layer::TrackTime;
 
+use super::shown::{ChildPlace, ChildRecord};
 use super::{Children, Hooks, RenderConfig, SubtreeAnchor};
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
@@ -29,10 +30,11 @@ pub trait Render: RenderConfig + Inspect + Sized + 'static {
 /// Its configuration is read through [`configuration`](Self::configuration) and changes by
 /// [`update`](Self::update) alone, so a change cannot leave out the mark it needs.
 #[derive(Debug)]
-pub struct Mounted<T> {
+pub struct Mounted<T: Render> {
     configuration: T,
     /// The node, from its insertion to its removal.
     node: Option<LocalRenderInvalidationHandle>,
+    child: <T::Children as Children>::Record,
 }
 
 impl<T: Render> Mounted<T> {
@@ -42,6 +44,7 @@ impl<T: Render> Mounted<T> {
         Self {
             configuration,
             node: None,
+            child: <T::Children as Children>::Record::EMPTY,
         }
     }
 
@@ -66,6 +69,21 @@ impl<T: Render> Mounted<T> {
         let impact = update.mounted.configuration.update(next);
         drop(update);
         impact | self.listen()
+    }
+
+    /// Where the last layout placed the child.
+    pub(super) fn child_place(&self) -> ChildPlace {
+        self.child.place()
+    }
+
+    /// A layout begins, and until it ends nothing says where the child lies.
+    pub(super) fn begin_layout(&mut self) {
+        self.child.begin();
+    }
+
+    /// A layout ended with the child at `place`.
+    pub(super) fn end_layout(&mut self, place: ChildPlace) {
+        self.child.commit(place);
     }
 
     /// Names the inserted node to whoever its configuration says, and listens to its sources.

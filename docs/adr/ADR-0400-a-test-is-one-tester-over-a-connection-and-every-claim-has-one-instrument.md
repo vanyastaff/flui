@@ -452,7 +452,7 @@ the frame. A read at an element (`geometry`, `read`, `draw_commands`) selects at
 element a `Find` names and requires exactly one; `only` reads the whole frame and requires
 exactly one; `render_all` and `read_all` read the whole frame and list every match in tree order,
 `read_all` with a value copied out of each. `Frame::read` replaces `LaidOut`'s one-off probes
-(`opacity_paint_alpha`, `clip_rrect_border_radius`, `fitted_box_transform`, `image_paint_rect`,
+(`opacity_paint_alpha`, `clip_rrect_border_radius`, `image_paint_rect`,
 …) and the name-based `find_by_render_type`; its counterpart is `tester.renderObject<T>`
 (`controller.dart:987`). No `Tester` exists before its first presented frame, so a read before a
 frame cannot be written. A test that needs a loose or tight constraint mounts a visible

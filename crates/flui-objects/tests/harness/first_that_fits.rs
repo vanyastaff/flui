@@ -16,6 +16,7 @@ use flui_objects::{
     RenderSemanticsAnnotations,
 };
 use flui_painting::{Alignment, paint::Paint, styling::Color};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     RenderError, RenderResult, RenderUpdateImpact,
     constraints::BoxConstraints,
@@ -574,23 +575,34 @@ pub(super) fn harness_first_that_fits_hides_the_others_from_hits_and_semantics()
     // stand-in and keeps the layout's old geometry, and the box still hits its child.
     let shown = Spec::new("shown", 80.0, 30.0);
     let mut run = lay_out(
-        box_node(RenderConstrainedOverflowBox::new(
+        box_node(Mounted::new(RenderConstrainedOverflowBox::new(
             Alignment::TOP_LEFT,
             None,
             None,
             None,
             None,
             OverflowBoxFit::Max,
-        ))
+        )))
         .label("overflow")
         .child(first_that_fits(FitAxes::Both, [shown.node()])),
         up_to(300.0, 300.0),
     );
     assert!(run.hit(10.0, 10.0).contains(&run.id("shown")));
     let overflow = run.id("overflow");
-    update_render_object::<RenderConstrainedOverflowBox>(run.owner_mut(), overflow, |overflow| {
-        overflow.set_min_height(Some(f64::INFINITY)) | overflow.set_max_height(Some(f64::INFINITY))
-    });
+    update_render_object::<Mounted<RenderConstrainedOverflowBox>>(
+        run.owner_mut(),
+        overflow,
+        |overflow| {
+            overflow.update(&mut RenderConstrainedOverflowBox::new(
+                Alignment::TOP_LEFT,
+                None,
+                None,
+                Some(f64::INFINITY),
+                Some(f64::INFINITY),
+                OverflowBoxFit::Max,
+            ))
+        },
+    );
     let _frame = run.try_pump();
     assert_eq!(
         run.box_geometry(run.id("fits")),

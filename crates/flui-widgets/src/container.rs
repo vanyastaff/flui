@@ -89,7 +89,8 @@ pub struct Container {
     height: Option<f64>,
     constraints: Option<BoxConstraints>,
     margin: Option<EdgeInsets>,
-    transform: Option<Matrix4>,
+    /// Boxed: most containers have no transform, and one inline would add 128 bytes to each.
+    transform: Option<Box<Matrix4>>,
     transform_motion: Motion,
     child: Child,
     site: CreationSite,
@@ -188,7 +189,7 @@ impl Container {
     /// Apply a paint-time [`Matrix4`] transform.
     #[must_use]
     pub fn transform(mut self, transform: Matrix4) -> Self {
-        self.transform = Some(transform);
+        self.transform = Some(Box::new(transform));
         self
     }
 
@@ -254,7 +255,7 @@ impl RenderView for Container {
         let _ = render_object.set_color_track(self.color_track.clone());
         let _ = render_object.set_shared_decoration(self.decoration.clone());
         let _ = render_object.set_additional_constraints(self.effective_constraints());
-        let _ = render_object.set_transform(self.transform);
+        let _ = render_object.set_transform(self.transform.as_deref().copied());
         let _ = render_object.set_transform_motion(self.transform_motion);
         render_object
     }
@@ -272,7 +273,7 @@ impl RenderView for Container {
         impact |= render_object.set_color_track(self.color_track.clone());
         impact |= render_object.set_shared_decoration(self.decoration.clone());
         impact |= render_object.set_additional_constraints(self.effective_constraints());
-        impact |= render_object.set_transform(self.transform);
+        impact |= render_object.set_transform(self.transform.as_deref().copied());
         impact |= render_object.set_transform_motion(self.transform_motion);
         impact
     }
