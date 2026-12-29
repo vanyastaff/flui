@@ -669,9 +669,9 @@ fn a_refused_frame_leaves_the_tracks_of_the_one_after_it() {
 /// Red-check: compare with the clock's reading in `tracks_moved`.
 /// ```diff
 /// src/presentation/tracks.rs
-/// -                .is_some_and(|stated| stated.submitted_at < at)
+/// -                .is_some_and(|stated| stated.cadence.anchor() < at)
 /// +                .is_some_and(|stated| {
-/// +                    stated.submitted_at < TrackTime::now(self.clock().source())
+/// +                    stated.cadence.anchor() < TrackTime::now(self.clock().source())
 /// +                })
 /// ```
 #[test]

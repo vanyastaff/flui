@@ -37,7 +37,7 @@ pub(super) enum TracksShown {
 /// When the tracks on their way in a presentation's window come to rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TracksRest {
-    /// The window shows the last of them at rest from then on.
+    /// The first tick that shows the last of them at rest is due then.
     At(Instant),
     /// One of them repeats without end.
     Never,
@@ -107,7 +107,7 @@ impl PresentationState {
         Some(stated.cadence.interval())
     }
 
-    /// When the window shows the last track of the scene submitted last at rest, while one is
+    /// When the first tick that shows every track of the scene submitted last at rest is due, while one is
     /// still on its way: until then what the window shows moves, though the tree asks for no frame.
     pub(crate) fn tracks_rest(&self) -> Option<TracksRest> {
         let (stated, rest) = self.tracks_on_their_way()?;
