@@ -406,6 +406,8 @@ mod rich_text_example;
 mod scene3d_contract;
 #[path = "scene3d_environment_map.rs"]
 mod scene3d_environment_map;
+#[path = "scene3d_glb_lights.rs"]
+mod scene3d_glb_lights;
 
 #[test]
 fn scene3d_contract() {
@@ -2918,6 +2920,42 @@ fn long_text_contract() {
             (
                 "ink_that_reaches_into_view_is_painted",
                 lt::ink_that_reaches_into_view_is_painted,
+            ),
+        ],
+    );
+}
+
+#[path = "text_language.rs"]
+mod text_language;
+
+/// A text is drawn in the forms of its language (ADR-0574).
+#[test]
+fn text_language_contract() {
+    use text_language as tl;
+    run_cases(
+        "text language",
+        &[
+            (
+                "a_language_picks_its_glyph_forms",
+                tl::a_language_picks_its_glyph_forms,
+            ),
+            (
+                "a_language_is_part_of_what_a_text_is_found_by",
+                tl::a_language_is_part_of_what_a_text_is_found_by,
+            ),
+            (
+                "a_language_moves_no_line_end",
+                tl::a_language_moves_no_line_end,
+            ),
+            ("a_tag_is_parsed_or_refused", tl::a_tag_is_parsed_or_refused),
+            (
+                "a_painter_is_set_a_language",
+                tl::a_painter_is_set_a_language,
+            ),
+            #[cfg(feature = "serde")]
+            (
+                "a_style_is_written_with_its_language",
+                tl::a_style_is_written_with_its_language,
             ),
         ],
     );

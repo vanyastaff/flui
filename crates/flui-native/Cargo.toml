@@ -546,6 +546,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSUserActivity",
     # An expiring clipboard item's expiration date.
     "NSDate",
+    # A drop: its items' providers and their loads.
+    "NSError",
+    "NSItemProvider",
+    "NSProgress",
 ] }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIFont",
@@ -597,6 +601,10 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIViewController",
     "UIWindow",
     "UIPasteboard",
+    # Drops (`drag::apple::ios`).
+    "UIDragItem",
+    "UIDragSession",
+    "UIDropInteraction",
     "UIColor",
     # `UIUserInterfaceIdiom`: whether the device shows a pointer.
     "UIDevice",

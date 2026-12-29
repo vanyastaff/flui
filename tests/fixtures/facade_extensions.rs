@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use flui::animation::Animation;
-use flui::geometry::{Offset, Point, Rect, Size};
+use flui::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui::painting::{Canvas, CustomPaintContext, CustomPainter, DrawOp, paint::Paint};
 use flui::prelude::*;
 use flui::rendering::{
@@ -53,6 +53,7 @@ fn custom_painter_records_a_rectangle() {
     RectanglePainter.paint(&mut CustomPaintContext::without_text(
         &mut canvas,
         Size::new(24.0, 16.0),
+        DevicePixelRatio::ONE,
     ));
     let recording = canvas.finish();
     assert_eq!(recording.iter().len(), 1);
@@ -870,11 +871,11 @@ fn lifecycle_capabilities_are_named_and_run_through_the_facade() {
 
 use flui::interaction::{
     ClientToken, Code, DetachOutcome, FocusAttachment, FocusChangeCallback, FocusDetachOutcome,
-    FocusManager, FocusNode, FocusNodeChangeCallback, FocusNodeId, FocusNodeRegistration,
+    FocusManager, FocusNode, FocusNodeChangeCallback, FocusNodeId, FocusNodeRegistration, FocusPosition,
     FocusRequestOutcome, FocusScopeNode, FocusTraversalPolicy, FocusTreeError, HitTestEntry,
     HitTestHandle, HitTestSnapshot, InteractionDispatchError, Key, KeyCancelHandler, KeyEvent,
     KeyEventHandler, KeyEventResult, KeyState, Location, Modifiers, NamedKey, ReadingOrderPolicy,
-    RectProvider, ResolvedStep, TextInputClient, TextInputError, TextInputHandle,
+    ReadingPlace, ResolvedStep, TextInputClient, TextInputError, TextInputHandle,
     TraversalEdgeBehavior,
 };
 
@@ -903,7 +904,8 @@ fn interaction_callback_vocabulary_is_nameable_through_the_facade() {
     nameable::<KeyEventHandler>();
     nameable::<KeyEventResult>();
     nameable::<ReadingOrderPolicy>();
-    nameable::<RectProvider>();
+    nameable::<dyn FocusPosition>();
+    nameable::<ReadingPlace>();
     nameable::<ResolvedStep>();
     nameable::<TraversalEdgeBehavior>();
     nameable::<KeyEvent>();
@@ -1069,11 +1071,10 @@ fn presentation_lifecycle_subscription_runs_through_the_facade() {
 fn semantics_vocabulary_is_named_through_the_facade() {
     use flui::semantics::{
         SemanticsAnchor, SemanticsCollection, SemanticsCollectionKind, SemanticsConfiguration,
-        SemanticsRelation, SemanticsSortKey,
+        SemanticsRelation,
     };
 
     let mut config = SemanticsConfiguration::new();
-    config.set_sort_key(SemanticsSortKey::named(2.0, "toolbar"));
     config.set_collection(SemanticsCollection::new(
         SemanticsCollectionKind::List,
         Some(3),
@@ -1081,10 +1082,6 @@ fn semantics_vocabulary_is_named_through_the_facade() {
     let anchor = SemanticsAnchor::new();
     config.add_relation(SemanticsRelation::LabelledBy, anchor.clone());
 
-    assert_eq!(
-        config.sort_key(),
-        Some(&SemanticsSortKey::named(2.0, "toolbar"))
-    );
     assert_eq!(
         config.collection().map(SemanticsCollection::count),
         Some(Some(3))

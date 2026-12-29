@@ -10,6 +10,8 @@
   with a changed key or barrier falls back to only;
   [ADR-0227](ADR-0227-collection-membership-and-platform-totals.md) for when a local graft remains
   available beside collection metadata only
+- **Superseded-by:** [ADR-0575](ADR-0575-tab-visits-the-controls-in-the-order-the-screen-is-read.md)
+  for §2's clause that a subtree under a sort key keeps no record only
 - **Related:** [ADR-0328](ADR-0328-a-frame-s-scratch-memory-comes-from-the-owner-s-frame-arena.md)
   (the pass's scratch memory), [ADR-0407](ADR-0407-an-annotation-names-the-control-it-holds.md) (an
   annotation that joins the control below it)
@@ -106,6 +108,7 @@ when all of this holds:
   advances, a leaf's included; its lazy host and its index there are the recorded ones;
 - it is walked under the same assembly context: explicit nodes, merging, a reveal ancestor, blocked
   actions;
+- its reading rank is the recorded one ([ADR-0575](ADR-0575-tab-visits-the-controls-in-the-order-the-screen-is-read.md) §3);
 - its transform differs from the recorded one by a translation alone;
 - each clip above it leaves the same of it. On each axis the clip either moved with the subtree or
   covers its reach, then and now; or the clip misses the reach then and now; or it is empty then and
@@ -120,7 +123,7 @@ and stops at the node that moved. An only child of more than eight nodes gets no
 would cost each pass as much as the records of its own children do.
 
 A subtree is neither recorded nor taken while something above it needs to see into it: it holds a
-fragment that formed no node, a sort key, or a region at its top; or a transparent lazy item, which
+fragment that formed no node, or a region at its top; or a transparent lazy item, which
 may hand its place to the first node below it, stands above it with no formed node between. An
 annotation that gives its name to the only control below it
 ([ADR-0407](ADR-0407-an-annotation-names-the-control-it-holds.md)) forms that control anew, so a pass

@@ -65,6 +65,8 @@ impl LayoutFailureKind {
         match err {
             RenderError::LayoutCycle(..)
             | RenderError::ContractViolation { .. }
+            | RenderError::RefusedExtent { .. }
+            | RenderError::OverlappingChildren { .. }
             | RenderError::InvalidGeometry { .. }
             | RenderError::UnboundedConstraint { .. }
             | RenderError::ProtocolMismatch { .. }
@@ -112,7 +114,8 @@ struct PoisonEntry {
     /// True once the first poison transition has been logged at error
     /// level; re-poisons after an un-poison log at debug instead, so a
     /// node that keeps being invalidated and keeps failing does not spam
-    /// an error per frame. Cleared by [`LayoutPoison::note_success`].
+    /// that report per frame. The error of each attempt is reported apart.
+    /// Cleared by [`LayoutPoison::note_success`].
     poison_reported: bool,
     /// Constraints of the last failed layout attempt. Updated on every
     /// failure record that carries constraints (intrinsic-query records

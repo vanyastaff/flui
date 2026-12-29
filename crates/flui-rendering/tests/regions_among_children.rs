@@ -26,6 +26,8 @@ pub(crate) struct Host {
     pub(crate) among: Vec<(usize, &'static str)>,
     /// The slot of a child it presents to no walk.
     pub(crate) unvisited: Option<usize>,
+    /// The label of a region among the children that blocks what is presented before it.
+    pub(crate) bar: Option<&'static str>,
     pub(crate) excludes_subtree: bool,
     pub(crate) paint_panics: Rc<Cell<bool>>,
 }
@@ -93,7 +95,13 @@ impl RenderBox for Host {
                 .enumerate()
                 .map(|(key, &(before_child, label))| InterleavedRegion {
                     before_child,
-                    region: region(key, label),
+                    region: {
+                        let mut region = region(key, label);
+                        region
+                            .config
+                            .set_blocks_previous_siblings(self.bar == Some(label));
+                        region
+                    },
                 })
                 .collect(),
             after_children: vec![region(0, "after")],
@@ -103,13 +111,24 @@ impl RenderBox for Host {
 
 /// `host` over three children labelled `c0`, `c1` and `c2`.
 pub(crate) fn mount(host: Host) -> FrameRun {
-    let child = |label| box_node(SemanticsLeaf::new(20.0).with_label(label)).label(label);
+    mount_ranked(host, [0; 3])
+}
+
+/// [`mount`], with the reading rank of each child.
+pub(crate) fn mount_ranked(host: Host, [c0, c1, c2]: [i32; 3]) -> FrameRun {
+    let child = |label, reading_rank| {
+        box_node(SemanticsLeaf {
+            reading_rank,
+            ..SemanticsLeaf::new(20.0).with_label(label)
+        })
+        .label(label)
+    };
     RenderTester::mount(
         box_node(host)
             .label("host")
-            .child(child("c0"))
-            .child(child("c1"))
-            .child(child("c2")),
+            .child(child("c0", c0))
+            .child(child("c1", c1))
+            .child(child("c2", c2)),
     )
     .with_size(Size::new(100.0, 40.0))
     .with_semantics_enabled()

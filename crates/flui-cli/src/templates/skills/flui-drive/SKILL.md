@@ -13,7 +13,8 @@ application does and survives the application restarting.
 ## Steps
 
 1. Start the application in a terminal of its own: `flui run --agent`. It keeps running and
-   rebuilds on each save.
+   rebuilds on each save. Where `app_launch` is listed (the person started the server with
+   `--allow launch`), it does that in one call, and answers with the errors of a build that fails.
 2. `window_snapshot` returns the accessibility tree, a line for each element:
    `- button "Save" [ref=e12@7f2m] [actions=invoke]` is its role, its name, the handle a tool takes and
    what it accepts. A large tree is cut at its deepest elements, and a line says how many are

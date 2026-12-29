@@ -11,9 +11,10 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::layout::Mounted;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::SizedBox;
 use flui_sdk::widgets::prelude::EdgeInsets;
+use flui_sdk::widgets::{RawButton, SizedBox, Text};
 use flui_testing::frame::RenderGeometry;
+use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
 /// The one `RenderConstrainedBox` of `boxes` sized exactly `width x height`:
@@ -97,4 +98,24 @@ pub fn content_runs_under_a_translucent_bar_and_below_an_opaque_one() {
         );
         t.finish();
     }
+}
+
+/// The content is declared before the navigation bar, which is drawn over it, and visited after.
+#[test]
+fn tab_comes_to_the_bar_before_the_content() {
+    let button = |name: &'static str| RawButton::new(Text::new(name)).on_pressed(|_ctx| {});
+    let mut t = Tester::mount(
+        CupertinoPageScaffold::new(button("Content"))
+            .navigation_bar(CupertinoNavigationBar::new().trailing(button("Edit"))),
+    );
+    for name in ["Edit", "Content"] {
+        t.press_keys(&["Tab"]);
+        let tree = t.snapshot();
+        let focused = nodes_below_window(&tree)
+            .into_iter()
+            .find(|node| node.focused)
+            .and_then(|node| node.name.as_deref());
+        assert_eq!(focused, Some(name));
+    }
+    t.finish();
 }

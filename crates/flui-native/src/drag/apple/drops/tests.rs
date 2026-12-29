@@ -174,10 +174,9 @@ fn a_taken_drop_is_read_until_it_is_concluded() {
         Err(TransferError::SourceGone)
     ));
 
-    let (event, taken) = drops
+    let event = drops
         .perform(&View::Window, at(4.0, BOTH), "the board")
         .expect("the drag is over the window");
-    assert!(taken);
     assert!(
         matches!(
             event,
@@ -218,10 +217,9 @@ fn a_refused_drop_leaves_and_is_not_read() {
     let id = entered(&mut drops, View::Window);
     // Accepted as a copy, and dropped with only a link permitted.
     drops.update_feedback(id, accepts(TransferActions::COPY));
-    let (event, taken) = drops
+    let event = drops
         .perform(&View::Window, at(1.0, TransferActions::LINK), "the board")
         .expect("the drag is over the window");
-    assert!(!taken);
     assert!(matches!(event, (View::Window, DragDropEvent::Exited { id: left }) if left == id));
     assert!(matches!(
         drops.source(id, RepresentationIndex(0)),

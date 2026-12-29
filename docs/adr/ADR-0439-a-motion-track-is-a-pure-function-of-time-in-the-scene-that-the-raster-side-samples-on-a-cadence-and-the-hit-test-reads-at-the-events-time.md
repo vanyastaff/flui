@@ -164,7 +164,15 @@ colour is animated in: `ColorFilterLayer::tint(track)` gives all it draws the co
 (`BlendMode::SrcIn`), so ink recorded once in opaque white, a fill, letters or an icon, changes its colour with no paint. The
 engine puts the colour into the instances of boxes and letters it draws, with no target of its own where their ink does not touch
 or the colour is opaque (`try_elide_opacity_segment`), so a tick is then the ordinary draw in another colour, to the pixel. Other ink
-takes a target and the filter's pass, its letters weighed by the contrast of the colour they are to get. There is no
+takes a target and the filter's pass, its letters weighed by the contrast of the colour they are to get. A `MeshMotionLayer` shows a
+mesh gradient of its subtree with the points and colours of a `MeshTrack`: the mesh it rests at and a sum of runs, each of
+which moves every point its own way by one weight, a `MotionTrack` that fades from one to zero or a sway without end. A
+mesh sent to a third one midway goes on with the speed each point had: the runs before go on beside the new one. Those
+that would end after it fold into two that end with it, and so do all once they are eight, so the runs stay few however often
+it is sent, and a tick costs a sum over the points. One progress
+between two meshes would lose that speed, and a track for each number of each point would cost a hundred evaluations a
+tick on a mesh of 3 by 3. The command below the layer draws a mesh that fills its box, which bounds what any other shows
+there, and the engine keeps no recording of it. There is no
 side table of animations keyed by node: the track is content of the scene version, published and
 retired with it, and a patch that replaces the layer replaces the track.
 
@@ -177,7 +185,8 @@ the one of a blur (`PaintFilter::image`),
 and `RenderAnimatedBackdropBlur::with_track` the one of the glass it paints (`PaintContext::with_backdrop_filter`), a fragment scope, so
 it is stated and settled by a paint of the boundary. `RenderAnimatedClip::with_track` states the one of the sides
 and corners of its clip (`PaintClip`), and `RenderContainer::set_color_track` the one of its background, a fragment scope too
-(`PaintContext::with_tint`). A painter states the one of a colour it draws in
+(`PaintContext::with_tint`). `RenderAnimatedMeshGradient::with_track` states the one of its mesh
+(`PaintContext::draw_moving_mesh`). A painter states the one of a colour it draws in
 (`CustomPaintContext::draw_in_moving_color`), and those of a drawing's transform and alpha, recorded once as it
 stands at rest inside a clip that stands (`CustomPaintContext::draw_in_motion`, an `InkMotion`): it is told when its tracks rest (`CustomPainter::motion_settled`) and called to
 paint again, so it runs at the start and at the end of the motion. A hit meets the shape at rest, whatever its time: the event's time moves what a track carries, and a

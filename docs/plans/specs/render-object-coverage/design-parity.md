@@ -376,9 +376,8 @@ Option<&Paint>` the opacity and the filter quality. `Image` has a builder for ea
 - **Offsets and layout.** The offset index of [design.md](design.md): a `Virtualizer` driven
   through `walk_virtualizer_band` with the authored extent source. For an index the walk
   reaches that the index has not been told, the source asks the delegate, validates the
-  answer (finite, not negative; otherwise the layout fails with a contract violation, which
-  names no index:
-  [gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error))
+  answer (finite, not negative; otherwise the layout fails with an error that
+  names the item and its answer)
   and stores it. The child is laid out tight on the main axis at the stored extent, read back
   with `extent_of`, never recovered from two offsets and never replaced by the child's own
   size. An item whose answer is zero takes no room, so the walk neither builds it nor counts

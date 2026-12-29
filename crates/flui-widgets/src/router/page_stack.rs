@@ -365,6 +365,16 @@ impl<R: Routable> PageStack for RouterShared<R> {
     }
 
     fn pages_inside(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)> {
+        if self.ends_of(route).is_none() {
+            // An edit took every entry of the shell off before it leaves.
+            let left = self.left_inside.borrow();
+            let inside = left.iter().find(|(shell, _)| *shell == route);
+            let pages = inside.map_or(&[][..], |(_, pages)| pages);
+            return pages
+                .iter()
+                .filter_map(|(inner, page)| Some((inner.upgrade()?, *page)))
+                .collect();
+        }
         self.outlets_inside(route)
             .into_iter()
             .filter_map(|inner| {

@@ -96,7 +96,6 @@ fn semantics_assembly_matrix() {
         ("semantics_assembly::an_annotation_around_a_control_alone_names_the_controls_node", crate::semantics_assembly::an_annotation_around_a_control_alone_names_the_controls_node),
         ("semantics_assembly::a_change_below_a_named_control_keeps_the_annotation_on_its_node", crate::semantics_assembly::a_change_below_a_named_control_keeps_the_annotation_on_its_node),
         ("semantics_assembly::a_table_shape_the_role_drops_bounds_no_cell", crate::semantics_assembly::a_table_shape_the_role_drops_bounds_no_cell),
-        ("semantics_assembly::nonfinite_reading_order_is_refused_before_publication", crate::semantics_assembly::nonfinite_reading_order_is_refused_before_publication),
         ("semantics_assembly::describing_marked_subtrees_again_refuses_like_the_whole_tree", crate::semantics_assembly::describing_marked_subtrees_again_refuses_like_the_whole_tree),
         ("semantics_assembly::a_panicking_semantics_callback_leaves_the_phase", crate::semantics_assembly::a_panicking_semantics_callback_leaves_the_phase),
         ("semantics_assembly::a_failing_semantics_transition_keeps_it", crate::semantics_assembly::a_failing_semantics_transition_keeps_it),

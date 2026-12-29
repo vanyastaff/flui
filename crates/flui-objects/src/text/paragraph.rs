@@ -41,7 +41,7 @@ use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{
     Hyphens, InlineSpan, LineMetrics, PlaceholderSpan, SharedText, TextAffinity, TextAlign,
-    TextBox, TextOverflow, TextPosition, TextSpan,
+    TextBox, TextLanguage, TextOverflow, TextPosition, TextSpan,
 };
 use flui_painting::{
     Canvas, Invalidation, PaintValue, TextConstraints, TextPainter, paint::Paint,
@@ -567,6 +567,21 @@ impl RenderParagraph {
             .link_bounds(&self.shown_glyphs(size), link)
     }
 
+    /// Where link `link` is read among the paragraph's children: the slot of the child it is read
+    /// before, and its place among the texts read there, in a box of `shown`. Without a size, or
+    /// before layout, it is where the link stands with its whole text shown. `None` for an index
+    /// past the links that have a route.
+    #[must_use]
+    pub fn link_place(&self, link: usize, shown: Option<Size>) -> Option<(usize, usize)> {
+        let shown = shown
+            .filter(|_| self.painter.has_layout())
+            .map(|size| self.shown_glyphs(size));
+        let interaction = self.interaction();
+        interaction
+            .runs
+            .link_place(shown.as_ref(), interaction.link_routes.len(), link)
+    }
+
     /// Whether the paragraph publishes its links as accessible nodes of
     /// their own: some link has a route.
     fn routes_links(&self) -> bool {
@@ -664,7 +679,7 @@ impl RenderParagraph {
     ) -> flui_rendering::RenderUpdateImpact {
         let previous = self.painter.font_weight_adjustment();
         self.painter.set_font_weight_adjustment(adjustment);
-        if previous == adjustment {
+        if previous == self.painter.font_weight_adjustment() {
             flui_rendering::RenderUpdateImpact::NONE
         } else {
             flui_rendering::RenderUpdateImpact::LAYOUT
@@ -735,6 +750,17 @@ impl RenderParagraph {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
         self.painter.set_text_direction(Some(direction));
+        flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
+    }
+
+    /// The language of the text no span names one for: the ambient one.
+    pub fn set_language(
+        &mut self,
+        language: Option<TextLanguage>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        if self.painter.set_language(language) == Invalidation::None {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
         flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
@@ -924,6 +950,8 @@ impl Inspect for RenderParagraph {
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("text_align", &self.painter.text_align());
         out.field("text_direction", &self.painter.text_direction());
+        let language = self.painter.language().map(|language| language.to_string());
+        out.field("language", &language);
         out.field("wrap", &self.painter.wrap());
         out.field(
             "selection_start",

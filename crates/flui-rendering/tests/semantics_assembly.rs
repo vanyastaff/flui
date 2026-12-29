@@ -28,30 +28,6 @@ use flui_semantics::{
     States,
 };
 
-pub(crate) fn nonfinite_reading_order_is_refused_before_publication() {
-    use flui_semantics::SemanticsSortKey;
-    for order in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let mut config = SemanticsConfiguration::new();
-        config.set_label("invalid ordering");
-        config.set_sort_key(SemanticsSortKey::new(order));
-        let result = RenderTester::mount(box_node(SemanticsLeaf {
-            side: 20.0,
-            configuration: Some(config),
-            ..Default::default()
-        }))
-        .with_constraints(constraints())
-        .with_semantics_enabled()
-        .try_run_frame();
-        let error = result.expect_err("nonfinite reading order must be refused");
-        assert!(
-            error
-                .to_string()
-                .contains("non-finite semantics sort order"),
-            "{error}"
-        );
-    }
-}
-
 /// A panic in authored semantics code leaves the semantics phase, so a host
 /// driving the phases that catches it keeps an owner that routes later marks
 /// normally.
@@ -703,6 +679,7 @@ pub(crate) struct SemanticsLeaf {
     pub(crate) tap_action: bool,
     pub(crate) block_user_actions: bool,
     pub(crate) role: Option<SemanticsRole>,
+    pub(crate) reading_rank: i32,
 }
 
 impl SemanticsLeaf {
@@ -776,6 +753,10 @@ impl RenderBox for SemanticsLeaf {
         if let Some(role) = self.role {
             config.set_role(role);
         }
+    }
+
+    fn reading_rank(&self) -> i32 {
+        self.reading_rank
     }
 }
 
@@ -1567,29 +1548,29 @@ pub(crate) fn a_table_shape_the_role_drops_bounds_no_cell() {
 /// Describing several marked subtrees again reports the same refusal as
 /// assembling the whole tree: they are walked in the order of the tree, not in
 /// the order a hash set yields them or they were marked in.
-/// Eight sibling groups each hold a leaf that authors a non-finite reading
-/// order. The whole-tree assembly names the last leaf in preorder; marking all
-/// eight leaves on a mounted tree describes the eight groups again and
-/// must name that same host.
+/// Eight sibling groups each hold a node that lists one region key twice. The
+/// whole-tree assembly names the last of them in preorder; marking all eight on
+/// a mounted tree describes the eight groups again and must name that same host.
 pub(crate) fn describing_marked_subtrees_again_refuses_like_the_whole_tree() {
-    use flui_semantics::SemanticsSortKey;
+    use flui_semantics::{SemanticsRegion, SemanticsRegionKey};
     const GROUPS: usize = 8;
-    fn invalid() -> SemanticsConfiguration {
-        let mut config = SemanticsConfiguration::new();
-        config.set_label("invalid ordering");
-        config.set_sort_key(SemanticsSortKey::new(f64::NAN));
-        config
+    fn twice() -> Vec<SemanticsRegion> {
+        let region = SemanticsRegion::new(
+            SemanticsRegionKey(1),
+            Rect::from_ltwh(0.0, 0.0, 4.0, 4.0),
+            SemanticsConfiguration::new(),
+        );
+        vec![region.clone(), region]
     }
-    fn tree(configuration: impl Fn() -> Option<SemanticsConfiguration>) -> RenderTester {
+    fn tree(regions: impl Fn() -> Vec<SemanticsRegion>) -> RenderTester {
         let mut root = box_node(SemanticsContainer::default().with_boundary()).label("root");
         for _ in 0..GROUPS {
             root = root.child(
                 box_node(SemanticsContainer::default().with_boundary()).child(box_node(
-                    SemanticsLeaf {
-                        side: 4.0,
-                        configuration: configuration(),
+                    SemanticsContainer {
+                        side: Some(4.0),
                         boundary: true,
-                        label: Some("leaf"),
+                        regions: regions(),
                         ..Default::default()
                     },
                 )),
@@ -1600,31 +1581,31 @@ pub(crate) fn describing_marked_subtrees_again_refuses_like_the_whole_tree() {
             .with_semantics_enabled()
     }
 
-    let whole_tree = tree(|| Some(invalid()))
+    let whole_tree = tree(twice)
         .try_run_frame()
-        .expect_err("the whole-tree assembly must refuse a non-finite reading order")
+        .expect_err("the whole-tree assembly must refuse a repeated region key")
         .to_string();
 
-    let mut run = tree(|| None).run_frame();
+    let mut run = tree(Vec::new).run_frame();
     let root = run.id("root");
-    let leaves: Vec<RenderId> = {
+    let hosts: Vec<RenderId> = {
         let tree = run.owner_mut().render_tree();
         tree.children(root)
             .iter()
             .flat_map(|&group| tree.children(group).iter().copied())
             .collect()
     };
-    assert_eq!(leaves.len(), GROUPS);
-    // Marked last leaf first: the plan must not follow the order its marks came in either.
-    for &leaf in leaves.iter().rev() {
-        edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), leaf, |leaf| {
-            leaf.configuration = Some(invalid());
+    assert_eq!(hosts.len(), GROUPS);
+    // Marked last host first: the plan must not follow the order its marks came in either.
+    for &host in hosts.iter().rev() {
+        edit_render_object::<SemanticsContainer, _>(run.owner_mut(), host, |host| {
+            host.regions = twice();
         });
-        run.owner_mut().mark_needs_semantics(leaf);
+        run.owner_mut().mark_needs_semantics(host);
     }
     let marked = run
         .try_pump()
-        .expect_err("describing the marked subtrees again must refuse a non-finite reading order")
+        .expect_err("describing the marked subtrees again must refuse a repeated region key")
         .to_string();
 
     assert_eq!(

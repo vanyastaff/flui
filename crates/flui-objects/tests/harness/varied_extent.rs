@@ -30,7 +30,7 @@ use flui_rendering::testing::{
 use flui_rendering::view::{CacheExtentStyle, ScrollPosition};
 
 use super::lazy_demand::{LazySliverObject, take_demand, take_wanted};
-use super::sliver_testing::{FailingBox, Failure};
+use super::sliver_testing::{FailingBox, Failure, assert_refused_extent, reported};
 
 /// What an [`Extents`] answers for an index under some dimensions.
 type Answer = Rc<dyn Fn(usize, &ItemExtentDimensions) -> f64>;
@@ -724,7 +724,8 @@ pub(super) fn harness_varied_extent_list_refuses_a_non_finite_extent() {
     };
     for refused in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
         for count in [5, EAGER_EXTENT_LIMIT + 1] {
-            let run = frame(scrolled(0.0, list(refusing(refused), count, &[])));
+            let (run, log) = reported(|| frame(scrolled(0.0, list(refusing(refused), count, &[]))));
+            assert_refused_extent(&log, "RenderSliverVariedExtentList", 2, refused, "mounted");
             let list_id = run.id("list");
             assert!(
                 run.owner().is_layout_poisoned(list_id),
@@ -743,7 +744,14 @@ pub(super) fn harness_varied_extent_list_refuses_a_non_finite_extent() {
         run.update::<RenderSliverVariedExtentList>(list_id, |list| {
             let _impact = list.set_delegate(Rc::new(refusing(refused)));
         });
-        run.pump();
+        let (_, log) = reported(|| run.pump());
+        assert_refused_extent(
+            &log,
+            "RenderSliverVariedExtentList",
+            2,
+            refused,
+            "a new delegate",
+        );
         assert!(
             run.owner().is_layout_poisoned(list_id),
             "{refused}: the new delegate's refusal fails the layout"

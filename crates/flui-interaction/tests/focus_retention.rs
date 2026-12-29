@@ -8,7 +8,7 @@ use std::rc::{Rc, Weak};
 
 use flui_interaction::__runtime::{CloseMode, close_focus};
 use flui_interaction::focus::{
-    FocusManager, FocusNode, FocusScopeNode, FocusTraversalPolicy, KeyEventResult,
+    FocusManager, FocusNode, FocusScopeNode, FocusTraversalPolicy, KeyEventResult, RectOnly,
 };
 use flui_platform::{
     EventTime,
@@ -532,7 +532,6 @@ fn a_scope_with_nothing_to_enter_is_left_for_the_one_around_it() {
 }
 
 fn weak_traversal_links_revalidate_groups_and_registration_generations() {
-    use flui_foundation::TextDirection;
     use flui_foundation::geometry::Rect;
     use flui_interaction::focus::{
         FocusTraversalOverrides, ReadingOrderPolicy, TraversalEdgeBehavior,
@@ -543,7 +542,6 @@ fn weak_traversal_links_revalidate_groups_and_registration_generations() {
     group.set_skip_traversal(true);
     let _group_policy = group.register_traversal_group(
         Rc::new(ReadingOrderPolicy),
-        TextDirection::Ltr,
         TraversalEdgeBehavior::ClosedLoop,
     );
     let nodes = [FocusNode::new(), FocusNode::new(), FocusNode::new()];
@@ -600,8 +598,8 @@ fn weak_traversal_links_revalidate_groups_and_registration_generations() {
 }
 
 fn directional_provider_failure_preserves_first_failure_and_recovery() {
-    use flui_foundation::geometry::Rect;
-    use flui_interaction::focus::{FocusDirection, TraversalEdgeBehavior};
+    use flui_foundation::{ReadingPlace, geometry::Rect};
+    use flui_interaction::focus::{FocusDirection, FocusPosition, TraversalEdgeBehavior};
     struct Capture {
         owner: Weak<FocusNode>,
         drops: Rc<Cell<usize>>,
@@ -614,6 +612,19 @@ fn directional_provider_failure_preserves_first_failure_and_recovery() {
                 node.set_rect(Rect::new(0.0, 0.0, 10.0, 10.0));
             }
             assert!(!self.fail, "competing provider retirement");
+        }
+    }
+    /// Fails on whichever question the navigation asks: Tab the place, an arrow the rectangle.
+    struct Answers<F>(F);
+    impl<F: Fn()> FocusPosition for Answers<F> {
+        fn rect(&self) -> Option<Rect<f64>> {
+            (self.0)();
+            Some(Rect::new(0.0, 0.0, 10.0, 10.0))
+        }
+
+        fn reading_place(&self) -> Option<ReadingPlace> {
+            (self.0)();
+            Some(ReadingPlace::default())
         }
     }
     let navigations: [fn(&FocusManager) -> bool; 2] = [FocusManager::focus_next, |manager| {
@@ -639,12 +650,11 @@ fn directional_provider_failure_preserves_first_failure_and_recovery() {
                 fail: destructor_fails,
             };
             let probe = Rc::downgrade(&nodes[0]);
-            nodes[0].set_rect_provider(Rc::new(move || {
+            nodes[0].set_position(Rc::new(Answers(move || {
                 let _ = &captured;
-                probe.upgrade().expect("live source").clear_rect_provider();
+                probe.upgrade().expect("live source").clear_position();
                 assert!(!provider_fails, "first provider failure");
-                Some(Rect::new(0.0, 0.0, 10.0, 10.0))
-            }));
+            })));
             let _ = nodes[0].request_focus();
             let payload = catch_unwind(AssertUnwindSafe(|| navigate(&manager)))
                 .expect_err("failure propagates");
@@ -672,7 +682,6 @@ fn directional_provider_failure_preserves_first_failure_and_recovery() {
 }
 
 fn group_policy_replacement_preserves_failure_and_future_traversal() {
-    use flui_foundation::TextDirection;
     use flui_foundation::geometry::Rect;
     use flui_interaction::focus::{
         FocusNodeRegistration, ReadingOrderPolicy, TraversalEdgeBehavior,
@@ -686,15 +695,14 @@ fn group_policy_replacement_preserves_failure_and_future_traversal() {
         retirement_fails: bool,
     }
     impl FocusTraversalPolicy for ReplacingPolicy {
-        fn order(&self, nodes: &mut [Rc<FocusNode>], direction: TextDirection) {
+        fn order(&self, nodes: &mut [Rc<FocusNode>]) {
             let group = self.group.upgrade().expect("live group");
             *self.replacement.borrow_mut() = Some(group.register_traversal_group(
                 Rc::new(ReadingOrderPolicy),
-                direction,
                 TraversalEdgeBehavior::Stop,
             ));
             assert!(!self.sorting_fails, "first group sorting failure");
-            ReadingOrderPolicy.order(nodes, direction);
+            ReadingOrderPolicy.order(nodes);
         }
     }
     impl Drop for ReplacingPolicy {
@@ -732,7 +740,6 @@ fn group_policy_replacement_preserves_failure_and_future_traversal() {
                 sorting_fails,
                 retirement_fails,
             }),
-            TextDirection::Ltr,
             TraversalEdgeBehavior::Stop,
         );
         let _ = nodes[0].request_focus();
@@ -774,10 +781,10 @@ fn directional_geometry_snapshots_run_once_and_respect_reentrant_focus() {
     ];
     for ((node, reads), left) in nodes.iter().zip(&reads).zip([0.0, 20.0]) {
         let reads = Rc::clone(reads);
-        node.set_rect_provider(Rc::new(move || {
+        node.set_position(Rc::new(RectOnly(move || {
             reads.set(reads.get() + 1);
             Some(Rect::new(left, 0.0, left + 10.0, 10.0))
-        }));
+        })));
     }
     let _ = nodes[1].request_focus();
     assert!(manager.focus_in_direction(FocusDirection::Right));
@@ -788,13 +795,13 @@ fn directional_geometry_snapshots_run_once_and_respect_reentrant_focus() {
         "wrap reuses each provider snapshot from the same directional step"
     );
     let chosen = Rc::downgrade(&nodes[1]);
-    nodes[0].set_rect_provider(Rc::new(move || {
+    nodes[0].set_position(Rc::new(RectOnly(move || {
         let _ = chosen
             .upgrade()
             .expect("live reentrant target")
             .request_focus();
         Some(Rect::new(0.0, 0.0, 10.0, 10.0))
-    }));
+    })));
     assert!(
         !manager.focus_in_direction(FocusDirection::Right),
         "the outdated step does not replace focus chosen reentrantly by its provider"
@@ -1125,7 +1132,7 @@ fn closing_dispatch_leaves_shared_payloads_with_their_caller() {
 struct PanickingPolicy(#[expect(dead_code, reason = "held for its lifetime")] Rc<()>);
 
 impl FocusTraversalPolicy for PanickingPolicy {
-    fn order(&self, _: &mut [Rc<FocusNode>], _: flui_foundation::TextDirection) {
+    fn order(&self, _: &mut [Rc<FocusNode>]) {
         panic!("traversal policy");
     }
 }
