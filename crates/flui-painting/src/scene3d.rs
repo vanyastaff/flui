@@ -4,7 +4,7 @@
 //! Covers both directions of FLUI's unified 2D/3D pipeline:
 //! - **3D-in-2D** ([`Scene3d`]): PBR microfacet meshes, directional, point
 //!   and spot lights that cast shadows, image-based light,
-//!   `.glb` assets, and live 2D [`DisplayList`](crate::DisplayList)
+//!   `.glb` assets and their animations ([`Model3d`]), and live 2D [`DisplayList`](crate::DisplayList)
 //!   surfaces, drawn into an image of the scene's own at one or four samples.
 //! - **2D-in-3D** ([`CardScene3d`], [`Card3d`]): 2D `DisplayList` and `Image`
 //!   cards placed in 3D space under `4x4` [`Matrix4`](flui_foundation::geometry::Matrix4)
