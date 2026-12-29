@@ -21,6 +21,10 @@ const TURNED_AWAY: f64 = -1e-3;
 /// greatest side of the mesh.
 const FLATNESS: f64 = 1e-4;
 
+/// How far past a side of the view a corner stands to be beyond it, by its `w`: one nearer may round
+/// to either side on the device.
+const PAST_A_SIDE: f64 = 1e-4;
+
 impl Scene3d {
     /// Whether the instance at `instance` may cover a pixel of a view `aspect` wide for its height:
     /// some triangle of it is not culled, and not all of it stands beyond one side of the view.
@@ -118,7 +122,12 @@ impl MeshInstance3d {
                 transform(&to_clip, [x, y, z, 1.0])
             });
             for [x, y, _, w] in corners {
-                for (beyond, is_beyond) in beyond.iter_mut().zip([x < -w, x > w, y < -w, y > w]) {
+                let side = w + PAST_A_SIDE * w.abs();
+                for (beyond, is_beyond) in
+                    beyond
+                        .iter_mut()
+                        .zip([x < -side, x > side, y < -side, y > side])
+                {
                     *beyond &= is_beyond;
                 }
             }
