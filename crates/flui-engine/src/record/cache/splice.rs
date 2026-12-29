@@ -641,29 +641,38 @@ fn kept_under<'a>(
     let holds_all = recording
         .glyph_extent
         .is_some_and(|extent| holds(shown, moved(extent, shift)));
-    let has_glyphs = !(recording.glyphs.is_empty() && recording.placed_glyphs.is_empty());
-    if holds_all || !has_glyphs {
+    // Asked before a list is written: most splices leave out none.
+    let leaves_out = !holds_all
+        && (any_outside(&recording.glyphs, shift, shown)
+            || any_outside(&recording.placed_glyphs, shift, shown));
+    if !leaves_out {
         return None;
     }
     scratch.clear();
-    let left_out = count_kept(&recording.glyphs, shift, shown, scratch);
+    count_kept(&recording.glyphs, shift, shown, scratch);
     let glyphs = scratch.len();
-    let left_out = count_kept(&recording.placed_glyphs, shift, shown, scratch) || left_out;
+    count_kept(&recording.placed_glyphs, shift, shown, scratch);
     let (glyphs, placed_glyphs) = scratch.split_at(glyphs);
-    left_out.then_some(Kept {
+    Some(Kept {
         glyphs,
         placed_glyphs,
     })
 }
 
-/// Appends to `kept` the counts [`Kept`] holds of `glyphs`, each moved by `shift`, under `shown`;
-/// whether one is left out.
+/// Whether `shown` leaves out one of `glyphs`, each moved by `shift`.
+fn any_outside<T: GlyphQuad>(glyphs: &[T], shift: Option<PixelShift>, shown: RootRect) -> bool {
+    glyphs
+        .iter()
+        .any(|&glyph| outside_scissor(&moved(glyph, shift), Some(shown)))
+}
+
+/// Appends to `kept` the counts [`Kept`] holds of `glyphs`, each moved by `shift`, under `shown`.
 fn count_kept<T: GlyphQuad>(
     glyphs: &[T],
     shift: Option<PixelShift>,
     shown: RootRect,
     kept: &mut Vec<usize>,
-) -> bool {
+) {
     kept.reserve(glyphs.len() + 1);
     kept.push(0);
     let mut count = 0;
@@ -671,7 +680,6 @@ fn count_kept<T: GlyphQuad>(
         count += usize::from(!outside_scissor(&moved(glyph, shift), Some(shown)));
         kept.push(count);
     }
-    count < glyphs.len()
 }
 
 /// How many of the glyphs in `range` `kept` keeps.
