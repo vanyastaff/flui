@@ -663,7 +663,7 @@ impl FrameGraphBuilder<'_> {
                 }
                 _ => None,
             };
-            textures.extend(texture);
+            textures.extend(texture.filter(|texture| !textures.contains(texture)));
         }
         if !textures.is_empty() {
             // The read that keeps each texture its own until the segment draws.
