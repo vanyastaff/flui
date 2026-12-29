@@ -70,6 +70,40 @@ mod runner_unseen;
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
+#[path = "dev_reload.rs"]
+mod dev_reload;
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[test]
+fn dev_reload() {
+    run_table(
+        "dev_reload",
+        &[
+            (
+                "each_loop_builds_a_hook_of_its_own_for_every_window",
+                dev_reload::each_loop_builds_a_hook_of_its_own_for_every_window as fn(),
+            ),
+            (
+                "a_factory_that_panics_leaves_its_loop_without_reload",
+                dev_reload::a_factory_that_panics_leaves_its_loop_without_reload as fn(),
+            ),
+            (
+                "a_restart_never_calls_the_later_applications_factory",
+                dev_reload::a_restart_never_calls_the_later_applications_factory as fn(),
+            ),
+        ],
+    );
+}
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
 #[path = "dev_scene.rs"]
 mod dev_scene;
 

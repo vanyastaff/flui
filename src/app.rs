@@ -6,7 +6,6 @@
 //! embedder are the runtime's composition roots and are not part of this module: a widget
 //! reaches the presentation through [`crate::view::BuildContext`] and its lifecycle hooks.
 
-pub use flui_app::DevReload;
 pub use flui_app::{
     AdapterKind, AppConfig, AppId, AppIdError, AppIdentity, BackendFailure, BackendRefusal,
     DebugOverlays, DeviceReport, DiagnosticsProfile, EXIT_CODE_HUNG, FontRegistrationError,

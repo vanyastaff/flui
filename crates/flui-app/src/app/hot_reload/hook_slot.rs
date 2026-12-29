@@ -15,18 +15,19 @@ use super::{Lent, contain, disable};
 pub(super) struct HookSlot<H: ?Sized>(RefCell<Option<Box<H>>>);
 
 impl<H: ?Sized> HookSlot<H> {
-    /// A slot holding what `make` builds. A `make` that panics is logged, and the slot stays
+    /// A slot holding what `make` gives, if anything. A `make` that panics is logged, and the slot stays
     /// empty: the loop runs without the hook.
-    pub(super) fn build(make: impl FnOnce() -> Box<H>) -> Self {
-        let hook = catch(make).ok();
-        if hook.is_none() {
+    pub(super) fn build(make: impl FnOnce() -> Option<Box<H>>) -> Self {
+        let hook = catch(make).unwrap_or_else(|payload| {
+            drop(payload);
             contain(|| {
                 tracing::error!(
                     hook = core::any::type_name::<H>(),
                     "the factory of a development hook panicked; this loop runs without the hook"
                 );
             });
-        }
+            None
+        });
         Self(RefCell::new(hook))
     }
 
@@ -44,12 +45,17 @@ impl<H: ?Sized> HookSlot<H> {
             Lent::Panicked
         }
     }
+
+    /// Destroy the hook, contained; one lent to a call stays with that call.
+    pub(super) fn destroy(&self) {
+        let hook = self.0.borrow_mut().take();
+        contain(|| drop(hook));
+    }
 }
 
 impl<H: ?Sized> Drop for HookSlot<H> {
     fn drop(&mut self) {
-        let hook = self.0.get_mut().take();
-        contain(|| drop(hook));
+        self.destroy();
     }
 }
 
@@ -61,7 +67,7 @@ mod tests {
     /// returned.
     #[test]
     fn a_call_inside_a_hooks_own_call_finds_no_hook() {
-        let slot: HookSlot<u32> = HookSlot::build(|| Box::new(1));
+        let slot: HookSlot<u32> = HookSlot::build(|| Some(Box::new(1)));
         let outer = slot.lend("outer", |hook| {
             *hook += 1;
             matches!(slot.lend("inner", |hook| *hook += 10), Lent::Absent)

@@ -350,7 +350,7 @@ impl fmt::Debug for ReloadWake {
 /// assert_eq!(hook.poll(), ReloadEvent::Unchanged);
 /// hook.detach();
 /// ```
-pub trait DevReloadHook: Send + 'static {
+pub trait DevReloadHook: 'static {
     /// Once per event loop, before the first window: keep `wake` to ask for
     /// a frame when there is something to poll, and start any background
     /// work (an artifact watcher).
