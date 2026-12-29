@@ -40,6 +40,6 @@ let _themed = CupertinoTheme::new(CupertinoThemeData::default(), SizedBox::shrin
 ## See also
 
 - [`flui-material`](../flui-material) — the Material Design theming counterpart
-- [`flui-widgets`](../flui-widgets) — the design-neutral widget catalog this crate themes
-- [`flui-sdk`](../flui-sdk) — the package-author surface this crate builds on
+- [`flui-widgets`](../flui-widgets): the design-neutral widget catalog this crate themes
+- [`flui-sdk`](../flui-sdk): the package-author surface this crate builds on
 - [`docs/adr/ADR-0042-theming-ownership.md`](../../docs/adr/ADR-0042-theming-ownership.md) — why theming lives in the catalog crates, not the facade

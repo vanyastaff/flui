@@ -269,7 +269,7 @@ A `flui-app` application writes no such loop: it installs `ScenePluginHook` with
 
 ## See Also
 
-- [`crates/flui-hot-reload`](../crates/flui-hot-reload/src/lib.rs) — API and module docs
-- [`crates/flui-hot-reload/examples/scene_render.rs`](../crates/flui-hot-reload/examples/scene_render.rs) — reference host integration
+- [`crates/flui-hot-reload`](../crates/flui-hot-reload/src/lib.rs): API and module docs
+- [`crates/flui-hot-reload/examples/scene_render.rs`](../crates/flui-hot-reload/examples/scene_render.rs): reference host integration
 - [`examples/desktop_scene`](../examples/desktop_scene/) — reference plugin crate
-- [Architecture](architecture.md) — workspace tiers (hot-reload sits in pkg, an official package on `flui-sdk` alone per ADR-0088 and ADR-0311 §6)
+- [Architecture](architecture.md): workspace tiers (hot-reload sits in pkg, an official package on `flui-sdk` alone per ADR-0088 and ADR-0311 §6)
