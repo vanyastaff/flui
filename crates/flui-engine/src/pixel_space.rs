@@ -58,7 +58,6 @@ impl RootRect {
     }
 
     /// Whether it holds no pixel.
-    #[cfg(test)]
     pub(crate) const fn is_empty(self) -> bool {
         self.width == 0 || self.height == 0
     }
@@ -80,6 +79,32 @@ impl RootRect {
             y,
             width: extent(x, right),
             height: extent(y, bottom),
+        }
+    }
+
+    /// The smallest rect that holds both.
+    pub(crate) fn enclosing(self, other: Self) -> Self {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        Self {
+            x,
+            y,
+            width: extent(x, self.right().max(other.right())),
+            height: extent(y, self.bottom().max(other.bottom())),
+        }
+    }
+
+    /// It with `x` more columns on either side and `y` more rows above and below.
+    pub(crate) fn grown(self, x: u32, y: u32) -> Self {
+        let (left, top) = (
+            self.x.saturating_sub(i64::from(x)),
+            self.y.saturating_sub(i64::from(y)),
+        );
+        Self {
+            x: left,
+            y: top,
+            width: extent(left, self.right().saturating_add(i64::from(x))),
+            height: extent(top, self.bottom().saturating_add(i64::from(y))),
         }
     }
 

@@ -6,6 +6,7 @@
 use std::rc::Rc;
 
 use flui_foundation::MutatedDuringBuild;
+use flui_foundation::panic::FirstPanic;
 use flui_view::navigation::{RouteParseError, RoutePath};
 use smallvec::SmallVec;
 
@@ -52,6 +53,10 @@ const MOST_LOOKS: usize = 3;
 fn same_routes<R>(one: &RouterRetiredValues<Rc<R>>, other: &RouterRetiredValues<Rc<R>>) -> bool {
     one.0.len() == other.0.len() && one.0.iter().zip(&other.0).all(|(a, b)| Rc::ptr_eq(a, b))
 }
+
+/// How many popups whose code fails an edit takes off, so that one that
+/// shows another failing one each time it goes ends.
+const MOST_FAILURES: usize = 64;
 
 impl<R: Routable> RouterShared<R> {
     /// Whether an edit may run now: the router is mounted, its guard is not
@@ -101,9 +106,21 @@ impl<R: Routable> RouterShared<R> {
     }
 
     /// Pop the popups above the top page of `navigator`: they belong to it
-    /// (ADR-0330 §2).
-    fn dismiss_popups(&self, navigator: &NavigatorHandle) {
-        navigator.pop_until(|id| self.pages.borrow().contains_key(&id));
+    /// (ADR-0330 §2). One whose code panics as it goes keeps none of those
+    /// under it: the first panic is `first`'s.
+    pub(super) fn dismiss_popups(&self, navigator: &NavigatorHandle, first: &mut FirstPanic) {
+        let is_page = |id| self.pages.borrow().contains_key(&id);
+        for _ in 0..MOST_FAILURES {
+            let top = navigator.current();
+            if first.contain(|| navigator.pop_until(is_page)).is_some() {
+                return;
+            }
+            // It failed before the popup left.
+            if let Some(top) = top.filter(|&top| navigator.current() == Some(top) && !is_page(top))
+            {
+                first.contain(|| navigator.take_off(top, None));
+            }
+        }
     }
 
     /// Pop the popups that cover the `Outlet` of the innermost of `runs`:
@@ -112,16 +129,18 @@ impl<R: Routable> RouterShared<R> {
     fn dismiss_above(&self, outer: &NavigatorHandle, runs: &[RunKey]) -> bool {
         let above = runs.split_last().map_or(&[][..], |(_, above)| above);
         let mut dismissed = false;
+        let mut first = FirstPanic::new();
         let mut dismiss = |navigator: &NavigatorHandle| {
             if self.popup_on_top(navigator) {
                 dismissed = true;
-                self.dismiss_popups(navigator);
+                self.dismiss_popups(navigator, &mut first);
             }
         };
         dismiss(outer);
         for navigator in above.iter().filter_map(|&run| self.outlet_of(run)) {
             dismiss(&navigator);
         }
+        first.resume();
         dismissed
     }
 
@@ -390,7 +409,7 @@ impl<R: Routable> RouterShared<R> {
         if matches!(target, PopTarget::Outer) && self.stack.borrow().len() <= 1 {
             return Ok(false);
         }
-        let mut first = flui_foundation::panic::FirstPanic::new();
+        let mut first = FirstPanic::new();
         let check = self.check_blockers_with(&mut first, None, || None, BlockerCause::Pop, true);
         if check.is_err() || first.is_held() {
             first.retire(result.take());

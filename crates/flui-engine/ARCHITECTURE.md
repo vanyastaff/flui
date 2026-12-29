@@ -312,6 +312,9 @@ threads share is behind a `CrossThreadMutex`.
   scrolled under a fixed clip and one drawn under two clips.
 - **A hit checks what the recording rests on**: the generation of each image and of each glyph tile, and
   whether the clip cuts pixels the way a stroke's depth step assumed. One that moved is a miss.
+- **A long text is kept over a window**, the target and half of it on each side ([ADR-0562]). Its recording
+  holds the lines there and is made again, at once, where the chunk can show past the window. A chunk whose
+  text lies in the window, or one in a layer without a scissor, is kept whole.
 - **A content version compares only within its lineage.** Entries of a lineage no target draws go that frame.
 
 ### Rounding to the device grid
@@ -710,3 +713,4 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0554]: ../../docs/adr/ADR-0554-an-application-that-runs-its-own-loop-turns-an-interface-and-draws-it-on-its-own-device.md
 [ADR-0555]: ../../docs/adr/ADR-0555-a-path-filled-by-an-image-or-a-program-is-the-tiles-a-solid-one-is.md
 [ADR-0559]: ../../docs/adr/ADR-0559-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md
+[ADR-0562]: ../../docs/adr/ADR-0562-a-recording-of-a-long-text-holds-the-lines-in-a-window-around-the-target.md

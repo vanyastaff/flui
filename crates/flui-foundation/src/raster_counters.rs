@@ -270,8 +270,9 @@ pub struct RasterCounters {
     /// never both.
     pub recording_cache_hits: u64,
     /// The recordings that left the painter's cache (evicted under the memory
-    /// budget, replaced, dropped with their node or chunk slot, or dropped with
-    /// a resource epoch): context-wide work since the previous report the
+    /// budget, replaced, as one of a long text is once a scroll leaves its
+    /// window, dropped with their node or chunk slot, or dropped with a
+    /// resource epoch): context-wide work since the previous report the
     /// executor delivered on a settlement of this GPU context, from any
     /// window. A frame that fails, is skipped or is not shown, and a scene
     /// drawn outside a frame, add to the next report; a settlement its window

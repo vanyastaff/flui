@@ -13,11 +13,12 @@ use std::sync::Arc;
 use crate::{
     device::pipeline_device::PipelineSource,
     pipelines::registered::ProgramTable,
+    pixel_space::RootRect,
     record::batches::{
-        DrawBatcher, FillRoute, GlyphCull, GlyphDraw, GlyphInk, RecordTarget, SegmentPool,
+        DrawBatcher, FillRoute, GlyphDraw, GlyphInk, ParagraphDrawn, RecordTarget, SegmentPool,
         for_each_lasting_tiles,
     },
-    record::command_ir::{DrawItem, DrawSegment},
+    record::command_ir::{DrawItem, DrawSegment, ScissorRect},
     record::compositor::LayerCompositor,
     record::frame_text::{FramePart, StripedText},
     record::gpu_pages::PageUploads,
@@ -190,12 +191,11 @@ pub struct FramePainter {
     /// and the image cache whose texels they name: a new painter (device
     /// recovery, a torn painter replaced) starts with none.
     recording_cache: crate::record::cache::RecordingCache,
-    /// Whether the chunk being recorded is to be captured for the cache: its
-    /// glyphs are then recorded whole, unculled by the scissor it is entered
-    /// under, since the recording is spliced under other scissors and culled
-    /// there (ADR-0306 §2). Set by `begin_chunk`, cleared by the next
+    /// The window the glyphs of the chunk being recorded are kept in, when it is to be captured
+    /// for the cache, in place of the pixels it can change: the recording is spliced under
+    /// other scissors and culled there (ADR-0306 §2). Set by `begin_chunk`, cleared by the next
     /// `begin_chunk`, the chunk's `ChunkScope::finish` and `finish_frame`.
-    capturing: bool,
+    capture_window: Option<crate::record::cache::CaptureWindow>,
     /// The mesh surfaces the frame's walk is inside and the ones it recorded for the scenes
     /// that sample them (ADR-0438).
     mesh_surfaces: mesh_surface::MeshSurfaces,
@@ -465,7 +465,7 @@ impl FramePainter {
         self.state.reset();
         self.compositor.reset();
         self.suppressed_layer_depth = 0;
-        self.capturing = false;
+        self.capture_window = None;
         self.replay.update_viewport(self.size.0, self.size.1);
         self.frame_scope = None;
         self.region_pass = 0;
@@ -644,7 +644,7 @@ impl FramePainter {
             ramps: crate::record::ramps::Ramps::default(),
             blends,
             recording_cache: crate::record::cache::RecordingCache::new(),
-            capturing: false,
+            capture_window: None,
             splice_glyph_counts: Vec::new(),
             mesh_surfaces: mesh_surface::MeshSurfaces::default(),
             walk_scopes: Vec::new(),
@@ -1466,18 +1466,34 @@ impl FramePainter {
 
 // ===== Recording cache =====
 impl FramePainter {
-    /// How a paragraph recorded now records its glyphs in `ink`. It leaves out those outside
-    /// the active scissor unless a chunk is captured, whose recording holds every glyph and is
-    /// culled at each splice (ADR-0306 §2).
+    /// The pixels a draw recorded now can change: the active scissor's, or the target's under none.
+    /// `None` in a layer without a scissor, whose filter may read past the target.
+    fn shown_pixels(&self) -> ScissorRect {
+        self.state.current_scissor().or_else(|| {
+            let (width, height) = self.size;
+            (self.compositor.depth() == 0).then(|| RootRect::new(0, 0, width, height))
+        })
+    }
+
+    /// How a paragraph recorded now records its glyphs in `ink`: it leaves out those outside the
+    /// pixels it can change or, while a chunk is captured, outside its window, since its recording
+    /// is culled at each splice (ADR-0562).
     fn glyph_draw(&self, ink: GlyphInk) -> GlyphDraw {
+        let shown = self.shown_pixels();
         GlyphDraw {
             ink,
-            cull: if self.capturing {
-                GlyphCull::None
-            } else {
-                GlyphCull::Scissor
+            cull: match &self.capture_window {
+                Some(window) => window.cull(shown),
+                None => shown,
             },
             stripes: self.stripes.is_some(),
+        }
+    }
+
+    /// Notes a paragraph recorded as [`glyph_draw`](Self::glyph_draw) said.
+    fn note_paragraph(&mut self, drawn: ParagraphDrawn) {
+        if let Some(window) = &mut self.capture_window {
+            window.note(drawn);
         }
     }
 

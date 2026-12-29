@@ -59,11 +59,11 @@ image = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = { workspace = true }
 core-graphics = { workspace = true }
-xcap = "0.9"
+xcap = "0.10"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # GDI crops the window border after resizing, shifting screenshot coordinates.
-xcap = { version = "0.9", features = ["wgc"] }
+xcap = { version = "0.10", features = ["wgc"] }
 uiautomation = { version = "0.25", default-features = false, features = ["input", "pattern"] }
 windows = { workspace = true, features = [
     "Win32_Foundation",
