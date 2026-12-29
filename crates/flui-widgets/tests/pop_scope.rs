@@ -262,6 +262,82 @@ fn a_shells_veto_is_heard_by_the_page_inside_it() {
     assert_eq!(app.router().stack(), [Home, shop()]);
 }
 
+/// The scopes that hear a pop with no value, in order.
+fn left(names: &[&'static str]) -> Vec<Heard> {
+    names.iter().map(|name| popped(name, None)).collect()
+}
+
+#[test]
+fn a_go_that_takes_a_whole_run_off_tells_the_scopes_of_its_pages() {
+    let sold = Site::Shop(Nested::new(Shop::Sold));
+    let cases: [(&str, Vec<Site>, &str, &[&'static str]); 5] = [
+        (
+            "pages of no run",
+            vec![Home, Login, Picker],
+            "/",
+            &["outer", "inner", "outer", "inner"],
+        ),
+        (
+            "a run of two pages",
+            vec![Home, shop(), sold.clone()],
+            "/",
+            &["inner", "inner", "outer"],
+        ),
+        (
+            "a run between two pages of another",
+            vec![Home, shop(), shelf(), sold],
+            "/",
+            // The page above, the shelf's, its shell, the page below, the shop's
+            // shell.
+            &["inner", "inner", "shelf", "inner", "outer"],
+        ),
+        (
+            "a run inside one that stays",
+            vec![Home, shop(), shelf(), shelf()],
+            "/shop",
+            &["inner", "inner", "shelf"],
+        ),
+        (
+            "a page above a run",
+            vec![Home, shop(), shelf(), Login],
+            "/",
+            &["outer", "inner", "inner", "shelf", "inner", "outer"],
+        ),
+    ];
+    for (name, stack, location, heard) in cases {
+        let app = Rc::new(App::default());
+        let mut t = open(&app, stack);
+        assert_eq!(app.router().go(location), Ok(()), "{name}");
+        assert_eq!(app.take_heard(), left(heard), "{name}");
+        settle(&mut t);
+        assert_eq!(app.take_heard(), [], "{name}: once");
+        t.finish();
+    }
+}
+
+#[test]
+fn a_scope_of_a_run_a_go_takes_off_may_navigate() {
+    let app = Rc::new(App::default());
+    let mut t = open(&app, vec![Home, shop(), shelf()]);
+    let router = app.router();
+    *app.on_pop.borrow_mut() = Some(Box::new(move || {
+        assert_eq!(router.push(shop()), Ok(()));
+    }));
+    assert_eq!(app.router().go("/"), Ok(()));
+    settle(&mut t);
+    assert_eq!(app.router().stack(), [Home, shop()], "the push is kept");
+    let whole = left(&["inner", "shelf", "inner", "outer"]);
+    assert_eq!(
+        app.take_heard(),
+        whole,
+        "each scope hears its own page leave"
+    );
+    // The run opened again is told of its own pages alone.
+    assert_eq!(app.router().go("/"), Ok(()));
+    assert_eq!(app.take_heard(), left(&["inner", "outer"]));
+    t.finish();
+}
+
 /// How a scope navigates to the route its page is of.
 type Goes = fn(&RouterHandle<Site>, Site) -> Result<(), RouterError>;
 
